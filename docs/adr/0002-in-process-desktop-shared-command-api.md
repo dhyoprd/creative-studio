@@ -1,0 +1,3 @@
+# The desktop app runs the engine in-process behind the same command API as IPC
+
+The egui viewport must share the `wgpu` device that `studio-render` owns, which rules out a separate engine daemon without losing the zero-copy GPU viewport. So the desktop app links the engine in-process, and `studio-ui` drives it only through the same command/event types the IPC/WebSocket API exposes, carried over an in-process channel. IPC/WebSocket remains the surface for external clients, headless operation, and remote workers; `studio-ui` never calls engine internals directly, so the headless and desktop paths cannot drift.

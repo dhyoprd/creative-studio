@@ -1,0 +1,3 @@
+# studio-core is a dependency-free kernel at the bottom of the crate graph
+
+The original architecture diagram drew `studio-core` above the capability crates, dispatching into them, which would make the kernel depend on all of them. We inverted it: `studio-core` depends on no other `studio-*` crate and defines the node/executor traits, identifiers, Tensor Bus, Asset identifiers, and API command/event types; every capability crate depends on core and registers its executors. This keeps the scheduler testable in isolation and lets `studio-wasm` plugins register executors on equal terms with native crates, at the cost of dynamic registration instead of static dispatch.
