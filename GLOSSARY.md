@@ -62,8 +62,32 @@ One unit of work a Node submits to a Provider.
 _Avoid_: task, request
 
 **Provider**:
-An external or remote service that executes Jobs, such as a cloud generation API or a remote GPU worker.
+Anything that executes Jobs: a cloud generation API, a Remote Worker, or the local machine.
 _Avoid_: backend, vendor
+
+**Remote Worker**:
+A headless instance of the studio engine on another machine, used as a Provider.
+_Avoid_: GPU node, render farm
+
+**Capability**:
+A kind of generation or analysis a Node asks for, such as text-to-video, image-to-3D, or text-to-speech, independent of which Model fulfils it.
+_Avoid_: task type, feature
+
+**Model**:
+A specific generative or analytic model, such as Wan 2.2 or FLUX.2-klein-4B, offering one or more Capabilities.
+_Avoid_: checkpoint (when meaning the model itself)
+
+**Endpoint**:
+One Model as served by one Provider; the thing a Job is routed to.
+_Avoid_: route, deployment
+
+**Routing**:
+Choosing, when a Node Graph is compiled, the Endpoint that fulfils each Node's Capability; the choice is pinned into the Execution DAG.
+_Avoid_: dispatch, scheduling
+
+**Routing Policy**:
+A project's rules that constrain and weigh Routing: which Providers are allowed, whether to stay local or offline, which output rights are acceptable, the budget, and a preset favouring quality, balance, economy, or local execution.
+_Avoid_: routing config, routing rules
 
 **Stale**:
 The state of a Shot whose Node Graph depends on another Shot's selected Take after that selection has changed; a Stale Shot is never regenerated automatically.
