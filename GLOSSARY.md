@@ -39,6 +39,14 @@ One lane of the Timeline holding Clips of a single media kind.
 A Take or imported media placed on a Track, with in and out points.
 _Avoid_: Shot (when meaning a Timeline placement)
 
+**Format**:
+A frame shape and size the Timeline is delivered in, such as vertical 9:16 at 1080×1920; a project has one or more, and its primary Format is the one Shots are generated in.
+_Avoid_: aspect preset, platform, Format Adapter
+
+**Reframe**:
+A Clip's crop window over time for one non-primary Format, choosing which part of the Clip's picture that Format shows.
+_Avoid_: auto-crop, pan-and-scan, Format Adapter
+
 ### Graphs
 
 **Node Graph**:
@@ -101,3 +109,9 @@ _Avoid_: driving video, reference clip
 **Motion Transfer**:
 Re-performing a Motion Reference's motion with a Character.
 _Avoid_: Motion Swap, Genjutsu
+
+### Analytics
+
+**Hook Strength**:
+A deterministic, explainable 0–100 rating of how strongly a video's opening seconds grab attention, made of measured signals; never a prediction of retention.
+_Avoid_: virality score, retention score, hook score
