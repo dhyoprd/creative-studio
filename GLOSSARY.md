@@ -101,3 +101,17 @@ _Avoid_: driving video, reference clip
 **Motion Transfer**:
 Re-performing a Motion Reference's motion with a Character.
 _Avoid_: Motion Swap, Genjutsu
+
+### Access
+
+**Provider Key**:
+A user's secret credential for their own account with a Provider; it belongs to the user, never to a project, and is never handed to another machine.
+_Avoid_: API key (when meaning the stored credential), secret, token
+
+**Pairing**:
+Admitting a client to a studio engine on another machine by trading a one-time code for that client's own revocable token.
+_Avoid_: login, registration, linking
+
+**Role**:
+What a paired client may do on an engine: full (projects, Jobs and content) or worker (Jobs and content exchange only).
+_Avoid_: scope, permission (Permission is a Plugin grant)
