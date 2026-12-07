@@ -88,6 +88,13 @@ _Avoid_: audio Shot, soundtrack
 **Cue Brief**:
 A narration Cue's structured intent: its Narration text, its Voice, the Shots it is anchored to, and the Script excerpt it came from. The Cue's Node Graph is generated from it once and is authoritative afterwards.
 _Avoid_: cue description, prompt
+**Format**:
+A frame shape and size the Timeline is delivered in, such as vertical 9:16 at 1080×1920; a project has one or more, and its primary Format is the one Shots are generated in.
+_Avoid_: aspect preset, platform, Format Adapter
+
+**Reframe**:
+A Clip's crop window over time for one non-primary Format, choosing which part of the Clip's picture that Format shows.
+_Avoid_: auto-crop, pan-and-scan, Format Adapter
 
 ### Graphs
 
@@ -231,3 +238,8 @@ _Avoid_: skeleton (when meaning the data), pose video, mocap
 **Boundary Frame**:
 A Frame that a generated video must start or end on, used to loop a Shot or to continue another Shot's Take without a visible cut.
 _Avoid_: keyframe, first/last frame lock, Temporal Boundary Lock
+### Analytics
+
+**Hook Strength**:
+A deterministic, explainable 0–100 rating of how strongly a video's opening seconds grab attention, made of measured signals; never a prediction of retention.
+_Avoid_: virality score, retention score, hook score
