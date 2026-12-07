@@ -243,3 +243,16 @@ _Avoid_: keyframe, first/last frame lock, Temporal Boundary Lock
 **Hook Strength**:
 A deterministic, explainable 0–100 rating of how strongly a video's opening seconds grab attention, made of measured signals; never a prediction of retention.
 _Avoid_: virality score, retention score, hook score
+### Access
+
+**Provider Key**:
+A user's secret credential for their own account with a Provider; it belongs to the user, never to a project, and is never handed to another machine.
+_Avoid_: API key (when meaning the stored credential), secret, token
+
+**Pairing**:
+Admitting a client to a studio engine on another machine by trading a one-time code for that client's own revocable token.
+_Avoid_: login, registration, linking
+
+**Role**:
+What a paired client may do on an engine: full (projects, Jobs and content) or worker (Jobs and content exchange only).
+_Avoid_: scope, permission (Permission is a Plugin grant)
