@@ -8,7 +8,7 @@ mod common;
 
 use std::sync::Arc;
 
-use common::jobs::{Workspace, decode, outputs, run};
+use common::jobs::{Workspace, decode, outputs, run, submit_and_finish};
 use studio_core::{
     EditRate, EndpointDescriptor, EndpointId, Format, JobId, JobRequest, JobStatus, MediaReader,
     MediaSpec, PixelFormat, Provider, ProviderError, Rational,
@@ -21,8 +21,8 @@ pub struct Subject {
     pub endpoint: EndpointDescriptor,
     /// A request the Endpoint fulfils.
     pub request: JobRequest,
-    /// The same request with another seed.
-    pub reseeded: JobRequest,
+    /// Requests that each differ from `request` in one field.
+    pub others: Vec<JobRequest>,
     /// A request whose Job ends `Failed`.
     pub failing: JobRequest,
 }
@@ -30,25 +30,13 @@ pub struct Subject {
 async fn reaches_a_terminal_status_that_stays(subject: Subject) {
     let workspace = Workspace::new();
     let provider = subject.provider.as_ref();
-    let job = provider
-        .submit(&subject.endpoint, &subject.request, &workspace.workspace)
-        .await
-        .unwrap();
-    let mut terminal = None;
-    for _ in 0..10_000 {
-        let status = provider.poll(&job, &workspace.workspace).await.unwrap();
-        if status.is_terminal() {
-            terminal = Some(status);
-            break;
-        }
-    }
-    let terminal = terminal.expect("the Job finishes");
 
+    let (job, statuses) =
+        submit_and_finish(provider, &subject.endpoint, &subject.request, &workspace).await;
+
+    let terminal = statuses.last().expect("at least one status");
     for _ in 0..3 {
-        assert_eq!(
-            provider.poll(&job, &workspace.workspace).await.unwrap(),
-            terminal
-        );
+        assert_eq!(&provider.poll(&job).await.unwrap(), terminal);
     }
 }
 
@@ -138,9 +126,12 @@ async fn ends_failed_with_no_output(subject: Subject) {
     assert_eq!(std::fs::read_dir(workspace.dir()).unwrap().count(), 0);
 }
 
-async fn the_same_request_gives_the_same_frames_and_another_seed_others(subject: Subject) {
+async fn the_same_request_gives_the_same_frames_and_any_change_others(subject: Subject) {
     let mut decoded = Vec::new();
-    for request in [&subject.request, &subject.request, &subject.reseeded] {
+    let requests = [&subject.request, &subject.request]
+        .into_iter()
+        .chain(&subject.others);
+    for request in requests {
         let workspace = Workspace::new();
         let outputs = outputs(
             &run(
@@ -163,7 +154,9 @@ async fn the_same_request_gives_the_same_frames_and_another_seed_others(subject:
         decoded[0] == decoded[1],
         "the same request rendered differently"
     );
-    assert!(decoded[0] != decoded[2], "another seed rendered the same");
+    for (other, frames) in subject.others.iter().zip(&decoded[2..]) {
+        assert!(&decoded[0] != frames, "{other:?} rendered the same");
+    }
 }
 
 async fn refuses_foreign_endpoints_and_unknown_jobs(subject: Subject) {
@@ -177,9 +170,7 @@ async fn refuses_foreign_endpoints_and_unknown_jobs(subject: Subject) {
     let submitted = provider
         .submit(&foreign, &subject.request, &workspace.workspace)
         .await;
-    let polled = provider
-        .poll(&JobId("no-such-job".to_owned()), &workspace.workspace)
-        .await;
+    let polled = provider.poll(&JobId("no-such-job".to_owned())).await;
 
     assert!(matches!(
         submitted,
@@ -214,9 +205,8 @@ macro_rules! contract_suite {
             }
 
             #[tokio::test]
-            async fn the_same_request_gives_the_same_frames_and_another_seed_others() {
-                super::the_same_request_gives_the_same_frames_and_another_seed_others($subject)
-                    .await;
+            async fn the_same_request_gives_the_same_frames_and_any_change_others() {
+                super::the_same_request_gives_the_same_frames_and_any_change_others($subject).await;
             }
 
             #[tokio::test]
@@ -250,7 +240,10 @@ fn test_provider() -> Subject {
         provider,
         endpoint,
         request: text_to_video("A lighthouse at dusk", 7),
-        reseeded: text_to_video("A lighthouse at dusk", 8),
+        others: vec![
+            text_to_video("A lighthouse at dusk", 8),
+            text_to_video("A lighthouse at dawn", 7),
+        ],
         failing: text_to_video(&format!("A lighthouse {FAIL_MARKER}"), 7),
     }
 }

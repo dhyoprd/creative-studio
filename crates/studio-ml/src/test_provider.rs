@@ -2,9 +2,8 @@
 //! Endpoint renders procedural frames, so the whole path runs with no keys,
 //! network or GPU. Compiled only with the `test-provider` feature.
 //!
-//! A Job renders [`Render`]'s frames for its request and writes them as FFV1
-//! in Matroska through the workspace's `MediaWriter`, so decoded frames match
-//! [`Render::frame`] bit for bit. Its first [`TestProviderConfig::progress_steps`]
+//! A Job writes the [`Frames`] of its request as FFV1 in Matroska through the workspace's `MediaWriter`, so decoded frames match
+//! [`Frames::frame`] bit for bit. Its first [`TestProviderConfig::progress_steps`]
 //! polls report progress; the next one finishes it. The polls share the
 //! configured latency between them. A prompt containing [`FAIL_MARKER`] makes
 //! the Job end `Failed`.
@@ -21,7 +20,7 @@ use studio_core::{
     ModelId, Provider, ProviderError, ProviderFuture, ProviderId,
 };
 
-pub use frames::{MIN_SIDE, Render, Stamp, read_stamp};
+pub use frames::{Frames, MIN_SIDE, Stamp, read_stamp};
 
 use crate::TestProviderConfig;
 
@@ -95,7 +94,7 @@ impl TestProvider {
                 endpoint: endpoint.id.clone(),
             });
         }
-        Render::new(request)?;
+        Frames::new(request)?;
         let id = JobId(format!(
             "test-{}",
             self.next_job.fetch_add(1, Ordering::Relaxed) + 1
@@ -144,7 +143,10 @@ impl TestProvider {
             }));
         }
         // Kept in the Job while awaited, so a dropped poll leaves it for the next.
-        let writing = job.writing.as_mut().expect("just set");
+        let writing = job
+            .writing
+            .as_mut()
+            .expect("started above or by an earlier poll");
         let outcome = writing.await.unwrap_or_else(|error| JobStatus::Failed {
             reason: format!("writing the output stopped: {error}"),
         });
@@ -157,13 +159,15 @@ impl TestProvider {
 /// Renders `request` into `file`, through the workspace's writer.
 fn write(request: &JobRequest, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
     let failed = |reason: String| JobStatus::Failed { reason };
-    let render = match Render::new(request) {
-        Ok(render) => render,
+    let generated = match Frames::new(request) {
+        Ok(generated) => generated,
         Err(error) => return failed(error.to_string()),
     };
     let written = (|| {
-        let mut sink = workspace.media_writer.create(&file, &render.encoding())?;
-        for frame in render.frames() {
+        let mut sink = workspace
+            .media_writer
+            .create(&file, &generated.encoding())?;
+        for frame in generated.iter() {
             sink.write_frame(&frame)?;
         }
         sink.finish()
@@ -203,11 +207,7 @@ impl Provider for TestProvider {
         Box::pin(self.submit_job(endpoint, request, workspace))
     }
 
-    fn poll<'a>(
-        &'a self,
-        job: &'a JobId,
-        _workspace: &'a JobWorkspace,
-    ) -> ProviderFuture<'a, Result<JobStatus, ProviderError>> {
+    fn poll<'a>(&'a self, job: &'a JobId) -> ProviderFuture<'a, Result<JobStatus, ProviderError>> {
         Box::pin(self.poll_job(job))
     }
 }

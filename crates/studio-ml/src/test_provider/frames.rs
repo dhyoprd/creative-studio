@@ -4,8 +4,8 @@
 //! from them and tell which Take and frame it shows.
 
 use studio_core::{
-    ColorMeta, ColorRange, EditRate, Format, Frame, JobRequest, PixelFormat, ProviderError,
-    Rational, VideoCodec, VideoEncoding, YuvMatrix,
+    ColorMeta, ColorRange, EditRate, Frame, JobRequest, PixelFormat, ProviderError, Rational,
+    VideoCodec, VideoEncoding, YuvMatrix,
 };
 
 /// The stamp's grid: 16 columns by 8 rows of cells, each one bit.
@@ -35,26 +35,26 @@ pub struct Stamp {
 /// limited-range BT.709, at the request's size and rate, covering its
 /// duration. Frame `n` starts at `n / rate`.
 #[derive(Debug, Clone)]
-pub struct Render {
+pub struct Frames {
     seed: u64,
     width: u32,
     height: u32,
     frame_time: Rational,
-    frames: u32,
+    count: u32,
     /// Everything else in the request, which the texture and tint follow.
     content: u64,
 }
 
-impl Render {
-    /// The render of `request`. Refuses a duration that holds no frame or
+impl Frames {
+    /// The frames of `request`. Refuses a duration that holds no frame or
     /// more than `u32::MAX`, and a frame size under [`MIN_SIDE`].
-    pub fn new(request: &JobRequest) -> Result<Render, ProviderError> {
+    pub fn new(request: &JobRequest) -> Result<Frames, ProviderError> {
         let JobRequest::TextToVideo {
-            prompt,
             duration,
             frame_size,
             rate,
             seed,
+            ..
         } = request;
         let unsupported = |reason: String| ProviderError::Unsupported { reason };
         let (width, height) = (frame_size.width(), frame_size.height());
@@ -71,24 +71,24 @@ impl Render {
                 u32::MAX
             ))
         })?;
-        Ok(Render {
+        Ok(Frames {
             seed: *seed,
             width,
             height,
             frame_time: rate_of(*rate).recip().expect("an Edit Rate is positive"),
-            frames,
-            content: content_hash(prompt, *duration, *frame_size, *rate, *seed),
+            count: frames,
+            content: content_hash(request),
         })
     }
 
     /// How many frames it holds.
     pub fn len(&self) -> u32 {
-        self.frames
+        self.count
     }
 
-    /// Always false: a render holds at least one frame.
+    /// Always false: there is at least one frame.
     pub fn is_empty(&self) -> bool {
-        self.frames == 0
+        self.count == 0
     }
 
     /// How its frames are written: losslessly, as FFV1.
@@ -104,13 +104,13 @@ impl Render {
     }
 
     /// Every frame, in order.
-    pub fn frames(&self) -> impl Iterator<Item = Frame> + '_ {
-        (0..self.frames).map(|index| self.frame(index))
+    pub fn iter(&self) -> impl Iterator<Item = Frame> + '_ {
+        (0..self.count).map(|index| self.frame(index))
     }
 
-    /// Frame `index`, which must be less than [`Render::len`].
+    /// Frame `index`, which must be less than [`Frames::len`].
     pub fn frame(&self, index: u32) -> Frame {
-        assert!(index < self.frames, "frame {index} of {}", self.frames);
+        assert!(index < self.count, "frame {index} of {}", self.count);
         let (w, h) = (self.width as usize, self.height as usize);
         let bits = stamp_bits(Stamp {
             seed: self.seed,
@@ -166,7 +166,7 @@ fn frame_count(duration: Rational, rate: EditRate) -> Option<u32> {
     u32::try_from(frames).ok().filter(|&frames| frames > 0)
 }
 
-/// Reads the stamp of a frame rendered by [`Render`], after any lossless or
+/// Reads the stamp of a frame rendered by [`Frames`], after any lossless or
 /// lossy encoding and in any layout, or `None` if it carries no readable
 /// stamp.
 pub fn read_stamp(frame: &Frame) -> Option<Stamp> {
@@ -234,7 +234,14 @@ fn stamp_bits(stamp: Stamp) -> u128 {
 
 /// FNV-1a over every field of the request, so changing any of them changes
 /// every frame.
-fn content_hash(prompt: &str, duration: Rational, size: Format, rate: EditRate, seed: u64) -> u64 {
+fn content_hash(request: &JobRequest) -> u64 {
+    let JobRequest::TextToVideo {
+        prompt,
+        duration,
+        frame_size: size,
+        rate,
+        seed,
+    } = request;
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     let mut eat = |bytes: &[u8]| {
         for byte in bytes {
@@ -263,6 +270,8 @@ fn mix(mut z: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use studio_core::Format;
+
     use super::*;
 
     fn request() -> JobRequest {
@@ -276,7 +285,7 @@ mod tests {
     }
 
     fn frames(request: &JobRequest) -> Vec<Frame> {
-        Render::new(request).unwrap().frames().collect()
+        Frames::new(request).unwrap().iter().collect()
     }
 
     #[test]
@@ -301,7 +310,7 @@ mod tests {
             seed,
             ..
         } = request();
-        let render = Render::new(&JobRequest::TextToVideo {
+        let generated = Frames::new(&JobRequest::TextToVideo {
             prompt,
             duration: Rational::new(1, 10).unwrap(),
             frame_size,
@@ -310,7 +319,7 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(render.len(), 3, "2.4 frames round up");
+        assert_eq!(generated.len(), 3, "2.4 frames round up");
     }
 
     #[test]
@@ -389,7 +398,7 @@ mod tests {
 
     #[test]
     fn the_stamp_survives_noise_and_blur() {
-        let frame = Render::new(&request()).unwrap().frame(5);
+        let frame = Frames::new(&request()).unwrap().frame(5);
         let luma = (frame.width * frame.height) as usize;
         let mut noisy = frame.clone();
         let mut state = 1u64;
@@ -417,7 +426,7 @@ mod tests {
 
     #[test]
     fn a_frame_without_a_stamp_reads_as_none() {
-        let mut flat = Render::new(&request()).unwrap().frame(0);
+        let mut flat = Frames::new(&request()).unwrap().frame(0);
         flat.data.fill(128);
 
         assert_eq!(read_stamp(&flat), None);
@@ -449,7 +458,7 @@ mod tests {
 
         for refused in [tiny, instant] {
             assert!(matches!(
-                Render::new(&refused),
+                Frames::new(&refused),
                 Err(ProviderError::Unsupported { .. })
             ));
         }

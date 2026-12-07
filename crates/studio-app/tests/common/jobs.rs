@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use studio_core::{
-    EndpointDescriptor, Frame, FrameRequest, JobRequest, JobStatus, JobWorkspace, MediaError,
-    MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, Provider, VideoEncoding,
+    EndpointDescriptor, Frame, FrameRequest, JobId, JobRequest, JobStatus, JobWorkspace,
+    MediaError, MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, Provider,
+    VideoEncoding,
 };
 use studio_media::{Decoding, Reader, Writer};
 use tempfile::TempDir;
@@ -70,20 +71,29 @@ pub async fn run(
     request: &JobRequest,
     workspace: &Workspace,
 ) -> Vec<JobStatus> {
+    submit_and_finish(provider, endpoint, request, workspace)
+        .await
+        .1
+}
+
+/// [`run`], also returning the Job's id.
+pub async fn submit_and_finish(
+    provider: &dyn Provider,
+    endpoint: &EndpointDescriptor,
+    request: &JobRequest,
+    workspace: &Workspace,
+) -> (JobId, Vec<JobStatus>) {
     let job = provider
         .submit(endpoint, request, &workspace.workspace)
         .await
         .expect("submit");
     let mut statuses = Vec::new();
     for _ in 0..10_000 {
-        let status = provider
-            .poll(&job, &workspace.workspace)
-            .await
-            .expect("poll");
+        let status = provider.poll(&job).await.expect("poll");
         let terminal = status.is_terminal();
         statuses.push(status);
         if terminal {
-            return statuses;
+            return (job, statuses);
         }
     }
     panic!("the Job never finished: {statuses:?}");

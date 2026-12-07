@@ -9,13 +9,19 @@ use studio_core::{Frame, MediaError, MediaSink, MediaWriter, Rational, VideoEnco
 use crate::libav::{self, Encoder};
 
 /// Encodes video files.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Writer;
 
 impl Writer {
     pub fn new() -> Writer {
         libav::quiet_logging();
         Writer
+    }
+}
+
+impl Default for Writer {
+    fn default() -> Writer {
+        Writer::new()
     }
 }
 

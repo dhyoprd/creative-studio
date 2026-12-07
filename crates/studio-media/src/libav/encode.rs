@@ -10,6 +10,7 @@ use studio_core::{ColorRange, MediaError, PixelFormat, VideoCodec, VideoEncoding
 
 use super::demux::c_path;
 use super::error_text;
+use super::scale::sws_matrix;
 
 fn encode_error(what: &str, code: c_int) -> MediaError {
     MediaError::Encode {
@@ -80,14 +81,6 @@ fn color_space(matrix: YuvMatrix) -> sys::AVColorSpace {
     }
 }
 
-fn sws_matrix(matrix: YuvMatrix) -> c_int {
-    match matrix {
-        YuvMatrix::Bt601 => sys::SWS_CS_ITU601,
-        YuvMatrix::Bt709 => sys::SWS_CS_ITU709,
-        YuvMatrix::Bt2020 => sys::SWS_CS_BT2020,
-    }
-}
-
 /// Whether libav's `format` stores RGB rather than YUV.
 fn is_rgb(format: sys::AVPixelFormat) -> bool {
     use sys::AVPixelFormat::*;
@@ -109,6 +102,8 @@ pub(crate) struct Encoder {
     input: PixelFormat,
     width: c_int,
     height: c_int,
+    /// This encoder created the file, so dropping it unfinished removes it.
+    created: bool,
     /// The file is complete; dropping must not remove it.
     finished: bool,
 }
@@ -163,6 +158,7 @@ impl Encoder {
             input: encoding.format,
             width,
             height,
+            created: false,
             finished: false,
         };
 
@@ -329,6 +325,7 @@ impl Encoder {
             if opened < 0 {
                 return Err(encode_error("cannot create the file", opened));
             }
+            encoder.created = true;
             let written = sys::avformat_write_header(format, ptr::null_mut());
             if written < 0 {
                 return Err(encode_error("cannot write the header", written));
@@ -452,7 +449,7 @@ impl Drop for Encoder {
             }
             sys::avformat_free_context(self.format);
         }
-        if !self.finished {
+        if self.created && !self.finished {
             // Best effort: an unfinished file is useless to anyone.
             let _ = std::fs::remove_file(&self.file);
         }

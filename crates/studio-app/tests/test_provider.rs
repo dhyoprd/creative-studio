@@ -14,7 +14,7 @@ use studio_core::{
 };
 use studio_media::Writer;
 use studio_ml::TestProviderConfig;
-use studio_ml::test_provider::{Render, Stamp, TestProvider, read_stamp};
+use studio_ml::test_provider::{Frames, Stamp, TestProvider, read_stamp};
 
 fn request(width: u32, height: u32, seed: u64) -> JobRequest {
     JobRequest::TextToVideo {
@@ -44,7 +44,7 @@ async fn its_output_decodes_to_the_generators_frames_bit_for_bit() {
 
     assert_eq!(outputs.len(), 1);
     let (_, decoded) = decode(&outputs[0], PixelFormat::Nv12);
-    let generated: Vec<_> = Render::new(&request).unwrap().frames().collect();
+    let generated: Vec<_> = Frames::new(&request).unwrap().iter().collect();
     assert_eq!(decoded.len(), generated.len());
     for (index, (decoded, generated)) in decoded.iter().zip(&generated).enumerate() {
         assert!(decoded.data == generated.data, "frame {index} differs");
@@ -87,15 +87,15 @@ async fn a_job_takes_the_configured_latency() {
 }
 
 /// The frames, encoded as `codec` in WebM and decoded in `format`.
-fn through(codec: VideoCodec, render: &Render, format: PixelFormat) -> Vec<studio_core::Frame> {
+fn through(codec: VideoCodec, generated: &Frames, format: PixelFormat) -> Vec<studio_core::Frame> {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("export.webm");
     let encoding = VideoEncoding {
         codec,
-        ..render.encoding()
+        ..generated.encoding()
     };
     let mut sink = Writer::new().create(&file, &encoding).unwrap();
-    for frame in render.frames() {
+    for frame in generated.iter() {
         sink.write_frame(&frame).unwrap();
     }
     sink.finish().unwrap();
@@ -107,12 +107,12 @@ fn every_frames_stamp_reads_back_after_av1_and_vp9() {
     // A small frame, and the M1 primary Format.
     for (width, height) in [(128, 96), (1080, 1920)] {
         let seed = 0xfeed_f00d_1234_5678;
-        let render = Render::new(&request(width, height, seed)).unwrap();
+        let generated = Frames::new(&request(width, height, seed)).unwrap();
         for codec in [VideoCodec::Av1, VideoCodec::Vp9] {
             for format in [PixelFormat::Nv12, PixelFormat::Rgba8] {
-                let decoded = through(codec, &render, format);
+                let decoded = through(codec, &generated, format);
 
-                assert_eq!(decoded.len(), render.len() as usize);
+                assert_eq!(decoded.len(), generated.len() as usize);
                 for (index, frame) in decoded.iter().enumerate() {
                     assert_eq!(
                         read_stamp(frame),

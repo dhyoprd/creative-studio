@@ -82,7 +82,8 @@ impl EndpointDescriptor {
 }
 
 /// A boxed future, so [`Provider`] stays object-safe while its calls are
-/// async on whichever runtime the Job layer owns (ADR-0019).
+/// async (ADR-0019). The Job layer polls it on its tokio runtime, so an
+/// adapter may use tokio's timers and blocking pool.
 pub type ProviderFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Why a Provider could not take or report on a Job. A Job that ran and
@@ -102,14 +103,14 @@ pub enum ProviderError {
 
 /// Anything that executes Jobs: a cloud API, a Remote Worker or the local
 /// machine. Every adapter lives in `studio-ml` (ADR-0004). Its calls are
-/// async: core's Job layer drives them on its own tokio runtime (ADR-0019).
+/// async: core's Job layer drives them on its tokio runtime (ADR-0019).
 pub trait Provider: Send + Sync {
     /// This Provider's id, which its Endpoints name as their Provider.
     fn id(&self) -> ProviderId;
     /// The Endpoints this Provider serves.
     fn endpoints(&self) -> Vec<EndpointDescriptor>;
     /// Starts a Job for `request` on `endpoint`, one of this Provider's,
-    /// writing its outputs into `workspace`.
+    /// to write its outputs into `workspace`.
     fn submit<'a>(
         &'a self,
         endpoint: &'a EndpointDescriptor,
@@ -118,11 +119,7 @@ pub trait Provider: Send + Sync {
     ) -> ProviderFuture<'a, Result<JobId, ProviderError>>;
     /// Reports where a submitted Job is at. Once it reports a terminal
     /// status, it reports the same one on every later poll.
-    fn poll<'a>(
-        &'a self,
-        job: &'a JobId,
-        workspace: &'a JobWorkspace,
-    ) -> ProviderFuture<'a, Result<JobStatus, ProviderError>>;
+    fn poll<'a>(&'a self, job: &'a JobId) -> ProviderFuture<'a, Result<JobStatus, ProviderError>>;
 }
 
 /// Every Provider the composition root injected, and their Endpoints.

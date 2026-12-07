@@ -116,7 +116,7 @@ fn yuv_matrix(space: sys::AVColorSpace) -> YuvMatrix {
 }
 
 /// swscale's id for a matrix.
-fn sws_matrix(matrix: YuvMatrix) -> c_int {
+pub(super) fn sws_matrix(matrix: YuvMatrix) -> c_int {
     match matrix {
         YuvMatrix::Bt601 => sys::SWS_CS_ITU601,
         YuvMatrix::Bt709 => sys::SWS_CS_ITU709,
