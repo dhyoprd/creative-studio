@@ -7,7 +7,11 @@ An open-source AI creative studio engine that turns scripts, prompts, and refere
 ### Narrative structure
 
 **Script**:
-The natural-language source text a production starts from.
+The natural-language source text a production starts from; a project has one.
+
+**Hook Variation**:
+An alternative opening of the Script, written to grab attention in its first seconds.
+_Avoid_: hook, intro variant
 
 **Storyboard**:
 A project's single planned sequence of Scenes and Shots.
@@ -22,6 +26,10 @@ One continuous virtual-camera take, usually within a Scene; the atomic unit of g
 **Take**:
 One generated result of a Shot: a record of the Assets one Run produced and how they were produced. A Shot may have many Takes, of which one is selected.
 _Avoid_: render, version, output
+
+**Shot Brief**:
+A Shot's structured intent: what happens, its duration, its Characters, its Camera Moves, its dialogue, and the Script excerpt it came from. The Shot's Node Graph is generated from it once and is authoritative afterwards.
+_Avoid_: shot description, prompt, intent
 
 **Set**:
 The 3D spatial content a Shot is staged in: meshes, splats, lights, and exactly one virtual camera.
@@ -70,6 +78,9 @@ _Avoid_: operator, step, task
 **Output Node**:
 A Node marked as producing a Shot's deliverable media; its outputs become Assets when a Run yields a Take.
 _Avoid_: sink, final node
+**Recipe**:
+A versioned template that expands a Shot Brief into a Node Graph.
+_Avoid_: template, preset, workflow
 
 **Execution DAG**:
 The immutable, compiled form of a Node Graph that is scheduled and executed.
@@ -80,7 +91,7 @@ One execution of all or part of an Execution DAG; only a successful Run that com
 _Avoid_: job, execution, pipeline, preview (when meaning a partial Run)
 
 **Job**:
-One unit of work a Node submits to a Provider.
+One unit of work a Node or the agent submits to a Provider.
 _Avoid_: task, request
 
 **Provider**:
@@ -138,7 +149,7 @@ _Avoid_: Preview, mezzanine, optimized media
 ### Consistency
 
 **Character**:
-A named identity defined by reference images and the identity embedding derived from them.
+A named identity, held consistent by reference images and the identity embedding derived from them once it has any.
 _Avoid_: Soul, Identity, avatar
 
 **Character Lock**:
@@ -168,3 +179,8 @@ _Avoid_: shader plugin, post-process (when meaning the Node)
 **Permission**:
 Access to one host resource outside the studio's own interfaces, such as a network host, that the user grants a Plugin.
 _Avoid_: capability, grant (when meaning sandbox access)
+### Drafting
+
+**Draft**:
+A proposed, unapplied set of changes to a project, which the user applies as a whole or discards.
+_Avoid_: proposal, suggestion, preview
