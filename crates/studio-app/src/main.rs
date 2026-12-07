@@ -7,6 +7,11 @@ use studio_app::Launch;
 use studio_app::headless::Server;
 
 fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .init();
+    log_libav();
+
     let launch = match Launch::from_args(std::env::args_os().skip(1)) {
         Ok(launch) => launch,
         Err(error) => {
@@ -66,4 +71,16 @@ async fn stop_signal() -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await
+}
+
+/// ADR-0013: log which libav the process loaded and the licence it reports.
+/// Users may swap in their own libav, so the licence is never enforced.
+fn log_libav() {
+    let libav = studio_media::libav::build_info();
+    tracing::info!(
+        version = libav.version.as_str(),
+        license = libav.license.as_str(),
+        configuration = libav.configuration.as_str(),
+        "libav loaded"
+    );
 }

@@ -16,8 +16,69 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # ADR-0013: the pinned, shared, LGPL-only FFmpeg that studio-media links.
+  # Built only when third_party/ffmpeg changes; otherwise restored from the
+  # cache. Each run publishes it as an artifact, which the check job below and
+  # third_party/ffmpeg/fetch.sh download.
+  ffmpeg:
+    name: FFmpeg (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: third_party/ffmpeg/dist
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/ffmpeg/versions.env', 'third_party/ffmpeg/configure.flags', 'third_party/ffmpeg/build.sh', 'third_party/ffmpeg/patches/**') }}
+
+      - name: Install build tools (Linux)
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential nasm meson ninja-build cmake pkg-config zlib1g-dev
+
+      - name: Install build tools (macOS)
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'macOS'
+        run: brew install nasm meson ninja cmake pkgconf
+
+      - name: Install build tools (Windows)
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: make diffutils patch curl tar xz
+          pacboy: toolchain:p nasm:p meson:p ninja:p cmake:p pkgconf:p zlib:p
+
+      - name: Build FFmpeg
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os != 'Windows'
+        run: third_party/ffmpeg/build.sh
+
+      - name: Build FFmpeg (Windows)
+        if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: msys2 {0}
+        run: third_party/ffmpeg/build.sh
+
+      - name: Package
+        shell: bash
+        run: |
+          cat third_party/ffmpeg/dist/share/ffmpeg-build.txt
+          tar -czf "ffmpeg-${{ runner.os }}-${{ runner.arch }}.tar.gz" -C third_party/ffmpeg/dist .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-${{ runner.os }}-${{ runner.arch }}
+          path: ffmpeg-${{ runner.os }}-${{ runner.arch }}.tar.gz
+          if-no-files-found: error
+
   check:
     name: ${{ matrix.os }}
+    needs: ffmpeg
     strategy:
       fail-fast: false
       matrix:
@@ -30,6 +91,23 @@ jobs:
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
+
+      # .cargo/config.toml points FFMPEG_DIR at third_party/ffmpeg/dist.
+      - uses: actions/download-artifact@v8
+        with:
+          name: ffmpeg-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Unpack FFmpeg
+        shell: bash
+        run: |
+          mkdir -p third_party/ffmpeg/dist
+          tar -xzf "ffmpeg-${{ runner.os }}-${{ runner.arch }}.tar.gz" -C third_party/ffmpeg/dist
+
+      # bindgen (in ffmpeg-sys-next) needs libclang; the Windows image ships LLVM here.
+      - name: Point bindgen at libclang (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
 
       - uses: taiki-e/install-action@v2
         with:
@@ -53,8 +131,14 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets --frozen
 
-      # Includes the ADR-0003 tier gate (tools/tier-gate/tests/workspace.rs).
-      # Includes the wire-schema drift check (crates/studio-core/tests/schema.rs).
+      # ADR-0013: fails if the recorded configure line enables gpl or nonfree,
+      # or if the linked libavutil doesn't report LGPL.
+      - name: FFmpeg licence gate
+        run: cargo test -p studio-media --test license_gate --frozen
+
+      # Includes the ADR-0003 tier gate (tools/tier-gate/tests/workspace.rs),
+      # the wire-schema drift check (crates/studio-core/tests/schema.rs) and
+      # the studio-media smoke test against the CI-built FFmpeg.
       - name: Test
         run: cargo test --workspace --frozen
 
