@@ -36,6 +36,7 @@ pub struct Asset {
 }
 
 impl Asset {
+    /// The media kind its probe found.
     pub fn kind(&self) -> MediaKind {
         self.spec.kind()
     }
@@ -69,13 +70,23 @@ pub(crate) fn ingest(
         StageError::Source(error) => unreadable(error.to_string()),
         StageError::Store(error) => Error::storage(error),
     })?;
+    // The probe reads the staged copy: failing to read it is the bundle's
+    // storage failing, not the source.
     let spec = reader.probe(staged.path()).map_err(|error| match error {
-        MediaError::Unreadable { reason } => unreadable(reason),
-        MediaError::Unsupported { reason }
-        | MediaError::Decode { reason }
-        | MediaError::InvalidRequest { reason } => Error::MediaUnsupported {
-            path: path.to_owned(),
-            reason,
+        MediaError::Unreadable { reason } => Error::Storage {
+            message: format!(
+                "cannot read the staged copy of {}: {reason}",
+                path.display()
+            ),
+        },
+        MediaError::Unsupported { reason } | MediaError::Decode { reason } => {
+            Error::MediaUnsupported {
+                path: path.to_owned(),
+                reason,
+            }
+        }
+        MediaError::InvalidRequest { reason } => Error::Internal {
+            message: format!("a probe made an invalid request: {reason}"),
         },
     })?;
     let blob = staged.place().map_err(Error::storage)?;
@@ -84,4 +95,81 @@ pub(crate) fn ingest(
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| blob.to_hex());
     Ok(Ingested { name, blob, spec })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::media::{FrameRequest, FrameStream};
+
+    /// A reader whose probe always fails with the given error.
+    struct Failing(MediaError);
+
+    impl MediaReader for Failing {
+        fn probe(&self, _: &Path) -> Result<MediaSpec, MediaError> {
+            Err(self.0.clone())
+        }
+
+        fn open(&self, _: &Path, _: FrameRequest) -> Result<Box<dyn FrameStream>, MediaError> {
+            Err(self.0.clone())
+        }
+    }
+
+    fn ingest_with(error: MediaError) -> (Error, Vec<PathBuf>) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("blobs");
+        std::fs::create_dir(&root).unwrap();
+        let source = dir.path().join("clip.mov");
+        std::fs::write(&source, b"bytes").unwrap();
+
+        let failed = ingest(&BlobStore::new(root.clone()), &Failing(error), &source).unwrap_err();
+
+        let left: Vec<_> = walk(&root);
+        (failed, left)
+    }
+
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flat_map(|entry| {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path)
+                } else {
+                    vec![path]
+                }
+            })
+            .collect()
+    }
+
+    fn reason() -> String {
+        "why".to_owned()
+    }
+
+    #[test]
+    fn a_probe_failure_names_its_cause_and_leaves_no_blob() {
+        let unsupported = ingest_with(MediaError::Unsupported { reason: reason() });
+        let undecodable = ingest_with(MediaError::Decode { reason: reason() });
+        // The probe reads the bundle's staged copy, so failing to read it is
+        // a storage failure, not the source's.
+        let unreadable = ingest_with(MediaError::Unreadable { reason: reason() });
+
+        assert!(
+            matches!(unsupported.0, Error::MediaUnsupported { .. }),
+            "{unsupported:?}"
+        );
+        assert!(
+            matches!(undecodable.0, Error::MediaUnsupported { .. }),
+            "{undecodable:?}"
+        );
+        assert!(
+            matches!(unreadable.0, Error::Storage { .. }),
+            "{unreadable:?}"
+        );
+        for (_, left) in [unsupported, undecodable, unreadable] {
+            assert_eq!(left, Vec::<PathBuf>::new());
+        }
+    }
 }

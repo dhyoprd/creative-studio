@@ -73,6 +73,7 @@ impl StillStream {
                 width: picture.width,
                 height: picture.height,
                 format: request.format,
+                color: picture.color,
                 data: picture.data,
             },
             shown: false,
@@ -86,11 +87,7 @@ impl FrameStream for StillStream {
     }
 
     fn seek(&mut self, time: Rational) -> Result<(), MediaError> {
-        if time < Rational::ZERO {
-            return Err(MediaError::InvalidRequest {
-                reason: format!("a seek to {time} s is before the first frame"),
-            });
-        }
+        crate::reader::check_seek(time)?;
         self.shown = false;
         Ok(())
     }

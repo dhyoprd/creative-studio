@@ -5,7 +5,7 @@ use std::ptr;
 
 use ffmpeg_sys_next as sys;
 use libc::c_int;
-use studio_core::{FrameRequest, MediaError, PixelFormat};
+use studio_core::{ColorMeta, ColorRange, FrameRequest, MediaError, PixelFormat, YuvMatrix};
 
 use super::decode::{Decoder, RawFrame};
 use super::error_text;
@@ -14,6 +14,7 @@ use super::error_text;
 pub(crate) struct Picture {
     pub(crate) width: u32,
     pub(crate) height: u32,
+    pub(crate) color: ColorMeta,
     pub(crate) data: Vec<u8>,
 }
 
@@ -49,7 +50,7 @@ impl Converter {
             width: raw.width,
             height: raw.height,
             format,
-            matrix: matrix(raw.colorspace),
+            matrix: yuv_matrix(raw.colorspace),
             full_range: raw.color_range == sys::AVColorRange::AVCOL_RANGE_JPEG,
         };
         self.scaler(source)?
@@ -74,7 +75,8 @@ impl Converter {
             width,
             height,
             format: sys::AVPixelFormat::AV_PIX_FMT_RGBA,
-            matrix: sys::SWS_CS_DEFAULT,
+            // An RGB source becomes BT.601 YUV, libav's default.
+            matrix: YuvMatrix::Bt601,
             full_range: true,
         };
         let planes = [data.as_ptr(), ptr::null(), ptr::null(), ptr::null()];
@@ -97,20 +99,28 @@ struct Source {
     width: c_int,
     height: c_int,
     format: sys::AVPixelFormat,
-    /// The `SWS_CS_*` YUV matrix, for YUV sources.
-    matrix: c_int,
+    /// The YUV source's matrix, or the one an RGB source is converted to.
+    matrix: YuvMatrix,
     full_range: bool,
 }
 
-/// The swscale matrix for a frame's colour space; BT.601 when unknown.
-fn matrix(space: sys::AVColorSpace) -> c_int {
+/// The matrix of a frame's colour space. Untagged and rarer spaces are
+/// treated as BT.601, as libav does.
+fn yuv_matrix(space: sys::AVColorSpace) -> YuvMatrix {
     use sys::AVColorSpace::*;
     match space {
-        AVCOL_SPC_BT709 => sys::SWS_CS_ITU709,
-        AVCOL_SPC_BT2020_NCL | AVCOL_SPC_BT2020_CL => sys::SWS_CS_BT2020,
-        AVCOL_SPC_SMPTE240M => sys::SWS_CS_SMPTE240M,
-        AVCOL_SPC_FCC => sys::SWS_CS_FCC,
-        _ => sys::SWS_CS_DEFAULT,
+        AVCOL_SPC_BT709 => YuvMatrix::Bt709,
+        AVCOL_SPC_BT2020_NCL | AVCOL_SPC_BT2020_CL => YuvMatrix::Bt2020,
+        _ => YuvMatrix::Bt601,
+    }
+}
+
+/// swscale's id for a matrix.
+fn sws_matrix(matrix: YuvMatrix) -> c_int {
+    match matrix {
+        YuvMatrix::Bt601 => sys::SWS_CS_ITU601,
+        YuvMatrix::Bt709 => sys::SWS_CS_ITU709,
+        YuvMatrix::Bt2020 => sys::SWS_CS_BT2020,
     }
 }
 
@@ -189,7 +199,7 @@ impl Scaler {
         // source keeps its own matrix: NV12 output stays in it, limited
         // range, and RGB output is always full range.
         unsafe {
-            let table = sys::sws_getCoefficients(source.matrix);
+            let table = sys::sws_getCoefficients(sws_matrix(source.matrix));
             sys::sws_setColorspaceDetails(
                 ctx,
                 table,
@@ -262,9 +272,17 @@ impl Scaler {
                 pack(1, 2 * width.div_ceil(2), height.div_ceil(2));
             }
         }
+        let range = match format {
+            PixelFormat::Nv12 => ColorRange::Limited,
+            PixelFormat::Rgba8 | PixelFormat::Rgb8 => ColorRange::Full,
+        };
         Ok(Picture {
             width: width as u32,
             height: height as u32,
+            color: ColorMeta {
+                matrix: self.source.matrix,
+                range,
+            },
             data,
         })
     }

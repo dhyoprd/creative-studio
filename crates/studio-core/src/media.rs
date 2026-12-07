@@ -28,6 +28,7 @@ pub enum MediaSpec {
 }
 
 impl MediaSpec {
+    /// Video or image.
     pub fn kind(&self) -> MediaKind {
         match self {
             MediaSpec::Video(_) => MediaKind::Video,
@@ -47,6 +48,7 @@ impl MediaSpec {
 /// A video stream, timed exactly. Times count from its first frame, at 0.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VideoSpec {
+    /// The coded frame size in pixels.
     pub width: u32,
     pub height: u32,
     /// The codec's short name, such as `h264` or `vp9`.
@@ -62,6 +64,7 @@ pub struct VideoSpec {
 /// A still image: one frame, shown at every time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ImageSpec {
+    /// The image size in pixels.
     pub width: u32,
     pub height: u32,
     /// The format's short name, such as `png` or `jpeg`.
@@ -77,8 +80,38 @@ pub enum PixelFormat {
     /// R, G, B per pixel.
     Rgb8,
     /// A full-size luma plane, then one half-size plane of interleaved U, V
-    /// samples, in the limited-range BT.601 or BT.709 matrix of the source.
+    /// samples, limited range, in the YUV matrix [`ColorMeta`] names.
     Nv12,
+}
+
+/// The YUV matrix that relates a frame's luma and chroma to RGB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum YuvMatrix {
+    /// SD and untagged sources.
+    Bt601,
+    /// HD.
+    Bt709,
+    /// UHD, non-constant luminance.
+    Bt2020,
+}
+
+/// Whether samples use the full 0–255 range or video's 16–235 (16–240 for
+/// chroma).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColorRange {
+    Limited,
+    Full,
+}
+
+/// How a frame's samples encode colour, so a consumer such as the
+/// compositor converts them correctly (ADR-0015).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ColorMeta {
+    /// For NV12, the matrix its samples are in. For RGB layouts, the matrix
+    /// the source was converted from.
+    pub matrix: YuvMatrix,
+    /// [`ColorRange::Limited`] for NV12, [`ColorRange::Full`] for RGB.
+    pub range: ColorRange,
 }
 
 impl PixelFormat {
@@ -118,9 +151,11 @@ impl FrameRequest {
 pub struct Frame {
     /// When it starts showing, in seconds from the media's first frame.
     pub pts: Rational,
+    /// The size delivered, after any scaling the request asked for.
     pub width: u32,
     pub height: u32,
     pub format: PixelFormat,
+    pub color: ColorMeta,
     /// [`PixelFormat::frame_len`] bytes in `format`'s layout.
     pub data: Vec<u8>,
 }
@@ -131,6 +166,7 @@ impl std::fmt::Debug for Frame {
             .field("pts", &self.pts)
             .field("size", &(self.width, self.height))
             .field("format", &self.format)
+            .field("color", &self.color)
             .field("bytes", &self.data.len())
             .finish()
     }

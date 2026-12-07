@@ -12,6 +12,9 @@ use crate::libav::{Converter, Decoder, Input, Packet, RawFrame, Received};
 /// in the stream's time base and count from `origin`, the first frame's.
 struct Index {
     time_base: Rational,
+    /// Half of one `time_base` tick: how far a container's rounding can
+    /// move a timestamp.
+    half_tick: Rational,
     origin: i64,
     /// Every shown frame's timestamp, in presentation order.
     starts: Vec<i64>,
@@ -29,6 +32,9 @@ impl Index {
         if time_base <= Rational::ZERO {
             return Err(unsupported("its video stream has no time base"));
         }
+        let half_tick = time_base
+            .checked_mul(Rational::new(1, 2).expect("a non-zero denominator"))
+            .ok_or_else(|| unsupported("its time base is out of range"))?;
         let mut packet = Packet::new();
         let (mut starts, mut keys) = (Vec::new(), Vec::new());
         // The latest-starting frame and how long it shows.
@@ -79,11 +85,12 @@ impl Index {
         // stream that ends within half a tick of frames / rate ends exactly there.
         let nominal = frames.checked_mul(frame_time);
         let duration = match nominal {
-            Some(nominal) if within_half_tick(end, nominal, time_base) => nominal,
+            Some(nominal) if within(end, nominal, half_tick) => nominal,
             _ => end,
         };
         Ok(Index {
             time_base,
+            half_tick,
             origin,
             starts,
             keys,
@@ -105,8 +112,7 @@ impl Index {
         if time >= self.duration {
             return None;
         }
-        let half_tick = self.time_base.checked_mul(Rational::new(1, 2).ok()?)?;
-        let limit = time.checked_add(half_tick)?;
+        let limit = time.checked_add(self.half_tick)?;
         let shown = self
             .starts
             .partition_point(|&start| self.time(start).is_ok_and(|t| t <= limit));
@@ -125,19 +131,11 @@ fn ticks_to_time(ticks: i64, time_base: Rational) -> Result<Rational, MediaError
         .ok_or_else(|| unsupported("its timestamps overflow"))
 }
 
-fn within_half_tick(a: Rational, b: Rational, time_base: Rational) -> bool {
-    let Some(difference) = a.checked_sub(b) else {
-        return false;
-    };
-    let difference = if difference < Rational::ZERO {
-        Rational::ZERO.checked_sub(difference)
-    } else {
-        Some(difference)
-    };
-    let half_tick = Rational::new(1, 2)
-        .ok()
-        .and_then(|half| time_base.checked_mul(half));
-    matches!((difference, half_tick), (Some(d), Some(h)) if d <= h)
+/// Whether `a` and `b` differ by at most `tolerance`.
+fn within(a: Rational, b: Rational, tolerance: Rational) -> bool {
+    let (low, high) = if a < b { (a, b) } else { (b, a) };
+    high.checked_sub(low)
+        .is_some_and(|difference| difference <= tolerance)
 }
 
 fn unsupported(reason: &str) -> MediaError {
@@ -220,11 +218,7 @@ impl FrameStream for VideoStream {
     }
 
     fn seek(&mut self, time: Rational) -> Result<(), MediaError> {
-        if time < Rational::ZERO {
-            return Err(MediaError::InvalidRequest {
-                reason: format!("a seek to {time} s is before the first frame"),
-            });
-        }
+        crate::reader::check_seek(time)?;
         let Some((target, key)) = self.index.locate(time) else {
             self.ended = true;
             return Ok(());
@@ -259,6 +253,7 @@ impl FrameStream for VideoStream {
                         width: picture.width,
                         height: picture.height,
                         format: self.request.format,
+                        color: picture.color,
                         data: picture.data,
                     }));
                 }

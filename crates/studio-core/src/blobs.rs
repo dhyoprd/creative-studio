@@ -40,6 +40,7 @@ impl BlobHash {
         Some(BlobHash(bytes))
     }
 
+    /// 64 lowercase hex digits, as blob file names and the wire spell it.
     pub fn to_hex(&self) -> String {
         self.0.iter().map(|b| format!("{b:02x}")).collect()
     }

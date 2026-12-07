@@ -614,6 +614,7 @@
           "type": "integer"
         },
         "width": {
+          "description": "The image size in pixels.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -1624,6 +1625,7 @@
           "type": "integer"
         },
         "width": {
+          "description": "The coded frame size in pixels.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"

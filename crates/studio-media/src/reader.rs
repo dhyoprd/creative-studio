@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use studio_core::{FrameRequest, FrameStream, MediaError, MediaReader, MediaSpec, PixelFormat};
+use studio_core::{
+    FrameRequest, FrameStream, MediaError, MediaReader, MediaSpec, PixelFormat, Rational,
+};
 
 use crate::libav;
 use crate::still::{Still, StillStream};
@@ -25,13 +27,10 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// A reader that decodes video as `decoding` says.
     pub fn new(decoding: Decoding) -> Reader {
         libav::quiet_logging();
         Reader { decoding }
-    }
-
-    pub fn decoding(&self) -> Decoding {
-        self.decoding
     }
 }
 
@@ -74,6 +73,16 @@ fn readable(file: &Path) -> Result<(), MediaError> {
         .map_err(|error| unreadable(error.to_string()))?;
     if metadata.is_dir() {
         return Err(unreadable("it is a folder".to_owned()));
+    }
+    Ok(())
+}
+
+/// Refuses a seek before the first frame, which every stream starts at 0.
+pub(crate) fn check_seek(time: Rational) -> Result<(), MediaError> {
+    if time < Rational::ZERO {
+        return Err(MediaError::InvalidRequest {
+            reason: format!("a seek to {time} s is before the first frame"),
+        });
     }
     Ok(())
 }

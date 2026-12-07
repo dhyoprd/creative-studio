@@ -10,7 +10,8 @@
 use std::path::{Path, PathBuf};
 
 use studio_core::{
-    Frame, FrameRequest, MediaError, MediaKind, MediaReader, MediaSpec, PixelFormat, Rational,
+    ColorMeta, ColorRange, Frame, FrameRequest, MediaError, MediaKind, MediaReader, MediaSpec,
+    PixelFormat, Rational, YuvMatrix,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -374,6 +375,48 @@ pub fn a_jpeg_decodes_close_to_its_source(reader: &dyn MediaReader) {
     );
 }
 
+pub fn every_frame_says_how_its_colours_are_encoded(reader: &dyn MediaReader) {
+    let first = |file: &str, format| {
+        reader
+            .open(&fixture(file), FrameRequest::new(format))
+            .unwrap()
+            .next_frame()
+            .unwrap()
+            .unwrap()
+            .color
+    };
+    let limited = |matrix| ColorMeta {
+        matrix,
+        range: ColorRange::Limited,
+    };
+
+    // NV12 keeps the source's matrix; an untagged source is BT.601.
+    assert_eq!(
+        first("bt709.webm", PixelFormat::Nv12),
+        limited(YuvMatrix::Bt709)
+    );
+    assert_eq!(
+        first(H264.file, PixelFormat::Nv12),
+        limited(YuvMatrix::Bt601)
+    );
+    assert_eq!(
+        first("quadrants.png", PixelFormat::Nv12),
+        limited(YuvMatrix::Bt601)
+    );
+    // RGB is always full range.
+    assert_eq!(
+        first("bt709.webm", PixelFormat::Rgba8),
+        ColorMeta {
+            matrix: YuvMatrix::Bt709,
+            range: ColorRange::Full,
+        }
+    );
+    assert_eq!(
+        first("quadrants.png", PixelFormat::Rgb8).range,
+        ColorRange::Full
+    );
+}
+
 macro_rules! contract_suite {
     ($suite:ident, $reader:expr) => {
         mod $suite {
@@ -422,6 +465,10 @@ macro_rules! contract_suite {
             #[test]
             fn gives_each_consumer_the_format_and_size_it_asks_for() {
                 super::gives_each_consumer_the_format_and_size_it_asks_for(&reader());
+            }
+            #[test]
+            fn every_frame_says_how_its_colours_are_encoded() {
+                super::every_frame_says_how_its_colours_are_encoded(&reader());
             }
             #[test]
             fn a_jpeg_decodes_close_to_its_source() {

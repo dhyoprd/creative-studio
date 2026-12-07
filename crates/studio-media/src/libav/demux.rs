@@ -25,12 +25,9 @@ impl Input {
     /// or that has no video stream, is unsupported.
     pub(crate) fn open(file: &Path) -> Result<Input, MediaError> {
         let unsupported = |reason: String| MediaError::Unsupported { reason };
-        let path = file
-            .to_str()
-            .and_then(|path| CString::new(path).ok())
-            .ok_or_else(|| MediaError::Unreadable {
-                reason: "its path is not valid UTF-8".to_owned(),
-            })?;
+        let path = c_path(file).ok_or_else(|| MediaError::Unreadable {
+            reason: "libav can't take its path".to_owned(),
+        })?;
         let mut ctx = ptr::null_mut();
         // SAFETY: `ctx` is null, so libav allocates the context; `path`
         // outlives the call. On failure libav frees what it allocated.
@@ -156,6 +153,16 @@ impl Drop for Input {
         // SAFETY: `ctx` was opened by avformat_open_input and is closed once.
         unsafe { sys::avformat_close_input(&mut self.ctx) };
     }
+}
+
+/// A path as libav takes it: the raw bytes on Unix, UTF-8 on Windows,
+/// where libav converts it to UTF-16 itself. `None` if it can't be one.
+fn c_path(file: &Path) -> Option<CString> {
+    #[cfg(unix)]
+    let bytes = std::os::unix::ffi::OsStrExt::as_bytes(file.as_os_str()).to_vec();
+    #[cfg(not(unix))]
+    let bytes = file.to_str()?.as_bytes().to_vec();
+    CString::new(bytes).ok()
 }
 
 /// A libav rational as an exact value; `None` for 0/0 and the like.

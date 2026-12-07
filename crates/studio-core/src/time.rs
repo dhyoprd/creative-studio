@@ -19,6 +19,7 @@ pub struct Rational {
 }
 
 impl Rational {
+    /// Zero seconds: the first frame's time.
     pub const ZERO: Rational = Rational { num: 0, den: 1 };
 
     /// `num / den`, reduced. The denominator must be non-zero.
@@ -37,10 +38,12 @@ impl Rational {
         Rational { num: value, den: 1 }
     }
 
+    /// The numerator, carrying the sign.
     pub fn num(self) -> i64 {
         self.num
     }
 
+    /// The denominator, always positive.
     pub fn den(self) -> u32 {
         self.den
     }

@@ -22,8 +22,8 @@ pub use engine::Engine;
 pub use error::Error;
 pub use graph::NodeGraph;
 pub use media::{
-    Frame, FrameRequest, FrameStream, ImageSpec, MediaError, MediaKind, MediaReader, MediaSpec,
-    PixelFormat, VideoSpec,
+    ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError, MediaKind,
+    MediaReader, MediaSpec, PixelFormat, VideoSpec, YuvMatrix,
 };
 pub use model::{EditRate, Format, Project, ProjectId, Revision};
 pub use services::Services;

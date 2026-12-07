@@ -32,3 +32,9 @@ ffmpeg -y -v error -i quadrants.png -q:v 2 -map_metadata -1 -fflags +bitexact qu
 
 # Audio only: not an image or a video.
 ffmpeg -y -v error -f lavfi -i "sine=frequency=440:duration=0.1" -map_metadata -1 -fflags +bitexact tone.wav
+
+# Two frames tagged BT.709, so readers can be checked to pass the matrix on.
+ffmpeg -y -v error -f lavfi -i "$(counter 24 2)" \
+    -c:v libvpx-vp9 -lossless 1 -colorspace bt709 -color_primaries bt709 -color_trc bt709 \
+    -color_range tv -map_metadata -1 -fflags +bitexact \
+    bt709.webm
