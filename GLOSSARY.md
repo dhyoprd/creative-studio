@@ -154,3 +154,17 @@ _Avoid_: driving video, reference clip
 **Motion Transfer**:
 Re-performing a Motion Reference's motion with a Character.
 _Avoid_: Motion Swap, Genjutsu
+
+### Plugins
+
+**Plugin**:
+A third-party package, run in a sandbox, that adds Node types to the studio without recompiling it.
+_Avoid_: extension, add-on, mod
+
+**Shader Node**:
+A Node whose operation is a GPU shader supplied by a Plugin rather than code that runs in the sandbox.
+_Avoid_: shader plugin, post-process (when meaning the Node)
+
+**Permission**:
+Access to one host resource outside the studio's own interfaces, such as a network host, that the user grants a Plugin.
+_Avoid_: capability, grant (when meaning sandbox access)
