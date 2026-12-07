@@ -1,0 +1,21 @@
+[package]
+name = "studio-app"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+studio-core.workspace = true
+studio-ui.workspace = true
+studio-agent.workspace = true
+studio-ml.workspace = true
+studio-3d.workspace = true
+studio-audio.workspace = true
+studio-editing.workspace = true
+studio-vfx.workspace = true
+studio-render.workspace = true
+studio-media.workspace = true
+studio-biz.workspace = true
+studio-wasm.workspace = true
+serde_json.workspace = true

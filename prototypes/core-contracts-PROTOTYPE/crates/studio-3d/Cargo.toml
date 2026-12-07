@@ -1,0 +1,9 @@
+[package]
+name = "studio-3d"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+studio-core.workspace = true

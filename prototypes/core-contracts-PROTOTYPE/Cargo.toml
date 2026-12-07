@@ -1,0 +1,27 @@
+# PROTOTYPE: throwaway spike for wayfinder ticket #11. Never merge to main.
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2021"
+version = "0.0.0"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+blake3 = "1"
+studio-core = { path = "crates/studio-core" }
+studio-ui = { path = "crates/studio-ui" }
+studio-agent = { path = "crates/studio-agent" }
+studio-ml = { path = "crates/studio-ml" }
+studio-3d = { path = "crates/studio-3d" }
+studio-audio = { path = "crates/studio-audio" }
+studio-editing = { path = "crates/studio-editing" }
+studio-vfx = { path = "crates/studio-vfx" }
+studio-render = { path = "crates/studio-render" }
+studio-media = { path = "crates/studio-media" }
+studio-biz = { path = "crates/studio-biz" }
+studio-wasm = { path = "crates/studio-wasm" }

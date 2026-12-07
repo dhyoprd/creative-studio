@@ -1,0 +1,11 @@
+[package]
+name = "studio-ui"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+studio-core.workspace = true
+studio-render.workspace = true
+studio-agent.workspace = true
