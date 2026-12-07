@@ -49,13 +49,17 @@ _Avoid_: workflow, pipeline, Scene Graph
 One operation in a Node Graph.
 _Avoid_: operator, step, task
 
+**Output Node**:
+A Node marked as producing a Shot's deliverable media; its outputs become Assets when a Run yields a Take.
+_Avoid_: sink, final node
+
 **Execution DAG**:
 The immutable, compiled form of a Node Graph that is scheduled and executed.
 _Avoid_: Node Graph (when meaning the compiled form), task graph
 
 **Run**:
-One execution of an Execution DAG; a successful Run of a Shot's graph yields one Take.
-_Avoid_: job, execution, pipeline
+One execution of all or part of an Execution DAG; only a successful Run that completes the Shot's Output Nodes yields a Take.
+_Avoid_: job, execution, pipeline, preview (when meaning a partial Run)
 
 **Job**:
 One unit of work a Node submits to a Provider.
