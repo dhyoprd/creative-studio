@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
+use crate::storyboard::{SceneId, ShotId};
 
 /// One request: a command plus, optionally, the revision its client expects
 /// the target project to be at. A mismatch is refused with
@@ -68,6 +69,62 @@ pub enum Command {
         project: ProjectId,
         script: String,
     },
+    /// Creates an empty Scene at `index` among the Scenes, or after the last.
+    CreateScene {
+        project: ProjectId,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    /// Renames a Scene; a name must not be blank.
+    RenameScene {
+        project: ProjectId,
+        scene: SceneId,
+        name: String,
+    },
+    /// Moves a Scene to `index` among the Scenes, its Shots with it.
+    ReorderScene {
+        project: ProjectId,
+        scene: SceneId,
+        index: u32,
+    },
+    /// Deletes a Scene together with its Shots.
+    DeleteScene {
+        project: ProjectId,
+        scene: SceneId,
+    },
+    /// Creates a Shot owning one empty Node Graph, in `scene` or, without
+    /// one, as an unplaced Shot; at `index` there, or after the last Shot.
+    CreateShot {
+        project: ProjectId,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scene: Option<SceneId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    /// Renames a Shot; a name must not be blank.
+    RenameShot {
+        project: ProjectId,
+        shot: ShotId,
+        name: String,
+    },
+    /// Reorders a Shot within its Scene, or moves it to another Scene or, without `scene`,
+    /// to the unplaced Shots. `index` is its position once moved; without
+    /// one it goes after the last Shot there.
+    MoveShot {
+        project: ProjectId,
+        shot: ShotId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scene: Option<SceneId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    /// Deletes a Shot together with its Node Graph.
+    DeleteShot {
+        project: ProjectId,
+        shot: ShotId,
+    },
     /// Reverts the session's latest mutation that is not already undone.
     Undo {
         project: ProjectId,
@@ -103,6 +160,16 @@ pub enum Reply {
     /// A mutation was applied; the project is now at `revision`.
     Applied {
         revision: Revision,
+    },
+    /// `create_scene` was applied; the project is now at `revision`.
+    SceneCreated {
+        revision: Revision,
+        scene: SceneId,
+    },
+    /// `create_shot` was applied; the project is now at `revision`.
+    ShotCreated {
+        revision: Revision,
+        shot: ShotId,
     },
     Snapshot {
         snapshot: Snapshot,
@@ -142,6 +209,14 @@ pub enum Event {
 #[serde(rename_all = "snake_case")]
 pub enum Mutation {
     SetScript,
+    CreateScene,
+    RenameScene,
+    ReorderScene,
+    DeleteScene,
+    CreateShot,
+    RenameShot,
+    MoveShot,
+    DeleteShot,
     Undo,
     Redo,
 }

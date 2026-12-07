@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::ProtocolVersion;
 use crate::model::{ProjectId, Revision};
+use crate::storyboard::{SceneId, ShotId};
 
 /// Every way a request can fail. The variant name (the `error` tag on the
 /// wire) and [`Error::code`] are stable within a protocol major version:
@@ -79,6 +80,14 @@ pub enum Error {
     #[error("nothing to redo")]
     NothingToRedo,
 
+    /// The project's Storyboard has no Scene with this id.
+    #[error("Scene {scene} does not exist")]
+    SceneNotFound { scene: SceneId },
+
+    /// The project's Storyboard has no Shot with this id.
+    #[error("Shot {shot} does not exist")]
+    ShotNotFound { shot: ShotId },
+
     /// Reading or writing the bundle failed.
     #[error("storage error: {message}")]
     Storage { message: String },
@@ -107,6 +116,8 @@ impl Error {
             Error::NothingToUndo => 1201,
             Error::NothingToRedo => 1202,
             Error::Storage { .. } => 1300,
+            Error::SceneNotFound { .. } => 1400,
+            Error::ShotNotFound { .. } => 1401,
             Error::Internal { .. } => 1900,
         }
     }
@@ -208,6 +219,16 @@ mod tests {
                 },
                 1300,
                 "storage",
+            ),
+            (
+                Error::SceneNotFound { scene: SceneId(1) },
+                1400,
+                "scene_not_found",
+            ),
+            (
+                Error::ShotNotFound { shot: ShotId(1) },
+                1401,
+                "shot_not_found",
             ),
             (
                 Error::Internal {
