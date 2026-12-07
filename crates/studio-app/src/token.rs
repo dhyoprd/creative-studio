@@ -146,7 +146,10 @@ mod tests {
             let starts: Vec<_> = (0..8)
                 .map(|_| scope.spawn(|| AccessToken::load_or_create(&path).unwrap()))
                 .collect();
-            starts.into_iter().map(|start| start.join().unwrap()).collect()
+            starts
+                .into_iter()
+                .map(|start| start.join().unwrap())
+                .collect()
         });
 
         let written = std::fs::read_to_string(&path).unwrap();
