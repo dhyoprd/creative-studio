@@ -1,5 +1,43 @@
 {
   "$defs": {
+    "Asset": {
+      "description": "A durable, content-addressed, user-visible media item in a project.",
+      "properties": {
+        "blob": {
+          "$ref": "#/$defs/BlobHash",
+          "description": "The bytes, by hash. Assets holding the same bytes share one blob."
+        },
+        "id": {
+          "$ref": "#/$defs/AssetId"
+        },
+        "name": {
+          "description": "The imported file's name.",
+          "type": "string"
+        },
+        "spec": {
+          "$ref": "#/$defs/MediaSpec",
+          "description": "What the probe found, including the media kind."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "blob",
+        "spec"
+      ],
+      "type": "object"
+    },
+    "AssetId": {
+      "description": "An Asset's id within its project. Like Scene and Shot ids, never reused.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "BlobHash": {
+      "description": "The BLAKE3 hash of a blob's bytes, as 64 lowercase hex digits.",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
     "ConnectionCommand": {
       "description": "The methods of one connection to a headless engine, as opposed to the\nengine's own [`Command`]s: they set the connection up and choose which\nevents it is sent. In process there is no handshake, and\n[`Engine::subscribe`](crate::Engine::subscribe) takes events directly.",
       "oneOf": [
@@ -436,6 +474,48 @@
           "type": "object"
         },
         {
+          "description": "`import_media` could not read the file: it is missing, a folder, or\nrefused. Nothing was imported.",
+          "properties": {
+            "error": {
+              "const": "media_unreadable",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "path",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`import_media` read the file, but it is not an image or video this\nengine decodes. Nothing was imported.",
+          "properties": {
+            "error": {
+              "const": "media_unsupported",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "path",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Reading or writing the bundle failed.",
           "properties": {
             "error": {
@@ -521,6 +601,62 @@
       ],
       "type": "object"
     },
+    "ImageSpec": {
+      "description": "A still image: one frame, shown at every time.",
+      "properties": {
+        "codec": {
+          "description": "The format's short name, such as `png` or `jpeg`.",
+          "type": "string"
+        },
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "codec"
+      ],
+      "type": "object"
+    },
+    "MediaSpec": {
+      "description": "What a probe found in a media file: its kind and the facts every consumer\nneeds before decoding it.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/VideoSpec",
+          "properties": {
+            "kind": {
+              "const": "video",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ImageSpec",
+          "properties": {
+            "kind": {
+              "const": "image",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Mutation": {
       "description": "The project mutation behind a `changed` event, named as its command's method.",
       "enum": [
@@ -533,6 +669,7 @@
         "rename_shot",
         "move_shot",
         "delete_shot",
+        "import_media",
         "undo",
         "redo"
       ],
@@ -563,8 +700,15 @@
       "type": "object"
     },
     "Project": {
-      "description": "A project's own data. More of the relational spine (Takes, Assets,\nTimeline) joins it in later M1 tickets.",
+      "description": "A project's own data. More of the relational spine (Takes, Timeline)\njoins it in later M1 tickets.",
       "properties": {
+        "assets": {
+          "description": "The imported media, by id.",
+          "items": {
+            "$ref": "#/$defs/Asset"
+          },
+          "type": "array"
+        },
         "edit_rate": {
           "$ref": "#/$defs/EditRate"
         },
@@ -587,7 +731,8 @@
         "script",
         "edit_rate",
         "primary_format",
-        "storyboard"
+        "storyboard",
+        "assets"
       ],
       "type": "object"
     },
@@ -614,6 +759,25 @@
       "required": [
         "major",
         "minor"
+      ],
+      "type": "object"
+    },
+    "Rational": {
+      "description": "An exact fraction, kept in lowest terms with a positive denominator, such\nas a time of 1001/30000 seconds or a frame rate of 30000/1001 per second.",
+      "properties": {
+        "den": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "num": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "num",
+        "den"
       ],
       "type": "object"
     },
@@ -736,6 +900,27 @@
             "reply",
             "revision",
             "shot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`import_media` was applied; the project is now at `revision`.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "reply": {
+              "const": "asset_imported",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "reply",
+            "revision",
+            "asset"
           ],
           "type": "object"
         },
@@ -1183,6 +1368,35 @@
           "type": "object"
         },
         {
+          "description": "Imports the image or video file at `path`, a path on the engine's\nmachine, as an Asset. Its bytes are copied byte-exact into the\nbundle, and an Asset holding the same bytes as another shares its\nblob (ADR-0007, ADR-0015).",
+          "properties": {
+            "method": {
+              "const": "import_media",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "path"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Reverts the session's latest mutation that is not already undone.",
           "properties": {
             "method": {
@@ -1380,6 +1594,48 @@
       "required": [
         "scenes",
         "unplaced"
+      ],
+      "type": "object"
+    },
+    "VideoSpec": {
+      "description": "A video stream, timed exactly. Times count from its first frame, at 0.",
+      "properties": {
+        "codec": {
+          "description": "The codec's short name, such as `h264` or `vp9`.",
+          "type": "string"
+        },
+        "duration": {
+          "$ref": "#/$defs/Rational",
+          "description": "When the last frame stops showing, in seconds."
+        },
+        "frame_rate": {
+          "$ref": "#/$defs/Rational",
+          "description": "Frames per second. A variable-rate stream gives its average."
+        },
+        "frames": {
+          "description": "How many frames the stream holds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "codec",
+        "frame_rate",
+        "frames",
+        "duration"
       ],
       "type": "object"
     }

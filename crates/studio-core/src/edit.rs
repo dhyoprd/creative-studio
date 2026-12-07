@@ -3,6 +3,7 @@
 //! reverts it, which is how undo and redo work for every mutation alike.
 
 use crate::api::Mutation;
+use crate::asset::{Asset, AssetId, Ingested};
 use crate::error::Error;
 use crate::model::{Project, State};
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Slot};
@@ -10,20 +11,45 @@ use crate::storyboard::{Scene, SceneId, Shot, ShotId, Slot};
 /// A project mutation as a client asks for it.
 pub(crate) enum Change {
     SetScript(String),
-    CreateScene { name: String, index: Option<usize> },
-    RenameScene { scene: SceneId, name: String },
-    ReorderScene { scene: SceneId, index: usize },
-    DeleteScene { scene: SceneId },
-    CreateShot { name: String, slot: Slot },
-    RenameShot { shot: ShotId, name: String },
-    MoveShot { shot: ShotId, to: Slot },
-    DeleteShot { shot: ShotId },
+    CreateScene {
+        name: String,
+        index: Option<usize>,
+    },
+    RenameScene {
+        scene: SceneId,
+        name: String,
+    },
+    ReorderScene {
+        scene: SceneId,
+        index: usize,
+    },
+    DeleteScene {
+        scene: SceneId,
+    },
+    CreateShot {
+        name: String,
+        slot: Slot,
+    },
+    RenameShot {
+        shot: ShotId,
+        name: String,
+    },
+    MoveShot {
+        shot: ShotId,
+        to: Slot,
+    },
+    DeleteShot {
+        shot: ShotId,
+    },
+    /// Adds media already ingested into the bundle's blobs as an Asset.
+    ImportMedia(Ingested),
 }
 
 /// An id a change handed out.
 pub(crate) enum NewId {
     Scene(SceneId),
     Shot(ShotId),
+    Asset(AssetId),
 }
 
 impl Change {
@@ -39,6 +65,7 @@ impl Change {
             Change::RenameShot { .. } => Mutation::RenameShot,
             Change::MoveShot { .. } => Mutation::MoveShot,
             Change::DeleteShot { .. } => Mutation::DeleteShot,
+            Change::ImportMedia(_) => Mutation::ImportMedia,
         }
     }
 
@@ -62,6 +89,16 @@ impl Change {
             Change::RenameShot { shot, name } => (Edit::RenameShot { shot, name }, None),
             Change::MoveShot { shot, to } => (Edit::MoveShot { shot, to }, None),
             Change::DeleteShot { shot } => (Edit::RemoveShot { shot }, None),
+            Change::ImportMedia(Ingested { name, blob, spec }) => {
+                let id = state.next_ids.asset();
+                let asset = Asset {
+                    id,
+                    name,
+                    blob,
+                    spec,
+                };
+                (Edit::InsertAsset { asset }, Some(NewId::Asset(id)))
+            }
         }
     }
 }
@@ -78,6 +115,8 @@ pub(crate) enum Edit {
     RemoveShot { shot: ShotId },
     RenameShot { shot: ShotId, name: String },
     MoveShot { shot: ShotId, to: Slot },
+    InsertAsset { asset: Asset },
+    RemoveAsset { asset: AssetId },
 }
 
 impl Edit {
@@ -126,6 +165,30 @@ impl Edit {
                 shot,
                 to: storyboard.move_shot(shot, to)?,
             },
+            Edit::InsertAsset { asset } => {
+                let id = asset.id;
+                let assets = &mut project.assets;
+                let index = assets.partition_point(|a| a.id < id);
+                if assets.get(index).is_some_and(|a| a.id == id) {
+                    return Err(Error::Internal {
+                        message: format!("Asset {id} already exists"),
+                    });
+                }
+                assets.insert(index, asset);
+                Edit::RemoveAsset { asset: id }
+            }
+            Edit::RemoveAsset { asset } => {
+                let assets = &mut project.assets;
+                let index = assets
+                    .iter()
+                    .position(|a| a.id == asset)
+                    .ok_or(Error::Internal {
+                        message: format!("Asset {asset} does not exist"),
+                    })?;
+                Edit::InsertAsset {
+                    asset: assets.remove(index),
+                }
+            }
         })
     }
 }

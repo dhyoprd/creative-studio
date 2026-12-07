@@ -6,5 +6,9 @@
 )]
 pub mod libav;
 mod license;
+mod reader;
+mod still;
+mod video;
 
 pub use license::{License, LicenseKind};
+pub use reader::{Decoding, Reader};

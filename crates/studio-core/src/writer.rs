@@ -1,19 +1,27 @@
 //! Each open project's single writer (ADR-0008): one thread that owns the
 //! project's bundle and state and applies its requests one at a time.
 
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
 use crate::api::{Event, Mutation, Reply, Snapshot};
+use crate::asset;
 use crate::bundle::Bundle;
 use crate::edit::{Change, Edit, NewId};
 use crate::error::Error;
 use crate::events::EventBus;
+use crate::media::MediaReader;
 use crate::model::{ProjectId, Revision, State};
 
 /// What a project's writer can be asked to do.
 pub(crate) enum ProjectOp {
     Change(Change),
+    /// Ingests the file at the path, then applies [`Change::ImportMedia`].
+    /// The copy runs on the writer, so the project's other requests wait
+    /// for it.
+    ImportMedia(PathBuf),
     Undo,
     Redo,
     Snapshot,
@@ -45,6 +53,7 @@ impl WriterHandle {
         state: State,
         revision: Revision,
         events: EventBus,
+        media: Arc<dyn MediaReader>,
     ) -> std::io::Result<WriterHandle> {
         let name = state.project.name.clone();
         let (sender, inbox) = mpsc::channel();
@@ -55,6 +64,7 @@ impl WriterHandle {
             revision,
             history: History::default(),
             events,
+            media,
         };
         let thread = std::thread::Builder::new()
             .name(format!("studio-writer-{id}"))
@@ -114,6 +124,7 @@ struct Writer {
     revision: Revision,
     history: History,
     events: EventBus,
+    media: Arc<dyn MediaReader>,
 }
 
 impl Writer {
@@ -142,6 +153,10 @@ impl Writer {
                 },
             }),
             ProjectOp::Change(change) => self.change(change),
+            ProjectOp::ImportMedia(path) => {
+                let ingested = asset::ingest(self.bundle.blobs(), &*self.media, &path)?;
+                self.change(Change::ImportMedia(ingested))
+            }
             ProjectOp::Undo => self.step(Direction::Undo),
             ProjectOp::Redo => self.step(Direction::Redo),
         }
@@ -159,6 +174,7 @@ impl Writer {
             None => Reply::Applied { revision },
             Some(NewId::Scene(scene)) => Reply::SceneCreated { revision, scene },
             Some(NewId::Shot(shot)) => Reply::ShotCreated { revision, shot },
+            Some(NewId::Asset(asset)) => Reply::AssetImported { revision, asset },
         })
     }
 

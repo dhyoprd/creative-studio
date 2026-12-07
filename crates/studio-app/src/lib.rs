@@ -12,13 +12,18 @@ mod token;
 
 pub use config::{AppConfig, DEFAULT_PORT, Launch, ServerConfig};
 
+use std::sync::Arc;
+
 use studio_core::{Engine, Services};
+use studio_media::{Decoding, Reader};
 
 /// Builds the engine's `Services` from engine implementations of the core traits.
 pub fn build_services(config: &AppConfig) -> std::io::Result<Services> {
     std::fs::create_dir_all(&config.cache_dir)?;
     Ok(Services {
         cache_dir: config.cache_dir.clone(),
+        // M1 decodes in software only (ADR-0013).
+        media_reader: Arc::new(Reader::new(Decoding::Software)),
     })
 }
 

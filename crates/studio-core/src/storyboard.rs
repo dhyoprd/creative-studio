@@ -94,59 +94,6 @@ pub(crate) struct Slot {
     pub(crate) index: Option<usize>,
 }
 
-/// The next ids a project hands out. They only grow, and are stored with the
-/// project so that they survive closing and reopening it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct NextIds {
-    pub(crate) scene: SceneId,
-    pub(crate) shot: ShotId,
-}
-
-impl NextIds {
-    /// A new project's first ids.
-    pub(crate) const FIRST: NextIds = NextIds {
-        scene: SceneId(1),
-        shot: ShotId(1),
-    };
-
-    /// Hands out the next Scene id.
-    pub(crate) fn scene(&mut self) -> SceneId {
-        let id = self.scene;
-        self.scene = SceneId(id.0 + 1);
-        id
-    }
-
-    /// Hands out the next Shot id.
-    pub(crate) fn shot(&mut self) -> ShotId {
-        let id = self.shot;
-        self.shot = ShotId(id.0 + 1);
-        id
-    }
-}
-
-impl NextIds {
-    /// These ids, raised where needed past every id `storyboard` uses.
-    pub(crate) fn past(self, storyboard: &Storyboard) -> NextIds {
-        let past = |next: u64, used: u64| next.max(used + 1);
-        let scene = storyboard
-            .scenes
-            .iter()
-            .map(|s| s.id.0)
-            .fold(self.scene.0, past);
-        let shot = storyboard
-            .scenes
-            .iter()
-            .flat_map(|scene| &scene.shots)
-            .chain(&storyboard.unplaced)
-            .map(|s| s.id.0)
-            .fold(self.shot.0, past);
-        NextIds {
-            scene: SceneId(scene),
-            shot: ShotId(shot),
-        }
-    }
-}
-
 impl Storyboard {
     /// Inserts `scene` at `index`, or after the last Scene.
     pub(crate) fn insert_scene(&mut self, scene: Scene, index: Option<usize>) -> Result<(), Error> {
@@ -353,24 +300,5 @@ mod tests {
 
         assert!(matches!(refused, Err(Error::InvalidArgument { .. })));
         assert_eq!(order(&storyboard), [1, 2, 3]);
-    }
-
-    #[test]
-    fn ids_past_a_storyboard_skip_every_id_it_uses() {
-        let storyboard = three_shots();
-        let behind = NextIds::FIRST;
-        let ahead = NextIds {
-            scene: SceneId(7),
-            shot: ShotId(9),
-        };
-
-        assert_eq!(
-            behind.past(&storyboard),
-            NextIds {
-                scene: SceneId(2),
-                shot: ShotId(4)
-            }
-        );
-        assert_eq!(ahead.past(&storyboard), ahead);
     }
 }

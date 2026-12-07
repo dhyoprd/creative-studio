@@ -88,6 +88,16 @@ pub enum Error {
     #[error("Shot {shot} does not exist")]
     ShotNotFound { shot: ShotId },
 
+    /// `import_media` could not read the file: it is missing, a folder, or
+    /// refused. Nothing was imported.
+    #[error("cannot import {}: {reason}", path.display())]
+    MediaUnreadable { path: PathBuf, reason: String },
+
+    /// `import_media` read the file, but it is not an image or video this
+    /// engine decodes. Nothing was imported.
+    #[error("cannot import {}: it is not a supported image or video: {reason}", path.display())]
+    MediaUnsupported { path: PathBuf, reason: String },
+
     /// Reading or writing the bundle failed.
     #[error("storage error: {message}")]
     Storage { message: String },
@@ -118,6 +128,8 @@ impl Error {
             Error::Storage { .. } => 1300,
             Error::SceneNotFound { .. } => 1400,
             Error::ShotNotFound { .. } => 1401,
+            Error::MediaUnreadable { .. } => 1500,
+            Error::MediaUnsupported { .. } => 1501,
             Error::Internal { .. } => 1900,
         }
     }
@@ -190,7 +202,7 @@ mod tests {
             ),
             (
                 Error::ProjectAlreadyOpen {
-                    path,
+                    path: path.clone(),
                     project: ProjectId(1),
                 },
                 1104,
@@ -229,6 +241,22 @@ mod tests {
                 Error::ShotNotFound { shot: ShotId(1) },
                 1401,
                 "shot_not_found",
+            ),
+            (
+                Error::MediaUnreadable {
+                    path: path.clone(),
+                    reason: String::new(),
+                },
+                1500,
+                "media_unreadable",
+            ),
+            (
+                Error::MediaUnsupported {
+                    path,
+                    reason: String::new(),
+                },
+                1501,
+                "media_unsupported",
             ),
             (
                 Error::Internal {

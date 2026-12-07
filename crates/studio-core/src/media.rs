@@ -1,0 +1,184 @@
+//! Media by reference (ADR-0015): what a probe says about a media file, the
+//! Frames a reader yields, and the [`MediaReader`] seam that `studio-media`
+//! implements and `studio-app` injects (ADR-0018). Core never decodes.
+
+use std::path::Path;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::time::Rational;
+
+/// What kind of media an Asset holds. Audio, image sequences and 3D join
+/// with their milestones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    Video,
+    Image,
+}
+
+/// What a probe found in a media file: its kind and the facts every consumer
+/// needs before decoding it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MediaSpec {
+    Video(VideoSpec),
+    Image(ImageSpec),
+}
+
+impl MediaSpec {
+    pub fn kind(&self) -> MediaKind {
+        match self {
+            MediaSpec::Video(_) => MediaKind::Video,
+            MediaSpec::Image(_) => MediaKind::Image,
+        }
+    }
+
+    /// The coded frame size in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        match self {
+            MediaSpec::Video(video) => (video.width, video.height),
+            MediaSpec::Image(image) => (image.width, image.height),
+        }
+    }
+}
+
+/// A video stream, timed exactly. Times count from its first frame, at 0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VideoSpec {
+    pub width: u32,
+    pub height: u32,
+    /// The codec's short name, such as `h264` or `vp9`.
+    pub codec: String,
+    /// Frames per second. A variable-rate stream gives its average.
+    pub frame_rate: Rational,
+    /// How many frames the stream holds.
+    pub frames: u64,
+    /// When the last frame stops showing, in seconds.
+    pub duration: Rational,
+}
+
+/// A still image: one frame, shown at every time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ImageSpec {
+    pub width: u32,
+    pub height: u32,
+    /// The format's short name, such as `png` or `jpeg`.
+    pub codec: String,
+}
+
+/// The pixel layout a consumer asks a reader for (ADR-0015: the consumer
+/// chooses). Every layout is 8 bits per sample, rows tightly packed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PixelFormat {
+    /// R, G, B, A per pixel.
+    Rgba8,
+    /// R, G, B per pixel.
+    Rgb8,
+    /// A full-size luma plane, then one half-size plane of interleaved U, V
+    /// samples, in the limited-range BT.601 or BT.709 matrix of the source.
+    Nv12,
+}
+
+impl PixelFormat {
+    /// The bytes of one `width`×`height` frame in this layout.
+    pub fn frame_len(self, width: u32, height: u32) -> usize {
+        let (w, h) = (width as usize, height as usize);
+        match self {
+            PixelFormat::Rgba8 => w * h * 4,
+            PixelFormat::Rgb8 => w * h * 3,
+            PixelFormat::Nv12 => w * h + 2 * w.div_ceil(2) * h.div_ceil(2),
+        }
+    }
+}
+
+/// How a consumer wants its Frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameRequest {
+    pub format: PixelFormat,
+    /// Frames larger than this (width, height) are scaled down to fit,
+    /// keeping their aspect ratio. `None` keeps the coded size.
+    pub max_size: Option<(u32, u32)>,
+}
+
+impl FrameRequest {
+    /// Frames at their coded size in `format`.
+    pub fn new(format: PixelFormat) -> FrameRequest {
+        FrameRequest {
+            format,
+            max_size: None,
+        }
+    }
+}
+
+/// One decoded picture in host memory. The Tensor Bus handle (ADR-0009)
+/// replaces `data` when device frames arrive.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Frame {
+    /// When it starts showing, in seconds from the media's first frame.
+    pub pts: Rational,
+    pub width: u32,
+    pub height: u32,
+    pub format: PixelFormat,
+    /// [`PixelFormat::frame_len`] bytes in `format`'s layout.
+    pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for Frame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Frame")
+            .field("pts", &self.pts)
+            .field("size", &(self.width, self.height))
+            .field("format", &self.format)
+            .field("bytes", &self.data.len())
+            .finish()
+    }
+}
+
+/// Why a reader could not probe, open or decode media.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MediaError {
+    /// The file can't be read at all: it is missing, a folder, or refused.
+    #[error("cannot read it: {reason}")]
+    Unreadable { reason: String },
+    /// The bytes are not an image or video this engine decodes.
+    #[error("it is not a supported image or video: {reason}")]
+    Unsupported { reason: String },
+    /// The media opened but a frame could not be decoded.
+    #[error("cannot decode it: {reason}")]
+    Decode { reason: String },
+    /// The consumer asked for something the media can't give, such as a
+    /// time before its first frame.
+    #[error("invalid request: {reason}")]
+    InvalidRequest { reason: String },
+}
+
+/// Decodes media files (ADR-0015). Only `studio-media` implements it, and
+/// `studio-app` injects it through [`Services`](crate::Services). Core
+/// resolves an Asset's blob to the file a reader is given.
+pub trait MediaReader: Send + Sync {
+    /// Reads enough of `file` to say what it is. Fails with
+    /// [`MediaError::Unsupported`] for anything that isn't an image or a
+    /// video, and [`MediaError::Unreadable`] if the file can't be read.
+    fn probe(&self, file: &Path) -> Result<MediaSpec, MediaError>;
+
+    /// Opens `file` as a stream of Frames in the requested layout and size,
+    /// positioned at its first frame.
+    fn open(&self, file: &Path, request: FrameRequest) -> Result<Box<dyn FrameStream>, MediaError>;
+}
+
+/// An open media file's Frames, in presentation order.
+pub trait FrameStream: Send {
+    /// What the opened file is.
+    fn spec(&self) -> &MediaSpec;
+
+    /// Positions the stream at the frame showing at `time`: the last frame
+    /// that starts at or before it. Past the last frame's end, the stream
+    /// is at its end. A still shows its one frame at every time. A time
+    /// before 0 is an [`MediaError::InvalidRequest`].
+    fn seek(&mut self, time: Rational) -> Result<(), MediaError>;
+
+    /// The next Frame, or `None` at the end of the stream.
+    fn next_frame(&mut self) -> Result<Option<Frame>, MediaError>;
+}

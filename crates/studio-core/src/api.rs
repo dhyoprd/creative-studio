@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::asset::AssetId;
 use crate::error::Error;
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::storyboard::{SceneId, ShotId};
@@ -125,6 +126,14 @@ pub enum Command {
         project: ProjectId,
         shot: ShotId,
     },
+    /// Imports the image or video file at `path`, a path on the engine's
+    /// machine, as an Asset. Its bytes are copied byte-exact into the
+    /// bundle, and an Asset holding the same bytes as another shares its
+    /// blob (ADR-0007, ADR-0015).
+    ImportMedia {
+        project: ProjectId,
+        path: PathBuf,
+    },
     /// Reverts the session's latest mutation that is not already undone.
     Undo {
         project: ProjectId,
@@ -170,6 +179,11 @@ pub enum Reply {
     ShotCreated {
         revision: Revision,
         shot: ShotId,
+    },
+    /// `import_media` was applied; the project is now at `revision`.
+    AssetImported {
+        revision: Revision,
+        asset: AssetId,
     },
     Snapshot {
         snapshot: Snapshot,
@@ -217,6 +231,7 @@ pub enum Mutation {
     RenameShot,
     MoveShot,
     DeleteShot,
+    ImportMedia,
     Undo,
     Redo,
 }
