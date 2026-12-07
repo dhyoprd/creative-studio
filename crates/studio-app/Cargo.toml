@@ -24,3 +24,7 @@ studio-biz.workspace = true
 studio-wasm.workspace = true
 studio-agent.workspace = true
 studio-ui.workspace = true
+
+[dev-dependencies]
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+tempfile = "3.27.0"

@@ -54,6 +54,7 @@ jobs:
         run: cargo build --workspace --all-targets --frozen
 
       # Includes the ADR-0003 tier gate (tools/tier-gate/tests/workspace.rs).
+      # Includes the wire-schema drift check (crates/studio-core/tests/schema.rs).
       - name: Test
         run: cargo test --workspace --frozen
 

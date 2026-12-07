@@ -1,0 +1,250 @@
+//! The studio engine's in-process entry to the Command/Event API (ADR-0002).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use crate::api::{Command, Event, OpenProject, Reply, Request};
+use crate::bundle::Bundle;
+use crate::error::Error;
+use crate::events::EventBus;
+use crate::model::{EditRate, Format, Project, ProjectId, Revision};
+use crate::services::Services;
+use crate::writer::{ProjectOp, WriterHandle};
+
+/// The studio engine: the open projects of one session and their writers.
+/// The in-process client of the Command/Event API; clones share one engine.
+#[derive(Clone)]
+pub struct Engine {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    services: Services,
+    events: EventBus,
+    /// Serialises session commands, so opening and closing (which touch the
+    /// disk) never interleave, while `projects` is held only for map lookups
+    /// and project requests never wait on another project's disk work.
+    session: Mutex<()>,
+    projects: Mutex<BTreeMap<ProjectId, OpenBundle>>,
+    next_project: AtomicU64,
+}
+
+struct OpenBundle {
+    bundle: PathBuf,
+    /// The bundle's canonical path, which identifies it however it was named.
+    identity: PathBuf,
+    writer: WriterHandle,
+}
+
+impl Engine {
+    pub fn new(services: Services) -> Engine {
+        Engine {
+            inner: Arc::new(Inner {
+                services,
+                events: EventBus::default(),
+                session: Mutex::new(()),
+                projects: Mutex::new(BTreeMap::new()),
+                next_project: AtomicU64::new(1),
+            }),
+        }
+    }
+
+    /// What the composition root injected, for the engine's executors.
+    pub fn services(&self) -> &Services {
+        &self.inner.services
+    }
+
+    /// Every event from now on, for every project, in the order each
+    /// project's writer applied them. A reply is sent only after its events.
+    pub fn subscribe(&self) -> Receiver<Event> {
+        self.inner.events.subscribe()
+    }
+
+    /// Applies one request and returns its reply.
+    pub fn request(&self, request: Request) -> Result<Reply, Error> {
+        let Request {
+            expect_revision: expect,
+            command,
+        } = request;
+        match command {
+            Command::CreateProject {
+                path,
+                name,
+                script,
+                edit_rate,
+                primary_format,
+            } => self.session(expect, |inner| {
+                inner.create(&path, name, script, edit_rate, primary_format)
+            }),
+            Command::OpenProject { path } => self.session(expect, |inner| inner.open(path)),
+            Command::CloseProject { project } => self.session(expect, |inner| inner.close(project)),
+            Command::ListOpenProjects => self.session(expect, |inner| Ok(inner.list())),
+            Command::SetScript { project, script } => {
+                self.to_writer(project, expect, ProjectOp::SetScript(script))
+            }
+            Command::Undo { project } => self.to_writer(project, expect, ProjectOp::Undo),
+            Command::Redo { project } => self.to_writer(project, expect, ProjectOp::Redo),
+            Command::Snapshot { project } => self.to_writer(project, expect, ProjectOp::Snapshot),
+        }
+    }
+
+    /// Runs a session command under the session lock.
+    fn session(
+        &self,
+        expect: Option<Revision>,
+        command: impl FnOnce(&Inner) -> Result<Reply, Error>,
+    ) -> Result<Reply, Error> {
+        if expect.is_some() {
+            return Err(Error::InvalidRequest {
+                reason: "session commands bump no revision, so they can't expect one".to_owned(),
+            });
+        }
+        let _session = lock(&self.inner.session);
+        command(&self.inner)
+    }
+
+    /// Hands a project request to that project's single writer.
+    fn to_writer(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        op: ProjectOp,
+    ) -> Result<Reply, Error> {
+        let writer = self
+            .inner
+            .projects()
+            .get(&project)
+            .map(|open| open.writer.client())
+            .ok_or(Error::ProjectNotOpen { project })?;
+        writer.request(expect, op)
+    }
+
+    /// Closes every open project, applying the requests already sent to each.
+    pub fn shutdown(&self) {
+        let _session = lock(&self.inner.session);
+        self.inner.close_all();
+    }
+}
+
+/// Locks a mutex whose data no panic can leave half-changed: every update to
+/// the guarded map is a single insert, remove or take.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// Session commands. Each runs holding the session lock.
+impl Inner {
+    fn projects(&self) -> MutexGuard<'_, BTreeMap<ProjectId, OpenBundle>> {
+        lock(&self.projects)
+    }
+
+    fn create(
+        &self,
+        dir: &Path,
+        name: String,
+        script: String,
+        edit_rate: EditRate,
+        primary_format: Format,
+    ) -> Result<Reply, Error> {
+        let project = Project {
+            name,
+            script,
+            edit_rate,
+            primary_format,
+        };
+        let bundle = Bundle::create(dir, &project)?;
+        let identity = identity(bundle.path())?;
+        self.register(identity, bundle, project, Revision::INITIAL)
+    }
+
+    fn open(&self, path: PathBuf) -> Result<Reply, Error> {
+        let identity = identity(&path)?;
+        let already_open = self
+            .projects()
+            .iter()
+            .find(|(_, open)| open.identity == identity)
+            .map(|(id, _)| *id);
+        if let Some(project) = already_open {
+            return Err(Error::ProjectAlreadyOpen { path, project });
+        }
+        let (bundle, project, revision) = Bundle::open(&path)?;
+        self.register(identity, bundle, project, revision)
+    }
+
+    /// Returns once the writer has applied every earlier request and the
+    /// bundle is closed on disk, so the bundle can be reopened at once.
+    fn close(&self, project: ProjectId) -> Result<Reply, Error> {
+        let open = self
+            .projects()
+            .remove(&project)
+            .ok_or(Error::ProjectNotOpen { project })?;
+        open.writer.close();
+        Ok(Reply::Closed { project })
+    }
+
+    fn list(&self) -> Reply {
+        Reply::OpenProjects {
+            projects: self
+                .projects()
+                .iter()
+                .map(|(id, open)| OpenProject {
+                    project: *id,
+                    name: open.writer.name().to_owned(),
+                    bundle: open.bundle.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    fn register(
+        &self,
+        identity: PathBuf,
+        bundle: Bundle,
+        project: Project,
+        revision: Revision,
+    ) -> Result<Reply, Error> {
+        let id = ProjectId(self.next_project.fetch_add(1, Ordering::Relaxed));
+        let path = bundle.path().to_owned();
+        let writer = WriterHandle::spawn(id, bundle, project, revision, self.events.clone())
+            .map_err(|error| Error::Internal {
+                message: format!("cannot start the project's writer: {error}"),
+            })?;
+        self.projects().insert(
+            id,
+            OpenBundle {
+                bundle: path.clone(),
+                identity,
+                writer,
+            },
+        );
+        Ok(Reply::Opened {
+            project: id,
+            bundle: path,
+            revision,
+        })
+    }
+
+    fn close_all(&self) {
+        let open = std::mem::take(&mut *self.projects());
+        for open in open.into_values() {
+            open.writer.close();
+        }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.close_all();
+    }
+}
+
+/// The canonical form of a bundle path, or why it can't be a bundle.
+fn identity(path: &Path) -> Result<PathBuf, Error> {
+    std::fs::canonicalize(path).map_err(|error| Error::NotAProject {
+        path: path.to_owned(),
+        reason: error.to_string(),
+    })
+}
