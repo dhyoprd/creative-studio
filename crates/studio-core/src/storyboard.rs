@@ -109,16 +109,41 @@ impl NextIds {
         shot: ShotId(1),
     };
 
+    /// Hands out the next Scene id.
     pub(crate) fn scene(&mut self) -> SceneId {
         let id = self.scene;
         self.scene = SceneId(id.0 + 1);
         id
     }
 
+    /// Hands out the next Shot id.
     pub(crate) fn shot(&mut self) -> ShotId {
         let id = self.shot;
         self.shot = ShotId(id.0 + 1);
         id
+    }
+}
+
+impl NextIds {
+    /// These ids, raised where needed past every id `storyboard` uses.
+    pub(crate) fn past(self, storyboard: &Storyboard) -> NextIds {
+        let past = |next: u64, used: u64| next.max(used + 1);
+        let scene = storyboard
+            .scenes
+            .iter()
+            .map(|s| s.id.0)
+            .fold(self.scene.0, past);
+        let shot = storyboard
+            .scenes
+            .iter()
+            .flat_map(|scene| &scene.shots)
+            .chain(&storyboard.unplaced)
+            .map(|s| s.id.0)
+            .fold(self.shot.0, past);
+        NextIds {
+            scene: SceneId(scene),
+            shot: ShotId(shot),
+        }
     }
 }
 
@@ -260,6 +285,7 @@ fn insertion(index: Option<usize>, len: usize, kind: &str) -> Result<usize, Erro
     }
 }
 
+/// The error for a position past `last`.
 fn out_of_range(kind: &str, index: usize, last: usize) -> Error {
     Error::InvalidArgument {
         reason: format!("{kind} position {index} is out of range: the last position is {last}"),
@@ -330,14 +356,21 @@ mod tests {
     }
 
     #[test]
-    fn ids_are_handed_out_in_order_and_never_twice() {
-        let mut ids = NextIds::FIRST;
+    fn ids_past_a_storyboard_skip_every_id_it_uses() {
+        let storyboard = three_shots();
+        let behind = NextIds::FIRST;
+        let ahead = NextIds {
+            scene: SceneId(7),
+            shot: ShotId(9),
+        };
 
-        let scenes = [ids.scene(), ids.scene()];
-        let shot = ids.shot();
-
-        assert_eq!(scenes, [SceneId(1), SceneId(2)]);
-        assert_eq!(shot, ShotId(1));
-        assert_eq!(ids.scene(), SceneId(3));
+        assert_eq!(
+            behind.past(&storyboard),
+            NextIds {
+                scene: SceneId(2),
+                shot: ShotId(4)
+            }
+        );
+        assert_eq!(ahead.past(&storyboard), ahead);
     }
 }

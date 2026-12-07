@@ -733,6 +733,7 @@
           "type": "object"
         },
         {
+          "description": "Renames a Scene; a name must not be blank.",
           "properties": {
             "method": {
               "const": "rename_scene",
@@ -876,6 +877,7 @@
           "type": "object"
         },
         {
+          "description": "Renames a Shot; a name must not be blank.",
           "properties": {
             "method": {
               "const": "rename_shot",
@@ -908,7 +910,7 @@
           "type": "object"
         },
         {
-          "description": "Moves a Shot within its Scene, to another Scene or, without `scene`,\nto the unplaced Shots. `index` is its position once moved; without\none it goes after the last Shot there.",
+          "description": "Reorders a Shot within its Scene, or moves it to another Scene or, without `scene`,\nto the unplaced Shots. `index` is its position once moved; without\none it goes after the last Shot there.",
           "properties": {
             "method": {
               "const": "move_shot",
@@ -955,6 +957,7 @@
           "type": "object"
         },
         {
+          "description": "Deletes a Shot together with its Node Graph.",
           "properties": {
             "method": {
               "const": "delete_shot",

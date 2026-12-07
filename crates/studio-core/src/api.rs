@@ -75,6 +75,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<u32>,
     },
+    /// Renames a Scene; a name must not be blank.
     RenameScene {
         project: ProjectId,
         scene: SceneId,
@@ -101,12 +102,13 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<u32>,
     },
+    /// Renames a Shot; a name must not be blank.
     RenameShot {
         project: ProjectId,
         shot: ShotId,
         name: String,
     },
-    /// Moves a Shot within its Scene, to another Scene or, without `scene`,
+    /// Reorders a Shot within its Scene, or moves it to another Scene or, without `scene`,
     /// to the unplaced Shots. `index` is its position once moved; without
     /// one it goes after the last Shot there.
     MoveShot {
@@ -117,6 +119,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<u32>,
     },
+    /// Deletes a Shot together with its Node Graph.
     DeleteShot {
         project: ProjectId,
         shot: ShotId,

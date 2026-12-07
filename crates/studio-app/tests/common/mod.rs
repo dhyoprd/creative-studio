@@ -172,6 +172,7 @@ impl TestRoot {
         applied(self.send(command))
     }
 
+    /// The project's Storyboard at its current revision.
     pub fn storyboard(&self, project: ProjectId) -> Storyboard {
         self.snapshot(project).project.storyboard
     }

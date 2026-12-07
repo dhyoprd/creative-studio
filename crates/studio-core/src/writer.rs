@@ -222,6 +222,7 @@ impl History {
         })
     }
 
+    /// Drops the edit [`History::peek`] returned, once it has been applied.
     fn pop(&mut self, direction: Direction) {
         self.stack(direction).pop();
     }

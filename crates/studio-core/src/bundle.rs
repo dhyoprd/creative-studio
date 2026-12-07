@@ -50,7 +50,9 @@ const MIGRATIONS: &[&str] = &[
         name TEXT NOT NULL,
         node_graph TEXT NOT NULL,
         UNIQUE (scene, position)
-     );",
+     );
+     -- NULLs are distinct in UNIQUE, so the unplaced Shots need their own.
+     CREATE UNIQUE INDEX unplaced_shot_position ON shot (position) WHERE scene IS NULL;",
 ];
 
 /// An open bundle. It holds SQLite's exclusive lock until dropped, so no
@@ -84,6 +86,7 @@ impl Bundle {
         std::fs::create_dir(path.join(BLOBS)).map_err(Error::storage)?;
         let mut conn = Connection::open(path.join(DATABASE)).map_err(Error::storage)?;
         lock(&conn, path)?;
+        enforce_foreign_keys(&conn)?;
         conn.pragma_update(None, "application_id", APPLICATION_ID)
             .map_err(Error::storage)?;
         migrate(&mut conn, MIGRATIONS, path)?;
@@ -124,6 +127,7 @@ impl Bundle {
         )
         .map_err(Error::storage)?;
         lock(&conn, path)?;
+        enforce_foreign_keys(&conn)?;
         let application_id: i32 = conn
             .pragma_query_value(None, "application_id", |row| row.get(0))
             .map_err(|error| opening(error, path))?;
@@ -172,7 +176,7 @@ impl Bundle {
                     rusqlite::Error::QueryReturnedNoRows => {
                         self.damaged("it has no project row".to_owned())
                     }
-                    _ => self.reading("project row", error),
+                    _ => self.reading("a damaged project row", error),
                 })?;
         let invalid = |error: Error| self.damaged(format!("its project row is damaged: {error}"));
         let project = Project {
@@ -182,13 +186,13 @@ impl Bundle {
             primary_format: Format::new(width, height).map_err(invalid)?,
             storyboard: self.load_storyboard()?,
         };
-        let state = State {
-            project,
-            next_ids: NextIds {
-                scene: SceneId(next_scene),
-                shot: ShotId(next_shot),
-            },
+        let stored_ids = NextIds {
+            scene: SceneId(next_scene),
+            shot: ShotId(next_shot),
         };
+        // Never trust a counter behind the ids already in use.
+        let next_ids = stored_ids.past(&project.storyboard);
+        let state = State { project, next_ids };
         Ok((state, Revision(revision)))
     }
 
@@ -207,7 +211,7 @@ impl Bundle {
         for scene in rows {
             storyboard
                 .scenes
-                .push(scene.map_err(|error| self.reading("Scenes", error))?);
+                .push(scene.map_err(|error| self.reading("damaged Scene rows", error))?);
         }
         let mut shots = self
             .conn
@@ -227,7 +231,8 @@ impl Bundle {
             })
             .map_err(Error::storage)?;
         for row in rows {
-            let (id, scene, name, graph) = row.map_err(|error| self.reading("Shots", error))?;
+            let (id, scene, name, graph) =
+                row.map_err(|error| self.reading("damaged Shot rows", error))?;
             let graph: NodeGraph = serde_json::from_str(&graph).map_err(|error| {
                 self.damaged(format!("the Node Graph of Shot {id} is damaged: {error}"))
             })?;
@@ -249,6 +254,7 @@ impl Bundle {
         Ok(storyboard)
     }
 
+    /// The error for a bundle damaged outside the engine.
     fn damaged(&self, reason: String) -> Error {
         Error::NotAProject {
             path: self.path.clone(),
@@ -256,14 +262,14 @@ impl Bundle {
         }
     }
 
-    /// What an error reading `what` means: a value SQLite can't convert is
-    /// damage, anything else a storage failure.
-    fn reading(&self, what: &str, error: rusqlite::Error) -> Error {
+    /// What an error reading `rows` (such as "a damaged project row") means:
+    /// a value SQLite can't convert is damage, anything else a storage failure.
+    fn reading(&self, rows: &str, error: rusqlite::Error) -> Error {
         match error {
             rusqlite::Error::FromSqlConversionFailure(..)
             | rusqlite::Error::IntegralValueOutOfRange(..)
             | rusqlite::Error::InvalidColumnType(..) => {
-                self.damaged(format!("its {what} are damaged: {error}"))
+                self.damaged(format!("it has {rows}: {error}"))
             }
             _ => Error::storage(error),
         }
@@ -299,7 +305,10 @@ impl Bundle {
                 .map_err(Error::storage)?;
             let mut insert_shots = |scene: Option<SceneId>, shots: &[Shot]| {
                 for (position, shot) in shots.iter().enumerate() {
-                    let graph = serde_json::to_string(&shot.graph).map_err(Error::storage)?;
+                    let graph =
+                        serde_json::to_string(&shot.graph).map_err(|error| Error::Internal {
+                            message: format!("cannot serialise a Node Graph: {error}"),
+                        })?;
                     shot_row
                         .execute(params![
                             stored(shot.id.0)?,
@@ -362,6 +371,12 @@ fn validate_name(name: &str) -> Result<(), Error> {
         }),
         None => Ok(()),
     }
+}
+
+/// Makes SQLite enforce the schema's `REFERENCES`, which it doesn't by default.
+fn enforce_foreign_keys(conn: &Connection) -> Result<(), Error> {
+    conn.pragma_update(None, "foreign_keys", true)
+        .map_err(Error::storage)
 }
 
 /// Takes SQLite's exclusive lock and keeps it for the connection's lifetime.
@@ -470,6 +485,45 @@ mod tests {
 
         assert!(matches!(failed, Err(Error::Storage { .. })));
         assert_eq!(version(&conn), 1);
+    }
+
+    /// A bundle as the engine wrote it before the Storyboard existed.
+    fn version_1_bundle(path: &Path) {
+        std::fs::create_dir(path).unwrap();
+        let mut conn = Connection::open(path.join(DATABASE)).unwrap();
+        conn.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        migrate(&mut conn, &MIGRATIONS[..1], path).unwrap();
+        conn.execute(
+            "INSERT INTO project VALUES (1, 'Pilot', 'Draft.', 24, 1, 1080, 1920, 5)",
+            [],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_version_1_bundle_opens_with_an_empty_storyboard_it_can_then_keep() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_1_bundle(&path);
+
+        let (mut bundle, mut state, revision) = Bundle::open(&path).unwrap();
+        let empty = state.project.storyboard.clone();
+        let scene = state.next_ids.scene();
+        let mut storyboard = Storyboard::default();
+        storyboard
+            .insert_scene(Scene::new(scene, "Cold open".into()), None)
+            .unwrap();
+        state.project.storyboard = storyboard;
+        bundle.save(&state, revision.next()).unwrap();
+        drop(bundle);
+        let (_, reopened, reopened_at) = Bundle::open(&path).unwrap();
+
+        assert_eq!(revision, Revision(5));
+        assert_eq!(empty, Storyboard::default());
+        assert_eq!(reopened_at, Revision(6));
+        assert_eq!(reopened.project, state.project);
+        assert_eq!(reopened.next_ids, state.next_ids);
     }
 
     #[test]

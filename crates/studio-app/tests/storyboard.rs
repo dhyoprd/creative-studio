@@ -298,14 +298,20 @@ fn every_storyboard_mutation_undoes_back_to_empty_and_redoes_forward() {
 
     assert_eq!(root.storyboard(project), Storyboard::default());
     assert_eq!(root.undo(project), Err(Error::NothingToUndo));
-    for _ in 0..count {
+    // Redo walks forward through exactly the Storyboards undo walked back
+    // through, so each undo restored exactly what came before.
+    for state in states.iter().rev().skip(1) {
         root.redo(project).unwrap();
+        assert_eq!(&root.storyboard(project), state);
     }
     assert_eq!(root.storyboard(project), done);
     assert_eq!(root.redo(project), Err(Error::NothingToRedo));
-    // Each undo restored a distinct earlier Storyboard.
     let distinct: std::collections::HashSet<_> = states.iter().map(|s| format!("{s:?}")).collect();
-    assert_eq!(distinct.len(), count + 1);
+    assert_eq!(
+        distinct.len(),
+        count + 1,
+        "every step changed the Storyboard"
+    );
     assert_eq!(events.try_iter().count(), 3 * count);
 }
 

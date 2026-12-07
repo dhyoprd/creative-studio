@@ -197,10 +197,10 @@ impl Engine {
     }
 }
 
-/// A position on the wire as an index. Every `u32` fits a `usize` on the
-/// platforms the engine builds for.
+/// A position on the wire as an index. One too large for this platform is
+/// past any real position, so the Storyboard refuses it as out of range.
 fn position(index: u32) -> usize {
-    index as usize
+    usize::try_from(index).unwrap_or(usize::MAX)
 }
 
 /// Locks a mutex whose data no panic can leave half-changed: every update to
