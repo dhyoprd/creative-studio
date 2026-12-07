@@ -220,3 +220,38 @@ fn a_bundle_whose_database_is_not_sqlite_is_not_a_project() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn a_closed_project_can_be_reopened_at_once_while_others_keep_working() {
+    let (cache, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let engine = engine(&cache);
+    let (busy, _) = create(&engine, dir.path(), "Busy").unwrap();
+    let (_, bundle) = create(&engine, dir.path(), "Pilot").unwrap();
+
+    std::thread::scope(|scope| {
+        let reopener = scope.spawn(|| {
+            let mut project = match open(&engine, &bundle) {
+                Err(Error::ProjectAlreadyOpen { project, .. }) => project,
+                other => panic!("{other:?}"),
+            };
+            for _ in 0..20 {
+                engine
+                    .request(Request::new(Command::CloseProject { project }))
+                    .unwrap();
+                project = match open(&engine, &bundle) {
+                    Ok(Reply::Opened { project, .. }) => project,
+                    other => panic!("reopening right after close: {other:?}"),
+                };
+            }
+        });
+        for i in 0..20 {
+            engine
+                .request(Request::new(Command::SetScript {
+                    project: busy,
+                    script: format!("Draft {i}."),
+                }))
+                .unwrap();
+        }
+        reopener.join().unwrap();
+    });
+}

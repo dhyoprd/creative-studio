@@ -4,7 +4,7 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
-use crate::api::{Event, Reply, Snapshot};
+use crate::api::{Event, Mutation, Reply, Snapshot};
 use crate::bundle::Bundle;
 use crate::error::Error;
 use crate::events::EventBus;
@@ -44,7 +44,7 @@ impl WriterHandle {
         project: Project,
         revision: Revision,
         events: EventBus,
-    ) -> WriterHandle {
+    ) -> std::io::Result<WriterHandle> {
         let name = project.name.clone();
         let (sender, inbox) = mpsc::channel();
         let writer = Writer {
@@ -57,13 +57,12 @@ impl WriterHandle {
         };
         let thread = std::thread::Builder::new()
             .name(format!("studio-writer-{id}"))
-            .spawn(move || writer.run(inbox))
-            .expect("spawn a project writer thread");
-        WriterHandle {
+            .spawn(move || writer.run(inbox))?;
+        Ok(WriterHandle {
             name,
             sender,
             thread,
-        }
+        })
     }
 
     pub(crate) fn name(&self) -> &str {
@@ -143,34 +142,27 @@ impl Writer {
             }),
             ProjectOp::SetScript(script) => {
                 let inverse = self
-                    .commit(Edit::SetScript(script), "set_script")
+                    .commit(Edit::SetScript(script), Mutation::SetScript)
                     .map_err(|(error, _)| error)?;
                 self.history.record(inverse);
                 Ok(self.applied())
             }
-            ProjectOp::Undo => {
-                let edit = self.history.undo.pop().ok_or(Error::NothingToUndo)?;
-                match self.commit(edit, "undo") {
-                    Ok(inverse) => self.history.redo.push(inverse),
-                    Err((error, edit)) => {
-                        self.history.undo.push(edit);
-                        return Err(error);
-                    }
-                }
-                Ok(self.applied())
-            }
-            ProjectOp::Redo => {
-                let edit = self.history.redo.pop().ok_or(Error::NothingToRedo)?;
-                match self.commit(edit, "redo") {
-                    Ok(inverse) => self.history.undo.push(inverse),
-                    Err((error, edit)) => {
-                        self.history.redo.push(edit);
-                        return Err(error);
-                    }
-                }
-                Ok(self.applied())
+            ProjectOp::Undo => self.step(Direction::Undo),
+            ProjectOp::Redo => self.step(Direction::Redo),
+        }
+    }
+
+    /// Undoes or redoes one mutation, moving it to the opposite stack.
+    fn step(&mut self, direction: Direction) -> Result<Reply, Error> {
+        let edit = self.history.pop(direction)?;
+        match self.commit(edit, direction.mutation()) {
+            Ok(inverse) => self.history.push(direction.opposite(), inverse),
+            Err((error, edit)) => {
+                self.history.push(direction, edit);
+                return Err(error);
             }
         }
+        Ok(self.applied())
     }
 
     fn applied(&self) -> Reply {
@@ -182,7 +174,7 @@ impl Writer {
     /// Applies `edit`, persists it at the next revision and announces it,
     /// returning the edit that reverts it. If persisting fails, the state is
     /// left as it was and the error comes back with `edit` itself.
-    fn commit(&mut self, edit: Edit, what: &str) -> Result<Edit, (Error, Edit)> {
+    fn commit(&mut self, edit: Edit, what: Mutation) -> Result<Edit, (Error, Edit)> {
         let inverse = edit.apply(&mut self.project);
         let next = self.revision.next();
         if let Err(error) = self.bundle.save(&self.project, next) {
@@ -193,7 +185,7 @@ impl Writer {
         self.events.publish(&Event::Changed {
             project: self.id,
             revision: next,
-            what: what.to_owned(),
+            what,
         });
         Ok(inverse)
     }
@@ -228,5 +220,45 @@ impl History {
     fn record(&mut self, inverse: Edit) {
         self.undo.push(inverse);
         self.redo.clear();
+    }
+
+    fn stack(&mut self, direction: Direction) -> &mut Vec<Edit> {
+        match direction {
+            Direction::Undo => &mut self.undo,
+            Direction::Redo => &mut self.redo,
+        }
+    }
+
+    fn pop(&mut self, direction: Direction) -> Result<Edit, Error> {
+        self.stack(direction).pop().ok_or(match direction {
+            Direction::Undo => Error::NothingToUndo,
+            Direction::Redo => Error::NothingToRedo,
+        })
+    }
+
+    fn push(&mut self, direction: Direction, edit: Edit) {
+        self.stack(direction).push(edit);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Direction {
+    Undo,
+    Redo,
+}
+
+impl Direction {
+    fn opposite(self) -> Direction {
+        match self {
+            Direction::Undo => Direction::Redo,
+            Direction::Redo => Direction::Undo,
+        }
+    }
+
+    fn mutation(self) -> Mutation {
+        match self {
+            Direction::Undo => Mutation::Undo,
+            Direction::Redo => Mutation::Redo,
+        }
     }
 }

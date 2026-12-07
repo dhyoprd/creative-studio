@@ -83,22 +83,6 @@ pub enum Command {
     },
 }
 
-impl Command {
-    /// The project this command targets, if any.
-    pub fn project(&self) -> Option<ProjectId> {
-        match self {
-            Command::CreateProject { .. }
-            | Command::OpenProject { .. }
-            | Command::ListOpenProjects => None,
-            Command::CloseProject { project }
-            | Command::SetScript { project, .. }
-            | Command::Undo { project }
-            | Command::Redo { project }
-            | Command::Snapshot { project } => Some(*project),
-        }
-    }
-}
-
 /// A successful request's result.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "reply", rename_all = "snake_case")]
@@ -144,13 +128,21 @@ pub struct Snapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
-    /// A mutation was applied and the project is now at `revision`. `what`
-    /// is the method that caused it, such as `set_script` or `undo`.
+    /// A mutation was applied and the project is now at `revision`.
     Changed {
         project: ProjectId,
         revision: Revision,
-        what: String,
+        what: Mutation,
     },
+}
+
+/// The project mutation behind a `changed` event, named as its command's method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Mutation {
+    SetScript,
+    Undo,
+    Redo,
 }
 
 /// The JSON Schema of the whole API: every request, reply, event and error

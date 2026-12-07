@@ -122,3 +122,14 @@ fn applied(reply: Result<Reply, Error>) -> Result<Revision, Error> {
         other => panic!("expected Applied, got {other:?}"),
     }
 }
+
+/// The bundle's one SQLite database, found by its file header rather than
+/// by name, so tests depend only on "a folder with a SQLite database".
+pub fn database_in(bundle: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(bundle)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .filter(|path| std::fs::read(path).is_ok_and(|b| b.starts_with(b"SQLite format 3\0")))
+        .collect()
+}

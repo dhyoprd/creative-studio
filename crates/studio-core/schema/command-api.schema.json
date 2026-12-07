@@ -264,7 +264,7 @@
       "description": "A notification to subscribers.",
       "oneOf": [
         {
-          "description": "A mutation was applied and the project is now at `revision`. `what`\nis the method that caused it, such as `set_script` or `undo`.",
+          "description": "A mutation was applied and the project is now at `revision`.",
           "properties": {
             "event": {
               "const": "changed",
@@ -277,7 +277,7 @@
               "$ref": "#/$defs/Revision"
             },
             "what": {
-              "type": "string"
+              "$ref": "#/$defs/Mutation"
             }
           },
           "required": [
@@ -309,6 +309,15 @@
         "height"
       ],
       "type": "object"
+    },
+    "Mutation": {
+      "description": "The project mutation behind a `changed` event, named as its command's method.",
+      "enum": [
+        "set_script",
+        "undo",
+        "redo"
+      ],
+      "type": "string"
     },
     "OpenProject": {
       "description": "One entry of `list_open_projects`.",

@@ -124,7 +124,13 @@ impl Bundle {
         &self.path
     }
 
+    /// Reads the project row. A row that is missing or out of range means
+    /// the bundle was never finished or was damaged outside the engine.
     fn load(&self) -> Result<(Project, Revision), Error> {
+        let damaged = |reason: String| Error::NotAProject {
+            path: self.path.clone(),
+            reason,
+        };
         let (name, script, rate_num, rate_den, width, height, revision) = self
             .conn
             .query_row(
@@ -144,14 +150,24 @@ impl Bundle {
                     ))
                 },
             )
-            .map_err(Error::storage)?;
+            .map_err(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => damaged("it has no project row".to_owned()),
+                rusqlite::Error::FromSqlConversionFailure(..)
+                | rusqlite::Error::IntegralValueOutOfRange(..)
+                | rusqlite::Error::InvalidColumnType(..) => {
+                    damaged(format!("its project row is damaged: {error}"))
+                }
+                _ => Error::storage(error),
+            })?;
+        let invalid = |error: Error| damaged(format!("its project row is damaged: {error}"));
         let project = Project {
             name,
             script,
-            edit_rate: EditRate::new(rate_num, rate_den)?,
-            primary_format: Format::new(width, height)?,
+            edit_rate: EditRate::new(rate_num, rate_den).map_err(invalid)?,
+            primary_format: Format::new(width, height).map_err(invalid)?,
         };
-        let revision = u64::try_from(revision).map_err(Error::storage)?;
+        let revision = u64::try_from(revision)
+            .map_err(|error| damaged(format!("its revision is damaged: {error}")))?;
         Ok((project, Revision(revision)))
     }
 

@@ -3,8 +3,8 @@
 
 mod common;
 
-use common::TestRoot;
-use studio_core::api::{Command, Event, Reply, Snapshot};
+use common::{TestRoot, database_in};
+use studio_core::api::{Command, Event, Mutation, Reply, Snapshot};
 use studio_core::{EditRate, Error, Format, Project, Revision};
 
 #[test]
@@ -15,14 +15,7 @@ fn creating_a_project_makes_a_studio_folder_with_a_sqlite_database_and_blobs() {
 
     assert_eq!(bundle, root.bundles().join("Pilot.studio"));
     assert!(bundle.join("blobs").is_dir());
-    let databases: Vec<_> = std::fs::read_dir(&bundle)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.is_file())
-        .filter(|path| {
-            std::fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"SQLite format 3\0"))
-        })
-        .collect();
+    let databases = database_in(&bundle);
     assert_eq!(databases.len(), 1, "one SQLite database in {bundle:?}");
 }
 
@@ -94,10 +87,10 @@ fn setting_and_replacing_the_script_bumps_the_revision_emits_changes_and_undoes(
     assert_eq!(
         changes,
         [
-            (Revision(1), "set_script".to_owned()),
-            (Revision(2), "set_script".to_owned()),
-            (Revision(3), "undo".to_owned()),
-            (Revision(4), "redo".to_owned()),
+            (Revision(1), Mutation::SetScript),
+            (Revision(2), Mutation::SetScript),
+            (Revision(3), Mutation::Undo),
+            (Revision(4), Mutation::Redo),
         ]
     );
 }
@@ -224,11 +217,7 @@ fn an_older_engine_refuses_a_newer_project_with_a_typed_error() {
     let root = TestRoot::new();
     let (project, bundle, _) = root.create("Pilot", "Draft zero.");
     root.send(Command::CloseProject { project }).unwrap();
-    let database = std::fs::read_dir(&bundle)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| path.is_file())
-        .unwrap();
+    let [database] = database_in(&bundle).try_into().expect("one database");
     rusqlite::Connection::open(&database)
         .unwrap()
         .pragma_update(None, "user_version", 999)
