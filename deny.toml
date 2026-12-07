@@ -1,0 +1,66 @@
+# cargo-deny policy. The project is `MIT OR Apache-2.0`, so every dependency
+# must be under a licence compatible with shipping it that way.
+
+[graph]
+all-features = true
+
+[advisories]
+ignore = []
+
+[licenses]
+confidence-threshold = 0.93
+# The allowlist names licences we accept ahead of need, so unused entries are fine.
+unused-allowed-license = "allow"
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "CC0-1.0",
+    "Unicode-3.0",
+    # The Boost Software License, not the Business Source License (BUSL), which is banned.
+    "BSL-1.0",
+]
+exceptions = [
+    # ADR-0013: our FFmpeg wrapper sits on ffmpeg-sys-next, which is WTFPL.
+    { crate = "ffmpeg-sys-next", allow = ["WTFPL"] },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Workspace crates are path dependencies with no version, and are never published.
+allow-wildcard-paths = true
+deny = [
+    { crate = "surrealdb", reason = "ADR-0007: BSL 1.1; the project bundle is SQLite" },
+    { crate = "surrealdb-core", reason = "ADR-0007: BSL 1.1; the project bundle is SQLite" },
+    { crate = "redb", reason = "ADR-0007: the project bundle is SQLite, not redb" },
+    { crate = "tch", reason = "ADR-0009: tch is dropped; local ML runs on candle and ort" },
+    { crate = "ffmpeg-next", reason = "ADR-0013: studio-media wraps ffmpeg-sys-next itself" },
+]
+
+# ADR-0013: FFmpeg is built by our CI as an LGPL-only shared library and linked
+# dynamically. The crate must never build FFmpeg, link it statically or enable
+# GPL or nonfree code. `allow` denies every feature it doesn't list, which covers
+# all `build-*` features; `deny` names the ones ADR-0013 calls out.
+[[bans.features]]
+crate = "ffmpeg-sys-next"
+deny = ["build", "static", "build-license-gpl", "build-license-nonfree", "postproc"]
+allow = [
+    "default",
+    "avcodec",
+    "avdevice",
+    "avfilter",
+    "avformat",
+    "swresample",
+    "swscale",
+    "non-exhaustive-enums",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

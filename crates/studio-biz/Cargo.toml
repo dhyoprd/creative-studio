@@ -1,0 +1,15 @@
+[package]
+name = "studio-biz"
+description = "Feature: Hook Strength and auto-Reframe for non-primary Formats (ADR-0032, ADR-0033)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+studio-core.workspace = true

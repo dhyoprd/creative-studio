@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "tools/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.93"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/dhyoprd/creative-studio"
+publish = false
+
+# Workspace crates. Which of these each crate may use is fixed by ADR-0003
+# and enforced by `tools/tier-gate`.
+[workspace.dependencies]
+studio-core = { path = "crates/studio-core" }
+studio-ml = { path = "crates/studio-ml" }
+studio-render = { path = "crates/studio-render" }
+studio-media = { path = "crates/studio-media" }
+studio-3d = { path = "crates/studio-3d" }
+studio-audio = { path = "crates/studio-audio" }
+studio-editing = { path = "crates/studio-editing" }
+studio-vfx = { path = "crates/studio-vfx" }
+studio-biz = { path = "crates/studio-biz" }
+studio-wasm = { path = "crates/studio-wasm" }
+studio-agent = { path = "crates/studio-agent" }
+studio-ui = { path = "crates/studio-ui" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

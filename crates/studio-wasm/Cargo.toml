@@ -1,0 +1,15 @@
+[package]
+name = "studio-wasm"
+description = "Plugin host: Plugin Nodes as WIT components (ADR-0016)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+studio-core.workspace = true
