@@ -28,7 +28,7 @@ One generated result of a Shot or Cue: a record of the Assets one Run produced a
 _Avoid_: render, version, output
 
 **Shot Brief**:
-A Shot's structured intent: what happens, its duration, its Characters, its Camera Moves, its dialogue, and the Script excerpt it came from. The Shot's Node Graph is generated from it once and is authoritative afterwards.
+A Shot's structured intent: what happens, its duration, its Characters, its Camera Moves, its dialogue, for a restyle the media it restyles, and the Script excerpt it came from. The Shot's Node Graph is generated from it once and is authoritative afterwards.
 _Avoid_: shot description, prompt, intent
 
 **Dialogue**:
@@ -159,6 +159,10 @@ _Avoid_: routing config, routing rules
 
 **Stale**:
 The state of a Shot or Cue whose Node Graph uses an Asset of another Shot's or Cue's Take that is no longer that Shot's or Cue's selected Take; nothing Stale is ever regenerated automatically, and it stays Stale until the user updates it.
+
+**Take Input**:
+A Node that brings an Asset of another Shot's or Cue's Take into a Node Graph, pinned to the Take it last resolved; it is unpinned until that Shot or Cue has a Take, and only the user re-pins it.
+_Avoid_: shot link, live input
 
 ### Media
 
