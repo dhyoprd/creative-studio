@@ -1,5 +1,148 @@
 {
   "$defs": {
+    "ConnectionCommand": {
+      "description": "The methods of one connection to a headless engine, as opposed to the\nengine's own [`Command`]s: they set the connection up and choose which\nevents it is sent. In process there is no handshake, and\n[`Engine::subscribe`](crate::Engine::subscribe) takes events directly.",
+      "oneOf": [
+        {
+          "description": "The first request on every connection. Anything else before it is\nrefused with [`Error::HandshakeRequired`].",
+          "properties": {
+            "method": {
+              "const": "handshake",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "protocol": {
+                  "$ref": "#/$defs/ProtocolVersion"
+                }
+              },
+              "required": [
+                "protocol"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sends the project's events after the replied revision to this\nconnection, as [`EVENT_NOTIFICATION`] notifications.",
+          "properties": {
+            "method": {
+              "const": "subscribe",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stops sending the project's events to this connection.",
+          "properties": {
+            "method": {
+              "const": "unsubscribe",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ConnectionReply": {
+      "description": "A connection method's result.",
+      "oneOf": [
+        {
+          "description": "The handshake succeeded: the engine's protocol and the client's Role.",
+          "properties": {
+            "protocol": {
+              "$ref": "#/$defs/ProtocolVersion"
+            },
+            "reply": {
+              "const": "welcome",
+              "type": "string"
+            },
+            "role": {
+              "$ref": "#/$defs/Role"
+            }
+          },
+          "required": [
+            "reply",
+            "protocol",
+            "role"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Every event of `project` after `revision` follows as a notification.",
+          "properties": {
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "reply": {
+              "const": "subscribed",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "reply",
+            "project",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "reply": {
+              "const": "unsubscribed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "project"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "EditRate": {
       "description": "The Timeline's fixed frame rate as an exact fraction, in lowest terms,\nsuch as 24/1 or 30000/1001.",
       "properties": {
@@ -54,6 +197,40 @@
           "required": [
             "error",
             "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The client's protocol has another major version than the engine's\n(ADR-0008), so the two can't talk.",
+          "properties": {
+            "client": {
+              "$ref": "#/$defs/ProtocolVersion"
+            },
+            "engine": {
+              "$ref": "#/$defs/ProtocolVersion"
+            },
+            "error": {
+              "const": "incompatible_protocol",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "client",
+            "engine"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A connection sent a request before its handshake.",
+          "properties": {
+            "error": {
+              "const": "handshake_required",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error"
           ],
           "type": "object"
         },
@@ -419,6 +596,26 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "ProtocolVersion": {
+      "description": "The version of the wire protocol. Within a major version every change is\nadditive (ADR-0008), so a client and an engine of the same major version\ncan talk whatever their minor versions are.",
+      "properties": {
+        "major": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "minor": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "major",
+        "minor"
+      ],
+      "type": "object"
     },
     "Reply": {
       "description": "A successful request's result.",
@@ -1080,6 +1277,16 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "Role": {
+      "description": "What a client admitted to an engine may do (ADR-0034). M1 has only the\nlocal token, whose Role is `full`; the `worker` Role comes with Pairing.",
+      "oneOf": [
+        {
+          "const": "full",
+          "description": "Projects, Jobs and content exchange.",
+          "type": "string"
+        }
+      ]
     },
     "Scene": {
       "description": "A narrative unit of the Storyboard set in one continuous place and time.",

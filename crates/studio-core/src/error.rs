@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::api::ProtocolVersion;
 use crate::model::{ProjectId, Revision};
 use crate::storyboard::{SceneId, ShotId};
 
@@ -22,6 +23,18 @@ pub enum Error {
     /// An argument is out of range or ill-formed.
     #[error("invalid argument: {reason}")]
     InvalidArgument { reason: String },
+
+    /// The client's protocol has another major version than the engine's
+    /// (ADR-0008), so the two can't talk.
+    #[error("incompatible protocol: the client speaks {client}, this engine speaks {engine}")]
+    IncompatibleProtocol {
+        client: ProtocolVersion,
+        engine: ProtocolVersion,
+    },
+
+    /// A connection sent a request before its handshake.
+    #[error("the connection must start with a handshake")]
+    HandshakeRequired,
 
     /// `create_project` would overwrite something already at the bundle path.
     #[error("{} already exists", path.display())]
@@ -91,6 +104,8 @@ impl Error {
         match self {
             Error::InvalidRequest { .. } => 1000,
             Error::InvalidArgument { .. } => 1001,
+            Error::IncompatibleProtocol { .. } => 1002,
+            Error::HandshakeRequired => 1003,
             Error::ProjectExists { .. } => 1100,
             Error::NotAProject { .. } => 1101,
             Error::ProjectTooNew { .. } => 1102,
@@ -137,6 +152,15 @@ mod tests {
                 1001,
                 "invalid_argument",
             ),
+            (
+                Error::IncompatibleProtocol {
+                    client: ProtocolVersion { major: 2, minor: 0 },
+                    engine: ProtocolVersion { major: 1, minor: 0 },
+                },
+                1002,
+                "incompatible_protocol",
+            ),
+            (Error::HandshakeRequired, 1003, "handshake_required"),
             (
                 Error::ProjectExists { path: path.clone() },
                 1100,

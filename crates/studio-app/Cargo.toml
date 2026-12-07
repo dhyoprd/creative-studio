@@ -24,7 +24,14 @@ studio-biz.workspace = true
 studio-wasm.workspace = true
 studio-agent.workspace = true
 studio-ui.workspace = true
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "macros", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+futures-util = "0.3.34"
+serde_json = "1.0.157"
+getrandom = "0.4.3"
+serde = "1.0.229"
 
 [dev-dependencies]
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 tempfile = "3.27.0"
+tungstenite = "0.30.0"
