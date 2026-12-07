@@ -1,0 +1,909 @@
+//! Compile: a Shot's Node Graph becomes an immutable Execution DAG, with
+//! every Capability Routed to an Endpoint and the Run's cost estimated
+//! before anything runs (ADR-0004).
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::error::Error;
+use crate::graph::{Node, NodeGraph, NodeId, ParamKind, ParamValue, PortRef};
+use crate::model::{Project, Revision};
+use crate::node_types::{NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortType};
+use crate::providers::{Capability, EndpointDescriptor, EndpointId};
+use crate::routing::{RoutingError, RoutingPolicy, route};
+use crate::storyboard::ShotId;
+
+/// The resolved param compile gives each generation Node: the primary
+/// Format's frame size.
+pub const FRAME_SIZE_PARAM: &str = "frame_size";
+/// The resolved param compile gives each generation Node: the Edit Rate.
+pub const EDIT_RATE_PARAM: &str = "edit_rate";
+
+/// The compiled form of one Shot's Node Graph at one revision.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ExecutionDag {
+    /// The Shot whose Node Graph this is.
+    pub shot: ShotId,
+    /// The project revision the Node Graph was compiled at.
+    pub revision: Revision,
+    /// Every Node, each after the Nodes it takes inputs from.
+    pub nodes: Vec<DagNode>,
+    /// What a Run of the whole DAG would cost, in US dollars, if nothing
+    /// were cached: the sum of its routed Endpoints' estimates.
+    pub est_cost_usd: f32,
+}
+
+/// One Node of an Execution DAG.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DagNode {
+    pub id: NodeId,
+    pub node_type: NodeTypeId,
+    /// The Node type's version at compile.
+    pub version: NodeVersion,
+    /// Every param the Node runs with: those set on it, its type's defaults
+    /// for the rest, and for a generation Node the frame size and Edit Rate.
+    pub params: BTreeMap<String, ParamValue>,
+    /// The Endpoint Routing chose, for a Node that asks for a Capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<EndpointDescriptor>,
+    /// Each input with the output that feeds it.
+    pub inputs: Vec<DagInput>,
+    /// Whether this is an Output Node.
+    pub output: bool,
+}
+
+/// One input of a [`DagNode`] and the upstream output feeding it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DagInput {
+    /// The input's name.
+    pub port: String,
+    /// The upstream Node's output that feeds it.
+    pub from: PortRef,
+}
+
+/// One reason a Node Graph doesn't compile. Compile reports all of them at once.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "problem", rename_all = "snake_case")]
+pub enum CompileError {
+    /// These Nodes feed each other in a cycle.
+    #[error("Nodes {} form a cycle", list(nodes))]
+    Cycle { nodes: Vec<NodeId> },
+
+    /// No registered Node type has this id.
+    #[error("Node {node} has the unknown Node type {node_type:?}")]
+    UnknownNodeType { node: NodeId, node_type: NodeTypeId },
+
+    /// A connection feeds an input the Node's type doesn't have.
+    #[error("Node {node} has no input {port:?}")]
+    UnknownInput { node: NodeId, port: String },
+
+    /// A connection comes from an output the Node's type doesn't have.
+    #[error("Node {node} has no output {port:?}")]
+    UnknownOutput { node: NodeId, port: String },
+
+    /// An input has no connection.
+    #[error("Node {node}'s input {port:?} is not connected")]
+    UnconnectedInput { node: NodeId, port: String },
+
+    /// A connection feeds an input from an output of another type.
+    #[error("{from} ({from_type}) can't feed {to} ({to_type})")]
+    MistypedConnection {
+        from: PortRef,
+        from_type: PortType,
+        to: PortRef,
+        to_type: PortType,
+    },
+
+    /// A Node is marked as an Output Node, but its type outputs no media.
+    #[error("Node {node} is an Output Node but produces no media")]
+    OutputNodeNotMedia { node: NodeId },
+
+    /// A param is set that the Node's type doesn't take.
+    #[error("Node {node} has no param {param:?}")]
+    UnknownParam { node: NodeId, param: String },
+
+    /// A param is set to a value of the wrong type.
+    #[error("Node {node}'s param {param:?} must be {expected}, not {actual}")]
+    MistypedParam {
+        node: NodeId,
+        param: String,
+        expected: ParamKind,
+        actual: ParamKind,
+    },
+
+    /// No registered Endpoint offers the Capability the Node asks for.
+    #[error("no Endpoint offers {capability} for Node {node}")]
+    NoEligibleEndpoint {
+        node: NodeId,
+        capability: Capability,
+    },
+
+    /// The Node is pinned to an Endpoint that isn't registered, such as a retired one.
+    #[error("Node {node} is pinned to the unknown Endpoint {endpoint}")]
+    UnknownEndpoint { node: NodeId, endpoint: EndpointId },
+
+    /// The Node is pinned to an Endpoint that doesn't offer its Capability.
+    #[error("Node {node} is pinned to {endpoint}, which doesn't offer {capability}")]
+    PinLacksCapability {
+        node: NodeId,
+        endpoint: EndpointId,
+        capability: Capability,
+    },
+
+    /// The Node is pinned, but its type asks for no Capability.
+    #[error("Node {node} is pinned to {endpoint}, but it asks for no Capability")]
+    PinWithoutCapability { node: NodeId, endpoint: EndpointId },
+
+    /// Several Endpoints offer the Capability and nothing ranks them yet:
+    /// pin the Node to one.
+    #[error(
+        "several Endpoints offer {capability} for Node {node}: pin it to one of {}",
+        list(endpoints)
+    )]
+    AmbiguousRouting {
+        node: NodeId,
+        capability: Capability,
+        endpoints: Vec<EndpointId>,
+    },
+}
+
+fn list(items: &[impl fmt::Display]) -> String {
+    items
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Compiles the Node Graph of `shot` in `project`, as of `revision`. Fails
+/// with [`Error::GraphInvalid`] listing every problem, or
+/// [`Error::ShotNotFound`]. Runs nothing.
+pub fn compile(
+    project: &Project,
+    shot: ShotId,
+    revision: Revision,
+    node_types: &NodeRegistry,
+    endpoints: &[EndpointDescriptor],
+    policy: &RoutingPolicy,
+) -> Result<ExecutionDag, Error> {
+    let graph = &project
+        .storyboard
+        .shot(shot)
+        .ok_or(Error::ShotNotFound { shot })?
+        .graph;
+    let mut compiler = Compiler {
+        project,
+        graph,
+        node_types,
+        endpoints,
+        policy,
+        errors: Vec::new(),
+    };
+    let mut compiled: BTreeMap<NodeId, DagNode> = graph
+        .nodes
+        .iter()
+        .filter_map(|node| compiler.node(node))
+        .map(|node| (node.id, node))
+        .collect();
+    let mut errors = compiler.errors;
+    errors.extend(connection_errors(graph, node_types));
+    let order = match topological_order(graph) {
+        Ok(order) => order,
+        Err(cycles) => {
+            errors.extend(
+                cycles
+                    .into_iter()
+                    .map(|nodes| CompileError::Cycle { nodes }),
+            );
+            Vec::new()
+        }
+    };
+    if !errors.is_empty() {
+        return Err(Error::GraphInvalid { shot, errors });
+    }
+    let nodes: Vec<DagNode> = order
+        .into_iter()
+        .filter_map(|id| compiled.remove(&id))
+        .collect();
+    let est_cost_usd = nodes
+        .iter()
+        .filter_map(|n| n.endpoint.as_ref())
+        .map(|e| e.est_cost_usd)
+        .sum();
+    Ok(ExecutionDag {
+        shot,
+        revision,
+        nodes,
+        est_cost_usd,
+    })
+}
+
+/// Compiles one Node at a time, collecting every problem it finds.
+struct Compiler<'a> {
+    project: &'a Project,
+    graph: &'a NodeGraph,
+    node_types: &'a NodeRegistry,
+    endpoints: &'a [EndpointDescriptor],
+    policy: &'a RoutingPolicy,
+    errors: Vec<CompileError>,
+}
+
+impl Compiler<'_> {
+    /// The Node's DAG form, or `None` if its type is unknown. Its other
+    /// problems are recorded, and its DAG form is then never used.
+    fn node(&mut self, node: &Node) -> Option<DagNode> {
+        let Some(node_type) = self.node_types.get(&node.node_type) else {
+            self.errors.push(CompileError::UnknownNodeType {
+                node: node.id,
+                node_type: node.node_type.clone(),
+            });
+            return None;
+        };
+        if node.output && !node_type.outputs.iter().any(|p| p.ty.is_media()) {
+            self.errors
+                .push(CompileError::OutputNodeNotMedia { node: node.id });
+        }
+        let mut params = self.params(node, node_type);
+        if node_type.capability.is_some() {
+            self.resolve_generation_params(&mut params);
+        }
+        let inputs = self.inputs(node, node_type);
+        let endpoint = self.endpoint(node, node_type);
+        Some(DagNode {
+            id: node.id,
+            node_type: node.node_type.clone(),
+            version: node_type.version,
+            params,
+            endpoint,
+            inputs,
+            output: node.output,
+        })
+    }
+
+    /// The type's defaults, overlaid with the params set on the Node.
+    fn params(
+        &mut self,
+        node: &Node,
+        node_type: &NodeTypeDescriptor,
+    ) -> BTreeMap<String, ParamValue> {
+        let mut params = node_type.params.clone();
+        for (param, value) in &node.params {
+            match node_type.param_kind(param) {
+                None => self.errors.push(CompileError::UnknownParam {
+                    node: node.id,
+                    param: param.clone(),
+                }),
+                Some(expected) if expected != value.kind() => {
+                    self.errors.push(CompileError::MistypedParam {
+                        node: node.id,
+                        param: param.clone(),
+                        expected,
+                        actual: value.kind(),
+                    })
+                }
+                Some(_) => {
+                    params.insert(param.clone(), value.clone());
+                }
+            }
+        }
+        params
+    }
+
+    /// A generation Node renders at the primary Format's frame size and the
+    /// Edit Rate, so both are part of its cache key.
+    fn resolve_generation_params(&self, params: &mut BTreeMap<String, ParamValue>) {
+        params.insert(
+            FRAME_SIZE_PARAM.to_owned(),
+            ParamValue::FrameSize(self.project.primary_format),
+        );
+        params.insert(
+            EDIT_RATE_PARAM.to_owned(),
+            ParamValue::EditRate(self.project.edit_rate),
+        );
+    }
+
+    /// Each of the type's inputs with the output that feeds it.
+    fn inputs(&mut self, node: &Node, node_type: &NodeTypeDescriptor) -> Vec<DagInput> {
+        let mut inputs = Vec::new();
+        for input in &node_type.inputs {
+            let feeding = self
+                .graph
+                .connections
+                .iter()
+                .find(|c| c.to.node == node.id && c.to.port == input.name);
+            match feeding {
+                Some(c) => inputs.push(DagInput {
+                    port: input.name.clone(),
+                    from: c.from.clone(),
+                }),
+                None => self.errors.push(CompileError::UnconnectedInput {
+                    node: node.id,
+                    port: input.name.clone(),
+                }),
+            }
+        }
+        inputs
+    }
+
+    /// The Endpoint Routing chooses for a Node that asks for a Capability.
+    fn endpoint(
+        &mut self,
+        node: &Node,
+        node_type: &NodeTypeDescriptor,
+    ) -> Option<EndpointDescriptor> {
+        let Some(capability) = node_type.capability else {
+            if let Some(pin) = &node.pin {
+                self.errors.push(CompileError::PinWithoutCapability {
+                    node: node.id,
+                    endpoint: pin.clone(),
+                });
+            }
+            return None;
+        };
+        match route(capability, node.pin.as_ref(), self.policy, self.endpoints) {
+            Ok(endpoint) => Some(endpoint.clone()),
+            Err(error) => {
+                self.errors.push(routing_error(node.id, capability, error));
+                None
+            }
+        }
+    }
+}
+
+fn routing_error(node: NodeId, capability: Capability, error: RoutingError) -> CompileError {
+    match error {
+        RoutingError::UnknownEndpoint(endpoint) => CompileError::UnknownEndpoint { node, endpoint },
+        RoutingError::PinLacksCapability(endpoint) => CompileError::PinLacksCapability {
+            node,
+            endpoint,
+            capability,
+        },
+        RoutingError::NoEligibleEndpoint => CompileError::NoEligibleEndpoint { node, capability },
+        RoutingError::Ambiguous(endpoints) => CompileError::AmbiguousRouting {
+            node,
+            capability,
+            endpoints,
+        },
+    }
+}
+
+/// Every connection to or from a port its Node's type lacks, or between
+/// ports of types that don't fit. Nodes of unknown type are reported once, elsewhere.
+fn connection_errors(graph: &NodeGraph, node_types: &NodeRegistry) -> Vec<CompileError> {
+    let type_of = |node: NodeId| graph.node(node).and_then(|n| node_types.get(&n.node_type));
+    let mut errors = Vec::new();
+    for c in &graph.connections {
+        let from_type = type_of(c.from.node).and_then(|t| {
+            let port = t.output(&c.from.port);
+            if port.is_none() {
+                errors.push(CompileError::UnknownOutput {
+                    node: c.from.node,
+                    port: c.from.port.clone(),
+                });
+            }
+            port
+        });
+        let to_type = type_of(c.to.node).and_then(|t| {
+            let port = t.input(&c.to.port);
+            if port.is_none() {
+                errors.push(CompileError::UnknownInput {
+                    node: c.to.node,
+                    port: c.to.port.clone(),
+                });
+            }
+            port
+        });
+        if let (Some(from_type), Some(to_type)) = (from_type, to_type)
+            && !to_type.accepts(from_type)
+        {
+            errors.push(CompileError::MistypedConnection {
+                from: c.from.clone(),
+                from_type,
+                to: c.to.clone(),
+                to_type,
+            });
+        }
+    }
+    errors
+}
+
+/// The Nodes with each after every Node that feeds it, ties broken by the
+/// order they were added; or, if the graph has cycles, the Nodes of each
+/// cycle in id order.
+fn topological_order(graph: &NodeGraph) -> Result<Vec<NodeId>, Vec<Vec<NodeId>>> {
+    let index: BTreeMap<NodeId, usize> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id, i))
+        .collect();
+    let mut downstream = vec![Vec::new(); graph.nodes.len()];
+    let mut feeding = vec![0usize; graph.nodes.len()];
+    for c in &graph.connections {
+        if let (Some(&from), Some(&to)) = (index.get(&c.from.node), index.get(&c.to.node)) {
+            downstream[from].push(to);
+            feeding[to] += 1;
+        }
+    }
+    let mut ready: std::collections::BTreeSet<usize> = (0..graph.nodes.len())
+        .filter(|&i| feeding[i] == 0)
+        .collect();
+    let mut order = Vec::with_capacity(graph.nodes.len());
+    while let Some(next) = ready.pop_first() {
+        order.push(graph.nodes[next].id);
+        for &to in &downstream[next] {
+            feeding[to] -= 1;
+            if feeding[to] == 0 {
+                ready.insert(to);
+            }
+        }
+    }
+    if order.len() == graph.nodes.len() {
+        return Ok(order);
+    }
+    let cycles = strongly_connected(&downstream)
+        .into_iter()
+        .filter(|scc| scc.len() > 1 || downstream[scc[0]].contains(&scc[0]))
+        .map(|scc| {
+            let mut nodes: Vec<NodeId> = scc.into_iter().map(|i| graph.nodes[i].id).collect();
+            nodes.sort();
+            nodes
+        });
+    let mut cycles: Vec<_> = cycles.collect();
+    cycles.sort();
+    Err(cycles)
+}
+
+/// Tarjan's strongly connected components of the graph `edges[from] = [to…]`.
+fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    struct Tarjan<'a> {
+        edges: &'a [Vec<usize>],
+        index: Vec<Option<usize>>,
+        low: Vec<usize>,
+        on_stack: Vec<bool>,
+        stack: Vec<usize>,
+        next: usize,
+        components: Vec<Vec<usize>>,
+    }
+    impl Tarjan<'_> {
+        fn visit(&mut self, v: usize) {
+            self.index[v] = Some(self.next);
+            self.low[v] = self.next;
+            self.next += 1;
+            self.stack.push(v);
+            self.on_stack[v] = true;
+            for &w in &self.edges[v] {
+                match self.index[w] {
+                    None => {
+                        self.visit(w);
+                        self.low[v] = self.low[v].min(self.low[w]);
+                    }
+                    Some(w_index) if self.on_stack[w] => {
+                        self.low[v] = self.low[v].min(w_index);
+                    }
+                    Some(_) => {}
+                }
+            }
+            if Some(self.low[v]) == self.index[v] {
+                let mut component = Vec::new();
+                while let Some(w) = self.stack.pop() {
+                    self.on_stack[w] = false;
+                    component.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                self.components.push(component);
+            }
+        }
+    }
+    let n = edges.len();
+    let mut tarjan = Tarjan {
+        edges,
+        index: vec![None; n],
+        low: vec![0; n],
+        on_stack: vec![false; n],
+        stack: Vec::new(),
+        next: 0,
+        components: Vec::new(),
+    };
+    for v in 0..n {
+        if tarjan.index[v].is_none() {
+            tarjan.visit(v);
+        }
+    }
+    tarjan.components
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::Connection;
+    use crate::model::{EditRate, Format};
+    use crate::node_types::{CostClass, PortDecl};
+    use crate::routing::tests::endpoint;
+    use crate::storyboard::{Shot, Slot, Storyboard};
+    use crate::time::Rational;
+
+    const SHOT: ShotId = ShotId(7);
+    const T2V: Capability = Capability::TextToVideo;
+
+    fn node_type(
+        id: &str,
+        inputs: &[(&str, PortType)],
+        outputs: &[(&str, PortType)],
+        params: &[(&str, ParamValue)],
+        capability: Option<Capability>,
+    ) -> NodeTypeDescriptor {
+        let ports =
+            |ports: &[(&str, PortType)]| ports.iter().map(|(n, t)| PortDecl::new(n, *t)).collect();
+        NodeTypeDescriptor {
+            id: NodeTypeId::new(id),
+            version: NodeVersion::Native(1),
+            inputs: ports(inputs),
+            outputs: ports(outputs),
+            params: params
+                .iter()
+                .map(|(n, v)| ((*n).to_owned(), v.clone()))
+                .collect(),
+            cost: if capability.is_some() {
+                CostClass::Expensive
+            } else {
+                CostClass::Cheap
+            },
+            capability,
+        }
+    }
+
+    fn registry() -> NodeRegistry {
+        let mut registry = NodeRegistry::default();
+        let text = |s: &str| ParamValue::Text(s.to_owned());
+        for descriptor in [
+            node_type(
+                "prompt",
+                &[],
+                &[("text", PortType::Text)],
+                &[("text", text(""))],
+                None,
+            ),
+            node_type(
+                "text_to_video",
+                &[("prompt", PortType::Text)],
+                &[("video", PortType::Video)],
+                &[("duration", ParamValue::Rational(Rational::whole(4)))],
+                Some(T2V),
+            ),
+            node_type(
+                "caption",
+                &[("text", PortType::Text)],
+                &[("text", PortType::Text)],
+                &[],
+                None,
+            ),
+            node_type(
+                "tint",
+                &[("frames", PortType::Frames)],
+                &[("video", PortType::Video)],
+                &[],
+                None,
+            ),
+        ] {
+            registry.register(descriptor).unwrap();
+        }
+        registry
+    }
+
+    /// A graph built Node by Node: each `add` returns the new Node's id.
+    #[derive(Default)]
+    struct Graph(NodeGraph);
+
+    impl Graph {
+        fn add(&mut self, node_type: &str) -> NodeId {
+            let id = self.0.allocate();
+            let node = Node::new(id, NodeTypeId::new(node_type));
+            self.0.insert_node(node, None, Vec::new()).unwrap();
+            id
+        }
+
+        fn connect(&mut self, from: NodeId, out: &str, to: NodeId, input: &str) {
+            let connection = Connection {
+                from: PortRef::new(from, out),
+                to: PortRef::new(to, input),
+            };
+            self.0.connect(connection, None).unwrap();
+        }
+
+        fn set(&mut self, node: NodeId, param: &str, value: ParamValue) {
+            self.0
+                .set_param(node, param.to_owned(), Some(value))
+                .unwrap();
+        }
+
+        fn output(&mut self, node: NodeId) {
+            self.0.set_output(node, true).unwrap();
+        }
+
+        fn pin(&mut self, node: NodeId, endpoint: &str) {
+            self.0
+                .pin(node, Some(EndpointId(endpoint.to_owned())))
+                .unwrap();
+        }
+    }
+
+    /// A 1080×1920, 24 fps project whose only Shot, `SHOT`, owns `graph`.
+    fn project(graph: Graph) -> Project {
+        let mut storyboard = Storyboard::default();
+        let mut shot = Shot::new(SHOT, "Lighthouse".to_owned());
+        shot.graph = graph.0;
+        let unplaced = Slot {
+            scene: None,
+            index: None,
+        };
+        storyboard.insert_shot(shot, unplaced).unwrap();
+        Project {
+            name: "Pilot".to_owned(),
+            script: String::new(),
+            edit_rate: EditRate::new(24, 1).unwrap(),
+            primary_format: Format::new(1080, 1920).unwrap(),
+            storyboard,
+        }
+    }
+
+    fn compile_with(graph: Graph, endpoints: &[EndpointDescriptor]) -> Result<ExecutionDag, Error> {
+        compile(
+            &project(graph),
+            SHOT,
+            Revision(3),
+            &registry(),
+            endpoints,
+            &RoutingPolicy::default(),
+        )
+    }
+
+    fn errors(compiled: Result<ExecutionDag, Error>) -> Vec<CompileError> {
+        match compiled {
+            Err(Error::GraphInvalid { shot, errors }) => {
+                assert_eq!(shot, SHOT);
+                errors
+            }
+            other => panic!("expected GraphInvalid, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_prompt_feeding_text_to_video_routes_to_the_endpoint_and_estimates_its_cost() {
+        let mut graph = Graph::default();
+        let video = graph.add("text_to_video");
+        let prompt = graph.add("prompt");
+        graph.set(
+            prompt,
+            "text",
+            ParamValue::Text("A lighthouse at dusk".into()),
+        );
+        graph.connect(prompt, "text", video, "prompt");
+        graph.output(video);
+        let t2v = endpoint("test/text-to-video", &[T2V]);
+
+        let dag = compile_with(graph, &[endpoint("other", &[]), t2v.clone()]).unwrap();
+
+        assert_eq!(
+            (dag.shot, dag.revision, dag.est_cost_usd),
+            (SHOT, Revision(3), 0.25)
+        );
+        let order: Vec<_> = dag.nodes.iter().map(|n| n.id).collect();
+        assert_eq!(order, [prompt, video], "a Node comes after its inputs");
+        let (prompt_node, video_node) = (&dag.nodes[0], &dag.nodes[1]);
+        assert_eq!(prompt_node.endpoint, None);
+        assert_eq!(
+            prompt_node.params,
+            BTreeMap::from([(
+                "text".to_owned(),
+                ParamValue::Text("A lighthouse at dusk".into())
+            )])
+        );
+        assert_eq!(video_node.endpoint, Some(t2v));
+        assert!(video_node.output);
+        assert_eq!(
+            video_node.inputs,
+            [DagInput {
+                port: "prompt".into(),
+                from: PortRef::new(prompt, "text"),
+            }]
+        );
+        assert_eq!(
+            video_node.params,
+            BTreeMap::from([
+                (
+                    "duration".to_owned(),
+                    ParamValue::Rational(Rational::whole(4))
+                ),
+                (
+                    "frame_size".to_owned(),
+                    ParamValue::FrameSize(Format::new(1080, 1920).unwrap())
+                ),
+                (
+                    "edit_rate".to_owned(),
+                    ParamValue::EditRate(EditRate::new(24, 1).unwrap())
+                ),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_frames_input_accepts_video() {
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        let video = graph.add("text_to_video");
+        let tint = graph.add("tint");
+        graph.connect(prompt, "text", video, "prompt");
+        graph.connect(video, "video", tint, "frames");
+        graph.output(tint);
+
+        let dag = compile_with(graph, &[endpoint("t2v", &[T2V])]).unwrap();
+
+        assert_eq!(dag.nodes.len(), 3);
+        assert_eq!(dag.est_cost_usd, 0.25);
+    }
+
+    #[test]
+    fn an_empty_graph_compiles_to_nothing_and_costs_nothing() {
+        let dag = compile_with(Graph::default(), &[]).unwrap();
+
+        assert_eq!((dag.nodes.len(), dag.est_cost_usd), (0, 0.0));
+    }
+
+    #[test]
+    fn compile_reports_every_error_at_once() {
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        graph.output(prompt);
+        graph.set(prompt, "colour", ParamValue::Text("red".into()));
+        let unrouted = graph.add("text_to_video");
+        graph.connect(prompt, "text", unrouted, "prompt");
+        graph.set(unrouted, "duration", ParamValue::Text("four".into()));
+        let unfed = graph.add("text_to_video");
+        graph.pin(unfed, "retired");
+        let mystery = graph.add("mystery");
+        let (a, b) = (graph.add("caption"), graph.add("caption"));
+        graph.connect(a, "text", b, "text");
+        graph.connect(b, "text", a, "text");
+        let fed_video = graph.add("caption");
+        graph.connect(unrouted, "video", fed_video, "text");
+        let wrong_ports = graph.add("caption");
+        graph.connect(prompt, "words", wrong_ports, "text");
+        graph.connect(prompt, "text", wrong_ports, "subtitle");
+        let pinned_prompt = graph.add("prompt");
+        graph.pin(pinned_prompt, "t2v");
+
+        let errors = errors(compile_with(graph, &[]));
+
+        let expected = [
+            CompileError::OutputNodeNotMedia { node: prompt },
+            CompileError::UnknownParam {
+                node: prompt,
+                param: "colour".into(),
+            },
+            CompileError::MistypedParam {
+                node: unrouted,
+                param: "duration".into(),
+                expected: ParamKind::Rational,
+                actual: ParamKind::Text,
+            },
+            CompileError::NoEligibleEndpoint {
+                node: unrouted,
+                capability: T2V,
+            },
+            CompileError::UnconnectedInput {
+                node: unfed,
+                port: "prompt".into(),
+            },
+            CompileError::UnknownEndpoint {
+                node: unfed,
+                endpoint: EndpointId("retired".into()),
+            },
+            CompileError::UnknownNodeType {
+                node: mystery,
+                node_type: NodeTypeId::new("mystery"),
+            },
+            CompileError::Cycle { nodes: vec![a, b] },
+            CompileError::MistypedConnection {
+                from: PortRef::new(unrouted, "video"),
+                from_type: PortType::Video,
+                to: PortRef::new(fed_video, "text"),
+                to_type: PortType::Text,
+            },
+            CompileError::UnknownOutput {
+                node: prompt,
+                port: "words".into(),
+            },
+            CompileError::UnknownInput {
+                node: wrong_ports,
+                port: "subtitle".into(),
+            },
+            CompileError::PinWithoutCapability {
+                node: pinned_prompt,
+                endpoint: EndpointId("t2v".into()),
+            },
+        ];
+        for error in &expected {
+            assert!(errors.contains(error), "missing {error:?} in {errors:#?}");
+        }
+        assert_eq!(errors.len(), expected.len(), "{errors:#?}");
+    }
+
+    #[test]
+    fn a_pin_routes_among_several_eligible_endpoints_and_without_one_compile_asks_for_it() {
+        let endpoints = [endpoint("a", &[T2V]), endpoint("b", &[T2V])];
+        let graph = |pin: Option<&str>| {
+            let mut graph = Graph::default();
+            let prompt = graph.add("prompt");
+            let video = graph.add("text_to_video");
+            graph.connect(prompt, "text", video, "prompt");
+            if let Some(pin) = pin {
+                graph.pin(video, pin);
+            }
+            (graph, video)
+        };
+
+        let (pinned, _) = graph(Some("b"));
+        let dag = compile_with(pinned, &endpoints).unwrap();
+        let (unpinned, video) = graph(None);
+        let errors = errors(compile_with(unpinned, &endpoints));
+
+        assert_eq!(
+            dag.nodes[1].endpoint.as_ref().map(|e| &e.id),
+            Some(&EndpointId("b".into()))
+        );
+        assert_eq!(
+            errors,
+            [CompileError::AmbiguousRouting {
+                node: video,
+                capability: T2V,
+                endpoints: vec![EndpointId("a".into()), EndpointId("b".into())],
+            }]
+        );
+    }
+
+    #[test]
+    fn a_pin_to_an_endpoint_without_the_capability_does_not_compile() {
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        let video = graph.add("text_to_video");
+        graph.connect(prompt, "text", video, "prompt");
+        graph.pin(video, "depth");
+
+        let errors = errors(compile_with(
+            graph,
+            &[endpoint("depth", &[]), endpoint("t2v", &[T2V])],
+        ));
+
+        assert_eq!(
+            errors,
+            [CompileError::PinLacksCapability {
+                node: video,
+                endpoint: EndpointId("depth".into()),
+                capability: T2V,
+            }]
+        );
+    }
+
+    #[test]
+    fn compiling_a_missing_shot_is_refused() {
+        let compiled = compile(
+            &project(Graph::default()),
+            ShotId(99),
+            Revision(3),
+            &registry(),
+            &[],
+            &RoutingPolicy::default(),
+        );
+
+        assert_eq!(
+            compiled.unwrap_err(),
+            Error::ShotNotFound { shot: ShotId(99) }
+        );
+    }
+}

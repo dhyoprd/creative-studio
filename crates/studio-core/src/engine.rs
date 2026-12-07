@@ -11,6 +11,7 @@ use crate::bundle::Bundle;
 use crate::edit::Change;
 use crate::error::Error;
 use crate::events::EventBus;
+use crate::graph::Connection;
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
 use crate::services::Services;
 use crate::storyboard::{Slot, Storyboard};
@@ -150,6 +151,92 @@ impl Engine {
             }
             Command::DeleteShot { project, shot } => {
                 self.change(project, expect, Change::DeleteShot { shot })
+            }
+            Command::AddNode {
+                project,
+                shot,
+                node_type,
+                params,
+            } => self.change(
+                project,
+                expect,
+                Change::AddNode {
+                    shot,
+                    node_type,
+                    params,
+                },
+            ),
+            Command::RemoveNode {
+                project,
+                shot,
+                node,
+            } => self.change(project, expect, Change::RemoveNode { shot, node }),
+            Command::Connect {
+                project,
+                shot,
+                from,
+                to,
+            } => {
+                let connection = Connection { from, to };
+                self.change(project, expect, Change::Connect { shot, connection })
+            }
+            Command::Disconnect {
+                project,
+                shot,
+                from,
+                to,
+            } => {
+                let connection = Connection { from, to };
+                self.change(project, expect, Change::Disconnect { shot, connection })
+            }
+            Command::SetParam {
+                project,
+                shot,
+                node,
+                name,
+                value,
+            } => self.change(
+                project,
+                expect,
+                Change::SetParam {
+                    shot,
+                    node,
+                    name,
+                    value,
+                },
+            ),
+            Command::SetOutputNode {
+                project,
+                shot,
+                node,
+                output,
+            } => self.change(
+                project,
+                expect,
+                Change::SetOutputNode { shot, node, output },
+            ),
+            Command::PinEndpoint {
+                project,
+                shot,
+                node,
+                endpoint,
+            } => self.change(
+                project,
+                expect,
+                Change::PinEndpoint {
+                    shot,
+                    node,
+                    endpoint,
+                },
+            ),
+            Command::Compile { project, shot } => {
+                let services = &self.inner.services;
+                let op = ProjectOp::Compile {
+                    shot,
+                    node_types: services.node_types.clone(),
+                    providers: services.providers.clone(),
+                };
+                self.to_writer(project, expect, op)
             }
             Command::Undo { project } => self.to_writer(project, expect, ProjectOp::Undo),
             Command::Redo { project } => self.to_writer(project, expect, ProjectOp::Redo),

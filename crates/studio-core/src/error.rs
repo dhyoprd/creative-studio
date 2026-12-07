@@ -6,6 +6,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::api::ProtocolVersion;
+use crate::compile::CompileError;
+use crate::graph::{NodeId, PortRef};
 use crate::model::{ProjectId, Revision};
 use crate::storyboard::{SceneId, ShotId};
 
@@ -88,6 +90,28 @@ pub enum Error {
     #[error("Shot {shot} does not exist")]
     ShotNotFound { shot: ShotId },
 
+    /// The Shot's Node Graph has no Node with this id.
+    #[error("Node {node} does not exist")]
+    NodeNotFound { node: NodeId },
+
+    /// The Shot's Node Graph has no such connection.
+    #[error("{from} is not connected to {to}")]
+    ConnectionNotFound { from: PortRef, to: PortRef },
+
+    /// An input takes one connection, and this one already has it.
+    #[error("{input} is already fed by {from}")]
+    InputAlreadyConnected { input: PortRef, from: PortRef },
+
+    /// The Shot's Node Graph does not compile, for every listed reason.
+    #[error(
+        "the Node Graph of Shot {shot} does not compile: {}",
+        errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
+    )]
+    GraphInvalid {
+        shot: ShotId,
+        errors: Vec<CompileError>,
+    },
+
     /// Reading or writing the bundle failed.
     #[error("storage error: {message}")]
     Storage { message: String },
@@ -118,6 +142,10 @@ impl Error {
             Error::Storage { .. } => 1300,
             Error::SceneNotFound { .. } => 1400,
             Error::ShotNotFound { .. } => 1401,
+            Error::NodeNotFound { .. } => 1500,
+            Error::ConnectionNotFound { .. } => 1501,
+            Error::InputAlreadyConnected { .. } => 1502,
+            Error::GraphInvalid { .. } => 1503,
             Error::Internal { .. } => 1900,
         }
     }
@@ -229,6 +257,35 @@ mod tests {
                 Error::ShotNotFound { shot: ShotId(1) },
                 1401,
                 "shot_not_found",
+            ),
+            (
+                Error::NodeNotFound { node: NodeId(1) },
+                1500,
+                "node_not_found",
+            ),
+            (
+                Error::ConnectionNotFound {
+                    from: PortRef::new(NodeId(1), "text"),
+                    to: PortRef::new(NodeId(2), "prompt"),
+                },
+                1501,
+                "connection_not_found",
+            ),
+            (
+                Error::InputAlreadyConnected {
+                    input: PortRef::new(NodeId(2), "prompt"),
+                    from: PortRef::new(NodeId(1), "text"),
+                },
+                1502,
+                "input_already_connected",
+            ),
+            (
+                Error::GraphInvalid {
+                    shot: ShotId(1),
+                    errors: Vec::new(),
+                },
+                1503,
+                "graph_invalid",
             ),
             (
                 Error::Internal {
