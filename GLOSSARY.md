@@ -71,7 +71,7 @@ The state of a Shot whose Node Graph depends on another Shot's selected Take aft
 ### Media
 
 **Asset**:
-A durable, content-addressed, user-visible media item in a project, such as an image, video, audio, mesh, splat, or reference.
+A durable, content-addressed, user-visible media item in a project, such as an image, vector image, video, audio, mesh, splat, LUT, or reference.
 _Avoid_: file, resource
 
 **Latent**:
