@@ -1,0 +1,713 @@
+{
+  "$defs": {
+    "EditRate": {
+      "description": "The Timeline's fixed frame rate as an exact fraction, in lowest terms,\nsuch as 24/1 or 30000/1001.",
+      "properties": {
+        "den": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "num": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "num",
+        "den"
+      ],
+      "type": "object"
+    },
+    "Error": {
+      "description": "Every way a request can fail. The variant name (the `error` tag on the\nwire) and [`Error::code`] are stable within a protocol major version:\nclients match on them, never on the message.",
+      "oneOf": [
+        {
+          "description": "The request is malformed as a whole, such as an expected revision on\na command that targets no project.",
+          "properties": {
+            "error": {
+              "const": "invalid_request",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An argument is out of range or ill-formed.",
+          "properties": {
+            "error": {
+              "const": "invalid_argument",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`create_project` would overwrite something already at the bundle path.",
+          "properties": {
+            "error": {
+              "const": "project_exists",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The path is not a `.studio` bundle this engine can read.",
+          "properties": {
+            "error": {
+              "const": "not_a_project",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "path",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The bundle was written by a newer engine (ADR-0007). It is left untouched.",
+          "properties": {
+            "engine_version": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "error": {
+              "const": "project_too_new",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "project_version": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "error",
+            "path",
+            "project_version",
+            "engine_version"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Another engine process has the bundle open.",
+          "properties": {
+            "error": {
+              "const": "project_locked",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "This engine already has the bundle open, under the given handle.",
+          "properties": {
+            "error": {
+              "const": "project_already_open",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            }
+          },
+          "required": [
+            "error",
+            "path",
+            "project"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No open project has this handle.",
+          "properties": {
+            "error": {
+              "const": "project_not_open",
+              "type": "string"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            }
+          },
+          "required": [
+            "error",
+            "project"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The request expected a revision the project has moved past (ADR-0008).",
+          "properties": {
+            "current": {
+              "$ref": "#/$defs/Revision"
+            },
+            "error": {
+              "const": "stale_revision",
+              "type": "string"
+            },
+            "expected": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "error",
+            "expected",
+            "current"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "error": {
+              "const": "nothing_to_undo",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "error": {
+              "const": "nothing_to_redo",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Reading or writing the bundle failed.",
+          "properties": {
+            "error": {
+              "const": "storage",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The engine broke an invariant of its own.",
+          "properties": {
+            "error": {
+              "const": "internal",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Event": {
+      "description": "A notification to subscribers.",
+      "oneOf": [
+        {
+          "description": "A mutation was applied and the project is now at `revision`. `what`\nis the method that caused it, such as `set_script` or `undo`.",
+          "properties": {
+            "event": {
+              "const": "changed",
+              "type": "string"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "what": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "revision",
+            "what"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Format": {
+      "description": "A frame size the Timeline is delivered in, such as 1080×1920 for vertical\n9:16. M1 has one, the primary Format, fixed at project creation.",
+      "properties": {
+        "height": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "OpenProject": {
+      "description": "One entry of `list_open_projects`.",
+      "properties": {
+        "bundle": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "project": {
+          "$ref": "#/$defs/ProjectId"
+        }
+      },
+      "required": [
+        "project",
+        "name",
+        "bundle"
+      ],
+      "type": "object"
+    },
+    "Project": {
+      "description": "A project's own data. More of the relational spine (Storyboard, Takes,\nAssets, Timeline) joins it in later M1 tickets.",
+      "properties": {
+        "edit_rate": {
+          "$ref": "#/$defs/EditRate"
+        },
+        "name": {
+          "type": "string"
+        },
+        "primary_format": {
+          "$ref": "#/$defs/Format"
+        },
+        "script": {
+          "description": "The natural-language source text the production starts from.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "script",
+        "edit_rate",
+        "primary_format"
+      ],
+      "type": "object"
+    },
+    "ProjectId": {
+      "description": "An open project's handle for this engine session. A project gets a new id\neach time it is opened, so a handle kept past `close_project` is refused\ninstead of reaching whatever is opened next.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "Reply": {
+      "description": "A successful request's result.",
+      "oneOf": [
+        {
+          "description": "The project was created or opened.",
+          "properties": {
+            "bundle": {
+              "type": "string"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "reply": {
+              "const": "opened",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "reply",
+            "project",
+            "bundle",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "reply": {
+              "const": "closed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "project"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "projects": {
+              "items": {
+                "$ref": "#/$defs/OpenProject"
+              },
+              "type": "array"
+            },
+            "reply": {
+              "const": "open_projects",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "projects"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A mutation was applied; the project is now at `revision`.",
+          "properties": {
+            "reply": {
+              "const": "applied",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "reply",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reply": {
+              "const": "snapshot",
+              "type": "string"
+            },
+            "snapshot": {
+              "$ref": "#/$defs/Snapshot"
+            }
+          },
+          "required": [
+            "reply",
+            "snapshot"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Request": {
+      "description": "One request: a command plus, optionally, the revision its client expects\nthe target project to be at. A mismatch is refused with\n[`Error::StaleRevision`] and changes nothing.",
+      "oneOf": [
+        {
+          "description": "Creates `<path>/<name>.studio/` and opens it.",
+          "properties": {
+            "method": {
+              "const": "create_project",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "edit_rate": {
+                  "$ref": "#/$defs/EditRate"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "primary_format": {
+                  "$ref": "#/$defs/Format"
+                },
+                "script": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "name",
+                "script",
+                "edit_rate",
+                "primary_format"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Opens a `.studio` bundle, running its migrations forward if needed.",
+          "properties": {
+            "method": {
+              "const": "open_project",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stops the project's writer once every earlier request is applied.",
+          "properties": {
+            "method": {
+              "const": "close_project",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "list_open_projects",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sets or replaces the project's Script.",
+          "properties": {
+            "method": {
+              "const": "set_script",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "script": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "script"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Reverts the session's latest mutation that is not already undone.",
+          "properties": {
+            "method": {
+              "const": "undo",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Reapplies the latest undone mutation.",
+          "properties": {
+            "method": {
+              "const": "redo",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The project at its current revision.",
+          "properties": {
+            "method": {
+              "const": "snapshot",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "expect_revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Revision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Revision": {
+      "description": "A project's revision: bumped by every applied mutation (ADR-0008).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "Snapshot": {
+      "description": "A project at one revision. Clients fetch it, then apply `changed` events,\nand fetch it again if they see a gap in revisions (ADR-0008).",
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/Project"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision"
+        }
+      },
+      "required": [
+        "revision",
+        "project"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Generated from studio-core's serde types (ADR-0008). Do not edit by hand.",
+  "title": "studio Command/Event API"
+}

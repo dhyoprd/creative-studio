@@ -1,0 +1,2 @@
+# The checked-in wire schema is compared byte for byte on every OS.
+crates/studio-core/schema/*.json text eol=lf

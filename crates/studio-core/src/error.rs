@@ -1,0 +1,201 @@
+//! Typed errors of the Command/Event API, each with a stable code.
+
+use std::path::PathBuf;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::model::{ProjectId, Revision};
+
+/// Every way a request can fail. The variant name (the `error` tag on the
+/// wire) and [`Error::code`] are stable within a protocol major version:
+/// clients match on them, never on the message.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "error", rename_all = "snake_case")]
+pub enum Error {
+    /// The request is malformed as a whole, such as an expected revision on
+    /// a command that targets no project.
+    #[error("invalid request: {reason}")]
+    InvalidRequest { reason: String },
+
+    /// An argument is out of range or ill-formed.
+    #[error("invalid argument: {reason}")]
+    InvalidArgument { reason: String },
+
+    /// `create_project` would overwrite something already at the bundle path.
+    #[error("{} already exists", path.display())]
+    ProjectExists { path: PathBuf },
+
+    /// The path is not a `.studio` bundle this engine can read.
+    #[error("{} is not a .studio project: {reason}", path.display())]
+    NotAProject { path: PathBuf, reason: String },
+
+    /// The bundle was written by a newer engine (ADR-0007). It is left untouched.
+    #[error(
+        "{} needs a newer engine: its schema version is {project_version}, this engine reads up to {engine_version}",
+        path.display()
+    )]
+    ProjectTooNew {
+        path: PathBuf,
+        project_version: u32,
+        engine_version: u32,
+    },
+
+    /// Another engine process has the bundle open.
+    #[error("{} is open in another engine", path.display())]
+    ProjectLocked { path: PathBuf },
+
+    /// This engine already has the bundle open, under the given handle.
+    #[error("{} is already open as project {project}", path.display())]
+    ProjectAlreadyOpen { path: PathBuf, project: ProjectId },
+
+    /// No open project has this handle.
+    #[error("project {project} is not open")]
+    ProjectNotOpen { project: ProjectId },
+
+    /// The request expected a revision the project has moved past (ADR-0008).
+    #[error("stale revision: expected {expected}, the project is at {current}")]
+    StaleRevision {
+        expected: Revision,
+        current: Revision,
+    },
+
+    #[error("nothing to undo")]
+    NothingToUndo,
+
+    #[error("nothing to redo")]
+    NothingToRedo,
+
+    /// Reading or writing the bundle failed.
+    #[error("storage error: {message}")]
+    Storage { message: String },
+
+    /// The engine broke an invariant of its own.
+    #[error("internal error: {message}")]
+    Internal { message: String },
+}
+
+impl Error {
+    /// The stable numeric code, used as the JSON-RPC error code. It stays
+    /// outside JSON-RPC's reserved range (-32768 to -32000).
+    pub fn code(&self) -> i32 {
+        match self {
+            Error::InvalidRequest { .. } => 1000,
+            Error::InvalidArgument { .. } => 1001,
+            Error::ProjectExists { .. } => 1100,
+            Error::NotAProject { .. } => 1101,
+            Error::ProjectTooNew { .. } => 1102,
+            Error::ProjectLocked { .. } => 1103,
+            Error::ProjectAlreadyOpen { .. } => 1104,
+            Error::ProjectNotOpen { .. } => 1105,
+            Error::StaleRevision { .. } => 1200,
+            Error::NothingToUndo => 1201,
+            Error::NothingToRedo => 1202,
+            Error::Storage { .. } => 1300,
+            Error::Internal { .. } => 1900,
+        }
+    }
+
+    pub(crate) fn storage(error: impl std::fmt::Display) -> Error {
+        Error::Storage {
+            message: error.to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Codes are part of the protocol: this table changes only additively.
+    #[test]
+    fn codes_and_tags_are_stable() {
+        let path = PathBuf::from("p.studio");
+        let cases = [
+            (
+                Error::InvalidRequest {
+                    reason: String::new(),
+                },
+                1000,
+                "invalid_request",
+            ),
+            (
+                Error::InvalidArgument {
+                    reason: String::new(),
+                },
+                1001,
+                "invalid_argument",
+            ),
+            (
+                Error::ProjectExists { path: path.clone() },
+                1100,
+                "project_exists",
+            ),
+            (
+                Error::NotAProject {
+                    path: path.clone(),
+                    reason: String::new(),
+                },
+                1101,
+                "not_a_project",
+            ),
+            (
+                Error::ProjectTooNew {
+                    path: path.clone(),
+                    project_version: 2,
+                    engine_version: 1,
+                },
+                1102,
+                "project_too_new",
+            ),
+            (
+                Error::ProjectLocked { path: path.clone() },
+                1103,
+                "project_locked",
+            ),
+            (
+                Error::ProjectAlreadyOpen {
+                    path,
+                    project: ProjectId(1),
+                },
+                1104,
+                "project_already_open",
+            ),
+            (
+                Error::ProjectNotOpen {
+                    project: ProjectId(1),
+                },
+                1105,
+                "project_not_open",
+            ),
+            (
+                Error::StaleRevision {
+                    expected: Revision(1),
+                    current: Revision(2),
+                },
+                1200,
+                "stale_revision",
+            ),
+            (Error::NothingToUndo, 1201, "nothing_to_undo"),
+            (Error::NothingToRedo, 1202, "nothing_to_redo"),
+            (
+                Error::Storage {
+                    message: String::new(),
+                },
+                1300,
+                "storage",
+            ),
+            (
+                Error::Internal {
+                    message: String::new(),
+                },
+                1900,
+                "internal",
+            ),
+        ];
+        for (error, code, tag) in cases {
+            assert_eq!(error.code(), code, "{error:?}");
+            assert_eq!(serde_json::to_value(&error).unwrap()["error"], tag);
+        }
+    }
+}

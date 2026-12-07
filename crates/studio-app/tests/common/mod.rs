@@ -1,0 +1,124 @@
+//! The test composition root: `Services` built exactly as the `studio-app`
+//! binary builds them, with temporary bundle and cache directories.
+
+#![allow(dead_code)] // each integration test binary uses a different part of it
+
+use std::path::{Path, PathBuf};
+
+use studio_app::AppConfig;
+use studio_core::api::{Command, Reply, Request};
+use studio_core::{EditRate, Engine, Error, Format, ProjectId, Revision};
+use tempfile::TempDir;
+
+pub struct TestRoot {
+    pub engine: Engine,
+    bundles: TempDir,
+    cache: TempDir,
+}
+
+impl TestRoot {
+    pub fn new() -> Self {
+        Self::with_bundles(tempfile::tempdir().expect("temporary bundle directory"))
+    }
+
+    /// A fresh composition root over an existing bundle directory, as after
+    /// an engine restart. The cache directory is new.
+    pub fn with_bundles(bundles: TempDir) -> Self {
+        let cache = tempfile::tempdir().expect("temporary cache directory");
+        let config = AppConfig {
+            cache_dir: cache.path().join("cache"),
+        };
+        let engine = studio_app::compose(&config).expect("compose");
+        Self {
+            engine,
+            bundles,
+            cache,
+        }
+    }
+
+    /// Shuts the engine down and hands back the bundle directory, so a new
+    /// root can reopen what this one wrote.
+    pub fn restart(self) -> Self {
+        self.engine.shutdown();
+        Self::with_bundles(self.bundles)
+    }
+
+    /// The per-user cache directory this root composed `Services` with.
+    pub fn cache_dir(&self) -> PathBuf {
+        self.cache.path().join("cache")
+    }
+
+    pub fn bundles(&self) -> &Path {
+        self.bundles.path()
+    }
+
+    pub fn send(&self, command: Command) -> Result<Reply, Error> {
+        self.engine.request(Request::new(command))
+    }
+
+    pub fn send_at(&self, revision: Revision, command: Command) -> Result<Reply, Error> {
+        self.engine
+            .request(Request::new(command).expecting(revision))
+    }
+
+    /// Creates `<name>.studio` in the bundle directory.
+    pub fn create(&self, name: &str, script: &str) -> (ProjectId, PathBuf, Revision) {
+        let reply = self
+            .send(Command::CreateProject {
+                path: self.bundles().to_owned(),
+                name: name.to_owned(),
+                script: script.to_owned(),
+                edit_rate: EditRate::new(24, 1).unwrap(),
+                primary_format: Format::new(1080, 1920).unwrap(),
+            })
+            .expect("create project");
+        match reply {
+            Reply::Opened {
+                project,
+                bundle,
+                revision,
+            } => (project, bundle, revision),
+            other => panic!("expected Opened, got {other:?}"),
+        }
+    }
+
+    pub fn open(&self, bundle: &Path) -> Result<(ProjectId, Revision), Error> {
+        match self.send(Command::OpenProject {
+            path: bundle.to_owned(),
+        })? {
+            Reply::Opened {
+                project, revision, ..
+            } => Ok((project, revision)),
+            other => panic!("expected Opened, got {other:?}"),
+        }
+    }
+
+    pub fn set_script(&self, project: ProjectId, script: &str) -> Result<Revision, Error> {
+        applied(self.send(Command::SetScript {
+            project,
+            script: script.to_owned(),
+        }))
+    }
+
+    pub fn undo(&self, project: ProjectId) -> Result<Revision, Error> {
+        applied(self.send(Command::Undo { project }))
+    }
+
+    pub fn redo(&self, project: ProjectId) -> Result<Revision, Error> {
+        applied(self.send(Command::Redo { project }))
+    }
+
+    pub fn snapshot(&self, project: ProjectId) -> studio_core::api::Snapshot {
+        match self.send(Command::Snapshot { project }).expect("snapshot") {
+            Reply::Snapshot { snapshot } => snapshot,
+            other => panic!("expected Snapshot, got {other:?}"),
+        }
+    }
+}
+
+fn applied(reply: Result<Reply, Error>) -> Result<Revision, Error> {
+    match reply? {
+        Reply::Applied { revision } => Ok(revision),
+        other => panic!("expected Applied, got {other:?}"),
+    }
+}
