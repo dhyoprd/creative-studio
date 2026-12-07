@@ -2,28 +2,89 @@
 //! reversible [`Edit`] that makes it. Applying an edit returns the edit that
 //! reverts it, which is how undo and redo work for every mutation alike.
 
+use std::collections::BTreeMap;
+
 use crate::api::Mutation;
 use crate::error::Error;
+use crate::graph::{Connection, Detached, Node, NodeId, ParamValue};
 use crate::model::{Project, State};
+use crate::node_types::NodeTypeId;
+use crate::providers::EndpointId;
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Slot};
 
 /// A project mutation as a client asks for it.
 pub(crate) enum Change {
     SetScript(String),
-    CreateScene { name: String, index: Option<usize> },
-    RenameScene { scene: SceneId, name: String },
-    ReorderScene { scene: SceneId, index: usize },
-    DeleteScene { scene: SceneId },
-    CreateShot { name: String, slot: Slot },
-    RenameShot { shot: ShotId, name: String },
-    MoveShot { shot: ShotId, to: Slot },
-    DeleteShot { shot: ShotId },
+    CreateScene {
+        name: String,
+        index: Option<usize>,
+    },
+    RenameScene {
+        scene: SceneId,
+        name: String,
+    },
+    ReorderScene {
+        scene: SceneId,
+        index: usize,
+    },
+    DeleteScene {
+        scene: SceneId,
+    },
+    CreateShot {
+        name: String,
+        slot: Slot,
+    },
+    RenameShot {
+        shot: ShotId,
+        name: String,
+    },
+    MoveShot {
+        shot: ShotId,
+        to: Slot,
+    },
+    DeleteShot {
+        shot: ShotId,
+    },
+    AddNode {
+        shot: ShotId,
+        node_type: NodeTypeId,
+        params: BTreeMap<String, ParamValue>,
+    },
+    RemoveNode {
+        shot: ShotId,
+        node: NodeId,
+    },
+    Connect {
+        shot: ShotId,
+        connection: Connection,
+    },
+    Disconnect {
+        shot: ShotId,
+        connection: Connection,
+    },
+    SetParam {
+        shot: ShotId,
+        node: NodeId,
+        name: String,
+        value: Option<ParamValue>,
+    },
+    SetOutputNode {
+        shot: ShotId,
+        node: NodeId,
+        output: bool,
+    },
+    PinEndpoint {
+        shot: ShotId,
+        node: NodeId,
+        endpoint: Option<EndpointId>,
+    },
 }
 
 /// An id a change handed out.
 pub(crate) enum NewId {
     Scene(SceneId),
     Shot(ShotId),
+    Node(NodeId),
 }
 
 impl Change {
@@ -39,12 +100,19 @@ impl Change {
             Change::RenameShot { .. } => Mutation::RenameShot,
             Change::MoveShot { .. } => Mutation::MoveShot,
             Change::DeleteShot { .. } => Mutation::DeleteShot,
+            Change::AddNode { .. } => Mutation::AddNode,
+            Change::RemoveNode { .. } => Mutation::RemoveNode,
+            Change::Connect { .. } => Mutation::Connect,
+            Change::Disconnect { .. } => Mutation::Disconnect,
+            Change::SetParam { .. } => Mutation::SetParam,
+            Change::SetOutputNode { .. } => Mutation::SetOutputNode,
+            Change::PinEndpoint { .. } => Mutation::PinEndpoint,
         }
     }
 
     /// The edit that makes this change, taking any new id from `state`.
-    pub(crate) fn into_edit(self, state: &mut State) -> (Edit, Option<NewId>) {
-        match self {
+    pub(crate) fn into_edit(self, state: &mut State) -> Result<(Edit, Option<NewId>), Error> {
+        Ok(match self {
             Change::SetScript(script) => (Edit::SetScript(script), None),
             Change::CreateScene { name, index } => {
                 let id = state.next_ids.scene();
@@ -62,7 +130,66 @@ impl Change {
             Change::RenameShot { shot, name } => (Edit::RenameShot { shot, name }, None),
             Change::MoveShot { shot, to } => (Edit::MoveShot { shot, to }, None),
             Change::DeleteShot { shot } => (Edit::RemoveShot { shot }, None),
-        }
+            Change::AddNode {
+                shot,
+                node_type,
+                params,
+            } => {
+                let id = state.project.storyboard.graph_mut(shot)?.allocate();
+                let node = Node {
+                    params,
+                    ..Node::new(id, node_type)
+                };
+                let edit = Edit::InsertNode {
+                    shot,
+                    node,
+                    index: None,
+                    detached: Vec::new(),
+                };
+                (edit, Some(NewId::Node(id)))
+            }
+            Change::RemoveNode { shot, node } => (Edit::RemoveNode { shot, node }, None),
+            Change::Connect { shot, connection } => (
+                Edit::Connect {
+                    shot,
+                    connection,
+                    index: None,
+                },
+                None,
+            ),
+            Change::Disconnect { shot, connection } => {
+                (Edit::Disconnect { shot, connection }, None)
+            }
+            Change::SetParam {
+                shot,
+                node,
+                name,
+                value,
+            } => (
+                Edit::SetParam {
+                    shot,
+                    node,
+                    name,
+                    value,
+                },
+                None,
+            ),
+            Change::SetOutputNode { shot, node, output } => {
+                (Edit::SetOutputNode { shot, node, output }, None)
+            }
+            Change::PinEndpoint {
+                shot,
+                node,
+                endpoint,
+            } => (
+                Edit::PinEndpoint {
+                    shot,
+                    node,
+                    endpoint,
+                },
+                None,
+            ),
+        })
     }
 }
 
@@ -70,14 +197,71 @@ impl Change {
 #[derive(Clone)]
 pub(crate) enum Edit {
     SetScript(String),
-    InsertScene { scene: Scene, index: Option<usize> },
-    RemoveScene { scene: SceneId },
-    RenameScene { scene: SceneId, name: String },
-    ReorderScene { scene: SceneId, index: usize },
-    InsertShot { shot: Shot, slot: Slot },
-    RemoveShot { shot: ShotId },
-    RenameShot { shot: ShotId, name: String },
-    MoveShot { shot: ShotId, to: Slot },
+    InsertScene {
+        scene: Scene,
+        index: Option<usize>,
+    },
+    RemoveScene {
+        scene: SceneId,
+    },
+    RenameScene {
+        scene: SceneId,
+        name: String,
+    },
+    ReorderScene {
+        scene: SceneId,
+        index: usize,
+    },
+    InsertShot {
+        shot: Shot,
+        slot: Slot,
+    },
+    RemoveShot {
+        shot: ShotId,
+    },
+    RenameShot {
+        shot: ShotId,
+        name: String,
+    },
+    MoveShot {
+        shot: ShotId,
+        to: Slot,
+    },
+    InsertNode {
+        shot: ShotId,
+        node: Node,
+        index: Option<usize>,
+        detached: Detached,
+    },
+    RemoveNode {
+        shot: ShotId,
+        node: NodeId,
+    },
+    Connect {
+        shot: ShotId,
+        connection: Connection,
+        index: Option<usize>,
+    },
+    Disconnect {
+        shot: ShotId,
+        connection: Connection,
+    },
+    SetParam {
+        shot: ShotId,
+        node: NodeId,
+        name: String,
+        value: Option<ParamValue>,
+    },
+    SetOutputNode {
+        shot: ShotId,
+        node: NodeId,
+        output: bool,
+    },
+    PinEndpoint {
+        shot: ShotId,
+        node: NodeId,
+        endpoint: Option<EndpointId>,
+    },
 }
 
 impl Edit {
@@ -125,6 +309,72 @@ impl Edit {
             Edit::MoveShot { shot, to } => Edit::MoveShot {
                 shot,
                 to: storyboard.move_shot(shot, to)?,
+            },
+            Edit::InsertNode {
+                shot,
+                node,
+                index,
+                detached,
+            } => {
+                let id = node.id;
+                storyboard
+                    .graph_mut(shot)?
+                    .insert_node(node, index, detached)?;
+                Edit::RemoveNode { shot, node: id }
+            }
+            Edit::RemoveNode { shot, node } => {
+                let (node, index, detached) = storyboard.graph_mut(shot)?.remove_node(node)?;
+                Edit::InsertNode {
+                    shot,
+                    node,
+                    index: Some(index),
+                    detached,
+                }
+            }
+            Edit::Connect {
+                shot,
+                connection,
+                index,
+            } => {
+                storyboard
+                    .graph_mut(shot)?
+                    .connect(connection.clone(), index)?;
+                Edit::Disconnect { shot, connection }
+            }
+            Edit::Disconnect { shot, connection } => {
+                let index = storyboard.graph_mut(shot)?.disconnect(&connection)?;
+                Edit::Connect {
+                    shot,
+                    connection,
+                    index: Some(index),
+                }
+            }
+            Edit::SetParam {
+                shot,
+                node,
+                name,
+                value,
+            } => Edit::SetParam {
+                shot,
+                node,
+                value: storyboard
+                    .graph_mut(shot)?
+                    .set_param(node, name.clone(), value)?,
+                name,
+            },
+            Edit::SetOutputNode { shot, node, output } => Edit::SetOutputNode {
+                shot,
+                node,
+                output: storyboard.graph_mut(shot)?.set_output(node, output)?,
+            },
+            Edit::PinEndpoint {
+                shot,
+                node,
+                endpoint,
+            } => Edit::PinEndpoint {
+                shot,
+                node,
+                endpoint: storyboard.graph_mut(shot)?.pin(node, endpoint)?,
             },
         })
     }

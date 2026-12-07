@@ -13,3 +13,8 @@ workspace = true
 
 [dependencies]
 studio-core.workspace = true
+
+[features]
+# The deterministic test Provider (#46, #47). CI and dev builds turn it on;
+# release builds of `studio-app` leave it off, so users never see it.
+test-provider = []

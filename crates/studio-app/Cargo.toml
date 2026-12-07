@@ -31,7 +31,14 @@ serde_json = "1.0.157"
 getrandom = "0.4.3"
 serde = "1.0.229"
 
+[features]
+# Registers the deterministic test Provider, for `cargo run --features
+# test-provider`. Tests get it through the dev-dependency below; release
+# builds leave it out.
+test-provider = ["studio-ml/test-provider"]
+
 [dev-dependencies]
+studio-ml = { workspace = true, features = ["test-provider"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 tempfile = "3.27.0"
 tungstenite = "0.30.0"

@@ -58,5 +58,17 @@ jobs:
       - name: Test
         run: cargo test --workspace --frozen
 
+      # The workspace tests turn the test Provider on through studio-app's
+      # dev-dependency. Tested alone, studio-ml has it off, as a release build
+      # does, and no normal dependency of studio-app may turn it on.
+      - name: Release builds leave out the test Provider
+        shell: bash
+        run: |
+          cargo test -p studio-ml --frozen
+          if cargo tree -p studio-app --frozen -e normal,features -i studio-ml | grep test-provider; then
+            echo "a release build of studio-app would include the test Provider" >&2
+            exit 1
+          fi
+
       - name: cargo-deny (licenses, bans, advisories, sources)
         run: cargo deny --frozen check

@@ -7,9 +7,7 @@ use studio_core::{EditRate, Engine, Error, Format, ProjectId, Revision, Services
 use tempfile::TempDir;
 
 fn engine(cache: &TempDir) -> Engine {
-    Engine::new(Services {
-        cache_dir: cache.path().to_owned(),
-    })
+    Engine::new(Services::bare(cache.path().to_owned()))
 }
 
 fn create(

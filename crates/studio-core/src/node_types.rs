@@ -1,0 +1,155 @@
+//! Node types: what a Node of each type takes, makes and asks for. Only the
+//! composition root registers them (ADR-0003, ADR-0018).
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::graph::{ParamKind, ParamValue};
+use crate::providers::Capability;
+
+/// A Node type's id, such as `prompt` or `text_to_video`.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct NodeTypeId(pub String);
+
+impl NodeTypeId {
+    pub fn new(id: &str) -> NodeTypeId {
+        NodeTypeId(id.to_owned())
+    }
+}
+
+impl fmt::Display for NodeTypeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// A Node type's version, part of every cache key (ADR-0006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeVersion {
+    /// A built-in type, bumped whenever its outputs for the same inputs change.
+    Native(u32),
+}
+
+/// What flows along a connection. Media flows by reference (ADR-0015).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PortType {
+    Text,
+    Image,
+    Video,
+    Audio,
+    /// An input that accepts Video or Image, lifted Frame by Frame.
+    Frames,
+}
+
+impl PortType {
+    /// Whether a value of this type is media.
+    pub fn is_media(self) -> bool {
+        !matches!(self, PortType::Text)
+    }
+
+    /// Whether an output of type `from` may feed an input of this type.
+    pub fn accepts(self, from: PortType) -> bool {
+        self == from
+            || (self == PortType::Frames && matches!(from, PortType::Video | PortType::Image))
+    }
+}
+
+impl fmt::Display for PortType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            PortType::Text => "text",
+            PortType::Image => "image",
+            PortType::Video => "video",
+            PortType::Audio => "audio",
+            PortType::Frames => "frames",
+        })
+    }
+}
+
+/// One named input or output of a Node type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortDecl {
+    pub name: String,
+    pub ty: PortType,
+}
+
+impl PortDecl {
+    pub fn new(name: &str, ty: PortType) -> PortDecl {
+        PortDecl {
+            name: name.to_owned(),
+            ty,
+        }
+    }
+}
+
+/// Where a Node's outputs are cached (ADR-0006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CostClass {
+    /// Recomputed when needed, kept only in memory.
+    Cheap,
+    /// Provider Jobs and ML inference, kept in the per-user disk cache.
+    Expensive,
+}
+
+/// A Node type as the compiler sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeTypeDescriptor {
+    pub id: NodeTypeId,
+    pub version: NodeVersion,
+    /// Every input must be connected.
+    pub inputs: Vec<PortDecl>,
+    pub outputs: Vec<PortDecl>,
+    /// Each param a Node of this type takes, with its default.
+    pub params: BTreeMap<String, ParamValue>,
+    pub cost: CostClass,
+    /// The Capability a Node of this type asks for. Set, Routing pins an
+    /// Endpoint to the Node at compile, and the Node is a generation Node.
+    pub capability: Option<Capability>,
+}
+
+impl NodeTypeDescriptor {
+    pub(crate) fn input(&self, port: &str) -> Option<PortType> {
+        self.inputs.iter().find(|p| p.name == port).map(|p| p.ty)
+    }
+
+    pub(crate) fn output(&self, port: &str) -> Option<PortType> {
+        self.outputs.iter().find(|p| p.name == port).map(|p| p.ty)
+    }
+
+    pub(crate) fn param_kind(&self, param: &str) -> Option<ParamKind> {
+        self.params.get(param).map(ParamValue::kind)
+    }
+}
+
+/// Every registered Node type. Compile reads one immutable snapshot of it.
+#[derive(Debug, Clone, Default)]
+pub struct NodeRegistry {
+    types: BTreeMap<NodeTypeId, NodeTypeDescriptor>,
+}
+
+impl NodeRegistry {
+    /// Registers a Node type, refusing a second type with the same id.
+    pub fn register(&mut self, descriptor: NodeTypeDescriptor) -> Result<(), NodeTypeId> {
+        if self.types.contains_key(&descriptor.id) {
+            return Err(descriptor.id);
+        }
+        self.types.insert(descriptor.id.clone(), descriptor);
+        Ok(())
+    }
+
+    pub fn get(&self, id: &NodeTypeId) -> Option<&NodeTypeDescriptor> {
+        self.types.get(id)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &NodeTypeDescriptor> {
+        self.types.values()
+    }
+}

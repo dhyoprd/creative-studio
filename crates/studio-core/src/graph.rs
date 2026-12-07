@@ -1,11 +1,361 @@
 //! The Node Graph: the editable graph of Nodes, owned by one Shot or Cue,
-//! that describes how its media is produced.
+//! that describes how its media is produced, and the rules for editing it.
+//! Every edit either succeeds whole or changes nothing.
+
+use std::collections::BTreeMap;
+use std::fmt;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::error::Error;
+use crate::model::{EditRate, Format};
+use crate::node_types::NodeTypeId;
+use crate::providers::EndpointId;
+use crate::time::Rational;
+
+/// A Node's id within its Node Graph. Ids are never reused, even after a
+/// delete, so a handle kept to a removed Node is refused rather than
+/// reaching a newer one.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct NodeId(pub u64);
+
+impl fmt::Display for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// A Shot's or Cue's Node Graph. It is stored as one JSON document per owner,
-/// in exactly this serde form (ADR-0007). Nodes and their connections join
-/// it with Node Graph authoring; until then every graph is empty.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct NodeGraph {}
+/// in exactly this serde form (ADR-0007).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeGraph {
+    /// The Nodes, in the order they were added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<Node>,
+    /// Each feeds one Node's input from another Node's output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<Connection>,
+    /// The id the next added Node gets.
+    #[serde(
+        default = "NodeGraph::first_id",
+        skip_serializing_if = "NodeGraph::is_first_id"
+    )]
+    next_node: NodeId,
+}
+
+impl Default for NodeGraph {
+    fn default() -> NodeGraph {
+        NodeGraph {
+            nodes: Vec::new(),
+            connections: Vec::new(),
+            next_node: NodeGraph::first_id(),
+        }
+    }
+}
+
+/// One operation in a Node Graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Node {
+    pub id: NodeId,
+    pub node_type: NodeTypeId,
+    /// The params set on this Node. Any other param has its type's default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, ParamValue>,
+    /// Whether this is an Output Node, whose media becomes the Take's Assets.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub output: bool,
+    /// The Endpoint this Node is pinned to, which Routing then always chooses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<EndpointId>,
+}
+
+/// One port of one Node.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+pub struct PortRef {
+    pub node: NodeId,
+    pub port: String,
+}
+
+impl PortRef {
+    pub fn new(node: NodeId, port: &str) -> PortRef {
+        PortRef {
+            node,
+            port: port.to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for PortRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Node {}'s port {:?}", self.node, self.port)
+    }
+}
+
+/// Feeds the input `to` from the output `from`. An input has at most one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct Connection {
+    pub from: PortRef,
+    pub to: PortRef,
+}
+
+/// A param's value.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ParamValue {
+    Text(String),
+    Integer(i64),
+    Bool(bool),
+    /// An exact number, such as a duration in seconds.
+    Rational(Rational),
+    FrameSize(Format),
+    EditRate(EditRate),
+}
+
+/// The type of a [`ParamValue`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ParamKind {
+    Text,
+    Integer,
+    Bool,
+    Rational,
+    FrameSize,
+    EditRate,
+}
+
+impl ParamValue {
+    pub fn kind(&self) -> ParamKind {
+        match self {
+            ParamValue::Text(_) => ParamKind::Text,
+            ParamValue::Integer(_) => ParamKind::Integer,
+            ParamValue::Bool(_) => ParamKind::Bool,
+            ParamValue::Rational(_) => ParamKind::Rational,
+            ParamValue::FrameSize(_) => ParamKind::FrameSize,
+            ParamValue::EditRate(_) => ParamKind::EditRate,
+        }
+    }
+}
+
+impl fmt::Display for ParamKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ParamKind::Text => "text",
+            ParamKind::Integer => "integer",
+            ParamKind::Bool => "bool",
+            ParamKind::Rational => "rational",
+            ParamKind::FrameSize => "frame_size",
+            ParamKind::EditRate => "edit_rate",
+        })
+    }
+}
+
+/// A removed Node's connections, each with the position it had.
+pub(crate) type Detached = Vec<(usize, Connection)>;
+
+impl NodeGraph {
+    fn first_id() -> NodeId {
+        NodeId(1)
+    }
+
+    fn is_first_id(id: &NodeId) -> bool {
+        *id == NodeGraph::first_id()
+    }
+
+    pub fn node(&self, node: NodeId) -> Option<&Node> {
+        self.nodes.iter().find(|n| n.id == node)
+    }
+
+    /// Hands out the next Node id, past every id in use.
+    pub(crate) fn allocate(&mut self) -> NodeId {
+        let past = self.nodes.iter().map(|n| n.id.0 + 1).max().unwrap_or(1);
+        let id = NodeId(self.next_node.0.max(past));
+        self.next_node = NodeId(id.0 + 1);
+        id
+    }
+
+    /// Inserts `node` at `index`, or after the last Node, with the
+    /// connections it had back at their positions.
+    pub(crate) fn insert_node(
+        &mut self,
+        node: Node,
+        index: Option<usize>,
+        detached: Detached,
+    ) -> Result<(), Error> {
+        if node.node_type.0.trim().is_empty() {
+            return Err(Error::InvalidArgument {
+                reason: "a Node needs a Node type that isn't blank".to_owned(),
+            });
+        }
+        if node.params.keys().any(|name| name.trim().is_empty()) {
+            return Err(Error::InvalidArgument {
+                reason: "a param needs a name that isn't blank".to_owned(),
+            });
+        }
+        if self.node(node.id).is_some() {
+            return Err(Error::Internal {
+                message: format!("Node {} is already in the graph", node.id),
+            });
+        }
+        let index = index.unwrap_or(self.nodes.len()).min(self.nodes.len());
+        self.nodes.insert(index, node);
+        for (position, connection) in detached {
+            let position = position.min(self.connections.len());
+            self.connections.insert(position, connection);
+        }
+        Ok(())
+    }
+
+    /// Removes a Node with its connections, returning it, where it was and
+    /// the connections with their positions.
+    pub(crate) fn remove_node(&mut self, node: NodeId) -> Result<(Node, usize, Detached), Error> {
+        let index = self.node_index(node)?;
+        let removed = self.nodes.remove(index);
+        let mut detached = Vec::new();
+        let mut position = 0;
+        self.connections.retain(|c| {
+            let touches = c.from.node == node || c.to.node == node;
+            if touches {
+                detached.push((position, c.clone()));
+            }
+            position += 1;
+            !touches
+        });
+        Ok((removed, index, detached))
+    }
+
+    /// Adds a connection at `index`, or after the last. Both Nodes must
+    /// exist and the input must be free; whether the ports exist and their
+    /// types match is for compile to say.
+    pub(crate) fn connect(
+        &mut self,
+        connection: Connection,
+        index: Option<usize>,
+    ) -> Result<(), Error> {
+        for end in [&connection.from, &connection.to] {
+            self.node_index(end.node)?;
+            if end.port.trim().is_empty() {
+                return Err(Error::InvalidArgument {
+                    reason: "a connection needs port names that aren't blank".to_owned(),
+                });
+            }
+        }
+        if let Some(existing) = self.connections.iter().find(|c| c.to == connection.to) {
+            return Err(Error::InputAlreadyConnected {
+                input: connection.to,
+                from: existing.from.clone(),
+            });
+        }
+        let index = index
+            .unwrap_or(self.connections.len())
+            .min(self.connections.len());
+        self.connections.insert(index, connection);
+        Ok(())
+    }
+
+    /// Removes a connection, returning where it was.
+    pub(crate) fn disconnect(&mut self, connection: &Connection) -> Result<usize, Error> {
+        let index = self
+            .connections
+            .iter()
+            .position(|c| c == connection)
+            .ok_or_else(|| Error::ConnectionNotFound {
+                from: connection.from.clone(),
+                to: connection.to.clone(),
+            })?;
+        self.connections.remove(index);
+        Ok(index)
+    }
+
+    /// Sets a param, or with `None` returns it to its default, returning
+    /// what it was.
+    pub(crate) fn set_param(
+        &mut self,
+        node: NodeId,
+        name: String,
+        value: Option<ParamValue>,
+    ) -> Result<Option<ParamValue>, Error> {
+        if name.trim().is_empty() {
+            return Err(Error::InvalidArgument {
+                reason: "a param needs a name that isn't blank".to_owned(),
+            });
+        }
+        let params = &mut self.node_mut(node)?.params;
+        Ok(match value {
+            Some(value) => params.insert(name, value),
+            None => params.remove(&name),
+        })
+    }
+
+    /// Marks or unmarks a Node as an Output Node, returning what it was.
+    pub(crate) fn set_output(&mut self, node: NodeId, output: bool) -> Result<bool, Error> {
+        Ok(std::mem::replace(&mut self.node_mut(node)?.output, output))
+    }
+
+    /// Pins a Node to an Endpoint, or with `None` unpins it, returning the
+    /// old pin.
+    pub(crate) fn pin(
+        &mut self,
+        node: NodeId,
+        endpoint: Option<EndpointId>,
+    ) -> Result<Option<EndpointId>, Error> {
+        Ok(std::mem::replace(&mut self.node_mut(node)?.pin, endpoint))
+    }
+
+    fn node_index(&self, node: NodeId) -> Result<usize, Error> {
+        self.nodes
+            .iter()
+            .position(|n| n.id == node)
+            .ok_or(Error::NodeNotFound { node })
+    }
+
+    fn node_mut(&mut self, node: NodeId) -> Result<&mut Node, Error> {
+        let index = self.node_index(node)?;
+        Ok(&mut self.nodes[index])
+    }
+}
+
+impl Node {
+    /// A new Node with no params set, not an Output Node, and unpinned.
+    pub(crate) fn new(id: NodeId, node_type: NodeTypeId) -> Node {
+        Node {
+            id,
+            node_type,
+            params: BTreeMap::new(),
+            output: false,
+            pin: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_graph_is_stored_as_an_empty_document_and_ids_are_never_reused() {
+        let mut graph: NodeGraph = serde_json::from_str("{}").unwrap();
+        assert_eq!(graph, NodeGraph::default());
+
+        let first = graph.allocate();
+        graph
+            .insert_node(
+                Node::new(first, NodeTypeId::new("prompt")),
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+        graph.remove_node(first).unwrap();
+        let second = graph.allocate();
+
+        assert_eq!((first, second), (NodeId(1), NodeId(2)));
+        let stored: NodeGraph =
+            serde_json::from_str(&serde_json::to_string(&graph).unwrap()).unwrap();
+        assert_eq!(stored, graph);
+    }
+}
