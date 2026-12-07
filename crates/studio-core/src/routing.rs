@@ -4,10 +4,20 @@
 use crate::providers::{Capability, EndpointDescriptor, EndpointId};
 
 /// A project's rules for Routing. M1 has only the fixed default, which
-/// allows every registered Endpoint; filters, presets, scoring and the budget
-/// come with real Routing in M3.
+/// allows local Providers only; Provider allow-lists, rights, presets,
+/// scoring and the budget come with real Routing in M3.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RoutingPolicy {}
+pub struct RoutingPolicy {
+    /// Whether an unpinned Node may be routed to a non-local Endpoint.
+    pub allow_cloud: bool,
+}
+
+impl RoutingPolicy {
+    /// Whether the policy lets Routing choose `endpoint` unpinned.
+    fn allows(&self, endpoint: &EndpointDescriptor) -> bool {
+        endpoint.local || self.allow_cloud
+    }
+}
 
 /// Why no Endpoint could be chosen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,11 +34,11 @@ pub enum RoutingError {
 }
 
 /// The Endpoint that fulfils `capability`: the pinned one if there is a pin,
-/// otherwise the single eligible one.
+/// otherwise the single one the policy allows that offers it.
 pub fn route<'a>(
     capability: Capability,
     pin: Option<&EndpointId>,
-    _policy: &RoutingPolicy,
+    policy: &RoutingPolicy,
     endpoints: &'a [EndpointDescriptor],
 ) -> Result<&'a EndpointDescriptor, RoutingError> {
     if let Some(pin) = pin {
@@ -42,7 +52,10 @@ pub fn route<'a>(
             Err(RoutingError::PinLacksCapability(pin.clone()))
         };
     }
-    let eligible: Vec<_> = endpoints.iter().filter(|e| e.offers(capability)).collect();
+    let eligible: Vec<_> = endpoints
+        .iter()
+        .filter(|e| e.offers(capability) && policy.allows(e))
+        .collect();
     match eligible.as_slice() {
         [] => Err(RoutingError::NoEligibleEndpoint),
         [only] => Ok(only),
@@ -129,6 +142,22 @@ pub(crate) mod tests {
         );
 
         assert_eq!(routed, Err(RoutingError::PinLacksCapability(id("other"))));
+    }
+
+    #[test]
+    fn the_default_policy_routes_only_to_local_endpoints_but_a_pin_still_wins() {
+        let cloud = EndpointDescriptor {
+            local: false,
+            ..endpoint("cloud", &[T2V])
+        };
+        let endpoints = [cloud, endpoint("local", &[T2V])];
+        let policy = RoutingPolicy::default();
+
+        let routed = route(T2V, None, &policy, &endpoints);
+        let pinned = route(T2V, Some(&id("cloud")), &policy, &endpoints);
+
+        assert_eq!(routed.map(|e| &e.id), Ok(&id("local")));
+        assert_eq!(pinned.map(|e| &e.id), Ok(&id("cloud")));
     }
 
     #[test]

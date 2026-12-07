@@ -71,6 +71,7 @@ pub struct EndpointDescriptor {
 }
 
 impl EndpointDescriptor {
+    /// Whether this Endpoint fulfils `capability`.
     pub fn offers(&self, capability: Capability) -> bool {
         self.capabilities.contains(&capability)
     }
@@ -80,6 +81,7 @@ impl EndpointDescriptor {
 /// machine. Every adapter lives in `studio-ml` (ADR-0004); Job submission
 /// joins this trait with the Job layer.
 pub trait Provider: Send + Sync {
+    /// This Provider's id, which its Endpoints name as their Provider.
     fn id(&self) -> ProviderId;
     /// The Endpoints this Provider serves.
     fn endpoints(&self) -> Vec<EndpointDescriptor>;
@@ -93,6 +95,7 @@ pub struct ProviderRegistry {
 }
 
 impl ProviderRegistry {
+    /// The registry of `providers`, with their Endpoints read once now.
     pub fn new(providers: Vec<Arc<dyn Provider>>) -> ProviderRegistry {
         let endpoints = providers.iter().flat_map(|p| p.endpoints()).collect();
         ProviderRegistry {
@@ -106,6 +109,7 @@ impl ProviderRegistry {
         &self.endpoints
     }
 
+    /// Every registered Provider, for the Job layer to submit to.
     pub fn providers(&self) -> &[Arc<dyn Provider>] {
         &self.providers
     }

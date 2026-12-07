@@ -9,9 +9,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
-use crate::graph::{NodeGraph, NodeId, ParamKind, ParamValue, PortRef};
+use crate::graph::{Node, NodeGraph, NodeId, ParamKind, ParamValue, PortRef};
 use crate::model::{Project, Revision};
-use crate::node_types::{NodeRegistry, NodeTypeId, NodeVersion, PortType};
+use crate::node_types::{NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortType};
 use crate::providers::{Capability, EndpointDescriptor, EndpointId};
 use crate::routing::{RoutingError, RoutingPolicy, route};
 use crate::storyboard::ShotId;
@@ -25,7 +25,9 @@ pub const EDIT_RATE_PARAM: &str = "edit_rate";
 /// The compiled form of one Shot's Node Graph at one revision.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ExecutionDag {
+    /// The Shot whose Node Graph this is.
     pub shot: ShotId,
+    /// The project revision the Node Graph was compiled at.
     pub revision: Revision,
     /// Every Node, each after the Nodes it takes inputs from.
     pub nodes: Vec<DagNode>,
@@ -39,6 +41,7 @@ pub struct ExecutionDag {
 pub struct DagNode {
     pub id: NodeId,
     pub node_type: NodeTypeId,
+    /// The Node type's version at compile.
     pub version: NodeVersion,
     /// Every param the Node runs with: those set on it, its type's defaults
     /// for the rest, and for a generation Node the frame size and Edit Rate.
@@ -55,7 +58,9 @@ pub struct DagNode {
 /// One input of a [`DagNode`] and the upstream output feeding it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DagInput {
+    /// The input's name.
     pub port: String,
+    /// The upstream Node's output that feeds it.
     pub from: PortRef,
 }
 
@@ -169,97 +174,21 @@ pub fn compile(
         .shot(shot)
         .ok_or(Error::ShotNotFound { shot })?
         .graph;
-    let mut errors = Vec::new();
-    let mut compiled = BTreeMap::new();
-    for node in &graph.nodes {
-        let Some(node_type) = node_types.get(&node.node_type) else {
-            errors.push(CompileError::UnknownNodeType {
-                node: node.id,
-                node_type: node.node_type.clone(),
-            });
-            continue;
-        };
-        let id = node.id;
-        if node.output && !node_type.outputs.iter().any(|p| p.ty.is_media()) {
-            errors.push(CompileError::OutputNodeNotMedia { node: id });
-        }
-        let mut params = node_type.params.clone();
-        for (param, value) in &node.params {
-            match node_type.param_kind(param) {
-                None => errors.push(CompileError::UnknownParam {
-                    node: id,
-                    param: param.clone(),
-                }),
-                Some(expected) if expected != value.kind() => {
-                    errors.push(CompileError::MistypedParam {
-                        node: id,
-                        param: param.clone(),
-                        expected,
-                        actual: value.kind(),
-                    })
-                }
-                Some(_) => {
-                    params.insert(param.clone(), value.clone());
-                }
-            }
-        }
-        let mut inputs = Vec::new();
-        for input in &node_type.inputs {
-            let feeding = graph
-                .connections
-                .iter()
-                .find(|c| c.to.node == id && c.to.port == input.name);
-            match feeding {
-                Some(c) => inputs.push(DagInput {
-                    port: input.name.clone(),
-                    from: c.from.clone(),
-                }),
-                None => errors.push(CompileError::UnconnectedInput {
-                    node: id,
-                    port: input.name.clone(),
-                }),
-            }
-        }
-        let endpoint = match (node_type.capability, &node.pin) {
-            (Some(capability), pin) => {
-                params.insert(
-                    FRAME_SIZE_PARAM.to_owned(),
-                    ParamValue::FrameSize(project.primary_format),
-                );
-                params.insert(
-                    EDIT_RATE_PARAM.to_owned(),
-                    ParamValue::EditRate(project.edit_rate),
-                );
-                match route(capability, pin.as_ref(), policy, endpoints) {
-                    Ok(endpoint) => Some(endpoint.clone()),
-                    Err(error) => {
-                        errors.push(routing_error(id, capability, error));
-                        None
-                    }
-                }
-            }
-            (None, Some(pin)) => {
-                errors.push(CompileError::PinWithoutCapability {
-                    node: id,
-                    endpoint: pin.clone(),
-                });
-                None
-            }
-            (None, None) => None,
-        };
-        compiled.insert(
-            id,
-            DagNode {
-                id,
-                node_type: node.node_type.clone(),
-                version: node_type.version,
-                params,
-                endpoint,
-                inputs,
-                output: node.output,
-            },
-        );
-    }
+    let mut compiler = Compiler {
+        project,
+        graph,
+        node_types,
+        endpoints,
+        policy,
+        errors: Vec::new(),
+    };
+    let mut compiled: BTreeMap<NodeId, DagNode> = graph
+        .nodes
+        .iter()
+        .filter_map(|node| compiler.node(node))
+        .map(|node| (node.id, node))
+        .collect();
+    let mut errors = compiler.errors;
     errors.extend(connection_errors(graph, node_types));
     let order = match topological_order(graph) {
         Ok(order) => order,
@@ -290,6 +219,138 @@ pub fn compile(
         nodes,
         est_cost_usd,
     })
+}
+
+/// Compiles one Node at a time, collecting every problem it finds.
+struct Compiler<'a> {
+    project: &'a Project,
+    graph: &'a NodeGraph,
+    node_types: &'a NodeRegistry,
+    endpoints: &'a [EndpointDescriptor],
+    policy: &'a RoutingPolicy,
+    errors: Vec<CompileError>,
+}
+
+impl Compiler<'_> {
+    /// The Node's DAG form, or `None` if its type is unknown. Its other
+    /// problems are recorded, and its DAG form is then never used.
+    fn node(&mut self, node: &Node) -> Option<DagNode> {
+        let Some(node_type) = self.node_types.get(&node.node_type) else {
+            self.errors.push(CompileError::UnknownNodeType {
+                node: node.id,
+                node_type: node.node_type.clone(),
+            });
+            return None;
+        };
+        if node.output && !node_type.outputs.iter().any(|p| p.ty.is_media()) {
+            self.errors
+                .push(CompileError::OutputNodeNotMedia { node: node.id });
+        }
+        let mut params = self.params(node, node_type);
+        if node_type.capability.is_some() {
+            self.resolve_generation_params(&mut params);
+        }
+        let inputs = self.inputs(node, node_type);
+        let endpoint = self.endpoint(node, node_type);
+        Some(DagNode {
+            id: node.id,
+            node_type: node.node_type.clone(),
+            version: node_type.version,
+            params,
+            endpoint,
+            inputs,
+            output: node.output,
+        })
+    }
+
+    /// The type's defaults, overlaid with the params set on the Node.
+    fn params(
+        &mut self,
+        node: &Node,
+        node_type: &NodeTypeDescriptor,
+    ) -> BTreeMap<String, ParamValue> {
+        let mut params = node_type.params.clone();
+        for (param, value) in &node.params {
+            match node_type.param_kind(param) {
+                None => self.errors.push(CompileError::UnknownParam {
+                    node: node.id,
+                    param: param.clone(),
+                }),
+                Some(expected) if expected != value.kind() => {
+                    self.errors.push(CompileError::MistypedParam {
+                        node: node.id,
+                        param: param.clone(),
+                        expected,
+                        actual: value.kind(),
+                    })
+                }
+                Some(_) => {
+                    params.insert(param.clone(), value.clone());
+                }
+            }
+        }
+        params
+    }
+
+    /// A generation Node renders at the primary Format's frame size and the
+    /// Edit Rate, so both are part of its cache key.
+    fn resolve_generation_params(&self, params: &mut BTreeMap<String, ParamValue>) {
+        params.insert(
+            FRAME_SIZE_PARAM.to_owned(),
+            ParamValue::FrameSize(self.project.primary_format),
+        );
+        params.insert(
+            EDIT_RATE_PARAM.to_owned(),
+            ParamValue::EditRate(self.project.edit_rate),
+        );
+    }
+
+    /// Each of the type's inputs with the output that feeds it.
+    fn inputs(&mut self, node: &Node, node_type: &NodeTypeDescriptor) -> Vec<DagInput> {
+        let mut inputs = Vec::new();
+        for input in &node_type.inputs {
+            let feeding = self
+                .graph
+                .connections
+                .iter()
+                .find(|c| c.to.node == node.id && c.to.port == input.name);
+            match feeding {
+                Some(c) => inputs.push(DagInput {
+                    port: input.name.clone(),
+                    from: c.from.clone(),
+                }),
+                None => self.errors.push(CompileError::UnconnectedInput {
+                    node: node.id,
+                    port: input.name.clone(),
+                }),
+            }
+        }
+        inputs
+    }
+
+    /// The Endpoint Routing chooses for a Node that asks for a Capability.
+    fn endpoint(
+        &mut self,
+        node: &Node,
+        node_type: &NodeTypeDescriptor,
+    ) -> Option<EndpointDescriptor> {
+        let Some(capability) = node_type.capability else {
+            if let Some(pin) = &node.pin {
+                self.errors.push(CompileError::PinWithoutCapability {
+                    node: node.id,
+                    endpoint: pin.clone(),
+                });
+            }
+            return None;
+        };
+        match route(capability, node.pin.as_ref(), self.policy, self.endpoints) {
+            Ok(endpoint) => Some(endpoint.clone()),
+            Err(error) => {
+                self.errors.push(routing_error(node.id, capability, error));
+                None
+            }
+        }
+    }
 }
 
 fn routing_error(node: NodeId, capability: Capability, error: RoutingError) -> CompileError {
@@ -460,9 +521,9 @@ fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::{Connection, Node};
+    use crate::graph::Connection;
     use crate::model::{EditRate, Format};
-    use crate::node_types::{CostClass, NodeTypeDescriptor, PortDecl};
+    use crate::node_types::{CostClass, PortDecl};
     use crate::routing::tests::endpoint;
     use crate::storyboard::{Shot, Slot, Storyboard};
     use crate::time::Rational;

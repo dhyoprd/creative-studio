@@ -39,10 +39,12 @@ impl Rational {
         }
     }
 
+    /// The numerator, in lowest terms.
     pub fn num(self) -> i64 {
         self.num
     }
 
+    /// The denominator, in lowest terms; never zero.
     pub fn den(self) -> u32 {
         self.den
     }

@@ -61,6 +61,7 @@ impl Default for NodeGraph {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Node {
     pub id: NodeId,
+    /// The registered Node type this Node is one of.
     pub node_type: NodeTypeId,
     /// The params set on this Node. Any other param has its type's default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -83,6 +84,7 @@ pub struct PortRef {
 }
 
 impl PortRef {
+    /// The port named `port` of Node `node`.
     pub fn new(node: NodeId, port: &str) -> PortRef {
         PortRef {
             node,
@@ -130,6 +132,7 @@ pub enum ParamKind {
 }
 
 impl ParamValue {
+    /// This value's type.
     pub fn kind(&self) -> ParamKind {
         match self {
             ParamValue::Text(_) => ParamKind::Text,
@@ -167,6 +170,7 @@ impl NodeGraph {
         *id == NodeGraph::first_id()
     }
 
+    /// The Node with id `node`.
     pub fn node(&self, node: NodeId) -> Option<&Node> {
         self.nodes.iter().find(|n| n.id == node)
     }

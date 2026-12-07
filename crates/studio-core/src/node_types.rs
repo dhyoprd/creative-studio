@@ -18,6 +18,7 @@ use crate::providers::Capability;
 pub struct NodeTypeId(pub String);
 
 impl NodeTypeId {
+    /// The id `id`, such as `prompt`.
     pub fn new(id: &str) -> NodeTypeId {
         NodeTypeId(id.to_owned())
     }
@@ -82,6 +83,7 @@ pub struct PortDecl {
 }
 
 impl PortDecl {
+    /// A port named `name` carrying `ty`.
     pub fn new(name: &str, ty: PortType) -> PortDecl {
         PortDecl {
             name: name.to_owned(),
@@ -103,12 +105,15 @@ pub enum CostClass {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeTypeDescriptor {
     pub id: NodeTypeId,
+    /// Part of every cache key of a Node of this type.
     pub version: NodeVersion,
     /// Every input must be connected.
     pub inputs: Vec<PortDecl>,
+    /// What a Node of this type produces.
     pub outputs: Vec<PortDecl>,
     /// Each param a Node of this type takes, with its default.
     pub params: BTreeMap<String, ParamValue>,
+    /// Where a Node of this type's outputs are cached.
     pub cost: CostClass,
     /// The Capability a Node of this type asks for. Set, Routing pins an
     /// Endpoint to the Node at compile, and the Node is a generation Node.
@@ -145,11 +150,8 @@ impl NodeRegistry {
         Ok(())
     }
 
+    /// The Node type registered as `id`.
     pub fn get(&self, id: &NodeTypeId) -> Option<&NodeTypeDescriptor> {
         self.types.get(id)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &NodeTypeDescriptor> {
-        self.types.values()
     }
 }

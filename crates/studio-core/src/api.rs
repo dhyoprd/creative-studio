@@ -293,6 +293,7 @@ pub enum Mutation {
     RenameShot,
     MoveShot,
     DeleteShot,
+    // Node Graph mutations, each on one Shot's Node Graph.
     AddNode,
     RemoveNode,
     Connect,

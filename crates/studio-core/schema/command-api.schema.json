@@ -491,9 +491,11 @@
       "description": "One input of a [`DagNode`] and the upstream output feeding it.",
       "properties": {
         "from": {
-          "$ref": "#/$defs/PortRef"
+          "$ref": "#/$defs/PortRef",
+          "description": "The upstream Node's output that feeds it."
         },
         "port": {
+          "description": "The input's name.",
           "type": "string"
         }
       },
@@ -542,7 +544,8 @@
           "type": "object"
         },
         "version": {
-          "$ref": "#/$defs/NodeVersion"
+          "$ref": "#/$defs/NodeVersion",
+          "description": "The Node type's version at compile."
         }
       },
       "required": [
@@ -1065,10 +1068,12 @@
           "type": "array"
         },
         "revision": {
-          "$ref": "#/$defs/Revision"
+          "$ref": "#/$defs/Revision",
+          "description": "The project revision the Node Graph was compiled at."
         },
         "shot": {
-          "$ref": "#/$defs/ShotId"
+          "$ref": "#/$defs/ShotId",
+          "description": "The Shot whose Node Graph this is."
         }
       },
       "required": [
@@ -1134,7 +1139,8 @@
           "$ref": "#/$defs/NodeId"
         },
         "node_type": {
-          "$ref": "#/$defs/NodeTypeId"
+          "$ref": "#/$defs/NodeTypeId",
+          "description": "The registered Node type this Node is one of."
         },
         "output": {
           "description": "Whether this is an Output Node, whose media becomes the Take's Assets.",
