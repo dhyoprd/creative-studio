@@ -1,15 +1,19 @@
 //! The `.studio` bundle (ADR-0007): a folder holding one SQLite database and
 //! a `blobs/` directory, so copying the folder moves the whole project.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode, OpenFlags, Row, params};
 
+use crate::asset::{Asset, AssetId};
+use crate::blobs::{BlobHash, BlobStore};
 use crate::error::Error;
 use crate::graph::NodeGraph;
-use crate::model::{EditRate, Format, Project, Revision, State};
-use crate::storyboard::{NextIds, Scene, SceneId, Shot, ShotId, Storyboard};
+use crate::media::MediaSpec;
+use crate::model::{EditRate, Format, NextIds, Project, Revision, State};
+use crate::storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 
 const DATABASE: &str = "project.sqlite";
 const BLOBS: &str = "blobs";
@@ -53,6 +57,15 @@ const MIGRATIONS: &[&str] = &[
      );
      -- NULLs are distinct in UNIQUE, so the unplaced Shots need their own.
      CREATE UNIQUE INDEX unplaced_shot_position ON shot (position) WHERE scene IS NULL;",
+    // 3: Assets. `blob` names the file under blobs/ holding the bytes;
+    // `spec` is the probed MediaSpec in its serde form, `kind` included.
+    "ALTER TABLE project ADD COLUMN next_asset INTEGER NOT NULL DEFAULT 1;
+     CREATE TABLE asset (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        blob TEXT NOT NULL CHECK (length(blob) = 64),
+        spec TEXT NOT NULL
+     );",
 ];
 
 /// An open bundle. It holds SQLite's exclusive lock until dropped, so no
@@ -60,6 +73,7 @@ const MIGRATIONS: &[&str] = &[
 pub(crate) struct Bundle {
     path: PathBuf,
     conn: Connection,
+    blobs: BlobStore,
 }
 
 impl Bundle {
@@ -108,10 +122,13 @@ impl Bundle {
         Ok(Bundle {
             path: path.to_owned(),
             conn,
+            blobs: BlobStore::new(path.join(BLOBS)),
         })
     }
 
-    /// Opens an existing bundle, migrating it forward, and loads its project.
+    /// Opens an existing bundle, migrating it forward, loads its project, and
+    /// sweeps blobs no Asset references, which a crash between writing a
+    /// blob and committing its row leaves behind (ADR-0007).
     pub(crate) fn open(path: &Path) -> Result<(Bundle, State, Revision), Error> {
         let not_a_project = |reason: &str| Error::NotAProject {
             path: path.to_owned(),
@@ -139,8 +156,11 @@ impl Bundle {
         let bundle = Bundle {
             path: path.to_owned(),
             conn,
+            blobs: BlobStore::new(path.join(BLOBS)),
         };
         let (state, revision) = bundle.load()?;
+        let referenced: BTreeSet<BlobHash> = state.project.assets.iter().map(|a| a.blob).collect();
+        bundle.blobs.sweep(&referenced).map_err(Error::storage)?;
         Ok((bundle, state, revision))
     }
 
@@ -148,36 +168,55 @@ impl Bundle {
         &self.path
     }
 
+    /// The bundle's blobs. A blob must be placed before the row naming it
+    /// is saved.
+    pub(crate) fn blobs(&self) -> &BlobStore {
+        &self.blobs
+    }
+
     /// Reads the project. A row that is missing or out of range means the
     /// bundle was never finished or was damaged outside the engine.
     fn load(&self) -> Result<(State, Revision), Error> {
-        let (name, script, rate_num, rate_den, width, height, revision, next_scene, next_shot) =
-            self.conn
-                .query_row(
-                    "SELECT name, script, edit_rate_num, edit_rate_den,
-                            format_width, format_height, revision, next_scene, next_shot
-                     FROM project WHERE id = 1",
-                    [],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, u32>(2)?,
-                            row.get::<_, u32>(3)?,
-                            row.get::<_, u32>(4)?,
-                            row.get::<_, u32>(5)?,
-                            unsigned(row, 6)?,
-                            unsigned(row, 7)?,
-                            unsigned(row, 8)?,
-                        ))
-                    },
-                )
-                .map_err(|error| match error {
-                    rusqlite::Error::QueryReturnedNoRows => {
-                        self.damaged("it has no project row".to_owned())
-                    }
-                    _ => self.reading("a damaged project row", error),
-                })?;
+        let (
+            name,
+            script,
+            rate_num,
+            rate_den,
+            width,
+            height,
+            revision,
+            next_scene,
+            next_shot,
+            next_asset,
+        ) = self
+            .conn
+            .query_row(
+                "SELECT name, script, edit_rate_num, edit_rate_den,
+                        format_width, format_height, revision, next_scene, next_shot,
+                        next_asset
+                 FROM project WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, u32>(2)?,
+                        row.get::<_, u32>(3)?,
+                        row.get::<_, u32>(4)?,
+                        row.get::<_, u32>(5)?,
+                        unsigned(row, 6)?,
+                        unsigned(row, 7)?,
+                        unsigned(row, 8)?,
+                        unsigned(row, 9)?,
+                    ))
+                },
+            )
+            .map_err(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => {
+                    self.damaged("it has no project row".to_owned())
+                }
+                _ => self.reading("a damaged project row", error),
+            })?;
         let invalid = |error: Error| self.damaged(format!("its project row is damaged: {error}"));
         let project = Project {
             name,
@@ -185,13 +224,15 @@ impl Bundle {
             edit_rate: EditRate::new(rate_num, rate_den).map_err(invalid)?,
             primary_format: Format::new(width, height).map_err(invalid)?,
             storyboard: self.load_storyboard()?,
+            assets: self.load_assets()?,
         };
         let stored_ids = NextIds {
             scene: SceneId(next_scene),
             shot: ShotId(next_shot),
+            asset: AssetId(next_asset),
         };
         // Never trust a counter behind the ids already in use.
-        let next_ids = stored_ids.past(&project.storyboard);
+        let next_ids = stored_ids.past(&project);
         let state = State { project, next_ids };
         Ok((state, Revision(revision)))
     }
@@ -254,6 +295,46 @@ impl Bundle {
         Ok(storyboard)
     }
 
+    /// Reads the Assets in id order. Each must name a blob that exists, or
+    /// the bundle lost bytes outside the engine.
+    fn load_assets(&self) -> Result<Vec<Asset>, Error> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id, name, blob, spec FROM asset ORDER BY id")
+            .map_err(Error::storage)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    AssetId(unsigned(row, 0)?),
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(Error::storage)?;
+        let mut assets = Vec::new();
+        for row in rows {
+            let (id, name, blob, spec) =
+                row.map_err(|error| self.reading("damaged Asset rows", error))?;
+            let blob = BlobHash::from_hex(&blob).ok_or_else(|| {
+                self.damaged(format!("Asset {id} names an invalid blob {blob:?}"))
+            })?;
+            let spec: MediaSpec = serde_json::from_str(&spec).map_err(|error| {
+                self.damaged(format!("the media spec of Asset {id} is damaged: {error}"))
+            })?;
+            if !self.blobs.path(&blob).is_file() {
+                return Err(self.damaged(format!("the blob {blob} of Asset {id} is missing")));
+            }
+            assets.push(Asset {
+                id,
+                name,
+                blob,
+                spec,
+            });
+        }
+        Ok(assets)
+    }
+
     /// The error for a bundle damaged outside the engine.
     fn damaged(&self, reason: String) -> Error {
         Error::NotAProject {
@@ -281,13 +362,15 @@ impl Bundle {
         let tx = self.conn.transaction().map_err(Error::storage)?;
         let project = &state.project;
         tx.execute(
-            "UPDATE project SET script = ?1, revision = ?2, next_scene = ?3, next_shot = ?4
+            "UPDATE project SET script = ?1, revision = ?2, next_scene = ?3, next_shot = ?4,
+                                next_asset = ?5
              WHERE id = 1",
             params![
                 project.script,
                 stored(revision.0)?,
                 stored(state.next_ids.scene.0)?,
                 stored(state.next_ids.shot.0)?,
+                stored(state.next_ids.asset.0)?,
             ],
         )
         .map_err(Error::storage)?;
@@ -332,6 +415,26 @@ impl Bundle {
                 insert_shots(Some(scene.id), &scene.shots)?;
             }
             insert_shots(None, &project.storyboard.unplaced)?;
+        }
+        tx.execute("DELETE FROM asset", [])
+            .map_err(Error::storage)?;
+        {
+            let mut asset_row = tx
+                .prepare("INSERT INTO asset (id, name, blob, spec) VALUES (?1, ?2, ?3, ?4)")
+                .map_err(Error::storage)?;
+            for asset in &project.assets {
+                let spec = serde_json::to_string(&asset.spec).map_err(|error| Error::Internal {
+                    message: format!("cannot serialise a media spec: {error}"),
+                })?;
+                asset_row
+                    .execute(params![
+                        stored(asset.id.0)?,
+                        asset.name,
+                        asset.blob.to_hex(),
+                        spec,
+                    ])
+                    .map_err(Error::storage)?;
+            }
         }
         tx.commit().map_err(Error::storage)
     }

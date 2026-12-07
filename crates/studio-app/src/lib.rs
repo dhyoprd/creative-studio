@@ -15,6 +15,8 @@ pub use config::{AppConfig, DEFAULT_PORT, Launch, ServerConfig};
 
 use std::sync::Arc;
 
+use studio_media::{Decoding, Reader};
+
 use studio_core::{Engine, ProviderRegistry, Services};
 
 /// Builds the engine's `Services` from engine implementations of the core
@@ -25,6 +27,8 @@ pub fn build_services(config: &AppConfig) -> std::io::Result<Services> {
         cache_dir: config.cache_dir.clone(),
         node_types: Arc::new(nodes::node_types()),
         providers: Arc::new(ProviderRegistry::new(studio_ml::providers())),
+        // M1 decodes in software only (ADR-0013).
+        media_reader: Arc::new(Reader::new(Decoding::Software)),
     })
 }
 

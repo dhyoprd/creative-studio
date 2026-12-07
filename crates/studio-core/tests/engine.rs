@@ -138,6 +138,10 @@ fn every_project_command_needs_an_open_project() {
             project,
             script: String::new(),
         },
+        Command::ImportMedia {
+            project,
+            path: "still.png".into(),
+        },
         Command::Undo { project },
         Command::Redo { project },
         Command::Snapshot { project },

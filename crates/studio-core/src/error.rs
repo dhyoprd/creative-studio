@@ -111,6 +111,15 @@ pub enum Error {
         shot: ShotId,
         errors: Vec<CompileError>,
     },
+    /// `import_media` could not read the file: it is missing, a folder, or
+    /// refused. Nothing was imported.
+    #[error("cannot import {}: {reason}", path.display())]
+    MediaUnreadable { path: PathBuf, reason: String },
+
+    /// `import_media` read the file, but it is not an image or video this
+    /// engine decodes. Nothing was imported.
+    #[error("cannot import {}: it is not a supported image or video: {reason}", path.display())]
+    MediaUnsupported { path: PathBuf, reason: String },
 
     /// Reading or writing the bundle failed.
     #[error("storage error: {message}")]
@@ -146,6 +155,8 @@ impl Error {
             Error::ConnectionNotFound { .. } => 1501,
             Error::InputAlreadyConnected { .. } => 1502,
             Error::GraphInvalid { .. } => 1503,
+            Error::MediaUnreadable { .. } => 1600,
+            Error::MediaUnsupported { .. } => 1601,
             Error::Internal { .. } => 1900,
         }
     }
@@ -218,7 +229,7 @@ mod tests {
             ),
             (
                 Error::ProjectAlreadyOpen {
-                    path,
+                    path: path.clone(),
                     project: ProjectId(1),
                 },
                 1104,
@@ -286,6 +297,22 @@ mod tests {
                 },
                 1503,
                 "graph_invalid",
+            ),
+            (
+                Error::MediaUnreadable {
+                    path: path.clone(),
+                    reason: String::new(),
+                },
+                1600,
+                "media_unreadable",
+            ),
+            (
+                Error::MediaUnsupported {
+                    path,
+                    reason: String::new(),
+                },
+                1601,
+                "media_unsupported",
             ),
             (
                 Error::Internal {

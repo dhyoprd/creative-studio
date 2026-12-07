@@ -1,13 +1,41 @@
 //! The narrow safe wrapper over `ffmpeg-sys-next` (ADR-0013). This module is
 //! the only place in the workspace that calls libav, and the only one allowed
-//! `unsafe`. It grows demux, decode, seek, encode and mux as M1 needs them;
-//! for now it reports which libav the process loaded.
+//! `unsafe`. It reports which libav the process loaded, and demuxes, decodes,
+//! seeks and converts video; encode and mux join it with the `MediaWriter`.
+
+mod decode;
+mod demux;
+mod scale;
 
 use std::ffi::{CStr, c_char};
+use std::sync::Once;
 
 use ffmpeg_sys_next as sys;
 
+pub(crate) use decode::{Decoder, RawFrame, Received};
+pub(crate) use demux::{Input, Packet};
+pub(crate) use scale::Converter;
+
 use crate::License;
+
+/// Keeps libav's own logging to errors, once per process: the reader
+/// reports every failure through its return values.
+pub(crate) fn quiet_logging() {
+    static ONCE: Once = Once::new();
+    // SAFETY: sets a global level; libav reads it atomically.
+    ONCE.call_once(|| unsafe { sys::av_log_set_level(sys::AV_LOG_ERROR) });
+}
+
+/// libav's description of an error code.
+fn error_text(code: libc::c_int) -> String {
+    let mut buffer = [0 as c_char; 128];
+    // SAFETY: the buffer is writable for its whole length, and av_strerror
+    // always NUL-terminates what it writes.
+    unsafe {
+        sys::av_strerror(code, buffer.as_mut_ptr(), buffer.len());
+        owned(buffer.as_ptr())
+    }
+}
 
 /// What the linked libavutil says about its own build.
 #[derive(Debug, Clone, PartialEq, Eq)]

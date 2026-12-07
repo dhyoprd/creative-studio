@@ -238,6 +238,9 @@ impl Engine {
                 };
                 self.to_writer(project, expect, op)
             }
+            Command::ImportMedia { project, path } => {
+                self.to_writer(project, expect, ProjectOp::ImportMedia(path))
+            }
             Command::Undo { project } => self.to_writer(project, expect, ProjectOp::Undo),
             Command::Redo { project } => self.to_writer(project, expect, ProjectOp::Redo),
             Command::Snapshot { project } => self.to_writer(project, expect, ProjectOp::Snapshot),
@@ -324,6 +327,7 @@ impl Inner {
             edit_rate,
             primary_format,
             storyboard: Storyboard::default(),
+            assets: Vec::new(),
         };
         let bundle = Bundle::create(dir, &project)?;
         let identity = identity(bundle.path())?;
@@ -378,10 +382,11 @@ impl Inner {
     ) -> Result<Reply, Error> {
         let id = ProjectId(self.next_project.fetch_add(1, Ordering::Relaxed));
         let path = bundle.path().to_owned();
-        let writer = WriterHandle::spawn(id, bundle, state, revision, self.events.clone())
+        let media = self.services.media_reader.clone();
+        let writer = WriterHandle::spawn(id, bundle, state, revision, self.events.clone(), media)
             .map_err(|error| Error::Internal {
-                message: format!("cannot start the project's writer: {error}"),
-            })?;
+            message: format!("cannot start the project's writer: {error}"),
+        })?;
         self.projects().insert(
             id,
             OpenBundle {

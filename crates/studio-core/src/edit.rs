@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::api::Mutation;
+use crate::asset::{Asset, AssetId, Ingested};
 use crate::error::Error;
 use crate::graph::{Connection, Detached, Node, NodeId, ParamValue};
 use crate::model::{Project, State};
@@ -78,6 +79,8 @@ pub(crate) enum Change {
         node: NodeId,
         endpoint: Option<EndpointId>,
     },
+    /// Adds media already ingested into the bundle's blobs as an Asset.
+    ImportMedia(Ingested),
 }
 
 /// An id a change handed out.
@@ -85,6 +88,7 @@ pub(crate) enum NewId {
     Scene(SceneId),
     Shot(ShotId),
     Node(NodeId),
+    Asset(AssetId),
 }
 
 impl Change {
@@ -107,6 +111,7 @@ impl Change {
             Change::SetParam { .. } => Mutation::SetParam,
             Change::SetOutputNode { .. } => Mutation::SetOutputNode,
             Change::PinEndpoint { .. } => Mutation::PinEndpoint,
+            Change::ImportMedia(_) => Mutation::ImportMedia,
         }
     }
 
@@ -189,6 +194,16 @@ impl Change {
                 },
                 None,
             ),
+            Change::ImportMedia(Ingested { name, blob, spec }) => {
+                let id = state.next_ids.asset();
+                let asset = Asset {
+                    id,
+                    name,
+                    blob,
+                    spec,
+                };
+                (Edit::InsertAsset { asset }, Some(NewId::Asset(id)))
+            }
         })
     }
 }
@@ -261,6 +276,12 @@ pub(crate) enum Edit {
         shot: ShotId,
         node: NodeId,
         endpoint: Option<EndpointId>,
+    },
+    InsertAsset {
+        asset: Asset,
+    },
+    RemoveAsset {
+        asset: AssetId,
     },
 }
 
@@ -376,6 +397,30 @@ impl Edit {
                 node,
                 endpoint: storyboard.graph_mut(shot)?.pin(node, endpoint)?,
             },
+            Edit::InsertAsset { asset } => {
+                let id = asset.id;
+                let assets = &mut project.assets;
+                let index = assets.partition_point(|a| a.id < id);
+                if assets.get(index).is_some_and(|a| a.id == id) {
+                    return Err(Error::Internal {
+                        message: format!("Asset {id} already exists"),
+                    });
+                }
+                assets.insert(index, asset);
+                Edit::RemoveAsset { asset: id }
+            }
+            Edit::RemoveAsset { asset } => {
+                let assets = &mut project.assets;
+                let index = assets
+                    .iter()
+                    .position(|a| a.id == asset)
+                    .ok_or(Error::Internal {
+                        message: format!("Asset {asset} does not exist"),
+                    })?;
+                Edit::InsertAsset {
+                    asset: assets.remove(index),
+                }
+            }
         })
     }
 }

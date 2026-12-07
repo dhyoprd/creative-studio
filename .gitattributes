@@ -1,2 +1,6 @@
 # The checked-in wire schema is compared byte for byte on every OS.
 crates/studio-core/schema/*.json text eol=lf
+
+# Media fixtures are hashed and decoded byte for byte: never convert them.
+crates/studio-media/tests/fixtures/* binary
+crates/studio-media/tests/fixtures/*.sh text eol=lf

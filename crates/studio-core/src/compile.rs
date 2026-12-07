@@ -649,6 +649,7 @@ mod tests {
             edit_rate: EditRate::new(24, 1).unwrap(),
             primary_format: Format::new(1080, 1920).unwrap(),
             storyboard,
+            assets: Vec::new(),
         }
     }
 

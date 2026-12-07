@@ -6,8 +6,9 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::asset::{Asset, AssetId};
 use crate::error::Error;
-use crate::storyboard::{NextIds, Storyboard};
+use crate::storyboard::{SceneId, ShotId, Storyboard};
 
 /// A project's revision: bumped by every applied mutation (ADR-0008).
 #[derive(
@@ -172,8 +173,8 @@ impl From<Format> for RawFormat {
     }
 }
 
-/// A project's own data. More of the relational spine (Takes, Assets,
-/// Timeline) joins it in later M1 tickets.
+/// A project's own data. More of the relational spine (Takes, Timeline)
+/// joins it in later M1 tickets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Project {
     pub name: String,
@@ -182,6 +183,8 @@ pub struct Project {
     pub edit_rate: EditRate,
     pub primary_format: Format,
     pub storyboard: Storyboard,
+    /// The imported media, by id.
+    pub assets: Vec<Asset>,
 }
 
 /// Everything a project's writer keeps and its bundle stores: the project
@@ -198,6 +201,73 @@ impl State {
         State {
             project,
             next_ids: NextIds::FIRST,
+        }
+    }
+}
+
+/// The next ids a project hands out. They only grow, and are stored with the
+/// project so that they survive closing and reopening it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NextIds {
+    pub(crate) scene: SceneId,
+    pub(crate) shot: ShotId,
+    pub(crate) asset: AssetId,
+}
+
+impl NextIds {
+    /// A new project's first ids.
+    pub(crate) const FIRST: NextIds = NextIds {
+        scene: SceneId(1),
+        shot: ShotId(1),
+        asset: AssetId(1),
+    };
+
+    /// Hands out the next Scene id.
+    pub(crate) fn scene(&mut self) -> SceneId {
+        let id = self.scene;
+        self.scene = SceneId(id.0 + 1);
+        id
+    }
+
+    /// Hands out the next Shot id.
+    pub(crate) fn shot(&mut self) -> ShotId {
+        let id = self.shot;
+        self.shot = ShotId(id.0 + 1);
+        id
+    }
+
+    /// Hands out the next Asset id.
+    pub(crate) fn asset(&mut self) -> AssetId {
+        let id = self.asset;
+        self.asset = AssetId(id.0 + 1);
+        id
+    }
+
+    /// These ids, raised where needed past every id `project` uses.
+    pub(crate) fn past(self, project: &Project) -> NextIds {
+        let past = |next: u64, used: u64| next.max(used + 1);
+        let storyboard = &project.storyboard;
+        let scene = storyboard
+            .scenes
+            .iter()
+            .map(|s| s.id.0)
+            .fold(self.scene.0, past);
+        let shot = storyboard
+            .scenes
+            .iter()
+            .flat_map(|scene| &scene.shots)
+            .chain(&storyboard.unplaced)
+            .map(|s| s.id.0)
+            .fold(self.shot.0, past);
+        let asset = project
+            .assets
+            .iter()
+            .map(|a| a.id.0)
+            .fold(self.asset.0, past);
+        NextIds {
+            scene: SceneId(scene),
+            shot: ShotId(shot),
+            asset: AssetId(asset),
         }
     }
 }
@@ -227,5 +297,53 @@ mod tests {
         let format: Result<Format, _> = serde_json::from_str(r#"{"width":0,"height":1}"#);
         assert!(rate.is_err());
         assert!(format.is_err());
+    }
+
+    #[test]
+    fn ids_past_a_project_skip_every_id_it_uses() {
+        use crate::blobs::BlobHash;
+        use crate::media::{ImageSpec, MediaSpec};
+        use crate::storyboard::{Scene, Shot};
+
+        let mut scene = Scene::new(SceneId(1), "Cold open".into());
+        scene.shots = vec![
+            Shot::new(ShotId(1), "a".into()),
+            Shot::new(ShotId(2), "b".into()),
+        ];
+        let project = Project {
+            name: "Pilot".into(),
+            script: String::new(),
+            edit_rate: EditRate::new(24, 1).unwrap(),
+            primary_format: Format::new(1080, 1920).unwrap(),
+            storyboard: Storyboard {
+                scenes: vec![scene],
+                unplaced: vec![Shot::new(ShotId(3), "c".into())],
+            },
+            assets: vec![Asset {
+                id: AssetId(5),
+                name: "still.png".into(),
+                blob: BlobHash::of(b"png"),
+                spec: MediaSpec::Image(ImageSpec {
+                    width: 1,
+                    height: 1,
+                    codec: "png".into(),
+                }),
+            }],
+        };
+        let ahead = NextIds {
+            scene: SceneId(7),
+            shot: ShotId(9),
+            asset: AssetId(8),
+        };
+
+        assert_eq!(
+            NextIds::FIRST.past(&project),
+            NextIds {
+                scene: SceneId(2),
+                shot: ShotId(4),
+                asset: AssetId(6),
+            }
+        );
+        assert_eq!(ahead.past(&project), ahead);
     }
 }
