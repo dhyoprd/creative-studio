@@ -24,7 +24,7 @@ while [ $# -gt 0 ]; do
         --branch) branch=$2; shift 2 ;;
         --run) run=$2; shift 2 ;;
         --prefix) prefix=$2; shift 2 ;;
-        -h | --help) sed -n '2,15p' "$0"; exit 0 ;;
+        -h | --help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
         *) echo "fetch.sh: unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -56,7 +56,10 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 echo "Downloading $name from CI run $run of $repo"
-gh run download "$run" --repo "$repo" --name "$name" --dir "$tmp"
+if ! gh run download "$run" --repo "$repo" --name "$name" --dir "$tmp"; then
+    echo "fetch.sh: CI run $run has no $name artifact (artifacts expire after 90 days); run build.sh" >&2
+    exit 1
+fi
 
 rm -rf "$prefix"
 mkdir -p "$prefix"

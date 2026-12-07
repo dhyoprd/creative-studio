@@ -52,7 +52,7 @@ jobs:
         with:
           msystem: UCRT64
           update: true
-          install: make diffutils patch curl tar xz
+          install: make diffutils patch perl curl tar xz
           pacboy: toolchain:p nasm:p meson:p ninja:p cmake:p pkgconf:p zlib:p
 
       - name: Build FFmpeg
@@ -75,6 +75,8 @@ jobs:
           name: ffmpeg-${{ runner.os }}-${{ runner.arch }}
           path: ffmpeg-${{ runner.os }}-${{ runner.arch }}.tar.gz
           if-no-files-found: error
+          # fetch.sh downloads main's builds; pull request builds are only for this run.
+          retention-days: ${{ github.event_name == 'push' && 90 || 7 }}
 
   check:
     name: ${{ matrix.os }}

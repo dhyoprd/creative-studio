@@ -1,4 +1,5 @@
-# FFmpeg configure flags shared by every OS, one per line. build.sh adds the
+# FFmpeg configure flags shared by every OS, one per line, with no spaces
+# inside a flag. build.sh adds the
 # install prefix and a few per-OS flags, and refuses to build if any flag
 # enables gpl or nonfree. The full line a build used is embedded in libavutil
 # (avutil_configuration) and checked by crates/studio-media/tests/license_gate.rs.

@@ -9,7 +9,7 @@
 #
 # CI runs this same script on macOS, Linux and Windows. On Windows it runs in
 # an MSYS2 UCRT64 shell. It needs a C compiler, make, pkg-config, nasm, meson,
-# ninja, cmake, curl and patch. dav1d, libvpx and SVT-AV1 are built from pinned
+# ninja, cmake, curl, patch and perl. dav1d, libvpx and SVT-AV1 are built from pinned
 # sources as static libraries and linked into the FFmpeg shared libraries, so
 # the install prefix holds everything studio-media needs at run time.
 set -euo pipefail
@@ -18,11 +18,14 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 prefix=$here/dist
 work=$here/.build
 
+# Prints the comment block at the top of this file.
+usage() { awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; }
+
 while [ $# -gt 0 ]; do
     case $1 in
         --prefix) prefix=$2; shift 2 ;;
         --work) work=$2; shift 2 ;;
-        -h | --help) sed -n '2,16p' "$0"; exit 0 ;;
+        -h | --help) usage; exit 0 ;;
         *) echo "build.sh: unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -37,6 +40,12 @@ case $(uname -s) in
     *) echo "build.sh: unsupported OS: $(uname -s)" >&2; exit 1 ;;
 esac
 arch=$(uname -m)
+
+# make install overwrites the prefix, so it must be empty or an earlier build.
+if [ -d "$prefix" ] && [ -n "$(ls -A "$prefix")" ] && [ ! -f "$prefix/share/ffmpeg-build.txt" ]; then
+    echo "build.sh: $prefix is not empty and holds no earlier FFmpeg build; choose another --prefix" >&2
+    exit 1
+fi
 
 mkdir -p "$prefix" "$work"
 prefix=$(cd "$prefix" && pwd)
@@ -100,7 +109,7 @@ check_flags() {
 flags=()
 while IFS= read -r line; do
     line=${line%%#*}
-    line=$(printf '%s' "$line" | tr -d '[:space:]')
+    line=$(printf '%s' "$line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
     [ -n "$line" ] && flags+=("$line")
 done <"$here/configure.flags"
 
@@ -176,20 +185,21 @@ build_ffmpeg() {
         patch -d "$src/ffmpeg" -p1 --forward <"$p"
     done
 
-    rm -rf "$work/build/ffmpeg"
-    mkdir -p "$work/build/ffmpeg"
-    cd "$work/build/ffmpeg"
-    "$src/ffmpeg/configure" --prefix="$prefix" --pkg-config-flags=--static "${flags[@]}"
+    local build=$work/build/ffmpeg
+    rm -rf "$build"
+    mkdir -p "$build"
+    (cd "$build" && "$src/ffmpeg/configure" --prefix="$prefix" --pkg-config-flags=--static "${flags[@]}")
 
     # Belt and braces: what configure decided, not only what we asked for.
-    if ! grep -q '^#define CONFIG_GPL 0$' config.h || ! grep -q '^#define CONFIG_NONFREE 0$' config.h; then
+    if ! grep -q '^#define CONFIG_GPL 0$' "$build/config.h" || ! grep -q '^#define CONFIG_NONFREE 0$' "$build/config.h"; then
         echo "build.sh: configure enabled gpl or nonfree code (ADR-0013)" >&2
         exit 1
     fi
 
-    make -j"$jobs"
+    make -C "$build" -j"$jobs"
+    # The prefix is empty or an earlier build (checked above).
     rm -rf "${prefix:?}"/{bin,include,lib,share}
-    make install
+    make -C "$build" install
 }
 
 build_dav1d

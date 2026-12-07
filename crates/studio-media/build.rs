@@ -14,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=FFMPEG_DIR");
+    println!("cargo::rerun-if-env-changed=FFMPEG_DIR");
     // Without FFMPEG_DIR, ffmpeg-sys-next finds FFmpeg through pkg-config or
     // vcpkg, whose libraries are already on the loader's search path.
     let Some(ffmpeg_dir) = env::var_os("FFMPEG_DIR").map(PathBuf::from) else {
@@ -24,7 +24,7 @@ fn main() {
     let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     let from = ffmpeg_dir.join(if windows { "bin" } else { "lib" });
     let to = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR")).join("libav");
-    println!("cargo:rerun-if-changed={}", from.display());
+    println!("cargo::rerun-if-changed={}", from.display());
 
     if let Err(error) = copy_shared_libraries(&from, &to) {
         panic!(
@@ -34,7 +34,7 @@ fn main() {
             from.display()
         );
     }
-    println!("cargo:rustc-link-search=native={}", to.display());
+    println!("cargo::rustc-link-search=native={}", to.display());
 }
 
 fn copy_shared_libraries(from: &Path, to: &Path) -> io::Result<()> {
@@ -44,6 +44,10 @@ fn copy_shared_libraries(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            continue;
+        }
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
             continue;
@@ -52,8 +56,7 @@ fn copy_shared_libraries(from: &Path, to: &Path) -> io::Result<()> {
             continue;
         }
         let target = to.join(&name);
-        let link = fs::symlink_metadata(entry.path())?.file_type().is_symlink();
-        if link {
+        if file_type.is_symlink() {
             copy_symlink(&entry.path(), &target)?;
         } else {
             fs::copy(entry.path(), &target)?;
@@ -65,7 +68,10 @@ fn copy_shared_libraries(from: &Path, to: &Path) -> io::Result<()> {
 /// `libavcodec.so.62`, `libavcodec.62.dylib`, `avcodec-62.dll` and the
 /// unversioned names beside them.
 fn is_shared_library(name: &str) -> bool {
-    name.ends_with(".dll") || name.ends_with(".dylib") || name.contains(".so")
+    name.ends_with(".dll")
+        || name.ends_with(".dylib")
+        || name.ends_with(".so")
+        || name.contains(".so.")
 }
 
 /// Keeps `libavcodec.so -> libavcodec.so.62.x.y` a link instead of a second

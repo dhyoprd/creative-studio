@@ -1,6 +1,9 @@
 //! Engine: the only crate that decodes and encodes media, through an LGPL-only FFmpeg (ADR-0013, ADR-0015).
 
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "ADR-0013: the narrow safe wrapper over ffmpeg-sys-next"
+)]
 pub mod libav;
 mod license;
 

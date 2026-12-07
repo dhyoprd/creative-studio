@@ -1,9 +1,9 @@
 //! The narrow safe wrapper over `ffmpeg-sys-next` (ADR-0013). This module is
 //! the only place in the workspace that calls libav, and the only one allowed
-//! `unsafe`.
+//! `unsafe`. It grows demux, decode, seek, encode and mux as M1 needs them;
+//! for now it reports which libav the process loaded.
 
-use std::ffi::{CStr, CString, c_char, c_void};
-use std::ptr;
+use std::ffi::{CStr, c_char};
 
 use ffmpeg_sys_next as sys;
 
@@ -20,15 +20,6 @@ pub struct BuildInfo {
     pub configuration: String,
 }
 
-/// A kind of libav component, looked up by its libav name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Component {
-    Decoder,
-    Encoder,
-    Demuxer,
-    Muxer,
-}
-
 /// Reports the build of the libavutil this process loaded.
 pub fn build_info() -> BuildInfo {
     // SAFETY: each function takes no arguments and returns a pointer to a
@@ -40,76 +31,6 @@ pub fn build_info() -> BuildInfo {
             configuration: owned(sys::avutil_configuration()),
         }
     }
-}
-
-/// Whether the linked libav registers a component with this name.
-pub fn has(component: Component, name: &str) -> bool {
-    let Ok(c_name) = CString::new(name) else {
-        return false;
-    };
-    // SAFETY: c_name is a valid NUL-terminated string that outlives each call.
-    // The lookups only read libav's static component tables.
-    unsafe {
-        match component {
-            Component::Decoder => !sys::avcodec_find_decoder_by_name(c_name.as_ptr()).is_null(),
-            Component::Encoder => !sys::avcodec_find_encoder_by_name(c_name.as_ptr()).is_null(),
-            Component::Demuxer => any_named(name, |opaque| {
-                let format = sys::av_demuxer_iterate(opaque);
-                (!format.is_null()).then(|| (*format).name)
-            }),
-            Component::Muxer => any_named(name, |opaque| {
-                let format = sys::av_muxer_iterate(opaque);
-                (!format.is_null()).then(|| (*format).name)
-            }),
-        }
-    }
-}
-
-/// Whether swscale can convert between these pixel formats, named as libav
-/// names them (`yuv420p`, `rgba`, ...).
-pub fn can_scale(from: &str, to: &str) -> bool {
-    let (Some(from), Some(to)) = (pixel_format(from), pixel_format(to)) else {
-        return false;
-    };
-    // SAFETY: both are valid pixel formats returned by av_get_pix_fmt.
-    unsafe { sys::sws_isSupportedInput(from) > 0 && sys::sws_isSupportedOutput(to) > 0 }
-}
-
-fn pixel_format(name: &str) -> Option<sys::AVPixelFormat> {
-    let c_name = CString::new(name).ok()?;
-    // SAFETY: c_name is a valid NUL-terminated string that outlives the call.
-    let format = unsafe { sys::av_get_pix_fmt(c_name.as_ptr()) };
-    (format != sys::AVPixelFormat::AV_PIX_FMT_NONE).then_some(format)
-}
-
-/// Walks one of libav's format registries with `next`, which advances the
-/// iterator state and returns the next format's comma-separated name list, and
-/// reports whether any format lists `name`.
-///
-/// # Safety
-///
-/// `next` must call an `av_*_iterate` function with the opaque state it is
-/// given, and return a pointer to that format's static name string.
-unsafe fn any_named(
-    name: &str,
-    mut next: impl FnMut(*mut *mut c_void) -> Option<*const c_char>,
-) -> bool {
-    let mut opaque: *mut c_void = ptr::null_mut();
-    while let Some(names) = next(&mut opaque) {
-        if names.is_null() {
-            continue;
-        }
-        // SAFETY: format names are static NUL-terminated strings (caller contract).
-        let names = unsafe { CStr::from_ptr(names) };
-        if names
-            .to_bytes()
-            .split(|&b| b == b',')
-            .any(|n| n == name.as_bytes())
-        {
-            return true;
-        }
-    }
-    false
 }
 
 /// Copies a static libav string. A null pointer becomes an empty string.
@@ -125,4 +46,163 @@ unsafe fn owned(text: *const c_char) -> String {
     unsafe { CStr::from_ptr(text) }
         .to_string_lossy()
         .into_owned()
+}
+
+/// Smoke test: the FFmpeg this crate links loads, and holds every component M1
+/// needs (ADR-0013, issue #41). It lives here, not in `tests/`, because the
+/// probes it uses are not part of the crate's API.
+#[cfg(test)]
+mod smoke {
+    use std::ffi::CString;
+
+    use ffmpeg_sys_next as sys;
+    use sys::AVPixelFormat::{AV_PIX_FMT_RGBA, AV_PIX_FMT_YUV420P};
+
+    use super::*;
+
+    fn c(name: &str) -> CString {
+        CString::new(name).expect("component names have no NUL")
+    }
+
+    fn has_decoder(name: &str) -> bool {
+        // SAFETY: the argument is a NUL-terminated string that outlives the call.
+        unsafe { !sys::avcodec_find_decoder_by_name(c(name).as_ptr()).is_null() }
+    }
+
+    fn has_encoder(name: &str) -> bool {
+        // SAFETY: the argument is a NUL-terminated string that outlives the call.
+        unsafe { !sys::avcodec_find_encoder_by_name(c(name).as_ptr()).is_null() }
+    }
+
+    /// Format names are comma-separated lists, such as `matroska,webm`.
+    fn lists(names: *const c_char, name: &str) -> bool {
+        // SAFETY: names is null or a static NUL-terminated string from libav.
+        let names = unsafe { owned(names) };
+        names.split(',').any(|n| n == name)
+    }
+
+    fn has_demuxer(name: &str) -> bool {
+        let mut state = std::ptr::null_mut();
+        loop {
+            // SAFETY: state starts null and is only advanced by this call.
+            let format = unsafe { sys::av_demuxer_iterate(&mut state) };
+            if format.is_null() {
+                return false;
+            }
+            // SAFETY: non-null formats point to static AVInputFormat entries.
+            if lists(unsafe { (*format).name }, name) {
+                return true;
+            }
+        }
+    }
+
+    fn has_muxer(name: &str) -> bool {
+        let mut state = std::ptr::null_mut();
+        loop {
+            // SAFETY: state starts null and is only advanced by this call.
+            let format = unsafe { sys::av_muxer_iterate(&mut state) };
+            if format.is_null() {
+                return false;
+            }
+            // SAFETY: non-null formats point to static AVOutputFormat entries.
+            if lists(unsafe { (*format).name }, name) {
+                return true;
+            }
+        }
+    }
+
+    #[test]
+    fn reports_the_linked_build() {
+        let build = build_info();
+        assert!(!build.version.is_empty(), "libavutil reported no version");
+        assert!(
+            !build.license.as_str().is_empty(),
+            "libavutil reported no licence"
+        );
+        assert!(
+            build.configuration.contains("--enable-shared"),
+            "expected a shared build, got: {}",
+            build.configuration
+        );
+    }
+
+    #[test]
+    fn decodes_common_import_formats() {
+        for name in [
+            "h264",
+            "hevc",
+            "vp8",
+            "vp9",
+            "libvpx-vp9",
+            "libdav1d",
+            "prores",
+            "mpeg4",
+            "mjpeg",
+            "dnxhd",
+            "ffv1",
+            "png",
+            "webp",
+            "tiff",
+            "bmp",
+            "gif",
+            "aac",
+            "mp3float",
+            "opus",
+            "vorbis",
+            "flac",
+            "pcm_s16le",
+        ] {
+            assert!(has_decoder(name), "missing decoder {name}");
+        }
+    }
+
+    #[test]
+    fn demuxes_common_import_formats() {
+        for name in [
+            "matroska",
+            "webm",
+            "mov",
+            "mp4",
+            "avi",
+            "mpegts",
+            "image2",
+            "png_pipe",
+            "jpeg_pipe",
+            "gif",
+            "wav",
+            "mp3",
+            "flac",
+            "ogg",
+        ] {
+            assert!(has_demuxer(name), "missing demuxer {name}");
+        }
+    }
+
+    #[test]
+    fn encodes_ffv1_av1_and_vp9_into_matroska_and_webm() {
+        for name in ["ffv1", "libsvtav1", "libvpx-vp9"] {
+            assert!(has_encoder(name), "missing encoder {name}");
+        }
+        for name in ["matroska", "webm"] {
+            assert!(has_muxer(name), "missing muxer {name}");
+        }
+    }
+
+    #[test]
+    fn builds_only_what_m1_needs() {
+        assert!(!has_encoder("libx264"));
+        assert!(!has_muxer("mp4"));
+        assert!(!has_decoder("no-such-decoder"));
+    }
+
+    #[test]
+    fn scales_between_yuv_and_rgb() {
+        // SAFETY: plain value arguments; these functions only read static tables.
+        unsafe {
+            assert!(sys::sws_isSupportedInput(AV_PIX_FMT_YUV420P) > 0);
+            assert!(sys::sws_isSupportedOutput(AV_PIX_FMT_RGBA) > 0);
+            assert!(sys::sws_isSupportedInput(AV_PIX_FMT_RGBA) > 0);
+            assert!(sys::sws_isSupportedOutput(AV_PIX_FMT_YUV420P) > 0);
+        }
+    }
 }
