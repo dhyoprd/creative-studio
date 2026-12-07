@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
+use crate::storyboard::{NextIds, Storyboard};
 
 /// A project's revision: bumped by every applied mutation (ADR-0008).
 #[derive(
@@ -171,8 +172,8 @@ impl From<Format> for RawFormat {
     }
 }
 
-/// A project's own data. More of the relational spine (Storyboard, Takes,
-/// Assets, Timeline) joins it in later M1 tickets.
+/// A project's own data. More of the relational spine (Takes, Assets,
+/// Timeline) joins it in later M1 tickets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Project {
     pub name: String,
@@ -180,6 +181,25 @@ pub struct Project {
     pub script: String,
     pub edit_rate: EditRate,
     pub primary_format: Format,
+    pub storyboard: Storyboard,
+}
+
+/// Everything a project's writer keeps and its bundle stores: the project
+/// clients see, plus the bookkeeping they don't.
+#[derive(Debug, Clone)]
+pub(crate) struct State {
+    pub(crate) project: Project,
+    pub(crate) next_ids: NextIds,
+}
+
+impl State {
+    /// A newly created project's state.
+    pub(crate) fn new(project: Project) -> State {
+        State {
+            project,
+            next_ids: NextIds::FIRST,
+        }
+    }
 }
 
 #[cfg(test)]

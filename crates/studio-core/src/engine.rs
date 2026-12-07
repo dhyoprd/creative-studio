@@ -8,10 +8,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::api::{Command, Event, OpenProject, Reply, Request};
 use crate::bundle::Bundle;
+use crate::edit::Change;
 use crate::error::Error;
 use crate::events::EventBus;
-use crate::model::{EditRate, Format, Project, ProjectId, Revision};
+use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
 use crate::services::Services;
+use crate::storyboard::{Slot, Storyboard};
 use crate::writer::{ProjectOp, WriterHandle};
 
 /// The studio engine: the open projects of one session and their writers.
@@ -83,7 +85,63 @@ impl Engine {
             Command::CloseProject { project } => self.session(expect, |inner| inner.close(project)),
             Command::ListOpenProjects => self.session(expect, |inner| Ok(inner.list())),
             Command::SetScript { project, script } => {
-                self.to_writer(project, expect, ProjectOp::SetScript(script))
+                self.change(project, expect, Change::SetScript(script))
+            }
+            Command::CreateScene {
+                project,
+                name,
+                index,
+            } => {
+                let index = index.map(position);
+                self.change(project, expect, Change::CreateScene { name, index })
+            }
+            Command::RenameScene {
+                project,
+                scene,
+                name,
+            } => self.change(project, expect, Change::RenameScene { scene, name }),
+            Command::ReorderScene {
+                project,
+                scene,
+                index,
+            } => {
+                let index = position(index);
+                self.change(project, expect, Change::ReorderScene { scene, index })
+            }
+            Command::DeleteScene { project, scene } => {
+                self.change(project, expect, Change::DeleteScene { scene })
+            }
+            Command::CreateShot {
+                project,
+                name,
+                scene,
+                index,
+            } => {
+                let slot = Slot {
+                    scene,
+                    index: index.map(position),
+                };
+                self.change(project, expect, Change::CreateShot { name, slot })
+            }
+            Command::RenameShot {
+                project,
+                shot,
+                name,
+            } => self.change(project, expect, Change::RenameShot { shot, name }),
+            Command::MoveShot {
+                project,
+                shot,
+                scene,
+                index,
+            } => {
+                let to = Slot {
+                    scene,
+                    index: index.map(position),
+                };
+                self.change(project, expect, Change::MoveShot { shot, to })
+            }
+            Command::DeleteShot { project, shot } => {
+                self.change(project, expect, Change::DeleteShot { shot })
             }
             Command::Undo { project } => self.to_writer(project, expect, ProjectOp::Undo),
             Command::Redo { project } => self.to_writer(project, expect, ProjectOp::Redo),
@@ -104,6 +162,16 @@ impl Engine {
         }
         let _session = lock(&self.inner.session);
         command(&self.inner)
+    }
+
+    /// Hands a project mutation to that project's single writer.
+    fn change(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        change: Change,
+    ) -> Result<Reply, Error> {
+        self.to_writer(project, expect, ProjectOp::Change(change))
     }
 
     /// Hands a project request to that project's single writer.
@@ -127,6 +195,12 @@ impl Engine {
         let _session = lock(&self.inner.session);
         self.inner.close_all();
     }
+}
+
+/// A position on the wire as an index. Every `u32` fits a `usize` on the
+/// platforms the engine builds for.
+fn position(index: u32) -> usize {
+    index as usize
 }
 
 /// Locks a mutex whose data no panic can leave half-changed: every update to
@@ -154,10 +228,11 @@ impl Inner {
             script,
             edit_rate,
             primary_format,
+            storyboard: Storyboard::default(),
         };
         let bundle = Bundle::create(dir, &project)?;
         let identity = identity(bundle.path())?;
-        self.register(identity, bundle, project, Revision::INITIAL)
+        self.register(identity, bundle, State::new(project), Revision::INITIAL)
     }
 
     fn open(&self, path: PathBuf) -> Result<Reply, Error> {
@@ -170,8 +245,8 @@ impl Inner {
         if let Some(project) = already_open {
             return Err(Error::ProjectAlreadyOpen { path, project });
         }
-        let (bundle, project, revision) = Bundle::open(&path)?;
-        self.register(identity, bundle, project, revision)
+        let (bundle, state, revision) = Bundle::open(&path)?;
+        self.register(identity, bundle, state, revision)
     }
 
     /// Returns once the writer has applied every earlier request and the
@@ -203,12 +278,12 @@ impl Inner {
         &self,
         identity: PathBuf,
         bundle: Bundle,
-        project: Project,
+        state: State,
         revision: Revision,
     ) -> Result<Reply, Error> {
         let id = ProjectId(self.next_project.fetch_add(1, Ordering::Relaxed));
         let path = bundle.path().to_owned();
-        let writer = WriterHandle::spawn(id, bundle, project, revision, self.events.clone())
+        let writer = WriterHandle::spawn(id, bundle, state, revision, self.events.clone())
             .map_err(|error| Error::Internal {
                 message: format!("cannot start the project's writer: {error}"),
             })?;

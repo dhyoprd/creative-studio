@@ -4,10 +4,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, ErrorCode, OpenFlags, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, Row, params};
 
 use crate::error::Error;
-use crate::model::{EditRate, Format, Project, Revision};
+use crate::graph::NodeGraph;
+use crate::model::{EditRate, Format, Project, Revision, State};
+use crate::storyboard::{NextIds, Scene, SceneId, Shot, ShotId, Storyboard};
 
 const DATABASE: &str = "project.sqlite";
 const BLOBS: &str = "blobs";
@@ -31,6 +33,24 @@ const MIGRATIONS: &[&str] = &[
         format_height INTEGER NOT NULL,
         revision INTEGER NOT NULL
     );",
+    // 2: the Storyboard. Positions order Scenes, and Shots within their
+    // Scene or among the unplaced Shots (scene IS NULL). Each Shot's Node
+    // Graph is one JSON document in its serde form.
+    "ALTER TABLE project ADD COLUMN next_scene INTEGER NOT NULL DEFAULT 1;
+     ALTER TABLE project ADD COLUMN next_shot INTEGER NOT NULL DEFAULT 1;
+     CREATE TABLE scene (
+        id INTEGER PRIMARY KEY,
+        position INTEGER NOT NULL UNIQUE,
+        name TEXT NOT NULL
+     );
+     CREATE TABLE shot (
+        id INTEGER PRIMARY KEY,
+        scene INTEGER REFERENCES scene (id),
+        position INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        node_graph TEXT NOT NULL,
+        UNIQUE (scene, position)
+     );",
 ];
 
 /// An open bundle. It holds SQLite's exclusive lock until dropped, so no
@@ -78,7 +98,7 @@ impl Bundle {
                 project.edit_rate.den(),
                 project.primary_format.width(),
                 project.primary_format.height(),
-                stored(Revision::INITIAL)?,
+                stored(Revision::INITIAL.0)?,
             ],
         )
         .map_err(Error::storage)?;
@@ -89,7 +109,7 @@ impl Bundle {
     }
 
     /// Opens an existing bundle, migrating it forward, and loads its project.
-    pub(crate) fn open(path: &Path) -> Result<(Bundle, Project, Revision), Error> {
+    pub(crate) fn open(path: &Path) -> Result<(Bundle, State, Revision), Error> {
         let not_a_project = |reason: &str| Error::NotAProject {
             path: path.to_owned(),
             reason: reason.to_owned(),
@@ -116,77 +136,207 @@ impl Bundle {
             path: path.to_owned(),
             conn,
         };
-        let (project, revision) = bundle.load()?;
-        Ok((bundle, project, revision))
+        let (state, revision) = bundle.load()?;
+        Ok((bundle, state, revision))
     }
 
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
-    /// Reads the project row. A row that is missing or out of range means
-    /// the bundle was never finished or was damaged outside the engine.
-    fn load(&self) -> Result<(Project, Revision), Error> {
-        let damaged = |reason: String| Error::NotAProject {
-            path: self.path.clone(),
-            reason,
-        };
-        let (name, script, rate_num, rate_den, width, height, revision) = self
-            .conn
-            .query_row(
-                "SELECT name, script, edit_rate_num, edit_rate_den,
-                        format_width, format_height, revision
-                 FROM project WHERE id = 1",
-                [],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, u32>(2)?,
-                        row.get::<_, u32>(3)?,
-                        row.get::<_, u32>(4)?,
-                        row.get::<_, u32>(5)?,
-                        row.get::<_, i64>(6)?,
-                    ))
-                },
-            )
-            .map_err(|error| match error {
-                rusqlite::Error::QueryReturnedNoRows => damaged("it has no project row".to_owned()),
-                rusqlite::Error::FromSqlConversionFailure(..)
-                | rusqlite::Error::IntegralValueOutOfRange(..)
-                | rusqlite::Error::InvalidColumnType(..) => {
-                    damaged(format!("its project row is damaged: {error}"))
-                }
-                _ => Error::storage(error),
-            })?;
-        let invalid = |error: Error| damaged(format!("its project row is damaged: {error}"));
+    /// Reads the project. A row that is missing or out of range means the
+    /// bundle was never finished or was damaged outside the engine.
+    fn load(&self) -> Result<(State, Revision), Error> {
+        let (name, script, rate_num, rate_den, width, height, revision, next_scene, next_shot) =
+            self.conn
+                .query_row(
+                    "SELECT name, script, edit_rate_num, edit_rate_den,
+                            format_width, format_height, revision, next_scene, next_shot
+                     FROM project WHERE id = 1",
+                    [],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, u32>(2)?,
+                            row.get::<_, u32>(3)?,
+                            row.get::<_, u32>(4)?,
+                            row.get::<_, u32>(5)?,
+                            unsigned(row, 6)?,
+                            unsigned(row, 7)?,
+                            unsigned(row, 8)?,
+                        ))
+                    },
+                )
+                .map_err(|error| match error {
+                    rusqlite::Error::QueryReturnedNoRows => {
+                        self.damaged("it has no project row".to_owned())
+                    }
+                    _ => self.reading("project row", error),
+                })?;
+        let invalid = |error: Error| self.damaged(format!("its project row is damaged: {error}"));
         let project = Project {
             name,
             script,
             edit_rate: EditRate::new(rate_num, rate_den).map_err(invalid)?,
             primary_format: Format::new(width, height).map_err(invalid)?,
+            storyboard: self.load_storyboard()?,
         };
-        let revision = u64::try_from(revision)
-            .map_err(|error| damaged(format!("its revision is damaged: {error}")))?;
-        Ok((project, Revision(revision)))
+        let state = State {
+            project,
+            next_ids: NextIds {
+                scene: SceneId(next_scene),
+                shot: ShotId(next_shot),
+            },
+        };
+        Ok((state, Revision(revision)))
     }
 
-    /// Durably records `project` as of `revision`, all or nothing. Only the
-    /// Script can change after creation in M1.
-    pub(crate) fn save(&mut self, project: &Project, revision: Revision) -> Result<(), Error> {
-        self.conn
-            .execute(
-                "UPDATE project SET script = ?1, revision = ?2 WHERE id = 1",
-                params![project.script, stored(revision)?],
-            )
+    /// Reads the Scenes and Shots in their stored order.
+    fn load_storyboard(&self) -> Result<Storyboard, Error> {
+        let mut storyboard = Storyboard::default();
+        let mut scenes = self
+            .conn
+            .prepare("SELECT id, name FROM scene ORDER BY position")
             .map_err(Error::storage)?;
-        Ok(())
+        let rows = scenes
+            .query_map([], |row| {
+                Ok(Scene::new(SceneId(unsigned(row, 0)?), row.get(1)?))
+            })
+            .map_err(Error::storage)?;
+        for scene in rows {
+            storyboard
+                .scenes
+                .push(scene.map_err(|error| self.reading("Scenes", error))?);
+        }
+        let mut shots = self
+            .conn
+            .prepare("SELECT id, scene, name, node_graph FROM shot ORDER BY scene, position")
+            .map_err(Error::storage)?;
+        let rows = shots
+            .query_map([], |row| {
+                Ok((
+                    ShotId(unsigned(row, 0)?),
+                    match row.get::<_, Option<i64>>(1)? {
+                        None => None,
+                        Some(_) => Some(SceneId(unsigned(row, 1)?)),
+                    },
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(Error::storage)?;
+        for row in rows {
+            let (id, scene, name, graph) = row.map_err(|error| self.reading("Shots", error))?;
+            let graph: NodeGraph = serde_json::from_str(&graph).map_err(|error| {
+                self.damaged(format!("the Node Graph of Shot {id} is damaged: {error}"))
+            })?;
+            let shot = Shot { id, name, graph };
+            let shots = match scene {
+                None => &mut storyboard.unplaced,
+                Some(scene) => {
+                    let owner = storyboard.scenes.iter_mut().find(|s| s.id == scene);
+                    let owner = owner.ok_or_else(|| {
+                        self.damaged(format!(
+                            "Shot {id} is in Scene {scene}, which does not exist"
+                        ))
+                    })?;
+                    &mut owner.shots
+                }
+            };
+            shots.push(shot);
+        }
+        Ok(storyboard)
+    }
+
+    fn damaged(&self, reason: String) -> Error {
+        Error::NotAProject {
+            path: self.path.clone(),
+            reason,
+        }
+    }
+
+    /// What an error reading `what` means: a value SQLite can't convert is
+    /// damage, anything else a storage failure.
+    fn reading(&self, what: &str, error: rusqlite::Error) -> Error {
+        match error {
+            rusqlite::Error::FromSqlConversionFailure(..)
+            | rusqlite::Error::IntegralValueOutOfRange(..)
+            | rusqlite::Error::InvalidColumnType(..) => {
+                self.damaged(format!("its {what} are damaged: {error}"))
+            }
+            _ => Error::storage(error),
+        }
+    }
+
+    /// Durably records `state` as of `revision`, all or nothing. The
+    /// Storyboard is written whole.
+    pub(crate) fn save(&mut self, state: &State, revision: Revision) -> Result<(), Error> {
+        let tx = self.conn.transaction().map_err(Error::storage)?;
+        let project = &state.project;
+        tx.execute(
+            "UPDATE project SET script = ?1, revision = ?2, next_scene = ?3, next_shot = ?4
+             WHERE id = 1",
+            params![
+                project.script,
+                stored(revision.0)?,
+                stored(state.next_ids.scene.0)?,
+                stored(state.next_ids.shot.0)?,
+            ],
+        )
+        .map_err(Error::storage)?;
+        tx.execute_batch("DELETE FROM shot; DELETE FROM scene;")
+            .map_err(Error::storage)?;
+        {
+            let mut scene_row = tx
+                .prepare("INSERT INTO scene (id, position, name) VALUES (?1, ?2, ?3)")
+                .map_err(Error::storage)?;
+            let mut shot_row = tx
+                .prepare(
+                    "INSERT INTO shot (id, scene, position, name, node_graph)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )
+                .map_err(Error::storage)?;
+            let mut insert_shots = |scene: Option<SceneId>, shots: &[Shot]| {
+                for (position, shot) in shots.iter().enumerate() {
+                    let graph = serde_json::to_string(&shot.graph).map_err(Error::storage)?;
+                    shot_row
+                        .execute(params![
+                            stored(shot.id.0)?,
+                            scene.map(|s| stored(s.0)).transpose()?,
+                            stored(position as u64)?,
+                            shot.name,
+                            graph,
+                        ])
+                        .map_err(Error::storage)?;
+                }
+                Ok::<_, Error>(())
+            };
+            for (position, scene) in project.storyboard.scenes.iter().enumerate() {
+                scene_row
+                    .execute(params![
+                        stored(scene.id.0)?,
+                        stored(position as u64)?,
+                        scene.name
+                    ])
+                    .map_err(Error::storage)?;
+                insert_shots(Some(scene.id), &scene.shots)?;
+            }
+            insert_shots(None, &project.storyboard.unplaced)?;
+        }
+        tx.commit().map_err(Error::storage)
     }
 }
 
+/// Reads a column stored from a `u64`; a negative value is out of range.
+fn unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
+    let value: i64 = row.get(column)?;
+    u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, value))
+}
+
 /// SQLite integers are signed.
-fn stored(revision: Revision) -> Result<i64, Error> {
-    i64::try_from(revision.0).map_err(Error::storage)
+fn stored(value: u64) -> Result<i64, Error> {
+    i64::try_from(value).map_err(Error::storage)
 }
 
 /// A project name becomes a folder name, so it must be one on every OS.
