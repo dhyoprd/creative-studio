@@ -255,3 +255,37 @@ fn a_closed_project_can_be_reopened_at_once_while_others_keep_working() {
         reopener.join().unwrap();
     });
 }
+
+#[test]
+fn a_callback_subscriber_has_each_event_before_its_reply_and_can_stop() {
+    use std::sync::{Arc, Mutex};
+    use studio_core::api::{Event, Mutation};
+
+    let (cache, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let engine = engine(&cache);
+    let (project, _) = create(&engine, dir.path(), "Pilot").unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    engine.subscribe_with(move |event| {
+        let mut seen = sink.lock().unwrap();
+        seen.push(event.clone());
+        seen.len() < 2
+    });
+    let script = |text: &str| Command::SetScript {
+        project,
+        script: text.to_owned(),
+    };
+
+    engine.request(Request::new(script("one"))).unwrap();
+    let after_first = seen.lock().unwrap().clone();
+    engine.request(Request::new(script("two"))).unwrap();
+    engine.request(Request::new(script("three"))).unwrap();
+
+    let changed = |revision| Event::Changed {
+        project,
+        revision: Revision(revision),
+        what: Mutation::SetScript,
+    };
+    assert_eq!(after_first, [changed(1)]);
+    assert_eq!(*seen.lock().unwrap(), [changed(1), changed(2)]);
+}

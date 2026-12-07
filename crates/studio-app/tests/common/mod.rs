@@ -3,6 +3,8 @@
 
 #![allow(dead_code)] // each integration test binary uses a different part of it
 
+pub mod headless;
+
 use std::path::{Path, PathBuf};
 
 use studio_app::AppConfig;

@@ -63,6 +63,14 @@ impl Engine {
         self.inner.events.subscribe()
     }
 
+    /// Calls `subscriber` with every event from now on, for every project,
+    /// until it returns `false`. It runs on the writer that applied the
+    /// event, before that writer replies, so it must return quickly and
+    /// never send a request to this engine.
+    pub fn subscribe_with(&self, subscriber: impl FnMut(&Event) -> bool + Send + 'static) {
+        self.inner.events.subscribe_with(subscriber);
+    }
+
     /// Applies one request and returns its reply.
     pub fn request(&self, request: Request) -> Result<Reply, Error> {
         let Request {

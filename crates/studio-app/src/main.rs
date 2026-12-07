@@ -1,27 +1,54 @@
-//! The `studio-app` binary: composes the engine through the library target.
-//! It serves nothing yet; the headless JSON-RPC server comes next.
+//! The `studio-app` binary: composes the engine through the library target
+//! and serves it headless over JSON-RPC 2.0 on WebSocket until interrupted.
 
 use std::process::ExitCode;
 
+use studio_app::Launch;
+use studio_app::headless::Server;
+
 fn main() -> ExitCode {
-    let config = match studio_app::AppConfig::from_args(std::env::args_os().skip(1)) {
-        Ok(config) => config,
+    let launch = match Launch::from_args(std::env::args_os().skip(1)) {
+        Ok(launch) => launch,
         Err(error) => {
             eprintln!("studio-app: {error}");
             return ExitCode::from(2);
         }
     };
-    match studio_app::compose(&config) {
-        Ok(engine) => {
-            engine.shutdown();
-            ExitCode::SUCCESS
-        }
+    let engine = match studio_app::compose(&launch.app) {
+        Ok(engine) => engine,
         Err(error) => {
             eprintln!(
                 "studio-app: cannot prepare {}: {error}",
-                config.cache_dir.display()
+                launch.app.cache_dir.display()
             );
+            return ExitCode::FAILURE;
+        }
+    };
+    let served = serve(engine.clone(), &launch);
+    engine.shutdown();
+    match served {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("studio-app: {error}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// Serves until Ctrl-C. The first line on stdout is the address, for scripts.
+fn serve(engine: studio_core::Engine, launch: &Launch) -> std::io::Result<()> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let _entered = runtime.enter();
+    let server = Server::bind(engine, &launch.server)?;
+    println!("studio-app listening on ws://{}", server.local_addr()?);
+    eprintln!(
+        "studio-app: clients authenticate with the token in {}",
+        launch.server.token_file.display()
+    );
+    runtime.block_on(async {
+        tokio::select! {
+            served = server.serve() => served,
+            interrupted = tokio::signal::ctrl_c() => interrupted,
+        }
+    })
 }

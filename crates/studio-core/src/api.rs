@@ -2,6 +2,7 @@
 //! schema: they travel unserialized over channels in process and as JSON-RPC
 //! 2.0 over WebSocket, and [`json_schema`] generates the checked-in wire schema.
 
+use std::fmt;
 use std::path::PathBuf;
 
 use schemars::JsonSchema;
@@ -145,12 +146,100 @@ pub enum Mutation {
     Redo,
 }
 
+/// The version of the wire protocol. Within a major version every change is
+/// additive (ADR-0008), so a client and an engine of the same major version
+/// can talk whatever their minor versions are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProtocolVersion {
+    pub major: u32,
+    pub minor: u32,
+}
+
+impl ProtocolVersion {
+    /// The protocol this engine speaks.
+    pub const CURRENT: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
+
+    /// Accepts a client that speaks `client`, or refuses it with
+    /// [`Error::IncompatibleProtocol`] if its major version differs.
+    pub fn admit(self, client: ProtocolVersion) -> Result<(), Error> {
+        if client.major == self.major {
+            Ok(())
+        } else {
+            Err(Error::IncompatibleProtocol {
+                client,
+                engine: self,
+            })
+        }
+    }
+}
+
+impl fmt::Display for ProtocolVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+/// What a client admitted to an engine may do (ADR-0034). M1 has only the
+/// local token, whose Role is `full`; the `worker` Role comes with Pairing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Projects, Jobs and content exchange.
+    Full,
+}
+
+/// The methods of one connection to a headless engine, as opposed to the
+/// engine's own [`Command`]s: they set the connection up and choose which
+/// events it is sent. In process there is no handshake, and
+/// [`Engine::subscribe`](crate::Engine::subscribe) takes events directly.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "method", content = "params", rename_all = "snake_case")]
+pub enum ConnectionCommand {
+    /// The first request on every connection. Anything else before it is
+    /// refused with [`Error::HandshakeRequired`].
+    Handshake { protocol: ProtocolVersion },
+    /// Sends the project's events after the replied revision to this
+    /// connection, as [`EVENT_NOTIFICATION`] notifications.
+    Subscribe { project: ProjectId },
+    /// Stops sending the project's events to this connection.
+    Unsubscribe { project: ProjectId },
+}
+
+impl ConnectionCommand {
+    /// Every connection method's name. Any other method is a [`Command`].
+    pub const METHODS: [&str; 3] = ["handshake", "subscribe", "unsubscribe"];
+}
+
+/// A connection method's result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "reply", rename_all = "snake_case")]
+pub enum ConnectionReply {
+    /// The handshake succeeded: the engine's protocol and the client's Role.
+    Welcome {
+        protocol: ProtocolVersion,
+        role: Role,
+    },
+    /// Every event of `project` after `revision` follows as a notification.
+    Subscribed {
+        project: ProjectId,
+        revision: Revision,
+    },
+    Unsubscribed {
+        project: ProjectId,
+    },
+}
+
+/// The JSON-RPC method of the notifications that carry an [`Event`].
+pub const EVENT_NOTIFICATION: &str = "event";
+
 /// The JSON Schema of the whole API: every request, reply, event and error
-/// under `$defs`.
+/// under `$defs`, with the connection methods of the WebSocket transport.
 pub fn json_schema() -> serde_json::Value {
     let mut generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
     generator.subschema_for::<Request>();
     generator.subschema_for::<Reply>();
+    generator.subschema_for::<ConnectionCommand>();
+    generator.subschema_for::<ConnectionReply>();
     generator.subschema_for::<Event>();
     generator.subschema_for::<Error>();
     serde_json::json!({
@@ -192,5 +281,71 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "method": "list_open_projects" })).unwrap();
 
         assert_eq!(request, Request::new(Command::ListOpenProjects));
+    }
+
+    #[test]
+    fn a_handshake_admits_any_minor_of_the_same_major_and_refuses_another_major() {
+        let engine = ProtocolVersion { major: 1, minor: 2 };
+
+        assert_eq!(engine.admit(ProtocolVersion { major: 1, minor: 0 }), Ok(()));
+        assert_eq!(engine.admit(ProtocolVersion { major: 1, minor: 9 }), Ok(()));
+        let refused = engine.admit(ProtocolVersion { major: 2, minor: 0 });
+        assert_eq!(
+            refused,
+            Err(Error::IncompatibleProtocol {
+                client: ProtocolVersion { major: 2, minor: 0 },
+                engine,
+            })
+        );
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "incompatible protocol: the client speaks 2.0, this engine speaks 1.2"
+        );
+    }
+
+    #[test]
+    fn connection_methods_are_json_rpc_methods_too() {
+        let handshake = ConnectionCommand::Handshake {
+            protocol: ProtocolVersion { major: 1, minor: 0 },
+        };
+
+        assert_eq!(
+            serde_json::to_value(&handshake).unwrap(),
+            serde_json::json!({
+                "method": "handshake",
+                "params": { "protocol": { "major": 1, "minor": 0 } }
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(ConnectionReply::Welcome {
+                protocol: ProtocolVersion { major: 1, minor: 0 },
+                role: Role::Full,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "reply": "welcome",
+                "protocol": { "major": 1, "minor": 0 },
+                "role": "full"
+            })
+        );
+    }
+
+    #[test]
+    fn connection_methods_lists_every_connection_method() {
+        let project = ProjectId(1);
+        let every = [
+            ConnectionCommand::Handshake {
+                protocol: ProtocolVersion::CURRENT,
+            },
+            ConnectionCommand::Subscribe { project },
+            ConnectionCommand::Unsubscribe { project },
+        ];
+
+        let methods: Vec<_> = every
+            .iter()
+            .map(|command| serde_json::to_value(command).unwrap()["method"].clone())
+            .collect();
+
+        assert_eq!(methods, ConnectionCommand::METHODS);
     }
 }
