@@ -9,25 +9,32 @@ mod edit;
 mod engine;
 mod error;
 mod events;
+mod exec;
 mod graph;
+mod job_layer;
 mod jobs;
 mod media;
 mod model;
 mod node_types;
+mod pool;
 mod providers;
 mod routing;
+mod run;
 mod services;
 mod storyboard;
+mod take;
 mod time;
 mod writer;
 
 pub use asset::{Asset, AssetId};
 pub use blobs::BlobHash;
 pub use compile::{
-    CompileError, DagInput, DagNode, EDIT_RATE_PARAM, ExecutionDag, FRAME_SIZE_PARAM, compile,
+    CacheKey, CompileError, DagInput, DagNode, EDIT_RATE_PARAM, ExecutionDag, FRAME_SIZE_PARAM,
+    compile,
 };
 pub use engine::Engine;
 pub use error::Error;
+pub use exec::{ExecCtx, ExecError, Executor, JobNode, MediaRef, Value, Values};
 pub use graph::{Connection, Node, NodeGraph, NodeId, ParamKind, ParamValue, PortRef};
 pub use jobs::{JobId, JobRequest, JobStatus, JobWorkspace};
 pub use media::{
@@ -44,6 +51,8 @@ pub use providers::{
     ProviderId, ProviderRegistry,
 };
 pub use routing::{RoutingError, RoutingPolicy, route};
+pub use run::{NodeHarness, RunId, Workers};
 pub use services::Services;
 pub use storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
+pub use take::{Take, TakeId, TakeOutput};
 pub use time::Rational;

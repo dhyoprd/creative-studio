@@ -1,6 +1,7 @@
 //! Each open project's single writer (ADR-0008): one thread that owns the
 //! project's bundle and state and applies its requests one at a time.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -8,6 +9,7 @@ use std::thread::JoinHandle;
 
 use crate::api::{Event, Mutation, Reply, Snapshot};
 use crate::asset;
+use crate::blobs::BlobStore;
 use crate::bundle::Bundle;
 use crate::compile::compile;
 use crate::edit::{Change, Edit, NewId};
@@ -18,7 +20,9 @@ use crate::model::{ProjectId, Revision, State};
 use crate::node_types::NodeRegistry;
 use crate::providers::ProviderRegistry;
 use crate::routing::RoutingPolicy;
+use crate::run::TakeMedia;
 use crate::storyboard::ShotId;
+use crate::take::TakeId;
 
 /// What a project's writer can be asked to do.
 pub(crate) enum ProjectOp {
@@ -37,25 +41,57 @@ pub(crate) enum ProjectOp {
         node_types: Arc<NodeRegistry>,
         providers: Arc<ProviderRegistry>,
     },
+    /// Lists a Shot's Takes.
+    ListTakes(ShotId),
+}
+
+/// What a writer is asked: a client's request, or the engine's own.
+enum Work {
+    /// A client's request, answered with a [`Reply`].
+    Client(ProjectOp),
+    /// Applies a Run's Take, as [`Change::AddTake`]. Unlike a client's
+    /// change it is not recorded for undo, so undo keeps reverting the
+    /// client's own edits.
+    AddTake {
+        shot: ShotId,
+        compiled_at: Revision,
+        media: Vec<TakeMedia>,
+    },
+}
+
+/// What the writer hands back for one piece of [`Work`].
+enum Done {
+    Reply(Reply),
+    /// A Take was added.
+    Take(TakeId),
 }
 
 struct Message {
     expect_revision: Option<Revision>,
-    op: ProjectOp,
-    reply: Sender<Result<Reply, Error>>,
+    work: Work,
+    reply: Sender<Result<Done, Error>>,
+}
+
+/// What a writer's inbox carries.
+enum Inbox {
+    Message(Message),
+    /// Stop once every earlier message is applied.
+    Close,
 }
 
 /// The engine's side of a running writer.
 pub(crate) struct WriterHandle {
     name: String,
-    sender: Sender<Message>,
+    sender: Sender<Inbox>,
+    blobs: BlobStore,
     thread: JoinHandle<()>,
 }
 
 /// A cheap, cloneable way to send requests to one writer.
 #[derive(Clone)]
 pub(crate) struct WriterClient {
-    sender: Sender<Message>,
+    sender: Sender<Inbox>,
+    blobs: BlobStore,
 }
 
 impl WriterHandle {
@@ -68,6 +104,7 @@ impl WriterHandle {
         media: Arc<dyn MediaReader>,
     ) -> std::io::Result<WriterHandle> {
         let name = state.project.name.clone();
+        let blobs = bundle.blobs().clone();
         let (sender, inbox) = mpsc::channel();
         let writer = Writer {
             id,
@@ -84,6 +121,7 @@ impl WriterHandle {
         Ok(WriterHandle {
             name,
             sender,
+            blobs,
             thread,
         })
     }
@@ -95,13 +133,16 @@ impl WriterHandle {
     pub(crate) fn client(&self) -> WriterClient {
         WriterClient {
             sender: self.sender.clone(),
+            blobs: self.blobs.clone(),
         }
     }
 
     /// Applies every request already sent, then stops the writer and closes
-    /// the bundle. Returns once the bundle is closed on disk.
+    /// the bundle. Returns once the bundle is closed on disk. Clients still
+    /// held, such as a Run's, have their later requests refused.
     pub(crate) fn close(self) {
-        drop(self.sender);
+        // A writer that stopped already has dropped its inbox.
+        let _ = self.sender.send(Inbox::Close);
         // A writer that panicked has already dropped its bundle; there is
         // nothing more to close.
         let _ = self.thread.join();
@@ -114,16 +155,51 @@ impl WriterClient {
         expect_revision: Option<Revision>,
         op: ProjectOp,
     ) -> Result<Reply, Error> {
+        match self.send(expect_revision, Work::Client(op))? {
+            Done::Reply(reply) => Ok(reply),
+            Done::Take(_) => Err(Error::Internal {
+                message: "the writer added a Take nobody asked for".to_owned(),
+            }),
+        }
+    }
+
+    /// Adds a Run's Take to `shot`, with an Asset for each of its media, and
+    /// makes it the selected Take.
+    pub(crate) fn add_take(
+        &self,
+        shot: ShotId,
+        compiled_at: Revision,
+        media: Vec<TakeMedia>,
+    ) -> Result<TakeId, Error> {
+        let work = Work::AddTake {
+            shot,
+            compiled_at,
+            media,
+        };
+        match self.send(None, work)? {
+            Done::Take(take) => Ok(take),
+            Done::Reply(_) => Err(Error::Internal {
+                message: "the writer added no Take".to_owned(),
+            }),
+        }
+    }
+
+    /// The project's blobs, which Runs ingest Job outputs into.
+    pub(crate) fn blobs(&self) -> &BlobStore {
+        &self.blobs
+    }
+
+    fn send(&self, expect_revision: Option<Revision>, work: Work) -> Result<Done, Error> {
         let (reply, response) = mpsc::channel();
         let gone = || Error::Internal {
             message: "the project's writer stopped".to_owned(),
         };
         self.sender
-            .send(Message {
+            .send(Inbox::Message(Message {
                 expect_revision,
-                op,
+                work,
                 reply,
-            })
+            }))
             .map_err(|_| gone())?;
         response.recv().map_err(|_| gone())?
     }
@@ -140,15 +216,19 @@ struct Writer {
 }
 
 impl Writer {
-    fn run(mut self, inbox: Receiver<Message>) {
-        for message in inbox {
-            let result = self.handle(message.expect_revision, message.op);
+    /// Applies requests until told to stop, or until every client is gone.
+    fn run(mut self, inbox: Receiver<Inbox>) {
+        for inbox in inbox {
+            let Inbox::Message(message) = inbox else {
+                return;
+            };
+            let result = self.handle(message.expect_revision, message.work);
             // The requester may have given up waiting; the work is done either way.
             let _ = message.reply.send(result);
         }
     }
 
-    fn handle(&mut self, expect_revision: Option<Revision>, op: ProjectOp) -> Result<Reply, Error> {
+    fn handle(&mut self, expect_revision: Option<Revision>, work: Work) -> Result<Done, Error> {
         if let Some(expected) = expect_revision
             && expected != self.revision
         {
@@ -157,6 +237,33 @@ impl Writer {
                 current: self.revision,
             });
         }
+        match work {
+            Work::Client(op) => self.reply(op).map(Done::Reply),
+            Work::AddTake {
+                shot,
+                compiled_at,
+                media,
+            } => {
+                let change = Change::AddTake {
+                    shot,
+                    compiled_at,
+                    media,
+                };
+                let what = change.mutation();
+                let mut next = self.state.clone();
+                let (edit, new_id) = change.into_edit(&mut next)?;
+                self.commit(next, edit, what)?;
+                match new_id {
+                    Some(NewId::Take(take)) => Ok(Done::Take(take)),
+                    _ => Err(Error::Internal {
+                        message: "adding a Take handed out no Take id".to_owned(),
+                    }),
+                }
+            }
+        }
+    }
+
+    fn reply(&mut self, op: ProjectOp) -> Result<Reply, Error> {
         match op {
             ProjectOp::Snapshot => Ok(Reply::Snapshot {
                 snapshot: Snapshot {
@@ -185,6 +292,18 @@ impl Writer {
             }
             ProjectOp::Undo => self.step(Direction::Undo),
             ProjectOp::Redo => self.step(Direction::Redo),
+            ProjectOp::ListTakes(shot) => {
+                let shot = self
+                    .state
+                    .project
+                    .storyboard
+                    .shot(shot)
+                    .ok_or(Error::ShotNotFound { shot })?;
+                Ok(Reply::Takes {
+                    takes: shot.takes.clone(),
+                    selected: shot.selected_take,
+                })
+            }
         }
     }
 
@@ -202,6 +321,7 @@ impl Writer {
             Some(NewId::Shot(shot)) => Reply::ShotCreated { revision, shot },
             Some(NewId::Node(node)) => Reply::NodeAdded { revision, node },
             Some(NewId::Asset(asset)) => Reply::AssetImported { revision, asset },
+            Some(NewId::Take(_)) => Reply::Applied { revision },
         })
     }
 
@@ -224,6 +344,7 @@ impl Writer {
         let inverse = edit.apply(&mut next.project)?;
         let revision = self.revision.next();
         self.bundle.save(&next, revision)?;
+        let selected_before = selected_takes(&self.state);
         self.state = next;
         self.revision = revision;
         self.events.publish(&Event::Changed {
@@ -231,8 +352,27 @@ impl Writer {
             revision,
             what,
         });
+        for (shot, take) in selected_takes(&self.state) {
+            if selected_before.get(&shot).copied().flatten() != take {
+                self.events.publish(&Event::TakeSelected {
+                    project: self.id,
+                    shot,
+                    take,
+                });
+            }
+        }
         Ok(inverse)
     }
+}
+
+/// Each Shot's selected Take.
+fn selected_takes(state: &State) -> BTreeMap<ShotId, Option<TakeId>> {
+    state
+        .project
+        .storyboard
+        .shots()
+        .map(|shot| (shot.id, shot.selected_take))
+        .collect()
 }
 
 /// The session's undo and redo stacks. Undo history lasts only as long as

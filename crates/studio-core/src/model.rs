@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::asset::{Asset, AssetId};
 use crate::error::Error;
 use crate::storyboard::{SceneId, ShotId, Storyboard};
+use crate::take::TakeId;
 
 /// A project's revision: bumped by every applied mutation (ADR-0008).
 #[derive(
@@ -212,6 +213,7 @@ pub(crate) struct NextIds {
     pub(crate) scene: SceneId,
     pub(crate) shot: ShotId,
     pub(crate) asset: AssetId,
+    pub(crate) take: TakeId,
 }
 
 impl NextIds {
@@ -220,6 +222,7 @@ impl NextIds {
         scene: SceneId(1),
         shot: ShotId(1),
         asset: AssetId(1),
+        take: TakeId(1),
     };
 
     /// Hands out the next Scene id.
@@ -243,6 +246,13 @@ impl NextIds {
         id
     }
 
+    /// Hands out the next Take id.
+    pub(crate) fn take(&mut self) -> TakeId {
+        let id = self.take;
+        self.take = TakeId(id.0 + 1);
+        id
+    }
+
     /// These ids, raised where needed past every id `project` uses.
     pub(crate) fn past(self, project: &Project) -> NextIds {
         let past = |next: u64, used: u64| next.max(used + 1);
@@ -252,13 +262,12 @@ impl NextIds {
             .iter()
             .map(|s| s.id.0)
             .fold(self.scene.0, past);
-        let shot = storyboard
-            .scenes
-            .iter()
-            .flat_map(|scene| &scene.shots)
-            .chain(&storyboard.unplaced)
-            .map(|s| s.id.0)
-            .fold(self.shot.0, past);
+        let shot = storyboard.shots().map(|s| s.id.0).fold(self.shot.0, past);
+        let take = storyboard
+            .shots()
+            .flat_map(|s| &s.takes)
+            .map(|t| t.id.0)
+            .fold(self.take.0, past);
         let asset = project
             .assets
             .iter()
@@ -268,6 +277,7 @@ impl NextIds {
             scene: SceneId(scene),
             shot: ShotId(shot),
             asset: AssetId(asset),
+            take: TakeId(take),
         }
     }
 }
@@ -334,6 +344,7 @@ mod tests {
             scene: SceneId(7),
             shot: ShotId(9),
             asset: AssetId(8),
+            take: TakeId(3),
         };
 
         assert_eq!(
@@ -342,6 +353,7 @@ mod tests {
                 scene: SceneId(2),
                 shot: ShotId(4),
                 asset: AssetId(6),
+                take: TakeId(1),
             }
         );
         assert_eq!(ahead.past(&project), ahead);

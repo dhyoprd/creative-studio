@@ -8,6 +8,7 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::blobs::BlobHash;
 use crate::error::Error;
 use crate::graph::{Node, NodeGraph, NodeId, ParamKind, ParamValue, PortRef};
 use crate::model::{Project, Revision};
@@ -36,6 +37,22 @@ pub struct ExecutionDag {
     pub est_cost_usd: f32,
 }
 
+/// A Node output's content address (ADR-0006): a BLAKE3 hash over the
+/// Node's type and version, params, seed, routed Endpoint and its model
+/// hash, and the keys of the outputs that feed it. Equal keys mean equal
+/// inputs, so an output already made under a key can be reused.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct CacheKey(pub BlobHash);
+
+impl fmt::Display for CacheKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// One Node of an Execution DAG.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DagNode {
@@ -46,6 +63,8 @@ pub struct DagNode {
     /// Every param the Node runs with: those set on it, its type's defaults
     /// for the rest, and for a generation Node the frame size and Edit Rate.
     pub params: BTreeMap<String, ParamValue>,
+    /// The Node's seed.
+    pub seed: u64,
     /// The Endpoint Routing chose, for a Node that asks for a Capability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<EndpointDescriptor>,
@@ -53,6 +72,48 @@ pub struct DagNode {
     pub inputs: Vec<DagInput>,
     /// Whether this is an Output Node.
     pub output: bool,
+    /// Its outputs' content address.
+    pub key: CacheKey,
+}
+
+impl DagNode {
+    /// The key over everything that determines this Node's outputs, given
+    /// the keys of the Nodes feeding it.
+    fn content_key(&self, upstream: &BTreeMap<NodeId, CacheKey>) -> CacheKey {
+        /// What the key hashes, in a stable serde form.
+        #[derive(Serialize)]
+        struct Keyed<'a> {
+            node_type: &'a NodeTypeId,
+            version: NodeVersion,
+            params: &'a BTreeMap<String, ParamValue>,
+            seed: u64,
+            endpoint: Option<(&'a EndpointId, &'a str)>,
+            inputs: Vec<(&'a str, Option<&'a CacheKey>, &'a str)>,
+        }
+        let keyed = Keyed {
+            node_type: &self.node_type,
+            version: self.version,
+            params: &self.params,
+            seed: self.seed,
+            endpoint: self
+                .endpoint
+                .as_ref()
+                .map(|e| (&e.id, e.model_hash.as_str())),
+            inputs: self
+                .inputs
+                .iter()
+                .map(|i| {
+                    (
+                        i.port.as_str(),
+                        upstream.get(&i.from.node),
+                        i.from.port.as_str(),
+                    )
+                })
+                .collect(),
+        };
+        let bytes = serde_json::to_vec(&keyed).expect("the keyed fields always serialise");
+        CacheKey(BlobHash::of(&bytes))
+    }
 }
 
 /// One input of a [`DagNode`] and the upstream output feeding it.
@@ -204,9 +265,16 @@ pub fn compile(
     if !errors.is_empty() {
         return Err(Error::GraphInvalid { shot, errors });
     }
+    let mut keys = BTreeMap::new();
     let nodes: Vec<DagNode> = order
         .into_iter()
         .filter_map(|id| compiled.remove(&id))
+        .map(|mut node| {
+            // Topological order: every upstream key is already known.
+            node.key = node.content_key(&keys);
+            keys.insert(node.id, node.key);
+            node
+        })
         .collect();
     let est_cost_usd = nodes
         .iter()
@@ -257,9 +325,12 @@ impl Compiler<'_> {
             node_type: node.node_type.clone(),
             version: node_type.version,
             params,
+            seed: node.seed,
             endpoint,
             inputs,
             output: node.output,
+            // Set once every upstream key is known.
+            key: CacheKey(BlobHash::of(&[])),
         })
     }
 
@@ -591,7 +662,9 @@ mod tests {
                 None,
             ),
         ] {
-            registry.register(descriptor).unwrap();
+            registry
+                .register(descriptor, std::sync::Arc::new(crate::run::tests::NoOp))
+                .unwrap();
         }
         registry
     }
@@ -730,6 +803,38 @@ mod tests {
                     ParamValue::EditRate(EditRate::new(24, 1).unwrap())
                 ),
             ])
+        );
+    }
+
+    /// Each Node's key in a prompt feeding Text-to-video, with the prompt's
+    /// text and the video's seed as given.
+    fn keys(text: &str, seed: u64) -> (CacheKey, CacheKey) {
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        let video = graph.add("text_to_video");
+        graph.set(prompt, "text", ParamValue::Text(text.into()));
+        graph.connect(prompt, "text", video, "prompt");
+        graph.0.nodes[1].seed = seed;
+        let dag = compile_with(graph, &[endpoint("test/text-to-video", &[T2V])]).unwrap();
+        (dag.nodes[0].key, dag.nodes[1].key)
+    }
+
+    #[test]
+    fn a_key_is_stable_and_changes_with_the_seed_and_with_any_upstream_key() {
+        let (prompt, video) = keys("A lighthouse", 0);
+
+        assert_eq!(keys("A lighthouse", 0), (prompt, video));
+        let reseeded = keys("A lighthouse", 1);
+        assert_eq!(
+            reseeded.0, prompt,
+            "the seed is the video's, not the prompt's"
+        );
+        assert_ne!(reseeded.1, video);
+        let reworded = keys("A harbour", 0);
+        assert_ne!(reworded.0, prompt);
+        assert_ne!(
+            reworded.1, video,
+            "a changed input changes every key downstream"
         );
     }
 

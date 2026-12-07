@@ -72,6 +72,14 @@ pub struct Node {
     /// The Endpoint this Node is pinned to, which Routing then always chooses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<EndpointId>,
+    /// The seed a generation Node asks its Endpoint for. It is part of the
+    /// cache key, so only changing it gets a new result (ADR-0006).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub seed: u64,
+}
+
+fn is_zero(seed: &u64) -> bool {
+    *seed == 0
 }
 
 /// One port of one Node.
@@ -333,6 +341,7 @@ impl Node {
             params: BTreeMap::new(),
             output: false,
             pin: None,
+            seed: 0,
         }
     }
 }

@@ -3,10 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::exec::Executor;
 use crate::graph::{ParamKind, ParamValue};
 use crate::providers::Capability;
 
@@ -134,24 +136,56 @@ impl NodeTypeDescriptor {
     }
 }
 
-/// Every registered Node type. Compile reads one immutable snapshot of it.
-#[derive(Debug, Clone, Default)]
+/// Every registered Node type and its executor. Compile and Runs read one
+/// immutable snapshot of it.
+#[derive(Clone, Default)]
 pub struct NodeRegistry {
-    types: BTreeMap<NodeTypeId, NodeTypeDescriptor>,
+    types: BTreeMap<NodeTypeId, Registered>,
+}
+
+#[derive(Clone)]
+struct Registered {
+    descriptor: NodeTypeDescriptor,
+    executor: Arc<dyn Executor>,
 }
 
 impl NodeRegistry {
-    /// Registers a Node type, refusing a second type with the same id.
-    pub fn register(&mut self, descriptor: NodeTypeDescriptor) -> Result<(), NodeTypeId> {
+    /// Registers a Node type with the executor that runs its Nodes,
+    /// refusing a second type with the same id.
+    pub fn register(
+        &mut self,
+        descriptor: NodeTypeDescriptor,
+        executor: Arc<dyn Executor>,
+    ) -> Result<(), NodeTypeId> {
         if self.types.contains_key(&descriptor.id) {
             return Err(descriptor.id);
         }
-        self.types.insert(descriptor.id.clone(), descriptor);
+        let id = descriptor.id.clone();
+        self.types.insert(
+            id,
+            Registered {
+                descriptor,
+                executor,
+            },
+        );
         Ok(())
     }
 
     /// The Node type registered as `id`.
     pub fn get(&self, id: &NodeTypeId) -> Option<&NodeTypeDescriptor> {
-        self.types.get(id)
+        self.types.get(id).map(|r| &r.descriptor)
+    }
+
+    /// The executor of the Node type registered as `id`.
+    pub fn executor(&self, id: &NodeTypeId) -> Option<&Arc<dyn Executor>> {
+        self.types.get(id).map(|r| &r.executor)
+    }
+}
+
+impl fmt::Debug for NodeRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.types.values().map(|r| &r.descriptor))
+            .finish()
     }
 }

@@ -82,6 +82,7 @@ fn setting_and_replacing_the_script_bumps_the_revision_emits_changes_and_undoes(
                 assert_eq!(changed, project);
                 (revision, what)
             }
+            other => panic!("expected only changed events, got {other:?}"),
         })
         .collect();
     assert_eq!(

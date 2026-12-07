@@ -1,0 +1,170 @@
+//! Executors: what runs one Node of a Run (ADR-0006, ADR-0019). They are
+//! synchronous and run on a worker pool; a Node that needs a Provider Job
+//! blocks its worker on [`ExecCtx::submit_job`] while the Job runs async in
+//! core's Job layer.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::blobs::BlobHash;
+use crate::compile::DagNode;
+use crate::graph::ParamValue;
+use crate::jobs::JobRequest;
+use crate::media::{MediaKind, MediaSpec};
+use crate::run::{NodeEnv, RunId};
+
+/// Media by reference (ADR-0015): bytes kept as a blob of the project's
+/// bundle, and what a probe of them found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MediaRef {
+    pub blob: BlobHash,
+    pub spec: MediaSpec,
+}
+
+impl MediaRef {
+    pub fn kind(&self) -> MediaKind {
+        self.spec.kind()
+    }
+}
+
+/// A whole value on one port. Media flows by reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    Text(String),
+    Media(MediaRef),
+}
+
+impl Value {
+    /// The text, if this is text.
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Value::Text(text) => Some(text),
+            Value::Media(_) => None,
+        }
+    }
+
+    /// The media, if this is media.
+    pub fn as_media(&self) -> Option<&MediaRef> {
+        match self {
+            Value::Media(media) => Some(media),
+            Value::Text(_) => None,
+        }
+    }
+}
+
+/// Values by port name: a Node's inputs, or its outputs.
+pub type Values = BTreeMap<String, Value>;
+
+/// Why a Node produced no outputs.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ExecError {
+    /// The Run was cancelled, and the executor stopped.
+    #[error("cancelled")]
+    Cancelled,
+    /// The Node failed for `reason`.
+    #[error("{reason}")]
+    Failed { reason: String },
+}
+
+impl ExecError {
+    /// A failure for `reason`.
+    pub fn failed(reason: impl Into<String>) -> ExecError {
+        ExecError::Failed {
+            reason: reason.into(),
+        }
+    }
+}
+
+/// What runs Nodes of one type. Only the composition root registers
+/// executors (ADR-0003, ADR-0018). An executor must give the same outputs
+/// for the same key, and stop with [`ExecError::Cancelled`] once its
+/// context is cancelled.
+pub trait Executor: Send + Sync {
+    /// Runs the Node with `inputs` on its input ports, returning a value for
+    /// each of its type's output ports. Blocks until done.
+    fn execute(&self, ctx: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError>;
+}
+
+/// What an executor gets for one Node of one Run.
+pub struct ExecCtx<'a> {
+    /// The Run this Node is part of.
+    pub run: RunId,
+    /// The Node as compiled: its resolved params, seed, routed Endpoint and key.
+    pub node: &'a DagNode,
+    pub(crate) env: &'a NodeEnv,
+    pub(crate) cancel: &'a AtomicBool,
+}
+
+impl ExecCtx<'_> {
+    /// The resolved param `name`.
+    pub fn param(&self, name: &str) -> Option<&ParamValue> {
+        self.node.params.get(name)
+    }
+
+    /// Whether the Run was cancelled. Executors check it between steps.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Submits `request` to the Node's routed Endpoint and blocks this
+    /// worker until the Job is terminal (ADR-0019). Its outputs come back
+    /// already ingested byte-exact into the project's bundle.
+    pub fn submit_job(&self, request: JobRequest) -> Result<Vec<MediaRef>, ExecError> {
+        let endpoint = self.node.endpoint.as_ref().ok_or_else(|| {
+            ExecError::failed(format!(
+                "Node {} has no routed Endpoint to submit a Job to",
+                self.node.id
+            ))
+        })?;
+        self.env
+            .run_job(self.run, self.node.id, endpoint, request, self.cancel)
+    }
+}
+
+/// The generic executor of a Node that asks for a Capability: it builds the
+/// Capability's request from the Node's inputs and params, submits it as a
+/// Job, and puts the Job's outputs on its output ports, in order.
+pub struct JobNode<F> {
+    request: F,
+    outputs: Vec<String>,
+}
+
+impl<F> JobNode<F>
+where
+    F: Fn(&ExecCtx<'_>, &Values) -> Result<JobRequest, ExecError> + Send + Sync,
+{
+    /// A Job Node building its request with `request`, with the Job's
+    /// outputs on the ports named in `outputs`.
+    pub fn new(request: F, outputs: &[&str]) -> JobNode<F> {
+        JobNode {
+            request,
+            outputs: outputs.iter().map(|&port| port.to_owned()).collect(),
+        }
+    }
+}
+
+impl<F> Executor for JobNode<F>
+where
+    F: Fn(&ExecCtx<'_>, &Values) -> Result<JobRequest, ExecError> + Send + Sync,
+{
+    fn execute(&self, ctx: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError> {
+        let request = (self.request)(ctx, inputs)?;
+        let media = ctx.submit_job(request)?;
+        if media.len() < self.outputs.len() {
+            return Err(ExecError::failed(format!(
+                "the Job made {} outputs, but the Node has {} output ports",
+                media.len(),
+                self.outputs.len()
+            )));
+        }
+        Ok(self
+            .outputs
+            .iter()
+            .cloned()
+            .zip(media.into_iter().map(Value::Media))
+            .collect())
+    }
+}
