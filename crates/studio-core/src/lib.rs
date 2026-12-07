@@ -29,17 +29,19 @@ pub use compile::{
 pub use engine::Engine;
 pub use error::Error;
 pub use graph::{Connection, Node, NodeGraph, NodeId, ParamKind, ParamValue, PortRef};
-pub use jobs::JobRequest;
+pub use jobs::{JobId, JobRequest, JobStatus, JobWorkspace};
 pub use media::{
     ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError, MediaKind,
-    MediaReader, MediaSpec, PixelFormat, VideoSpec, YuvMatrix,
+    MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, VideoCodec, VideoEncoding,
+    VideoSpec, YuvMatrix,
 };
 pub use model::{EditRate, Format, Project, ProjectId, Revision};
 pub use node_types::{
     CostClass, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType,
 };
 pub use providers::{
-    Capability, EndpointDescriptor, EndpointId, ModelId, Provider, ProviderId, ProviderRegistry,
+    Capability, EndpointDescriptor, EndpointId, ModelId, Provider, ProviderError, ProviderFuture,
+    ProviderId, ProviderRegistry,
 };
 pub use routing::{RoutingError, RoutingPolicy, route};
 pub use services::Services;

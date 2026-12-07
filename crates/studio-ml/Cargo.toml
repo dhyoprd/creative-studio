@@ -13,8 +13,10 @@ workspace = true
 
 [dependencies]
 studio-core.workspace = true
+# The test Provider's Jobs sleep and write on the Job layer's runtime.
+tokio = { version = "1.54.1", features = ["rt", "sync", "time"], optional = true }
 
 [features]
 # The deterministic test Provider (#46, #47). CI and dev builds turn it on;
 # release builds of `studio-app` leave it off, so users never see it.
-test-provider = []
+test-provider = ["dep:tokio"]

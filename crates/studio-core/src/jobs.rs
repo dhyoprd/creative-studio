@@ -1,9 +1,15 @@
-//! Jobs: the Provider-neutral request each Capability takes (ADR-0019).
-//! Features build them and every adapter in `studio-ml` consumes them.
+//! Jobs: the Provider-neutral request each Capability takes (ADR-0019),
+//! and what a Provider says about a Job it runs. Features build requests and
+//! every adapter in `studio-ml` consumes them.
+
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::media::MediaWriter;
 use crate::model::{EditRate, Format};
 use crate::time::Rational;
 
@@ -23,6 +29,57 @@ pub enum JobRequest {
         rate: EditRate,
         seed: u64,
     },
+}
+
+/// A Job's id, as the Provider that runs it assigned it.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct JobId(pub String);
+
+impl fmt::Display for JobId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Where a Job is at, as its Provider reports it on a poll.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JobStatus {
+    /// Still running, `progress` of the way through, from 0 to 1.
+    Running { progress: f32 },
+    /// Finished. Its outputs are files in the Job's [`JobWorkspace`], for the
+    /// Job layer to ingest byte-exact as Assets (ADR-0015).
+    Succeeded { outputs: Vec<PathBuf> },
+    /// Finished without a result, for `reason`.
+    Failed { reason: String },
+}
+
+impl JobStatus {
+    /// Whether the Job has finished, one way or the other. A finished Job
+    /// stays finished: polling it again reports the same status.
+    pub fn is_terminal(&self) -> bool {
+        !matches!(self, JobStatus::Running { .. })
+    }
+}
+
+/// What the Job layer gives a Provider for one Job: a folder of its own to
+/// put the Job's output files in, and the writer to encode media with.
+#[derive(Clone)]
+pub struct JobWorkspace {
+    /// An existing folder that only this Job writes to.
+    pub dir: PathBuf,
+    /// `studio-media`'s writer, from [`Services`](crate::Services).
+    pub media_writer: Arc<dyn MediaWriter>,
+}
+
+impl fmt::Debug for JobWorkspace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JobWorkspace")
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
+    }
 }
 
 #[cfg(test)]

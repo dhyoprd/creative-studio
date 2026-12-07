@@ -2,10 +2,14 @@
 //! and the registry the composition root fills with every Provider adapter.
 
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::jobs::{JobId, JobRequest, JobStatus, JobWorkspace};
 
 /// A kind of generation or analysis a Node asks for, independent of which
 /// Model fulfils it. Adding one is an additive change to core (ADR-0019).
@@ -77,14 +81,45 @@ impl EndpointDescriptor {
     }
 }
 
+/// A boxed future, so [`Provider`] stays object-safe while its calls are
+/// async (ADR-0019). The Job layer polls it on its tokio runtime, so an
+/// adapter may use tokio's timers and blocking pool.
+pub type ProviderFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Why a Provider could not take or report on a Job. A Job that ran and
+/// failed is [`JobStatus::Failed`] instead.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ProviderError {
+    /// The Endpoint isn't one this Provider serves.
+    #[error("this Provider has no Endpoint {endpoint}")]
+    UnknownEndpoint { endpoint: EndpointId },
+    /// The Endpoint can't fulfil this request.
+    #[error("the Endpoint cannot take this request: {reason}")]
+    Unsupported { reason: String },
+    /// No Job with this id was submitted to this Provider.
+    #[error("this Provider has no Job {job}")]
+    UnknownJob { job: JobId },
+}
+
 /// Anything that executes Jobs: a cloud API, a Remote Worker or the local
-/// machine. Every adapter lives in `studio-ml` (ADR-0004); Job submission
-/// joins this trait with the Job layer.
+/// machine. Every adapter lives in `studio-ml` (ADR-0004). Its calls are
+/// async: core's Job layer drives them on its tokio runtime (ADR-0019).
 pub trait Provider: Send + Sync {
     /// This Provider's id, which its Endpoints name as their Provider.
     fn id(&self) -> ProviderId;
     /// The Endpoints this Provider serves.
     fn endpoints(&self) -> Vec<EndpointDescriptor>;
+    /// Starts a Job for `request` on `endpoint`, one of this Provider's,
+    /// to write its outputs into `workspace`.
+    fn submit<'a>(
+        &'a self,
+        endpoint: &'a EndpointDescriptor,
+        request: &'a JobRequest,
+        workspace: &'a JobWorkspace,
+    ) -> ProviderFuture<'a, Result<JobId, ProviderError>>;
+    /// Reports where a submitted Job is at. Once it reports a terminal
+    /// status, it reports the same one on every later poll.
+    fn poll<'a>(&'a self, job: &'a JobId) -> ProviderFuture<'a, Result<JobStatus, ProviderError>>;
 }
 
 /// Every Provider the composition root injected, and their Endpoints.

@@ -1,6 +1,7 @@
 //! Media by reference (ADR-0015): what a probe says about a media file, the
-//! Frames a reader yields, and the [`MediaReader`] seam that `studio-media`
-//! implements and `studio-app` injects (ADR-0018). Core never decodes.
+//! Frames a reader yields, and the [`MediaReader`] and [`MediaWriter`] seams
+//! that `studio-media` implements and `studio-app` injects (ADR-0018). Core
+//! never decodes or encodes.
 
 use std::path::Path;
 
@@ -185,9 +186,13 @@ pub enum MediaError {
     #[error("cannot decode it: {reason}")]
     Decode { reason: String },
     /// The consumer asked for something the media can't give, such as a
-    /// time before its first frame.
+    /// time before its first frame, or handed a writer a Frame that doesn't
+    /// match what it is writing.
     #[error("invalid request: {reason}")]
     InvalidRequest { reason: String },
+    /// A writer could not encode or store the media.
+    #[error("cannot encode it: {reason}")]
+    Encode { reason: String },
 }
 
 /// Decodes media files (ADR-0015). Only `studio-media` implements it, and
@@ -217,4 +222,56 @@ pub trait FrameStream: Send {
 
     /// The next Frame, or `None` at the end of the stream.
     fn next_frame(&mut self) -> Result<Option<Frame>, MediaError>;
+}
+
+/// A video codec a [`MediaWriter`] encodes, each in its container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VideoCodec {
+    /// Lossless FFV1 in Matroska: what Providers and per-frame Nodes write,
+    /// so decoded Frames match what was written bit for bit.
+    Ffv1,
+    /// AV1 in WebM, for Export.
+    Av1,
+    /// VP9 in WebM, for Export.
+    Vp9,
+}
+
+/// What a [`MediaSink`] writes: one video stream of same-size Frames in one
+/// layout, shown one after another at a constant rate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoEncoding {
+    pub codec: VideoCodec,
+    /// The size of every Frame, in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Frames per second.
+    pub frame_rate: Rational,
+    /// The layout of the Frames given to the sink.
+    pub format: PixelFormat,
+    /// How the Frames' samples encode colour. The file is tagged with it.
+    pub color: ColorMeta,
+}
+
+/// Encodes media files (ADR-0015). Only `studio-media` implements it, and
+/// `studio-app` injects it through [`Services`](crate::Services). Whatever a
+/// writer produces, a [`MediaReader`] reads back.
+pub trait MediaWriter: Send + Sync {
+    /// Starts writing `file`, replacing anything there. Fails with
+    /// [`MediaError::InvalidRequest`] for an encoding it can't write.
+    fn create(
+        &self,
+        file: &Path,
+        encoding: &VideoEncoding,
+    ) -> Result<Box<dyn MediaSink>, MediaError>;
+}
+
+/// A media file being written. Dropping it unfinished removes the file.
+pub trait MediaSink: Send {
+    /// Appends `frame`, which must have the encoding's size and layout and
+    /// start where the previous one stops: Frame `n` at `n / frame_rate`.
+    /// Any other Frame is an [`MediaError::InvalidRequest`].
+    fn write_frame(&mut self, frame: &Frame) -> Result<(), MediaError>;
+
+    /// Encodes whatever is buffered and closes the file.
+    fn finish(self: Box<Self>) -> Result<(), MediaError>;
 }

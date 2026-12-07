@@ -88,6 +88,9 @@ pub(crate) fn ingest(
         MediaError::InvalidRequest { reason } => Error::Internal {
             message: format!("a probe made an invalid request: {reason}"),
         },
+        MediaError::Encode { reason } => Error::Internal {
+            message: format!("a probe reported an encoding failure: {reason}"),
+        },
     })?;
     let blob = staged.place().map_err(Error::storage)?;
     let name = path

@@ -157,7 +157,7 @@ impl Drop for Input {
 
 /// A path as libav takes it: the raw bytes on Unix, UTF-8 on Windows,
 /// where libav converts it to UTF-16 itself. `None` if it can't be one.
-fn c_path(file: &Path) -> Option<CString> {
+pub(super) fn c_path(file: &Path) -> Option<CString> {
     #[cfg(unix)]
     let bytes = std::os::unix::ffi::OsStrExt::as_bytes(file.as_os_str()).to_vec();
     #[cfg(not(unix))]

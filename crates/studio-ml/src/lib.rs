@@ -2,21 +2,45 @@
 //! lives here (ADR-0004); `studio-app` registers what [`providers`] returns.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use studio_core::Provider;
 
 #[cfg(feature = "test-provider")]
 pub mod test_provider;
 
-/// Every Provider this build offers. The test Provider is among them only
-/// with the `test-provider` feature.
-pub fn providers() -> Vec<Arc<dyn Provider>> {
+/// Whether this build has the test Provider: the `test-provider` feature.
+pub const HAS_TEST_PROVIDER: bool = cfg!(feature = "test-provider");
+
+/// How the Providers this crate offers are set up. The composition root
+/// fills it from flags or a test.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProvidersConfig {
+    /// Used only if the build has the test Provider ([`HAS_TEST_PROVIDER`]).
+    pub test_provider: TestProviderConfig,
+}
+
+/// How the test Provider's Jobs behave over time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TestProviderConfig {
+    /// About how long each Job takes, shared between its polls.
+    pub latency: Duration,
+    /// How many polls report progress before the one that finishes the Job.
+    pub progress_steps: u32,
+}
+
+/// Every Provider this build offers, set up as `config` says. The test
+/// Provider is among them only with the `test-provider` feature.
+pub fn providers(config: &ProvidersConfig) -> Vec<Arc<dyn Provider>> {
     #[cfg(feature = "test-provider")]
     {
-        vec![Arc::new(test_provider::TestProvider)]
+        vec![Arc::new(test_provider::TestProvider::new(
+            config.test_provider,
+        ))]
     }
     #[cfg(not(feature = "test-provider"))]
     {
+        let _ = config;
         Vec::new()
     }
 }
@@ -28,7 +52,7 @@ mod tests {
     use super::*;
 
     fn text_to_video_endpoints() -> Vec<studio_core::EndpointDescriptor> {
-        providers()
+        providers(&ProvidersConfig::default())
             .iter()
             .flat_map(|p| p.endpoints())
             .filter(|e| e.offers(Capability::TextToVideo))
@@ -58,6 +82,6 @@ mod tests {
     #[test]
     fn without_the_feature_there_is_no_test_provider() {
         assert_eq!(text_to_video_endpoints(), []);
-        assert!(providers().is_empty());
+        assert!(providers(&ProvidersConfig::default()).is_empty());
     }
 }
