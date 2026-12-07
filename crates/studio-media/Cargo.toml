@@ -13,4 +13,3 @@ workspace = true
 
 [dependencies]
 studio-core.workspace = true
-studio-ml.workspace = true
