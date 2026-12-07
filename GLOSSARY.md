@@ -24,8 +24,18 @@ One generated result of a Shot: a record of the Assets one Run produced and how 
 _Avoid_: render, version, output
 
 **Set**:
-The 3D spatial content a Shot is staged in: meshes, splats, lights, and the virtual camera.
+The 3D spatial content a Shot is staged in: meshes, splats, lights, and exactly one virtual camera.
 _Avoid_: Scene Graph, 3D scene
+
+### Camera
+
+**Camera Path**:
+The keyframed motion and lens of a Set's virtual camera over the Shot's duration, in Shot-local time.
+_Avoid_: camera track, trajectory, camera animation
+
+**Camera Move**:
+A named camera movement (pan, tilt, roll, dolly, truck, pedestal, or zoom) over a span of a Shot; a way to author a Camera Path and the symbolic form of one for Providers that cannot take a full path.
+_Avoid_: camera motion, shot type
 
 ### Timeline
 
@@ -36,7 +46,7 @@ The editable arrangement of Clips on Tracks over time that becomes the final out
 One lane of the Timeline holding Clips of a single media kind.
 
 **Clip**:
-A Take or imported media placed on a Track, with in and out points.
+A placement of imported media or of a Shot's Take on a Track, with in and out points. A Clip placed from a Shot follows that Shot's selected Take unless it is pinned to one Take.
 _Avoid_: Shot (when meaning a Timeline placement)
 
 ### Graphs
@@ -81,6 +91,10 @@ _Avoid_: Tensor, embedding (when meaning a latent)
 **Frame**:
 One decoded image at a single point in time.
 _Avoid_: Frame Buffer, Tensor
+
+**Preview**:
+A provisional, low-fidelity Frame a Run streams before it finishes; ephemeral, never an Asset.
+_Avoid_: draft render, proxy
 
 ### Consistency
 
