@@ -1,1 +1,1 @@
-//! Feature: Grade, Trace, upscaling and interpolation Nodes.
+//! Feature: Grade and Trace Nodes, and the upscale and interpolation Capability requests (ADR-0030).

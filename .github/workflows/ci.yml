@@ -33,13 +33,16 @@ jobs:
 
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny
+          tool: cargo-deny@0.22.3
 
-      # The only step that fetches crates. Everything after it runs with
-      # --frozen, so the build and tests need no network, no Provider Keys
-      # and no hardware GPU.
+      # The only step that touches the network: crates and the RustSec
+      # advisory database. Everything after it runs with --frozen, so the
+      # gates, build and tests need no network, no Provider Keys and no
+      # hardware GPU.
       - name: Fetch dependencies
-        run: cargo fetch --locked
+        run: |
+          cargo fetch --locked
+          cargo deny fetch db
 
       - name: Format
         run: cargo fmt --all --check
@@ -50,11 +53,9 @@ jobs:
       - name: Build
         run: cargo build --workspace --all-targets --frozen
 
+      # Includes the ADR-0003 tier gate (tools/tier-gate/tests/workspace.rs).
       - name: Test
         run: cargo test --workspace --frozen
 
-      - name: Tier gate (ADR-0003)
-        run: cargo run --package tier-gate --frozen
-
       - name: cargo-deny (licenses, bans, advisories, sources)
-        run: cargo deny check
+        run: cargo deny --frozen check

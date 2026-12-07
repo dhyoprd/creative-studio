@@ -1,6 +1,6 @@
 [package]
 name = "studio-vfx"
-description = "Feature: Grade, Trace, upscaling and interpolation Nodes."
+description = "Feature: Grade and Trace Nodes, and the upscale and interpolation Capability requests (ADR-0030)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

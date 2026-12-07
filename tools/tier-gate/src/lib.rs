@@ -158,6 +158,28 @@ pub struct Violation {
     pub rule: Rule,
 }
 
+impl Violation {
+    /// Why the rule exists, as printed in the report.
+    fn explain(&self) -> String {
+        match self.rule {
+            Rule::DependsOnCompositionRoot => {
+                "FORBIDDEN: nothing may depend on the composition root".to_owned()
+            }
+            Rule::KernelDependsOnWorkspace => {
+                "FORBIDDEN: studio-core may not depend on any workspace crate".to_owned()
+            }
+            Rule::OutsideTierTable => {
+                let tier = tier_of(&self.from).expect("only tiered crates break the table");
+                format!("FORBIDDEN: {}", tier.allowance())
+            }
+            Rule::NotInTierTable => "FORBIDDEN: not in the ADR-0003 tier table".to_owned(),
+            Rule::MissingFromWorkspace => {
+                "MISSING: in the ADR-0003 tier table but not in the workspace".to_owned()
+            }
+        }
+    }
+}
+
 /// The outcome of [`check`]. Its `Display` prints the whole graph, with each
 /// forbidden edge marked and explained.
 #[derive(Debug)]
@@ -174,32 +196,11 @@ impl Report {
     pub fn violations(&self) -> &[Violation] {
         &self.violations
     }
-}
 
-impl Report {
     fn violation(&self, from: &str, to: Option<&str>) -> Option<&Violation> {
         self.violations
             .iter()
             .find(|v| v.from == from && v.to.as_deref() == to)
-    }
-
-    fn explain(&self, violation: &Violation) -> String {
-        match violation.rule {
-            Rule::DependsOnCompositionRoot => {
-                "FORBIDDEN: nothing may depend on the composition root".to_owned()
-            }
-            Rule::KernelDependsOnWorkspace => {
-                "FORBIDDEN: studio-core may not depend on any workspace crate".to_owned()
-            }
-            Rule::OutsideTierTable => {
-                let tier = tier_of(&violation.from).expect("only tiered crates break the table");
-                format!("FORBIDDEN: {}", tier.allowance())
-            }
-            Rule::NotInTierTable => "FORBIDDEN: not in the ADR-0003 tier table".to_owned(),
-            Rule::MissingFromWorkspace => {
-                "MISSING: in the ADR-0003 tier table but not in the workspace".to_owned()
-            }
-        }
     }
 }
 
@@ -232,20 +233,20 @@ impl fmt::Display for Report {
         for (name, deps) in &self.graph.crates {
             write!(f, "{}", heading(name))?;
             match self.violation(name, None) {
-                Some(v) => writeln!(f, "  {}", self.explain(v))?,
+                Some(v) => writeln!(f, "  {}", v.explain())?,
                 None => writeln!(f)?,
             }
             for (to, kinds) in deps {
                 write!(f, "  -> {to}{}", kinds_suffix(kinds))?;
                 match self.violation(name, Some(to)) {
-                    Some(v) => writeln!(f, "  {}", self.explain(v))?,
+                    Some(v) => writeln!(f, "  {}", v.explain())?,
                     None => writeln!(f)?,
                 }
             }
         }
         for v in &self.violations {
             if v.rule == Rule::MissingFromWorkspace {
-                writeln!(f, "{}  {}", v.from, self.explain(v))?;
+                writeln!(f, "{}  {}", v.from, v.explain())?;
             }
         }
         match self.violations.len() {
