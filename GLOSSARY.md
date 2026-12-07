@@ -44,6 +44,16 @@ _Avoid_: camera track, trajectory, camera animation
 **Camera Move**:
 A named camera movement (pan, tilt, roll, dolly, truck, pedestal, or zoom) over a span of a Shot; a way to author a Camera Path and the symbolic form of one for Providers that cannot take a full path.
 _Avoid_: camera motion, shot type
+The 3D spatial content a Shot is staged in: its Scene's Location, minus anything the Shot hides, plus the Shot's own Set Pieces and lights, and exactly one virtual camera.
+_Avoid_: Scene Graph, 3D scene
+
+**Location**:
+The 3D content shared by every Shot of one Scene: Set Pieces, lights and an environment, which each Shot's Set inherits. A Location has no camera. An unplaced Shot has no Location.
+_Avoid_: environment (when meaning the shared content), stage, backdrop, Scene (when meaning its 3D content)
+
+**Set Piece**:
+One mesh or splat Asset positioned, rotated and scaled in a Set or Location.
+_Avoid_: prop, instance, object, placement
 
 ### Timeline
 

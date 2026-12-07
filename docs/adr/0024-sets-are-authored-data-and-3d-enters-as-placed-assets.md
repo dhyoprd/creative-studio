@@ -1,0 +1,21 @@
+# Sets are authored data that inherit a Scene's Location, and generated 3D enters only as placed Assets
+
+A Set is project data owned by its Shot and changed only by commands: the Set Viewport gizmo, the Inspector, or an applied agent Draft. A Run never writes to a Set. The Shot's Node Graph reads its Set through the Set source Node. That Node outputs the resolved Set and its Camera Path, and its cache key hashes the resolved Set document and the Asset hashes it references. Shots in one Scene usually share a place, so each Scene has a Location: Set Pieces, lights and one environment, but no camera. Every Shot's Set inherits it. A Shot may hide inherited items and add its own, which keeps one camera per Set (ADR-0010). A Set Piece always references an Asset. Generated 3D gets into a Set when a user pins the output of an image-to-3D or depth-to-mesh Node in any Shot's graph (ADR-0006) and then places the resulting Asset. Re-generating never swaps a placement, so a Set always says exactly what a Shot is staged in.
+
+## Considered Options
+
+- **Sets computed by the Node Graph** (placements as Node outputs): rejected. Gizmo edits would become graph edits, and one Shot's Run could restage another Shot's Set.
+- **Live placements that follow a Node output**: rejected for the same reason. A re-roll would silently restage every Set that uses the result.
+- **3D generation as one-off Jobs outside any Run, like agent Jobs (ADR-0020)**: rejected. Pinning already turns a Node output into an Asset with full provenance, so a second path that creates Assets buys nothing.
+- **The Set moved up to the Scene, with one camera per Shot**: rejected. It would rewrite the Set definition and ADR-0010, while a Location adds sharing without changing either.
+- **Copying Sets between Shots, with no shared layer**: rejected by the user. One edit to a shared place should reach every Shot in the Scene.
+
+## Consequences
+
+- A Shot can only hide or add inherited items. To move an inherited Set Piece, it hides it and places a Shot-local copy. Per-property overrides are post-v1.
+- Editing a Location changes the Set source Node key of every Shot in its Scene, so their downstream cache entries miss. Those Shots are not marked Stale, and nothing regenerates on its own. Stale still means only that an upstream selected Take changed.
+- v1 Set content is flat: Set Pieces (one Asset plus a position, rotation and scale), punctual lights (point, spot, directional), and one environment (an HDRI Asset or a flat colour). There is no grouping and there are no image cards. Only the camera moves over a Shot. Set Pieces and lights are static, and glTF animations and skins are ignored.
+- Core has one image-to-3D Capability (ADR-0019): reference images, seed, requested output kind (mesh or splat) and a PBR flag. Each Endpoint declares which output kinds it produces, and Routing hard-filters on them, as with Control Maps (ADR-0022). The v1 Endpoints all come through the fal adapter: Trellis 2, Hunyuan3D v3, Tripo, Meshy and Rodin produce meshes, and SAM 3D Objects and Sperid Idol produce splats. Text-to-3D is a Recipe that chains text-to-image into image-to-3D. Generating whole environments is post-v1, because the World Labs Marble API shuts down on 2027-01-08.
+- Depth-to-mesh is a Cheap Node in `studio-3d`. It lifts one image or Frame to a textured 2.5D mesh from a depth Control Map (Depth Anything V2-Small, relative depth), using a focal length that defaults to the Set camera's lens and a subject distance for scale. It culls triangles across depth discontinuities. Lifting video to a mesh waits for temporally stable depth (ADR-0022).
+- A Render Set Node in `studio-3d` renders every frame of the Shot along the Camera Path on `studio-render`. It writes the chosen passes as video Control Maps: depth, a shaded RGB guide, normals, and a per-Set-Piece ID mask. Depth is normalized inverse depth with near = white, as Depth Anything outputs it, so a Set render and an extracted depth map are interchangeable (for example as a Wan VACE control video). The Camera Path also goes straight into Job request camera fields (ADR-0010).
+- Set, Location and Set Piece types live in `studio-core` with the camera, so `studio-ui` and `studio-agent` can edit them without depending on `studio-3d`.
