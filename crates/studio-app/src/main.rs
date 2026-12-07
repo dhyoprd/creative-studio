@@ -35,7 +35,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Serves until Ctrl-C. The first line on stdout is the address, for scripts.
+/// Serves until Ctrl-C, or SIGTERM on Unix. The first line on stdout is the address, for scripts.
 fn serve(engine: studio_core::Engine, launch: &Launch) -> std::io::Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     let _entered = runtime.enter();
@@ -48,7 +48,22 @@ fn serve(engine: studio_core::Engine, launch: &Launch) -> std::io::Result<()> {
     runtime.block_on(async {
         tokio::select! {
             served = server.serve() => served,
-            interrupted = tokio::signal::ctrl_c() => interrupted,
+            stopped = stop_signal() => stopped,
         }
     })
+}
+
+/// Resolves when the process is asked to stop.
+async fn stop_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            interrupted = tokio::signal::ctrl_c() => interrupted,
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
 }

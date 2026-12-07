@@ -9,8 +9,9 @@ use crate::api::Event;
 type Subscriber = Box<dyn FnMut(&Event) -> bool + Send>;
 
 /// Delivers each published event to every live subscriber, in publish order.
-/// A subscriber that declines more events, or drops its receiver, is
-/// forgotten at once.
+/// A subscriber that declines more events, or whose receiver was dropped,
+/// is forgotten at the publish that finds out. Subscribers run while the
+/// list is locked, so they must not subscribe in turn.
 #[derive(Clone, Default)]
 pub(crate) struct EventBus {
     subscribers: Arc<Mutex<Vec<Subscriber>>>,

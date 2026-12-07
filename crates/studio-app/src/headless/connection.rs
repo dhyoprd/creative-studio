@@ -2,6 +2,7 @@
 //! and the dispatch of its calls to the same API the in-process client uses.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -14,24 +15,27 @@ use studio_core::{Engine, Error, ProjectId, Revision};
 
 use super::jsonrpc::{self, Call};
 
-pub(super) struct Session {
+pub(super) struct Connection {
     engine: Engine,
     role: Role,
     shook_hands: bool,
-    /// Each subscribed project, with the latest revision this connection
-    /// has been sent or told about.
-    subscriptions: BTreeMap<ProjectId, Revision>,
+    subscriptions: Subscriptions,
 }
 
-impl Session {
-    /// A session for a client whose token has `role`.
-    pub fn new(engine: Engine, role: Role) -> Session {
-        Session {
+impl Connection {
+    /// A connection for a client whose token has `role`.
+    pub fn new(engine: Engine, role: Role) -> Connection {
+        Connection {
             engine,
             role,
             shook_hands: false,
-            subscriptions: BTreeMap::new(),
+            subscriptions: Subscriptions::default(),
         }
+    }
+
+    /// The projects this connection subscribes to, as they change.
+    pub fn subscriptions(&self) -> Subscriptions {
+        self.subscriptions.clone()
     }
 
     /// Handles one text message and returns the response to send, if any.
@@ -47,16 +51,10 @@ impl Session {
 
     /// The notification to send for `event`, if this connection subscribed
     /// to its project and hasn't seen its revision yet.
-    pub fn notification(&mut self, event: &Event) -> Option<String> {
-        let Event::Changed {
-            project, revision, ..
-        } = event;
-        let seen = self.subscriptions.get_mut(project)?;
-        if *revision <= *seen {
-            return None;
-        }
-        *seen = *revision;
-        Some(jsonrpc::notification(EVENT_NOTIFICATION, event))
+    pub fn notification(&self, event: &Event) -> Option<String> {
+        self.subscriptions
+            .take(event)
+            .then(|| jsonrpc::notification(EVENT_NOTIFICATION, event))
     }
 
     fn dispatch(&mut self, method: &str, body: Map<String, Value>) -> Result<Value, Error> {
@@ -77,26 +75,23 @@ impl Session {
     }
 
     fn connection(&mut self, command: ConnectionCommand) -> Result<ConnectionReply, Error> {
-        if let ConnectionCommand::Handshake { protocol } = command {
-            ProtocolVersion::CURRENT.admit(protocol)?;
-            self.shook_hands = true;
-            return Ok(ConnectionReply::Welcome {
-                protocol: ProtocolVersion::CURRENT,
-                role: self.role,
-            });
-        }
-        if !self.shook_hands {
-            return Err(Error::HandshakeRequired);
-        }
         match command {
-            ConnectionCommand::Handshake { .. } => unreachable!("handled above"),
+            ConnectionCommand::Handshake { protocol } => {
+                ProtocolVersion::CURRENT.admit(protocol)?;
+                self.shook_hands = true;
+                Ok(ConnectionReply::Welcome {
+                    protocol: ProtocolVersion::CURRENT,
+                    role: self.role,
+                })
+            }
+            _ if !self.shook_hands => Err(Error::HandshakeRequired),
             ConnectionCommand::Subscribe { project } => {
                 let revision = self.current_revision(project)?;
-                self.subscriptions.insert(project, revision);
+                self.subscriptions.lock().insert(project, revision);
                 Ok(ConnectionReply::Subscribed { project, revision })
             }
             ConnectionCommand::Unsubscribe { project } => {
-                self.subscriptions.remove(&project);
+                self.subscriptions.lock().remove(&project);
                 Ok(ConnectionReply::Unsubscribed { project })
             }
         }
@@ -112,6 +107,40 @@ impl Session {
                 message: format!("a snapshot request replied {other:?}"),
             }),
         }
+    }
+}
+
+/// Each subscribed project, with the latest revision its connection has been
+/// sent or told about. Shared with the connection's event subscriber, so the
+/// events of other projects are dropped as they are published.
+#[derive(Clone, Default)]
+pub(super) struct Subscriptions(Arc<Mutex<BTreeMap<ProjectId, Revision>>>);
+
+impl Subscriptions {
+    /// Whether `event` is of a subscribed project.
+    pub fn wants(&self, event: &Event) -> bool {
+        let Event::Changed { project, .. } = event;
+        self.lock().contains_key(project)
+    }
+
+    /// Whether to send `event`: it is of a subscribed project and newer than
+    /// anything sent for it. If so, it is recorded as sent.
+    fn take(&self, event: &Event) -> bool {
+        let Event::Changed {
+            project, revision, ..
+        } = event;
+        match self.lock().get_mut(project) {
+            Some(seen) if *revision > *seen => {
+                *seen = *revision;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<ProjectId, Revision>> {
+        // Every update is a single insert, remove or assignment.
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 

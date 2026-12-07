@@ -48,21 +48,21 @@ impl AccessToken {
                 == 0
     }
 
+    /// Writes a new token beside `path`, then links it into place, so no
+    /// other engine ever reads a half-written file. Fails with
+    /// `AlreadyExists` if another engine made one first.
     fn create(path: &Path) -> io::Result<AccessToken> {
         if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
             create_private_dir(dir)?;
         }
-        let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).map_err(io::Error::other)?;
-        let secret: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(path)?;
-        file.write_all(format!("{secret}\n").as_bytes())?;
-        file.sync_all()?;
-        Ok(AccessToken { secret })
+        let secret = hex(&random_bytes::<32>()?);
+        let mut draft = path.as_os_str().to_owned();
+        draft.push(format!(".{}.new", hex(&random_bytes::<8>()?)));
+        let draft = std::path::PathBuf::from(draft);
+        let written =
+            write_private(&draft, &secret).and_then(|()| std::fs::hard_link(&draft, path));
+        let _ = std::fs::remove_file(&draft);
+        written.map(|()| AccessToken { secret })
     }
 
     fn from_file(path: &Path, contents: &str) -> io::Result<AccessToken> {
@@ -104,10 +104,56 @@ impl fmt::Debug for AccessToken {
     }
 }
 
+fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+    Ok(bytes)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Writes `secret` to a new file at `path` that only this user can read.
+fn write_private(path: &Path, secret: &str) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    file.write_all(format!("{secret}\n").as_bytes())?;
+    file.sync_all()
+}
+
 fn create_private_dir(dir: &Path) -> io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engines_starting_together_all_get_the_one_token_that_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private").join("engine.token");
+
+        let tokens: Vec<_> = std::thread::scope(|scope| {
+            let starts: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| AccessToken::load_or_create(&path).unwrap()))
+                .collect();
+            starts.into_iter().map(|start| start.join().unwrap()).collect()
+        });
+
+        let written = std::fs::read_to_string(&path).unwrap();
+        for token in &tokens {
+            assert!(token.admits(written.trim()));
+        }
+        let leftovers = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(leftovers, 1, "only the token file is left");
+    }
 }

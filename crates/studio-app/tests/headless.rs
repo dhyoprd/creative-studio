@@ -105,6 +105,8 @@ fn every_connection_must_present_the_token() {
     );
     let other_scheme = format!("Basic {}", engine.token());
     assert_eq!(refusal(&engine, &[("Authorization", &other_scheme)]), 401);
+    let any_case = format!("bearer {}", engine.token());
+    assert!(engine.upgrade(&[("Authorization", &any_case)]).is_ok());
 }
 
 #[test]

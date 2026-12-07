@@ -83,12 +83,19 @@ enum UserDir {
     Config,
 }
 
-/// `<platform dir>/creative-studio`, for this user only.
+/// `<platform dir>/creative-studio`, for this user only. On Windows both
+/// kinds share Local AppData, so each gets a subfolder.
 fn user_dir(kind: UserDir) -> Option<PathBuf> {
     let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     let home = |sub: &str| env("HOME").map(|home| PathBuf::from(home).join(sub));
     let base = if cfg!(target_os = "windows") {
-        env("LOCALAPPDATA").map(PathBuf::from)
+        // Both live under Local AppData, so each needs its own folder:
+        // clearing the cache must not take the token with it.
+        let sub = match kind {
+            UserDir::Cache => "cache",
+            UserDir::Config => "config",
+        };
+        return env("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("creative-studio").join(sub));
     } else if cfg!(target_os = "macos") {
         match kind {
             UserDir::Cache => home("Library/Caches"),
