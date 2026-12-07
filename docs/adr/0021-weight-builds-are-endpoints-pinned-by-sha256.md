@@ -1,0 +1,18 @@
+# Each weight build is an Endpoint, and local weights are downloaded on first use, pinned by SHA-256, and may be project-hosted conversions
+
+Each build of a Model's weights (bf16, GGUF Q8_0, GGUF Q4_K, INT8 ONNX) is its own local Endpoint of the same Model, not a runtime precision setting. Routing's VRAM filter picks the build that fits. Same-Model fallback can then drop to a smaller build, and the Endpoint id in the cache key and Take provenance records exactly which build ran (ADR-0004, ADR-0006). The installer bundles no weights. Each local Endpoint in the release catalog pins a manifest: URL, SHA-256, size, licence, output-rights class, format, and how the file was produced. Weights download on first use into a per-user model store that is shared across projects and separate from both the `.studio` bundle and the node cache. The SHA-256 is checked once at download (ADR-0007), the stored file is then read-only, and that hash is the model hash in cache keys. The catalog may pin reviewed community conversions. The project may also host its own conversions of Apache- or MIT-licensed weights, made in a sandboxed CI job, because several permissive Models ship only as pickle `.pth` files or as community safetensors.
+
+## Considered Options
+
+- **Precision as a per-device runtime setting**: rejected. The same Endpoint would then produce different outputs with nothing in provenance to say why.
+- **Each build as a separate Model**: rejected. Falling back from Q8 to Q4 would need the Node to opt in to switching Models.
+- **Only files from the original publisher**: rejected. It excludes Depth Anything V2-Small's safetensors and anything without an official safetensors or ONNX release.
+- **Re-hashing weights on every load**: rejected. Hashing multi-GB files on every load costs seconds each time. A "repair" action re-verifies them instead.
+
+## Consequences
+
+- Users only ever load safetensors, GGUF or ONNX, and pickle (`.pt`, `.ckpt`, `.pth`) is always refused. ONNX may use external data files only beside the model, and custom-op libraries are not loaded.
+- v1 builds: Z-Image-Turbo ships as bf16 plus GGUF Q8_0 and Q4_K, with a quantized Qwen3 text encoder; we add the quantized path to candle's `z_image`. Analysis Models ship as f16 or f32, plus INT8 ONNX only where the publisher provides it. There is no FP8 in v1, because candle's matmul and conv reject FP8 on CUDA and Metal stores FP8 without computing in it.
+- A local Endpoint whose weights aren't downloaded yet stays routable online. The `Compiled` event shows the download size, and downloading is a phase of the Job. In offline mode such Endpoints are filtered out.
+- Weights that aren't permissively licensed (e.g. Depth Anything V2-Large, InsightFace) may be listed. They are never defaults and need an explicit licence acceptance before download, and the commercial-rights-only Routing Policy filter excludes them.
+- The project takes on hosting and redistributing the conversions it makes, keeping each one's source, source hash and licence in the manifest. User-imported weights and LoRAs come after v1.

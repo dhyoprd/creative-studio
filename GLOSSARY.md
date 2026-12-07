@@ -92,6 +92,10 @@ _Avoid_: Soul, Identity, avatar
 The conditioning that holds a Character's identity constant across Shots.
 _Avoid_: Soul ID, Identity Lock, identity locking
 
+**Control Map**:
+An image or video of depth, pose, or edges derived from source media and used to steer the spatial layout of a generation.
+_Avoid_: ControlNet (when meaning the map), hint, condition image, preprocessor output
+
 ### Motion
 
 **Motion Reference**:
