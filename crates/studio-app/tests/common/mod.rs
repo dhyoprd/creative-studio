@@ -4,6 +4,7 @@
 #![allow(dead_code)] // each integration test binary uses a different part of it
 
 pub mod headless;
+pub mod jobs;
 
 use std::path::{Path, PathBuf};
 
@@ -29,9 +30,7 @@ impl TestRoot {
     /// an engine restart. The cache directory is new.
     pub fn with_bundles(bundles: TempDir) -> Self {
         let cache = tempfile::tempdir().expect("temporary cache directory");
-        let config = AppConfig {
-            cache_dir: cache.path().join("cache"),
-        };
+        let config = AppConfig::new(cache.path().join("cache"));
         let engine = studio_app::compose(&config).expect("compose");
         Self {
             engine,

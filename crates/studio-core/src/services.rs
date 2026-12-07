@@ -4,13 +4,16 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::media::{FrameRequest, FrameStream, MediaError, MediaReader, MediaSpec};
+use crate::media::{
+    FrameRequest, FrameStream, MediaError, MediaReader, MediaSink, MediaSpec, MediaWriter,
+    VideoEncoding,
+};
 use crate::node_types::NodeRegistry;
 use crate::providers::ProviderRegistry;
 
 /// The engine's injected dependencies, built only by `studio-app`, whose
 /// binary and test composition root share one builder. Later M1 tickets add
-/// the other core-trait implementations (`MediaWriter` and the rest) here.
+/// the other core-trait implementations here.
 #[derive(Clone)]
 pub struct Services {
     /// The per-user Node output cache, shared across projects and safe to
@@ -22,17 +25,20 @@ pub struct Services {
     pub providers: Arc<ProviderRegistry>,
     /// Probes and decodes media: `studio-media`'s reader (ADR-0015).
     pub media_reader: Arc<dyn MediaReader>,
+    /// Encodes media: `studio-media`'s writer (ADR-0015).
+    pub media_writer: Arc<dyn MediaWriter>,
 }
 
 impl Services {
-    /// Services with no Node types, no Providers and a reader that supports
-    /// no media, for tests of the engine's own rules.
+    /// Services with no Node types, no Providers, and a reader and writer
+    /// that support no media, for tests of the engine's own rules.
     pub fn bare(cache_dir: PathBuf) -> Services {
         Services {
             cache_dir,
             node_types: Arc::default(),
             providers: Arc::default(),
             media_reader: Arc::new(NoMedia),
+            media_writer: Arc::new(NoMedia),
         }
     }
 }
@@ -47,7 +53,7 @@ impl fmt::Debug for Services {
     }
 }
 
-/// The reader of [`Services::bare`]: every file is unsupported.
+/// The reader and writer of [`Services::bare`]: every file is unsupported.
 struct NoMedia;
 
 impl MediaReader for NoMedia {
@@ -59,5 +65,13 @@ impl MediaReader for NoMedia {
 
     fn open(&self, file: &Path, _: FrameRequest) -> Result<Box<dyn FrameStream>, MediaError> {
         Err(self.probe(file).unwrap_err())
+    }
+}
+
+impl MediaWriter for NoMedia {
+    fn create(&self, _: &Path, _: &VideoEncoding) -> Result<Box<dyn MediaSink>, MediaError> {
+        Err(MediaError::InvalidRequest {
+            reason: "this engine was built without a media writer".to_owned(),
+        })
     }
 }

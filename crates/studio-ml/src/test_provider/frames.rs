@@ -1,0 +1,457 @@
+//! The test Provider's procedural frames: a pure function of the request,
+//! each carrying a large-block stamp of the seed and the frame index that
+//! survives AV1 and VP9 compression, so a test can decode any media made
+//! from them and tell which Take and frame it shows.
+
+use studio_core::{
+    ColorMeta, ColorRange, EditRate, Format, Frame, JobRequest, PixelFormat, ProviderError,
+    Rational, VideoCodec, VideoEncoding, YuvMatrix,
+};
+
+/// The stamp's grid: 16 columns by 8 rows of cells, each one bit.
+const COLUMNS: u32 = 16;
+const ROWS: u32 = 8;
+/// Bits 0–63 hold the seed, 64–95 the frame index, 96–111 a check over
+/// both, and 112–127 a fixed pattern that marks a stamped frame.
+const SYNC: u16 = 0xa5c3;
+
+/// The smallest frame side the stamp stays readable in: cells of 4×8 pixels.
+pub const MIN_SIDE: u32 = 64;
+
+/// Luma of a cell holding 0 and 1, in limited range, before the texture.
+const DARK: i32 = 48;
+const BRIGHT: i32 = 200;
+/// How far the texture moves luma either way.
+const TEXTURE: i32 = 12;
+
+/// The seed and frame index a frame's stamp encodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Stamp {
+    pub seed: u64,
+    pub frame: u32,
+}
+
+/// The frames the test Provider renders for one `TextToVideo` request: NV12,
+/// limited-range BT.709, at the request's size and rate, covering its
+/// duration. Frame `n` starts at `n / rate`.
+#[derive(Debug, Clone)]
+pub struct Render {
+    seed: u64,
+    width: u32,
+    height: u32,
+    frame_time: Rational,
+    frames: u32,
+    /// Everything else in the request, which the texture and tint follow.
+    content: u64,
+}
+
+impl Render {
+    /// The render of `request`. Refuses a duration that holds no frame or
+    /// more than `u32::MAX`, and a frame size under [`MIN_SIDE`].
+    pub fn new(request: &JobRequest) -> Result<Render, ProviderError> {
+        let JobRequest::TextToVideo {
+            prompt,
+            duration,
+            frame_size,
+            rate,
+            seed,
+        } = request;
+        let unsupported = |reason: String| ProviderError::Unsupported { reason };
+        let (width, height) = (frame_size.width(), frame_size.height());
+        if width < MIN_SIDE || height < MIN_SIDE {
+            return Err(unsupported(format!(
+                "the test Provider renders frames at least {MIN_SIDE}x{MIN_SIDE}, not {width}x{height}"
+            )));
+        }
+        let frames = frame_count(*duration, *rate).ok_or_else(|| {
+            unsupported(format!(
+                "a duration of {duration} s at {}/{} fps is not 1 to {} frames",
+                rate.num(),
+                rate.den(),
+                u32::MAX
+            ))
+        })?;
+        Ok(Render {
+            seed: *seed,
+            width,
+            height,
+            frame_time: rate_of(*rate).recip().expect("an Edit Rate is positive"),
+            frames,
+            content: content_hash(prompt, *duration, *frame_size, *rate, *seed),
+        })
+    }
+
+    /// How many frames it holds.
+    pub fn len(&self) -> u32 {
+        self.frames
+    }
+
+    /// Always false: a render holds at least one frame.
+    pub fn is_empty(&self) -> bool {
+        self.frames == 0
+    }
+
+    /// How its frames are written: losslessly, as FFV1.
+    pub fn encoding(&self) -> VideoEncoding {
+        VideoEncoding {
+            codec: VideoCodec::Ffv1,
+            width: self.width,
+            height: self.height,
+            frame_rate: self.frame_time.recip().expect("positive"),
+            format: PixelFormat::Nv12,
+            color: COLOR,
+        }
+    }
+
+    /// Every frame, in order.
+    pub fn frames(&self) -> impl Iterator<Item = Frame> + '_ {
+        (0..self.frames).map(|index| self.frame(index))
+    }
+
+    /// Frame `index`, which must be less than [`Render::len`].
+    pub fn frame(&self, index: u32) -> Frame {
+        assert!(index < self.frames, "frame {index} of {}", self.frames);
+        let (w, h) = (self.width as usize, self.height as usize);
+        let bits = stamp_bits(Stamp {
+            seed: self.seed,
+            frame: index,
+        });
+        let frame_key = mix(self.content ^ u64::from(index).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut data = Vec::with_capacity(PixelFormat::Nv12.frame_len(self.width, self.height));
+        for y in 0..h {
+            let row = (y as u64 * u64::from(ROWS) / h as u64) as u32;
+            for x in 0..w {
+                let column = (x as u64 * u64::from(COLUMNS) / w as u64) as u32;
+                let bit = (bits >> (row * COLUMNS + column)) & 1 == 1;
+                let base = if bit { BRIGHT } else { DARK };
+                let block = mix(frame_key ^ (((x as u64 / 8) << 32) | (y as u64 / 8)));
+                let texture = (block % (2 * TEXTURE as u64 + 1)) as i32 - TEXTURE;
+                data.push((base + texture) as u8);
+            }
+        }
+        // One tint per frame, drifting with the index.
+        let u = 64 + ((frame_key >> 8) % 128) as u8;
+        let v = 64 + ((frame_key >> 24) % 128) as u8;
+        for _ in 0..h.div_ceil(2) * w.div_ceil(2) {
+            data.extend_from_slice(&[u, v]);
+        }
+        Frame {
+            pts: self
+                .frame_time
+                .checked_mul(Rational::whole(i64::from(index)))
+                .expect("u32 frames at an Edit Rate fit"),
+            width: self.width,
+            height: self.height,
+            format: PixelFormat::Nv12,
+            color: COLOR,
+            data,
+        }
+    }
+}
+
+const COLOR: ColorMeta = ColorMeta {
+    matrix: YuvMatrix::Bt709,
+    range: ColorRange::Limited,
+};
+
+fn rate_of(rate: EditRate) -> Rational {
+    Rational::new(i64::from(rate.num()), rate.den()).expect("an Edit Rate has a non-zero den")
+}
+
+/// `ceil(duration * rate)`, if that is 1 to `u32::MAX` frames.
+fn frame_count(duration: Rational, rate: EditRate) -> Option<u32> {
+    let exact = duration.checked_mul(rate_of(rate))?;
+    let (num, den) = (exact.num(), i64::from(exact.den()));
+    let frames = num.checked_add(den - 1)?.div_euclid(den);
+    u32::try_from(frames).ok().filter(|&frames| frames > 0)
+}
+
+/// Reads the stamp of a frame rendered by [`Render`], after any lossless or
+/// lossy encoding and in any layout, or `None` if it carries no readable
+/// stamp.
+pub fn read_stamp(frame: &Frame) -> Option<Stamp> {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    if w < COLUMNS as usize
+        || h < ROWS as usize
+        || frame.data.len() < frame.format.frame_len(frame.width, frame.height)
+    {
+        return None;
+    }
+    let mut bits = 0u128;
+    for row in 0..ROWS {
+        for column in 0..COLUMNS {
+            // The middle half of the cell, clear of what blurs in from its neighbours.
+            let cell = |i: u32, n: u32, len: usize| i as usize * len / n as usize;
+            let (x0, x1) = (cell(column, COLUMNS, w), cell(column + 1, COLUMNS, w));
+            let (y0, y1) = (cell(row, ROWS, h), cell(row + 1, ROWS, h));
+            let (x0, x1) = (x0 + (x1 - x0) / 4, x1 - (x1 - x0) / 4);
+            let (y0, y1) = (y0 + (y1 - y0) / 4, y1 - (y1 - y0) / 4);
+            let (mut sum, mut count) = (0u64, 0u64);
+            for y in y0..y1.max(y0 + 1) {
+                for x in x0..x1.max(x0 + 1) {
+                    sum += u64::from(brightness(frame, x, y));
+                    count += 1;
+                }
+            }
+            if sum / count >= 128 {
+                bits |= 1 << (row * COLUMNS + column);
+            }
+        }
+    }
+    let stamp = Stamp {
+        seed: bits as u64,
+        frame: (bits >> 64) as u32,
+    };
+    (stamp_bits(stamp) == bits).then_some(stamp)
+}
+
+/// A pixel's brightness from 0 to 255, full range, whatever the layout.
+fn brightness(frame: &Frame, x: usize, y: usize) -> u8 {
+    let w = frame.width as usize;
+    match frame.format {
+        PixelFormat::Nv12 => {
+            let luma = i32::from(frame.data[y * w + x]);
+            ((luma - 16).clamp(0, 219) * 255 / 219) as u8
+        }
+        PixelFormat::Rgb8 | PixelFormat::Rgba8 => {
+            let size = if frame.format == PixelFormat::Rgb8 {
+                3
+            } else {
+                4
+            };
+            let p = &frame.data[(y * w + x) * size..];
+            ((54 * u32::from(p[0]) + 183 * u32::from(p[1]) + 19 * u32::from(p[2])) >> 8) as u8
+        }
+    }
+}
+
+/// The 128 bits a stamp is drawn from.
+fn stamp_bits(stamp: Stamp) -> u128 {
+    let payload = u128::from(stamp.seed) | (u128::from(stamp.frame) << 64);
+    let check = (mix(stamp.seed ^ u64::from(stamp.frame).rotate_left(32)) & 0xffff) as u128;
+    payload | (check << 96) | (u128::from(SYNC) << 112)
+}
+
+/// FNV-1a over every field of the request, so changing any of them changes
+/// every frame.
+fn content_hash(prompt: &str, duration: Rational, size: Format, rate: EditRate, seed: u64) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut eat = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    eat(&(prompt.len() as u64).to_le_bytes());
+    eat(prompt.as_bytes());
+    eat(&duration.num().to_le_bytes());
+    eat(&duration.den().to_le_bytes());
+    eat(&size.width().to_le_bytes());
+    eat(&size.height().to_le_bytes());
+    eat(&rate.num().to_le_bytes());
+    eat(&rate.den().to_le_bytes());
+    eat(&seed.to_le_bytes());
+    hash
+}
+
+/// SplitMix64's finaliser: a well-spread 64-bit mix.
+fn mix(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> JobRequest {
+        JobRequest::TextToVideo {
+            prompt: "A lighthouse at dusk".into(),
+            duration: Rational::new(1, 2).unwrap(),
+            frame_size: Format::new(128, 96).unwrap(),
+            rate: EditRate::new(24, 1).unwrap(),
+            seed: 0xdead_beef_0123_4567,
+        }
+    }
+
+    fn frames(request: &JobRequest) -> Vec<Frame> {
+        Render::new(request).unwrap().frames().collect()
+    }
+
+    #[test]
+    fn it_renders_nv12_frames_covering_the_duration_at_the_rate_and_size() {
+        let frames = frames(&request());
+
+        assert_eq!(frames.len(), 12);
+        for (index, frame) in frames.iter().enumerate() {
+            assert_eq!((frame.width, frame.height), (128, 96));
+            assert_eq!(frame.format, PixelFormat::Nv12);
+            assert_eq!(frame.data.len(), PixelFormat::Nv12.frame_len(128, 96));
+            assert_eq!(frame.pts, Rational::new(index as i64, 24).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_partial_last_frame_still_counts() {
+        let JobRequest::TextToVideo {
+            prompt,
+            frame_size,
+            rate,
+            seed,
+            ..
+        } = request();
+        let render = Render::new(&JobRequest::TextToVideo {
+            prompt,
+            duration: Rational::new(1, 10).unwrap(),
+            frame_size,
+            rate,
+            seed,
+        })
+        .unwrap();
+
+        assert_eq!(render.len(), 3, "2.4 frames round up");
+    }
+
+    #[test]
+    fn the_same_request_renders_byte_identical_frames() {
+        assert_eq!(frames(&request()), frames(&request()));
+    }
+
+    #[test]
+    fn changing_any_field_of_the_request_changes_every_frame() {
+        let JobRequest::TextToVideo {
+            prompt,
+            duration,
+            frame_size,
+            rate,
+            seed,
+        } = request();
+        let variants = [
+            JobRequest::TextToVideo {
+                prompt: "A lighthouse at dawn".into(),
+                duration,
+                frame_size,
+                rate,
+                seed,
+            },
+            JobRequest::TextToVideo {
+                prompt: prompt.clone(),
+                duration: Rational::new(13, 24).unwrap(),
+                frame_size,
+                rate,
+                seed,
+            },
+            JobRequest::TextToVideo {
+                prompt: prompt.clone(),
+                duration,
+                frame_size: Format::new(128, 128).unwrap(),
+                rate,
+                seed,
+            },
+            JobRequest::TextToVideo {
+                prompt: prompt.clone(),
+                duration,
+                frame_size,
+                rate: EditRate::new(25, 1).unwrap(),
+                seed,
+            },
+            JobRequest::TextToVideo {
+                prompt: prompt.clone(),
+                duration,
+                frame_size,
+                rate,
+                seed: seed + 1,
+            },
+        ];
+        let original = frames(&request());
+
+        for variant in variants {
+            let changed = frames(&variant);
+            for (index, frame) in original.iter().enumerate().take(changed.len()) {
+                assert_ne!(frame.data, changed[index].data, "{variant:?} frame {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_frame_stamps_the_seed_and_its_index() {
+        for (index, frame) in frames(&request()).iter().enumerate() {
+            assert_eq!(
+                read_stamp(frame),
+                Some(Stamp {
+                    seed: 0xdead_beef_0123_4567,
+                    frame: index as u32
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn the_stamp_survives_noise_and_blur() {
+        let frame = Render::new(&request()).unwrap().frame(5);
+        let luma = (frame.width * frame.height) as usize;
+        let mut noisy = frame.clone();
+        let mut state = 1u64;
+        for sample in &mut noisy.data[..luma] {
+            state = mix(state);
+            *sample = (i32::from(*sample) + (state % 61) as i32 - 30).clamp(0, 255) as u8;
+        }
+        let mut blurred = frame.clone();
+        let w = frame.width as usize;
+        for (i, sample) in blurred.data[..luma].iter_mut().enumerate() {
+            let x = i % w;
+            let (l, r) = (i - x.min(3), i + (w - 1 - x).min(3));
+            *sample =
+                ((u32::from(frame.data[l]) + u32::from(frame.data[i]) + u32::from(frame.data[r]))
+                    / 3) as u8;
+        }
+
+        let expected = Some(Stamp {
+            seed: 0xdead_beef_0123_4567,
+            frame: 5,
+        });
+        assert_eq!(read_stamp(&noisy), expected);
+        assert_eq!(read_stamp(&blurred), expected);
+    }
+
+    #[test]
+    fn a_frame_without_a_stamp_reads_as_none() {
+        let mut flat = Render::new(&request()).unwrap().frame(0);
+        flat.data.fill(128);
+
+        assert_eq!(read_stamp(&flat), None);
+    }
+
+    #[test]
+    fn frames_too_small_to_stamp_or_durations_with_no_frame_are_refused() {
+        let JobRequest::TextToVideo {
+            prompt,
+            duration,
+            rate,
+            seed,
+            ..
+        } = request();
+        let tiny = JobRequest::TextToVideo {
+            prompt: prompt.clone(),
+            duration,
+            frame_size: Format::new(32, 96).unwrap(),
+            rate,
+            seed,
+        };
+        let instant = JobRequest::TextToVideo {
+            prompt,
+            duration: Rational::ZERO,
+            frame_size: Format::new(128, 96).unwrap(),
+            rate,
+            seed,
+        };
+
+        for refused in [tiny, instant] {
+            assert!(matches!(
+                Render::new(&refused),
+                Err(ProviderError::Unsupported { .. })
+            ));
+        }
+    }
+}

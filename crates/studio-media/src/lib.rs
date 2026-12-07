@@ -9,6 +9,8 @@ mod license;
 mod reader;
 mod still;
 mod video;
+mod writer;
 
 pub use license::{License, LicenseKind};
 pub use reader::{Decoding, Reader};
+pub use writer::Writer;

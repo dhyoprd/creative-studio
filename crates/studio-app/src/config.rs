@@ -3,12 +3,27 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::time::Duration;
+
+use studio_ml::ProvidersConfig;
 
 /// What the composition root is configured with, from flags or by a test.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     /// The per-user Node output cache directory.
     pub cache_dir: PathBuf,
+    /// How `studio-ml`'s Providers are set up.
+    pub providers: ProvidersConfig,
+}
+
+impl AppConfig {
+    /// Caching in `cache_dir`, with every Provider set up by default.
+    pub fn new(cache_dir: PathBuf) -> AppConfig {
+        AppConfig {
+            cache_dir,
+            providers: ProvidersConfig::default(),
+        }
+    }
 }
 
 /// How the headless JSON-RPC server is set up. It always binds `127.0.0.1`:
@@ -32,11 +47,14 @@ pub struct Launch {
 }
 
 impl Launch {
-    /// Reads `--headless [--port <n>] [--token-file <path>] [--cache-dir <path>]`.
-    /// `--headless` is required until the desktop app exists (M2).
+    /// Reads `--headless [--port <n>] [--token-file <path>] [--cache-dir <path>]`,
+    /// and in a build with the test Provider, `[--test-provider-latency-ms <n>]
+    /// [--test-provider-progress-steps <n>]`. `--headless` is required until
+    /// the desktop app exists (M2).
     pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
         let mut headless = false;
         let (mut cache_dir, mut token_file, mut port) = (None, None, None);
+        let mut providers = ProvidersConfig::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let mut value = |flag: &str| args.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -44,12 +62,20 @@ impl Launch {
                 Some("--headless") => headless = true,
                 Some(flag @ "--cache-dir") => cache_dir = Some(PathBuf::from(value(flag)?)),
                 Some(flag @ "--token-file") => token_file = Some(PathBuf::from(value(flag)?)),
-                Some(flag @ "--port") => {
-                    let raw = value(flag)?;
-                    let parsed = raw.to_str().and_then(|raw| raw.parse::<u16>().ok());
-                    port = Some(parsed.ok_or_else(|| {
-                        format!("--port needs a port number, got {}", raw.to_string_lossy())
-                    })?);
+                Some(flag @ "--port") => port = Some(number(flag, value(flag)?, "a port number")?),
+                Some(flag @ "--test-provider-latency-ms") if studio_ml::HAS_TEST_PROVIDER => {
+                    let ms = number(flag, value(flag)?, "a whole number of milliseconds")?;
+                    providers.test_provider.latency = Duration::from_millis(ms);
+                }
+                Some(flag @ "--test-provider-progress-steps") if studio_ml::HAS_TEST_PROVIDER => {
+                    providers.test_provider.progress_steps =
+                        number(flag, value(flag)?, "a whole number of steps")?;
+                }
+                Some("--test-provider-latency-ms" | "--test-provider-progress-steps") => {
+                    return Err(format!(
+                        "{} needs a build with the test Provider (--features test-provider)",
+                        arg.to_string_lossy()
+                    ));
                 }
                 _ => return Err(format!("unknown argument {}", arg.to_string_lossy())),
             }
@@ -69,13 +95,23 @@ impl Launch {
                 .ok_or("no platform config directory could be found; pass --token-file <path>")?,
         };
         Ok(Launch {
-            app: AppConfig { cache_dir },
+            app: AppConfig {
+                cache_dir,
+                providers,
+            },
             server: ServerConfig {
                 port: port.unwrap_or(DEFAULT_PORT),
                 token_file,
             },
         })
     }
+}
+
+/// Parses `flag`'s `raw` value as a number, or says it needs `what`.
+fn number<T: std::str::FromStr>(flag: &str, raw: OsString, what: &str) -> Result<T, String> {
+    raw.to_str()
+        .and_then(|raw| raw.parse().ok())
+        .ok_or_else(|| format!("{flag} needs {what}, got {}", raw.to_string_lossy()))
 }
 
 enum UserDir {
@@ -138,6 +174,26 @@ mod tests {
         assert_eq!(launch.app.cache_dir, PathBuf::from("/tmp/c"));
         assert_eq!(launch.server.token_file, PathBuf::from("/tmp/t"));
         assert_eq!(launch.server.port, 0);
+        assert_eq!(launch.app.providers, ProvidersConfig::default());
+    }
+
+    /// This crate's tests build `studio-ml` with the test Provider.
+    #[test]
+    fn the_test_providers_latency_and_progress_steps_come_from_flags() {
+        let launch = launch(&[
+            "--headless",
+            "--cache-dir",
+            "/tmp/c",
+            "--test-provider-latency-ms",
+            "250",
+            "--test-provider-progress-steps",
+            "5",
+        ])
+        .unwrap();
+
+        let test_provider = launch.app.providers.test_provider;
+        assert_eq!(test_provider.latency, Duration::from_millis(250));
+        assert_eq!(test_provider.progress_steps, 5);
     }
 
     #[test]
@@ -146,5 +202,7 @@ mod tests {
         assert!(launch(&["--headless", "--cache-dir"]).is_err());
         assert!(launch(&["--headless", "--port", "70000"]).is_err());
         assert!(launch(&["--cache-dir", "/tmp/c"]).is_err());
+        assert!(launch(&["--headless", "--test-provider-latency-ms", "-1"]).is_err());
+        assert!(launch(&["--headless", "--test-provider-progress-steps", "x"]).is_err());
     }
 }

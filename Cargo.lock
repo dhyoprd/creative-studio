@@ -1042,6 +1042,7 @@ name = "studio-ml"
 version = "0.0.0"
 dependencies = [
  "studio-core",
+ "tokio",
 ]
 
 [[package]]
