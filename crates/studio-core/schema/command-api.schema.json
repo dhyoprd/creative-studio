@@ -225,6 +225,40 @@
           "type": "object"
         },
         {
+          "description": "The project's Storyboard has no Scene with this id.",
+          "properties": {
+            "error": {
+              "const": "scene_not_found",
+              "type": "string"
+            },
+            "scene": {
+              "$ref": "#/$defs/SceneId"
+            }
+          },
+          "required": [
+            "error",
+            "scene"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The project's Storyboard has no Shot with this id.",
+          "properties": {
+            "error": {
+              "const": "shot_not_found",
+              "type": "string"
+            },
+            "shot": {
+              "$ref": "#/$defs/ShotId"
+            }
+          },
+          "required": [
+            "error",
+            "shot"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Reading or writing the bundle failed.",
           "properties": {
             "error": {
@@ -314,10 +348,22 @@
       "description": "The project mutation behind a `changed` event, named as its command's method.",
       "enum": [
         "set_script",
+        "create_scene",
+        "rename_scene",
+        "reorder_scene",
+        "delete_scene",
+        "create_shot",
+        "rename_shot",
+        "move_shot",
+        "delete_shot",
         "undo",
         "redo"
       ],
       "type": "string"
+    },
+    "NodeGraph": {
+      "description": "A Shot's or Cue's Node Graph. It is stored as one JSON document per owner,\nin exactly this serde form (ADR-0007). Nodes and their connections join\nit with Node Graph authoring; until then every graph is empty.",
+      "type": "object"
     },
     "OpenProject": {
       "description": "One entry of `list_open_projects`.",
@@ -340,7 +386,7 @@
       "type": "object"
     },
     "Project": {
-      "description": "A project's own data. More of the relational spine (Storyboard, Takes,\nAssets, Timeline) joins it in later M1 tickets.",
+      "description": "A project's own data. More of the relational spine (Takes, Assets,\nTimeline) joins it in later M1 tickets.",
       "properties": {
         "edit_rate": {
           "$ref": "#/$defs/EditRate"
@@ -354,13 +400,17 @@
         "script": {
           "description": "The natural-language source text the production starts from.",
           "type": "string"
+        },
+        "storyboard": {
+          "$ref": "#/$defs/Storyboard"
         }
       },
       "required": [
         "name",
         "script",
         "edit_rate",
-        "primary_format"
+        "primary_format",
+        "storyboard"
       ],
       "type": "object"
     },
@@ -447,6 +497,48 @@
           "required": [
             "reply",
             "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`create_scene` was applied; the project is now at `revision`.",
+          "properties": {
+            "reply": {
+              "const": "scene_created",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "scene": {
+              "$ref": "#/$defs/SceneId"
+            }
+          },
+          "required": [
+            "reply",
+            "revision",
+            "scene"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`create_shot` was applied; the project is now at `revision`.",
+          "properties": {
+            "reply": {
+              "const": "shot_created",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "shot": {
+              "$ref": "#/$defs/ShotId"
+            }
+          },
+          "required": [
+            "reply",
+            "revision",
+            "shot"
           ],
           "type": "object"
         },
@@ -604,6 +696,296 @@
           "type": "object"
         },
         {
+          "description": "Creates an empty Scene at `index` among the Scenes, or after the last.",
+          "properties": {
+            "method": {
+              "const": "create_scene",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "index": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Renames a Scene; a name must not be blank.",
+          "properties": {
+            "method": {
+              "const": "rename_scene",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "scene": {
+                  "$ref": "#/$defs/SceneId"
+                }
+              },
+              "required": [
+                "project",
+                "scene",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Moves a Scene to `index` among the Scenes, its Shots with it.",
+          "properties": {
+            "method": {
+              "const": "reorder_scene",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "index": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "scene": {
+                  "$ref": "#/$defs/SceneId"
+                }
+              },
+              "required": [
+                "project",
+                "scene",
+                "index"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Deletes a Scene together with its Shots.",
+          "properties": {
+            "method": {
+              "const": "delete_scene",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "scene": {
+                  "$ref": "#/$defs/SceneId"
+                }
+              },
+              "required": [
+                "project",
+                "scene"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Creates a Shot owning one empty Node Graph, in `scene` or, without\none, as an unplaced Shot; at `index` there, or after the last Shot.",
+          "properties": {
+            "method": {
+              "const": "create_shot",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "index": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "scene": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SceneId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "project",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Renames a Shot; a name must not be blank.",
+          "properties": {
+            "method": {
+              "const": "rename_shot",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Reorders a Shot within its Scene, or moves it to another Scene or, without `scene`,\nto the unplaced Shots. `index` is its position once moved; without\none it goes after the last Shot there.",
+          "properties": {
+            "method": {
+              "const": "move_shot",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "index": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "scene": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SceneId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Deletes a Shot together with its Node Graph.",
+          "properties": {
+            "method": {
+              "const": "delete_shot",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Reverts the session's latest mutation that is not already undone.",
           "properties": {
             "method": {
@@ -699,6 +1081,62 @@
       "minimum": 0,
       "type": "integer"
     },
+    "Scene": {
+      "description": "A narrative unit of the Storyboard set in one continuous place and time.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/SceneId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "shots": {
+          "description": "The Scene's Shots, in order.",
+          "items": {
+            "$ref": "#/$defs/Shot"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "shots"
+      ],
+      "type": "object"
+    },
+    "SceneId": {
+      "description": "A Scene's id within its project. Ids are never reused, even after a\ndelete, so a handle kept to a deleted Scene is refused rather than\nreaching a newer one.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "Shot": {
+      "description": "One continuous virtual-camera take, owning exactly one Node Graph.",
+      "properties": {
+        "graph": {
+          "$ref": "#/$defs/NodeGraph"
+        },
+        "id": {
+          "$ref": "#/$defs/ShotId"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "graph"
+      ],
+      "type": "object"
+    },
+    "ShotId": {
+      "description": "A Shot's id within its project. Like [`SceneId`], never reused.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
     "Snapshot": {
       "description": "A project at one revision. Clients fetch it, then apply `changed` events,\nand fetch it again if they see a gap in revisions (ADR-0008).",
       "properties": {
@@ -712,6 +1150,29 @@
       "required": [
         "revision",
         "project"
+      ],
+      "type": "object"
+    },
+    "Storyboard": {
+      "description": "A project's single planned sequence: its Scenes in order, each with its\nShots in order, and the unplaced Shots that belong to no Scene yet.",
+      "properties": {
+        "scenes": {
+          "items": {
+            "$ref": "#/$defs/Scene"
+          },
+          "type": "array"
+        },
+        "unplaced": {
+          "description": "Shots outside any Scene, in order.",
+          "items": {
+            "$ref": "#/$defs/Shot"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "scenes",
+        "unplaced"
       ],
       "type": "object"
     }

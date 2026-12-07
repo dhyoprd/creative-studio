@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use studio_app::AppConfig;
 use studio_core::api::{Command, Reply, Request};
-use studio_core::{EditRate, Engine, Error, Format, ProjectId, Revision};
+use studio_core::{
+    EditRate, Engine, Error, Format, ProjectId, Revision, SceneId, ShotId, Storyboard,
+};
 use tempfile::TempDir;
 
 pub struct TestRoot {
@@ -132,4 +134,46 @@ pub fn database_in(bundle: &Path) -> Vec<PathBuf> {
         .filter(|path| path.is_file())
         .filter(|path| std::fs::read(path).is_ok_and(|b| b.starts_with(b"SQLite format 3\0")))
         .collect()
+}
+
+impl TestRoot {
+    /// Appends a Scene to the Storyboard.
+    pub fn create_scene(&self, project: ProjectId, name: &str) -> Result<SceneId, Error> {
+        match self.send(Command::CreateScene {
+            project,
+            name: name.to_owned(),
+            index: None,
+        })? {
+            Reply::SceneCreated { scene, .. } => Ok(scene),
+            other => panic!("expected SceneCreated, got {other:?}"),
+        }
+    }
+
+    /// Appends a Shot to `scene`, or to the unplaced Shots.
+    pub fn create_shot(
+        &self,
+        project: ProjectId,
+        scene: Option<SceneId>,
+        name: &str,
+    ) -> Result<ShotId, Error> {
+        match self.send(Command::CreateShot {
+            project,
+            name: name.to_owned(),
+            scene,
+            index: None,
+        })? {
+            Reply::ShotCreated { shot, .. } => Ok(shot),
+            other => panic!("expected ShotCreated, got {other:?}"),
+        }
+    }
+
+    /// Applies a mutation and returns the revision it reached.
+    pub fn apply(&self, command: Command) -> Result<Revision, Error> {
+        applied(self.send(command))
+    }
+
+    /// The project's Storyboard at its current revision.
+    pub fn storyboard(&self, project: ProjectId) -> Storyboard {
+        self.snapshot(project).project.storyboard
+    }
 }

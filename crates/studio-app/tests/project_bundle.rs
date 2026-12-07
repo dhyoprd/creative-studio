@@ -5,7 +5,7 @@ mod common;
 
 use common::{TestRoot, database_in};
 use studio_core::api::{Command, Event, Mutation, Reply, Snapshot};
-use studio_core::{EditRate, Error, Format, Project, Revision};
+use studio_core::{EditRate, Error, Format, Project, Revision, Storyboard};
 
 #[test]
 fn creating_a_project_makes_a_studio_folder_with_a_sqlite_database_and_blobs() {
@@ -185,6 +185,7 @@ fn a_snapshot_returns_the_project_at_the_current_revision() {
                 script: "Draft one.".into(),
                 edit_rate: EditRate::new(24, 1).unwrap(),
                 primary_format: Format::new(1080, 1920).unwrap(),
+                storyboard: Storyboard::default(),
             },
         }
     );
