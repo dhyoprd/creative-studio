@@ -1,0 +1,26 @@
+[package]
+name = "studio-app"
+description = "Composition root: builds Services, registers executors and serves the Command/Event API. Nothing may depend on it (ADR-0003)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+studio-core.workspace = true
+studio-ml.workspace = true
+studio-render.workspace = true
+studio-media.workspace = true
+studio-3d.workspace = true
+studio-audio.workspace = true
+studio-editing.workspace = true
+studio-vfx.workspace = true
+studio-biz.workspace = true
+studio-wasm.workspace = true
+studio-agent.workspace = true
+studio-ui.workspace = true

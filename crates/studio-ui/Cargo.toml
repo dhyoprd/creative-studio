@@ -1,0 +1,17 @@
+[package]
+name = "studio-ui"
+description = "Presentation: the desktop workspace."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+studio-core.workspace = true
+studio-render.workspace = true
+studio-agent.workspace = true
