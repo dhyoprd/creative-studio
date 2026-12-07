@@ -85,18 +85,14 @@ impl Runner {
         Ok(Runner {
             cpu: WorkerPool::new("studio-exec", services.workers.cpu)?,
             job_waits: WorkerPool::new("studio-job-wait", services.workers.job_waits)?,
-            jobs: Arc::new(JobLayer::new(
-                services.providers.clone(),
-                services.media_writer.clone(),
-            )?),
+            jobs: Arc::new(JobLayer::new(services)?),
             services: services.clone(),
             next_run: AtomicU64::new(1),
         })
     }
 
     /// Starts a Run of `dag`, a Shot of `project`, whose writer is `writer`.
-    /// `run_started` is published before this returns; the rest of the Run
-    /// happens on other threads.
+    /// The Run happens on other threads, from `run_started` on.
     pub(crate) fn start(
         self: &Arc<Self>,
         project: ProjectId,
@@ -127,12 +123,6 @@ impl Runner {
             writer,
             cancel: Arc::new(AtomicBool::new(false)),
         };
-        events.publish(&Event::RunStarted {
-            project,
-            run,
-            shot: coordinator.dag.shot,
-            est_cost_usd: coordinator.dag.est_cost_usd,
-        });
         std::thread::Builder::new()
             .name(format!("studio-run-{run}"))
             .spawn(move || coordinator.coordinate())?;
@@ -280,6 +270,13 @@ enum NodeState {
 
 impl Coordinator {
     fn coordinate(self) {
+        // Published here, so a Run that never got a thread announces nothing.
+        self.env.publish(Event::RunStarted {
+            project: self.env.project,
+            run: self.run,
+            shot: self.dag.shot,
+            est_cost_usd: self.dag.est_cost_usd,
+        });
         let nodes = &self.dag.nodes;
         let mut downstream = vec![Vec::new(); nodes.len()];
         let mut upstream_left = vec![0usize; nodes.len()];
@@ -302,7 +299,7 @@ impl Coordinator {
             .filter(|&i| upstream_left[i] == 0)
             .collect();
         for i in sources {
-            self.dispatch(i, &mut states, &done);
+            self.start_node(i, &mut states, &done);
         }
         let mut failure = None;
         while states
@@ -316,18 +313,18 @@ impl Coordinator {
             match result {
                 Ok(values) => {
                     states[i] = NodeState::Done(values);
-                    self.finished(node, NodeOutcome::Executed);
+                    self.publish_finished(node, NodeOutcome::Executed);
                     for &next in &downstream[i] {
                         upstream_left[next] -= 1;
                         if upstream_left[next] == 0 && states[next] == NodeState::Waiting {
-                            self.dispatch(next, &mut states, &done);
+                            self.start_node(next, &mut states, &done);
                         }
                     }
                 }
                 Err(error) => {
                     states[i] = NodeState::Failed;
                     failure.get_or_insert_with(|| format!("Node {node} failed: {error}"));
-                    self.finished(
+                    self.publish_finished(
                         node,
                         NodeOutcome::Failed {
                             reason: error.to_string(),
@@ -350,7 +347,7 @@ impl Coordinator {
     }
 
     /// Hands Node `i` its inputs and queues it on its pool.
-    fn dispatch(
+    fn start_node(
         &self,
         i: usize,
         states: &mut [NodeState],
@@ -376,7 +373,7 @@ impl Coordinator {
             done.clone(),
         );
         let run = self.run;
-        let task = move || {
+        let work = move || {
             let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                 execute(
                     &runner.services.node_types,
@@ -388,14 +385,14 @@ impl Coordinator {
                 )
             }))
             .unwrap_or_else(|_| Err(ExecError::failed("the executor panicked")));
-            // The coordinator waits for every Node it dispatched.
+            // The coordinator waits for every Node it started.
             let _ = done.send((i, result));
         };
         // A Node with a routed Endpoint waits on a Job (ADR-0019).
         if self.dag.nodes[i].endpoint.is_some() {
-            self.runner.job_waits.spawn(task);
+            self.runner.job_waits.spawn(work);
         } else {
-            self.runner.cpu.spawn(task);
+            self.runner.cpu.spawn(work);
         }
     }
 
@@ -412,12 +409,12 @@ impl Coordinator {
             // Nothing downstream of a failure can have started.
             if reached && states[j] == NodeState::Waiting {
                 states[j] = NodeState::Skipped;
-                self.finished(self.dag.nodes[j].id, NodeOutcome::Skipped);
+                self.publish_finished(self.dag.nodes[j].id, NodeOutcome::Skipped);
             }
         }
     }
 
-    fn finished(&self, node: NodeId, outcome: NodeOutcome) {
+    fn publish_finished(&self, node: NodeId, outcome: NodeOutcome) {
         self.env.publish(Event::NodeFinished {
             project: self.env.project,
             run: self.run,
@@ -483,10 +480,7 @@ impl NodeHarness {
             node_types: services.node_types.clone(),
             env: NodeEnv {
                 project: ProjectId(0),
-                jobs: Arc::new(JobLayer::new(
-                    services.providers.clone(),
-                    services.media_writer.clone(),
-                )?),
+                jobs: Arc::new(JobLayer::new(services)?),
                 blobs: BlobStore::new(blobs.to_owned()),
                 reader: services.media_reader.clone(),
                 events: EventBus::default(),

@@ -43,12 +43,23 @@ pub(crate) enum ProjectOp {
     },
     /// Lists a Shot's Takes.
     ListTakes(ShotId),
-    /// Applies [`Change::AddTake`]. Unlike a client's change it is not
-    /// recorded for undo, so undo keeps reverting the client's own edits.
-    AddTake(Change),
 }
 
-/// What the writer hands back for one request.
+/// What a writer is asked: a client's request, or the engine's own.
+enum Work {
+    /// A client's request, answered with a [`Reply`].
+    Client(ProjectOp),
+    /// Applies a Run's Take, as [`Change::AddTake`]. Unlike a client's
+    /// change it is not recorded for undo, so undo keeps reverting the
+    /// client's own edits.
+    AddTake {
+        shot: ShotId,
+        compiled_at: Revision,
+        media: Vec<TakeMedia>,
+    },
+}
+
+/// What the writer hands back for one piece of [`Work`].
 enum Done {
     Reply(Reply),
     /// A Take was added.
@@ -57,14 +68,21 @@ enum Done {
 
 struct Message {
     expect_revision: Option<Revision>,
-    op: ProjectOp,
+    work: Work,
     reply: Sender<Result<Done, Error>>,
+}
+
+/// What a writer's inbox carries.
+enum Inbox {
+    Message(Message),
+    /// Stop once every earlier message is applied.
+    Close,
 }
 
 /// The engine's side of a running writer.
 pub(crate) struct WriterHandle {
     name: String,
-    sender: Sender<Option<Message>>,
+    sender: Sender<Inbox>,
     blobs: BlobStore,
     thread: JoinHandle<()>,
 }
@@ -72,7 +90,7 @@ pub(crate) struct WriterHandle {
 /// A cheap, cloneable way to send requests to one writer.
 #[derive(Clone)]
 pub(crate) struct WriterClient {
-    sender: Sender<Option<Message>>,
+    sender: Sender<Inbox>,
     blobs: BlobStore,
 }
 
@@ -124,7 +142,7 @@ impl WriterHandle {
     /// held, such as a Run's, have their later requests refused.
     pub(crate) fn close(self) {
         // A writer that stopped already has dropped its inbox.
-        let _ = self.sender.send(None);
+        let _ = self.sender.send(Inbox::Close);
         // A writer that panicked has already dropped its bundle; there is
         // nothing more to close.
         let _ = self.thread.join();
@@ -137,7 +155,7 @@ impl WriterClient {
         expect_revision: Option<Revision>,
         op: ProjectOp,
     ) -> Result<Reply, Error> {
-        match self.send(expect_revision, op)? {
+        match self.send(expect_revision, Work::Client(op))? {
             Done::Reply(reply) => Ok(reply),
             Done::Take(_) => Err(Error::Internal {
                 message: "the writer added a Take nobody asked for".to_owned(),
@@ -153,12 +171,12 @@ impl WriterClient {
         compiled_at: Revision,
         media: Vec<TakeMedia>,
     ) -> Result<TakeId, Error> {
-        let change = Change::AddTake {
+        let work = Work::AddTake {
             shot,
             compiled_at,
             media,
         };
-        match self.send(None, ProjectOp::AddTake(change))? {
+        match self.send(None, work)? {
             Done::Take(take) => Ok(take),
             Done::Reply(_) => Err(Error::Internal {
                 message: "the writer added no Take".to_owned(),
@@ -171,15 +189,15 @@ impl WriterClient {
         &self.blobs
     }
 
-    fn send(&self, expect_revision: Option<Revision>, op: ProjectOp) -> Result<Done, Error> {
+    fn send(&self, expect_revision: Option<Revision>, work: Work) -> Result<Done, Error> {
         let (reply, response) = mpsc::channel();
         let gone = || Error::Internal {
             message: "the project's writer stopped".to_owned(),
         };
         self.sender
-            .send(Some(Message {
+            .send(Inbox::Message(Message {
                 expect_revision,
-                op,
+                work,
                 reply,
             }))
             .map_err(|_| gone())?;
@@ -199,15 +217,18 @@ struct Writer {
 
 impl Writer {
     /// Applies requests until told to stop, or until every client is gone.
-    fn run(mut self, inbox: Receiver<Option<Message>>) {
-        for message in inbox.iter().map_while(|message| message) {
-            let result = self.handle(message.expect_revision, message.op);
+    fn run(mut self, inbox: Receiver<Inbox>) {
+        for inbox in inbox {
+            let Inbox::Message(message) = inbox else {
+                return;
+            };
+            let result = self.handle(message.expect_revision, message.work);
             // The requester may have given up waiting; the work is done either way.
             let _ = message.reply.send(result);
         }
     }
 
-    fn handle(&mut self, expect_revision: Option<Revision>, op: ProjectOp) -> Result<Done, Error> {
+    fn handle(&mut self, expect_revision: Option<Revision>, work: Work) -> Result<Done, Error> {
         if let Some(expected) = expect_revision
             && expected != self.revision
         {
@@ -216,19 +237,30 @@ impl Writer {
                 current: self.revision,
             });
         }
-        if let ProjectOp::AddTake(change) = op {
-            let what = change.mutation();
-            let mut next = self.state.clone();
-            let (edit, new_id) = change.into_edit(&mut next)?;
-            self.commit(next, edit, what)?;
-            return match new_id {
-                Some(NewId::Take(take)) => Ok(Done::Take(take)),
-                _ => Err(Error::Internal {
-                    message: "adding a Take handed out no Take id".to_owned(),
-                }),
-            };
+        match work {
+            Work::Client(op) => self.reply(op).map(Done::Reply),
+            Work::AddTake {
+                shot,
+                compiled_at,
+                media,
+            } => {
+                let change = Change::AddTake {
+                    shot,
+                    compiled_at,
+                    media,
+                };
+                let what = change.mutation();
+                let mut next = self.state.clone();
+                let (edit, new_id) = change.into_edit(&mut next)?;
+                self.commit(next, edit, what)?;
+                match new_id {
+                    Some(NewId::Take(take)) => Ok(Done::Take(take)),
+                    _ => Err(Error::Internal {
+                        message: "adding a Take handed out no Take id".to_owned(),
+                    }),
+                }
+            }
         }
-        self.reply(op).map(Done::Reply)
     }
 
     fn reply(&mut self, op: ProjectOp) -> Result<Reply, Error> {
@@ -272,7 +304,6 @@ impl Writer {
                     selected: shot.selected_take,
                 })
             }
-            ProjectOp::AddTake(_) => unreachable!("handled before replying"),
         }
     }
 

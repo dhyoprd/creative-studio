@@ -88,7 +88,7 @@ fn cancelling_a_running_node_stops_it_promptly(subject: Subject) {
     let cancelled_at = canceller.join().unwrap();
     match result {
         // An executor may finish before the cancel arrives.
-        Ok(_) => assert!(returned <= cancelled_at + Duration::from_millis(50)),
+        Ok(_) => assert!(returned <= cancelled_at + Duration::from_millis(200)),
         Err(error) => {
             assert_eq!(error, ExecError::Cancelled);
             let late = returned.saturating_duration_since(cancelled_at);

@@ -479,15 +479,15 @@ impl Edit {
                 asset: remove_asset(&mut project.assets, asset)?,
             },
             Edit::SelectTake { shot, take } => {
-                let shot_ = storyboard.shot_mut(shot)?;
+                let target = storyboard.shot_mut(shot)?;
                 if let Some(take) = take
-                    && !shot_.takes.iter().any(|t| t.id == take)
+                    && !target.takes.iter().any(|t| t.id == take)
                 {
                     return Err(Error::TakeNotFound { shot, take });
                 }
                 Edit::SelectTake {
                     shot,
-                    take: std::mem::replace(&mut shot_.selected_take, take),
+                    take: std::mem::replace(&mut target.selected_take, take),
                 }
             }
             Edit::InsertTake {

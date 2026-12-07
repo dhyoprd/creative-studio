@@ -18,9 +18,12 @@ use crate::exec::{ExecError, MediaRef};
 use crate::jobs::{JobId, JobRequest, JobStatus, JobWorkspace};
 use crate::media::{MediaReader, MediaWriter};
 use crate::providers::{EndpointDescriptor, Provider, ProviderError, ProviderRegistry};
+use crate::services::Services;
 
-/// How long the Job layer waits between polls of a running Job.
-const POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// How long the Job layer first waits between polls of a running Job. The
+/// wait doubles while the Job reports no new progress, up to the longest.
+const FIRST_POLL_WAIT: Duration = Duration::from_millis(10);
+const LONGEST_POLL_WAIT: Duration = Duration::from_millis(500);
 /// How often a worker waiting on a Job checks whether its Run was cancelled.
 const CANCEL_CHECK: Duration = Duration::from_millis(20);
 
@@ -49,10 +52,8 @@ enum Update {
 }
 
 impl JobLayer {
-    pub(crate) fn new(
-        providers: Arc<ProviderRegistry>,
-        media_writer: Arc<dyn MediaWriter>,
-    ) -> std::io::Result<JobLayer> {
+    /// A Job layer over the Providers and media writer of `services`.
+    pub(crate) fn new(services: &Services) -> std::io::Result<JobLayer> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("studio-jobs")
@@ -60,8 +61,8 @@ impl JobLayer {
             .build()?;
         Ok(JobLayer {
             runtime: Some(runtime),
-            providers,
-            media_writer,
+            providers: services.providers.clone(),
+            media_writer: services.media_writer.clone(),
         })
     }
 
@@ -152,16 +153,20 @@ async fn drive(
     let job = provider.submit(endpoint, request, workspace).await?;
     let _ = updates.send(Update::Submitted(job.clone()));
     let mut reported = None;
+    let mut wait = FIRST_POLL_WAIT;
     loop {
         match provider.poll(&job).await? {
             JobStatus::Running { progress } => {
                 // Only progress that moved is news.
                 let progress = progress.clamp(0.0, 1.0);
-                if reported != Some(progress) {
+                if reported == Some(progress) {
+                    wait = (wait * 2).min(LONGEST_POLL_WAIT);
+                } else {
                     reported = Some(progress);
+                    wait = FIRST_POLL_WAIT;
                     let _ = updates.send(Update::Progress(progress));
                 }
-                tokio::time::sleep(POLL_INTERVAL).await;
+                tokio::time::sleep(wait).await;
             }
             terminal => return Ok(terminal),
         }
