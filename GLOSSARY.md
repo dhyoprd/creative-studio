@@ -30,6 +30,7 @@ _Avoid_: render, version, output
 **Shot Brief**:
 A Shot's structured intent: what happens, its duration, its Characters, its Camera Moves, its dialogue, and the Script excerpt it came from. The Shot's Node Graph is generated from it once and is authoritative afterwards.
 _Avoid_: shot description, prompt, intent
+
 **Dialogue**:
 A spoken line a Character delivers within one Shot, on or off screen; it is generated as part of that Shot.
 _Avoid_: speech, lines (when meaning voice-over)
@@ -38,19 +39,9 @@ _Avoid_: speech, lines (when meaning voice-over)
 Spoken voice-over that no on-screen performance delivers and that may span several Shots; it is generated as a Cue.
 _Avoid_: voice-over, VO, dialogue (when meaning voice-over)
 
+### Sets
+
 **Set**:
-The 3D spatial content a Shot is staged in: meshes, splats, lights, and exactly one virtual camera.
-_Avoid_: Scene Graph, 3D scene
-
-### Camera
-
-**Camera Path**:
-The keyframed motion and lens of a Set's virtual camera over the Shot's duration, in Shot-local time.
-_Avoid_: camera track, trajectory, camera animation
-
-**Camera Move**:
-A named camera movement (pan, tilt, roll, dolly, truck, pedestal, or zoom) over a span of a Shot; a way to author a Camera Path and the symbolic form of one for Providers that cannot take a full path.
-_Avoid_: camera motion, shot type
 The 3D spatial content a Shot is staged in: its Scene's Location, minus anything the Shot hides, plus the Shot's own Set Pieces and lights, and exactly one virtual camera.
 _Avoid_: Scene Graph, 3D scene
 
@@ -61,6 +52,16 @@ _Avoid_: environment (when meaning the shared content), stage, backdrop, Scene (
 **Set Piece**:
 One mesh or splat Asset positioned, rotated and scaled in a Set or Location.
 _Avoid_: prop, instance, object, placement
+
+### Camera
+
+**Camera Path**:
+The keyframed motion and lens of a Set's virtual camera over the Shot's duration, in Shot-local time.
+_Avoid_: camera track, trajectory, camera animation
+
+**Camera Move**:
+A named camera movement (pan, tilt, roll, dolly, truck, pedestal, or zoom) over a span of a Shot; a way to author a Camera Path and the symbolic form of one for Providers that cannot take a full path.
+_Avoid_: camera motion, shot type
 
 ### Timeline
 
@@ -74,13 +75,6 @@ One lane of the Timeline holding Clips of a single media kind.
 A placement of imported media or of a Shot's Take on a Track, with in and out points. A Clip placed from a Shot follows that Shot's selected Take unless it is pinned to one Take.
 _Avoid_: Shot (when meaning a Timeline placement)
 
-**Edit Rate**:
-The Timeline's fixed frame rate, onto which every Clip is conformed whatever its source rate.
-_Avoid_: project fps, timebase
-
-**Export**:
-Rendering all or part of the Timeline to a deliverable file outside the project; it is not a Run, yields no Take, and its file is not an Asset.
-_Avoid_: render, Take (when meaning a deliverable), bounce
 **Cue**:
 A unit of audio-only generation placed on the Timeline rather than in the Storyboard, such as narration or a music bed spanning several Shots; it owns exactly one Node Graph.
 _Avoid_: audio Shot, soundtrack
@@ -88,6 +82,15 @@ _Avoid_: audio Shot, soundtrack
 **Cue Brief**:
 A narration Cue's structured intent: its Narration text, its Voice, the Shots it is anchored to, and the Script excerpt it came from. The Cue's Node Graph is generated from it once and is authoritative afterwards.
 _Avoid_: cue description, prompt
+
+**Edit Rate**:
+The Timeline's fixed frame rate, onto which every Clip is conformed whatever its source rate.
+_Avoid_: project fps, timebase
+
+**Export**:
+Rendering all or part of the Timeline to a deliverable file outside the project; it is not a Run, yields no Take, and its file is not an Asset.
+_Avoid_: render, Take (when meaning a deliverable), bounce
+
 **Format**:
 A frame shape and size the Timeline is delivered in, such as vertical 9:16 at 1080×1920; a project has one or more, and its primary Format is the one Shots are generated in.
 _Avoid_: aspect preset, platform, Format Adapter
@@ -107,10 +110,11 @@ One operation in a Node Graph.
 _Avoid_: operator, step, task
 
 **Output Node**:
-A Node marked as producing a Shot's deliverable media; its outputs become Assets when a Run yields a Take.
+A Node marked as producing a Shot's or Cue's deliverable media; its outputs become Assets when a Run yields a Take.
 _Avoid_: sink, final node
+
 **Recipe**:
-A versioned template that expands a Shot Brief into a Node Graph.
+A versioned template that expands a Shot Brief or Cue Brief into a Node Graph.
 _Avoid_: template, preset, workflow
 
 **Execution DAG**:
@@ -118,10 +122,8 @@ The immutable, compiled form of a Node Graph that is scheduled and executed.
 _Avoid_: Node Graph (when meaning the compiled form), task graph
 
 **Run**:
-One execution of all or part of an Execution DAG; only a successful Run that completes the Shot's Output Nodes yields a Take.
+One execution of all or part of an Execution DAG; only a successful Run that completes the Shot's or Cue's Output Nodes yields a Take.
 _Avoid_: job, execution, pipeline, preview (when meaning a partial Run)
-One execution of an Execution DAG; a successful Run of a Shot's or Cue's graph yields one Take.
-_Avoid_: job, execution, pipeline
 
 **Job**:
 One unit of work a Node or the agent submits to a Provider.
@@ -156,8 +158,7 @@ A project's rules that constrain and weigh Routing: which Providers are allowed,
 _Avoid_: routing config, routing rules
 
 **Stale**:
-The state of a Shot or Cue whose Node Graph depends on another Shot's or Cue's selected Take after that selection has changed; nothing Stale is ever regenerated automatically.
-The state of a Shot whose Node Graph uses an Asset of another Shot's Take that is no longer that Shot's selected Take; a Stale Shot is never regenerated automatically and stays Stale until the user updates it.
+The state of a Shot or Cue whose Node Graph uses an Asset of another Shot's or Cue's Take that is no longer that Shot's or Cue's selected Take; nothing Stale is ever regenerated automatically, and it stays Stale until the user updates it.
 
 ### Media
 
@@ -180,6 +181,7 @@ _Avoid_: Frame Buffer, Tensor
 **Preview**:
 A provisional, low-fidelity Frame a Run streams before it finishes; ephemeral, never an Asset.
 _Avoid_: draft render, proxy
+
 **Proxy**:
 A lower-fidelity, fast-to-decode stand-in for an Asset's video that keeps playback real-time; an evictable cache entry, never an Asset, and never used for Export.
 _Avoid_: Preview, mezzanine, optimized media
@@ -187,8 +189,7 @@ _Avoid_: Preview, mezzanine, optimized media
 ### Consistency
 
 **Character**:
-A named identity, held consistent by reference images and the identity embedding derived from them once it has any.
-A named identity defined by reference images and the identity embedding derived from them; it may have a Voice.
+A named identity, held consistent by reference images and the identity embedding derived from them once it has any; it may own a Voice.
 _Avoid_: Soul, Identity, avatar
 
 **Voice**:
@@ -213,6 +214,20 @@ _Avoid_: driving video, reference clip
 Re-performing a Motion Reference's motion with a Character.
 _Avoid_: Motion Swap, Genjutsu
 
+**Pose Track**:
+The body, hand, and face keypoints of each person in each Frame of a video; drawn as a skeleton video, it becomes a pose Control Map.
+_Avoid_: skeleton (when meaning the data), pose video, mocap
+
+**Boundary Frame**:
+A Frame that a generated video must start or end on, used to loop a Shot or to continue another Shot's Take without a visible cut.
+_Avoid_: keyframe, first/last frame lock, Temporal Boundary Lock
+
+### Drafting
+
+**Draft**:
+A proposed, unapplied set of changes to a project, which the user applies as a whole or discards.
+_Avoid_: proposal, suggestion, preview
+
 ### Plugins
 
 **Plugin**:
@@ -226,23 +241,13 @@ _Avoid_: shader plugin, post-process (when meaning the Node)
 **Permission**:
 Access to one host resource outside the studio's own interfaces, such as a network host, that the user grants a Plugin.
 _Avoid_: capability, grant (when meaning sandbox access)
-### Drafting
 
-**Draft**:
-A proposed, unapplied set of changes to a project, which the user applies as a whole or discards.
-_Avoid_: proposal, suggestion, preview
-**Pose Track**:
-The body, hand, and face keypoints of each person in each Frame of a video; drawn as a skeleton video, it becomes a pose Control Map.
-_Avoid_: skeleton (when meaning the data), pose video, mocap
-
-**Boundary Frame**:
-A Frame that a generated video must start or end on, used to loop a Shot or to continue another Shot's Take without a visible cut.
-_Avoid_: keyframe, first/last frame lock, Temporal Boundary Lock
 ### Analytics
 
 **Hook Strength**:
 A deterministic, explainable 0–100 rating of how strongly a video's opening seconds grab attention, made of measured signals; never a prediction of retention.
 _Avoid_: virality score, retention score, hook score
+
 ### Access
 
 **Provider Key**:
