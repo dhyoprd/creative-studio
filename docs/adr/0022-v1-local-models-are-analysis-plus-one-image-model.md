@@ -1,0 +1,20 @@
+# v1 local Models are analysis Models plus one image Model; video generation is cloud only, and Character Lock works by reference
+
+The architecture spec gives `studio-ml` local DiTs (Wan, HunyuanVideo, Flux), ControlNet adapters and Soul-ID face adapters. In v1 its local Provider runs much less. It has no video DiT or VAE: candle has no Wan or HunyuanVideo, and a Wan 2.2 port is a project of its own that would put video on the critical path. There is one local image Model, Z-Image-Turbo (Apache-2.0, already in candle on CUDA and Metal). It is prompt-only, and fal serves the same Model, so same-Model fallback (ADR-0004) works between local and cloud. The rest are small permissively licensed analysis Models: Depth Anything V2-Small for depth (run per Frame), DWPose (ONNX) for pose, and YuNet + SFace (ONNX) for face detection and identity embedding. Character Lock passes the Character's reference images to cloud Endpoints that accept references. The local identity embedding only picks reference crops and scores how far a Take's identity drifts; it never conditions generation. Every permissively licensed face embedder we found is non-commercial (InsightFace, AdaFace, EdgeFace), and local identity adapters (PuLID, InstantID) depend on them.
+
+## Considered Options
+
+- **Port Wan 2.2 (TI2V-5B or A14B) to candle for v1**: rejected for v1 and kept as post-v1 fog. A14B needs 24 GB or more even quantized.
+- **FLUX.1-schnell or FLUX.2-klein-4B as the image Model**: rejected. schnell is 12B with T5-XXL, and klein-4B is not in candle yet.
+- **A local identity adapter on the image Model**: rejected. It needs a non-commercial face embedder and would only reach stills.
+- **OpenPose or YOLO-pose**: rejected. OpenPose's weights are non-commercial and YOLO-pose's are AGPL-3.0.
+
+## Consequences
+
+- Because a Remote Worker is a headless studio-app (ADR-0005), v1 Remote Workers serve only this catalog. They help laptops and machines with AMD or Intel GPUs, not self-hosted video.
+- Platform tiers are candle Metal with ort CoreML/CPU, candle CUDA with ort CUDA, and a CPU fallback that admits only lightweight analysis Models. DirectML, ROCm and Vulkan ML come after v1.
+- Generation requests carry optional Control Maps (kind plus strength) and Character references as typed fields (ADR-0019). Each Endpoint declares which control kinds and how many references it accepts, and Routing hard-filters on them. The local Z-Image Endpoint declares neither, so an offline project cannot compile controlled or referenced generation.
+- Canny and other deterministic preprocessors are plain Cheap Nodes, not Capabilities. Only learned Models go through Providers. fal's hosted depth and pose preprocessors are further Endpoints of the same Capabilities.
+- No v1 port carries a Latent. Denoising and VAE decoding happen inside one Job, and live preview sends decoded preview Frames through `PreviewSink`.
+- A local Job covers a Node's whole input, read through `MediaReader` and written through `MediaWriter`. `studio-ml` keeps one GPU queue per device and keeps Models resident in an LRU under a VRAM budget.
+- Segmentation and matting (SAM 2.1, BiRefNet) are left to `studio-editing`. Temporally stable video depth and learned line maps come after v1 or route to fal.
