@@ -1,0 +1,42 @@
+# FFmpeg configure flags shared by every OS, one per line, with no spaces
+# inside a flag. build.sh adds the
+# install prefix and a few per-OS flags, and refuses to build if any flag
+# enables gpl or nonfree. The full line a build used is embedded in libavutil
+# (avutil_configuration) and checked by crates/studio-media/tests/license_gate.rs.
+#
+# Never add --enable-gpl, --enable-nonfree or a library that needs them
+# (x264, x265, fdk-aac, ...). ADR-0013 keeps this build LGPL-only.
+
+# Shared libraries only, linked dynamically by studio-media.
+--enable-shared
+--disable-static
+--enable-pic
+
+# Nothing implicit: no programs, docs, network, devices, filters or
+# auto-detected system libraries. Only the components listed below are built.
+# libswresample stays: the Opus decoder needs it.
+--disable-programs
+--disable-doc
+--disable-network
+--disable-autodetect
+--disable-everything
+--disable-avdevice
+--disable-avfilter
+
+# External libraries. zlib backs the PNG and TIFF decoders.
+--enable-zlib
+--enable-libdav1d
+--enable-libsvtav1
+--enable-libvpx
+
+--enable-protocol=file
+
+# Import: demuxers, parsers and decoders for common image, video and audio files.
+--enable-demuxer=matroska,mov,avi,mpegts,image2,image_png_pipe,image_jpeg_pipe,image_webp_pipe,image_tiff_pipe,image_bmp_pipe,gif,wav,mp3,flac,ogg,aac
+--enable-parser=h264,hevc,vp8,vp9,av1,mpeg4video,mpegvideo,mjpeg,dnxhd,prores,png,webp,gif,bmp,aac,mpegaudio,opus,vorbis,flac
+--enable-decoder=h264,hevc,vp8,vp9,libvpx_vp9,libdav1d,prores,mpeg2video,mpeg4,mjpeg,dnxhd,ffv1,png,webp,tiff,bmp,gif,rawvideo
+--enable-decoder=aac,mp3float,opus,vorbis,flac,alac,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_s16be,pcm_s24be
+
+# Export and intermediates: FFV1, AV1 (SVT-AV1) and VP9 (libvpx) in Matroska/WebM.
+--enable-encoder=ffv1,libsvtav1,libvpx_vp9
+--enable-muxer=matroska,webm

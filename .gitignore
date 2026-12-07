@@ -2,3 +2,5 @@
 /target
 .env
 .scratch/
+/third_party/ffmpeg/dist/
+/third_party/ffmpeg/.build/

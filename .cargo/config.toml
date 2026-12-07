@@ -1,0 +1,5 @@
+[env]
+# The FFmpeg that studio-media links (ADR-0013). third_party/ffmpeg/fetch.sh
+# downloads CI's build here, and third_party/ffmpeg/build.sh builds it here.
+# Set FFMPEG_DIR yourself to use another install.
+FFMPEG_DIR = { value = "third_party/ffmpeg/dist", relative = true }
