@@ -150,6 +150,7 @@ _Avoid_: routing config, routing rules
 
 **Stale**:
 The state of a Shot or Cue whose Node Graph depends on another Shot's or Cue's selected Take after that selection has changed; nothing Stale is ever regenerated automatically.
+The state of a Shot whose Node Graph uses an Asset of another Shot's Take that is no longer that Shot's selected Take; a Stale Shot is never regenerated automatically and stays Stale until the user updates it.
 
 ### Media
 
@@ -160,6 +161,10 @@ _Avoid_: file, resource
 **Latent**:
 A model-space intermediate tied to the model family that can decode it; an evictable cache entry, never an Asset.
 _Avoid_: Tensor, embedding (when meaning a latent)
+
+**Mask**:
+Single-channel soft coverage, aligned Frame for Frame with the media it covers, marking where a change is allowed; a still Mask covers every Frame.
+_Avoid_: matte, alpha (when meaning a Mask), selection, Control Map (when meaning a Mask)
 
 **Frame**:
 One decoded image at a single point in time.
@@ -194,7 +199,7 @@ _Avoid_: ControlNet (when meaning the map), hint, condition image, preprocessor 
 ### Motion
 
 **Motion Reference**:
-Source media from which pose, motion, and optical flow are extracted to drive another performance.
+A video whose performance Motion Transfer re-performs; a role any imported video or Take can play, not a separate kind of media.
 _Avoid_: driving video, reference clip
 
 **Motion Transfer**:
@@ -219,3 +224,10 @@ _Avoid_: capability, grant (when meaning sandbox access)
 **Draft**:
 A proposed, unapplied set of changes to a project, which the user applies as a whole or discards.
 _Avoid_: proposal, suggestion, preview
+**Pose Track**:
+The body, hand, and face keypoints of each person in each Frame of a video; drawn as a skeleton video, it becomes a pose Control Map.
+_Avoid_: skeleton (when meaning the data), pose video, mocap
+
+**Boundary Frame**:
+A Frame that a generated video must start or end on, used to loop a Shot or to continue another Shot's Take without a visible cut.
+_Avoid_: keyframe, first/last frame lock, Temporal Boundary Lock
