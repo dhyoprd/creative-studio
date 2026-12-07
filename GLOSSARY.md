@@ -49,6 +49,14 @@ One lane of the Timeline holding Clips of a single media kind.
 A placement of imported media or of a Shot's Take on a Track, with in and out points. A Clip placed from a Shot follows that Shot's selected Take unless it is pinned to one Take.
 _Avoid_: Shot (when meaning a Timeline placement)
 
+**Edit Rate**:
+The Timeline's fixed frame rate, onto which every Clip is conformed whatever its source rate.
+_Avoid_: project fps, timebase
+
+**Export**:
+Rendering all or part of the Timeline to a deliverable file outside the project; it is not a Run, yields no Take, and its file is not an Asset.
+_Avoid_: render, Take (when meaning a deliverable), bounce
+
 ### Graphs
 
 **Node Graph**:
@@ -123,6 +131,9 @@ _Avoid_: Frame Buffer, Tensor
 **Preview**:
 A provisional, low-fidelity Frame a Run streams before it finishes; ephemeral, never an Asset.
 _Avoid_: draft render, proxy
+**Proxy**:
+A lower-fidelity, fast-to-decode stand-in for an Asset's video that keeps playback real-time; an evictable cache entry, never an Asset, and never used for Export.
+_Avoid_: Preview, mezzanine, optimized media
 
 ### Consistency
 
