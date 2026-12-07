@@ -265,6 +265,7 @@ fn every_graph_mutation_bumps_the_revision_and_emits_a_change() {
         .try_iter()
         .map(|event| match event {
             Event::Changed { revision, what, .. } => (revision, what),
+            other => panic!("expected only changed events, got {other:?}"),
         })
         .collect();
     let revisions = (start.0 + 1..).map(Revision);

@@ -10,6 +10,7 @@ use crate::compile::CompileError;
 use crate::graph::{NodeId, PortRef};
 use crate::model::{ProjectId, Revision};
 use crate::storyboard::{SceneId, ShotId};
+use crate::take::TakeId;
 
 /// Every way a request can fail. The variant name (the `error` tag on the
 /// wire) and [`Error::code`] are stable within a protocol major version:
@@ -121,6 +122,10 @@ pub enum Error {
     #[error("cannot import {}: it is not a supported image or video: {reason}", path.display())]
     MediaUnsupported { path: PathBuf, reason: String },
 
+    /// The Shot has no Take with this id.
+    #[error("Shot {shot} has no Take {take}")]
+    TakeNotFound { shot: ShotId, take: TakeId },
+
     /// Reading or writing the bundle failed.
     #[error("storage error: {message}")]
     Storage { message: String },
@@ -157,6 +162,7 @@ impl Error {
             Error::GraphInvalid { .. } => 1503,
             Error::MediaUnreadable { .. } => 1600,
             Error::MediaUnsupported { .. } => 1601,
+            Error::TakeNotFound { .. } => 1700,
             Error::Internal { .. } => 1900,
         }
     }
@@ -313,6 +319,14 @@ mod tests {
                 },
                 1601,
                 "media_unsupported",
+            ),
+            (
+                Error::TakeNotFound {
+                    shot: ShotId(1),
+                    take: TakeId(2),
+                },
+                1700,
+                "take_not_found",
             ),
             (
                 Error::Internal {

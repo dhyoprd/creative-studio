@@ -119,22 +119,24 @@ pub(super) struct Subscriptions(Arc<Mutex<BTreeMap<ProjectId, Revision>>>);
 impl Subscriptions {
     /// Whether `event` is of a subscribed project.
     pub fn wants(&self, event: &Event) -> bool {
-        let Event::Changed { project, .. } = event;
-        self.lock().contains_key(project)
+        self.lock().contains_key(&event.project())
     }
 
-    /// Whether to send `event`: it is of a subscribed project and newer than
-    /// anything sent for it. If so, it is recorded as sent.
+    /// Whether to send `event`: it is of a subscribed project and, if it
+    /// brings a revision, newer than any revision sent for it. A revision
+    /// sent is recorded.
     fn take(&self, event: &Event) -> bool {
-        let Event::Changed {
-            project, revision, ..
-        } = event;
-        match self.lock().get_mut(project) {
-            Some(seen) if *revision > *seen => {
-                *seen = *revision;
+        let mut subscriptions = self.lock();
+        let Some(seen) = subscriptions.get_mut(&event.project()) else {
+            return false;
+        };
+        match event.revision() {
+            None => true,
+            Some(revision) if revision > *seen => {
+                *seen = revision;
                 true
             }
-            _ => false,
+            Some(_) => false,
         }
     }
 

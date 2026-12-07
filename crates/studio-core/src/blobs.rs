@@ -139,6 +139,15 @@ impl BlobStore {
         })
     }
 
+    /// A new, empty folder for one Job's outputs, on the same disk as the
+    /// blobs. It is deleted when dropped, and swept on open if a crash
+    /// leaves it behind.
+    pub(crate) fn workspace(&self) -> io::Result<tempfile::TempDir> {
+        let staging = self.root.join(STAGING);
+        std::fs::create_dir_all(&staging)?;
+        tempfile::TempDir::with_prefix_in("job-", &staging)
+    }
+
     /// Deletes everything in the blob folder but the blobs in `keep`: staged
     /// bytes and blobs no manifest row references, both left by a crash.
     pub(crate) fn sweep(&self, keep: &BTreeSet<BlobHash>) -> io::Result<()> {

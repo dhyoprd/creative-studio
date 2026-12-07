@@ -1,7 +1,7 @@
 //! The `.studio` bundle (ADR-0007): a folder holding one SQLite database and
 //! a `blobs/` directory, so copying the folder moves the whole project.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -9,11 +9,13 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, Row, params};
 
 use crate::asset::{Asset, AssetId};
 use crate::blobs::{BlobHash, BlobStore};
+use crate::compile::CacheKey;
 use crate::error::Error;
-use crate::graph::NodeGraph;
+use crate::graph::{NodeGraph, NodeId};
 use crate::media::MediaSpec;
 use crate::model::{EditRate, Format, NextIds, Project, Revision, State};
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
+use crate::take::{Take, TakeId, TakeOutput};
 
 const DATABASE: &str = "project.sqlite";
 const BLOBS: &str = "blobs";
@@ -65,6 +67,26 @@ const MIGRATIONS: &[&str] = &[
         name TEXT NOT NULL,
         blob TEXT NOT NULL CHECK (length(blob) = 64),
         spec TEXT NOT NULL
+     );",
+    // 4: Takes. Each Shot's Takes in the order its Runs yielded them, and
+    // each Take's Output Node media as links to Assets. `cache_key` is the
+    // Output Node's CacheKey in hex.
+    "ALTER TABLE project ADD COLUMN next_take INTEGER NOT NULL DEFAULT 1;
+     ALTER TABLE shot ADD COLUMN selected_take INTEGER;
+     CREATE TABLE take (
+        id INTEGER PRIMARY KEY,
+        shot INTEGER NOT NULL REFERENCES shot (id),
+        position INTEGER NOT NULL,
+        compiled_at INTEGER NOT NULL,
+        UNIQUE (shot, position)
+     );
+     CREATE TABLE take_output (
+        take INTEGER NOT NULL REFERENCES take (id),
+        position INTEGER NOT NULL,
+        node INTEGER NOT NULL,
+        cache_key TEXT NOT NULL CHECK (length(cache_key) = 64),
+        asset INTEGER NOT NULL REFERENCES asset (id),
+        PRIMARY KEY (take, position)
      );",
 ];
 
@@ -188,12 +210,13 @@ impl Bundle {
             next_scene,
             next_shot,
             next_asset,
+            next_take,
         ) = self
             .conn
             .query_row(
                 "SELECT name, script, edit_rate_num, edit_rate_den,
                         format_width, format_height, revision, next_scene, next_shot,
-                        next_asset
+                        next_asset, next_take
                  FROM project WHERE id = 1",
                 [],
                 |row| {
@@ -208,6 +231,7 @@ impl Bundle {
                         unsigned(row, 7)?,
                         unsigned(row, 8)?,
                         unsigned(row, 9)?,
+                        unsigned(row, 10)?,
                     ))
                 },
             )
@@ -218,18 +242,22 @@ impl Bundle {
                 _ => self.reading("a damaged project row", error),
             })?;
         let invalid = |error: Error| self.damaged(format!("its project row is damaged: {error}"));
+        let assets = self.load_assets()?;
+        let mut storyboard = self.load_storyboard()?;
+        self.load_takes(&mut storyboard, &assets)?;
         let project = Project {
             name,
             script,
             edit_rate: EditRate::new(rate_num, rate_den).map_err(invalid)?,
             primary_format: Format::new(width, height).map_err(invalid)?,
-            storyboard: self.load_storyboard()?,
-            assets: self.load_assets()?,
+            storyboard,
+            assets,
         };
         let stored_ids = NextIds {
             scene: SceneId(next_scene),
             shot: ShotId(next_shot),
             asset: AssetId(next_asset),
+            take: TakeId(next_take),
         };
         // Never trust a counter behind the ids already in use.
         let next_ids = stored_ids.past(&project);
@@ -256,7 +284,10 @@ impl Bundle {
         }
         let mut shots = self
             .conn
-            .prepare("SELECT id, scene, name, node_graph FROM shot ORDER BY scene, position")
+            .prepare(
+                "SELECT id, scene, name, node_graph, selected_take FROM shot
+                 ORDER BY scene, position",
+            )
             .map_err(Error::storage)?;
         let rows = shots
             .query_map([], |row| {
@@ -268,16 +299,26 @@ impl Bundle {
                     },
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
+                    match row.get::<_, Option<i64>>(4)? {
+                        None => None,
+                        Some(_) => Some(TakeId(unsigned(row, 4)?)),
+                    },
                 ))
             })
             .map_err(Error::storage)?;
         for row in rows {
-            let (id, scene, name, graph) =
+            let (id, scene, name, graph, selected_take) =
                 row.map_err(|error| self.reading("damaged Shot rows", error))?;
             let graph: NodeGraph = serde_json::from_str(&graph).map_err(|error| {
                 self.damaged(format!("the Node Graph of Shot {id} is damaged: {error}"))
             })?;
-            let shot = Shot { id, name, graph };
+            let shot = Shot {
+                id,
+                name,
+                graph,
+                takes: Vec::new(),
+                selected_take,
+            };
             let shots = match scene {
                 None => &mut storyboard.unplaced,
                 Some(scene) => {
@@ -335,6 +376,78 @@ impl Bundle {
         Ok(assets)
     }
 
+    /// Reads each Shot's Takes, in order, into `storyboard`. Every Take
+    /// must belong to a Shot and link only to `assets`, and every selected
+    /// Take must be one of its Shot's.
+    fn load_takes(&self, storyboard: &mut Storyboard, assets: &[Asset]) -> Result<(), Error> {
+        let mut outputs: BTreeMap<TakeId, Vec<TakeOutput>> = BTreeMap::new();
+        let mut statement = self
+            .conn
+            .prepare("SELECT take, node, cache_key, asset FROM take_output ORDER BY take, position")
+            .map_err(Error::storage)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    TakeId(unsigned(row, 0)?),
+                    NodeId(unsigned(row, 1)?),
+                    row.get::<_, String>(2)?,
+                    AssetId(unsigned(row, 3)?),
+                ))
+            })
+            .map_err(Error::storage)?;
+        for row in rows {
+            let (take, node, key, asset) =
+                row.map_err(|error| self.reading("damaged Take output rows", error))?;
+            let key = BlobHash::from_hex(&key).ok_or_else(|| {
+                self.damaged(format!("Take {take} names an invalid cache key {key:?}"))
+            })?;
+            if !assets.iter().any(|a| a.id == asset) {
+                return Err(self.damaged(format!("Take {take} names a missing Asset {asset}")));
+            }
+            outputs.entry(take).or_default().push(TakeOutput {
+                node,
+                key: CacheKey(key),
+                asset,
+            });
+        }
+        let mut statement = self
+            .conn
+            .prepare("SELECT id, shot, compiled_at FROM take ORDER BY shot, position")
+            .map_err(Error::storage)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    TakeId(unsigned(row, 0)?),
+                    ShotId(unsigned(row, 1)?),
+                    Revision(unsigned(row, 2)?),
+                ))
+            })
+            .map_err(Error::storage)?;
+        for row in rows {
+            let (id, shot, compiled_at) =
+                row.map_err(|error| self.reading("damaged Take rows", error))?;
+            let owner = storyboard
+                .shot_mut(shot)
+                .map_err(|_| self.damaged(format!("Take {id} is of a missing Shot {shot}")))?;
+            owner.takes.push(Take {
+                id,
+                compiled_at,
+                outputs: outputs.remove(&id).unwrap_or_default(),
+            });
+        }
+        for shot in storyboard.shots() {
+            if let Some(take) = shot.selected_take
+                && !shot.takes.iter().any(|t| t.id == take)
+            {
+                return Err(self.damaged(format!(
+                    "Shot {} selects Take {take}, which is not one of its own",
+                    shot.id
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// The error for a bundle damaged outside the engine.
     fn damaged(&self, reason: String) -> Error {
         Error::NotAProject {
@@ -363,7 +476,7 @@ impl Bundle {
         let project = &state.project;
         tx.execute(
             "UPDATE project SET script = ?1, revision = ?2, next_scene = ?3, next_shot = ?4,
-                                next_asset = ?5
+                                next_asset = ?5, next_take = ?6
              WHERE id = 1",
             params![
                 project.script,
@@ -371,19 +484,24 @@ impl Bundle {
                 stored(state.next_ids.scene.0)?,
                 stored(state.next_ids.shot.0)?,
                 stored(state.next_ids.asset.0)?,
+                stored(state.next_ids.take.0)?,
             ],
         )
         .map_err(Error::storage)?;
-        tx.execute_batch("DELETE FROM shot; DELETE FROM scene;")
-            .map_err(Error::storage)?;
+        // Rows go before the rows they reference.
+        tx.execute_batch(
+            "DELETE FROM take_output; DELETE FROM take; DELETE FROM shot; DELETE FROM scene;
+             DELETE FROM asset;",
+        )
+        .map_err(Error::storage)?;
         {
             let mut scene_row = tx
                 .prepare("INSERT INTO scene (id, position, name) VALUES (?1, ?2, ?3)")
                 .map_err(Error::storage)?;
             let mut shot_row = tx
                 .prepare(
-                    "INSERT INTO shot (id, scene, position, name, node_graph)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    "INSERT INTO shot (id, scene, position, name, node_graph, selected_take)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 )
                 .map_err(Error::storage)?;
             let mut insert_shots = |scene: Option<SceneId>, shots: &[Shot]| {
@@ -399,6 +517,7 @@ impl Bundle {
                             stored(position as u64)?,
                             shot.name,
                             graph,
+                            shot.selected_take.map(|t| stored(t.0)).transpose()?,
                         ])
                         .map_err(Error::storage)?;
                 }
@@ -416,8 +535,6 @@ impl Bundle {
             }
             insert_shots(None, &project.storyboard.unplaced)?;
         }
-        tx.execute("DELETE FROM asset", [])
-            .map_err(Error::storage)?;
         {
             let mut asset_row = tx
                 .prepare("INSERT INTO asset (id, name, blob, spec) VALUES (?1, ?2, ?3, ?4)")
@@ -434,6 +551,42 @@ impl Bundle {
                         spec,
                     ])
                     .map_err(Error::storage)?;
+            }
+        }
+        {
+            let mut take_row = tx
+                .prepare(
+                    "INSERT INTO take (id, shot, position, compiled_at) VALUES (?1, ?2, ?3, ?4)",
+                )
+                .map_err(Error::storage)?;
+            let mut output_row = tx
+                .prepare(
+                    "INSERT INTO take_output (take, position, node, cache_key, asset)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )
+                .map_err(Error::storage)?;
+            for shot in project.storyboard.shots() {
+                for (position, take) in shot.takes.iter().enumerate() {
+                    take_row
+                        .execute(params![
+                            stored(take.id.0)?,
+                            stored(shot.id.0)?,
+                            stored(position as u64)?,
+                            stored(take.compiled_at.0)?,
+                        ])
+                        .map_err(Error::storage)?;
+                    for (position, output) in take.outputs.iter().enumerate() {
+                        output_row
+                            .execute(params![
+                                stored(take.id.0)?,
+                                stored(position as u64)?,
+                                stored(output.node.0)?,
+                                output.key.0.to_hex(),
+                                stored(output.asset.0)?,
+                            ])
+                            .map_err(Error::storage)?;
+                    }
+                }
             }
         }
         tx.commit().map_err(Error::storage)

@@ -272,6 +272,7 @@ fn every_storyboard_mutation_bumps_the_revision_and_emits_a_change() {
                 assert_eq!(changed, project);
                 (revision, what)
             }
+            other => panic!("expected only changed events, got {other:?}"),
         })
         .collect();
     let revisions = (1..=expected.len() as u64).map(Revision);

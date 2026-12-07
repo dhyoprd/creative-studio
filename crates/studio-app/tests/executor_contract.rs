@@ -1,0 +1,202 @@
+//! The `Executor` contract suite (ADR-0006, ADR-0019): what every executor
+//! the composition root registers must do, checked one Node at a time
+//! through core's `NodeHarness`, which runs a Node exactly as a Run does.
+//! Each check is a function over a [`Subject`]; `contract_suite!` runs them
+//! all against one. Later Node types add a line at the bottom.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use common::TestRoot;
+use studio_core::api::{Command, Reply};
+use studio_core::{
+    DagNode, ExecError, ExecutionDag, NodeHarness, NodeId, NodeTypeId, ParamValue, PortRef,
+    ProjectId, Rational, Value, Values,
+};
+use tempfile::TempDir;
+
+/// How long the test Provider's Jobs take here: long enough that a Job
+/// still runs when its Node is cancelled.
+const JOB_LATENCY: Duration = Duration::from_secs(5);
+
+/// One Node to check, as compiled, with the inputs it runs on.
+pub struct Subject {
+    pub root: Arc<TestRoot>,
+    pub node: DagNode,
+    pub inputs: Values,
+    /// The same Node compiled in another project, so with the same key.
+    pub twin: DagNode,
+}
+
+impl Subject {
+    /// A harness over the root's `Services`, with a blob folder of its own.
+    fn harness(&self) -> (NodeHarness, TempDir) {
+        let blobs = tempfile::tempdir().expect("temporary blob folder");
+        let harness =
+            NodeHarness::new(self.root.engine.services(), blobs.path()).expect("a Node harness");
+        (harness, blobs)
+    }
+}
+
+fn the_same_key_gives_the_same_output(subject: Subject) {
+    assert_eq!(
+        subject.node.key, subject.twin.key,
+        "the twin has the same key"
+    );
+    let ((first, _a), (second, _b)) = (subject.harness(), subject.harness());
+    let never = AtomicBool::new(false);
+
+    // Side by side, so slow Jobs don't add up.
+    let (once, again) = std::thread::scope(|scope| {
+        let once = scope.spawn(|| first.execute(&subject.node, &subject.inputs, &never));
+        let again = second.execute(&subject.twin, &subject.inputs, &never);
+        (once.join().unwrap(), again)
+    });
+
+    let once = once.expect("the Node executes");
+    assert_eq!(Ok(once), again);
+}
+
+fn a_cancelled_node_does_not_execute(subject: Subject) {
+    let (harness, _blobs) = subject.harness();
+    let cancelled = AtomicBool::new(true);
+
+    let result = harness.execute(&subject.node, &subject.inputs, &cancelled);
+
+    assert_eq!(result, Err(ExecError::Cancelled));
+}
+
+fn cancelling_a_running_node_stops_it_promptly(subject: Subject) {
+    let (harness, _blobs) = subject.harness();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let canceller = {
+        let cancel = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            cancel.store(true, Ordering::SeqCst);
+            Instant::now()
+        })
+    };
+
+    let result = harness.execute(&subject.node, &subject.inputs, &cancel);
+
+    let returned = Instant::now();
+    let cancelled_at = canceller.join().unwrap();
+    match result {
+        // An executor may finish before the cancel arrives.
+        Ok(_) => assert!(returned <= cancelled_at + Duration::from_millis(50)),
+        Err(error) => {
+            assert_eq!(error, ExecError::Cancelled);
+            let late = returned.saturating_duration_since(cancelled_at);
+            assert!(
+                late < Duration::from_secs(1),
+                "stopped {late:?} after cancel"
+            );
+        }
+    }
+}
+
+macro_rules! contract_suite {
+    ($($name:ident => $subject:expr;)*) => {
+        $(mod $name {
+            use super::*;
+
+            #[test]
+            fn the_same_key_gives_the_same_output() {
+                super::the_same_key_gives_the_same_output($subject);
+            }
+
+            #[test]
+            fn a_cancelled_node_does_not_execute() {
+                super::a_cancelled_node_does_not_execute($subject);
+            }
+
+            #[test]
+            fn cancelling_a_running_node_stops_it_promptly() {
+                super::cancelling_a_running_node_stops_it_promptly($subject);
+            }
+        })*
+    };
+}
+
+/// The prompt-to-video graph in a new project of `root`, compiled.
+fn compiled(root: &TestRoot, name: &str) -> (ExecutionDag, NodeId, NodeId) {
+    let (project, _, _) = root.create(name, "");
+    let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+    let add = |project: ProjectId, node_type: &str, params: BTreeMap<String, ParamValue>| match root
+        .send(Command::AddNode {
+            project,
+            shot,
+            node_type: NodeTypeId::new(node_type),
+            params,
+        })
+        .unwrap()
+    {
+        Reply::NodeAdded { node, .. } => node,
+        other => panic!("expected NodeAdded, got {other:?}"),
+    };
+    let text = ParamValue::Text("A lighthouse at dusk".to_owned());
+    let prompt = add(
+        project,
+        "prompt",
+        BTreeMap::from([("text".to_owned(), text)]),
+    );
+    let half_second = ParamValue::Rational(Rational::new(1, 2).unwrap());
+    let video = add(
+        project,
+        "text_to_video",
+        BTreeMap::from([("duration".to_owned(), half_second)]),
+    );
+    root.apply(Command::Connect {
+        project,
+        shot,
+        from: PortRef::new(prompt, "text"),
+        to: PortRef::new(video, "prompt"),
+    })
+    .unwrap();
+    let Reply::Compiled { dag } = root.send(Command::Compile { project, shot }).unwrap() else {
+        panic!("expected Compiled");
+    };
+    (dag, prompt, video)
+}
+
+/// The Node `node_of` picks from the compiled graph, and its twin from a
+/// second project.
+fn subject(node_of: fn(NodeId, NodeId) -> NodeId, inputs: Values) -> Subject {
+    let root = Arc::new(TestRoot::with_config(|config| {
+        config.providers.test_provider.latency = JOB_LATENCY;
+    }));
+    let pick = |(dag, prompt, video): (ExecutionDag, NodeId, NodeId)| {
+        let id = node_of(prompt, video);
+        dag.nodes.into_iter().find(|n| n.id == id).unwrap()
+    };
+    let node = pick(compiled(&root, "Pilot"));
+    let twin = pick(compiled(&root, "Sequel"));
+    Subject {
+        root,
+        node,
+        inputs,
+        twin,
+    }
+}
+
+fn prompt() -> Subject {
+    subject(|prompt, _| prompt, Values::new())
+}
+
+fn text_to_video() -> Subject {
+    let prompt = Value::Text("A lighthouse at dusk".to_owned());
+    subject(
+        |_, video| video,
+        Values::from([("prompt".to_owned(), prompt)]),
+    )
+}
+
+contract_suite! {
+    prompt_node => prompt();
+    text_to_video_node => text_to_video();
+}

@@ -38,6 +38,10 @@
       "pattern": "^[0-9a-f]{64}$",
       "type": "string"
     },
+    "CacheKey": {
+      "$ref": "#/$defs/BlobHash",
+      "description": "A Node output's content address (ADR-0006): a BLAKE3 hash over the\nNode's type and version, params, seed, routed Endpoint and its model\nhash, and the keys of the outputs that feed it. Equal keys mean equal\ninputs, so an output already made under a key can be reused."
+    },
     "Capability": {
       "description": "A kind of generation or analysis a Node asks for, independent of which\nModel fulfils it. Adding one is an additive change to core (ADR-0019).",
       "enum": [
@@ -567,6 +571,10 @@
           },
           "type": "array"
         },
+        "key": {
+          "$ref": "#/$defs/CacheKey",
+          "description": "Its outputs' content address."
+        },
         "node_type": {
           "$ref": "#/$defs/NodeTypeId"
         },
@@ -581,6 +589,12 @@
           "description": "Every param the Node runs with: those set on it, its type's defaults\nfor the rest, and for a generation Node the frame size and Edit Rate.",
           "type": "object"
         },
+        "seed": {
+          "description": "The Node's seed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
         "version": {
           "$ref": "#/$defs/NodeVersion",
           "description": "The Node type's version at compile."
@@ -591,8 +605,10 @@
         "node_type",
         "version",
         "params",
+        "seed",
         "inputs",
-        "output"
+        "output",
+        "key"
       ],
       "type": "object"
     },
@@ -1067,6 +1083,27 @@
           "type": "object"
         },
         {
+          "description": "The Shot has no Take with this id.",
+          "properties": {
+            "error": {
+              "const": "take_not_found",
+              "type": "string"
+            },
+            "shot": {
+              "$ref": "#/$defs/ShotId"
+            },
+            "take": {
+              "$ref": "#/$defs/TakeId"
+            }
+          },
+          "required": [
+            "error",
+            "shot",
+            "take"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Reading or writing the bundle failed.",
           "properties": {
             "error": {
@@ -1127,6 +1164,194 @@
             "project",
             "revision",
             "what"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Shot's selected Take changed, by a command, an undo or redo, or a\nRun's new Take. It follows the `changed` event of the same change.",
+          "properties": {
+            "event": {
+              "const": "take_selected",
+              "type": "string"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "shot": {
+              "$ref": "#/$defs/ShotId"
+            },
+            "take": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TakeId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "shot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Run of `shot` started. What it costs if nothing is cached.",
+          "properties": {
+            "est_cost_usd": {
+              "format": "float",
+              "type": "number"
+            },
+            "event": {
+              "const": "run_started",
+              "type": "string"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            },
+            "shot": {
+              "$ref": "#/$defs/ShotId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "run",
+            "shot",
+            "est_cost_usd"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Node submitted a Job to `endpoint`.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "event": {
+              "const": "job_submitted",
+              "type": "string"
+            },
+            "job": {
+              "$ref": "#/$defs/JobId"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "run",
+            "node",
+            "endpoint",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Node is `progress` of the way through, from 0 to 1.",
+          "properties": {
+            "event": {
+              "const": "node_progress",
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "progress": {
+              "format": "float",
+              "type": "number"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "run",
+            "node",
+            "progress"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Node is done, one way or another.",
+          "properties": {
+            "event": {
+              "const": "node_finished",
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "outcome": {
+              "$ref": "#/$defs/NodeOutcome"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "run",
+            "node",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Run is over. A Run that completed its Output Nodes yielded\n`take`, applied as its own change before this event.",
+          "properties": {
+            "event": {
+              "const": "run_finished",
+              "type": "string"
+            },
+            "outcome": {
+              "$ref": "#/$defs/RunOutcome"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            },
+            "take": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TakeId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "run",
+            "outcome"
           ],
           "type": "object"
         }
@@ -1210,6 +1435,10 @@
       ],
       "type": "object"
     },
+    "JobId": {
+      "description": "A Job's id, as the Provider that runs it assigned it.",
+      "type": "string"
+    },
     "MediaSpec": {
       "description": "What a probe found in a media file: its kind and the facts every consumer\nneeds before decoding it.",
       "oneOf": [
@@ -1247,28 +1476,38 @@
     },
     "Mutation": {
       "description": "The project mutation behind a `changed` event, named as its command's method.",
-      "enum": [
-        "set_script",
-        "create_scene",
-        "rename_scene",
-        "reorder_scene",
-        "delete_scene",
-        "create_shot",
-        "rename_shot",
-        "move_shot",
-        "delete_shot",
-        "add_node",
-        "remove_node",
-        "connect",
-        "disconnect",
-        "set_param",
-        "set_output_node",
-        "pin_endpoint",
-        "import_media",
-        "undo",
-        "redo"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "set_script",
+            "create_scene",
+            "rename_scene",
+            "reorder_scene",
+            "delete_scene",
+            "create_shot",
+            "rename_shot",
+            "move_shot",
+            "delete_shot",
+            "add_node",
+            "remove_node",
+            "connect",
+            "disconnect",
+            "set_param",
+            "set_output_node",
+            "pin_endpoint",
+            "import_media",
+            "select_take",
+            "undo",
+            "redo"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "add_take",
+          "description": "A Run's Take, applied by the engine rather than by a command. It\nis not undoable: undo reverts the client's own mutations.",
+          "type": "string"
+        }
+      ]
     },
     "Node": {
       "description": "One operation in a Node Graph.",
@@ -1301,6 +1540,12 @@
             }
           ],
           "description": "The Endpoint this Node is pinned to, which Routing then always chooses."
+        },
+        "seed": {
+          "description": "The seed a generation Node asks its Endpoint for. It is part of the\ncache key, so only changing it gets a new result (ADR-0006).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -1338,6 +1583,54 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "NodeOutcome": {
+      "description": "How one Node of a Run ended.",
+      "oneOf": [
+        {
+          "description": "Its executor ran and produced its outputs.",
+          "properties": {
+            "outcome": {
+              "const": "executed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its executor failed for `reason`.",
+          "properties": {
+            "outcome": {
+              "const": "failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Node it depends on failed, so it never ran.",
+          "properties": {
+            "outcome": {
+              "const": "skipped",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "NodeTypeId": {
       "description": "A Node type's id, such as `prompt` or `text_to_video`.",
@@ -1789,6 +2082,53 @@
           "required": [
             "reply",
             "dag"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Shot's Takes, oldest first.",
+          "properties": {
+            "reply": {
+              "const": "takes",
+              "type": "string"
+            },
+            "selected": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TakeId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "takes": {
+              "items": {
+                "$ref": "#/$defs/Take"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "reply",
+            "takes"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Run started; its events follow.",
+          "properties": {
+            "reply": {
+              "const": "run_started",
+              "type": "string"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            }
+          },
+          "required": [
+            "reply",
+            "run"
           ],
           "type": "object"
         }
@@ -2522,6 +2862,39 @@
           "type": "object"
         },
         {
+          "description": "Makes `take`, one of the Shot's Takes, its selected Take.",
+          "properties": {
+            "method": {
+              "const": "select_take",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                },
+                "take": {
+                  "$ref": "#/$defs/TakeId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "take"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Reverts the session's latest mutation that is not already undone.",
           "properties": {
             "method": {
@@ -2624,6 +2997,64 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "description": "The Shot's Takes, oldest first, and which one is selected.",
+          "properties": {
+            "method": {
+              "const": "list_takes",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Compiles the Shot's Node Graph as of now and Runs it. Its events\nfollow, from `run_started` to `run_finished`; a Run that completes\nthe Output Nodes yields a Take, which becomes the selected Take.",
+          "properties": {
+            "method": {
+              "const": "run",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -2653,6 +3084,47 @@
           "const": "full",
           "description": "Projects, Jobs and content exchange.",
           "type": "string"
+        }
+      ]
+    },
+    "RunId": {
+      "description": "A Run's id, unique within the engine session.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "RunOutcome": {
+      "description": "How a Run ended.",
+      "oneOf": [
+        {
+          "description": "Every Node executed.",
+          "properties": {
+            "outcome": {
+              "const": "succeeded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Something failed, for `reason`; the Run yielded no Take.",
+          "properties": {
+            "outcome": {
+              "const": "failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome",
+            "reason"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2697,6 +3169,24 @@
         },
         "name": {
           "type": "string"
+        },
+        "selected_take": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TakeId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Take Clips of this Shot follow, if it has any."
+        },
+        "takes": {
+          "description": "Every Take the Shot's Runs yielded, oldest first.",
+          "items": {
+            "$ref": "#/$defs/Take"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -2748,6 +3238,60 @@
       "required": [
         "scenes",
         "unplaced"
+      ],
+      "type": "object"
+    },
+    "Take": {
+      "description": "One generated result of a Shot: the Assets one Run produced, and how.",
+      "properties": {
+        "compiled_at": {
+          "$ref": "#/$defs/Revision",
+          "description": "The project revision whose Node Graph the Run compiled."
+        },
+        "id": {
+          "$ref": "#/$defs/TakeId"
+        },
+        "outputs": {
+          "description": "The media of each Output Node, in the Execution DAG's order.",
+          "items": {
+            "$ref": "#/$defs/TakeOutput"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "compiled_at",
+        "outputs"
+      ],
+      "type": "object"
+    },
+    "TakeId": {
+      "description": "A Take's id within its project. Like Asset ids, never reused.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "TakeOutput": {
+      "description": "One Output Node's media in a Take.",
+      "properties": {
+        "asset": {
+          "$ref": "#/$defs/AssetId",
+          "description": "The Asset holding the media."
+        },
+        "key": {
+          "$ref": "#/$defs/CacheKey",
+          "description": "The Node's cache key in that Run, which says how it was produced."
+        },
+        "node": {
+          "$ref": "#/$defs/NodeId",
+          "description": "The Output Node that produced it."
+        }
+      },
+      "required": [
+        "node",
+        "key",
+        "asset"
       ],
       "type": "object"
     },

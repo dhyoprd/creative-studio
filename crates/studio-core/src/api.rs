@@ -13,10 +13,13 @@ use crate::asset::AssetId;
 use crate::compile::ExecutionDag;
 use crate::error::Error;
 use crate::graph::{NodeId, ParamValue, PortRef};
+use crate::jobs::JobId;
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::node_types::NodeTypeId;
 use crate::providers::EndpointId;
+use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
+use crate::take::{Take, TakeId};
 
 /// One request: a command plus, optionally, the revision its client expects
 /// the target project to be at. A mismatch is refused with
@@ -194,6 +197,12 @@ pub enum Command {
         project: ProjectId,
         path: PathBuf,
     },
+    /// Makes `take`, one of the Shot's Takes, its selected Take.
+    SelectTake {
+        project: ProjectId,
+        shot: ShotId,
+        take: TakeId,
+    },
     /// Reverts the session's latest mutation that is not already undone.
     Undo {
         project: ProjectId,
@@ -212,6 +221,20 @@ pub enum Command {
     /// execute: each Node's routed Endpoint and the Run's estimated cost.
     /// Runs nothing.
     Compile {
+        project: ProjectId,
+        shot: ShotId,
+    },
+    /// The Shot's Takes, oldest first, and which one is selected.
+    ListTakes {
+        project: ProjectId,
+        shot: ShotId,
+    },
+
+    // Work commands: they start async work and return its id.
+    /// Compiles the Shot's Node Graph as of now and Runs it. Its events
+    /// follow, from `run_started` to `run_finished`; a Run that completes
+    /// the Output Nodes yields a Take, which becomes the selected Take.
+    Run {
         project: ProjectId,
         shot: ShotId,
     },
@@ -264,6 +287,16 @@ pub enum Reply {
     Compiled {
         dag: ExecutionDag,
     },
+    /// A Shot's Takes, oldest first.
+    Takes {
+        takes: Vec<Take>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<TakeId>,
+    },
+    /// The Run started; its events follow.
+    RunStarted {
+        run: RunId,
+    },
 }
 
 /// One entry of `list_open_projects`.
@@ -283,7 +316,7 @@ pub struct Snapshot {
 }
 
 /// A notification to subscribers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     /// A mutation was applied and the project is now at `revision`.
@@ -292,6 +325,98 @@ pub enum Event {
         revision: Revision,
         what: Mutation,
     },
+    /// A Shot's selected Take changed, by a command, an undo or redo, or a
+    /// Run's new Take. It follows the `changed` event of the same change.
+    TakeSelected {
+        project: ProjectId,
+        shot: ShotId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        take: Option<TakeId>,
+    },
+    /// A Run of `shot` started. What it costs if nothing is cached.
+    RunStarted {
+        project: ProjectId,
+        run: RunId,
+        shot: ShotId,
+        est_cost_usd: f32,
+    },
+    /// A Node submitted a Job to `endpoint`.
+    JobSubmitted {
+        project: ProjectId,
+        run: RunId,
+        node: NodeId,
+        endpoint: EndpointId,
+        job: JobId,
+    },
+    /// A Node is `progress` of the way through, from 0 to 1.
+    NodeProgress {
+        project: ProjectId,
+        run: RunId,
+        node: NodeId,
+        progress: f32,
+    },
+    /// A Node is done, one way or another.
+    NodeFinished {
+        project: ProjectId,
+        run: RunId,
+        node: NodeId,
+        outcome: NodeOutcome,
+    },
+    /// The Run is over. A Run that completed its Output Nodes yielded
+    /// `take`, applied as its own change before this event.
+    RunFinished {
+        project: ProjectId,
+        run: RunId,
+        outcome: RunOutcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        take: Option<TakeId>,
+    },
+}
+
+impl Event {
+    /// The project the event is about.
+    pub fn project(&self) -> ProjectId {
+        match self {
+            Event::Changed { project, .. }
+            | Event::TakeSelected { project, .. }
+            | Event::RunStarted { project, .. }
+            | Event::JobSubmitted { project, .. }
+            | Event::NodeProgress { project, .. }
+            | Event::NodeFinished { project, .. }
+            | Event::RunFinished { project, .. } => *project,
+        }
+    }
+
+    /// The revision a `changed` event brought the project to. Other events
+    /// carry none.
+    pub fn revision(&self) -> Option<Revision> {
+        match self {
+            Event::Changed { revision, .. } => Some(*revision),
+            _ => None,
+        }
+    }
+}
+
+/// How one Node of a Run ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum NodeOutcome {
+    /// Its executor ran and produced its outputs.
+    Executed,
+    /// Its executor failed for `reason`.
+    Failed { reason: String },
+    /// A Node it depends on failed, so it never ran.
+    Skipped,
+}
+
+/// How a Run ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum RunOutcome {
+    /// Every Node executed.
+    Succeeded,
+    /// Something failed, for `reason`; the Run yielded no Take.
+    Failed { reason: String },
 }
 
 /// The project mutation behind a `changed` event, named as its command's method.
@@ -316,6 +441,10 @@ pub enum Mutation {
     SetOutputNode,
     PinEndpoint,
     ImportMedia,
+    SelectTake,
+    /// A Run's Take, applied by the engine rather than by a command. It
+    /// is not undoable: undo reverts the client's own mutations.
+    AddTake,
     Undo,
     Redo,
 }

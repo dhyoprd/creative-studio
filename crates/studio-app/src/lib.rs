@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use studio_media::{Decoding, Reader, Writer};
 
-use studio_core::{Engine, ProviderRegistry, Services};
+use studio_core::{Engine, ProviderRegistry, Services, Workers};
 
 /// Builds the engine's `Services` from engine implementations of the core
 /// traits: the M1 Node types, every Provider `studio-ml` offers, and
@@ -33,6 +33,7 @@ pub fn build_services(config: &AppConfig) -> std::io::Result<Services> {
         // M1 decodes in software only (ADR-0013).
         media_reader: Arc::new(Reader::new(Decoding::Software)),
         media_writer: Arc::new(Writer::new()),
+        workers: Workers::default(),
     })
 }
 

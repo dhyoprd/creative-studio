@@ -19,6 +19,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
+# The Job layer's runtime: Provider Jobs are async (ADR-0019).
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "time"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

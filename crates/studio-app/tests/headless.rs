@@ -10,9 +10,11 @@ use common::headless::{Client, Headless};
 use serde_json::json;
 use studio_core::api::{
     Command, ConnectionCommand, ConnectionReply, Event, Mutation, ProtocolVersion, Reply, Request,
-    Role,
+    Role, RunOutcome,
 };
-use studio_core::{EditRate, Error, Format, ProjectId, Revision};
+use studio_core::{
+    EditRate, Error, Format, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId, Rational, Revision,
+};
 use tungstenite::Message;
 use tungstenite::protocol::frame::coding::CloseCode;
 
@@ -304,6 +306,101 @@ fn a_subscriber_gets_its_projects_events_as_notifications() {
             project: ProjectId(99)
         })
     );
+}
+
+#[test]
+fn a_subscriber_follows_a_run_to_its_take() {
+    let engine = Headless::start();
+    let mut client = engine.client();
+    let project = create(&mut client, &engine, "Pilot");
+    let mut send = |command: Command| client.request(Request::new(command)).unwrap();
+    let Reply::ShotCreated { shot, .. } = send(Command::CreateShot {
+        project,
+        name: "Lighthouse".to_owned(),
+        scene: None,
+        index: None,
+    }) else {
+        panic!("expected ShotCreated");
+    };
+    let mut add = |node_type: &str, param: &str, value: ParamValue| -> NodeId {
+        match send(Command::AddNode {
+            project,
+            shot,
+            node_type: NodeTypeId::new(node_type),
+            params: [(param.to_owned(), value)].into(),
+        }) {
+            Reply::NodeAdded { node, .. } => node,
+            other => panic!("expected NodeAdded, got {other:?}"),
+        }
+    };
+    let prompt = add(
+        "prompt",
+        "text",
+        ParamValue::Text("A lighthouse".to_owned()),
+    );
+    let half_second = ParamValue::Rational(Rational::new(1, 2).unwrap());
+    let video = add("text_to_video", "duration", half_second);
+    for command in [
+        Command::Connect {
+            project,
+            shot,
+            from: PortRef::new(prompt, "text"),
+            to: PortRef::new(video, "prompt"),
+        },
+        Command::SetOutputNode {
+            project,
+            shot,
+            node: video,
+            output: true,
+        },
+    ] {
+        client.request(Request::new(command)).unwrap();
+    }
+    client
+        .connection(ConnectionCommand::Subscribe { project })
+        .unwrap();
+
+    let Ok(Reply::RunStarted { run }) =
+        client.request(Request::new(Command::Run { project, shot }))
+    else {
+        panic!("expected RunStarted");
+    };
+
+    let mut events = Vec::new();
+    loop {
+        let event = client.next_event();
+        let done = matches!(&event, Event::RunFinished { run: r, .. } if *r == run);
+        events.push(event);
+        if done {
+            break;
+        }
+    }
+    assert!(matches!(events[0], Event::RunStarted { run: r, .. } if r == run));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::JobSubmitted { node, .. } if *node == video))
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::Changed {
+            what: Mutation::AddTake,
+            ..
+        }
+    )));
+    let Some(Event::RunFinished {
+        outcome: RunOutcome::Succeeded,
+        take: Some(take),
+        ..
+    }) = events.last()
+    else {
+        panic!("expected a Run that yielded a Take, got {events:?}");
+    };
+    assert!(events.contains(&Event::TakeSelected {
+        project,
+        shot,
+        take: Some(*take),
+    }));
 }
 
 #[test]

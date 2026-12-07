@@ -29,8 +29,25 @@ impl TestRoot {
     /// A fresh composition root over an existing bundle directory, as after
     /// an engine restart. The cache directory is new.
     pub fn with_bundles(bundles: TempDir) -> Self {
+        Self::configured(bundles, |_| {})
+    }
+
+    /// A fresh root whose test Provider reports `steps` progress polls
+    /// before each Job finishes.
+    pub fn with_provider_steps(steps: u32) -> Self {
+        Self::with_config(|config| config.providers.test_provider.progress_steps = steps)
+    }
+
+    /// A fresh root composed from the default config as `configure` changes it.
+    pub fn with_config(configure: impl FnOnce(&mut AppConfig)) -> Self {
+        let bundles = tempfile::tempdir().expect("temporary bundle directory");
+        Self::configured(bundles, configure)
+    }
+
+    fn configured(bundles: TempDir, configure: impl FnOnce(&mut AppConfig)) -> Self {
         let cache = tempfile::tempdir().expect("temporary cache directory");
-        let config = AppConfig::new(cache.path().join("cache"));
+        let mut config = AppConfig::new(cache.path().join("cache"));
+        configure(&mut config);
         let engine = studio_app::compose(&config).expect("compose");
         Self {
             engine,

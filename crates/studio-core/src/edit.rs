@@ -8,10 +8,12 @@ use crate::api::Mutation;
 use crate::asset::{Asset, AssetId, Ingested};
 use crate::error::Error;
 use crate::graph::{Connection, Detached, Node, NodeId, ParamValue};
-use crate::model::{Project, State};
+use crate::model::{Project, Revision, State};
 use crate::node_types::NodeTypeId;
 use crate::providers::EndpointId;
+use crate::run::TakeMedia;
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Slot};
+use crate::take::{Take, TakeId, TakeOutput};
 
 /// A project mutation as a client asks for it.
 pub(crate) enum Change {
@@ -81,6 +83,17 @@ pub(crate) enum Change {
     },
     /// Adds media already ingested into the bundle's blobs as an Asset.
     ImportMedia(Ingested),
+    SelectTake {
+        shot: ShotId,
+        take: TakeId,
+    },
+    /// Adds a Run's Take, its media already ingested into the bundle's
+    /// blobs, and makes it the selected Take.
+    AddTake {
+        shot: ShotId,
+        compiled_at: Revision,
+        media: Vec<TakeMedia>,
+    },
 }
 
 /// An id a change handed out.
@@ -89,6 +102,7 @@ pub(crate) enum NewId {
     Shot(ShotId),
     Node(NodeId),
     Asset(AssetId),
+    Take(TakeId),
 }
 
 impl Change {
@@ -112,6 +126,8 @@ impl Change {
             Change::SetOutputNode { .. } => Mutation::SetOutputNode,
             Change::PinEndpoint { .. } => Mutation::PinEndpoint,
             Change::ImportMedia(_) => Mutation::ImportMedia,
+            Change::SelectTake { .. } => Mutation::SelectTake,
+            Change::AddTake { .. } => Mutation::AddTake,
         }
     }
 
@@ -204,6 +220,44 @@ impl Change {
                 };
                 (Edit::InsertAsset { asset }, Some(NewId::Asset(id)))
             }
+            Change::SelectTake { shot, take } => (
+                Edit::SelectTake {
+                    shot,
+                    take: Some(take),
+                },
+                None,
+            ),
+            Change::AddTake {
+                shot,
+                compiled_at,
+                media,
+            } => {
+                let id = state.next_ids.take();
+                let mut assets = Vec::new();
+                let mut outputs = Vec::new();
+                for TakeMedia { node, key, media } in media {
+                    let asset = state.next_ids.asset();
+                    assets.push(Asset {
+                        id: asset,
+                        name: format!("Shot {shot} Take {id} Node {node}"),
+                        blob: media.blob,
+                        spec: media.spec,
+                    });
+                    outputs.push(TakeOutput { node, key, asset });
+                }
+                let take = Take {
+                    id,
+                    compiled_at,
+                    outputs,
+                };
+                let edit = Edit::InsertTake {
+                    shot,
+                    take,
+                    assets,
+                    select: Some(id),
+                };
+                (edit, Some(NewId::Take(id)))
+            }
         })
     }
 }
@@ -282,6 +336,25 @@ pub(crate) enum Edit {
     },
     RemoveAsset {
         asset: AssetId,
+    },
+    SelectTake {
+        shot: ShotId,
+        take: Option<TakeId>,
+    },
+    /// Appends a Take to its Shot, with the Assets holding its media, and
+    /// makes `select` the Shot's selected Take.
+    InsertTake {
+        shot: ShotId,
+        take: Take,
+        assets: Vec<Asset>,
+        select: Option<TakeId>,
+    },
+    /// Removes a Shot's newest Take and its Assets, and makes `select` the
+    /// Shot's selected Take.
+    RemoveTake {
+        shot: ShotId,
+        take: TakeId,
+        select: Option<TakeId>,
     },
 }
 
@@ -399,28 +472,98 @@ impl Edit {
             },
             Edit::InsertAsset { asset } => {
                 let id = asset.id;
-                let assets = &mut project.assets;
-                let index = assets.partition_point(|a| a.id < id);
-                if assets.get(index).is_some_and(|a| a.id == id) {
-                    return Err(Error::Internal {
-                        message: format!("Asset {id} already exists"),
-                    });
-                }
-                assets.insert(index, asset);
+                insert_asset(&mut project.assets, asset)?;
                 Edit::RemoveAsset { asset: id }
             }
-            Edit::RemoveAsset { asset } => {
-                let assets = &mut project.assets;
-                let index = assets
-                    .iter()
-                    .position(|a| a.id == asset)
-                    .ok_or(Error::Internal {
-                        message: format!("Asset {asset} does not exist"),
-                    })?;
-                Edit::InsertAsset {
-                    asset: assets.remove(index),
+            Edit::RemoveAsset { asset } => Edit::InsertAsset {
+                asset: remove_asset(&mut project.assets, asset)?,
+            },
+            Edit::SelectTake { shot, take } => {
+                let shot_ = storyboard.shot_mut(shot)?;
+                if let Some(take) = take
+                    && !shot_.takes.iter().any(|t| t.id == take)
+                {
+                    return Err(Error::TakeNotFound { shot, take });
+                }
+                Edit::SelectTake {
+                    shot,
+                    take: std::mem::replace(&mut shot_.selected_take, take),
+                }
+            }
+            Edit::InsertTake {
+                shot,
+                take,
+                assets,
+                select,
+            } => {
+                let target = storyboard.shot_mut(shot)?;
+                let id = take.id;
+                if target.takes.iter().any(|t| t.id == id) {
+                    return Err(Error::Internal {
+                        message: format!("Take {id} already exists"),
+                    });
+                }
+                // Check every Asset first, so a failure changes nothing.
+                for asset in &assets {
+                    if project.assets.iter().any(|a| a.id == asset.id) {
+                        return Err(Error::Internal {
+                            message: format!("Asset {} already exists", asset.id),
+                        });
+                    }
+                }
+                target.takes.push(take);
+                let previous = std::mem::replace(&mut target.selected_take, select);
+                for asset in assets {
+                    insert_asset(&mut project.assets, asset)?;
+                }
+                Edit::RemoveTake {
+                    shot,
+                    take: id,
+                    select: previous,
+                }
+            }
+            Edit::RemoveTake { shot, take, select } => {
+                let target = storyboard.shot_mut(shot)?;
+                if target.takes.last().map(|t| t.id) != Some(take) {
+                    return Err(Error::Internal {
+                        message: format!("Take {take} is not Shot {shot}'s newest"),
+                    });
+                }
+                let take = target.takes.pop().expect("checked above");
+                let previous = std::mem::replace(&mut target.selected_take, select);
+                let mut assets = Vec::new();
+                for output in &take.outputs {
+                    assets.push(remove_asset(&mut project.assets, output.asset)?);
+                }
+                Edit::InsertTake {
+                    shot,
+                    take,
+                    assets,
+                    select: previous,
                 }
             }
         })
     }
+}
+
+/// Inserts `asset` in id order, refusing an id already in use.
+fn insert_asset(assets: &mut Vec<Asset>, asset: Asset) -> Result<(), Error> {
+    let index = assets.partition_point(|a| a.id < asset.id);
+    if assets.get(index).is_some_and(|a| a.id == asset.id) {
+        return Err(Error::Internal {
+            message: format!("Asset {} already exists", asset.id),
+        });
+    }
+    assets.insert(index, asset);
+    Ok(())
+}
+
+fn remove_asset(assets: &mut Vec<Asset>, asset: AssetId) -> Result<Asset, Error> {
+    let index = assets
+        .iter()
+        .position(|a| a.id == asset)
+        .ok_or(Error::Internal {
+            message: format!("Asset {asset} does not exist"),
+        })?;
+    Ok(assets.remove(index))
 }

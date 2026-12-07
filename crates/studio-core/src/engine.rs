@@ -13,9 +13,10 @@ use crate::error::Error;
 use crate::events::EventBus;
 use crate::graph::Connection;
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
+use crate::run::Runner;
 use crate::services::Services;
-use crate::storyboard::{Slot, Storyboard};
-use crate::writer::{ProjectOp, WriterHandle};
+use crate::storyboard::{ShotId, Slot, Storyboard};
+use crate::writer::{ProjectOp, WriterClient, WriterHandle};
 
 /// The studio engine: the open projects of one session and their writers.
 /// The in-process client of the Command/Event API; clones share one engine.
@@ -33,6 +34,8 @@ struct Inner {
     session: Mutex<()>,
     projects: Mutex<BTreeMap<ProjectId, OpenBundle>>,
     next_project: AtomicU64,
+    /// The Run machinery, made by the first Run.
+    runner: Mutex<Option<Arc<Runner>>>,
 }
 
 struct OpenBundle {
@@ -51,6 +54,7 @@ impl Engine {
                 session: Mutex::new(()),
                 projects: Mutex::new(BTreeMap::new()),
                 next_project: AtomicU64::new(1),
+                runner: Mutex::new(None),
             }),
         }
     }
@@ -244,7 +248,48 @@ impl Engine {
             Command::Undo { project } => self.to_writer(project, expect, ProjectOp::Undo),
             Command::Redo { project } => self.to_writer(project, expect, ProjectOp::Redo),
             Command::Snapshot { project } => self.to_writer(project, expect, ProjectOp::Snapshot),
+            Command::SelectTake {
+                project,
+                shot,
+                take,
+            } => self.change(project, expect, Change::SelectTake { shot, take }),
+            Command::ListTakes { project, shot } => {
+                self.to_writer(project, expect, ProjectOp::ListTakes(shot))
+            }
+            Command::Run { project, shot } => self.run(project, expect, shot),
         }
+    }
+
+    /// Compiles the Shot's Node Graph on its writer and starts a Run of it.
+    fn run(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        shot: ShotId,
+    ) -> Result<Reply, Error> {
+        let writer = self.writer(project)?;
+        let services = &self.inner.services;
+        let compiled = writer.request(
+            expect,
+            ProjectOp::Compile {
+                shot,
+                node_types: services.node_types.clone(),
+                providers: services.providers.clone(),
+            },
+        )?;
+        let Reply::Compiled { dag } = compiled else {
+            return Err(Error::Internal {
+                message: "compiling replied with something else".to_owned(),
+            });
+        };
+        let cannot_run = |error: std::io::Error| Error::Internal {
+            message: format!("cannot start the Run: {error}"),
+        };
+        let runner = self.inner.runner().map_err(cannot_run)?;
+        let run = runner
+            .start(project, dag, writer, self.inner.events.clone())
+            .map_err(cannot_run)?;
+        Ok(Reply::RunStarted { run })
     }
 
     /// Runs a session command under the session lock.
@@ -279,13 +324,15 @@ impl Engine {
         expect: Option<Revision>,
         op: ProjectOp,
     ) -> Result<Reply, Error> {
-        let writer = self
-            .inner
+        self.writer(project)?.request(expect, op)
+    }
+
+    fn writer(&self, project: ProjectId) -> Result<WriterClient, Error> {
+        self.inner
             .projects()
             .get(&project)
             .map(|open| open.writer.client())
-            .ok_or(Error::ProjectNotOpen { project })?;
-        writer.request(expect, op)
+            .ok_or(Error::ProjectNotOpen { project })
     }
 
     /// Closes every open project, applying the requests already sent to each.
@@ -311,6 +358,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Inner {
     fn projects(&self) -> MutexGuard<'_, BTreeMap<ProjectId, OpenBundle>> {
         lock(&self.projects)
+    }
+
+    /// The Run machinery, made on first use.
+    fn runner(&self) -> std::io::Result<Arc<Runner>> {
+        let mut runner = lock(&self.runner);
+        if let Some(runner) = &*runner {
+            return Ok(runner.clone());
+        }
+        let made = Arc::new(Runner::new(&self.services)?);
+        *runner = Some(made.clone());
+        Ok(made)
     }
 
     fn create(

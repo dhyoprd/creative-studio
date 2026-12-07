@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::graph::NodeGraph;
+use crate::take::{Take, TakeId};
 
 /// A Scene's id within its project. Ids are never reused, even after a
 /// delete, so a handle kept to a deleted Scene is refused rather than
@@ -62,6 +63,12 @@ pub struct Shot {
     pub id: ShotId,
     pub name: String,
     pub graph: NodeGraph,
+    /// Every Take the Shot's Runs yielded, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub takes: Vec<Take>,
+    /// The Take Clips of this Shot follow, if it has any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_take: Option<TakeId>,
 }
 
 impl Scene {
@@ -82,6 +89,8 @@ impl Shot {
             id,
             name,
             graph: NodeGraph::default(),
+            takes: Vec::new(),
+            selected_take: None,
         }
     }
 }
@@ -181,17 +190,26 @@ impl Storyboard {
 
     /// A Shot, wherever it is.
     pub fn shot(&self, shot: ShotId) -> Option<&Shot> {
-        self.scenes
-            .iter()
-            .flat_map(|scene| &scene.shots)
-            .chain(&self.unplaced)
-            .find(|s| s.id == shot)
+        self.shots().find(|s| s.id == shot)
     }
 
     /// A Shot's Node Graph, to edit.
     pub(crate) fn graph_mut(&mut self, shot: ShotId) -> Result<&mut NodeGraph, Error> {
+        Ok(&mut self.shot_mut(shot)?.graph)
+    }
+
+    /// A Shot, wherever it is, to edit.
+    pub(crate) fn shot_mut(&mut self, shot: ShotId) -> Result<&mut Shot, Error> {
         let (scene, index) = self.locate_shot(shot)?;
-        Ok(&mut self.shots_mut(scene)?[index].graph)
+        Ok(&mut self.shots_mut(scene)?[index])
+    }
+
+    /// Every Shot: the Scenes' in order, then the unplaced ones.
+    pub(crate) fn shots(&self) -> impl Iterator<Item = &Shot> {
+        self.scenes
+            .iter()
+            .flat_map(|scene| &scene.shots)
+            .chain(&self.unplaced)
     }
 
     fn scene_index(&self, scene: SceneId) -> Result<usize, Error> {

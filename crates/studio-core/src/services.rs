@@ -10,6 +10,7 @@ use crate::media::{
 };
 use crate::node_types::NodeRegistry;
 use crate::providers::ProviderRegistry;
+use crate::run::Workers;
 
 /// The engine's injected dependencies, built only by `studio-app`, whose
 /// binary and test composition root share one builder. Later M1 tickets add
@@ -27,6 +28,8 @@ pub struct Services {
     pub media_reader: Arc<dyn MediaReader>,
     /// Encodes media: `studio-media`'s writer (ADR-0015).
     pub media_writer: Arc<dyn MediaWriter>,
+    /// How many threads execute Nodes, and wait on Jobs, in Runs.
+    pub workers: Workers,
 }
 
 impl Services {
@@ -39,6 +42,7 @@ impl Services {
             providers: Arc::default(),
             media_reader: Arc::new(NoMedia),
             media_writer: Arc::new(NoMedia),
+            workers: Workers::default(),
         }
     }
 }
@@ -49,6 +53,7 @@ impl fmt::Debug for Services {
             .field("cache_dir", &self.cache_dir)
             .field("node_types", &self.node_types)
             .field("providers", &self.providers)
+            .field("workers", &self.workers)
             .finish_non_exhaustive()
     }
 }
