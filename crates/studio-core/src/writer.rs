@@ -9,11 +9,16 @@ use std::thread::JoinHandle;
 use crate::api::{Event, Mutation, Reply, Snapshot};
 use crate::asset;
 use crate::bundle::Bundle;
+use crate::compile::compile;
 use crate::edit::{Change, Edit, NewId};
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::media::MediaReader;
 use crate::model::{ProjectId, Revision, State};
+use crate::node_types::NodeRegistry;
+use crate::providers::ProviderRegistry;
+use crate::routing::RoutingPolicy;
+use crate::storyboard::ShotId;
 
 /// What a project's writer can be asked to do.
 pub(crate) enum ProjectOp {
@@ -25,6 +30,13 @@ pub(crate) enum ProjectOp {
     Undo,
     Redo,
     Snapshot,
+    /// Compiles a Shot's Node Graph as of the current revision, against the
+    /// registries current when the request was made.
+    Compile {
+        shot: ShotId,
+        node_types: Arc<NodeRegistry>,
+        providers: Arc<ProviderRegistry>,
+    },
 }
 
 struct Message {
@@ -152,6 +164,20 @@ impl Writer {
                     project: self.state.project.clone(),
                 },
             }),
+            ProjectOp::Compile {
+                shot,
+                node_types,
+                providers,
+            } => Ok(Reply::Compiled {
+                dag: compile(
+                    &self.state.project,
+                    shot,
+                    self.revision,
+                    &node_types,
+                    providers.endpoints(),
+                    &RoutingPolicy::default(),
+                )?,
+            }),
             ProjectOp::Change(change) => self.change(change),
             ProjectOp::ImportMedia(path) => {
                 let ingested = asset::ingest(self.bundle.blobs(), &*self.media, &path)?;
@@ -166,7 +192,7 @@ impl Writer {
     fn change(&mut self, change: Change) -> Result<Reply, Error> {
         let what = change.mutation();
         let mut next = self.state.clone();
-        let (edit, new_id) = change.into_edit(&mut next);
+        let (edit, new_id) = change.into_edit(&mut next)?;
         let inverse = self.commit(next, edit, what)?;
         self.history.record(inverse);
         let revision = self.revision;
@@ -174,6 +200,7 @@ impl Writer {
             None => Reply::Applied { revision },
             Some(NewId::Scene(scene)) => Reply::SceneCreated { revision, scene },
             Some(NewId::Shot(shot)) => Reply::ShotCreated { revision, shot },
+            Some(NewId::Node(node)) => Reply::NodeAdded { revision, node },
             Some(NewId::Asset(asset)) => Reply::AssetImported { revision, asset },
         })
     }

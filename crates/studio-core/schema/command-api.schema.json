@@ -38,6 +38,350 @@
       "pattern": "^[0-9a-f]{64}$",
       "type": "string"
     },
+    "Capability": {
+      "description": "A kind of generation or analysis a Node asks for, independent of which\nModel fulfils it. Adding one is an additive change to core (ADR-0019).",
+      "enum": [
+        "text_to_video"
+      ],
+      "type": "string"
+    },
+    "CompileError": {
+      "description": "One reason a Node Graph doesn't compile. Compile reports all of them at once.",
+      "oneOf": [
+        {
+          "description": "These Nodes feed each other in a cycle.",
+          "properties": {
+            "nodes": {
+              "items": {
+                "$ref": "#/$defs/NodeId"
+              },
+              "type": "array"
+            },
+            "problem": {
+              "const": "cycle",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "nodes"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No registered Node type has this id.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "node_type": {
+              "$ref": "#/$defs/NodeTypeId"
+            },
+            "problem": {
+              "const": "unknown_node_type",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "node_type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A connection feeds an input the Node's type doesn't have.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "port": {
+              "type": "string"
+            },
+            "problem": {
+              "const": "unknown_input",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "port"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A connection comes from an output the Node's type doesn't have.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "port": {
+              "type": "string"
+            },
+            "problem": {
+              "const": "unknown_output",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "port"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An input has no connection.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "port": {
+              "type": "string"
+            },
+            "problem": {
+              "const": "unconnected_input",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "port"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A connection feeds an input from an output of another type.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/PortRef"
+            },
+            "from_type": {
+              "$ref": "#/$defs/PortType"
+            },
+            "problem": {
+              "const": "mistyped_connection",
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/PortRef"
+            },
+            "to_type": {
+              "$ref": "#/$defs/PortType"
+            }
+          },
+          "required": [
+            "problem",
+            "from",
+            "from_type",
+            "to",
+            "to_type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Node is marked as an Output Node, but its type outputs no media.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "output_node_not_media",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A param is set that the Node's type doesn't take.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "param": {
+              "type": "string"
+            },
+            "problem": {
+              "const": "unknown_param",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "param"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A param is set to a value of the wrong type.",
+          "properties": {
+            "actual": {
+              "$ref": "#/$defs/ParamKind"
+            },
+            "expected": {
+              "$ref": "#/$defs/ParamKind"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "param": {
+              "type": "string"
+            },
+            "problem": {
+              "const": "mistyped_param",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "param",
+            "expected",
+            "actual"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No registered Endpoint offers the Capability the Node asks for.",
+          "properties": {
+            "capability": {
+              "$ref": "#/$defs/Capability"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "no_eligible_endpoint",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "capability"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Node is pinned to an Endpoint that isn't registered, such as a retired one.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "unknown_endpoint",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "endpoint"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Node is pinned to an Endpoint that doesn't offer its Capability.",
+          "properties": {
+            "capability": {
+              "$ref": "#/$defs/Capability"
+            },
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "pin_lacks_capability",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "endpoint",
+            "capability"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Node is pinned, but its type asks for no Capability.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "pin_without_capability",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "endpoint"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Several Endpoints offer the Capability and nothing ranks them yet:\npin the Node to one.",
+          "properties": {
+            "capability": {
+              "$ref": "#/$defs/Capability"
+            },
+            "endpoints": {
+              "items": {
+                "$ref": "#/$defs/EndpointId"
+              },
+              "type": "array"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "ambiguous_routing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "capability",
+            "endpoints"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Connection": {
+      "description": "Feeds the input `to` from the output `from`. An input has at most one.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/PortRef"
+        },
+        "to": {
+          "$ref": "#/$defs/PortRef"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "ConnectionCommand": {
       "description": "The methods of one connection to a headless engine, as opposed to the\nengine's own [`Command`]s: they set the connection up and choose which\nevents it is sent. In process there is no handshake, and\n[`Engine::subscribe`](crate::Engine::subscribe) takes events directly.",
       "oneOf": [
@@ -181,6 +525,77 @@
         }
       ]
     },
+    "DagInput": {
+      "description": "One input of a [`DagNode`] and the upstream output feeding it.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/PortRef",
+          "description": "The upstream Node's output that feeds it."
+        },
+        "port": {
+          "description": "The input's name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "port",
+        "from"
+      ],
+      "type": "object"
+    },
+    "DagNode": {
+      "description": "One Node of an Execution DAG.",
+      "properties": {
+        "endpoint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EndpointDescriptor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Endpoint Routing chose, for a Node that asks for a Capability."
+        },
+        "id": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "inputs": {
+          "description": "Each input with the output that feeds it.",
+          "items": {
+            "$ref": "#/$defs/DagInput"
+          },
+          "type": "array"
+        },
+        "node_type": {
+          "$ref": "#/$defs/NodeTypeId"
+        },
+        "output": {
+          "description": "Whether this is an Output Node.",
+          "type": "boolean"
+        },
+        "params": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ParamValue"
+          },
+          "description": "Every param the Node runs with: those set on it, its type's defaults\nfor the rest, and for a generation Node the frame size and Edit Rate.",
+          "type": "object"
+        },
+        "version": {
+          "$ref": "#/$defs/NodeVersion",
+          "description": "The Node type's version at compile."
+        }
+      },
+      "required": [
+        "id",
+        "node_type",
+        "version",
+        "params",
+        "inputs",
+        "output"
+      ],
+      "type": "object"
+    },
     "EditRate": {
       "description": "The Timeline's fixed frame rate as an exact fraction, in lowest terms,\nsuch as 24/1 or 30000/1001.",
       "properties": {
@@ -200,6 +615,59 @@
         "den"
       ],
       "type": "object"
+    },
+    "EndpointDescriptor": {
+      "description": "One Model as served by one Provider: the thing a Job is routed to.",
+      "properties": {
+        "capabilities": {
+          "items": {
+            "$ref": "#/$defs/Capability"
+          },
+          "type": "array"
+        },
+        "est_cost_usd": {
+          "description": "The estimated cost of one Job, in US dollars.",
+          "format": "float",
+          "type": "number"
+        },
+        "id": {
+          "$ref": "#/$defs/EndpointId"
+        },
+        "local": {
+          "description": "Whether the Endpoint runs on this machine.",
+          "type": "boolean"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelId"
+        },
+        "model_hash": {
+          "description": "The weights hash or the Provider's model version. It is part of the\ncache key (ADR-0006).",
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/ProviderId"
+        },
+        "quality": {
+          "description": "The Model's quality from the curated table, not a Provider's own score.",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "provider",
+        "model",
+        "model_hash",
+        "capabilities",
+        "local",
+        "est_cost_usd",
+        "quality"
+      ],
+      "type": "object"
+    },
+    "EndpointId": {
+      "description": "An Endpoint's id: one Model on one Provider, such as `test/text-to-video`.",
+      "type": "string"
     },
     "Error": {
       "description": "Every way a request can fail. The variant name (the `error` tag on the\nwire) and [`Error::code`] are stable within a protocol major version:\nclients match on them, never on the message.",
@@ -474,6 +942,89 @@
           "type": "object"
         },
         {
+          "description": "The Shot's Node Graph has no Node with this id.",
+          "properties": {
+            "error": {
+              "const": "node_not_found",
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            }
+          },
+          "required": [
+            "error",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Shot's Node Graph has no such connection.",
+          "properties": {
+            "error": {
+              "const": "connection_not_found",
+              "type": "string"
+            },
+            "from": {
+              "$ref": "#/$defs/PortRef"
+            },
+            "to": {
+              "$ref": "#/$defs/PortRef"
+            }
+          },
+          "required": [
+            "error",
+            "from",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An input takes one connection, and this one already has it.",
+          "properties": {
+            "error": {
+              "const": "input_already_connected",
+              "type": "string"
+            },
+            "from": {
+              "$ref": "#/$defs/PortRef"
+            },
+            "input": {
+              "$ref": "#/$defs/PortRef"
+            }
+          },
+          "required": [
+            "error",
+            "input",
+            "from"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Shot's Node Graph does not compile, for every listed reason.",
+          "properties": {
+            "error": {
+              "const": "graph_invalid",
+              "type": "string"
+            },
+            "errors": {
+              "items": {
+                "$ref": "#/$defs/CompileError"
+              },
+              "type": "array"
+            },
+            "shot": {
+              "$ref": "#/$defs/ShotId"
+            }
+          },
+          "required": [
+            "error",
+            "shot",
+            "errors"
+          ],
+          "type": "object"
+        },
+        {
           "description": "`import_media` could not read the file: it is missing, a folder, or\nrefused. Nothing was imported.",
           "properties": {
             "error": {
@@ -581,6 +1132,38 @@
         }
       ]
     },
+    "ExecutionDag": {
+      "description": "The compiled form of one Shot's Node Graph at one revision.",
+      "properties": {
+        "est_cost_usd": {
+          "description": "What a Run of the whole DAG would cost, in US dollars, if nothing\nwere cached: the sum of its routed Endpoints' estimates.",
+          "format": "float",
+          "type": "number"
+        },
+        "nodes": {
+          "description": "Every Node, each after the Nodes it takes inputs from.",
+          "items": {
+            "$ref": "#/$defs/DagNode"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision",
+          "description": "The project revision the Node Graph was compiled at."
+        },
+        "shot": {
+          "$ref": "#/$defs/ShotId",
+          "description": "The Shot whose Node Graph this is."
+        }
+      },
+      "required": [
+        "shot",
+        "revision",
+        "nodes",
+        "est_cost_usd"
+      ],
+      "type": "object"
+    },
     "Format": {
       "description": "A frame size the Timeline is delivered in, such as 1080×1920 for vertical\n9:16. M1 has one, the primary Format, fixed at project creation.",
       "properties": {
@@ -658,6 +1241,10 @@
         }
       ]
     },
+    "ModelId": {
+      "description": "A Model's id, such as `wan-2.2`.",
+      "type": "string"
+    },
     "Mutation": {
       "description": "The project mutation behind a `changed` event, named as its command's method.",
       "enum": [
@@ -670,15 +1257,111 @@
         "rename_shot",
         "move_shot",
         "delete_shot",
+        "add_node",
+        "remove_node",
+        "connect",
+        "disconnect",
+        "set_param",
+        "set_output_node",
+        "pin_endpoint",
         "import_media",
         "undo",
         "redo"
       ],
       "type": "string"
     },
-    "NodeGraph": {
-      "description": "A Shot's or Cue's Node Graph. It is stored as one JSON document per owner,\nin exactly this serde form (ADR-0007). Nodes and their connections join\nit with Node Graph authoring; until then every graph is empty.",
+    "Node": {
+      "description": "One operation in a Node Graph.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "node_type": {
+          "$ref": "#/$defs/NodeTypeId",
+          "description": "The registered Node type this Node is one of."
+        },
+        "output": {
+          "description": "Whether this is an Output Node, whose media becomes the Take's Assets.",
+          "type": "boolean"
+        },
+        "params": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ParamValue"
+          },
+          "description": "The params set on this Node. Any other param has its type's default.",
+          "type": "object"
+        },
+        "pin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EndpointId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Endpoint this Node is pinned to, which Routing then always chooses."
+        }
+      },
+      "required": [
+        "id",
+        "node_type"
+      ],
       "type": "object"
+    },
+    "NodeGraph": {
+      "description": "A Shot's or Cue's Node Graph. It is stored as one JSON document per owner,\nin exactly this serde form (ADR-0007).",
+      "properties": {
+        "connections": {
+          "description": "Each feeds one Node's input from another Node's output.",
+          "items": {
+            "$ref": "#/$defs/Connection"
+          },
+          "type": "array"
+        },
+        "next_node": {
+          "$ref": "#/$defs/NodeId",
+          "description": "The id the next added Node gets."
+        },
+        "nodes": {
+          "description": "The Nodes, in the order they were added.",
+          "items": {
+            "$ref": "#/$defs/Node"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "NodeId": {
+      "description": "A Node's id within its Node Graph. Ids are never reused, even after a\ndelete, so a handle kept to a removed Node is refused rather than\nreaching a newer one.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "NodeTypeId": {
+      "description": "A Node type's id, such as `prompt` or `text_to_video`.",
+      "type": "string"
+    },
+    "NodeVersion": {
+      "description": "A Node type's version, part of every cache key (ADR-0006).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A built-in type, bumped whenever its outputs for the same inputs change.",
+          "properties": {
+            "native": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "native"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "OpenProject": {
       "description": "One entry of `list_open_projects`.",
@@ -699,6 +1382,132 @@
         "bundle"
       ],
       "type": "object"
+    },
+    "ParamKind": {
+      "description": "The type of a [`ParamValue`].",
+      "enum": [
+        "text",
+        "integer",
+        "bool",
+        "rational",
+        "frame_size",
+        "edit_rate"
+      ],
+      "type": "string"
+    },
+    "ParamValue": {
+      "description": "A param's value.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "integer": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "integer"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "bool": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "bool"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An exact number, such as a duration in seconds.",
+          "properties": {
+            "rational": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "rational"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "frame_size": {
+              "$ref": "#/$defs/Format"
+            }
+          },
+          "required": [
+            "frame_size"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "edit_rate": {
+              "$ref": "#/$defs/EditRate"
+            }
+          },
+          "required": [
+            "edit_rate"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PortRef": {
+      "description": "One port of one Node.",
+      "properties": {
+        "node": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "port": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "port"
+      ],
+      "type": "object"
+    },
+    "PortType": {
+      "description": "What flows along a connection. Media flows by reference (ADR-0015).",
+      "oneOf": [
+        {
+          "enum": [
+            "text",
+            "image",
+            "video",
+            "audio"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "frames",
+          "description": "An input that accepts Video or Image, lifted Frame by Frame.",
+          "type": "string"
+        }
+      ]
     },
     "Project": {
       "description": "A project's own data. More of the relational spine (Takes, Timeline)\njoins it in later M1 tickets.",
@@ -762,6 +1571,10 @@
         "minor"
       ],
       "type": "object"
+    },
+    "ProviderId": {
+      "description": "A Provider's id, such as `test` or `fal`.",
+      "type": "string"
     },
     "Rational": {
       "description": "An exact fraction, kept in lowest terms with a positive denominator, such\nas a time of 1001/30000 seconds or a frame rate of 30000/1001 per second.",
@@ -905,6 +1718,27 @@
           "type": "object"
         },
         {
+          "description": "`add_node` was applied; the project is now at `revision`.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "reply": {
+              "const": "node_added",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "reply",
+            "revision",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
           "description": "`import_media` was applied; the project is now at `revision`.",
           "properties": {
             "asset": {
@@ -938,6 +1772,23 @@
           "required": [
             "reply",
             "snapshot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Shot's Node Graph compiled.",
+          "properties": {
+            "dag": {
+              "$ref": "#/$defs/ExecutionDag"
+            },
+            "reply": {
+              "const": "compiled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "dag"
           ],
           "type": "object"
         }
@@ -1369,6 +2220,279 @@
           "type": "object"
         },
         {
+          "description": "Adds a Node of `node_type` to a Shot's Node Graph, with `params` set.\nWhether the type exists, and the params fit it, is for `compile` to say.",
+          "properties": {
+            "method": {
+              "const": "add_node",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "node_type": {
+                  "$ref": "#/$defs/NodeTypeId"
+                },
+                "params": {
+                  "additionalProperties": {
+                    "$ref": "#/$defs/ParamValue"
+                  },
+                  "type": "object"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "node_type"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Removes a Node together with its connections.",
+          "properties": {
+            "method": {
+              "const": "remove_node",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "node": {
+                  "$ref": "#/$defs/NodeId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "node"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Feeds the input `to` from the output `from`. An input takes one\nconnection; whether the ports exist and fit is for `compile` to say.",
+          "properties": {
+            "method": {
+              "const": "connect",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "from": {
+                  "$ref": "#/$defs/PortRef"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                },
+                "to": {
+                  "$ref": "#/$defs/PortRef"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "from",
+                "to"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Removes the connection from `from` to `to`.",
+          "properties": {
+            "method": {
+              "const": "disconnect",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "from": {
+                  "$ref": "#/$defs/PortRef"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                },
+                "to": {
+                  "$ref": "#/$defs/PortRef"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "from",
+                "to"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sets a Node's param or, without a `value`, returns it to its default.",
+          "properties": {
+            "method": {
+              "const": "set_param",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "node": {
+                  "$ref": "#/$defs/NodeId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                },
+                "value": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ParamValue"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "node",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Marks a Node as an Output Node, or with `output: false` unmarks it.",
+          "properties": {
+            "method": {
+              "const": "set_output_node",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "node": {
+                  "$ref": "#/$defs/NodeId"
+                },
+                "output": {
+                  "type": "boolean"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "node",
+                "output"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Pins a Node to an Endpoint, which Routing then always chooses, or\nwithout an `endpoint` unpins it.",
+          "properties": {
+            "method": {
+              "const": "pin_endpoint",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "endpoint": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/EndpointId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "node": {
+                  "$ref": "#/$defs/NodeId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "node"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Imports the image or video file at `path`, a path on the engine's\nmachine, as an Asset. Its bytes are copied byte-exact into the\nbundle, and an Asset holding the same bytes as another shares its\nblob (ADR-0007, ADR-0015).",
           "properties": {
             "method": {
@@ -1462,6 +2586,35 @@
               },
               "required": [
                 "project"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Compiles a Shot's Node Graph into the Execution DAG a Run would\nexecute: each Node's routed Endpoint and the Run's estimated cost.\nRuns nothing.",
+          "properties": {
+            "method": {
+              "const": "compile",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot"
               ],
               "type": "object"
             }

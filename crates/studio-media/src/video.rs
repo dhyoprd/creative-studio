@@ -60,7 +60,7 @@ impl Index {
         starts.sort_unstable();
         keys.sort_unstable();
         let origin = starts[0];
-        let frames = Rational::integer(starts.len() as i64);
+        let frames = Rational::whole(starts.len() as i64);
         let at = |ticks: i64| ticks_to_time(ticks - origin, time_base);
         let frame_rate = match input.frame_rate() {
             Some(rate) => rate,
@@ -69,9 +69,9 @@ impl Index {
             None => at(last_start)?
                 .recip()
                 .and_then(|per_second| {
-                    per_second.checked_mul(Rational::integer(starts.len() as i64 - 1))
+                    per_second.checked_mul(Rational::whole(starts.len() as i64 - 1))
                 })
-                .unwrap_or(Rational::integer(1)),
+                .unwrap_or(Rational::whole(1)),
         };
         let frame_time = frame_rate.recip().expect("a frame rate is positive");
         let end = if last_duration > 0 {
@@ -126,7 +126,7 @@ impl Index {
 }
 
 fn ticks_to_time(ticks: i64, time_base: Rational) -> Result<Rational, MediaError> {
-    Rational::integer(ticks)
+    Rational::whole(ticks)
         .checked_mul(time_base)
         .ok_or_else(|| unsupported("its timestamps overflow"))
 }

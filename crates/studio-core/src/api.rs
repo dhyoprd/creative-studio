@@ -2,6 +2,7 @@
 //! schema: they travel unserialized over channels in process and as JSON-RPC
 //! 2.0 over WebSocket, and [`json_schema`] generates the checked-in wire schema.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -9,8 +10,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::asset::AssetId;
+use crate::compile::ExecutionDag;
 use crate::error::Error;
+use crate::graph::{NodeId, ParamValue, PortRef};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
+use crate::node_types::NodeTypeId;
+use crate::providers::EndpointId;
 use crate::storyboard::{SceneId, ShotId};
 
 /// One request: a command plus, optionally, the revision its client expects
@@ -126,6 +131,61 @@ pub enum Command {
         project: ProjectId,
         shot: ShotId,
     },
+    /// Adds a Node of `node_type` to a Shot's Node Graph, with `params` set.
+    /// Whether the type exists, and the params fit it, is for `compile` to say.
+    AddNode {
+        project: ProjectId,
+        shot: ShotId,
+        node_type: NodeTypeId,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        params: BTreeMap<String, ParamValue>,
+    },
+    /// Removes a Node together with its connections.
+    RemoveNode {
+        project: ProjectId,
+        shot: ShotId,
+        node: NodeId,
+    },
+    /// Feeds the input `to` from the output `from`. An input takes one
+    /// connection; whether the ports exist and fit is for `compile` to say.
+    Connect {
+        project: ProjectId,
+        shot: ShotId,
+        from: PortRef,
+        to: PortRef,
+    },
+    /// Removes the connection from `from` to `to`.
+    Disconnect {
+        project: ProjectId,
+        shot: ShotId,
+        from: PortRef,
+        to: PortRef,
+    },
+    /// Sets a Node's param or, without a `value`, returns it to its default.
+    SetParam {
+        project: ProjectId,
+        shot: ShotId,
+        node: NodeId,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<ParamValue>,
+    },
+    /// Marks a Node as an Output Node, or with `output: false` unmarks it.
+    SetOutputNode {
+        project: ProjectId,
+        shot: ShotId,
+        node: NodeId,
+        output: bool,
+    },
+    /// Pins a Node to an Endpoint, which Routing then always chooses, or
+    /// without an `endpoint` unpins it.
+    PinEndpoint {
+        project: ProjectId,
+        shot: ShotId,
+        node: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<EndpointId>,
+    },
     /// Imports the image or video file at `path`, a path on the engine's
     /// machine, as an Asset. Its bytes are copied byte-exact into the
     /// bundle, and an Asset holding the same bytes as another shares its
@@ -147,6 +207,13 @@ pub enum Command {
     /// The project at its current revision.
     Snapshot {
         project: ProjectId,
+    },
+    /// Compiles a Shot's Node Graph into the Execution DAG a Run would
+    /// execute: each Node's routed Endpoint and the Run's estimated cost.
+    /// Runs nothing.
+    Compile {
+        project: ProjectId,
+        shot: ShotId,
     },
 }
 
@@ -180,6 +247,11 @@ pub enum Reply {
         revision: Revision,
         shot: ShotId,
     },
+    /// `add_node` was applied; the project is now at `revision`.
+    NodeAdded {
+        revision: Revision,
+        node: NodeId,
+    },
     /// `import_media` was applied; the project is now at `revision`.
     AssetImported {
         revision: Revision,
@@ -187,6 +259,10 @@ pub enum Reply {
     },
     Snapshot {
         snapshot: Snapshot,
+    },
+    /// The Shot's Node Graph compiled.
+    Compiled {
+        dag: ExecutionDag,
     },
 }
 
@@ -231,6 +307,14 @@ pub enum Mutation {
     RenameShot,
     MoveShot,
     DeleteShot,
+    // Node Graph mutations, each on one Shot's Node Graph.
+    AddNode,
+    RemoveNode,
+    Connect,
+    Disconnect,
+    SetParam,
+    SetOutputNode,
+    PinEndpoint,
     ImportMedia,
     Undo,
     Redo,

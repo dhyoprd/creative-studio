@@ -33,8 +33,8 @@ impl Rational {
             .expect("dividing by a common factor never grows a value"))
     }
 
-    /// A whole number.
-    pub fn integer(value: i64) -> Rational {
+    /// A whole number of seconds.
+    pub fn whole(value: i64) -> Rational {
         Rational { num: value, den: 1 }
     }
 
@@ -170,6 +170,15 @@ mod tests {
         assert_eq!(r(1, 3).checked_sub(r(1, 2)), Some(r(-1, 6)));
         assert_eq!(Rational::ZERO.recip(), None);
         assert_eq!(r(-2, 3).recip(), Some(r(-3, 2)));
+    }
+
+    #[test]
+    fn a_whole_number_is_over_one() {
+        assert_eq!(r(8, 2), Rational::whole(4));
+        assert_eq!(
+            (Rational::whole(-3).num(), Rational::whole(-3).den()),
+            (-3, 1)
+        );
     }
 
     #[test]

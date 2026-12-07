@@ -64,7 +64,7 @@ impl Counter {
             .frame_rate()
             .recip()
             .unwrap()
-            .checked_mul(Rational::integer(index as i64))
+            .checked_mul(Rational::whole(index as i64))
             .unwrap();
         if self.file.ends_with(".webm") {
             let ms = (exact.num() * 1000 + i64::from(exact.den()) / 2) / i64::from(exact.den());
@@ -79,7 +79,7 @@ impl Counter {
         self.frame_rate()
             .recip()
             .unwrap()
-            .checked_mul(Rational::integer(index as i64))
+            .checked_mul(Rational::whole(index as i64))
             .unwrap()
     }
 

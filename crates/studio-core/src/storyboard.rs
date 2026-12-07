@@ -179,6 +179,21 @@ impl Storyboard {
         })
     }
 
+    /// A Shot, wherever it is.
+    pub fn shot(&self, shot: ShotId) -> Option<&Shot> {
+        self.scenes
+            .iter()
+            .flat_map(|scene| &scene.shots)
+            .chain(&self.unplaced)
+            .find(|s| s.id == shot)
+    }
+
+    /// A Shot's Node Graph, to edit.
+    pub(crate) fn graph_mut(&mut self, shot: ShotId) -> Result<&mut NodeGraph, Error> {
+        let (scene, index) = self.locate_shot(shot)?;
+        Ok(&mut self.shots_mut(scene)?[index].graph)
+    }
+
     fn scene_index(&self, scene: SceneId) -> Result<usize, Error> {
         self.scenes
             .iter()

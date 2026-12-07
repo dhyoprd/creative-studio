@@ -174,7 +174,7 @@ fn a_file_that_cannot_be_read_or_is_not_media_imports_nothing() {
             reason: String::new()
         }
         .code(),
-        1501
+        1601
     );
 }
 

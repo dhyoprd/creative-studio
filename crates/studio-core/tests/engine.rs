@@ -1,35 +1,13 @@
 //! The engine's session and single-writer rules, through its public API.
 
 use std::path::Path;
-use std::sync::Arc;
 
 use studio_core::api::{Command, Reply, Request};
-use studio_core::{
-    EditRate, Engine, Error, Format, FrameRequest, FrameStream, MediaError, MediaReader, MediaSpec,
-    ProjectId, Revision, Services,
-};
+use studio_core::{EditRate, Engine, Error, Format, ProjectId, Revision, Services};
 use tempfile::TempDir;
 
-/// These tests never decode: a reader that supports nothing.
-struct NoMedia;
-
-impl MediaReader for NoMedia {
-    fn probe(&self, _: &Path) -> Result<MediaSpec, MediaError> {
-        Err(MediaError::Unsupported {
-            reason: "no media in these tests".to_owned(),
-        })
-    }
-
-    fn open(&self, file: &Path, _: FrameRequest) -> Result<Box<dyn FrameStream>, MediaError> {
-        Err(self.probe(file).unwrap_err())
-    }
-}
-
 fn engine(cache: &TempDir) -> Engine {
-    Engine::new(Services {
-        cache_dir: cache.path().to_owned(),
-        media_reader: Arc::new(NoMedia),
-    })
+    Engine::new(Services::bare(cache.path().to_owned()))
 }
 
 fn create(
