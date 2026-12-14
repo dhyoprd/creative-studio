@@ -1011,6 +1011,7 @@ name = "studio-core"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "getrandom",
  "rusqlite",
  "schemars",
  "serde",
@@ -1018,6 +1019,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

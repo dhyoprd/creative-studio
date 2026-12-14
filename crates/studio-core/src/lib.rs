@@ -4,6 +4,7 @@ pub mod api;
 mod asset;
 mod blobs;
 mod bundle;
+mod cache;
 mod compile;
 mod edit;
 mod engine;

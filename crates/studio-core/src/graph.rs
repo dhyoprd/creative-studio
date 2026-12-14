@@ -319,6 +319,11 @@ impl NodeGraph {
         Ok(std::mem::replace(&mut self.node_mut(node)?.pin, endpoint))
     }
 
+    /// Sets a Node's seed, returning what it was.
+    pub(crate) fn set_seed(&mut self, node: NodeId, seed: u64) -> Result<u64, Error> {
+        Ok(std::mem::replace(&mut self.node_mut(node)?.seed, seed))
+    }
+
     fn node_index(&self, node: NodeId) -> Result<usize, Error> {
         self.nodes
             .iter()

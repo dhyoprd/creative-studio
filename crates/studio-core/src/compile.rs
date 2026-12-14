@@ -838,6 +838,118 @@ mod tests {
         );
     }
 
+    /// A generation Node with something in every part of its key, and the
+    /// keys of the Nodes feeding it.
+    fn keyed_node() -> (DagNode, BTreeMap<NodeId, CacheKey>) {
+        let input = |port: &str, from, out| DagInput {
+            port: port.to_owned(),
+            from: PortRef::new(from, out),
+        };
+        let node = DagNode {
+            id: NodeId(3),
+            node_type: NodeTypeId::new("text_to_video"),
+            version: NodeVersion::Native(1),
+            params: BTreeMap::from([(
+                "duration".to_owned(),
+                ParamValue::Rational(Rational::whole(4)),
+            )]),
+            seed: 7,
+            endpoint: Some(endpoint("test/text-to-video", &[T2V])),
+            inputs: vec![
+                input("prompt", NodeId(1), "text"),
+                input("style", NodeId(2), "text"),
+            ],
+            output: true,
+            key: CacheKey(BlobHash::of(&[])),
+        };
+        let upstream = BTreeMap::from([
+            (NodeId(1), CacheKey(BlobHash::of(b"one"))),
+            (NodeId(2), CacheKey(BlobHash::of(b"two"))),
+        ]);
+        (node, upstream)
+    }
+
+    /// The key is kept on disk across engine builds, so changing how it is
+    /// made throws away every paid result. Change this value only on purpose.
+    #[test]
+    fn a_key_is_the_same_in_every_build() {
+        let (node, upstream) = keyed_node();
+
+        assert_eq!(
+            node.content_key(&upstream).to_string(),
+            "8fc1d7fae834b035e2dc02fb9a9bdd008030c908353c8512209ce0384f770246"
+        );
+    }
+
+    #[test]
+    fn every_key_input_changes_the_key() {
+        type Edit = fn(&mut DagNode, &mut BTreeMap<NodeId, CacheKey>);
+        let edits: [(&str, Edit); 12] = [
+            ("Node type", |n, _| n.node_type = NodeTypeId::new("other")),
+            ("Node type version", |n, _| {
+                n.version = NodeVersion::Native(2)
+            }),
+            ("a param's value", |n, _| {
+                n.params.insert(
+                    "duration".to_owned(),
+                    ParamValue::Rational(Rational::whole(5)),
+                );
+            }),
+            ("a further param", |n, _| {
+                n.params.insert("loop".to_owned(), ParamValue::Bool(true));
+            }),
+            ("seed", |n, _| n.seed = 8),
+            ("Endpoint", |n, _| {
+                n.endpoint.as_mut().unwrap().id = EndpointId("other".to_owned())
+            }),
+            ("model hash", |n, _| {
+                n.endpoint.as_mut().unwrap().model_hash = "other".to_owned()
+            }),
+            ("no Endpoint", |n, _| n.endpoint = None),
+            ("input port", |n, _| n.inputs[0].port = "other".to_owned()),
+            ("output port feeding an input", |n, _| {
+                n.inputs[0].from.port = "other".to_owned()
+            }),
+            ("an input fewer", |n, _| {
+                n.inputs.pop();
+            }),
+            ("an upstream key", |_, upstream| {
+                upstream.insert(NodeId(2), CacheKey(BlobHash::of(b"other")));
+            }),
+        ];
+        let (node, upstream) = keyed_node();
+        let key = node.content_key(&upstream);
+
+        for (what, edit) in edits {
+            let (mut node, mut upstream) = keyed_node();
+            edit(&mut node, &mut upstream);
+            assert_ne!(node.content_key(&upstream), key, "{what}");
+        }
+    }
+
+    #[test]
+    fn nothing_else_changes_the_key() {
+        let (node, upstream) = keyed_node();
+        let key = node.content_key(&upstream);
+        let (mut other, _) = keyed_node();
+        // The same graph with other Node ids, not marked as an Output Node,
+        // routed to the same Endpoint at another price and quality.
+        other.id = NodeId(30);
+        other.output = false;
+        other.inputs[0].from.node = NodeId(10);
+        other.inputs[1].from.node = NodeId(20);
+        let renumbered = BTreeMap::from([
+            (NodeId(10), upstream[&NodeId(1)]),
+            (NodeId(20), upstream[&NodeId(2)]),
+        ]);
+        let endpoint = other.endpoint.as_mut().unwrap();
+        endpoint.est_cost_usd = 9.0;
+        endpoint.quality = 0.9;
+        endpoint.local = !endpoint.local;
+
+        assert_eq!(other.content_key(&renumbered), key);
+    }
+
     #[test]
     fn a_frames_input_accepts_video() {
         let mut graph = Graph::default();

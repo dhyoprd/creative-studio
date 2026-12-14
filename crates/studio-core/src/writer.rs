@@ -11,6 +11,7 @@ use crate::api::{Event, Mutation, Reply, Snapshot};
 use crate::asset;
 use crate::blobs::BlobStore;
 use crate::bundle::Bundle;
+use crate::cache::MemoryCache;
 use crate::compile::compile;
 use crate::edit::{Change, Edit, NewId};
 use crate::error::Error;
@@ -49,10 +50,11 @@ pub(crate) enum ProjectOp {
 enum Work {
     /// A client's request, answered with a [`Reply`].
     Client(ProjectOp),
-    /// Applies a Run's Take, as [`Change::AddTake`]. Unlike a client's
+    /// Keeps a Run's result as a Take: [`Change::AddTake`], or if the Shot
+    /// already holds that result, [`Change::SelectTake`]. Unlike a client's
     /// change it is not recorded for undo, so undo keeps reverting the
     /// client's own edits.
-    AddTake {
+    KeepTake {
         shot: ShotId,
         compiled_at: Revision,
         media: Vec<TakeMedia>,
@@ -62,7 +64,7 @@ enum Work {
 /// What the writer hands back for one piece of [`Work`].
 enum Done {
     Reply(Reply),
-    /// A Take was added.
+    /// The Take holding a Run's result.
     Take(TakeId),
 }
 
@@ -84,6 +86,7 @@ pub(crate) struct WriterHandle {
     name: String,
     sender: Sender<Inbox>,
     blobs: BlobStore,
+    memory: Arc<MemoryCache>,
     thread: JoinHandle<()>,
 }
 
@@ -92,6 +95,7 @@ pub(crate) struct WriterHandle {
 pub(crate) struct WriterClient {
     sender: Sender<Inbox>,
     blobs: BlobStore,
+    memory: Arc<MemoryCache>,
 }
 
 impl WriterHandle {
@@ -122,6 +126,7 @@ impl WriterHandle {
             name,
             sender,
             blobs,
+            memory: Arc::default(),
             thread,
         })
     }
@@ -134,6 +139,7 @@ impl WriterHandle {
         WriterClient {
             sender: self.sender.clone(),
             blobs: self.blobs.clone(),
+            memory: self.memory.clone(),
         }
     }
 
@@ -158,20 +164,20 @@ impl WriterClient {
         match self.send(expect_revision, Work::Client(op))? {
             Done::Reply(reply) => Ok(reply),
             Done::Take(_) => Err(Error::Internal {
-                message: "the writer added a Take nobody asked for".to_owned(),
+                message: "the writer kept a Take nobody asked for".to_owned(),
             }),
         }
     }
 
-    /// Adds a Run's Take to `shot`, with an Asset for each of its media, and
-    /// makes it the selected Take.
-    pub(crate) fn add_take(
+    /// Keeps a Run's result as the selected Take of `shot`: the Take that
+    /// already holds it, or a new one with an Asset for each of its media.
+    pub(crate) fn keep_take(
         &self,
         shot: ShotId,
         compiled_at: Revision,
         media: Vec<TakeMedia>,
     ) -> Result<TakeId, Error> {
-        let work = Work::AddTake {
+        let work = Work::KeepTake {
             shot,
             compiled_at,
             media,
@@ -179,7 +185,7 @@ impl WriterClient {
         match self.send(None, work)? {
             Done::Take(take) => Ok(take),
             Done::Reply(_) => Err(Error::Internal {
-                message: "the writer added no Take".to_owned(),
+                message: "the writer kept no Take".to_owned(),
             }),
         }
     }
@@ -187,6 +193,11 @@ impl WriterClient {
     /// The project's blobs, which Runs ingest Job outputs into.
     pub(crate) fn blobs(&self) -> &BlobStore {
         &self.blobs
+    }
+
+    /// The open project's memory cache tier, which its Runs share.
+    pub(crate) fn memory(&self) -> &Arc<MemoryCache> {
+        &self.memory
     }
 
     fn send(&self, expect_revision: Option<Revision>, work: Work) -> Result<Done, Error> {
@@ -239,27 +250,49 @@ impl Writer {
         }
         match work {
             Work::Client(op) => self.reply(op).map(Done::Reply),
-            Work::AddTake {
+            Work::KeepTake {
                 shot,
                 compiled_at,
                 media,
-            } => {
-                let change = Change::AddTake {
-                    shot,
-                    compiled_at,
-                    media,
-                };
-                let what = change.mutation();
-                let mut next = self.state.clone();
-                let (edit, new_id) = change.into_edit(&mut next)?;
-                self.commit(next, edit, what)?;
-                match new_id {
-                    Some(NewId::Take(take)) => Ok(Done::Take(take)),
-                    _ => Err(Error::Internal {
-                        message: "adding a Take handed out no Take id".to_owned(),
-                    }),
-                }
-            }
+            } => self.keep_take(shot, compiled_at, media).map(Done::Take),
+        }
+    }
+
+    /// The Take of `shot` holding `media`, made the selected one: an existing
+    /// Take if one holds it already, else a new one.
+    fn keep_take(
+        &mut self,
+        shot: ShotId,
+        compiled_at: Revision,
+        media: Vec<TakeMedia>,
+    ) -> Result<TakeId, Error> {
+        let project = &self.state.project;
+        let target = project
+            .storyboard
+            .shot(shot)
+            .ok_or(Error::ShotNotFound { shot })?;
+        let change = match target.take_holding(&media, &project.assets) {
+            Some(take) if target.selected_take == Some(take) => return Ok(take),
+            Some(take) => Change::SelectTake { shot, take },
+            None => Change::AddTake {
+                shot,
+                compiled_at,
+                media,
+            },
+        };
+        let selected = match change {
+            Change::SelectTake { take, .. } => Some(take),
+            _ => None,
+        };
+        let what = change.mutation();
+        let mut next = self.state.clone();
+        let (edit, new_id) = change.into_edit(&mut next)?;
+        self.commit(next, edit, what)?;
+        match (selected, new_id) {
+            (Some(take), _) | (None, Some(NewId::Take(take))) => Ok(take),
+            _ => Err(Error::Internal {
+                message: "adding a Take handed out no Take id".to_owned(),
+            }),
         }
     }
 

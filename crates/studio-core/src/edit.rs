@@ -81,6 +81,11 @@ pub(crate) enum Change {
         node: NodeId,
         endpoint: Option<EndpointId>,
     },
+    /// Gives a Node a seed it hasn't got.
+    Reroll {
+        shot: ShotId,
+        node: NodeId,
+    },
     /// Adds media already ingested into the bundle's blobs as an Asset.
     ImportMedia(Ingested),
     SelectTake {
@@ -125,6 +130,7 @@ impl Change {
             Change::SetParam { .. } => Mutation::SetParam,
             Change::SetOutputNode { .. } => Mutation::SetOutputNode,
             Change::PinEndpoint { .. } => Mutation::PinEndpoint,
+            Change::Reroll { .. } => Mutation::Reroll,
             Change::ImportMedia(_) => Mutation::ImportMedia,
             Change::SelectTake { .. } => Mutation::SelectTake,
             Change::AddTake { .. } => Mutation::AddTake,
@@ -210,6 +216,17 @@ impl Change {
                 },
                 None,
             ),
+            Change::Reroll { shot, node } => {
+                let old = state
+                    .project
+                    .storyboard
+                    .graph_mut(shot)?
+                    .node(node)
+                    .ok_or(Error::NodeNotFound { node })?
+                    .seed;
+                let seed = new_seed(old)?;
+                (Edit::SetSeed { shot, node, seed }, None)
+            }
             Change::ImportMedia(Ingested { name, blob, spec }) => {
                 let id = state.next_ids.asset();
                 let asset = Asset {
@@ -259,6 +276,21 @@ impl Change {
                 (edit, Some(NewId::Take(id)))
             }
         })
+    }
+}
+
+/// A random seed other than `old`. It is random rather than counted up, so
+/// that re-rolling after an undo, or in another project, still asks for a
+/// result the cache doesn't hold. It fits in 32 bits, which every JSON
+/// client reads exactly.
+fn new_seed(old: u64) -> Result<u64, Error> {
+    loop {
+        let seed = getrandom::u32().map_err(|error| Error::Internal {
+            message: format!("cannot draw a seed: {error}"),
+        })?;
+        if u64::from(seed) != old {
+            return Ok(seed.into());
+        }
     }
 }
 
@@ -330,6 +362,11 @@ pub(crate) enum Edit {
         shot: ShotId,
         node: NodeId,
         endpoint: Option<EndpointId>,
+    },
+    SetSeed {
+        shot: ShotId,
+        node: NodeId,
+        seed: u64,
     },
     InsertAsset {
         asset: Asset,
@@ -469,6 +506,11 @@ impl Edit {
                 shot,
                 node,
                 endpoint: storyboard.graph_mut(shot)?.pin(node, endpoint)?,
+            },
+            Edit::SetSeed { shot, node, seed } => Edit::SetSeed {
+                shot,
+                node,
+                seed: storyboard.graph_mut(shot)?.set_seed(node, seed)?,
             },
             Edit::InsertAsset { asset } => {
                 let id = asset.id;

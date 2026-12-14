@@ -1,8 +1,9 @@
 //! Runs (ADR-0006, ADR-0019): executing a Shot's Execution DAG off the
 //! project's writer. Executors run synchronously on a CPU worker pool, and
 //! Nodes that wait on Provider Jobs run on a separate, bounded pool, so a
-//! slow Job never starves CPU work. A Run that completes the Shot's Output
-//! Nodes yields a Take, which goes back through the writer as its own change.
+//! slow Job never starves CPU work. A Node whose key is cached is not run
+//! again (ADR-0006). A Run that completes the Shot's Output Nodes yields a
+//! Take, which goes back through the writer as its own change.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -17,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::{Event, NodeOutcome, RunOutcome};
 use crate::blobs::BlobStore;
+use crate::cache::{NodeCache, Tier};
 use crate::compile::{CacheKey, DagNode, ExecutionDag};
 use crate::events::EventBus;
 use crate::exec::{ExecCtx, ExecError, MediaRef, Value, Values};
@@ -25,7 +27,7 @@ use crate::job_layer::{JobLayer, JobObserver};
 use crate::jobs::{JobId, JobRequest};
 use crate::media::MediaReader;
 use crate::model::ProjectId;
-use crate::node_types::NodeRegistry;
+use crate::node_types::{NodeRegistry, NodeTypeDescriptor, PortDecl};
 use crate::pool::WorkerPool;
 use crate::providers::EndpointDescriptor;
 use crate::services::Services;
@@ -114,12 +116,18 @@ impl Runner {
             .enumerate()
             .map(|(i, n)| (n.id, i))
             .collect();
+        let cache = Arc::new(NodeCache::new(
+            writer.memory().clone(),
+            self.services.cache_dir.clone(),
+            writer.blobs().clone(),
+        ));
         let coordinator = Coordinator {
             runner: self.clone(),
             run,
             index,
             dag,
             env,
+            cache,
             writer,
             cancel: Arc::new(AtomicBool::new(false)),
         };
@@ -230,20 +238,56 @@ fn execute(
         cancel,
     };
     let outputs = executor.execute(&ctx, inputs)?;
-    for port in &descriptor.outputs {
-        let fits = match outputs.get(&port.name) {
+    if let Some(port) = unfilled_port(descriptor, &outputs) {
+        return Err(ExecError::failed(format!(
+            "the executor put no {} value on the output {:?}",
+            port.ty, port.name
+        )));
+    }
+    Ok(outputs)
+}
+
+/// The first of the type's output ports that `outputs` has no value of the
+/// right kind for.
+fn unfilled_port<'a>(descriptor: &'a NodeTypeDescriptor, outputs: &Values) -> Option<&'a PortDecl> {
+    descriptor
+        .outputs
+        .iter()
+        .find(|port| !match outputs.get(&port.name) {
             Some(Value::Text(_)) => !port.ty.is_media(),
             Some(Value::Media(_)) => port.ty.is_media(),
             None => false,
+        })
+}
+
+/// One Node's outputs, and how it finished: from the cache if its key is
+/// there, else from its executor, whose outputs are then cached.
+fn cached_or_execute(
+    node_types: &NodeRegistry,
+    cache: &NodeCache,
+    env: &NodeEnv,
+    run: RunId,
+    node: &DagNode,
+    inputs: &Values,
+    cancel: &AtomicBool,
+) -> Result<(NodeOutcome, Values), ExecError> {
+    let descriptor = node_types.get(&node.node_type);
+    if !cancel.load(Ordering::Relaxed)
+        && let Some(descriptor) = descriptor
+        && let Some((tier, outputs)) = cache.get(&node.key)
+        && unfilled_port(descriptor, &outputs).is_none()
+    {
+        let outcome = match tier {
+            Tier::Memory => NodeOutcome::MemoryHit,
+            Tier::Disk => NodeOutcome::DiskHit,
         };
-        if !fits {
-            return Err(ExecError::failed(format!(
-                "the executor put no {} value on the output {:?}",
-                port.ty, port.name
-            )));
-        }
+        return Ok((outcome, outputs));
     }
-    Ok(outputs)
+    let outputs = execute(node_types, env, run, node, inputs, cancel)?;
+    if let Some(descriptor) = descriptor {
+        cache.put(node.key, descriptor.cost, &outputs);
+    }
+    Ok((NodeOutcome::Executed, outputs))
 }
 
 /// Drives one Run from its first Node to its Take.
@@ -252,11 +296,16 @@ struct Coordinator {
     run: RunId,
     dag: ExecutionDag,
     env: Arc<NodeEnv>,
+    cache: Arc<NodeCache>,
     writer: WriterClient,
     cancel: Arc<AtomicBool>,
     /// Each Node's position in the DAG.
     index: BTreeMap<NodeId, usize>,
 }
+
+/// What a Node's worker reports: the Node's position in the DAG, and how it
+/// finished with what outputs.
+type Finished = (usize, Result<(NodeOutcome, Values), ExecError>);
 
 /// Where each Node of a Run stands.
 #[derive(Clone, PartialEq)]
@@ -306,14 +355,14 @@ impl Coordinator {
             .iter()
             .any(|s| matches!(s, NodeState::Waiting | NodeState::Running))
         {
-            let (i, result): (usize, Result<Values, ExecError>) = finished
+            let (i, result): Finished = finished
                 .recv()
                 .expect("a Node is running, and its task always reports back");
             let node = nodes[i].id;
             match result {
-                Ok(values) => {
+                Ok((outcome, values)) => {
                     states[i] = NodeState::Done(values);
-                    self.publish_finished(node, NodeOutcome::Executed);
+                    self.publish_finished(node, outcome);
                     for &next in &downstream[i] {
                         upstream_left[next] -= 1;
                         if upstream_left[next] == 0 && states[next] == NodeState::Waiting {
@@ -347,12 +396,7 @@ impl Coordinator {
     }
 
     /// Hands Node `i` its inputs and queues it on its pool.
-    fn start_node(
-        &self,
-        i: usize,
-        states: &mut [NodeState],
-        done: &mpsc::Sender<(usize, Result<Values, ExecError>)>,
-    ) {
+    fn start_node(&self, i: usize, states: &mut [NodeState], done: &mpsc::Sender<Finished>) {
         let node = self.dag.nodes[i].clone();
         let inputs: Values = node
             .inputs
@@ -366,17 +410,19 @@ impl Coordinator {
             })
             .collect();
         states[i] = NodeState::Running;
-        let (runner, env, cancel, done) = (
+        let (runner, env, cache, cancel, done) = (
             self.runner.clone(),
             self.env.clone(),
+            self.cache.clone(),
             self.cancel.clone(),
             done.clone(),
         );
         let run = self.run;
         let work = move || {
             let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                execute(
+                cached_or_execute(
                     &runner.services.node_types,
+                    &cache,
                     &env,
                     run,
                     &node,
@@ -423,8 +469,8 @@ impl Coordinator {
         });
     }
 
-    /// The Take of a Run whose every Node executed, applied through the
-    /// writer, if the DAG has Output Nodes.
+    /// The Take of a Run whose every Node finished, kept through the writer,
+    /// if the DAG has Output Nodes.
     fn yield_take(&self, states: &[NodeState]) -> (RunOutcome, Option<crate::take::TakeId>) {
         let mut media = Vec::new();
         for (node, state) in self.dag.nodes.iter().zip(states) {
@@ -432,7 +478,7 @@ impl Coordinator {
                 continue;
             }
             let NodeState::Done(values) = state else {
-                unreachable!("every Node of a Run without failures executed");
+                unreachable!("every Node of a Run without failures finished");
             };
             // Compile checked that an Output Node outputs media.
             media.extend(
@@ -451,7 +497,7 @@ impl Coordinator {
         }
         match self
             .writer
-            .add_take(self.dag.shot, self.dag.revision, media)
+            .keep_take(self.dag.shot, self.dag.revision, media)
         {
             Ok(take) => (RunOutcome::Succeeded, Some(take)),
             Err(error) => (

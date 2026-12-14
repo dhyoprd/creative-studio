@@ -139,6 +139,20 @@ impl BlobStore {
         })
     }
 
+    /// Makes a copy of the file at `source` the blob `expected`, and says
+    /// whether it is: a file whose bytes don't hash to `expected` is left
+    /// where it is and nothing is added.
+    pub(crate) fn copy_in(&self, source: &Path, expected: &BlobHash) -> io::Result<bool> {
+        let staged = self
+            .stage(source)
+            .map_err(|(StageError::Source(error) | StageError::Store(error))| error)?;
+        if staged.hash != *expected {
+            return Ok(false);
+        }
+        staged.place()?;
+        Ok(true)
+    }
+
     /// A new, empty folder for one Job's outputs, on the same disk as the
     /// blobs. It is deleted when dropped, and swept on open if a crash
     /// leaves it behind.
