@@ -150,6 +150,10 @@ pub enum Error {
     #[error("Clip {clip} uses Shot {shot}")]
     ShotInUse { shot: ShotId, clip: ClipId },
 
+    /// An Export can't show a Clip whose Shot has no Take yet.
+    #[error("Clip {clip} has no media: its Shot has no Take")]
+    ClipHasNoMedia { clip: ClipId },
+
     /// The project has no Asset with this id.
     #[error("Asset {asset} does not exist")]
     AssetNotFound { asset: AssetId },
@@ -198,6 +202,7 @@ impl Error {
             Error::ClipOverlap { .. } => 2002,
             Error::ShotInUse { .. } => 2003,
             Error::AssetNotFound { .. } => 2004,
+            Error::ClipHasNoMedia { .. } => 2005,
         }
     }
 
@@ -397,6 +402,11 @@ mod tests {
                 Error::AssetNotFound { asset: AssetId(1) },
                 2004,
                 "asset_not_found",
+            ),
+            (
+                Error::ClipHasNoMedia { clip: ClipId(1) },
+                2005,
+                "clip_has_no_media",
             ),
         ];
         for (error, code, tag) in cases {

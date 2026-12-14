@@ -11,6 +11,7 @@ use crate::asset::{Asset, AssetId};
 use crate::blobs::{BlobHash, BlobStore};
 use crate::compile::CacheKey;
 use crate::error::Error;
+use crate::export::{ExportId, ExportRecord};
 use crate::graph::{NodeGraph, NodeId};
 use crate::media::MediaSpec;
 use crate::model::{EditRate, Format, NextIds, Project, Revision, State};
@@ -22,6 +23,11 @@ use crate::timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackK
 const DATABASE: &str = "project.sqlite";
 const BLOBS: &str = "blobs";
 const EXTENSION: &str = "studio";
+
+/// Whether `folder` is a project bundle: `<name>.studio`, holding a database.
+pub(crate) fn is_bundle(folder: &Path) -> bool {
+    folder.extension().is_some_and(|e| e == EXTENSION) && folder.join(DATABASE).is_file()
+}
 
 /// Marks a SQLite file as a studio project ("STUD").
 const APPLICATION_ID: i32 = 0x5354_5544;
@@ -114,6 +120,15 @@ const MIGRATIONS: &[&str] = &[
         out_den INTEGER NOT NULL,
         CHECK ((shot IS NULL) <> (asset IS NULL)),
         CHECK (pinned_take IS NULL OR shot IS NOT NULL)
+     );",
+    // 6: the Export history. It is no part of the project's state, so
+    // saving a revision leaves it alone. `settings` is the ExportSettings in
+    // its serde form, and `revision` the one that was Exported.
+    "ALTER TABLE project ADD COLUMN next_export INTEGER NOT NULL DEFAULT 1;
+     CREATE TABLE export_history (
+        id INTEGER PRIMARY KEY,
+        revision INTEGER NOT NULL,
+        settings TEXT NOT NULL
      );",
 ];
 
@@ -573,6 +588,71 @@ impl Bundle {
             }
             _ => Error::storage(error),
         }
+    }
+
+    /// Hands out the next Export id, never to be handed out again.
+    pub(crate) fn allocate_export(&mut self) -> Result<ExportId, Error> {
+        let next: u64 = self
+            .conn
+            .query_row(
+                "UPDATE project SET next_export = next_export + 1 WHERE id = 1
+                 RETURNING next_export - 1",
+                [],
+                |row| unsigned(row, 0),
+            )
+            .map_err(|error| self.reading("a damaged project row", error))?;
+        Ok(ExportId(next))
+    }
+
+    /// Adds an entry to the Export history, at no new revision.
+    pub(crate) fn record_export(&mut self, record: &ExportRecord) -> Result<(), Error> {
+        let settings =
+            serde_json::to_string(&record.settings).map_err(|error| Error::Internal {
+                message: format!("cannot serialise Export settings: {error}"),
+            })?;
+        self.conn
+            .execute(
+                "INSERT INTO export_history (id, revision, settings) VALUES (?1, ?2, ?3)",
+                params![
+                    stored(record.export.0)?,
+                    stored(record.revision.0)?,
+                    settings
+                ],
+            )
+            .map_err(Error::storage)?;
+        Ok(())
+    }
+
+    /// The Export history, oldest first.
+    pub(crate) fn exports(&self) -> Result<Vec<ExportRecord>, Error> {
+        let mut rows = self
+            .conn
+            .prepare("SELECT id, revision, settings FROM export_history ORDER BY id")
+            .map_err(Error::storage)?;
+        let rows = rows
+            .query_map([], |row| {
+                Ok((
+                    ExportId(unsigned(row, 0)?),
+                    Revision(unsigned(row, 1)?),
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(Error::storage)?;
+        rows.map(|row| {
+            let (export, revision, settings) =
+                row.map_err(|error| self.reading("damaged Export history rows", error))?;
+            let settings = serde_json::from_str(&settings).map_err(|error| {
+                self.damaged(format!(
+                    "the settings of Export {export} are damaged: {error}"
+                ))
+            })?;
+            Ok(ExportRecord {
+                export,
+                revision,
+                settings,
+            })
+        })
+        .collect()
     }
 
     /// Durably records `state` as of `revision`, all or nothing. The

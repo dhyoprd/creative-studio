@@ -4,11 +4,13 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::export::{ExportError, ExportPlan, SessionHost};
 use crate::media::{
-    FrameRequest, FrameStream, MediaError, MediaReader, MediaSink, MediaSpec, MediaWriter,
+    Frame, FrameRequest, FrameStream, MediaError, MediaReader, MediaSink, MediaSpec, MediaWriter,
     VideoEncoding,
 };
 use crate::node_types::NodeRegistry;
+use crate::preview::{FrameStreamId, PreviewSink};
 use crate::providers::ProviderRegistry;
 use crate::run::Workers;
 
@@ -28,13 +30,18 @@ pub struct Services {
     pub media_reader: Arc<dyn MediaReader>,
     /// Encodes media: `studio-media`'s writer (ADR-0015).
     pub media_writer: Arc<dyn MediaWriter>,
+    /// Renders Exports, which span engines: `studio-app`'s (ADR-0018).
+    pub session_host: Arc<dyn SessionHost>,
+    /// Where preview Frames go: `studio-render`'s (ADR-0011).
+    pub previews: Arc<dyn PreviewSink>,
     /// How many threads execute Nodes, and wait on Jobs, in Runs.
     pub workers: Workers,
 }
 
 impl Services {
-    /// Services with no Node types, no Providers, and a reader and writer
-    /// that support no media, for tests of the engine's own rules.
+    /// Services with no Node types, no Providers, a reader and writer that
+    /// support no media and a host that renders nothing, for tests of the
+    /// engine's own rules.
     pub fn bare(cache_dir: PathBuf) -> Services {
         Services {
             cache_dir,
@@ -42,6 +49,8 @@ impl Services {
             providers: Arc::default(),
             media_reader: Arc::new(NoMedia),
             media_writer: Arc::new(NoMedia),
+            session_host: Arc::new(NoMedia),
+            previews: Arc::new(NoMedia),
             workers: Workers::default(),
         }
     }
@@ -58,7 +67,8 @@ impl fmt::Debug for Services {
     }
 }
 
-/// The reader and writer of [`Services::bare`]: every file is unsupported.
+/// The reader, writer and host of [`Services::bare`]: every file is
+/// unsupported.
 struct NoMedia;
 
 impl MediaReader for NoMedia {
@@ -79,4 +89,20 @@ impl MediaWriter for NoMedia {
             reason: "this engine was built without a media writer".to_owned(),
         })
     }
+}
+
+impl SessionHost for NoMedia {
+    fn export(&self, _: &ExportPlan, _: &mut dyn FnMut(u64)) -> Result<(), ExportError> {
+        Err(ExportError {
+            reason: "this engine was built without a session host".to_owned(),
+        })
+    }
+}
+
+impl PreviewSink for NoMedia {
+    fn open_stream(&self) -> FrameStreamId {
+        FrameStreamId(0)
+    }
+
+    fn push(&self, _: FrameStreamId, _: &Frame) {}
 }

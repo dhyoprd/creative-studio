@@ -25,6 +25,8 @@ fn names(events: &[Event]) -> Vec<String> {
             }
             Event::TakeSelected { .. } => "take_selected".to_owned(),
             Event::RunFinished { .. } => "run_finished".to_owned(),
+            Event::ExportProgress { .. } => "export_progress".to_owned(),
+            Event::ExportFinished { .. } => "export_finished".to_owned(),
         })
         .collect()
 }

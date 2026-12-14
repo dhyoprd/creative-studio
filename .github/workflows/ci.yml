@@ -105,6 +105,15 @@ jobs:
           mkdir -p third_party/ffmpeg/dist
           tar -xzf "ffmpeg-${{ runner.os }}-${{ runner.arch }}.tar.gz" -C third_party/ffmpeg/dist
 
+      # ADR-0011: studio-render composites on a software adapter here. The
+      # Windows image has WARP and the macOS one a Metal device; Linux needs
+      # Mesa's Lavapipe.
+      - name: Install a software Vulkan adapter (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
+
       # bindgen (in ffmpeg-sys-next) needs libclang; the Windows image ships LLVM here.
       - name: Point bindgen at libclang (Windows)
         if: runner.os == 'Windows'

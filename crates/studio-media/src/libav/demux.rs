@@ -66,6 +66,12 @@ impl Input {
         Ok(input)
     }
 
+    /// How many streams of every kind the container holds.
+    pub(crate) fn stream_count(&self) -> u32 {
+        // SAFETY: `ctx` is an open format context.
+        unsafe { (*self.ctx).nb_streams }
+    }
+
     pub(super) fn av_stream(&self) -> &sys::AVStream {
         // SAFETY: `stream` is a valid index into the context's streams,
         // which live as long as the context.

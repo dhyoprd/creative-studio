@@ -222,6 +222,14 @@ pub trait FrameStream: Send {
 
     /// The next Frame, or `None` at the end of the stream.
     fn next_frame(&mut self) -> Result<Option<Frame>, MediaError>;
+
+    /// The Frame showing at `time`, as [`FrameStream::seek`] then
+    /// [`FrameStream::next_frame`] would give it, except that past the last
+    /// frame's end it holds that frame, as a Clip longer than its media
+    /// does. Cheap when the times of successive calls ascend, so a consumer
+    /// conforming media to another frame rate needn't compare timestamps
+    /// itself, which containers round. `None` if the stream has no frames.
+    fn frame_at(&mut self, time: Rational) -> Result<Option<Frame>, MediaError>;
 }
 
 /// A video codec a [`MediaWriter`] encodes, each in its container.

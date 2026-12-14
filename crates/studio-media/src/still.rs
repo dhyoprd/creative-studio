@@ -92,6 +92,11 @@ impl FrameStream for StillStream {
         Ok(())
     }
 
+    fn frame_at(&mut self, time: Rational) -> Result<Option<Frame>, MediaError> {
+        self.seek(time)?;
+        self.next_frame()
+    }
+
     fn next_frame(&mut self) -> Result<Option<Frame>, MediaError> {
         if std::mem::replace(&mut self.shown, true) {
             return Ok(None);

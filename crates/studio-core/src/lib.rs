@@ -11,6 +11,7 @@ mod engine;
 mod error;
 mod events;
 mod exec;
+mod export;
 mod graph;
 mod in_flight;
 mod job_layer;
@@ -20,12 +21,14 @@ mod media;
 mod model;
 mod node_types;
 mod pool;
+mod preview;
 mod providers;
 mod routing;
 mod run;
 mod services;
 mod storyboard;
 mod take;
+mod tensor;
 mod time;
 mod timeline;
 mod writer;
@@ -39,6 +42,10 @@ pub use compile::{
 pub use engine::Engine;
 pub use error::Error;
 pub use exec::{ExecCtx, ExecError, Executor, JobNode, MediaRef, Value, Values};
+pub use export::{
+    ExportCodec, ExportError, ExportId, ExportPlan, ExportRecord, ExportSettings, PlannedClip,
+    SessionHost,
+};
 pub use graph::{Connection, Node, NodeGraph, NodeId, ParamKind, ParamValue, PortRef};
 pub use jobs::{JobId, JobRequest, JobStatus, JobWorkspace};
 pub use media::{
@@ -50,6 +57,7 @@ pub use model::{EditRate, Format, Project, ProjectId, Revision};
 pub use node_types::{
     CostClass, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType,
 };
+pub use preview::{FrameStreamId, PreviewSink};
 pub use providers::{
     Capability, EndpointDescriptor, EndpointId, ModelId, Provider, ProviderError, ProviderFuture,
     ProviderId, ProviderRegistry,
@@ -59,5 +67,6 @@ pub use run::{NodeHarness, RunId, Workers};
 pub use services::Services;
 pub use storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 pub use take::{Take, TakeId, TakeOutput};
+pub use tensor::{DType, Device, HostStager, StageError, SyncToken, TensorHandle};
 pub use time::Rational;
 pub use timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind};

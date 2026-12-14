@@ -16,6 +16,7 @@ use crate::compile::compile;
 use crate::edit::{Change, Edit, NewId};
 use crate::error::Error;
 use crate::events::EventBus;
+use crate::export::{Export, ExportPlan, ExportRecord, ExportSettings, destination};
 use crate::media::MediaReader;
 use crate::model::{ProjectId, Revision, State};
 use crate::node_types::NodeRegistry;
@@ -44,6 +45,8 @@ pub(crate) enum ProjectOp {
     },
     /// Lists a Shot's Takes.
     ListTakes(ShotId),
+    /// Lists the Export history.
+    ListExports,
 }
 
 /// What a writer is asked: a client's request, or the engine's own.
@@ -59,6 +62,10 @@ enum Work {
         compiled_at: Revision,
         media: Vec<TakeMedia>,
     },
+    /// Plans a client's Export of the Timeline as of the current revision.
+    PlanExport(ExportSettings),
+    /// Adds a finished Export to the history.
+    RecordExport(ExportRecord),
 }
 
 /// What the writer hands back for one piece of [`Work`].
@@ -66,6 +73,9 @@ enum Done {
     Reply(Reply),
     /// The Take holding a Run's result.
     Take(TakeId),
+    /// An Export, ready to render.
+    Export(Box<Export>),
+    Recorded,
 }
 
 struct Message {
@@ -163,9 +173,27 @@ impl WriterClient {
     ) -> Result<Reply, Error> {
         match self.send(expect_revision, Work::Client(op))? {
             Done::Reply(reply) => Ok(reply),
-            Done::Take(_) => Err(Error::Internal {
-                message: "the writer kept a Take nobody asked for".to_owned(),
-            }),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Plans an Export as `settings` say and gives it its id.
+    pub(crate) fn plan_export(
+        &self,
+        expect_revision: Option<Revision>,
+        settings: ExportSettings,
+    ) -> Result<Export, Error> {
+        match self.send(expect_revision, Work::PlanExport(settings))? {
+            Done::Export(export) => Ok(*export),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Adds a finished Export to the project's history.
+    pub(crate) fn record_export(&self, record: ExportRecord) -> Result<(), Error> {
+        match self.send(None, Work::RecordExport(record))? {
+            Done::Recorded => Ok(()),
+            _ => Err(unexpected()),
         }
     }
 
@@ -184,9 +212,7 @@ impl WriterClient {
         };
         match self.send(None, work)? {
             Done::Take(take) => Ok(take),
-            Done::Reply(_) => Err(Error::Internal {
-                message: "the writer kept no Take".to_owned(),
-            }),
+            _ => Err(unexpected()),
         }
     }
 
@@ -255,7 +281,32 @@ impl Writer {
                 compiled_at,
                 media,
             } => self.keep_take(shot, compiled_at, media).map(Done::Take),
+            Work::PlanExport(settings) => {
+                self.plan_export(settings).map(Box::new).map(Done::Export)
+            }
+            Work::RecordExport(record) => {
+                self.bundle.record_export(&record)?;
+                Ok(Done::Recorded)
+            }
         }
+    }
+
+    fn plan_export(&mut self, settings: ExportSettings) -> Result<Export, Error> {
+        let settings = ExportSettings {
+            path: destination(&settings.path, self.bundle.path())?,
+            ..settings
+        };
+        let plan = ExportPlan::new(&self.state.project, self.bundle.blobs(), settings.clone())?;
+        let record = ExportRecord {
+            export: self.bundle.allocate_export()?,
+            revision: self.revision,
+            settings,
+        };
+        Ok(Export {
+            project: self.id,
+            record,
+            plan,
+        })
     }
 
     /// The Take of `shot` holding `media`, made the selected one: an existing
@@ -319,6 +370,9 @@ impl Writer {
             }
             ProjectOp::Undo => self.step(Direction::Undo),
             ProjectOp::Redo => self.step(Direction::Redo),
+            ProjectOp::ListExports => Ok(Reply::Exports {
+                exports: self.bundle.exports()?,
+            }),
             ProjectOp::ListTakes(shot) => {
                 let shot = self
                     .state
@@ -397,6 +451,13 @@ impl Writer {
             }
         }
         Ok(inverse)
+    }
+}
+
+/// The writer answered one kind of work with the result of another.
+fn unexpected() -> Error {
+    Error::Internal {
+        message: "the writer replied with something else".to_owned(),
     }
 }
 
