@@ -137,6 +137,10 @@ mod tests {
             Ok(())
         }
 
+        fn frame_at(&mut self, _: Rational) -> Result<Option<Frame>, MediaError> {
+            unimplemented!("map_frames reads frames in order")
+        }
+
         fn next_frame(&mut self) -> Result<Option<Frame>, MediaError> {
             if self.left == 0 {
                 return Ok(None);

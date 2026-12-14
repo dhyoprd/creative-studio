@@ -116,12 +116,21 @@ impl Index {
         let shown = self
             .starts
             .partition_point(|&start| self.time(start).is_ok_and(|t| t <= limit));
-        let target = self.starts[shown.saturating_sub(1)];
+        Some(self.with_keyframe(self.starts[shown.saturating_sub(1)]))
+    }
+
+    /// The last frame's timestamp, and its keyframe's.
+    fn last(&self) -> (i64, i64) {
+        let last = *self.starts.last().expect("a video has at least one frame");
+        self.with_keyframe(last)
+    }
+
+    fn with_keyframe(&self, target: i64) -> (i64, i64) {
         let keys_before = self.keys.partition_point(|&key| key <= target);
         let key = keys_before
             .checked_sub(1)
             .map_or(self.origin, |i| self.keys[i]);
-        Some((target, key))
+        (target, key)
     }
 }
 
@@ -160,6 +169,11 @@ pub(crate) struct VideoStream {
     /// Set by a seek, until the first frame after it shows whether the
     /// demuxer landed at or before the frame wanted.
     check_landing: bool,
+    /// The timestamp of the last frame returned, unless a seek has moved
+    /// the stream since.
+    position: Option<i64>,
+    /// The frame `frame_at` gave last, and its timestamp.
+    held: Option<(i64, Frame)>,
     /// Every packet has been sent and the decoder is draining.
     draining: bool,
     ended: bool,
@@ -193,6 +207,8 @@ impl VideoStream {
             packet: Packet::new(),
             raw: RawFrame::new(),
             check_landing: false,
+            position: None,
+            held: None,
             draining: false,
             ended: false,
         };
@@ -203,10 +219,24 @@ impl VideoStream {
         Ok(stream)
     }
 
+    /// Positions the stream to return the frame starting at `target` next,
+    /// decoding from the keyframe at `key`.
+    fn jump(&mut self, target: i64, key: i64) -> Result<(), MediaError> {
+        self.input.seek(key)?;
+        self.decoder.flush();
+        self.skip_before = target;
+        self.check_landing = true;
+        self.position = None;
+        self.draining = false;
+        self.ended = false;
+        Ok(())
+    }
+
     /// Starts decoding over from the first frame.
     fn rewind(&mut self) -> Result<(), MediaError> {
         self.input.seek(self.index.origin)?;
         self.decoder.flush();
+        self.position = None;
         self.draining = false;
         Ok(())
     }
@@ -220,16 +250,31 @@ impl FrameStream for VideoStream {
     fn seek(&mut self, time: Rational) -> Result<(), MediaError> {
         crate::reader::check_seek(time)?;
         let Some((target, key)) = self.index.locate(time) else {
+            self.position = None;
             self.ended = true;
             return Ok(());
         };
-        self.input.seek(key)?;
-        self.decoder.flush();
-        self.skip_before = target;
-        self.check_landing = true;
-        self.draining = false;
-        self.ended = false;
-        Ok(())
+        self.jump(target, key)
+    }
+
+    fn frame_at(&mut self, time: Rational) -> Result<Option<Frame>, MediaError> {
+        crate::reader::check_seek(time)?;
+        let (target, key) = self.index.locate(time).unwrap_or_else(|| self.index.last());
+        if let Some((start, frame)) = &self.held
+            && *start == target
+        {
+            return Ok(Some(frame.clone()));
+        }
+        match self.position {
+            // Already past the keyframe a jump would decode from.
+            Some(position) if !self.ended && key <= position && position < target => {
+                self.skip_before = target;
+            }
+            _ => self.jump(target, key)?,
+        }
+        let frame = self.next_frame()?;
+        self.held = frame.clone().map(|frame| (target, frame));
+        Ok(frame)
     }
 
     fn next_frame(&mut self) -> Result<Option<Frame>, MediaError> {
@@ -247,6 +292,7 @@ impl FrameStream for VideoStream {
                     if start < self.skip_before {
                         continue;
                     }
+                    self.position = Some(start);
                     let picture = self.converter.frame(&self.decoder, &self.raw)?;
                     return Ok(Some(Frame {
                         pts: self.index.time(start)?,

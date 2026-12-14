@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::asset::AssetId;
 use crate::compile::ExecutionDag;
 use crate::error::Error;
+use crate::export::{ExportCodec, ExportId, ExportRecord};
 use crate::graph::{NodeId, ParamValue, PortRef};
 use crate::jobs::JobId;
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
@@ -305,6 +306,19 @@ pub enum Command {
         project: ProjectId,
         run: RunId,
     },
+    /// Exports the whole Timeline, as it is now, to a WebM file at `path`,
+    /// a path on the engine's machine outside the bundle, at the Edit Rate
+    /// and the primary Format's size. Its events follow, ending with
+    /// `export_finished`. It bumps no revision.
+    Export {
+        project: ProjectId,
+        codec: ExportCodec,
+        path: PathBuf,
+    },
+    /// The project's Export history, oldest first.
+    ListExports {
+        project: ProjectId,
+    },
 }
 
 /// A successful request's result.
@@ -377,6 +391,14 @@ pub enum Reply {
     /// The Run will finish as cancelled; its `run_finished` follows.
     CancelRequested {
         run: RunId,
+    },
+    /// The Export started; its events follow.
+    ExportStarted {
+        export: ExportId,
+    },
+    /// The Exports that succeeded, oldest first.
+    Exports {
+        exports: Vec<ExportRecord>,
     },
 }
 
@@ -453,6 +475,18 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         take: Option<TakeId>,
     },
+    /// An Export is `progress` of the way through, from 0 to 1.
+    ExportProgress {
+        project: ProjectId,
+        export: ExportId,
+        progress: f32,
+    },
+    /// An Export is over. One that succeeded is in the Export history.
+    ExportFinished {
+        project: ProjectId,
+        export: ExportId,
+        outcome: ExportOutcome,
+    },
 }
 
 impl Event {
@@ -465,7 +499,9 @@ impl Event {
             | Event::JobSubmitted { project, .. }
             | Event::NodeProgress { project, .. }
             | Event::NodeFinished { project, .. }
-            | Event::RunFinished { project, .. } => *project,
+            | Event::RunFinished { project, .. }
+            | Event::ExportProgress { project, .. }
+            | Event::ExportFinished { project, .. } => *project,
         }
     }
 
@@ -505,6 +541,16 @@ pub enum RunOutcome {
     Failed { reason: String },
     /// The Run was cancelled; it yielded no Take.
     Cancelled,
+}
+
+/// How an Export ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum ExportOutcome {
+    /// The file is complete at its path.
+    Succeeded,
+    /// It could not be written, for `reason`.
+    Failed { reason: String },
 }
 
 /// The project mutation behind a `changed` event, named as its command's method.

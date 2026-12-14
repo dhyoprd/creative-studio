@@ -1328,6 +1328,23 @@
           "type": "object"
         },
         {
+          "description": "An Export can't show a Clip whose Shot has no Take yet.",
+          "properties": {
+            "clip": {
+              "$ref": "#/$defs/ClipId"
+            },
+            "error": {
+              "const": "clip_has_no_media",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "clip"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The project has no Asset with this id.",
           "properties": {
             "asset": {
@@ -1595,6 +1612,57 @@
             "outcome"
           ],
           "type": "object"
+        },
+        {
+          "description": "An Export is `progress` of the way through, from 0 to 1.",
+          "properties": {
+            "event": {
+              "const": "export_progress",
+              "type": "string"
+            },
+            "export": {
+              "$ref": "#/$defs/ExportId"
+            },
+            "progress": {
+              "format": "float",
+              "type": "number"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "export",
+            "progress"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An Export is over. One that succeeded is in the Export history.",
+          "properties": {
+            "event": {
+              "const": "export_finished",
+              "type": "string"
+            },
+            "export": {
+              "$ref": "#/$defs/ExportId"
+            },
+            "outcome": {
+              "$ref": "#/$defs/ExportOutcome"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "export",
+            "outcome"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1627,6 +1695,93 @@
         "revision",
         "nodes",
         "est_cost_usd"
+      ],
+      "type": "object"
+    },
+    "ExportCodec": {
+      "description": "The video codec an Export is written in, in a WebM container.",
+      "enum": [
+        "av1",
+        "vp9"
+      ],
+      "type": "string"
+    },
+    "ExportId": {
+      "description": "An Export's id within its project. Like Shot ids, never reused.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ExportOutcome": {
+      "description": "How an Export ended.",
+      "oneOf": [
+        {
+          "description": "The file is complete at its path.",
+          "properties": {
+            "outcome": {
+              "const": "succeeded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It could not be written, for `reason`.",
+          "properties": {
+            "outcome": {
+              "const": "failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ExportRecord": {
+      "description": "One entry of the Export history: what was Exported, so it can be repeated.",
+      "properties": {
+        "export": {
+          "$ref": "#/$defs/ExportId"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision",
+          "description": "The project's revision whose Timeline was Exported."
+        },
+        "settings": {
+          "$ref": "#/$defs/ExportSettings"
+        }
+      },
+      "required": [
+        "export",
+        "revision",
+        "settings"
+      ],
+      "type": "object"
+    },
+    "ExportSettings": {
+      "description": "What a client chose for an Export.",
+      "properties": {
+        "codec": {
+          "$ref": "#/$defs/ExportCodec"
+        },
+        "path": {
+          "description": "Where the file is written, on the engine's machine.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "codec",
+        "path"
       ],
       "type": "object"
     },
@@ -2500,6 +2655,43 @@
           "required": [
             "reply",
             "run"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Export started; its events follow.",
+          "properties": {
+            "export": {
+              "$ref": "#/$defs/ExportId"
+            },
+            "reply": {
+              "const": "export_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "export"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Exports that succeeded, oldest first.",
+          "properties": {
+            "exports": {
+              "items": {
+                "$ref": "#/$defs/ExportRecord"
+              },
+              "type": "array"
+            },
+            "reply": {
+              "const": "exports",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "exports"
           ],
           "type": "object"
         }
@@ -3711,6 +3903,64 @@
               "required": [
                 "project",
                 "run"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Exports the whole Timeline, as it is now, to a WebM file at `path`,\na path on the engine's machine outside the bundle, at the Edit Rate\nand the primary Format's size. Its events follow, ending with\n`export_finished`. It bumps no revision.",
+          "properties": {
+            "method": {
+              "const": "export",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "codec": {
+                  "$ref": "#/$defs/ExportCodec"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "codec",
+                "path"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The project's Export history, oldest first.",
+          "properties": {
+            "method": {
+              "const": "list_exports",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project"
               ],
               "type": "object"
             }

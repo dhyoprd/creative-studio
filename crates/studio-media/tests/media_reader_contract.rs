@@ -231,6 +231,27 @@ pub fn seeks_to_the_exact_frame_showing_at_a_time(reader: &dyn MediaReader) {
     }
 }
 
+/// What `frame_at` shows at each time must be what seeking there shows, in
+/// whatever order the times come, and past the end it holds the last frame.
+pub fn frame_at_shows_the_frame_showing_at_a_time_and_holds_the_last(reader: &dyn MediaReader) {
+    for counter in COUNTERS {
+        let mut stream = reader.open(&fixture(counter.file), nv12()).unwrap();
+        let mut shown = |time| index_of(&stream.frame_at(time).unwrap().expect("a frame"));
+        // Forwards over keyframes, the same frame again, then backwards.
+        for index in [0, 1, 1, 2, 5, 13, counter.frames - 1, 3, 3, 0] {
+            assert_eq!(shown(counter.nominal(index)), index, "{}", counter.file);
+            assert_eq!(shown(counter.middle(index)), index, "{}", counter.file);
+        }
+        assert_eq!(shown(counter.nominal(counter.frames)), counter.frames - 1);
+        assert_eq!(shown(r(90, 1)), counter.frames - 1);
+        assert_eq!(shown(counter.nominal(4)), 4);
+        assert!(matches!(
+            stream.frame_at(r(-1, 24)),
+            Err(MediaError::InvalidRequest { .. })
+        ));
+    }
+}
+
 pub fn seeking_past_the_end_ends_the_stream_and_before_zero_is_refused(reader: &dyn MediaReader) {
     for counter in COUNTERS {
         let mut stream = reader.open(&fixture(counter.file), nv12()).unwrap();
@@ -454,6 +475,11 @@ macro_rules! contract_suite {
             fn seeks_to_the_exact_frame_showing_at_a_time() {
                 super::seeks_to_the_exact_frame_showing_at_a_time(&reader());
             }
+            #[test]
+            fn frame_at_shows_the_frame_showing_at_a_time_and_holds_the_last() {
+                super::frame_at_shows_the_frame_showing_at_a_time_and_holds_the_last(&$reader);
+            }
+
             #[test]
             fn seeking_past_the_end_ends_the_stream_and_before_zero_is_refused() {
                 super::seeking_past_the_end_ends_the_stream_and_before_zero_is_refused(&reader());

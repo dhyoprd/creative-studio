@@ -9,9 +9,11 @@ mod encode;
 mod scale;
 
 use std::ffi::{CStr, c_char};
+use std::path::Path;
 use std::sync::Once;
 
 use ffmpeg_sys_next as sys;
+use studio_core::MediaError;
 
 pub(crate) use decode::{Decoder, RawFrame, Received};
 pub(crate) use demux::{Input, Packet};
@@ -61,6 +63,12 @@ pub fn build_info() -> BuildInfo {
             configuration: owned(sys::avutil_configuration()),
         }
     }
+}
+
+/// How many streams of every kind `file`, which holds video, has: a probe
+/// reads its video alone, and this is how to tell there is nothing else.
+pub fn stream_count(file: &Path) -> Result<u32, MediaError> {
+    Ok(Input::open(file)?.stream_count())
 }
 
 /// Copies a static libav string. A null pointer becomes an empty string.
