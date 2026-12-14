@@ -6,10 +6,12 @@
 //! the writer, since the work spans engines (ADR-0018). A finished Export is
 //! kept in the project's Export history, which changes no revision.
 
+use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::ControlFlow;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -21,7 +23,7 @@ use crate::error::Error;
 use crate::events::EventBus;
 use crate::media::VideoCodec;
 use crate::model::{Format, Project, ProjectId, Revision};
-use crate::time::Rational;
+use crate::time::{Rational, TimeRange};
 use crate::writer::WriterClient;
 
 /// An Export's id within its project. Like Shot ids, never reused.
@@ -60,6 +62,9 @@ pub struct ExportSettings {
     pub codec: ExportCodec,
     /// Where the file is written, on the engine's machine.
     pub path: PathBuf,
+    /// The part of the Timeline to Export; all of it if `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<TimeRange>,
 }
 
 /// One entry of the Export history: what was Exported, so it can be repeated.
@@ -72,8 +77,9 @@ pub struct ExportRecord {
 }
 
 /// Everything a [`SessionHost`] needs to render one Export: the Timeline as
-/// of one revision, with each Clip's media resolved to a file. It shows the
-/// whole Timeline at the Edit Rate and the primary Format's size.
+/// of one revision, with each Clip's media resolved to a file. It holds a run
+/// of the Timeline's frames at the Edit Rate and the primary Format's size;
+/// where no Clip shows, a frame is black.
 #[derive(Debug, Clone)]
 pub struct ExportPlan {
     pub settings: ExportSettings,
@@ -81,10 +87,14 @@ pub struct ExportPlan {
     pub frame_rate: Rational,
     /// The primary Format.
     pub format: Format,
-    /// How many frames the Export holds: every one that starts before the
-    /// last Clip ends.
+    /// The Timeline frame the file starts with.
+    pub first_frame: u64,
+    /// How many frames the Export holds: every Timeline frame from
+    /// `first_frame` that starts inside the range asked for, or, without
+    /// one, before the last Clip ends.
     pub frames: u64,
-    /// Every Clip, those of the bottom Track first.
+    /// The Clips on the Timeline during those frames, those of the bottom
+    /// Track first. One hidden under a higher Track is among them.
     pub clips: Vec<PlannedClip>,
 }
 
@@ -101,11 +111,16 @@ pub struct PlannedClip {
 }
 
 impl ExportPlan {
-    /// When frame `index` starts, in seconds: `index / frame_rate`. `None`
-    /// if that can't be held exactly.
+    /// When frame `index` of the file starts, in seconds from its first:
+    /// `index / frame_rate`. `None` if that can't be held exactly.
     pub fn frame_time(&self, index: u64) -> Option<Rational> {
         let index = Rational::whole(i64::try_from(index).ok()?);
         self.frame_rate.recip()?.checked_mul(index)
+    }
+
+    /// The Timeline time that frame `index` of the file shows.
+    pub fn timeline_time(&self, index: u64) -> Option<Rational> {
+        self.frame_time(self.first_frame.checked_add(index)?)
     }
 
     /// The Clip showing at Timeline time `time`, as its place in
@@ -122,43 +137,67 @@ impl ExportPlan {
         Some((index, clip.in_point.checked_add(into)?))
     }
 
-    /// Plans an Export of `project`'s whole Timeline. Refused if it has no
-    /// Clips, or a Clip's Shot has no Take to show.
+    /// Plans an Export of `project`'s Timeline, or of `settings.range` of it.
+    /// Refused if that holds no frame, if the whole of an empty Timeline is
+    /// asked for, or if a Clip on the Timeline during it has no Take.
     pub(crate) fn new(
         project: &Project,
         blobs: &BlobStore,
         settings: ExportSettings,
     ) -> Result<ExportPlan, Error> {
-        let too_long = || Error::InvalidArgument {
-            reason: "the Timeline is too long to Export in exact time".to_owned(),
+        let invalid = |reason: &str| Error::InvalidArgument {
+            reason: reason.to_owned(),
         };
-        let mut clips = Vec::new();
-        let mut end = Rational::ZERO;
+        let too_long = || invalid("the Timeline is too long to Export in exact time");
+        let rate = project.edit_rate;
+        let frame_rate = Rational::new(i64::from(rate.num()), rate.den())?;
+        let frames_before = |time| frames_before(time, frame_rate).ok_or_else(too_long);
+
+        let mut placed = Vec::new();
         for clip in project.timeline.clips() {
+            placed.push((clip, clip.end().ok_or_else(too_long)?));
+        }
+        // The Timeline frames to Export, the last one excluded.
+        let (first_frame, past_last) = match settings.range {
+            Some(TimeRange { start, end }) => {
+                if start < Rational::ZERO || end <= start {
+                    return Err(invalid(
+                        "a range must start at 0 or later and end after its start",
+                    ));
+                }
+                (frames_before(start)?, frames_before(end)?)
+            }
+            None => {
+                let end = placed.iter().map(|&(_, end)| end).max();
+                let end = end.ok_or_else(|| invalid("the Timeline has no Clips to Export"))?;
+                (0, frames_before(end)?)
+            }
+        };
+        if past_last <= first_frame {
+            return Err(invalid("no frame starts in the range to Export"));
+        }
+
+        let mut clips = Vec::new();
+        for (clip, end) in placed {
+            if frames_before(end)?.min(past_last) <= frames_before(clip.start)?.max(first_frame) {
+                continue;
+            }
             let media = project
                 .clip_media(clip.id)
                 .ok_or(Error::ClipHasNoMedia { clip: clip.id })?;
-            let clip_end = clip.end().ok_or_else(too_long)?;
-            end = end.max(clip_end);
             clips.push(PlannedClip {
                 file: blobs.path(&media.blob),
                 start: clip.start,
-                end: clip_end,
+                end,
                 in_point: clip.in_point,
             });
         }
-        if clips.is_empty() {
-            return Err(Error::InvalidArgument {
-                reason: "the Timeline has no Clips to Export".to_owned(),
-            });
-        }
-        let rate = project.edit_rate;
-        let frame_rate = Rational::new(i64::from(rate.num()), rate.den())?;
         Ok(ExportPlan {
             settings,
             frame_rate,
             format: project.primary_format,
-            frames: frames_before(end, frame_rate).ok_or_else(too_long)?,
+            first_frame,
+            frames: past_last - first_frame,
             clips,
         })
     }
@@ -205,21 +244,118 @@ fn frames_before(end: Rational, rate: Rational) -> Option<u64> {
     u64::try_from(frames).ok()
 }
 
-/// Why an Export could not be rendered.
+/// Why an Export wrote no file.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{reason}")]
-pub struct ExportError {
-    pub reason: String,
+pub enum ExportError {
+    /// Its [`ExportControl`] said to stop.
+    #[error("the Export was cancelled")]
+    Cancelled,
+    /// It could not be rendered, for `reason`.
+    #[error("{reason}")]
+    Failed { reason: String },
 }
 
 /// The work of a session that spans engines (ADR-0018), which `studio-app`
 /// implements and injects through [`Services`](crate::Services). Playback
 /// joins with its milestone.
 pub trait SessionHost: Send + Sync {
-    /// Renders `plan` into its file, calling `progress` with the number of
-    /// frames done as they are. Blocks until the file is complete; on an
-    /// error it leaves whatever was at the path as it was.
-    fn export(&self, plan: &ExportPlan, progress: &mut dyn FnMut(u64)) -> Result<(), ExportError>;
+    /// Renders `plan` into its file, telling `control` as it goes. Blocks
+    /// until the file is complete; on an error, a cancel included, it leaves
+    /// whatever was at the path as it was.
+    fn export(&self, plan: &ExportPlan, control: &mut dyn ExportControl)
+    -> Result<(), ExportError>;
+}
+
+/// What a [`SessionHost`] tells the engine as it renders one Export, and how
+/// it learns that the Export is cancelled. `Break` means it is: the host
+/// stops and returns [`ExportError::Cancelled`].
+pub trait ExportControl {
+    /// The first `done` frames of the plan are rendered.
+    fn rendered(&mut self, done: u64) -> ControlFlow<()>;
+
+    /// The file is complete and about to be put at its path: the last chance
+    /// to cancel. A host calls this before it changes what is there.
+    fn commit(&mut self) -> ControlFlow<()>;
+}
+
+/// The Exports that can still be cancelled, as `cancel_export` reaches them:
+/// those rendering, up to the point where their file is committed.
+#[derive(Default)]
+pub(crate) struct LiveExports(Mutex<BTreeMap<LiveExport, bool>>);
+
+/// An Export's id is unique only within its project.
+type LiveExport = (ProjectId, ExportId);
+
+impl LiveExports {
+    /// Whether each of them is cancelled.
+    fn exports(&self) -> MutexGuard<'_, BTreeMap<LiveExport, bool>> {
+        // Every update is a single insert, remove or flag.
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Cancels `export`, of `project`: it finishes as cancelled.
+    pub(crate) fn cancel(&self, project: ProjectId, export: ExportId) -> Result<(), Error> {
+        let mut exports = self.exports();
+        let cancelled = exports
+            .get_mut(&(project, export))
+            .ok_or(Error::ExportNotRunning { export })?;
+        *cancelled = true;
+        Ok(())
+    }
+
+    fn add(&self, export: LiveExport) {
+        self.exports().insert(export, false);
+    }
+
+    fn is_cancelled(&self, export: LiveExport) -> bool {
+        self.exports().get(&export) == Some(&true)
+    }
+
+    /// Forgets `export`, saying whether it was cancelled. No cancel of it is
+    /// accepted afterwards, so every accepted one is seen here.
+    fn end(&self, export: LiveExport) -> bool {
+        self.exports().remove(&export) == Some(true)
+    }
+}
+
+/// The [`ExportControl`] of one live Export: it publishes its progress.
+struct LiveControl<'a> {
+    export: LiveExport,
+    live: &'a LiveExports,
+    events: &'a EventBus,
+    frames: u64,
+    /// The whole percentage last published.
+    percent: u128,
+}
+
+impl ExportControl for LiveControl<'_> {
+    fn rendered(&mut self, done: u64) -> ControlFlow<()> {
+        if self.live.is_cancelled(self.export) {
+            return ControlFlow::Break(());
+        }
+        let now = u128::from(done) * 100 / u128::from(self.frames.max(1));
+        if now > self.percent {
+            self.percent = now;
+            let (project, export) = self.export;
+            self.events.publish(&Event::ExportProgress {
+                project,
+                export,
+                progress: (done as f64 / self.frames as f64).min(1.0) as f32,
+            });
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn commit(&mut self) -> ControlFlow<()> {
+        // A cancelled Export stays known until it ends, so that it is still
+        // seen as cancelled then.
+        let mut exports = self.live.exports();
+        if exports.get(&self.export) == Some(&true) {
+            return ControlFlow::Break(());
+        }
+        exports.remove(&self.export);
+        ControlFlow::Continue(())
+    }
 }
 
 /// One planned Export, to be rendered off the writer.
@@ -231,45 +367,60 @@ pub(crate) struct Export {
 
 impl Export {
     /// Renders on its own thread, publishing its progress and then how it
-    /// finished. A success is recorded in the history first.
+    /// finished. A success is recorded in the history first. It can be
+    /// cancelled through `live` as soon as this returns.
     pub(crate) fn start(
         self,
         host: Arc<dyn SessionHost>,
         writer: WriterClient,
         events: EventBus,
+        live: Arc<LiveExports>,
     ) -> std::io::Result<()> {
+        let key = (self.project, self.record.export);
+        live.add(key);
+        let in_thread = live.clone();
         std::thread::Builder::new()
             .name(format!("studio-export-{}", self.record.export))
-            .spawn(move || self.run(&*host, &writer, &events))?;
+            .spawn(move || self.run(&*host, &writer, &events, &in_thread))
+            .inspect_err(|_| {
+                live.end(key);
+            })?;
         Ok(())
     }
 
-    fn run(self, host: &dyn SessionHost, writer: &WriterClient, events: &EventBus) {
+    fn run(
+        self,
+        host: &dyn SessionHost,
+        writer: &WriterClient,
+        events: &EventBus,
+        live: &LiveExports,
+    ) {
         let Export {
             project,
             record,
             plan,
         } = self;
         let export = record.export;
-        let mut percent = 0;
-        let mut progress = |done: u64| {
-            let now = u128::from(done) * 100 / u128::from(plan.frames.max(1));
-            if now > percent {
-                percent = now;
-                events.publish(&Event::ExportProgress {
-                    project,
-                    export,
-                    progress: (done as f64 / plan.frames as f64).min(1.0) as f32,
-                });
-            }
+        let mut control = LiveControl {
+            export: (project, export),
+            live,
+            events,
+            frames: plan.frames,
+            percent: 0,
         };
         let rendered =
-            std::panic::catch_unwind(AssertUnwindSafe(|| host.export(&plan, &mut progress)))
+            std::panic::catch_unwind(AssertUnwindSafe(|| host.export(&plan, &mut control)))
                 .unwrap_or_else(|_| {
-                    Err(ExportError {
+                    Err(ExportError::Failed {
                         reason: "the Export stopped unexpectedly".to_owned(),
                     })
                 });
+        // However the host stopped, a cancel that was accepted holds.
+        let rendered = if live.end((project, export)) {
+            Err(ExportError::Cancelled)
+        } else {
+            rendered
+        };
         let outcome = match rendered {
             Ok(()) => match writer.record_export(record) {
                 Ok(()) => ExportOutcome::Succeeded,
@@ -277,9 +428,8 @@ impl Export {
                     reason: unrecorded(&plan.settings.path, &error),
                 },
             },
-            Err(error) => ExportOutcome::Failed {
-                reason: error.reason,
-            },
+            Err(ExportError::Cancelled) => ExportOutcome::Cancelled,
+            Err(ExportError::Failed { reason }) => ExportOutcome::Failed { reason },
         };
         events.publish(&Event::ExportFinished {
             project,
@@ -318,9 +468,11 @@ mod tests {
             settings: ExportSettings {
                 codec: ExportCodec::Vp9,
                 path: PathBuf::from("out.webm"),
+                range: None,
             },
             frame_rate: r(30000, 1001),
             format: Format::new(64, 64).unwrap(),
+            first_frame: 0,
             frames: 0,
             clips,
         }

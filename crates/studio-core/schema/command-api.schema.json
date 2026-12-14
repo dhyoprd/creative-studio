@@ -1256,6 +1256,23 @@
           "type": "object"
         },
         {
+          "description": "The project has no Export with this id in progress: it finished, is\npast the point of being cancelled, or there never was one.",
+          "properties": {
+            "error": {
+              "const": "export_not_running",
+              "type": "string"
+            },
+            "export": {
+              "$ref": "#/$defs/ExportId"
+            }
+          },
+          "required": [
+            "error",
+            "export"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Timeline has no Track with this id.",
           "properties": {
             "error": {
@@ -1744,6 +1761,19 @@
             "reason"
           ],
           "type": "object"
+        },
+        {
+          "description": "It was cancelled; nothing was written.",
+          "properties": {
+            "outcome": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1777,6 +1807,17 @@
         "path": {
           "description": "Where the file is written, on the engine's machine.",
           "type": "string"
+        },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The part of the Timeline to Export; all of it if `None`."
         }
       },
       "required": [
@@ -2666,6 +2707,23 @@
             },
             "reply": {
               "const": "export_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "export"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Export will finish as cancelled; its `export_finished` follows.",
+          "properties": {
+            "export": {
+              "$ref": "#/$defs/ExportId"
+            },
+            "reply": {
+              "const": "export_cancel_requested",
               "type": "string"
             }
           },
@@ -3914,7 +3972,7 @@
           "type": "object"
         },
         {
-          "description": "Exports the whole Timeline, as it is now, to a WebM file at `path`,\na path on the engine's machine outside the bundle, at the Edit Rate\nand the primary Format's size. Its events follow, ending with\n`export_finished`. It bumps no revision.",
+          "description": "Exports the Timeline, as it is now, to a WebM file at `path`, a path\non the engine's machine outside the bundle, at the Edit Rate and the\nprimary Format's size. Where no Clip shows, the file is black. Its\nevents follow, ending with `export_finished`. It bumps no revision.",
           "properties": {
             "method": {
               "const": "export",
@@ -3930,12 +3988,52 @@
                 },
                 "project": {
                   "$ref": "#/$defs/ProjectId"
+                },
+                "range": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/TimeRange"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Given, only the Timeline frames that start in this range are\nExported; else every one before the last Clip ends."
                 }
               },
               "required": [
                 "project",
                 "codec",
                 "path"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Cancels an Export in progress: it stops and finishes as cancelled,\nleaving whatever was at its path and no history entry.",
+          "properties": {
+            "method": {
+              "const": "cancel_export",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "export": {
+                  "$ref": "#/$defs/ExportId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "export"
               ],
               "type": "object"
             }
@@ -4220,6 +4318,22 @@
         "node",
         "key",
         "asset"
+      ],
+      "type": "object"
+    },
+    "TimeRange": {
+      "description": "A span of time in seconds: from `start` up to, but not at, `end`.",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/Rational"
+        },
+        "start": {
+          "$ref": "#/$defs/Rational"
+        }
+      },
+      "required": [
+        "start",
+        "end"
       ],
       "type": "object"
     },

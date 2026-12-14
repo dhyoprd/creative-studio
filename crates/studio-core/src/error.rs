@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::ProtocolVersion;
 use crate::asset::AssetId;
 use crate::compile::CompileError;
+use crate::export::ExportId;
 use crate::graph::{NodeId, PortRef};
 use crate::model::{ProjectId, Revision};
 use crate::run::RunId;
@@ -134,6 +135,11 @@ pub enum Error {
     #[error("Run {run} is not in progress")]
     RunNotRunning { run: RunId },
 
+    /// The project has no Export with this id in progress: it finished, is
+    /// past the point of being cancelled, or there never was one.
+    #[error("Export {export} is not in progress")]
+    ExportNotRunning { export: ExportId },
+
     /// The Timeline has no Track with this id.
     #[error("Track {track} does not exist")]
     TrackNotFound { track: TrackId },
@@ -203,6 +209,7 @@ impl Error {
             Error::ShotInUse { .. } => 2003,
             Error::AssetNotFound { .. } => 2004,
             Error::ClipHasNoMedia { .. } => 2005,
+            Error::ExportNotRunning { .. } => 2100,
         }
     }
 
@@ -407,6 +414,13 @@ mod tests {
                 Error::ClipHasNoMedia { clip: ClipId(1) },
                 2005,
                 "clip_has_no_media",
+            ),
+            (
+                Error::ExportNotRunning {
+                    export: ExportId(1),
+                },
+                2100,
+                "export_not_running",
             ),
         ];
         for (error, code, tag) in cases {

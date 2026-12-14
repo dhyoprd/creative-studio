@@ -21,7 +21,7 @@ use crate::providers::EndpointId;
 use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
-use crate::time::Rational;
+use crate::time::{Rational, TimeRange};
 use crate::timeline::{ClipId, ClipSource, TrackId, TrackKind};
 
 /// One request: a command plus, optionally, the revision its client expects
@@ -306,14 +306,24 @@ pub enum Command {
         project: ProjectId,
         run: RunId,
     },
-    /// Exports the whole Timeline, as it is now, to a WebM file at `path`,
-    /// a path on the engine's machine outside the bundle, at the Edit Rate
-    /// and the primary Format's size. Its events follow, ending with
-    /// `export_finished`. It bumps no revision.
+    /// Exports the Timeline, as it is now, to a WebM file at `path`, a path
+    /// on the engine's machine outside the bundle, at the Edit Rate and the
+    /// primary Format's size. Where no Clip shows, the file is black. Its
+    /// events follow, ending with `export_finished`. It bumps no revision.
     Export {
         project: ProjectId,
         codec: ExportCodec,
         path: PathBuf,
+        /// Given, only the Timeline frames that start in this range are
+        /// Exported; else every one before the last Clip ends.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<TimeRange>,
+    },
+    /// Cancels an Export in progress: it stops and finishes as cancelled,
+    /// leaving whatever was at its path and no history entry.
+    CancelExport {
+        project: ProjectId,
+        export: ExportId,
     },
     /// The project's Export history, oldest first.
     ListExports {
@@ -394,6 +404,10 @@ pub enum Reply {
     },
     /// The Export started; its events follow.
     ExportStarted {
+        export: ExportId,
+    },
+    /// The Export will finish as cancelled; its `export_finished` follows.
+    ExportCancelRequested {
         export: ExportId,
     },
     /// The Exports that succeeded, oldest first.
@@ -551,6 +565,8 @@ pub enum ExportOutcome {
     Succeeded,
     /// It could not be written, for `reason`.
     Failed { reason: String },
+    /// It was cancelled; nothing was written.
+    Cancelled,
 }
 
 /// The project mutation behind a `changed` event, named as its command's method.

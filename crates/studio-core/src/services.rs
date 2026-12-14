@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::export::{ExportError, ExportPlan, SessionHost};
+use crate::export::{ExportControl, ExportError, ExportPlan, SessionHost};
 use crate::media::{
     Frame, FrameRequest, FrameStream, MediaError, MediaReader, MediaSink, MediaSpec, MediaWriter,
     VideoEncoding,
@@ -92,8 +92,8 @@ impl MediaWriter for NoMedia {
 }
 
 impl SessionHost for NoMedia {
-    fn export(&self, _: &ExportPlan, _: &mut dyn FnMut(u64)) -> Result<(), ExportError> {
-        Err(ExportError {
+    fn export(&self, _: &ExportPlan, _: &mut dyn ExportControl) -> Result<(), ExportError> {
+        Err(ExportError::Failed {
             reason: "this engine was built without a session host".to_owned(),
         })
     }

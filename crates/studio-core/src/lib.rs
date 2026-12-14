@@ -43,8 +43,8 @@ pub use engine::Engine;
 pub use error::Error;
 pub use exec::{ExecCtx, ExecError, Executor, JobNode, MediaRef, Value, Values};
 pub use export::{
-    ExportCodec, ExportError, ExportId, ExportPlan, ExportRecord, ExportSettings, PlannedClip,
-    SessionHost,
+    ExportCodec, ExportControl, ExportError, ExportId, ExportPlan, ExportRecord, ExportSettings,
+    PlannedClip, SessionHost,
 };
 pub use graph::{Connection, Node, NodeGraph, NodeId, ParamKind, ParamValue, PortRef};
 pub use jobs::{JobId, JobRequest, JobStatus, JobWorkspace};
@@ -68,5 +68,5 @@ pub use services::Services;
 pub use storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 pub use take::{Take, TakeId, TakeOutput};
 pub use tensor::{DType, Device, HostStager, StageError, SyncToken, TensorHandle};
-pub use time::Rational;
+pub use time::{Rational, TimeRange};
 pub use timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind};

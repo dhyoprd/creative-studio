@@ -15,7 +15,7 @@ use studio_core::api::{Command, ConnectionCommand, Event, ExportOutcome, Reply, 
 use studio_core::{
     ClipId, ClipSource, Error, ExportCodec, ExportId, ExportRecord, ExportSettings, Format,
     FrameRequest, MediaReader, MediaSpec, PixelFormat, ProjectId, Rational, ShotId, TakeId,
-    TrackId, TrackKind, VideoSpec,
+    TimeRange, TrackId, TrackKind, VideoSpec,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::test_provider::{Stamp, read_stamp};
@@ -29,12 +29,17 @@ fn r(num: i64, den: u32) -> Rational {
 }
 
 fn create(root: &TestRoot) -> ProjectId {
+    create_at(root, "Pilot", 24)
+}
+
+/// Creates `<name>.studio` with an Edit Rate of `fps`.
+fn create_at(root: &TestRoot, name: &str, fps: u32) -> ProjectId {
     match root
         .send(Command::CreateProject {
             path: root.bundles().to_owned(),
-            name: "Pilot".to_owned(),
+            name: name.to_owned(),
             script: String::new(),
-            edit_rate: studio_core::EditRate::new(24, 1).unwrap(),
+            edit_rate: studio_core::EditRate::new(fps, 1).unwrap(),
             primary_format: Format::new(WIDTH, HEIGHT).unwrap(),
         })
         .unwrap()
@@ -91,10 +96,21 @@ fn export(
     codec: ExportCodec,
     path: &Path,
 ) -> Result<ExportId, Error> {
+    export_range(root, project, codec, path, None)
+}
+
+fn export_range(
+    root: &TestRoot,
+    project: ProjectId,
+    codec: ExportCodec,
+    path: &Path,
+    range: Option<TimeRange>,
+) -> Result<ExportId, Error> {
     match root.send(Command::Export {
         project,
         codec,
         path: path.to_owned(),
+        range,
     })? {
         Reply::ExportStarted { export } => Ok(export),
         other => panic!("expected ExportStarted, got {other:?}"),
@@ -160,8 +176,8 @@ fn decode(file: &Path) -> (VideoSpec, Vec<Option<Stamp>>) {
     (spec, stamps)
 }
 
-/// The seed stamped into `take`'s media.
-fn seed_of(root: &TestRoot, shot: &Shot<'_>, take: TakeId) -> u64 {
+/// The file holding `take`'s media, in the bundle `<name>.studio`.
+fn media_of(root: &TestRoot, name: &str, shot: &Shot<'_>, take: TakeId) -> PathBuf {
     let (takes, _) = shot.takes();
     let take = takes.iter().find(|t| t.id == take).unwrap();
     let project = root.snapshot(shot.project).project;
@@ -170,9 +186,35 @@ fn seed_of(root: &TestRoot, shot: &Shot<'_>, take: TakeId) -> u64 {
         .iter()
         .find(|a| a.id == take.outputs[0].asset)
         .unwrap();
-    let bundle = root.bundles().join("Pilot.studio");
-    let (_, stamps) = decode(&common::blob(&bundle, &asset.blob.to_hex()));
+    let bundle = root.bundles().join(format!("{name}.studio"));
+    common::blob(&bundle, &asset.blob.to_hex())
+}
+
+/// The seed stamped into `take`'s media.
+fn seed_of(root: &TestRoot, shot: &Shot<'_>, take: TakeId) -> u64 {
+    let (_, stamps) = decode(&media_of(root, "Pilot", shot, take));
     stamps[0].expect("a stamped Take").seed
+}
+
+/// Imports the media at `file` and places it on a new Track from 0, showing
+/// it from `from` to `to`.
+fn place_media(
+    root: &TestRoot,
+    project: ProjectId,
+    file: PathBuf,
+    (from, to): (Rational, Rational),
+) {
+    let asset = root.import(project, file);
+    let track = add_track(root, project);
+    root.send(Command::PlaceClip {
+        project,
+        track,
+        source: ClipSource::Asset { asset },
+        start: r(0, 1),
+        in_point: from,
+        out_point: to,
+    })
+    .unwrap();
 }
 
 /// A Shot with a half-second Take: 12 frames at 24 fps.
@@ -328,6 +370,255 @@ fn a_clip_longer_than_its_take_holds_the_last_frame() {
     assert_eq!(decode(&path).1, expected);
 }
 
+fn range(start: Rational, end: Rational) -> Option<TimeRange> {
+    Some(TimeRange { start, end })
+}
+
+#[test]
+fn a_range_export_holds_exactly_the_timeline_frames_that_start_in_it() {
+    let root = TestRoot::new();
+    let project = create(&root);
+    let (shot, seed) = shot_with_take(&root, project);
+    let track = add_track(&root, project);
+    place(
+        &root,
+        project,
+        track,
+        shot.shot,
+        r(0, 1),
+        (r(0, 1), r(12, 24)),
+    );
+
+    // On the frame grid, and between frames: frames 3 to 8 start in both.
+    for (name, asked) in [
+        ("on", range(r(3, 24), r(9, 24))),
+        ("between", range(r(5, 48), r(17, 48))),
+    ] {
+        let path = output(&root, &format!("{name}.webm"));
+        let events = root.engine.subscribe();
+        let id = export_range(&root, project, ExportCodec::Vp9, &path, asked).unwrap();
+        until_exported(&events, id);
+
+        let (spec, stamps) = decode(&path);
+        assert_eq!(spec.duration, r(6, 24), "{name}");
+        let expected: Vec<_> = (3..9).map(|frame| stamp(seed, frame)).collect();
+        assert_eq!(stamps, expected, "{name}");
+        // Kept so that the same Export can be repeated.
+        assert_eq!(
+            history(&root, project).last().unwrap().settings.range,
+            asked
+        );
+    }
+}
+
+#[test]
+fn a_range_that_holds_no_frame_is_refused() {
+    let root = TestRoot::new();
+    let project = create(&root);
+    let path = output(&root, "out.webm");
+
+    for (start, end) in [
+        (r(1, 1), r(1, 1)),
+        (r(2, 1), r(1, 1)),
+        (r(-1, 24), r(1, 1)),
+        // Between two frames.
+        (r(1, 48), r(1, 24)),
+    ] {
+        let refused = export_range(&root, project, ExportCodec::Vp9, &path, range(start, end));
+
+        assert!(
+            matches!(refused, Err(Error::InvalidArgument { .. })),
+            "{start} to {end}: {refused:?}"
+        );
+    }
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_range_export_needs_media_only_for_the_clips_it_shows() {
+    let root = TestRoot::new();
+    let project = create(&root);
+    let (shot, seed) = shot_with_take(&root, project);
+    let takeless = Shot::in_project(&root, project);
+    let track = add_track(&root, project);
+    place(
+        &root,
+        project,
+        track,
+        shot.shot,
+        r(0, 1),
+        (r(0, 1), r(4, 24)),
+    );
+    place(
+        &root,
+        project,
+        track,
+        takeless.shot,
+        r(4, 24),
+        (r(0, 1), r(4, 24)),
+    );
+
+    let path = output(&root, "rendered.webm");
+    let events = root.engine.subscribe();
+    let asked = range(r(0, 1), r(4, 24));
+    let id = export_range(&root, project, ExportCodec::Vp9, &path, asked).unwrap();
+    until_exported(&events, id);
+
+    let expected: Vec<_> = (0..4).map(|frame| stamp(seed, frame)).collect();
+    assert_eq!(decode(&path).1, expected);
+}
+
+fn cancel(root: &TestRoot, project: ProjectId, export: ExportId) -> Result<Reply, Error> {
+    root.send(Command::CancelExport { project, export })
+}
+
+#[test]
+fn a_cancelled_export_finishes_as_cancelled_and_leaves_no_history_or_file() {
+    let root = TestRoot::new();
+    let project = create(&root);
+    let path = output(&root, "out.webm");
+    std::fs::write(&path, "what was there").unwrap();
+    let events = root.engine.subscribe();
+    // An hour of black: far longer to render than the test takes to cancel.
+    let hour = range(r(0, 1), r(3600, 1));
+    let id = export_range(&root, project, ExportCodec::Vp9, &path, hour).unwrap();
+
+    assert_eq!(
+        cancel(&root, project, id),
+        Ok(Reply::ExportCancelRequested { export: id })
+    );
+
+    let events = until_exported(&events, id);
+    assert_eq!(
+        events.last(),
+        Some(&Event::ExportFinished {
+            project,
+            export: id,
+            outcome: ExportOutcome::Cancelled,
+        })
+    );
+    // It stopped rendering, rather than finishing and throwing the file away.
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(e, Event::ExportProgress { progress, .. } if *progress > 0.5)),
+        "{events:?}"
+    );
+    assert_eq!(history(&root, project), []);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "what was there");
+    let partial = common::files_under(root.bundles())
+        .into_iter()
+        .find(|file| file.extension().is_some_and(|e| e == "partial"));
+    assert_eq!(partial, None);
+}
+
+#[test]
+fn only_an_export_in_progress_of_the_project_can_be_cancelled() {
+    let root = TestRoot::new();
+    let project = create(&root);
+    let not_running = |export| Err(Error::ExportNotRunning { export });
+    assert_eq!(
+        cancel(&root, project, ExportId(1)),
+        not_running(ExportId(1))
+    );
+
+    let (other, ..) = root.create("Other", "");
+    let events = root.engine.subscribe();
+    let path = output(&root, "out.webm");
+    let hour = range(r(0, 1), r(3600, 1));
+    let id = export_range(&root, project, ExportCodec::Vp9, &path, hour).unwrap();
+    assert_eq!(cancel(&root, other, id), not_running(id));
+    cancel(&root, project, id).unwrap();
+    until_exported(&events, id);
+
+    assert_eq!(cancel(&root, project, id), not_running(id));
+    let second = range(r(0, 1), r(2, 24));
+    let id = export_range(&root, project, ExportCodec::Vp9, &path, second).unwrap();
+    until_exported(&events, id);
+    assert_eq!(cancel(&root, project, id), not_running(id));
+    assert_eq!(history(&root, project).len(), 1);
+}
+
+#[test]
+fn gaps_and_time_past_the_timeline_are_exported_as_black_frames() {
+    let root = TestRoot::new();
+    let project = create(&root);
+    let (shot, seed) = shot_with_take(&root, project);
+    let track = add_track(&root, project);
+    for start in [r(2, 24), r(6, 24)] {
+        place(&root, project, track, shot.shot, start, (r(0, 1), r(2, 24)));
+    }
+
+    let path = output(&root, "gaps.webm");
+    let events = root.engine.subscribe();
+    let asked = range(r(0, 1), r(11, 24));
+    let id = export_range(&root, project, ExportCodec::Vp9, &path, asked).unwrap();
+    until_exported(&events, id);
+
+    let (spec, stamps) = decode(&path);
+    assert_eq!(spec.duration, r(11, 24));
+    let shown = [stamp(seed, 0), stamp(seed, 1)];
+    let black = [None; 2];
+    let expected = [&black[..], &shown, &black, &shown, &black, &[None]].concat();
+    assert_eq!(stamps, expected);
+}
+
+#[test]
+fn an_image_asset_clip_holds_its_still_for_the_clips_duration() {
+    let root = TestRoot::new();
+    let project = create(&root);
+    let still =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../studio-media/tests/fixtures/quadrants.png");
+    place_media(&root, project, still, (r(0, 1), r(8, 24)));
+
+    let path = output(&root, "still.webm");
+    export_to_end(&root, project, ExportCodec::Vp9, &path);
+
+    // The luma at the centre of each quadrant of every frame.
+    let mut stream = Reader::new(Decoding::Software)
+        .open(&path, FrameRequest::new(PixelFormat::Nv12))
+        .unwrap();
+    let quadrants: Vec<[u8; 4]> = std::iter::from_fn(|| stream.next_frame().unwrap())
+        .map(|frame| {
+            let (w, h) = (frame.width as usize, frame.height as usize);
+            [(1, 1), (3, 1), (1, 3), (3, 3)].map(|(x, y)| frame.data[y * h / 4 * w + x * w / 4])
+        })
+        .collect();
+    assert_eq!(quadrants.len(), 8);
+    // Red, green, blue and white, in every frame alike.
+    let [red, green, blue, white] = quadrants[0];
+    assert!(white > green && green > red && red > blue, "{quadrants:?}");
+    for frame in &quadrants {
+        assert!(
+            frame
+                .iter()
+                .zip(quadrants[0])
+                .all(|(a, b)| a.abs_diff(b) <= 3),
+            "{quadrants:?}"
+        );
+    }
+}
+
+#[test]
+fn a_clip_at_another_rate_shows_the_latest_source_frame_at_each_time() {
+    let root = TestRoot::new();
+    // Half a second generated at 30 fps: 15 stamped frames.
+    let source = create_at(&root, "Source", 30);
+    let shot = Shot::in_project(&root, source);
+    let (_, events) = shot.run_to_end();
+    let media = media_of(&root, "Source", &shot, yielded(&events));
+    let seed = decode(&media).1[0].expect("a stamped Take").seed;
+    let project = create(&root);
+    place_media(&root, project, media, (r(0, 1), r(12, 24)));
+
+    let path = output(&root, "conformed.webm");
+    export_to_end(&root, project, ExportCodec::Vp9, &path);
+
+    // At n/24 s, source frame floor(n * 30 / 24): every fifth one is dropped.
+    let expected = [0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13].map(|frame| stamp(seed, frame));
+    assert_eq!(decode(&path).1, expected);
+}
+
 #[test]
 fn an_export_records_history_and_changes_nothing_else() {
     let root = TestRoot::new();
@@ -370,6 +661,7 @@ fn an_export_records_history_and_changes_nothing_else() {
         settings: ExportSettings {
             codec: ExportCodec::Av1,
             path: path.clone(),
+            range: None,
         },
     };
     assert_eq!(history(&root, project), std::slice::from_ref(&record));
@@ -523,6 +815,7 @@ fn an_export_is_driven_over_json_rpc_like_any_command() {
             project,
             codec: ExportCodec::Vp9,
             path: path.clone(),
+            range: None,
         }))
         .unwrap();
 
