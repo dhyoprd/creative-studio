@@ -1,5 +1,5 @@
-//! The `wgpu` device this engine owns (ADR-0011), and staging its buffers to
-//! host memory (ADR-0018).
+//! The `wgpu` device `studio-render` owns (ADR-0011), and staging its buffers
+//! to host memory (ADR-0018).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -29,6 +29,22 @@ pub(crate) struct Gpu {
 }
 
 impl Gpu {
+    /// The process's one device, opened by whatever first needs it and never
+    /// dropped. The Vulkan loader reads its list of devices without locking
+    /// it, so dropping one device while another is opened can crash (seen
+    /// with Lavapipe, when each engine of a test binary had its own).
+    fn shared() -> Result<Arc<Gpu>, RenderError> {
+        static SHARED: Mutex<Option<Arc<Gpu>>> = Mutex::new(None);
+        // Only ever set whole, so a panic can't leave it half-made.
+        let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(gpu) = &*shared {
+            return Ok(gpu.clone());
+        }
+        let opened = Arc::new(Gpu::open()?);
+        *shared = Some(opened.clone());
+        Ok(opened)
+    }
+
     /// Opens the machine's default adapter, or else a software one.
     fn open() -> Result<Gpu, RenderError> {
         let no_device = |reason: String| RenderError::NoDevice { reason };
@@ -72,12 +88,11 @@ pub(crate) struct GpuBuffer {
     pub(crate) len: usize,
 }
 
-/// This engine's GPU. Its device is opened when something first needs it, so
-/// an engine that never renders needs no adapter.
+/// This engine's use of the GPU. The device is opened when something first
+/// needs it, so an engine that never renders needs no adapter.
 pub struct Renderer {
     /// Tells its tensors from another's.
     id: u64,
-    gpu: Mutex<Option<Arc<Gpu>>>,
 }
 
 impl Renderer {
@@ -85,29 +100,16 @@ impl Renderer {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Renderer {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
-            gpu: Mutex::new(None),
         }
     }
 
     /// A compositor whose output is `format`'s size.
     pub fn compositor(&self, format: Format) -> Result<Compositor, RenderError> {
-        Compositor::new(self.gpu()?, self.device(), format)
+        Compositor::new(Gpu::shared()?, self.device(), format)
     }
 
     fn device(&self) -> Device {
         Device::Gpu { id: self.id }
-    }
-
-    /// The device, opening it now if it isn't open.
-    fn gpu(&self) -> Result<Arc<Gpu>, RenderError> {
-        // Only ever set whole, so a panic can't leave it half-made.
-        let mut gpu = self.gpu.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(gpu) = &*gpu {
-            return Ok(gpu.clone());
-        }
-        let opened = Arc::new(Gpu::open()?);
-        *gpu = Some(opened.clone());
-        Ok(opened)
     }
 }
 
