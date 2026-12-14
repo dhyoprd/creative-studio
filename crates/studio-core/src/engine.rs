@@ -13,7 +13,7 @@ use crate::error::Error;
 use crate::events::EventBus;
 use crate::graph::Connection;
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
-use crate::run::Runner;
+use crate::run::{RunId, Runner};
 use crate::services::Services;
 use crate::storyboard::{ShotId, Slot, Storyboard};
 use crate::writer::{ProjectOp, WriterClient, WriterHandle};
@@ -262,6 +262,7 @@ impl Engine {
                 self.to_writer(project, expect, ProjectOp::ListTakes(shot))
             }
             Command::Run { project, shot } => self.run(project, expect, shot),
+            Command::CancelRun { project, run } => self.cancel_run(project, expect, run),
         }
     }
 
@@ -295,6 +296,26 @@ impl Engine {
             .start(project, dag, writer, self.inner.events.clone())
             .map_err(cannot_run)?;
         Ok(Reply::RunStarted { run })
+    }
+
+    /// Cancels a Run in progress. It outlives a closed project, so this asks
+    /// only the Run machinery.
+    fn cancel_run(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        run: RunId,
+    ) -> Result<Reply, Error> {
+        if expect.is_some() {
+            return Err(Error::InvalidRequest {
+                reason: "cancel_run bumps no revision, so it can't expect one".to_owned(),
+            });
+        }
+        let runner = lock(&self.inner.runner).clone();
+        runner
+            .ok_or(Error::RunNotRunning { run })?
+            .cancel(project, run)?;
+        Ok(Reply::CancelRequested { run })
     }
 
     /// Runs a session command under the session lock.

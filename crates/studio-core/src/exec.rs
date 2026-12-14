@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::blobs::BlobHash;
 use crate::compile::DagNode;
 use crate::graph::ParamValue;
-use crate::jobs::JobRequest;
+use crate::jobs::{JobId, JobRequest};
 use crate::media::{MediaKind, MediaSpec};
 use crate::run::{NodeEnv, RunId};
 
@@ -89,6 +89,32 @@ pub trait Executor: Send + Sync {
     fn execute(&self, ctx: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError>;
 }
 
+/// Whoever an executing Node answers to: whether it should stop, and who
+/// hears about its Job.
+pub(crate) trait Supervisor: Sync {
+    /// Whether nobody wants the result any more, so the executor should stop.
+    fn is_cancelled(&self) -> bool;
+
+    /// Asked before a Job is submitted: `false` refuses it, as nobody would
+    /// want what it cost.
+    fn commit_to_job(&self) -> bool {
+        !self.is_cancelled()
+    }
+
+    /// The Provider accepted the Job as `job`.
+    fn submitted(&self, _job: &JobId) {}
+
+    /// The Job is `progress` of the way through, from 0 to 1.
+    fn progress(&self, _progress: f32) {}
+}
+
+/// A lone caller's cancel flag, with nobody listening.
+impl Supervisor for AtomicBool {
+    fn is_cancelled(&self) -> bool {
+        self.load(Ordering::Relaxed)
+    }
+}
+
 /// What an executor gets for one Node of one Run.
 pub struct ExecCtx<'a> {
     /// The Run this Node is part of.
@@ -96,7 +122,7 @@ pub struct ExecCtx<'a> {
     /// The Node as compiled: its resolved params, seed, routed Endpoint and key.
     pub node: &'a DagNode,
     pub(crate) env: &'a NodeEnv,
-    pub(crate) cancel: &'a AtomicBool,
+    pub(crate) supervisor: &'a dyn Supervisor,
 }
 
 impl ExecCtx<'_> {
@@ -105,9 +131,12 @@ impl ExecCtx<'_> {
         self.node.params.get(name)
     }
 
-    /// Whether the Run was cancelled. Executors check it between steps.
+    /// Whether the executor should stop because nobody wants its result any
+    /// more. Executors check it between steps. In a Run it stays `false`
+    /// once the Node has submitted a Job, so what was paid for is cached; a
+    /// [`NodeHarness`](crate::NodeHarness), which has no cache, stops at once.
     pub fn is_cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
+        self.supervisor.is_cancelled()
     }
 
     /// Submits `request` to the Node's routed Endpoint and blocks this
@@ -120,8 +149,7 @@ impl ExecCtx<'_> {
                 self.node.id
             ))
         })?;
-        self.env
-            .run_job(self.run, self.node.id, endpoint, request, self.cancel)
+        self.env.run_job(endpoint, request, self.supervisor)
     }
 }
 

@@ -12,6 +12,7 @@ mod error;
 mod events;
 mod exec;
 mod graph;
+mod in_flight;
 mod job_layer;
 mod jobs;
 mod media;

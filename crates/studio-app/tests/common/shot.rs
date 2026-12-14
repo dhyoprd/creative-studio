@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use studio_core::api::{Command, Event, Reply, RunOutcome};
+use studio_core::api::{Command, Event, NodeOutcome, Reply, RunOutcome};
 use studio_core::{
     Error, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId, Rational, RunId, ShotId, Take,
     TakeId,
@@ -45,6 +45,33 @@ impl<'a> Shot<'a> {
     /// returns the two Nodes.
     pub fn add_branch(&self, text: &str) -> (NodeId, NodeId) {
         branch(self.root, self.project, self.shot, text)
+    }
+
+    /// Adds a Node of `node_type` fed by the first branch's video, on its
+    /// `video` input.
+    pub fn feed_video_into(&self, node_type: &str) -> NodeId {
+        let node = match self
+            .root
+            .send(Command::AddNode {
+                project: self.project,
+                shot: self.shot,
+                node_type: NodeTypeId::new(node_type),
+                params: BTreeMap::new(),
+            })
+            .unwrap()
+        {
+            Reply::NodeAdded { node, .. } => node,
+            other => panic!("expected NodeAdded, got {other:?}"),
+        };
+        self.root
+            .apply(Command::Connect {
+                project: self.project,
+                shot: self.shot,
+                from: PortRef::new(self.video, "video"),
+                to: PortRef::new(node, "video"),
+            })
+            .unwrap();
+        node
     }
 
     /// Rewrites the text of the prompt Node `prompt`.
@@ -98,6 +125,28 @@ impl<'a> Shot<'a> {
             take,
         })
     }
+}
+
+/// How each Node of a Run finished.
+pub fn outcomes(events: &[Event]) -> BTreeMap<NodeId, NodeOutcome> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::NodeFinished { node, outcome, .. } => Some((*node, outcome.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The Nodes a Run submitted a Job for.
+pub fn submitted(events: &[Event]) -> Vec<NodeId> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::JobSubmitted { node, .. } => Some(*node),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Every event up to and including `run`'s `run_finished`.

@@ -6,7 +6,6 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
@@ -14,7 +13,7 @@ use tempfile::TempDir;
 
 use crate::asset;
 use crate::blobs::BlobStore;
-use crate::exec::{ExecError, MediaRef};
+use crate::exec::{ExecError, MediaRef, Supervisor};
 use crate::jobs::{JobId, JobRequest, JobStatus, JobWorkspace};
 use crate::media::{MediaReader, MediaWriter};
 use crate::providers::{EndpointDescriptor, Provider, ProviderError, ProviderRegistry};
@@ -26,14 +25,6 @@ const FIRST_POLL_WAIT: Duration = Duration::from_millis(10);
 const LONGEST_POLL_WAIT: Duration = Duration::from_millis(500);
 /// How often a worker waiting on a Job checks whether its Run was cancelled.
 const CANCEL_CHECK: Duration = Duration::from_millis(20);
-
-/// What a waiting worker hears about its Job.
-pub(crate) trait JobObserver {
-    /// The Provider accepted the Job as `job`.
-    fn submitted(&self, job: &JobId);
-    /// The Job is `progress` of the way through, from 0 to 1.
-    fn progress(&self, progress: f32);
-}
 
 pub(crate) struct JobLayer {
     /// Taken only on drop.
@@ -67,18 +58,17 @@ impl JobLayer {
     }
 
     /// Submits `request` to `endpoint` and blocks until the Job is terminal,
-    /// telling `observer` as it goes. A succeeded Job's outputs are ingested
-    /// into `blobs` before this returns them. Once `cancel` is set this
-    /// stops waiting and returns [`ExecError::Cancelled`]; the Job itself
-    /// runs on to its end.
+    /// telling `supervisor` as it goes. A succeeded Job's outputs are
+    /// ingested into `blobs` before this returns them. Once `supervisor` is
+    /// cancelled this submits nothing, or stops waiting, and returns
+    /// [`ExecError::Cancelled`]; a submitted Job runs on to its end.
     pub(crate) fn run(
         &self,
         endpoint: &EndpointDescriptor,
         request: JobRequest,
         blobs: &BlobStore,
         reader: &dyn MediaReader,
-        observer: &dyn JobObserver,
-        cancel: &AtomicBool,
+        supervisor: &dyn Supervisor,
     ) -> Result<Vec<MediaRef>, ExecError> {
         let provider = self.provider(endpoint)?;
         let dir = blobs.workspace().map_err(|error| {
@@ -90,18 +80,21 @@ impl JobLayer {
         };
         let (updates, waiting) = mpsc::channel();
         let endpoint = endpoint.clone();
+        if !supervisor.commit_to_job() {
+            return Err(ExecError::Cancelled);
+        }
         self.runtime().spawn(async move {
             let status = drive(&*provider, &endpoint, &request, &workspace, &updates).await;
             // The worker may have stopped waiting; the Job is over either way.
             let _ = updates.send(Update::Finished(status, dir));
         });
         loop {
-            if cancel.load(Ordering::Relaxed) {
+            if supervisor.is_cancelled() {
                 return Err(ExecError::Cancelled);
             }
             match waiting.recv_timeout(CANCEL_CHECK) {
-                Ok(Update::Submitted(job)) => observer.submitted(&job),
-                Ok(Update::Progress(progress)) => observer.progress(progress),
+                Ok(Update::Submitted(job)) => supervisor.submitted(&job),
+                Ok(Update::Progress(progress)) => supervisor.progress(progress),
                 Ok(Update::Finished(status, dir)) => {
                     return finish(status, dir.path(), blobs, reader);
                 }

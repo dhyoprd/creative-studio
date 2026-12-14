@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use studio_app::AppConfig;
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
-    EditRate, Engine, Error, Format, ProjectId, Revision, SceneId, ShotId, Storyboard,
+    EditRate, Engine, Error, Format, ProjectId, Revision, SceneId, Services, ShotId, Storyboard,
 };
 use tempfile::TempDir;
 
@@ -56,6 +56,21 @@ impl TestRoot {
         let engine = studio_app::compose(&config).expect("compose");
         Self {
             engine,
+            bundles,
+            cache,
+        }
+    }
+
+    /// A fresh root composed from the default config, with its `Services`
+    /// as `adjust` changes them, such as to register another Node type.
+    pub fn with_services(adjust: impl FnOnce(&mut Services)) -> Self {
+        let bundles = tempfile::tempdir().expect("temporary bundle directory");
+        let cache = tempfile::tempdir().expect("temporary cache directory");
+        let config = AppConfig::new(cache.path().join("cache"));
+        let mut services = studio_app::build_services(&config).expect("services");
+        adjust(&mut services);
+        Self {
+            engine: Engine::new(services),
             bundles,
             cache,
         }

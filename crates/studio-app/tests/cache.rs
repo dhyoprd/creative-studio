@@ -7,7 +7,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use common::shot::{Shot, yielded};
+use common::shot::{Shot, outcomes, submitted, yielded};
 use common::{TestRoot, blob, files_under};
 use studio_core::api::{Command, Event, Mutation, NodeOutcome};
 use studio_core::{Error, NodeId, ProjectId, ShotId, TakeId};
@@ -15,28 +15,6 @@ use studio_core::{Error, NodeId, ProjectId, ShotId, TakeId};
 const EXECUTED: NodeOutcome = NodeOutcome::Executed;
 const MEMORY_HIT: NodeOutcome = NodeOutcome::MemoryHit;
 const DISK_HIT: NodeOutcome = NodeOutcome::DiskHit;
-
-/// How each Node of a Run finished.
-fn outcomes(events: &[Event]) -> BTreeMap<NodeId, NodeOutcome> {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            Event::NodeFinished { node, outcome, .. } => Some((*node, outcome.clone())),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The Nodes a Run submitted a Job for.
-fn submitted(events: &[Event]) -> Vec<NodeId> {
-    events
-        .iter()
-        .filter_map(|event| match event {
-            Event::JobSubmitted { node, .. } => Some(*node),
-            _ => None,
-        })
-        .collect()
-}
 
 /// Each Take's id, oldest first, and the selected one.
 fn take_ids(shot: &Shot<'_>) -> (Vec<TakeId>, Option<TakeId>) {

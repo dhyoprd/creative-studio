@@ -9,6 +9,7 @@ use crate::api::ProtocolVersion;
 use crate::compile::CompileError;
 use crate::graph::{NodeId, PortRef};
 use crate::model::{ProjectId, Revision};
+use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::TakeId;
 
@@ -126,6 +127,11 @@ pub enum Error {
     #[error("Shot {shot} has no Take {take}")]
     TakeNotFound { shot: ShotId, take: TakeId },
 
+    /// The project has no Run with this id in progress: it finished, or
+    /// there never was one.
+    #[error("Run {run} is not in progress")]
+    RunNotRunning { run: RunId },
+
     /// Reading or writing the bundle failed.
     #[error("storage error: {message}")]
     Storage { message: String },
@@ -163,6 +169,7 @@ impl Error {
             Error::MediaUnreadable { .. } => 1600,
             Error::MediaUnsupported { .. } => 1601,
             Error::TakeNotFound { .. } => 1700,
+            Error::RunNotRunning { .. } => 1800,
             Error::Internal { .. } => 1900,
         }
     }
@@ -327,6 +334,11 @@ mod tests {
                 },
                 1700,
                 "take_not_found",
+            ),
+            (
+                Error::RunNotRunning { run: RunId(1) },
+                1800,
+                "run_not_running",
             ),
             (
                 Error::Internal {
