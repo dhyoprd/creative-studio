@@ -5,7 +5,10 @@
 
 pub mod headless;
 pub mod jobs;
+pub mod scenario;
 pub mod shot;
+pub mod studio;
+pub mod wire;
 
 use std::path::{Path, PathBuf};
 
