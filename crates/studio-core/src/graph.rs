@@ -8,6 +8,7 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::asset::AssetId;
 use crate::error::Error;
 use crate::model::{EditRate, Format};
 use crate::node_types::NodeTypeId;
@@ -125,6 +126,8 @@ pub enum ParamValue {
     Rational(Rational),
     FrameSize(Format),
     EditRate(EditRate),
+    /// One of the project's Assets, which compile resolves to its media.
+    Asset(AssetId),
 }
 
 /// The type of a [`ParamValue`].
@@ -137,6 +140,7 @@ pub enum ParamKind {
     Rational,
     FrameSize,
     EditRate,
+    Asset,
 }
 
 impl ParamValue {
@@ -149,6 +153,7 @@ impl ParamValue {
             ParamValue::Rational(_) => ParamKind::Rational,
             ParamValue::FrameSize(_) => ParamKind::FrameSize,
             ParamValue::EditRate(_) => ParamKind::EditRate,
+            ParamValue::Asset(_) => ParamKind::Asset,
         }
     }
 }
@@ -162,6 +167,7 @@ impl fmt::Display for ParamKind {
             ParamKind::Rational => "rational",
             ParamKind::FrameSize => "frame_size",
             ParamKind::EditRate => "edit_rate",
+            ParamKind::Asset => "asset",
         })
     }
 }

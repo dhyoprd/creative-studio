@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::api::{Event, NodeOutcome, RunOutcome};
 use crate::blobs::BlobStore;
 use crate::cache::{NodeCache, Tier};
-use crate::compile::{CacheKey, DagNode, ExecutionDag};
+use crate::compile::{CacheKey, DagNode, ExecutionDag, RunPlan};
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::exec::{ExecCtx, ExecError, MediaRef, Supervisor, Value, Values};
@@ -27,7 +27,8 @@ use crate::graph::NodeId;
 use crate::in_flight::{InFlight, NodeResult, Ticket, Update};
 use crate::job_layer::JobLayer;
 use crate::jobs::{JobId, JobRequest};
-use crate::media::MediaReader;
+use crate::map_frames::map_frames;
+use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
 use crate::model::ProjectId;
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, PortDecl};
 use crate::pool::WorkerPool;
@@ -99,20 +100,22 @@ impl Runner {
         })
     }
 
-    /// Starts a Run of `dag`, a Shot of `project`, whose writer is `writer`.
+    /// Starts a Run of `plan`, a Shot of `project`, whose writer is `writer`.
     /// The Run happens on other threads, from `run_started` on.
     pub(crate) fn start(
         self: &Arc<Self>,
         project: ProjectId,
-        dag: ExecutionDag,
+        plan: RunPlan,
         writer: WriterClient,
         events: EventBus,
     ) -> std::io::Result<RunId> {
         let run = RunId(self.next_run.fetch_add(1, Ordering::Relaxed));
+        let RunPlan { dag, yields_take } = plan;
         let env = Arc::new(NodeEnv {
             jobs: self.jobs.clone(),
             blobs: writer.blobs().clone(),
             reader: self.services.media_reader.clone(),
+            writer: self.services.media_writer.clone(),
         });
         let index = dag
             .nodes
@@ -134,6 +137,7 @@ impl Runner {
             run,
             index,
             dag,
+            yields_take,
             env,
             events,
             cache,
@@ -216,12 +220,13 @@ impl LiveRuns {
     }
 }
 
-/// What a Node's execution works with: where its Jobs go, and where their
-/// outputs are ingested.
+/// What a Node's execution works with: where its Jobs go, how its media is
+/// read and written, and where new media is ingested.
 pub(crate) struct NodeEnv {
     jobs: Arc<JobLayer>,
     blobs: BlobStore,
     reader: Arc<dyn MediaReader>,
+    writer: Arc<dyn MediaWriter>,
 }
 
 impl NodeEnv {
@@ -234,6 +239,26 @@ impl NodeEnv {
     ) -> Result<Vec<MediaRef>, ExecError> {
         self.jobs
             .run(endpoint, request, &self.blobs, &*self.reader, supervisor)
+    }
+
+    /// Maps the Frames of `input` into a new video, stopping once the
+    /// `supervisor` is cancelled.
+    pub(crate) fn map_frames(
+        &self,
+        input: &MediaRef,
+        request: FrameRequest,
+        map: impl FnMut(Frame) -> Result<Frame, ExecError>,
+        supervisor: &dyn Supervisor,
+    ) -> Result<MediaRef, ExecError> {
+        map_frames(
+            &self.blobs,
+            &*self.reader,
+            &*self.writer,
+            supervisor,
+            input,
+            request,
+            map,
+        )
     }
 }
 
@@ -428,6 +453,8 @@ struct Coordinator {
     project: ProjectId,
     run: RunId,
     dag: ExecutionDag,
+    /// Whether a Run of this DAG completes the Shot's Output Nodes.
+    yields_take: bool,
     env: Arc<NodeEnv>,
     events: EventBus,
     cache: Arc<NodeCache>,
@@ -645,8 +672,11 @@ impl Coordinator {
     }
 
     /// The Take of a Run whose every Node finished, kept through the writer,
-    /// if the DAG has Output Nodes.
+    /// if it completed the Shot's Output Nodes and there are any.
     fn yield_take(&self, states: &[NodeState]) -> (RunOutcome, Option<crate::take::TakeId>) {
+        if !self.yields_take {
+            return (RunOutcome::Succeeded, None);
+        }
         let mut media = Vec::new();
         for (node, state) in self.dag.nodes.iter().zip(states) {
             if !node.output {
@@ -703,6 +733,7 @@ impl NodeHarness {
                 jobs: Arc::new(JobLayer::new(services)?),
                 blobs: BlobStore::new(blobs.to_owned()),
                 reader: services.media_reader.clone(),
+                writer: services.media_writer.clone(),
             },
         })
     }

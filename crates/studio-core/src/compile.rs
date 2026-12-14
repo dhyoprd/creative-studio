@@ -2,14 +2,16 @@
 //! every Capability Routed to an Endpoint and the Run's cost estimated
 //! before anything runs (ADR-0004).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::asset::AssetId;
 use crate::blobs::BlobHash;
 use crate::error::Error;
+use crate::exec::MediaRef;
 use crate::graph::{Node, NodeGraph, NodeId, ParamKind, ParamValue, PortRef};
 use crate::model::{Project, Revision};
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortType};
@@ -35,6 +37,61 @@ pub struct ExecutionDag {
     /// What a Run of the whole DAG would cost, in US dollars, if nothing
     /// were cached: the sum of its routed Endpoints' estimates.
     pub est_cost_usd: f32,
+}
+
+impl ExecutionDag {
+    /// What a Run of `targets` executes: them and every Node that feeds
+    /// them, or with no targets the whole DAG. Fails with
+    /// [`Error::NodeNotFound`] for a target the DAG doesn't have.
+    pub(crate) fn plan(mut self, targets: &[NodeId]) -> Result<RunPlan, Error> {
+        if targets.is_empty() {
+            return Ok(RunPlan {
+                dag: self,
+                yields_take: true,
+            });
+        }
+        if let Some(&node) = targets
+            .iter()
+            .find(|&&target| !self.nodes.iter().any(|n| n.id == target))
+        {
+            return Err(Error::NodeNotFound { node });
+        }
+        let mut wanted: BTreeSet<NodeId> = targets.iter().copied().collect();
+        // Each Node comes after the ones feeding it, so backwards every
+        // wanted Node is met before them.
+        for node in self.nodes.iter().rev() {
+            if wanted.contains(&node.id) {
+                wanted.extend(node.inputs.iter().map(|input| input.from.node));
+            }
+        }
+        let yields_take = self
+            .nodes
+            .iter()
+            .all(|node| !node.output || wanted.contains(&node.id));
+        self.nodes.retain(|node| wanted.contains(&node.id));
+        self.est_cost_usd = est_cost_usd(&self.nodes);
+        Ok(RunPlan {
+            dag: self,
+            yields_take,
+        })
+    }
+}
+
+/// The part of an Execution DAG one Run executes.
+#[derive(Debug)]
+pub(crate) struct RunPlan {
+    pub(crate) dag: ExecutionDag,
+    /// Whether it completes the Shot's Output Nodes, so yields a Take.
+    pub(crate) yields_take: bool,
+}
+
+/// What running `nodes` costs if nothing is cached.
+fn est_cost_usd(nodes: &[DagNode]) -> f32 {
+    nodes
+        .iter()
+        .filter_map(|n| n.endpoint.as_ref())
+        .map(|e| e.est_cost_usd)
+        .sum()
 }
 
 /// A Node output's content address (ADR-0006): a BLAKE3 hash over the
@@ -63,6 +120,9 @@ pub struct DagNode {
     /// Every param the Node runs with: those set on it, its type's defaults
     /// for the rest, and for a generation Node the frame size and Edit Rate.
     pub params: BTreeMap<String, ParamValue>,
+    /// The media of each Asset param, by param name, as of compile.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assets: BTreeMap<String, MediaRef>,
     /// The Node's seed.
     pub seed: u64,
     /// The Endpoint Routing chose, for a Node that asks for a Capability.
@@ -85,15 +145,24 @@ impl DagNode {
         struct Keyed<'a> {
             node_type: &'a NodeTypeId,
             version: NodeVersion,
-            params: &'a BTreeMap<String, ParamValue>,
+            params: BTreeMap<&'a str, &'a ParamValue>,
             seed: u64,
             endpoint: Option<(&'a EndpointId, &'a str)>,
             inputs: Vec<(&'a str, Option<&'a CacheKey>, &'a str)>,
+            /// An Asset param counts by its bytes, not by its id, which
+            /// means other bytes in another project.
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            assets: Vec<(&'a str, &'a BlobHash)>,
         }
         let keyed = Keyed {
             node_type: &self.node_type,
             version: self.version,
-            params: &self.params,
+            params: self
+                .params
+                .iter()
+                .filter(|(_, value)| !matches!(value, ParamValue::Asset(_)))
+                .map(|(name, value)| (name.as_str(), value))
+                .collect(),
             seed: self.seed,
             endpoint: self
                 .endpoint
@@ -109,6 +178,11 @@ impl DagNode {
                         i.from.port.as_str(),
                     )
                 })
+                .collect(),
+            assets: self
+                .assets
+                .iter()
+                .map(|(name, media)| (name.as_str(), &media.blob))
                 .collect(),
         };
         let bytes = serde_json::to_vec(&keyed).expect("the keyed fields always serialise");
@@ -174,6 +248,10 @@ pub enum CompileError {
         expected: ParamKind,
         actual: ParamKind,
     },
+
+    /// A param names an Asset the project doesn't have.
+    #[error("Node {node} uses the unknown Asset {asset}")]
+    UnknownAsset { node: NodeId, asset: AssetId },
 
     /// No registered Endpoint offers the Capability the Node asks for.
     #[error("no Endpoint offers {capability} for Node {node}")]
@@ -276,16 +354,11 @@ pub fn compile(
             node
         })
         .collect();
-    let est_cost_usd = nodes
-        .iter()
-        .filter_map(|n| n.endpoint.as_ref())
-        .map(|e| e.est_cost_usd)
-        .sum();
     Ok(ExecutionDag {
         shot,
         revision,
+        est_cost_usd: est_cost_usd(&nodes),
         nodes,
-        est_cost_usd,
     })
 }
 
@@ -318,6 +391,7 @@ impl Compiler<'_> {
         if node_type.capability.is_some() {
             self.resolve_generation_params(&mut params);
         }
+        let assets = self.assets(node.id, &params);
         let inputs = self.inputs(node, node_type);
         let endpoint = self.endpoint(node, node_type);
         Some(DagNode {
@@ -325,6 +399,7 @@ impl Compiler<'_> {
             node_type: node.node_type.clone(),
             version: node_type.version,
             params,
+            assets,
             seed: node.seed,
             endpoint,
             inputs,
@@ -374,6 +449,31 @@ impl Compiler<'_> {
             EDIT_RATE_PARAM.to_owned(),
             ParamValue::EditRate(self.project.edit_rate),
         );
+    }
+
+    /// The media of each Asset param.
+    fn assets(
+        &mut self,
+        node: NodeId,
+        params: &BTreeMap<String, ParamValue>,
+    ) -> BTreeMap<String, MediaRef> {
+        let mut assets = BTreeMap::new();
+        for (name, value) in params {
+            let ParamValue::Asset(asset) = *value else {
+                continue;
+            };
+            match self.project.assets.iter().find(|a| a.id == asset) {
+                Some(found) => {
+                    let media = MediaRef {
+                        blob: found.blob,
+                        spec: found.spec.clone(),
+                    };
+                    assets.insert(name.clone(), media);
+                }
+                None => self.errors.push(CompileError::UnknownAsset { node, asset }),
+            }
+        }
+        assets
     }
 
     /// Each of the type's inputs with the output that feeds it.
@@ -499,7 +599,7 @@ fn topological_order(graph: &NodeGraph) -> Result<Vec<NodeId>, Vec<Vec<NodeId>>>
             feeding[to] += 1;
         }
     }
-    let mut ready: std::collections::BTreeSet<usize> = (0..graph.nodes.len())
+    let mut ready: BTreeSet<usize> = (0..graph.nodes.len())
         .filter(|&i| feeding[i] == 0)
         .collect();
     let mut order = Vec::with_capacity(graph.nodes.len());
@@ -592,7 +692,9 @@ fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::asset::Asset;
     use crate::graph::Connection;
+    use crate::media::{ImageSpec, MediaSpec};
     use crate::model::{EditRate, Format};
     use crate::node_types::{CostClass, PortDecl};
     use crate::routing::tests::endpoint;
@@ -652,6 +754,13 @@ mod tests {
                 &[("text", PortType::Text)],
                 &[("text", PortType::Text)],
                 &[],
+                None,
+            ),
+            node_type(
+                "source",
+                &[],
+                &[("media", PortType::Frames)],
+                &[("asset", ParamValue::Asset(AssetId(0)))],
                 None,
             ),
             node_type(
@@ -853,6 +962,7 @@ mod tests {
                 "duration".to_owned(),
                 ParamValue::Rational(Rational::whole(4)),
             )]),
+            assets: BTreeMap::new(),
             seed: 7,
             endpoint: Some(endpoint("test/text-to-video", &[T2V])),
             inputs: vec![
@@ -948,6 +1058,45 @@ mod tests {
         endpoint.local = !endpoint.local;
 
         assert_eq!(other.content_key(&renumbered), key);
+    }
+
+    /// The key of an Asset source whose param names Asset `id` of a project
+    /// where that Asset holds `bytes`.
+    fn source_key(id: u64, bytes: &[u8]) -> CacheKey {
+        let mut graph = Graph::default();
+        let source = graph.add("source");
+        graph.set(source, "asset", ParamValue::Asset(AssetId(id)));
+        let mut project = project(graph);
+        project.assets.push(Asset {
+            id: AssetId(id),
+            name: "still.png".to_owned(),
+            blob: BlobHash::of(bytes),
+            spec: MediaSpec::Image(ImageSpec {
+                width: 2,
+                height: 2,
+                codec: "png".to_owned(),
+            }),
+        });
+        compile(
+            &project,
+            SHOT,
+            Revision(3),
+            &registry(),
+            &[],
+            &RoutingPolicy::default(),
+        )
+        .unwrap()
+        .nodes[0]
+            .key
+    }
+
+    /// Asset ids are per project, and the disk cache is shared across them.
+    #[test]
+    fn an_asset_param_keys_by_the_assets_bytes_not_its_id() {
+        let key = source_key(1, b"one");
+
+        assert_ne!(source_key(1, b"two"), key);
+        assert_eq!(source_key(2, b"one"), key);
     }
 
     #[test]
