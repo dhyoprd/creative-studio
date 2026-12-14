@@ -363,7 +363,7 @@ fn a_subscriber_follows_a_run_to_its_take() {
     let Ok(Reply::RunStarted { run }) = client.request(Request::new(Command::Run {
         project,
         shot,
-        targets: Vec::new(),
+        targets: None,
     })) else {
         panic!("expected RunStarted");
     };

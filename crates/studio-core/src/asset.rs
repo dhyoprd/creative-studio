@@ -17,6 +17,11 @@ use crate::media::{MediaError, MediaKind, MediaReader, MediaSpec};
 #[serde(transparent)]
 pub struct AssetId(pub u64);
 
+impl AssetId {
+    /// No Asset: ids start at 1. An Asset param that isn't set holds it.
+    pub const UNSET: AssetId = AssetId(0);
+}
+
 impl fmt::Display for AssetId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)

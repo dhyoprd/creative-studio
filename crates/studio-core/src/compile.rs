@@ -41,15 +41,15 @@ pub struct ExecutionDag {
 
 impl ExecutionDag {
     /// What a Run of `targets` executes: them and every Node that feeds
-    /// them, or with no targets the whole DAG. Fails with
+    /// them, or without `targets` the whole DAG. Fails with
     /// [`Error::NodeNotFound`] for a target the DAG doesn't have.
-    pub(crate) fn plan(mut self, targets: &[NodeId]) -> Result<RunPlan, Error> {
-        if targets.is_empty() {
+    pub(crate) fn plan(mut self, targets: Option<&[NodeId]>) -> Result<RunPlan, Error> {
+        let Some(targets) = targets else {
             return Ok(RunPlan {
                 dag: self,
                 yields_take: true,
             });
-        }
+        };
         if let Some(&node) = targets
             .iter()
             .find(|&&target| !self.nodes.iter().any(|n| n.id == target))
@@ -249,6 +249,10 @@ pub enum CompileError {
         actual: ParamKind,
     },
 
+    /// An Asset param is not set.
+    #[error("Node {node}'s param {param:?} names no Asset")]
+    NoAsset { node: NodeId, param: String },
+
     /// A param names an Asset the project doesn't have.
     #[error("Node {node} uses the unknown Asset {asset}")]
     UnknownAsset { node: NodeId, asset: AssetId },
@@ -423,6 +427,10 @@ impl Compiler<'_> {
                     param: param.clone(),
                 }),
                 Some(expected) if expected != value.kind() => {
+                    // Its default stands for nothing to check further.
+                    if expected == ParamKind::Asset {
+                        params.remove(param);
+                    }
                     self.errors.push(CompileError::MistypedParam {
                         node: node.id,
                         param: param.clone(),
@@ -462,6 +470,13 @@ impl Compiler<'_> {
             let ParamValue::Asset(asset) = *value else {
                 continue;
             };
+            if asset == AssetId::UNSET {
+                self.errors.push(CompileError::NoAsset {
+                    node,
+                    param: name.clone(),
+                });
+                continue;
+            }
             match self.project.assets.iter().find(|a| a.id == asset) {
                 Some(found) => {
                     let media = MediaRef {

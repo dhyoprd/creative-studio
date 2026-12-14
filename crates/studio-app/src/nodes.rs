@@ -69,8 +69,8 @@ fn asset_source() -> NodeTypeDescriptor {
         inputs: Vec::new(),
         // An image or a video, as the Asset is.
         outputs: vec![PortDecl::new("media", PortType::Frames)],
-        // No Asset has id 0, so compile reports a Node with none set.
-        params: BTreeMap::from([("asset".to_owned(), ParamValue::Asset(AssetId(0)))]),
+        // Compile reports a Node whose Asset is still unset.
+        params: BTreeMap::from([("asset".to_owned(), ParamValue::Asset(AssetId::UNSET))]),
         cost: CostClass::Cheap,
         capability: None,
     }

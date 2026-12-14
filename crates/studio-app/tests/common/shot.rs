@@ -71,30 +71,29 @@ impl<'a> Shot<'a> {
     }
 
     pub fn run(&self) -> Result<RunId, Error> {
-        self.run_targets(&[])
+        self.root.run(self.project, self.shot, None)
     }
 
-    /// Runs `targets` and their ancestors, or with none the whole graph.
+    /// Runs `targets` and their ancestors.
     pub fn run_targets(&self, targets: &[NodeId]) -> Result<RunId, Error> {
-        match self.root.send(Command::Run {
-            project: self.project,
-            shot: self.shot,
-            targets: targets.to_vec(),
-        })? {
-            Reply::RunStarted { run } => Ok(run),
-            other => panic!("expected RunStarted, got {other:?}"),
-        }
+        self.root
+            .run(self.project, self.shot, Some(targets.to_vec()))
     }
 
     /// Runs the Shot and returns every event up to its Run finishing.
     pub fn run_to_end(&self) -> (RunId, Vec<Event>) {
-        self.run_targets_to_end(&[])
+        self.finish(|| self.run())
     }
 
     /// [`Shot::run_to_end`] of `targets` and their ancestors.
     pub fn run_targets_to_end(&self, targets: &[NodeId]) -> (RunId, Vec<Event>) {
+        self.finish(|| self.run_targets(targets))
+    }
+
+    /// Every event of the Run `start` starts.
+    fn finish(&self, start: impl FnOnce() -> Result<RunId, Error>) -> (RunId, Vec<Event>) {
         let events = self.root.engine.subscribe();
-        let run = self.run_targets(targets).unwrap();
+        let run = start().unwrap();
         (run, until_finished(&events, run))
     }
 

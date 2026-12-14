@@ -253,6 +253,27 @@
           "type": "object"
         },
         {
+          "description": "An Asset param is not set.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "param": {
+              "type": "string"
+            },
+            "problem": {
+              "const": "no_asset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "param"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A param names an Asset the project doesn't have.",
           "properties": {
             "asset": {
@@ -3199,11 +3220,14 @@
                   "$ref": "#/$defs/ShotId"
                 },
                 "targets": {
-                  "description": "With any, a partial Run: only these Nodes and the Nodes that\nfeed them run, and it yields a Take only if those include every\nOutput Node.",
+                  "description": "Given, a partial Run: only these Nodes and the Nodes that feed\nthem run, and it yields a Take only if those include every\nOutput Node.",
                   "items": {
                     "$ref": "#/$defs/NodeId"
                   },
-                  "type": "array"
+                  "type": [
+                    "array",
+                    "null"
+                  ]
                 }
               },
               "required": [

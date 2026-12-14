@@ -34,8 +34,8 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 
 [features]
-# Registers the deterministic test Provider, for `cargo run --features
-# test-provider`. Tests get it through the dev-dependency below; release
+# Registers the deterministic test Provider and the Test Tint Node type, for
+# `cargo run --features test-provider`. Tests get it through the dev-dependency below; release
 # builds leave it out.
 test-provider = ["studio-ml/test-provider"]
 

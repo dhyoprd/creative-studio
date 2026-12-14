@@ -10,8 +10,8 @@ use common::shot::{Shot, outcomes, submitted, until_finished, yielded};
 use common::{TestRoot, blob};
 use studio_core::api::{Command, Event, NodeOutcome, Reply, RunOutcome};
 use studio_core::{
-    AssetId, CompileError, Error, Frame, MediaSpec, NodeId, ParamValue, PixelFormat, ProjectId,
-    Rational, ShotId,
+    AssetId, CompileError, Error, Frame, MediaSpec, NodeId, ParamKind, ParamValue, PixelFormat,
+    ProjectId, Rational, ShotId,
 };
 
 const EXECUTED: NodeOutcome = NodeOutcome::Executed;
@@ -46,17 +46,7 @@ impl Bench {
     }
 
     fn import(&self, name: &str) -> AssetId {
-        match self
-            .root
-            .send(Command::ImportMedia {
-                project: self.project,
-                path: fixture(name),
-            })
-            .unwrap()
-        {
-            Reply::AssetImported { asset, .. } => asset,
-            other => panic!("expected AssetImported, got {other:?}"),
-        }
+        self.root.import(self.project, fixture(name))
     }
 
     /// An Asset source Node outputting `asset`.
@@ -84,18 +74,7 @@ impl Bench {
     /// Runs the whole Shot and returns every event up to its Run finishing.
     fn run(&self) -> Vec<Event> {
         let events = self.root.engine.subscribe();
-        let run = match self
-            .root
-            .send(Command::Run {
-                project: self.project,
-                shot: self.shot,
-                targets: Vec::new(),
-            })
-            .unwrap()
-        {
-            Reply::RunStarted { run } => run,
-            other => panic!("expected RunStarted, got {other:?}"),
-        };
+        let run = self.root.run(self.project, self.shot, None).unwrap();
         until_finished(&events, run)
     }
 
@@ -190,6 +169,44 @@ fn tinted(frame: &Frame) -> Vec<u8> {
         .chunks(3)
         .flat_map(|p| [p[0], p[1] / 2, p[2] / 2])
         .collect()
+}
+
+#[test]
+fn compile_reports_an_unset_or_mistyped_asset_param_once() {
+    let bench = Bench::new();
+    let unset = bench
+        .root
+        .add_node(bench.project, bench.shot, "asset_source", []);
+    let mistyped = bench.root.add_node(
+        bench.project,
+        bench.shot,
+        "asset_source",
+        [("asset", ParamValue::Integer(1))],
+    );
+
+    let compiled = bench.root.send(Command::Compile {
+        project: bench.project,
+        shot: bench.shot,
+    });
+
+    assert_eq!(
+        compiled,
+        Err(Error::GraphInvalid {
+            shot: bench.shot,
+            errors: vec![
+                CompileError::NoAsset {
+                    node: unset,
+                    param: "asset".into(),
+                },
+                CompileError::MistypedParam {
+                    node: mistyped,
+                    param: "asset".into(),
+                    expected: ParamKind::Asset,
+                    actual: ParamKind::Integer,
+                },
+            ],
+        })
+    );
 }
 
 #[test]
@@ -341,6 +358,18 @@ fn a_partial_run_that_completes_the_output_nodes_yields_a_take() {
     );
     let take = yielded(&events);
     assert_eq!(shot.takes().1, Some(take));
+}
+
+#[test]
+fn a_partial_run_of_no_targets_runs_nothing() {
+    let root = TestRoot::new();
+    let shot = Shot::new(&root);
+
+    let (_, events) = shot.run_targets_to_end(&[]);
+
+    assert_eq!(outcomes(&events), [].into());
+    assert_eq!(submitted(&events), []);
+    assert_eq!(ended(&events), (RunOutcome::Succeeded, None));
 }
 
 #[test]

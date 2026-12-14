@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use studio_app::AppConfig;
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
-    EditRate, Engine, Error, Format, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId, Revision,
-    SceneId, Services, ShotId, Storyboard,
+    AssetId, EditRate, Engine, Error, Format, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId,
+    Revision, RunId, SceneId, Services, ShotId, Storyboard,
 };
 use tempfile::TempDir;
 
@@ -214,6 +214,34 @@ impl TestRoot {
     /// Applies a mutation and returns the revision it reached.
     pub fn apply(&self, command: Command) -> Result<Revision, Error> {
         applied(self.send(command))
+    }
+
+    /// Imports the media file at `path` as an Asset.
+    pub fn import(&self, project: ProjectId, path: PathBuf) -> AssetId {
+        match self
+            .send(Command::ImportMedia { project, path })
+            .expect("import media")
+        {
+            Reply::AssetImported { asset, .. } => asset,
+            other => panic!("expected AssetImported, got {other:?}"),
+        }
+    }
+
+    /// Starts a Run of the Shot, of `targets` if any are given.
+    pub fn run(
+        &self,
+        project: ProjectId,
+        shot: ShotId,
+        targets: Option<Vec<NodeId>>,
+    ) -> Result<RunId, Error> {
+        match self.send(Command::Run {
+            project,
+            shot,
+            targets,
+        })? {
+            Reply::RunStarted { run } => Ok(run),
+            other => panic!("expected RunStarted, got {other:?}"),
+        }
     }
 
     /// Adds a Node of `node_type` to the Shot's graph, with `params` set.

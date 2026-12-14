@@ -207,14 +207,8 @@ fn media_subject(node_of: fn(NodeId, NodeId) -> NodeId) -> Subject {
     let compiled = |name: &str| {
         let (project, _, _) = root.create(name, "");
         let shot = root.create_shot(project, None, "Lighthouse").unwrap();
-        let import = Command::ImportMedia {
-            project,
-            path: counter(),
-        };
-        let Reply::AssetImported { asset, .. } = root.send(import).unwrap() else {
-            panic!("expected AssetImported");
-        };
-        let asset = [("asset", ParamValue::Asset(asset))];
+        let asset = ParamValue::Asset(root.import(project, counter()));
+        let asset = [("asset", asset)];
         let source = root.add_node(project, shot, "asset_source", asset);
         let tint = root.add_node(project, shot, "test_tint", []);
         root.connect(project, shot, (source, "media"), (tint, "frames"));

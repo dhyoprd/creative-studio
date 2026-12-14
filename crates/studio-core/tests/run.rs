@@ -296,7 +296,7 @@ fn a_slow_job_does_not_block_cpu_executors() {
         Command::Run {
             project,
             shot,
-            targets: Vec::new(),
+            targets: None,
         },
     ) else {
         panic!("expected RunStarted");
@@ -358,7 +358,7 @@ fn run_ids_are_distinct_within_a_session() {
                 Command::Run {
                     project,
                     shot,
-                    targets: Vec::new(),
+                    targets: None,
                 },
             ) {
                 Reply::RunStarted { run } => {
@@ -398,7 +398,7 @@ fn closing_a_project_does_not_wait_for_its_runs_and_a_late_take_is_refused() {
         Command::Run {
             project,
             shot,
-            targets: Vec::new(),
+            targets: None,
         },
     ) else {
         panic!("expected RunStarted");
@@ -435,7 +435,7 @@ fn start(engine: &Engine, project: ProjectId, shot: ShotId) -> RunId {
         Command::Run {
             project,
             shot,
-            targets: Vec::new(),
+            targets: None,
         },
     ) {
         Reply::RunStarted { run } => run,

@@ -265,7 +265,7 @@ impl Engine {
                 project,
                 shot,
                 targets,
-            } => self.run(project, expect, shot, &targets),
+            } => self.run(project, expect, shot, targets.as_deref()),
             Command::CancelRun { project, run } => self.cancel_run(project, expect, run),
         }
     }
@@ -277,7 +277,7 @@ impl Engine {
         project: ProjectId,
         expect: Option<Revision>,
         shot: ShotId,
-        targets: &[NodeId],
+        targets: Option<&[NodeId]>,
     ) -> Result<Reply, Error> {
         let writer = self.writer(project)?;
         let services = &self.inner.services;
