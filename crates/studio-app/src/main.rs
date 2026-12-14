@@ -1,17 +1,13 @@
-//! The `studio-app` binary: composes the engine through the library target
-//! and serves it headless over JSON-RPC 2.0 on WebSocket until interrupted.
+//! The `studio-app` binary: composes the engine through the library target,
+//! then opens the desktop workspace, or with `--headless` serves it over
+//! JSON-RPC 2.0 on WebSocket until interrupted.
 
 use std::process::ExitCode;
 
-use studio_app::Launch;
 use studio_app::headless::Server;
+use studio_app::{Launch, Mode, ServerConfig, desktop};
 
 fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .init();
-    log_libav();
-
     let launch = match Launch::from_args(std::env::args_os().skip(1)) {
         Ok(launch) => launch,
         Err(error) => {
@@ -19,6 +15,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    start_logging(&launch.mode);
+    log_libav();
     let engine = match studio_app::compose(&launch.app) {
         Ok(engine) => engine,
         Err(error) => {
@@ -29,9 +27,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let served = serve(engine.clone(), &launch);
+    let ran = match &launch.mode {
+        Mode::Headless(server) => serve(engine.clone(), server).map_err(|error| error.to_string()),
+        // The workspace becomes the engine's client with the Storyboard panel.
+        Mode::Desktop => desktop::run().map_err(|error| error.to_string()),
+    };
     engine.shutdown();
-    match served {
+    match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("studio-app: {error}");
@@ -41,14 +43,14 @@ fn main() -> ExitCode {
 }
 
 /// Serves until Ctrl-C, or SIGTERM on Unix. The first line on stdout is the address, for scripts.
-fn serve(engine: studio_core::Engine, launch: &Launch) -> std::io::Result<()> {
+fn serve(engine: studio_core::Engine, config: &ServerConfig) -> std::io::Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     let _entered = runtime.enter();
-    let server = Server::bind(engine, &launch.server)?;
+    let server = Server::bind(engine, config)?;
     println!("studio-app listening on ws://{}", server.local_addr()?);
     eprintln!(
         "studio-app: clients authenticate with the token in {}",
-        launch.server.token_file.display()
+        config.token_file.display()
     );
     runtime.block_on(async {
         tokio::select! {
@@ -71,6 +73,17 @@ async fn stop_signal() -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await
+}
+
+/// Logs to stderr. eframe says why it gave up only through `log`, so the
+/// desktop takes those records too; a headless engine leaves them out.
+fn start_logging(mode: &Mode) {
+    let logs = tracing_subscriber::fmt().with_writer(std::io::stderr);
+    match mode {
+        Mode::Desktop => logs.init(),
+        Mode::Headless(_) => tracing::subscriber::set_global_default(logs.finish())
+            .expect("nothing has set a subscriber yet"),
+    }
 }
 
 /// ADR-0013: log which libav the process loaded and the licence it reports.

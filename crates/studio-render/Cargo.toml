@@ -15,4 +15,4 @@ workspace = true
 pollster = "1.0.3"
 studio-core.workspace = true
 thiserror = "2.0.21"
-wgpu = { version = "31.0.1", default-features = false, features = ["std", "wgsl", "vulkan", "metal", "dx12"] }
+wgpu.workspace = true

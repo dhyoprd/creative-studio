@@ -28,6 +28,9 @@ allow = [
 exceptions = [
     # ADR-0013: our FFmpeg wrapper sits on ffmpeg-sys-next, which is WTFPL.
     { crate = "ffmpeg-sys-next", allow = ["WTFPL"] },
+    # egui's default fonts, kept as fallbacks behind our own faces. Both font
+    # licences allow bundling a font with software.
+    { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
 ]
 
 [bans]
@@ -64,3 +67,9 @@ allow = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# ADR-0012: temporary forks of widget crates that lag behind egui, pinned by
+# `rev` in Cargo.toml.
+allow-git = [
+    "https://github.com/dhyoprd/egui-scale",
+    "https://github.com/dhyoprd/egui-snarl",
+]

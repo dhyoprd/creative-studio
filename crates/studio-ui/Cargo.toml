@@ -15,3 +15,10 @@ workspace = true
 studio-core.workspace = true
 studio-render.workspace = true
 studio-agent.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_tiles.workspace = true
+# Used from the Node Graph panel (#75) on; declared here so the bump of its
+# fork is proven with the rest of the egui stack.
+egui-snarl.workspace = true
+serde = { version = "1.0.229", features = ["derive"] }

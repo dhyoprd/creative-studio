@@ -109,7 +109,6 @@ impl Compositor {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
-                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
         Ok(Compositor {
@@ -269,7 +268,6 @@ impl Compositor {
             format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
-            texture_binding_view_dimension: None,
         });
         self.gpu.queue.write_texture(
             texture.as_image_copy(),

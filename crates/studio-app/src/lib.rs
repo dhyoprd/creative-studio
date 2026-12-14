@@ -7,12 +7,13 @@
 //! the tier gate enforces that.
 
 mod config;
+pub mod desktop;
 pub mod headless;
 pub mod nodes;
 mod session;
 mod token;
 
-pub use config::{AppConfig, DEFAULT_PORT, Launch, ServerConfig};
+pub use config::{AppConfig, DEFAULT_PORT, Launch, Mode, ServerConfig};
 
 use std::sync::Arc;
 

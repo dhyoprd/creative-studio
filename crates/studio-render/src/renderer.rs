@@ -21,8 +21,34 @@ pub enum RenderError {
     Unsupported { reason: String },
 }
 
-/// The device, its queue and the pipelines built on it.
+/// The one device `studio-render` owns, as a presenter such as eframe takes
+/// it (ADR-0011). Nothing else creates a device.
+#[derive(Debug, Clone)]
+pub struct SharedDevice {
+    pub instance: wgpu::Instance,
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
+
+/// The shared device, for an engine with no window: the machine's default
+/// adapter, or else a software one.
+pub fn shared_device() -> Result<SharedDevice, RenderError> {
+    Ok(Gpu::shared(None)?.handles.clone())
+}
+
+/// The shared device, on an adapter that can present to `window`. A desktop
+/// calls this before anything renders, since the first taker picks the
+/// adapter; a later call fails if that adapter can't present to `window`.
+pub fn shared_device_for<'window>(
+    window: impl Into<wgpu::SurfaceTarget<'window>>,
+) -> Result<SharedDevice, RenderError> {
+    Ok(Gpu::shared(Some(window.into()))?.handles.clone())
+}
+
+/// The device and the pipelines built on it.
 pub(crate) struct Gpu {
+    handles: SharedDevice,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     pub(crate) pipelines: Pipelines,
@@ -33,25 +59,46 @@ impl Gpu {
     /// dropped. The Vulkan loader reads its list of devices without locking
     /// it, so dropping one device while another is opened can crash (seen
     /// with Lavapipe, when each engine of a test binary had its own).
-    fn shared() -> Result<Arc<Gpu>, RenderError> {
+    fn shared(window: Option<wgpu::SurfaceTarget<'_>>) -> Result<Arc<Gpu>, RenderError> {
         static SHARED: Mutex<Option<Arc<Gpu>>> = Mutex::new(None);
         // Only ever set whole, so a panic can't leave it half-made.
         let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(gpu) = &*shared {
+            if let Some(window) = window {
+                let surface = surface(&gpu.handles.instance, window)?;
+                if !gpu.handles.adapter.is_surface_supported(&surface) {
+                    return Err(RenderError::NoDevice {
+                        reason: "the device already open cannot present to the window".to_owned(),
+                    });
+                }
+            }
             return Ok(gpu.clone());
         }
-        let opened = Arc::new(Gpu::open()?);
+        let opened = Arc::new(Gpu::open(window)?);
         *shared = Some(opened.clone());
         Ok(opened)
     }
 
-    /// Opens the machine's default adapter, or else a software one.
-    fn open() -> Result<Gpu, RenderError> {
+    /// Opens the machine's default adapter, or else a software one, able to
+    /// present to `window` if there is one.
+    fn open(window: Option<wgpu::SurfaceTarget<'_>>) -> Result<Gpu, RenderError> {
         let no_device = |reason: String| RenderError::NoDevice { reason };
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        // Vulkan, Metal and DX12; never GL, whatever else a build compiles in.
+        descriptor.backends = wgpu::Backends::PRIMARY;
+        let instance = wgpu::Instance::new(descriptor);
+        let surface = window
+            .map(|window| surface(&instance, window))
+            .transpose()?;
+        let power_preference = match surface {
+            Some(_) => wgpu::PowerPreference::HighPerformance,
+            None => wgpu::PowerPreference::default(),
+        };
         let request = |force_fallback_adapter| {
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference,
                 force_fallback_adapter,
+                compatible_surface: surface.as_ref(),
                 ..Default::default()
             }))
         };
@@ -72,12 +119,30 @@ impl Gpu {
         }))
         .map_err(|error| no_device(error.to_string()))?;
         let pipelines = Pipelines::new(&device);
+        drop(surface);
         Ok(Gpu {
+            handles: SharedDevice {
+                instance,
+                adapter,
+                device: device.clone(),
+                queue: queue.clone(),
+            },
             device,
             queue,
             pipelines,
         })
     }
+}
+
+fn surface<'window>(
+    instance: &wgpu::Instance,
+    window: wgpu::SurfaceTarget<'window>,
+) -> Result<wgpu::Surface<'window>, RenderError> {
+    instance
+        .create_surface(window)
+        .map_err(|error| RenderError::NoDevice {
+            reason: error.to_string(),
+        })
 }
 
 /// A buffer on one [`Renderer`]'s device, as a [`TensorHandle`] owns it.
@@ -105,7 +170,7 @@ impl Renderer {
 
     /// A compositor whose output is `format`'s size.
     pub fn compositor(&self, format: Format) -> Result<Compositor, RenderError> {
-        Compositor::new(Gpu::shared()?, self.device(), format)
+        Compositor::new(Gpu::shared(None)?, self.device(), format)
     }
 
     fn device(&self) -> Device {
@@ -148,7 +213,7 @@ impl HostStager for Renderer {
         });
         device
             .poll(wgpu::PollType::Wait {
-                submission_index: submission,
+                submission_index: Some(submission),
                 timeout: None,
             })
             .map_err(|error| failed(error.to_string()))?;

@@ -6,4 +6,4 @@ mod renderer;
 
 pub use compositor::Compositor;
 pub use preview::HeadlessPreviews;
-pub use renderer::{RenderError, Renderer};
+pub use renderer::{RenderError, Renderer, SharedDevice, shared_device, shared_device_for};
