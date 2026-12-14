@@ -148,10 +148,19 @@ jobs:
         run: cargo test -p studio-media --test license_gate --frozen
 
       # Includes the ADR-0003 tier gate (tools/tier-gate/tests/workspace.rs),
-      # the wire-schema drift check (crates/studio-core/tests/schema.rs) and
-      # the studio-media smoke test against the CI-built FFmpeg.
+      # the wire-schema drift check (crates/studio-core/tests/schema.rs), the
+      # studio-media smoke test against the CI-built FFmpeg, and the M1
+      # acceptance scenario in process and over JSON-RPC against the headless
+      # binary (crates/studio-app/tests/m1_acceptance.rs).
       - name: Test
         run: cargo test --workspace --frozen
+
+      # The scripted demo client: one command, a fresh headless engine, a WebM.
+      - name: M1 demo
+        shell: bash
+        run: |
+          cargo run -p studio-app --example m1_demo --frozen -- target/m1-demo.webm
+          test -s target/m1-demo.webm
 
       # The workspace tests turn the test Provider on through studio-app's
       # dev-dependency. Tested alone, studio-ml has it off, as a release build
