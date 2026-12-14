@@ -4,153 +4,12 @@
 
 mod common;
 
-use std::collections::BTreeMap;
-use std::path::Path;
-use std::sync::mpsc::Receiver;
-use std::time::Duration;
-
-use common::TestRoot;
-use studio_core::api::{Command, Event, Mutation, Reply, RunOutcome};
-use studio_core::{
-    BlobHash, Error, MediaKind, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId, Rational,
-    Revision, RunId, ShotId, Take, TakeId,
-};
+use common::shot::{Shot, yielded};
+use common::{TestRoot, blob, files_under};
+use studio_core::api::{Command, Event, Mutation, Reply};
+use studio_core::{BlobHash, Error, MediaKind, ParamValue, Rational, Revision};
 
 const TEST_ENDPOINT: &str = "test/text-to-video";
-
-/// An unplaced Shot whose Node Graph is a prompt feeding a half-second
-/// Text-to-video Output Node.
-struct Shot<'a> {
-    root: &'a TestRoot,
-    project: ProjectId,
-    shot: ShotId,
-    prompt: NodeId,
-    video: NodeId,
-}
-
-impl<'a> Shot<'a> {
-    fn new(root: &'a TestRoot) -> Self {
-        let (project, _, _) = root.create("Pilot", "");
-        Self::in_project(root, project)
-    }
-
-    fn in_project(root: &'a TestRoot, project: ProjectId) -> Self {
-        let shot = root.create_shot(project, None, "Lighthouse").unwrap();
-        let add = |node_type: &str, params: BTreeMap<String, ParamValue>| match root
-            .send(Command::AddNode {
-                project,
-                shot,
-                node_type: NodeTypeId::new(node_type),
-                params,
-            })
-            .unwrap()
-        {
-            Reply::NodeAdded { node, .. } => node,
-            other => panic!("expected NodeAdded, got {other:?}"),
-        };
-        let prompt = add(
-            "prompt",
-            BTreeMap::from([(
-                "text".to_owned(),
-                ParamValue::Text("A lighthouse at dusk".to_owned()),
-            )]),
-        );
-        let video = add(
-            "text_to_video",
-            BTreeMap::from([(
-                "duration".to_owned(),
-                ParamValue::Rational(Rational::new(1, 2).unwrap()),
-            )]),
-        );
-        root.apply(Command::Connect {
-            project,
-            shot,
-            from: PortRef::new(prompt, "text"),
-            to: PortRef::new(video, "prompt"),
-        })
-        .unwrap();
-        root.apply(Command::SetOutputNode {
-            project,
-            shot,
-            node: video,
-            output: true,
-        })
-        .unwrap();
-        Shot {
-            root,
-            project,
-            shot,
-            prompt,
-            video,
-        }
-    }
-
-    fn run(&self) -> Result<RunId, Error> {
-        match self.root.send(Command::Run {
-            project: self.project,
-            shot: self.shot,
-        })? {
-            Reply::RunStarted { run } => Ok(run),
-            other => panic!("expected RunStarted, got {other:?}"),
-        }
-    }
-
-    /// Runs the Shot and returns every event up to its Run finishing.
-    fn run_to_end(&self) -> (RunId, Vec<Event>) {
-        let events = self.root.engine.subscribe();
-        let run = self.run().unwrap();
-        (run, until_finished(&events, run))
-    }
-
-    fn takes(&self) -> (Vec<Take>, Option<TakeId>) {
-        match self
-            .root
-            .send(Command::ListTakes {
-                project: self.project,
-                shot: self.shot,
-            })
-            .unwrap()
-        {
-            Reply::Takes { takes, selected } => (takes, selected),
-            other => panic!("expected Takes, got {other:?}"),
-        }
-    }
-
-    fn select(&self, take: TakeId) -> Result<Reply, Error> {
-        self.root.send(Command::SelectTake {
-            project: self.project,
-            shot: self.shot,
-            take,
-        })
-    }
-}
-
-/// Every event up to and including `run`'s `run_finished`.
-fn until_finished(events: &Receiver<Event>, run: RunId) -> Vec<Event> {
-    let mut seen = Vec::new();
-    loop {
-        let event = events
-            .recv_timeout(Duration::from_secs(60))
-            .unwrap_or_else(|_| panic!("the Run never finished; saw {seen:#?}"));
-        let done = matches!(&event, Event::RunFinished { run: r, .. } if *r == run);
-        seen.push(event);
-        if done {
-            return seen;
-        }
-    }
-}
-
-/// The Take a finished Run yielded.
-fn yielded(events: &[Event]) -> TakeId {
-    match events.last() {
-        Some(Event::RunFinished {
-            outcome: RunOutcome::Succeeded,
-            take: Some(take),
-            ..
-        }) => *take,
-        other => panic!("expected a Run that yielded a Take, got {other:?}"),
-    }
-}
 
 /// A short name for each event, to assert on their order.
 fn names(events: &[Event]) -> Vec<String> {
@@ -417,27 +276,6 @@ fn takes_survive_closing_and_reopening_the_bundle() {
     );
     assert_eq!(listed.1, Some(take));
     assert_eq!(root.snapshot(project).project.assets, assets);
-}
-
-/// Where the blob with `hash` lives in `bundle`.
-fn blob(bundle: &Path, hash: &str) -> std::path::PathBuf {
-    bundle.join("blobs").join(&hash[..2]).join(hash)
-}
-
-fn files_under(dir: &Path) -> Vec<std::path::PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .flat_map(|entry| {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                files_under(&path)
-            } else {
-                vec![path]
-            }
-        })
-        .collect()
 }
 
 /// The bytes the test Provider renders for the Shot's request, by driving

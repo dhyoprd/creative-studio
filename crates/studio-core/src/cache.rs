@@ -1,0 +1,189 @@
+//! The Node output cache (ADR-0006, ADR-0007): a Node's outputs by its
+//! [`CacheKey`], so the same inputs are never computed, or paid for, twice.
+//! Cheap outputs stay in memory for as long as their project is open.
+//! Expensive ones persist to the per-user disk cache, which every project
+//! shares and which can be deleted at any time.
+
+use std::collections::HashMap;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use crate::blobs::{BlobHash, BlobStore};
+use crate::compile::CacheKey;
+use crate::exec::{Value, Values};
+use crate::node_types::CostClass;
+
+/// Where a cache hit came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tier {
+    Memory,
+    Disk,
+}
+
+/// One open project's memory tier, shared by its Runs. Its media are blobs
+/// of that project's bundle.
+#[derive(Default)]
+pub(crate) struct MemoryCache(Mutex<HashMap<CacheKey, Values>>);
+
+impl MemoryCache {
+    fn entries(&self) -> MutexGuard<'_, HashMap<CacheKey, Values>> {
+        // Every update is a single insert, so no panic leaves it half-changed.
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Both tiers, as the Runs of one project see them.
+pub(crate) struct NodeCache {
+    memory: Arc<MemoryCache>,
+    disk: DiskCache,
+    /// The project's blobs, which the media of every hit is in.
+    blobs: BlobStore,
+}
+
+impl NodeCache {
+    /// The project's `memory` tier over the disk cache in `cache_dir`, for
+    /// outputs whose media is in the project's `blobs`.
+    pub(crate) fn new(memory: Arc<MemoryCache>, cache_dir: PathBuf, blobs: BlobStore) -> NodeCache {
+        NodeCache {
+            memory,
+            disk: DiskCache { root: cache_dir },
+            blobs,
+        }
+    }
+
+    /// The outputs made under `key`, if a tier that keeps outputs of this
+    /// `cost` still has them. Media the project lacks is ingested into its
+    /// blobs from the disk cache.
+    ///
+    /// `None` means the cache doesn't have the result, or what it has is
+    /// damaged. An error means it has it but can't hand it over, such as to
+    /// a full disk: making it again would pay for it twice.
+    pub(crate) fn get(
+        &self,
+        key: &CacheKey,
+        cost: CostClass,
+    ) -> io::Result<Option<(Tier, Values)>> {
+        let remembered = self.memory.entries().get(key).cloned();
+        if let Some(outputs) = remembered
+            && media(&outputs).all(|hash| self.blobs.path(hash).is_file())
+        {
+            return Ok(Some((Tier::Memory, outputs)));
+        }
+        if cost == CostClass::Cheap {
+            return Ok(None);
+        }
+        let stored = self.disk.load(key, &self.blobs)?;
+        Ok(stored.map(|outputs| (Tier::Disk, outputs)))
+    }
+
+    /// Keeps `outputs`, whose media is in the project's blobs, under `key`.
+    /// Expensive outputs the disk cache can't take stay in memory instead,
+    /// so the open project still doesn't pay for them twice.
+    pub(crate) fn put(&self, key: CacheKey, cost: CostClass, outputs: &Values) {
+        if cost == CostClass::Expensive {
+            match self.disk.store(&key, outputs, &self.blobs) {
+                Ok(()) => return,
+                Err(error) => tracing::warn!(
+                    %key,
+                    %error,
+                    "cannot write to the disk cache; keeping the outputs in memory"
+                ),
+            }
+        }
+        self.memory.entries().insert(key, outputs.clone());
+    }
+}
+
+/// The blobs `outputs` reference.
+fn media(outputs: &Values) -> impl Iterator<Item = &BlobHash> {
+    outputs
+        .values()
+        .filter_map(Value::as_media)
+        .map(|media| &media.blob)
+}
+
+/// The per-user disk cache: `nodes/<prefix>/<key>.json` holds the output
+/// values made under a key, with media by reference, and `blobs/` holds the
+/// bytes. An entry is written only after its bytes, and both appear whole,
+/// so engines sharing the folder never see half of either.
+struct DiskCache {
+    root: PathBuf,
+}
+
+impl DiskCache {
+    fn entry(&self, key: &CacheKey) -> PathBuf {
+        let hex = key.0.to_hex();
+        self.root
+            .join("nodes")
+            .join(&hex[..2])
+            .join(format!("{hex}.json"))
+    }
+
+    fn blobs(&self) -> BlobStore {
+        BlobStore::new(self.root.join("blobs"))
+    }
+
+    /// The outputs stored under `key`, with their media in `into`. Anything
+    /// missing or damaged makes this a miss; any other failure is an error.
+    fn load(&self, key: &CacheKey, into: &BlobStore) -> io::Result<Option<Values>> {
+        let Some(entry) = found(std::fs::read(self.entry(key)))? else {
+            return Ok(None);
+        };
+        let Ok(outputs) = serde_json::from_slice::<Values>(&entry) else {
+            return Ok(None);
+        };
+        let cached = self.blobs();
+        for hash in media(&outputs) {
+            if into.path(hash).is_file() {
+                continue;
+            }
+            let source = cached.path(hash);
+            match found(into.copy_in(&source, hash))? {
+                Some(true) => {}
+                Some(false) => {
+                    // Not the bytes its name says: drop it, so the next
+                    // store puts good ones back.
+                    let _ = std::fs::remove_file(source);
+                    return Ok(None);
+                }
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(outputs))
+    }
+
+    fn store(&self, key: &CacheKey, outputs: &Values, from: &BlobStore) -> io::Result<()> {
+        let cached = self.blobs();
+        for hash in media(outputs) {
+            if !cached.path(hash).is_file() && !cached.copy_in(&from.path(hash), hash)? {
+                return Err(io::Error::other(format!("the blob {hash} is damaged")));
+            }
+        }
+        let entry = self.entry(key);
+        let dir = entry.parent().expect("an entry has a prefix folder");
+        std::fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(&serde_json::to_vec(outputs)?)?;
+        file.as_file().sync_all()?;
+        file.persist(&entry).map_err(|error| error.error)?;
+        Ok(())
+    }
+}
+
+/// `None` for something that isn't there, including under a path that runs
+/// through a file.
+fn found<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}

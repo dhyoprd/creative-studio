@@ -242,6 +242,11 @@ impl Engine {
                 };
                 self.to_writer(project, expect, op)
             }
+            Command::Reroll {
+                project,
+                shot,
+                node,
+            } => self.change(project, expect, Change::Reroll { shot, node }),
             Command::ImportMedia { project, path } => {
                 self.to_writer(project, expect, ProjectOp::ImportMedia(path))
             }

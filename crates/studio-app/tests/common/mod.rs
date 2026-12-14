@@ -5,6 +5,7 @@
 
 pub mod headless;
 pub mod jobs;
+pub mod shot;
 
 use std::path::{Path, PathBuf};
 
@@ -26,8 +27,8 @@ impl TestRoot {
         Self::with_bundles(tempfile::tempdir().expect("temporary bundle directory"))
     }
 
-    /// A fresh composition root over an existing bundle directory, as after
-    /// an engine restart. The cache directory is new.
+    /// A fresh composition root over an existing bundle directory, with a
+    /// new cache directory.
     pub fn with_bundles(bundles: TempDir) -> Self {
         Self::configured(bundles, |_| {})
     }
@@ -46,6 +47,10 @@ impl TestRoot {
 
     fn configured(bundles: TempDir, configure: impl FnOnce(&mut AppConfig)) -> Self {
         let cache = tempfile::tempdir().expect("temporary cache directory");
+        Self::composed(bundles, cache, configure)
+    }
+
+    fn composed(bundles: TempDir, cache: TempDir, configure: impl FnOnce(&mut AppConfig)) -> Self {
         let mut config = AppConfig::new(cache.path().join("cache"));
         configure(&mut config);
         let engine = studio_app::compose(&config).expect("compose");
@@ -56,11 +61,11 @@ impl TestRoot {
         }
     }
 
-    /// Shuts the engine down and hands back the bundle directory, so a new
-    /// root can reopen what this one wrote.
+    /// Shuts the engine down and composes a new one over the same bundle and
+    /// cache directories, as after an engine restart.
     pub fn restart(self) -> Self {
         self.engine.shutdown();
-        Self::with_bundles(self.bundles)
+        Self::composed(self.bundles, self.cache, |_| {})
     }
 
     /// The per-user cache directory this root composed `Services` with.
@@ -100,6 +105,11 @@ impl TestRoot {
             } => (project, bundle, revision),
             other => panic!("expected Opened, got {other:?}"),
         }
+    }
+
+    /// Sends a session command that must succeed, such as `close_project`.
+    pub fn apply_session(&self, command: Command) {
+        self.send(command).expect("session command");
     }
 
     pub fn open(&self, bundle: &Path) -> Result<(ProjectId, Revision), Error> {
@@ -194,4 +204,26 @@ impl TestRoot {
     pub fn storyboard(&self, project: ProjectId) -> Storyboard {
         self.snapshot(project).project.storyboard
     }
+}
+
+/// Where the blob with `hash` lives in `bundle`.
+pub fn blob(bundle: &Path, hash: &str) -> PathBuf {
+    bundle.join("blobs").join(&hash[..2]).join(hash)
+}
+
+/// Every file under `dir`, or none if there is no such folder.
+pub fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flat_map(|entry| {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files_under(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
 }

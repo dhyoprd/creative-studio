@@ -31,7 +31,8 @@ impl MediaRef {
 }
 
 /// A whole value on one port. Media flows by reference.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Value {
     Text(String),
     Media(MediaRef),

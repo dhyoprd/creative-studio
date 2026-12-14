@@ -1321,7 +1321,7 @@
           "type": "object"
         },
         {
-          "description": "The Run is over. A Run that completed its Output Nodes yielded\n`take`, applied as its own change before this event.",
+          "description": "The Run is over. A Run that completed its Output Nodes yielded\n`take`. A new Take, or selecting the one that already held the same\nresult, is applied as its own change before this event.",
           "properties": {
             "event": {
               "const": "run_finished",
@@ -1495,11 +1495,16 @@
             "set_param",
             "set_output_node",
             "pin_endpoint",
+            "reroll",
             "import_media",
-            "select_take",
             "undo",
             "redo"
           ],
+          "type": "string"
+        },
+        {
+          "const": "select_take",
+          "description": "A `select_take`, or a Run whose result is a Take the Shot already\nhas, which the engine selects. The engine's is not undoable.",
           "type": "string"
         },
         {
@@ -1592,6 +1597,32 @@
           "properties": {
             "outcome": {
               "const": "executed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its outputs were already in the memory cache, so it didn't run.",
+          "properties": {
+            "outcome": {
+              "const": "memory_hit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its outputs were already in the per-user disk cache, so it didn't run.",
+          "properties": {
+            "outcome": {
+              "const": "disk_hit",
               "type": "string"
             }
           },
@@ -2833,6 +2864,39 @@
           "type": "object"
         },
         {
+          "description": "Gives a Node a new seed, so it and everything it feeds runs again on\nthe next Run, and Jobs are paid for again. It is the only way to get\na new result from unchanged inputs (ADR-0006).",
+          "properties": {
+            "method": {
+              "const": "reroll",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "node": {
+                  "$ref": "#/$defs/NodeId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "node"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Imports the image or video file at `path`, a path on the engine's\nmachine, as an Asset. Its bytes are copied byte-exact into the\nbundle, and an Asset holding the same bytes as another shares its\nblob (ADR-0007, ADR-0015).",
           "properties": {
             "method": {
@@ -3097,7 +3161,7 @@
       "description": "How a Run ended.",
       "oneOf": [
         {
-          "description": "Every Node executed.",
+          "description": "Every Node executed or hit the cache.",
           "properties": {
             "outcome": {
               "const": "succeeded",

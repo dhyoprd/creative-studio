@@ -189,6 +189,14 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         endpoint: Option<EndpointId>,
     },
+    /// Gives a Node a new seed, so it and everything it feeds runs again on
+    /// the next Run, and Jobs are paid for again. It is the only way to get
+    /// a new result from unchanged inputs (ADR-0006).
+    Reroll {
+        project: ProjectId,
+        shot: ShotId,
+        node: NodeId,
+    },
     /// Imports the image or video file at `path`, a path on the engine's
     /// machine, as an Asset. Its bytes are copied byte-exact into the
     /// bundle, and an Asset holding the same bytes as another shares its
@@ -363,7 +371,8 @@ pub enum Event {
         outcome: NodeOutcome,
     },
     /// The Run is over. A Run that completed its Output Nodes yielded
-    /// `take`, applied as its own change before this event.
+    /// `take`. A new Take, or selecting the one that already held the same
+    /// result, is applied as its own change before this event.
     RunFinished {
         project: ProjectId,
         run: RunId,
@@ -403,6 +412,10 @@ impl Event {
 pub enum NodeOutcome {
     /// Its executor ran and produced its outputs.
     Executed,
+    /// Its outputs were already in the memory cache, so it didn't run.
+    MemoryHit,
+    /// Its outputs were already in the per-user disk cache, so it didn't run.
+    DiskHit,
     /// Its executor failed for `reason`.
     Failed { reason: String },
     /// A Node it depends on failed, so it never ran.
@@ -413,7 +426,7 @@ pub enum NodeOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum RunOutcome {
-    /// Every Node executed.
+    /// Every Node executed or hit the cache.
     Succeeded,
     /// Something failed, for `reason`; the Run yielded no Take.
     Failed { reason: String },
@@ -440,7 +453,10 @@ pub enum Mutation {
     SetParam,
     SetOutputNode,
     PinEndpoint,
+    Reroll,
     ImportMedia,
+    /// A `select_take`, or a Run whose result is a Take the Shot already
+    /// has, which the engine selects. The engine's is not undoable.
     SelectTake,
     /// A Run's Take, applied by the engine rather than by a command. It
     /// is not undoable: undo reverts the client's own mutations.
