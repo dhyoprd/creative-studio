@@ -52,16 +52,29 @@ impl NodeCache {
         }
     }
 
-    /// The outputs made under `key`, if either tier still has them. Media
-    /// the project lacks is ingested into its blobs from the disk cache.
-    pub(crate) fn get(&self, key: &CacheKey) -> Option<(Tier, Values)> {
+    /// The outputs made under `key`, if a tier that keeps outputs of this
+    /// `cost` still has them. Media the project lacks is ingested into its
+    /// blobs from the disk cache.
+    ///
+    /// `None` means the cache doesn't have the result, or what it has is
+    /// damaged. An error means it has it but can't hand it over, such as to
+    /// a full disk: making it again would pay for it twice.
+    pub(crate) fn get(
+        &self,
+        key: &CacheKey,
+        cost: CostClass,
+    ) -> io::Result<Option<(Tier, Values)>> {
         let remembered = self.memory.entries().get(key).cloned();
-        match remembered {
-            Some(outputs) if media(&outputs).all(|hash| self.blobs.path(hash).is_file()) => {
-                Some((Tier::Memory, outputs))
-            }
-            _ => Some((Tier::Disk, self.disk.load(key, &self.blobs)?)),
+        if let Some(outputs) = remembered
+            && media(&outputs).all(|hash| self.blobs.path(hash).is_file())
+        {
+            return Ok(Some((Tier::Memory, outputs)));
         }
+        if cost == CostClass::Cheap {
+            return Ok(None);
+        }
+        let stored = self.disk.load(key, &self.blobs)?;
+        Ok(stored.map(|outputs| (Tier::Disk, outputs)))
     }
 
     /// Keeps `outputs`, whose media is in the project's blobs, under `key`.
@@ -112,24 +125,32 @@ impl DiskCache {
     }
 
     /// The outputs stored under `key`, with their media in `into`. Anything
-    /// missing or damaged makes this a miss.
-    fn load(&self, key: &CacheKey, into: &BlobStore) -> Option<Values> {
-        let entry = std::fs::read(self.entry(key)).ok()?;
-        let outputs: Values = serde_json::from_slice(&entry).ok()?;
+    /// missing or damaged makes this a miss; any other failure is an error.
+    fn load(&self, key: &CacheKey, into: &BlobStore) -> io::Result<Option<Values>> {
+        let Some(entry) = found(std::fs::read(self.entry(key)))? else {
+            return Ok(None);
+        };
+        let Ok(outputs) = serde_json::from_slice::<Values>(&entry) else {
+            return Ok(None);
+        };
         let cached = self.blobs();
         for hash in media(&outputs) {
             if into.path(hash).is_file() {
                 continue;
             }
             let source = cached.path(hash);
-            if !into.copy_in(&source, hash).ok()? {
-                // Not the bytes its name says: drop it, so the next store
-                // puts good ones back.
-                let _ = std::fs::remove_file(source);
-                return None;
+            match found(into.copy_in(&source, hash))? {
+                Some(true) => {}
+                Some(false) => {
+                    // Not the bytes its name says: drop it, so the next
+                    // store puts good ones back.
+                    let _ = std::fs::remove_file(source);
+                    return Ok(None);
+                }
+                None => return Ok(None),
             }
         }
-        Some(outputs)
+        Ok(Some(outputs))
     }
 
     fn store(&self, key: &CacheKey, outputs: &Values, from: &BlobStore) -> io::Result<()> {
@@ -147,5 +168,22 @@ impl DiskCache {
         file.as_file().sync_all()?;
         file.persist(&entry).map_err(|error| error.error)?;
         Ok(())
+    }
+}
+
+/// `None` for something that isn't there, including under a path that runs
+/// through a file.
+fn found<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
     }
 }

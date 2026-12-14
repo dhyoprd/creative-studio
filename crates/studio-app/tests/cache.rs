@@ -5,10 +5,10 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use common::TestRoot;
 use common::shot::{Shot, yielded};
+use common::{TestRoot, blob, files_under};
 use studio_core::api::{Command, Event, Mutation, NodeOutcome};
 use studio_core::{Error, NodeId, ProjectId, ShotId, TakeId};
 
@@ -54,27 +54,6 @@ fn take_bytes(root: &TestRoot, project: ProjectId, bundle: &Path, shot: &Shot<'_
         .map(|output| {
             let asset = assets.iter().find(|a| a.id == output.asset).unwrap();
             std::fs::read(blob(bundle, &asset.blob.to_hex())).unwrap()
-        })
-        .collect()
-}
-
-/// Where the blob with `hash` lives in `bundle`.
-fn blob(bundle: &Path, hash: &str) -> PathBuf {
-    bundle.join("blobs").join(&hash[..2]).join(hash)
-}
-
-fn files_under(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .flat_map(|entry| {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                files_under(&path)
-            } else {
-                vec![path]
-            }
         })
         .collect()
 }
@@ -370,4 +349,28 @@ fn outputs_the_disk_cache_cannot_take_are_not_paid_for_twice_in_the_open_project
     );
     assert_eq!(submitted(&events), []);
     assert_eq!(yielded(&events), take);
+}
+
+#[test]
+fn a_cached_result_that_cannot_be_ingested_fails_the_node_rather_than_paying_again() {
+    let root = TestRoot::new();
+    let (pilot, pilot_bundle, _) = root.create("Pilot", "");
+    let original = Shot::in_project(&root, pilot);
+    original.run_to_end();
+    let cached = root.snapshot(pilot).project.assets[0].blob.to_hex();
+    let (sequel, sequel_bundle, _) = root.create("Sequel", "");
+    let shot = Shot::in_project(&root, sequel);
+    // A file where the sequel's blob needs its folder.
+    let folder = blob(&sequel_bundle, &cached);
+    std::fs::write(folder.parent().unwrap(), b"").unwrap();
+    assert!(blob(&pilot_bundle, &cached).is_file());
+
+    let (_, events) = shot.run_to_end();
+
+    assert_eq!(submitted(&events), []);
+    let failed = &outcomes(&events)[&shot.video];
+    assert!(
+        matches!(failed, NodeOutcome::Failed { reason } if reason.contains("cached result")),
+        "{failed:?}"
+    );
 }

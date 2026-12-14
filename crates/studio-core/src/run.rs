@@ -261,7 +261,8 @@ fn unfilled_port<'a>(descriptor: &'a NodeTypeDescriptor, outputs: &Values) -> Op
 }
 
 /// One Node's outputs, and how it finished: from the cache if its key is
-/// there, else from its executor, whose outputs are then cached.
+/// there, else from its executor, whose outputs are then cached. A cached
+/// result that can't be read fails the Node rather than being made again.
 fn cached_or_execute(
     node_types: &NodeRegistry,
     cache: &NodeCache,
@@ -271,22 +272,27 @@ fn cached_or_execute(
     inputs: &Values,
     cancel: &AtomicBool,
 ) -> Result<(NodeOutcome, Values), ExecError> {
-    let descriptor = node_types.get(&node.node_type);
-    if !cancel.load(Ordering::Relaxed)
-        && let Some(descriptor) = descriptor
-        && let Some((tier, outputs)) = cache.get(&node.key)
-        && unfilled_port(descriptor, &outputs).is_none()
-    {
-        let outcome = match tier {
-            Tier::Memory => NodeOutcome::MemoryHit,
-            Tier::Disk => NodeOutcome::DiskHit,
-        };
-        return Ok((outcome, outputs));
+    let run_it = || execute(node_types, env, run, node, inputs, cancel);
+    // An unregistered type has nothing to look up; executing it says so.
+    let Some(descriptor) = node_types.get(&node.node_type) else {
+        return Ok((NodeOutcome::Executed, run_it()?));
+    };
+    if !cancel.load(Ordering::Relaxed) {
+        let cached = cache.get(&node.key, descriptor.cost).map_err(|error| {
+            ExecError::failed(format!("cannot read the cached result: {error}"))
+        })?;
+        if let Some((tier, outputs)) = cached
+            && unfilled_port(descriptor, &outputs).is_none()
+        {
+            let outcome = match tier {
+                Tier::Memory => NodeOutcome::MemoryHit,
+                Tier::Disk => NodeOutcome::DiskHit,
+            };
+            return Ok((outcome, outputs));
+        }
     }
-    let outputs = execute(node_types, env, run, node, inputs, cancel)?;
-    if let Some(descriptor) = descriptor {
-        cache.put(node.key, descriptor.cost, &outputs);
-    }
+    let outputs = run_it()?;
+    cache.put(node.key, descriptor.cost, &outputs);
     Ok((NodeOutcome::Executed, outputs))
 }
 

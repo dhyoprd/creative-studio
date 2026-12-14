@@ -271,25 +271,19 @@ impl Writer {
             .storyboard
             .shot(shot)
             .ok_or(Error::ShotNotFound { shot })?;
-        let change = match target.take_holding(&media, &project.assets) {
-            Some(take) if target.selected_take == Some(take) => return Ok(take),
-            Some(take) => Change::SelectTake { shot, take },
-            None => Change::AddTake {
-                shot,
-                compiled_at,
-                media,
-            },
-        };
-        let selected = match change {
-            Change::SelectTake { take, .. } => Some(take),
-            _ => None,
-        };
-        let what = change.mutation();
-        let mut next = self.state.clone();
-        let (edit, new_id) = change.into_edit(&mut next)?;
-        self.commit(next, edit, what)?;
-        match (selected, new_id) {
-            (Some(take), _) | (None, Some(NewId::Take(take))) => Ok(take),
+        if let Some(take) = target.take_holding(&media, &project.assets) {
+            if target.selected_take != Some(take) {
+                self.apply(Change::SelectTake { shot, take })?;
+            }
+            return Ok(take);
+        }
+        let added = self.apply(Change::AddTake {
+            shot,
+            compiled_at,
+            media,
+        })?;
+        match added {
+            (_, Some(NewId::Take(take))) => Ok(take),
             _ => Err(Error::Internal {
                 message: "adding a Take handed out no Take id".to_owned(),
             }),
@@ -342,10 +336,7 @@ impl Writer {
 
     /// Applies a client's change and records its inverse for undo.
     fn change(&mut self, change: Change) -> Result<Reply, Error> {
-        let what = change.mutation();
-        let mut next = self.state.clone();
-        let (edit, new_id) = change.into_edit(&mut next)?;
-        let inverse = self.commit(next, edit, what)?;
+        let (inverse, new_id) = self.apply(change)?;
         self.history.record(inverse);
         let revision = self.revision;
         Ok(match new_id {
@@ -356,6 +347,15 @@ impl Writer {
             Some(NewId::Asset(asset)) => Reply::AssetImported { revision, asset },
             Some(NewId::Take(_)) => Reply::Applied { revision },
         })
+    }
+
+    /// Applies `change`, returning the edit that reverts it and any id it
+    /// handed out.
+    fn apply(&mut self, change: Change) -> Result<(Edit, Option<NewId>), Error> {
+        let what = change.mutation();
+        let mut next = self.state.clone();
+        let (edit, new_id) = change.into_edit(&mut next)?;
+        Ok((self.commit(next, edit, what)?, new_id))
     }
 
     /// Undoes or redoes one mutation, moving it to the opposite stack. If it

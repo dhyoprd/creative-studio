@@ -205,3 +205,25 @@ impl TestRoot {
         self.snapshot(project).project.storyboard
     }
 }
+
+/// Where the blob with `hash` lives in `bundle`.
+pub fn blob(bundle: &Path, hash: &str) -> PathBuf {
+    bundle.join("blobs").join(&hash[..2]).join(hash)
+}
+
+/// Every file under `dir`, or none if there is no such folder.
+pub fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flat_map(|entry| {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files_under(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
+}

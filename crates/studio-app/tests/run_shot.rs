@@ -4,10 +4,8 @@
 
 mod common;
 
-use std::path::Path;
-
-use common::TestRoot;
 use common::shot::{Shot, yielded};
+use common::{TestRoot, blob, files_under};
 use studio_core::api::{Command, Event, Mutation, Reply};
 use studio_core::{BlobHash, Error, MediaKind, ParamValue, Rational, Revision};
 
@@ -278,27 +276,6 @@ fn takes_survive_closing_and_reopening_the_bundle() {
     );
     assert_eq!(listed.1, Some(take));
     assert_eq!(root.snapshot(project).project.assets, assets);
-}
-
-/// Where the blob with `hash` lives in `bundle`.
-fn blob(bundle: &Path, hash: &str) -> std::path::PathBuf {
-    bundle.join("blobs").join(&hash[..2]).join(hash)
-}
-
-fn files_under(dir: &Path) -> Vec<std::path::PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .flat_map(|entry| {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                files_under(&path)
-            } else {
-                vec![path]
-            }
-        })
-        .collect()
 }
 
 /// The bytes the test Provider renders for the Shot's request, by driving
