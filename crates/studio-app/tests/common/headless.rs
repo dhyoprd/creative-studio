@@ -1,5 +1,5 @@
-//! The real `studio-app --headless` binary, started by a test, and the
-//! plain JSON-RPC 2.0 client that talks to it over WebSocket.
+//! The real `studio-app --headless` binary, started by a test. The plain
+//! JSON-RPC 2.0 client that talks to it lives in `wire`.
 
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;

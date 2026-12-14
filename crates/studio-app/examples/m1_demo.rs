@@ -1,8 +1,11 @@
 //! The scripted M1 demo client (ticket #55). It starts a fresh headless
-//! engine, composed and served exactly as `studio-app --headless` composes
-//! and serves it, with the deterministic test Provider, on a free loopback
-//! port. Then it drives the engine over JSON-RPC 2.0 on WebSocket along the
-//! M1 acceptance scenario and writes the Export to a WebM:
+//! engine in this process, composed by `studio_app::compose` and served by
+//! `studio_app::headless::Server` as `studio-app --headless` does, with the
+//! deterministic test Provider, on a free loopback port. (`cargo run
+//! --example` doesn't build the binary, so it isn't spawned; the acceptance
+//! test drives the binary itself.) Then it drives the engine over JSON-RPC
+//! 2.0 on WebSocket along the M1 acceptance scenario and writes the Export
+//! to a WebM:
 //!
 //! ```text
 //! cargo run -p studio-app --example m1_demo -- [output.webm]

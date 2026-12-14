@@ -16,9 +16,9 @@ use studio_core::api::{
     Command, Event, ExportOutcome, NodeOutcome, Reply, Request, RunOutcome, Snapshot,
 };
 use studio_core::{
-    ClipSource, EditRate, ExecutionDag, ExportCodec, Format, FrameRequest, MediaReader, MediaSpec,
-    NodeId, NodeTypeId, ParamValue, PixelFormat, PortRef, ProjectId, Rational, RunId, ShotId,
-    TakeId, TrackKind,
+    CacheKey, ClipSource, EditRate, ExecutionDag, ExportCodec, Format, FrameRequest, MediaReader,
+    MediaSpec, NodeId, NodeTypeId, ParamValue, PixelFormat, PortRef, ProjectId, Rational, RunId,
+    ShotId, TakeId, TrackKind,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::test_provider::{self, FAIL_MARKER, Stamp, read_stamp};
@@ -229,6 +229,13 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// The content address of the Text-to-video Node's outputs as of now.
+    fn video_key(&mut self) -> CacheKey {
+        let video = self.video;
+        let dag = self.compiled();
+        dag.nodes.into_iter().find(|n| n.id == video).unwrap().key
+    }
+
     /// The seed the Text-to-video Node would run with now.
     fn video_seed(&mut self) -> u64 {
         let video = self.video;
@@ -372,8 +379,15 @@ impl<'a> Walk<'a> {
 
     fn change_and_undo(&mut self, take: TakeId) {
         Self::step("change a param and undo: the cache hits again");
+        let before = self.video_key();
         self.set_prompt("A lighthouse at dawn");
+        assert_ne!(
+            self.video_key(),
+            before,
+            "the change reaches the video Node"
+        );
         self.undo();
+        assert_eq!(self.video_key(), before);
         self.run_from_cache(take);
         assert_eq!(self.takes(), (vec![take], Some(take)));
     }
@@ -543,7 +557,7 @@ impl<'a> Walk<'a> {
                 shot,
                 pinned_take: None
             },
-            "the Clip follows the selected Take"
+            "the Clip is still not pinned to a Take"
         );
     }
 
@@ -584,7 +598,10 @@ impl<'a> Walk<'a> {
         let expected: Vec<_> = (0..FRAMES)
             .map(|frame| Some(Stamp { seed, frame }))
             .collect();
-        assert_eq!(stamps, expected, "each frame of the Export");
+        assert_eq!(
+            stamps, expected,
+            "each frame of the Export: the Clip follows the selected Take"
+        );
         stamps.len()
     }
 }

@@ -15,8 +15,10 @@ use tungstenite::client::IntoClientRequest;
 use tungstenite::http::{HeaderName, HeaderValue};
 use tungstenite::{Message, WebSocket};
 
-/// How long a client waits for any one message before it fails.
-pub const PATIENCE: Duration = Duration::from_secs(20);
+/// How long a client waits for any one message before it fails: as long as
+/// the in-process client waits for an event, so the scenario has the same
+/// patience on either transport.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Attempts a WebSocket upgrade at `addr` with exactly these extra headers,
 /// which replace any default of the same name.
