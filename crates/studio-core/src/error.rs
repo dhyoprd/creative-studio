@@ -6,11 +6,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::api::ProtocolVersion;
+use crate::asset::AssetId;
 use crate::compile::CompileError;
 use crate::graph::{NodeId, PortRef};
 use crate::model::{ProjectId, Revision};
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::TakeId;
+use crate::timeline::{ClipId, TrackId};
 
 /// Every way a request can fail. The variant name (the `error` tag on the
 /// wire) and [`Error::code`] are stable within a protocol major version:
@@ -126,6 +128,26 @@ pub enum Error {
     #[error("Shot {shot} has no Take {take}")]
     TakeNotFound { shot: ShotId, take: TakeId },
 
+    /// The Timeline has no Track with this id.
+    #[error("Track {track} does not exist")]
+    TrackNotFound { track: TrackId },
+
+    /// The Timeline has no Clip with this id.
+    #[error("Clip {clip} does not exist")]
+    ClipNotFound { clip: ClipId },
+
+    /// Clips on one Track can't overlap, and `clip` is already showing then.
+    #[error("it would overlap Clip {clip} on the same Track")]
+    ClipOverlap { clip: ClipId },
+
+    /// The Shot can't be deleted while a Clip places it.
+    #[error("Clip {clip} uses Shot {shot}")]
+    ShotInUse { shot: ShotId, clip: ClipId },
+
+    /// The project has no Asset with this id.
+    #[error("Asset {asset} does not exist")]
+    AssetNotFound { asset: AssetId },
+
     /// Reading or writing the bundle failed.
     #[error("storage error: {message}")]
     Storage { message: String },
@@ -164,6 +186,11 @@ impl Error {
             Error::MediaUnsupported { .. } => 1601,
             Error::TakeNotFound { .. } => 1700,
             Error::Internal { .. } => 1900,
+            Error::TrackNotFound { .. } => 2000,
+            Error::ClipNotFound { .. } => 2001,
+            Error::ClipOverlap { .. } => 2002,
+            Error::ShotInUse { .. } => 2003,
+            Error::AssetNotFound { .. } => 2004,
         }
     }
 
@@ -334,6 +361,30 @@ mod tests {
                 },
                 1900,
                 "internal",
+            ),
+            (
+                Error::TrackNotFound { track: TrackId(1) },
+                2000,
+                "track_not_found",
+            ),
+            (
+                Error::ClipNotFound { clip: ClipId(1) },
+                2001,
+                "clip_not_found",
+            ),
+            (Error::ClipOverlap { clip: ClipId(1) }, 2002, "clip_overlap"),
+            (
+                Error::ShotInUse {
+                    shot: ShotId(1),
+                    clip: ClipId(2),
+                },
+                2003,
+                "shot_in_use",
+            ),
+            (
+                Error::AssetNotFound { asset: AssetId(1) },
+                2004,
+                "asset_not_found",
             ),
         ];
         for (error, code, tag) in cases {

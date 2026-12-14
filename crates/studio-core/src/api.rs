@@ -20,6 +20,8 @@ use crate::providers::EndpointId;
 use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
+use crate::time::Rational;
+use crate::timeline::{ClipId, ClipSource, TrackId, TrackKind};
 
 /// One request: a command plus, optionally, the revision its client expects
 /// the target project to be at. A mismatch is refused with
@@ -211,6 +213,51 @@ pub enum Command {
         shot: ShotId,
         take: TakeId,
     },
+    /// Adds an empty Track to the Timeline, above the others.
+    AddTrack {
+        project: ProjectId,
+        kind: TrackKind,
+    },
+    /// Places a Shot or an imported Asset on a Track as a Clip, showing it
+    /// from `in_point` to `out_point` from `start` on the Timeline. Clips on
+    /// one Track can't overlap.
+    PlaceClip {
+        project: ProjectId,
+        track: TrackId,
+        source: ClipSource,
+        start: Rational,
+        in_point: Rational,
+        out_point: Rational,
+    },
+    /// Moves a Clip to `start`, on `track` or, without one, on its own.
+    MoveClip {
+        project: ProjectId,
+        clip: ClipId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<TrackId>,
+        start: Rational,
+    },
+    /// Sets the stretch of its source a Clip shows. It still starts where it
+    /// did on the Timeline.
+    TrimClip {
+        project: ProjectId,
+        clip: ClipId,
+        in_point: Rational,
+        out_point: Rational,
+    },
+    /// Takes a Clip off the Timeline.
+    RemoveClip {
+        project: ProjectId,
+        clip: ClipId,
+    },
+    /// Pins a Shot's Clip to one of the Shot's Takes, or without a `take`
+    /// lets it follow the selected Take again.
+    PinClip {
+        project: ProjectId,
+        clip: ClipId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        take: Option<TakeId>,
+    },
     /// Reverts the session's latest mutation that is not already undone.
     Undo {
         project: ProjectId,
@@ -277,6 +324,16 @@ pub enum Reply {
     ShotCreated {
         revision: Revision,
         shot: ShotId,
+    },
+    /// `add_track` was applied; the project is now at `revision`.
+    TrackAdded {
+        revision: Revision,
+        track: TrackId,
+    },
+    /// `place_clip` was applied; the project is now at `revision`.
+    ClipPlaced {
+        revision: Revision,
+        clip: ClipId,
     },
     /// `add_node` was applied; the project is now at `revision`.
     NodeAdded {
@@ -455,6 +512,12 @@ pub enum Mutation {
     PinEndpoint,
     Reroll,
     ImportMedia,
+    AddTrack,
+    PlaceClip,
+    MoveClip,
+    TrimClip,
+    RemoveClip,
+    PinClip,
     /// A `select_take`, or a Run whose result is a Take the Shot already
     /// has, which the engine selects. The engine's is not undoable.
     SelectTake,

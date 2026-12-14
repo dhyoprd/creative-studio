@@ -10,6 +10,7 @@ use crate::asset::{Asset, AssetId};
 use crate::error::Error;
 use crate::storyboard::{SceneId, ShotId, Storyboard};
 use crate::take::TakeId;
+use crate::timeline::{ClipId, Timeline, TrackId};
 
 /// A project's revision: bumped by every applied mutation (ADR-0008).
 #[derive(
@@ -174,8 +175,7 @@ impl From<Format> for RawFormat {
     }
 }
 
-/// A project's own data. More of the relational spine (Takes, Timeline)
-/// joins it in later M1 tickets.
+/// A project's own data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Project {
     pub name: String,
@@ -186,6 +186,7 @@ pub struct Project {
     pub storyboard: Storyboard,
     /// The imported media, by id.
     pub assets: Vec<Asset>,
+    pub timeline: Timeline,
 }
 
 /// Everything a project's writer keeps and its bundle stores: the project
@@ -214,6 +215,8 @@ pub(crate) struct NextIds {
     pub(crate) shot: ShotId,
     pub(crate) asset: AssetId,
     pub(crate) take: TakeId,
+    pub(crate) track: TrackId,
+    pub(crate) clip: ClipId,
 }
 
 impl NextIds {
@@ -223,6 +226,8 @@ impl NextIds {
         shot: ShotId(1),
         asset: AssetId(1),
         take: TakeId(1),
+        track: TrackId(1),
+        clip: ClipId(1),
     };
 
     /// Hands out the next Scene id.
@@ -253,6 +258,20 @@ impl NextIds {
         id
     }
 
+    /// Hands out the next Track id.
+    pub(crate) fn track(&mut self) -> TrackId {
+        let id = self.track;
+        self.track = TrackId(id.0 + 1);
+        id
+    }
+
+    /// Hands out the next Clip id.
+    pub(crate) fn clip(&mut self) -> ClipId {
+        let id = self.clip;
+        self.clip = ClipId(id.0 + 1);
+        id
+    }
+
     /// These ids, raised where needed past every id `project` uses.
     pub(crate) fn past(self, project: &Project) -> NextIds {
         let past = |next: u64, used: u64| next.max(used + 1);
@@ -273,11 +292,20 @@ impl NextIds {
             .iter()
             .map(|a| a.id.0)
             .fold(self.asset.0, past);
+        let timeline = &project.timeline;
+        let track = timeline
+            .tracks
+            .iter()
+            .map(|t| t.id.0)
+            .fold(self.track.0, past);
+        let clip = timeline.clips().map(|c| c.id.0).fold(self.clip.0, past);
         NextIds {
             scene: SceneId(scene),
             shot: ShotId(shot),
             asset: AssetId(asset),
             take: TakeId(take),
+            track: TrackId(track),
+            clip: ClipId(clip),
         }
     }
 }
@@ -314,6 +342,8 @@ mod tests {
         use crate::blobs::BlobHash;
         use crate::media::{ImageSpec, MediaSpec};
         use crate::storyboard::{Scene, Shot};
+        use crate::time::Rational;
+        use crate::timeline::{Clip, ClipSource, Track, TrackKind};
 
         let mut scene = Scene::new(SceneId(1), "Cold open".into());
         scene.shots = vec![
@@ -339,12 +369,27 @@ mod tests {
                     codec: "png".into(),
                 }),
             }],
+            timeline: Timeline {
+                tracks: vec![Track {
+                    id: TrackId(4),
+                    kind: TrackKind::Video,
+                    clips: vec![Clip {
+                        id: ClipId(6),
+                        source: ClipSource::Asset { asset: AssetId(5) },
+                        start: Rational::ZERO,
+                        in_point: Rational::ZERO,
+                        out_point: Rational::whole(1),
+                    }],
+                }],
+            },
         };
         let ahead = NextIds {
             scene: SceneId(7),
             shot: ShotId(9),
             asset: AssetId(8),
             take: TakeId(3),
+            track: TrackId(9),
+            clip: ClipId(2),
         };
 
         assert_eq!(
@@ -354,8 +399,16 @@ mod tests {
                 shot: ShotId(4),
                 asset: AssetId(6),
                 take: TakeId(1),
+                track: TrackId(5),
+                clip: ClipId(7),
             }
         );
-        assert_eq!(ahead.past(&project), ahead);
+        assert_eq!(
+            ahead.past(&project),
+            NextIds {
+                clip: ClipId(7),
+                ..ahead
+            }
+        );
     }
 }

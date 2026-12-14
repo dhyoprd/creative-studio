@@ -345,6 +345,8 @@ impl Writer {
             Some(NewId::Shot(shot)) => Reply::ShotCreated { revision, shot },
             Some(NewId::Node(node)) => Reply::NodeAdded { revision, node },
             Some(NewId::Asset(asset)) => Reply::AssetImported { revision, asset },
+            Some(NewId::Track(track)) => Reply::TrackAdded { revision, track },
+            Some(NewId::Clip(clip)) => Reply::ClipPlaced { revision, clip },
             Some(NewId::Take(_)) => Reply::Applied { revision },
         })
     }

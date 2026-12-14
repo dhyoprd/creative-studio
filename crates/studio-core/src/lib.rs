@@ -25,6 +25,7 @@ mod services;
 mod storyboard;
 mod take;
 mod time;
+mod timeline;
 mod writer;
 
 pub use asset::{Asset, AssetId};
@@ -57,3 +58,4 @@ pub use services::Services;
 pub use storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 pub use take::{Take, TakeId, TakeOutput};
 pub use time::Rational;
+pub use timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind};

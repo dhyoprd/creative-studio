@@ -16,6 +16,7 @@ use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
 use crate::run::Runner;
 use crate::services::Services;
 use crate::storyboard::{ShotId, Slot, Storyboard};
+use crate::timeline::Timeline;
 use crate::writer::{ProjectOp, WriterClient, WriterHandle};
 
 /// The studio engine: the open projects of one session and their writers.
@@ -250,6 +251,55 @@ impl Engine {
             Command::ImportMedia { project, path } => {
                 self.to_writer(project, expect, ProjectOp::ImportMedia(path))
             }
+            Command::AddTrack { project, kind } => {
+                self.change(project, expect, Change::AddTrack { kind })
+            }
+            Command::PlaceClip {
+                project,
+                track,
+                source,
+                start,
+                in_point,
+                out_point,
+            } => self.change(
+                project,
+                expect,
+                Change::PlaceClip {
+                    track,
+                    source,
+                    start,
+                    in_point,
+                    out_point,
+                },
+            ),
+            Command::MoveClip {
+                project,
+                clip,
+                track,
+                start,
+            } => self.change(project, expect, Change::MoveClip { clip, track, start }),
+            Command::TrimClip {
+                project,
+                clip,
+                in_point,
+                out_point,
+            } => self.change(
+                project,
+                expect,
+                Change::TrimClip {
+                    clip,
+                    in_point,
+                    out_point,
+                },
+            ),
+            Command::RemoveClip { project, clip } => {
+                self.change(project, expect, Change::RemoveClip { clip })
+            }
+            Command::PinClip {
+                project,
+                clip,
+                take,
+            } => self.change(project, expect, Change::PinClip { clip, take }),
             Command::Undo { project } => self.to_writer(project, expect, ProjectOp::Undo),
             Command::Redo { project } => self.to_writer(project, expect, ProjectOp::Redo),
             Command::Snapshot { project } => self.to_writer(project, expect, ProjectOp::Snapshot),
@@ -391,6 +441,7 @@ impl Inner {
             primary_format,
             storyboard: Storyboard::default(),
             assets: Vec::new(),
+            timeline: Timeline::default(),
         };
         let bundle = Bundle::create(dir, &project)?;
         let identity = identity(bundle.path())?;

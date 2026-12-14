@@ -723,6 +723,7 @@ mod tests {
             primary_format: Format::new(1080, 1920).unwrap(),
             storyboard,
             assets: Vec::new(),
+            timeline: Default::default(),
         }
     }
 

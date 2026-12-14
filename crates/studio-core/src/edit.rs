@@ -14,6 +14,8 @@ use crate::providers::EndpointId;
 use crate::run::TakeMedia;
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Slot};
 use crate::take::{Take, TakeId, TakeOutput};
+use crate::time::Rational;
+use crate::timeline::{Clip, ClipId, ClipSource, Track, TrackId, TrackKind};
 
 /// A project mutation as a client asks for it.
 pub(crate) enum Change {
@@ -86,6 +88,33 @@ pub(crate) enum Change {
         shot: ShotId,
         node: NodeId,
     },
+    AddTrack {
+        kind: TrackKind,
+    },
+    PlaceClip {
+        track: TrackId,
+        source: ClipSource,
+        start: Rational,
+        in_point: Rational,
+        out_point: Rational,
+    },
+    MoveClip {
+        clip: ClipId,
+        track: Option<TrackId>,
+        start: Rational,
+    },
+    TrimClip {
+        clip: ClipId,
+        in_point: Rational,
+        out_point: Rational,
+    },
+    RemoveClip {
+        clip: ClipId,
+    },
+    PinClip {
+        clip: ClipId,
+        take: Option<TakeId>,
+    },
     /// Adds media already ingested into the bundle's blobs as an Asset.
     ImportMedia(Ingested),
     SelectTake {
@@ -108,6 +137,8 @@ pub(crate) enum NewId {
     Node(NodeId),
     Asset(AssetId),
     Take(TakeId),
+    Track(TrackId),
+    Clip(ClipId),
 }
 
 impl Change {
@@ -131,6 +162,12 @@ impl Change {
             Change::SetOutputNode { .. } => Mutation::SetOutputNode,
             Change::PinEndpoint { .. } => Mutation::PinEndpoint,
             Change::Reroll { .. } => Mutation::Reroll,
+            Change::AddTrack { .. } => Mutation::AddTrack,
+            Change::PlaceClip { .. } => Mutation::PlaceClip,
+            Change::MoveClip { .. } => Mutation::MoveClip,
+            Change::TrimClip { .. } => Mutation::TrimClip,
+            Change::RemoveClip { .. } => Mutation::RemoveClip,
+            Change::PinClip { .. } => Mutation::PinClip,
             Change::ImportMedia(_) => Mutation::ImportMedia,
             Change::SelectTake { .. } => Mutation::SelectTake,
             Change::AddTake { .. } => Mutation::AddTake,
@@ -227,6 +264,65 @@ impl Change {
                 let seed = new_seed(old)?;
                 (Edit::SetSeed { shot, node, seed }, None)
             }
+            Change::AddTrack { kind } => {
+                let id = state.next_ids.track();
+                let track = Track {
+                    id,
+                    kind,
+                    clips: Vec::new(),
+                };
+                (
+                    Edit::InsertTrack { track, index: None },
+                    Some(NewId::Track(id)),
+                )
+            }
+            Change::PlaceClip {
+                track,
+                source,
+                start,
+                in_point,
+                out_point,
+            } => {
+                let id = state.next_ids.clip();
+                let clip = Clip {
+                    id,
+                    source,
+                    start,
+                    in_point,
+                    out_point,
+                };
+                (Edit::InsertClip { track, clip }, Some(NewId::Clip(id)))
+            }
+            Change::MoveClip { clip, track, start } => {
+                let (on, clip) = placed(state, clip)?;
+                let clip = Clip { start, ..clip };
+                let track = track.unwrap_or(on);
+                (Edit::ReplaceClip { track, clip }, None)
+            }
+            Change::TrimClip {
+                clip,
+                in_point,
+                out_point,
+            } => {
+                let (track, clip) = placed(state, clip)?;
+                let clip = Clip {
+                    in_point,
+                    out_point,
+                    ..clip
+                };
+                (Edit::ReplaceClip { track, clip }, None)
+            }
+            Change::RemoveClip { clip } => (Edit::RemoveClip { clip }, None),
+            Change::PinClip { clip, take } => {
+                let (track, mut clip) = placed(state, clip)?;
+                let ClipSource::Shot { pinned_take, .. } = &mut clip.source else {
+                    return Err(Error::InvalidArgument {
+                        reason: format!("Clip {} places an Asset, which has no Takes", clip.id),
+                    });
+                };
+                *pinned_take = take;
+                (Edit::ReplaceClip { track, clip }, None)
+            }
             Change::ImportMedia(Ingested { name, blob, spec }) => {
                 let id = state.next_ids.asset();
                 let asset = Asset {
@@ -277,6 +373,16 @@ impl Change {
             }
         })
     }
+}
+
+/// A copy of a Clip on the Timeline and the Track it is on.
+fn placed(state: &State, clip: ClipId) -> Result<(TrackId, Clip), Error> {
+    let (track, found) = state
+        .project
+        .timeline
+        .clip(clip)
+        .ok_or(Error::ClipNotFound { clip })?;
+    Ok((track, found.clone()))
 }
 
 /// A random seed other than `old`. It is random rather than counted up, so
@@ -368,6 +474,25 @@ pub(crate) enum Edit {
         node: NodeId,
         seed: u64,
     },
+    InsertTrack {
+        track: Track,
+        index: Option<usize>,
+    },
+    RemoveTrack {
+        track: TrackId,
+    },
+    InsertClip {
+        track: TrackId,
+        clip: Clip,
+    },
+    RemoveClip {
+        clip: ClipId,
+    },
+    /// Puts `clip` on `track` in place of the Clip with its id.
+    ReplaceClip {
+        track: TrackId,
+        clip: Clip,
+    },
     InsertAsset {
         asset: Asset,
     },
@@ -400,6 +525,7 @@ impl Edit {
     /// nothing has changed.
     pub(crate) fn apply(self, project: &mut Project) -> Result<Edit, Error> {
         let storyboard = &mut project.storyboard;
+        let timeline = &mut project.timeline;
         Ok(match self {
             Edit::SetScript(script) => {
                 Edit::SetScript(std::mem::replace(&mut project.script, script))
@@ -410,6 +536,11 @@ impl Edit {
                 Edit::RemoveScene { scene: id }
             }
             Edit::RemoveScene { scene } => {
+                if let Some(target) = storyboard.scenes.iter().find(|s| s.id == scene) {
+                    for shot in &target.shots {
+                        timeline.ensure_unused(shot.id)?;
+                    }
+                }
                 let (scene, index) = storyboard.remove_scene(scene)?;
                 Edit::InsertScene {
                     scene,
@@ -430,6 +561,7 @@ impl Edit {
                 Edit::RemoveShot { shot: id }
             }
             Edit::RemoveShot { shot } => {
+                timeline.ensure_unused(shot)?;
                 let (shot, slot) = storyboard.remove_shot(shot)?;
                 Edit::InsertShot { shot, slot }
             }
@@ -512,6 +644,33 @@ impl Edit {
                 node,
                 seed: storyboard.graph_mut(shot)?.set_seed(node, seed)?,
             },
+            Edit::InsertTrack { track, index } => {
+                let id = track.id;
+                timeline.insert_track(track, index)?;
+                Edit::RemoveTrack { track: id }
+            }
+            Edit::RemoveTrack { track } => {
+                let (track, index) = timeline.remove_track(track)?;
+                Edit::InsertTrack {
+                    track,
+                    index: Some(index),
+                }
+            }
+            Edit::InsertClip { track, clip } => {
+                let id = clip.id;
+                clip.check_source(storyboard, &project.assets)?;
+                timeline.insert_clip(track, clip)?;
+                Edit::RemoveClip { clip: id }
+            }
+            Edit::RemoveClip { clip } => {
+                let (track, clip) = timeline.remove_clip(clip)?;
+                Edit::InsertClip { track, clip }
+            }
+            Edit::ReplaceClip { track, clip } => {
+                clip.check_source(storyboard, &project.assets)?;
+                let (track, clip) = timeline.replace_clip(track, clip)?;
+                Edit::ReplaceClip { track, clip }
+            }
             Edit::InsertAsset { asset } => {
                 let id = asset.id;
                 insert_asset(&mut project.assets, asset)?;

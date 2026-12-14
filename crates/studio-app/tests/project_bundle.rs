@@ -188,6 +188,7 @@ fn a_snapshot_returns_the_project_at_the_current_revision() {
                 primary_format: Format::new(1080, 1920).unwrap(),
                 storyboard: Storyboard::default(),
                 assets: Vec::new(),
+                timeline: Default::default(),
             },
         }
     );
