@@ -1190,6 +1190,23 @@
           "type": "object"
         },
         {
+          "description": "The project has no Run with this id in progress: it finished, or\nthere never was one.",
+          "properties": {
+            "error": {
+              "const": "run_not_running",
+              "type": "string"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            }
+          },
+          "required": [
+            "error",
+            "run"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Timeline has no Track with this id.",
           "properties": {
             "error": {
@@ -2389,6 +2406,23 @@
             "run"
           ],
           "type": "object"
+        },
+        {
+          "description": "The Run will finish as cancelled; its `run_finished` follows.",
+          "properties": {
+            "reply": {
+              "const": "cancel_requested",
+              "type": "string"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            }
+          },
+          "required": [
+            "reply",
+            "run"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -3568,6 +3602,35 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "description": "Cancels a Run in progress, cooperatively: it starts nothing more and\nfinishes as cancelled, without a Take. A Job it already submitted\ncarries on, and its result is cached when it arrives.",
+          "properties": {
+            "method": {
+              "const": "cancel_run",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "run": {
+                  "$ref": "#/$defs/RunId"
+                }
+              },
+              "required": [
+                "project",
+                "run"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -3636,6 +3699,19 @@
           "required": [
             "outcome",
             "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Run was cancelled; it yielded no Take.",
+          "properties": {
+            "outcome": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
           ],
           "type": "object"
         }

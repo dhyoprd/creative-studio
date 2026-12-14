@@ -10,6 +10,7 @@ use crate::asset::AssetId;
 use crate::compile::CompileError;
 use crate::graph::{NodeId, PortRef};
 use crate::model::{ProjectId, Revision};
+use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::TakeId;
 use crate::timeline::{ClipId, TrackId};
@@ -128,6 +129,11 @@ pub enum Error {
     #[error("Shot {shot} has no Take {take}")]
     TakeNotFound { shot: ShotId, take: TakeId },
 
+    /// The project has no Run with this id in progress: it finished, or
+    /// there never was one.
+    #[error("Run {run} is not in progress")]
+    RunNotRunning { run: RunId },
+
     /// The Timeline has no Track with this id.
     #[error("Track {track} does not exist")]
     TrackNotFound { track: TrackId },
@@ -185,6 +191,7 @@ impl Error {
             Error::MediaUnreadable { .. } => 1600,
             Error::MediaUnsupported { .. } => 1601,
             Error::TakeNotFound { .. } => 1700,
+            Error::RunNotRunning { .. } => 1800,
             Error::Internal { .. } => 1900,
             Error::TrackNotFound { .. } => 2000,
             Error::ClipNotFound { .. } => 2001,
@@ -354,6 +361,11 @@ mod tests {
                 },
                 1700,
                 "take_not_found",
+            ),
+            (
+                Error::RunNotRunning { run: RunId(1) },
+                1800,
+                "run_not_running",
             ),
             (
                 Error::Internal {
