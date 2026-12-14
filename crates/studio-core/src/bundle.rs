@@ -16,6 +16,8 @@ use crate::media::MediaSpec;
 use crate::model::{EditRate, Format, NextIds, Project, Revision, State};
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 use crate::take::{Take, TakeId, TakeOutput};
+use crate::time::Rational;
+use crate::timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind};
 
 const DATABASE: &str = "project.sqlite";
 const BLOBS: &str = "blobs";
@@ -87,6 +89,31 @@ const MIGRATIONS: &[&str] = &[
         cache_key TEXT NOT NULL CHECK (length(cache_key) = 64),
         asset INTEGER NOT NULL REFERENCES asset (id),
         PRIMARY KEY (take, position)
+     );",
+    // 5: the Timeline. Positions order Tracks from the bottom; a Track's
+    // Clips are ordered by their start, which never ties. Times are exact fractions of a second. A
+    // Clip places either a Shot, perhaps pinned to a Take, or an Asset.
+    "ALTER TABLE project ADD COLUMN next_track INTEGER NOT NULL DEFAULT 1;
+     ALTER TABLE project ADD COLUMN next_clip INTEGER NOT NULL DEFAULT 1;
+     CREATE TABLE track (
+        id INTEGER PRIMARY KEY,
+        position INTEGER NOT NULL UNIQUE,
+        kind TEXT NOT NULL
+     );
+     CREATE TABLE clip (
+        id INTEGER PRIMARY KEY,
+        track INTEGER NOT NULL REFERENCES track (id),
+        shot INTEGER REFERENCES shot (id),
+        pinned_take INTEGER REFERENCES take (id),
+        asset INTEGER REFERENCES asset (id),
+        start_num INTEGER NOT NULL,
+        start_den INTEGER NOT NULL,
+        in_num INTEGER NOT NULL,
+        in_den INTEGER NOT NULL,
+        out_num INTEGER NOT NULL,
+        out_den INTEGER NOT NULL,
+        CHECK ((shot IS NULL) <> (asset IS NULL)),
+        CHECK (pinned_take IS NULL OR shot IS NOT NULL)
      );",
 ];
 
@@ -211,12 +238,14 @@ impl Bundle {
             next_shot,
             next_asset,
             next_take,
+            next_track,
+            next_clip,
         ) = self
             .conn
             .query_row(
                 "SELECT name, script, edit_rate_num, edit_rate_den,
                         format_width, format_height, revision, next_scene, next_shot,
-                        next_asset, next_take
+                        next_asset, next_take, next_track, next_clip
                  FROM project WHERE id = 1",
                 [],
                 |row| {
@@ -232,6 +261,8 @@ impl Bundle {
                         unsigned(row, 8)?,
                         unsigned(row, 9)?,
                         unsigned(row, 10)?,
+                        unsigned(row, 11)?,
+                        unsigned(row, 12)?,
                     ))
                 },
             )
@@ -245,6 +276,7 @@ impl Bundle {
         let assets = self.load_assets()?;
         let mut storyboard = self.load_storyboard()?;
         self.load_takes(&mut storyboard, &assets)?;
+        let timeline = self.load_timeline(&storyboard, &assets)?;
         let project = Project {
             name,
             script,
@@ -252,12 +284,15 @@ impl Bundle {
             primary_format: Format::new(width, height).map_err(invalid)?,
             storyboard,
             assets,
+            timeline,
         };
         let stored_ids = NextIds {
             scene: SceneId(next_scene),
             shot: ShotId(next_shot),
             asset: AssetId(next_asset),
             take: TakeId(next_take),
+            track: TrackId(next_track),
+            clip: ClipId(next_clip),
         };
         // Never trust a counter behind the ids already in use.
         let next_ids = stored_ids.past(&project);
@@ -448,6 +483,77 @@ impl Bundle {
         Ok(())
     }
 
+    /// Reads the Tracks from the bottom up, then puts each Clip on its Track.
+    /// Every Clip must be one the engine would have placed: its times sound,
+    /// its source present, and clear of the other Clips on its Track.
+    fn load_timeline(&self, storyboard: &Storyboard, assets: &[Asset]) -> Result<Timeline, Error> {
+        let mut timeline = Timeline::default();
+        let mut tracks = self
+            .conn
+            .prepare("SELECT id, kind FROM track ORDER BY position")
+            .map_err(Error::storage)?;
+        let rows = tracks
+            .query_map([], |row| {
+                Ok((TrackId(unsigned(row, 0)?), row.get::<_, String>(1)?))
+            })
+            .map_err(Error::storage)?;
+        for row in rows {
+            let (id, kind) = row.map_err(|error| self.reading("damaged Track rows", error))?;
+            let kind: TrackKind = serde_json::from_value(kind.into()).map_err(|error| {
+                self.damaged(format!("the kind of Track {id} is damaged: {error}"))
+            })?;
+            let track = Track {
+                id,
+                kind,
+                clips: Vec::new(),
+            };
+            timeline.insert_track(track, None)?;
+        }
+        let mut clips = self
+            .conn
+            .prepare(
+                "SELECT id, track, shot, pinned_take, asset,
+                        start_num, start_den, in_num, in_den, out_num, out_den
+                 FROM clip ORDER BY id",
+            )
+            .map_err(Error::storage)?;
+        let rows = clips
+            .query_map([], |row| {
+                let id = ClipId(unsigned(row, 0)?);
+                let track = TrackId(unsigned(row, 1)?);
+                let source = match optional_unsigned(row, 2)? {
+                    Some(shot) => ClipSource::Shot {
+                        shot: ShotId(shot),
+                        pinned_take: optional_unsigned(row, 3)?.map(TakeId),
+                    },
+                    None => ClipSource::Asset {
+                        asset: AssetId(unsigned(row, 4)?),
+                    },
+                };
+                let time =
+                    |column| Ok::<_, rusqlite::Error>((row.get(column)?, row.get(column + 1)?));
+                Ok((id, track, source, [time(5)?, time(7)?, time(9)?]))
+            })
+            .map_err(Error::storage)?;
+        for row in rows {
+            let (id, track, source, times) =
+                row.map_err(|error| self.reading("damaged Clip rows", error))?;
+            let damaged = |error: Error| self.damaged(format!("Clip {id} is damaged: {error}"));
+            let [start, in_point, out_point] =
+                times.map(|(num, den): (i64, u32)| Rational::new(num, den));
+            let clip = Clip {
+                id,
+                source,
+                start: start.map_err(damaged)?,
+                in_point: in_point.map_err(damaged)?,
+                out_point: out_point.map_err(damaged)?,
+            };
+            clip.check_source(storyboard, assets).map_err(damaged)?;
+            timeline.insert_clip(track, clip).map_err(damaged)?;
+        }
+        Ok(timeline)
+    }
+
     /// The error for a bundle damaged outside the engine.
     fn damaged(&self, reason: String) -> Error {
         Error::NotAProject {
@@ -476,7 +582,8 @@ impl Bundle {
         let project = &state.project;
         tx.execute(
             "UPDATE project SET script = ?1, revision = ?2, next_scene = ?3, next_shot = ?4,
-                                next_asset = ?5, next_take = ?6
+                                next_asset = ?5, next_take = ?6, next_track = ?7,
+                                next_clip = ?8
              WHERE id = 1",
             params![
                 project.script,
@@ -485,13 +592,15 @@ impl Bundle {
                 stored(state.next_ids.shot.0)?,
                 stored(state.next_ids.asset.0)?,
                 stored(state.next_ids.take.0)?,
+                stored(state.next_ids.track.0)?,
+                stored(state.next_ids.clip.0)?,
             ],
         )
         .map_err(Error::storage)?;
         // Rows go before the rows they reference.
         tx.execute_batch(
-            "DELETE FROM take_output; DELETE FROM take; DELETE FROM shot; DELETE FROM scene;
-             DELETE FROM asset;",
+            "DELETE FROM clip; DELETE FROM track; DELETE FROM take_output; DELETE FROM take;
+             DELETE FROM shot; DELETE FROM scene; DELETE FROM asset;",
         )
         .map_err(Error::storage)?;
         {
@@ -589,14 +698,72 @@ impl Bundle {
                 }
             }
         }
+        save_timeline(&tx, &project.timeline)?;
         tx.commit().map_err(Error::storage)
     }
+}
+
+/// Writes the Tracks and Clips, after the Shots, Takes and Assets they name.
+fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<(), Error> {
+    let mut track_row = tx
+        .prepare("INSERT INTO track (id, position, kind) VALUES (?1, ?2, ?3)")
+        .map_err(Error::storage)?;
+    let mut clip_row = tx
+        .prepare(
+            "INSERT INTO clip (id, track, shot, pinned_take, asset,
+                               start_num, start_den, in_num, in_den, out_num, out_den)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        )
+        .map_err(Error::storage)?;
+    for (position, track) in timeline.tracks.iter().enumerate() {
+        let kind = match serde_json::to_value(track.kind) {
+            Ok(serde_json::Value::String(kind)) => kind,
+            other => {
+                return Err(Error::Internal {
+                    message: format!("cannot serialise a Track kind: {other:?}"),
+                });
+            }
+        };
+        track_row
+            .execute(params![stored(track.id.0)?, stored(position as u64)?, kind])
+            .map_err(Error::storage)?;
+        for clip in &track.clips {
+            let (shot, pinned_take, asset) = match clip.source {
+                ClipSource::Shot { shot, pinned_take } => (Some(shot.0), pinned_take, None),
+                ClipSource::Asset { asset } => (None, None, Some(asset.0)),
+            };
+            clip_row
+                .execute(params![
+                    stored(clip.id.0)?,
+                    stored(track.id.0)?,
+                    shot.map(stored).transpose()?,
+                    pinned_take.map(|t| stored(t.0)).transpose()?,
+                    asset.map(stored).transpose()?,
+                    clip.start.num(),
+                    clip.start.den(),
+                    clip.in_point.num(),
+                    clip.in_point.den(),
+                    clip.out_point.num(),
+                    clip.out_point.den(),
+                ])
+                .map_err(Error::storage)?;
+        }
+    }
+    Ok(())
 }
 
 /// Reads a column stored from a `u64`; a negative value is out of range.
 fn unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
     let value: i64 = row.get(column)?;
     u64::try_from(value).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, value))
+}
+
+/// Reads a nullable column stored from a `u64`.
+fn optional_unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<u64>> {
+    match row.get::<_, Option<i64>>(column)? {
+        None => Ok(None),
+        Some(_) => unsigned(row, column).map(Some),
+    }
 }
 
 /// SQLite integers are signed.

@@ -47,6 +47,11 @@ pub struct TakeOutput {
 }
 
 impl Shot {
+    /// The Shot's Take with id `take`.
+    pub(crate) fn take(&self, take: TakeId) -> Option<&Take> {
+        self.takes.iter().find(|t| t.id == take)
+    }
+
     /// The Take that already holds exactly `media`, made under the same
     /// keys: the selected Take if it does, else the newest that does.
     /// `assets` are the project's, in id order.

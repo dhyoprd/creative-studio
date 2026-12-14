@@ -49,6 +49,92 @@
       ],
       "type": "string"
     },
+    "Clip": {
+      "description": "A placement of media on a Track. It shows its source from `in_point` to\n`out_point`, from `start` on the Timeline for as long as that lasts.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ClipId"
+        },
+        "in_point": {
+          "$ref": "#/$defs/Rational",
+          "description": "Where in the source it starts, in seconds."
+        },
+        "out_point": {
+          "$ref": "#/$defs/Rational",
+          "description": "Where in the source it stops, in seconds: the first time not shown."
+        },
+        "source": {
+          "$ref": "#/$defs/ClipSource"
+        },
+        "start": {
+          "$ref": "#/$defs/Rational",
+          "description": "When it starts on the Timeline, in seconds."
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "start",
+        "in_point",
+        "out_point"
+      ],
+      "type": "object"
+    },
+    "ClipId": {
+      "description": "A Clip's id within its project. Like Shot ids, never reused.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ClipSource": {
+      "description": "What a Clip places.",
+      "oneOf": [
+        {
+          "description": "A Shot's Take: the pinned one, or else whichever the Shot selects.",
+          "properties": {
+            "pinned_take": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TakeId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "shot": {
+              "$ref": "#/$defs/ShotId"
+            },
+            "type": {
+              "const": "shot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "shot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An imported video or image Asset.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "type": {
+              "const": "asset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "asset"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "CompileError": {
       "description": "One reason a Node Graph doesn't compile. Compile reports all of them at once.",
       "oneOf": [
@@ -1170,6 +1256,95 @@
           "type": "object"
         },
         {
+          "description": "The Timeline has no Track with this id.",
+          "properties": {
+            "error": {
+              "const": "track_not_found",
+              "type": "string"
+            },
+            "track": {
+              "$ref": "#/$defs/TrackId"
+            }
+          },
+          "required": [
+            "error",
+            "track"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Timeline has no Clip with this id.",
+          "properties": {
+            "clip": {
+              "$ref": "#/$defs/ClipId"
+            },
+            "error": {
+              "const": "clip_not_found",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "clip"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Clips on one Track can't overlap, and `clip` is already showing then.",
+          "properties": {
+            "clip": {
+              "$ref": "#/$defs/ClipId"
+            },
+            "error": {
+              "const": "clip_overlap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "clip"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Shot can't be deleted while a Clip places it.",
+          "properties": {
+            "clip": {
+              "$ref": "#/$defs/ClipId"
+            },
+            "error": {
+              "const": "shot_in_use",
+              "type": "string"
+            },
+            "shot": {
+              "$ref": "#/$defs/ShotId"
+            }
+          },
+          "required": [
+            "error",
+            "shot",
+            "clip"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The project has no Asset with this id.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "error": {
+              "const": "asset_not_found",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "asset"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Reading or writing the bundle failed.",
           "properties": {
             "error": {
@@ -1579,6 +1754,12 @@
             "pin_endpoint",
             "reroll",
             "import_media",
+            "add_track",
+            "place_clip",
+            "move_clip",
+            "trim_clip",
+            "remove_clip",
+            "pin_clip",
             "undo",
             "redo"
           ],
@@ -1930,7 +2111,7 @@
       ]
     },
     "Project": {
-      "description": "A project's own data. More of the relational spine (Takes, Timeline)\njoins it in later M1 tickets.",
+      "description": "A project's own data.",
       "properties": {
         "assets": {
           "description": "The imported media, by id.",
@@ -1954,6 +2135,9 @@
         },
         "storyboard": {
           "$ref": "#/$defs/Storyboard"
+        },
+        "timeline": {
+          "$ref": "#/$defs/Timeline"
         }
       },
       "required": [
@@ -1962,7 +2146,8 @@
         "edit_rate",
         "primary_format",
         "storyboard",
-        "assets"
+        "assets",
+        "timeline"
       ],
       "type": "object"
     },
@@ -2134,6 +2319,48 @@
             "reply",
             "revision",
             "shot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`add_track` was applied; the project is now at `revision`.",
+          "properties": {
+            "reply": {
+              "const": "track_added",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "track": {
+              "$ref": "#/$defs/TrackId"
+            }
+          },
+          "required": [
+            "reply",
+            "revision",
+            "track"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`place_clip` was applied; the project is now at `revision`.",
+          "properties": {
+            "clip": {
+              "$ref": "#/$defs/ClipId"
+            },
+            "reply": {
+              "const": "clip_placed",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "reply",
+            "revision",
+            "clip"
           ],
           "type": "object"
         },
@@ -3072,6 +3299,228 @@
           "type": "object"
         },
         {
+          "description": "Adds an empty Track to the Timeline, above the others.",
+          "properties": {
+            "method": {
+              "const": "add_track",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "kind": {
+                  "$ref": "#/$defs/TrackKind"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "kind"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Places a Shot or an imported Asset on a Track as a Clip, showing it\nfrom `in_point` to `out_point` from `start` on the Timeline. Clips on\none Track can't overlap.",
+          "properties": {
+            "method": {
+              "const": "place_clip",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "in_point": {
+                  "$ref": "#/$defs/Rational"
+                },
+                "out_point": {
+                  "$ref": "#/$defs/Rational"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "source": {
+                  "$ref": "#/$defs/ClipSource"
+                },
+                "start": {
+                  "$ref": "#/$defs/Rational"
+                },
+                "track": {
+                  "$ref": "#/$defs/TrackId"
+                }
+              },
+              "required": [
+                "project",
+                "track",
+                "source",
+                "start",
+                "in_point",
+                "out_point"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Moves a Clip to `start`, on `track` or, without one, on its own.",
+          "properties": {
+            "method": {
+              "const": "move_clip",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "clip": {
+                  "$ref": "#/$defs/ClipId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "start": {
+                  "$ref": "#/$defs/Rational"
+                },
+                "track": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/TrackId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "project",
+                "clip",
+                "start"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Sets the stretch of its source a Clip shows. It still starts where it\ndid on the Timeline.",
+          "properties": {
+            "method": {
+              "const": "trim_clip",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "clip": {
+                  "$ref": "#/$defs/ClipId"
+                },
+                "in_point": {
+                  "$ref": "#/$defs/Rational"
+                },
+                "out_point": {
+                  "$ref": "#/$defs/Rational"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "clip",
+                "in_point",
+                "out_point"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Takes a Clip off the Timeline.",
+          "properties": {
+            "method": {
+              "const": "remove_clip",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "clip": {
+                  "$ref": "#/$defs/ClipId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "clip"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Pins a Shot's Clip to one of the Shot's Takes, or without a `take`\nlets it follow the selected Take again.",
+          "properties": {
+            "method": {
+              "const": "pin_clip",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "clip": {
+                  "$ref": "#/$defs/ClipId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "take": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/TakeId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "project",
+                "clip"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Reverts the session's latest mutation that is not already undone.",
           "properties": {
             "method": {
@@ -3523,6 +3972,62 @@
         "asset"
       ],
       "type": "object"
+    },
+    "Timeline": {
+      "description": "The editable arrangement of Clips on Tracks over time that becomes the\nfinal output.",
+      "properties": {
+        "tracks": {
+          "description": "Bottom to top: where Clips overlap, the later Track's shows.",
+          "items": {
+            "$ref": "#/$defs/Track"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tracks"
+      ],
+      "type": "object"
+    },
+    "Track": {
+      "description": "One lane of the Timeline.",
+      "properties": {
+        "clips": {
+          "description": "In the order they start; no two overlap.",
+          "items": {
+            "$ref": "#/$defs/Clip"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "#/$defs/TrackId"
+        },
+        "kind": {
+          "$ref": "#/$defs/TrackKind"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "clips"
+      ],
+      "type": "object"
+    },
+    "TrackId": {
+      "description": "A Track's id within its project. Like Shot ids, never reused.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "TrackKind": {
+      "description": "The kind of media a Track holds. Audio joins with its milestone.",
+      "oneOf": [
+        {
+          "const": "video",
+          "description": "Pictures: video, and stills held for their Clip's duration.",
+          "type": "string"
+        }
+      ]
     },
     "VideoSpec": {
       "description": "A video stream, timed exactly. Times count from its first frame, at 0.",
