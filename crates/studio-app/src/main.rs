@@ -8,11 +8,6 @@ use studio_app::headless::Server;
 use studio_app::{Launch, Mode, ServerConfig, desktop};
 
 fn main() -> ExitCode {
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .init();
-    log_libav();
-
     let launch = match Launch::from_args(std::env::args_os().skip(1)) {
         Ok(launch) => launch,
         Err(error) => {
@@ -20,6 +15,8 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    start_logging(&launch.mode);
+    log_libav();
     let engine = match studio_app::compose(&launch.app) {
         Ok(engine) => engine,
         Err(error) => {
@@ -76,6 +73,17 @@ async fn stop_signal() -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await
+}
+
+/// Logs to stderr. eframe says why it gave up only through `log`, so the
+/// desktop takes those records too; a headless engine leaves them out.
+fn start_logging(mode: &Mode) {
+    let logs = tracing_subscriber::fmt().with_writer(std::io::stderr);
+    match mode {
+        Mode::Desktop => logs.init(),
+        Mode::Headless(_) => tracing::subscriber::set_global_default(logs.finish())
+            .expect("nothing has set a subscriber yet"),
+    }
 }
 
 /// ADR-0013: log which libav the process loaded and the licence it reports.

@@ -38,7 +38,8 @@ impl eframe::Storage for MemoryStorage {
 }
 
 pub struct UiHarness<'a> {
-    /// The engine the workspace runs against, for asserting through the API.
+    /// The test composition root the harness is built in. The workspace
+    /// becomes its engine's client with the Storyboard panel.
     pub root: TestRoot,
     pub harness: Harness<'a, Workspace>,
 }

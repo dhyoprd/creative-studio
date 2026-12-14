@@ -66,7 +66,8 @@ pub fn run() -> Result<(), DesktopError> {
         &event_loop,
     );
     event_loop.run_app_on_demand(&mut app)?;
-    // eframe only logs why it gave up, so tell by whether it got that far.
+    // eframe only logs why it gave up. A failure to open shows as the
+    // workspace never being made; a later one is in the log alone.
     if opened.load(Ordering::Relaxed) {
         Ok(())
     } else {

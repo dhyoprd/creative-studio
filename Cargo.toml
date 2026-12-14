@@ -46,11 +46,6 @@ wgpu = { version = "30.0.0", default-features = false, features = ["std", "wgsl"
 [workspace.lints.rust]
 unsafe_code = "deny"
 
-# Crates declare the tier dependencies ADR-0003 allows them before they use
-# them.
-[workspace.lints.cargo]
-unused_dependencies = "allow"
-
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
