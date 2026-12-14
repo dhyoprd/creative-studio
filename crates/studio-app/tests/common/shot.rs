@@ -6,10 +6,7 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use studio_core::api::{Command, Event, NodeOutcome, Reply, RunOutcome};
-use studio_core::{
-    Error, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId, Rational, RunId, ShotId, Take,
-    TakeId,
-};
+use studio_core::{Error, NodeId, ParamValue, ProjectId, Rational, RunId, ShotId, Take, TakeId};
 
 use super::TestRoot;
 
@@ -50,27 +47,13 @@ impl<'a> Shot<'a> {
     /// Adds a Node of `node_type` fed by the first branch's video, on its
     /// `video` input.
     pub fn feed_video_into(&self, node_type: &str) -> NodeId {
-        let node = match self
-            .root
-            .send(Command::AddNode {
-                project: self.project,
-                shot: self.shot,
-                node_type: NodeTypeId::new(node_type),
-                params: BTreeMap::new(),
-            })
-            .unwrap()
-        {
-            Reply::NodeAdded { node, .. } => node,
-            other => panic!("expected NodeAdded, got {other:?}"),
-        };
-        self.root
-            .apply(Command::Connect {
-                project: self.project,
-                shot: self.shot,
-                from: PortRef::new(self.video, "video"),
-                to: PortRef::new(node, "video"),
-            })
-            .unwrap();
+        let node = self.root.add_node(self.project, self.shot, node_type, []);
+        self.root.connect(
+            self.project,
+            self.shot,
+            (self.video, "video"),
+            (node, "video"),
+        );
         node
     }
 
@@ -88,19 +71,29 @@ impl<'a> Shot<'a> {
     }
 
     pub fn run(&self) -> Result<RunId, Error> {
-        match self.root.send(Command::Run {
-            project: self.project,
-            shot: self.shot,
-        })? {
-            Reply::RunStarted { run } => Ok(run),
-            other => panic!("expected RunStarted, got {other:?}"),
-        }
+        self.root.run(self.project, self.shot, None)
+    }
+
+    /// Runs `targets` and their ancestors.
+    pub fn run_targets(&self, targets: &[NodeId]) -> Result<RunId, Error> {
+        self.root
+            .run(self.project, self.shot, Some(targets.to_vec()))
     }
 
     /// Runs the Shot and returns every event up to its Run finishing.
     pub fn run_to_end(&self) -> (RunId, Vec<Event>) {
+        self.finish(|| self.run())
+    }
+
+    /// [`Shot::run_to_end`] of `targets` and their ancestors.
+    pub fn run_targets_to_end(&self, targets: &[NodeId]) -> (RunId, Vec<Event>) {
+        self.finish(|| self.run_targets(targets))
+    }
+
+    /// Every event of the Run `start` starts.
+    fn finish(&self, start: impl FnOnce() -> Result<RunId, Error>) -> (RunId, Vec<Event>) {
         let events = self.root.engine.subscribe();
-        let run = self.run().unwrap();
+        let run = start().unwrap();
         (run, until_finished(&events, run))
     }
 
@@ -179,40 +172,15 @@ pub fn yielded(events: &[Event]) -> TakeId {
 /// A prompt saying `text` feeding a half-second Text-to-video Output Node,
 /// added to `shot`.
 fn branch(root: &TestRoot, project: ProjectId, shot: ShotId, text: &str) -> (NodeId, NodeId) {
-    let add = |node_type: &str, params: BTreeMap<String, ParamValue>| match root
-        .send(Command::AddNode {
-            project,
-            shot,
-            node_type: NodeTypeId::new(node_type),
-            params,
-        })
-        .unwrap()
-    {
-        Reply::NodeAdded { node, .. } => node,
-        other => panic!("expected NodeAdded, got {other:?}"),
-    };
-    let prompt = add(
+    let prompt = root.add_node(
+        project,
+        shot,
         "prompt",
-        BTreeMap::from([("text".to_owned(), ParamValue::Text(text.to_owned()))]),
+        [("text", ParamValue::Text(text.to_owned()))],
     );
     let half_second = ParamValue::Rational(Rational::new(1, 2).unwrap());
-    let video = add(
-        "text_to_video",
-        BTreeMap::from([("duration".to_owned(), half_second)]),
-    );
-    root.apply(Command::Connect {
-        project,
-        shot,
-        from: PortRef::new(prompt, "text"),
-        to: PortRef::new(video, "prompt"),
-    })
-    .unwrap();
-    root.apply(Command::SetOutputNode {
-        project,
-        shot,
-        node: video,
-        output: true,
-    })
-    .unwrap();
+    let video = root.add_node(project, shot, "text_to_video", [("duration", half_second)]);
+    root.connect(project, shot, (prompt, "text"), (video, "prompt"));
+    root.set_output(project, shot, video);
     (prompt, video)
 }

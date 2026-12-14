@@ -13,7 +13,7 @@ use crate::blobs::BlobHash;
 use crate::compile::DagNode;
 use crate::graph::ParamValue;
 use crate::jobs::{JobId, JobRequest};
-use crate::media::{MediaKind, MediaSpec};
+use crate::media::{Frame, FrameRequest, MediaKind, MediaSpec};
 use crate::run::{NodeEnv, RunId};
 
 /// Media by reference (ADR-0015): bytes kept as a blob of the project's
@@ -131,12 +131,32 @@ impl ExecCtx<'_> {
         self.node.params.get(name)
     }
 
+    /// The media of the Asset param `name`, by reference.
+    pub fn asset(&self, name: &str) -> Option<&MediaRef> {
+        self.node.assets.get(name)
+    }
+
     /// Whether the executor should stop because nobody wants its result any
     /// more. Executors check it between steps. In a Run it stays `false`
     /// once the Node has submitted a Job, so what was paid for is cached; a
     /// [`NodeHarness`](crate::NodeHarness), which has no cache, stops at once.
     pub fn is_cancelled(&self) -> bool {
         self.supervisor.is_cancelled()
+    }
+
+    /// Lifts a per-frame operation over `input`: its Frames are read as
+    /// `request` asks, and what `map` makes of each is written as a new
+    /// video, one Frame at a time. The video is lossless, runs at the
+    /// input's frame rate (a still gives one Frame, shown for a second), and
+    /// is ingested into the project's bundle. Stops between Frames once
+    /// cancelled.
+    pub fn map_frames(
+        &self,
+        input: &MediaRef,
+        request: FrameRequest,
+        map: impl FnMut(Frame) -> Result<Frame, ExecError>,
+    ) -> Result<MediaRef, ExecError> {
+        self.env.map_frames(input, request, map, self.supervisor)
     }
 
     /// Submits `request` to the Node's routed Endpoint and blocks this

@@ -15,6 +15,7 @@ mod graph;
 mod in_flight;
 mod job_layer;
 mod jobs;
+mod map_frames;
 mod media;
 mod model;
 mod node_types;

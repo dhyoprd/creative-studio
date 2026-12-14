@@ -11,7 +11,7 @@ use crate::bundle::Bundle;
 use crate::edit::Change;
 use crate::error::Error;
 use crate::events::EventBus;
-use crate::graph::Connection;
+use crate::graph::{Connection, NodeId};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
 use crate::run::{RunId, Runner};
 use crate::services::Services;
@@ -311,17 +311,23 @@ impl Engine {
             Command::ListTakes { project, shot } => {
                 self.to_writer(project, expect, ProjectOp::ListTakes(shot))
             }
-            Command::Run { project, shot } => self.run(project, expect, shot),
+            Command::Run {
+                project,
+                shot,
+                targets,
+            } => self.run(project, expect, shot, targets.as_deref()),
             Command::CancelRun { project, run } => self.cancel_run(project, expect, run),
         }
     }
 
-    /// Compiles the Shot's Node Graph on its writer and starts a Run of it.
+    /// Compiles the Shot's Node Graph on its writer and starts a Run of it,
+    /// or with `targets` of them and what feeds them.
     fn run(
         &self,
         project: ProjectId,
         expect: Option<Revision>,
         shot: ShotId,
+        targets: Option<&[NodeId]>,
     ) -> Result<Reply, Error> {
         let writer = self.writer(project)?;
         let services = &self.inner.services;
@@ -338,12 +344,13 @@ impl Engine {
                 message: "compiling replied with something else".to_owned(),
             });
         };
+        let plan = dag.plan(targets)?;
         let cannot_run = |error: std::io::Error| Error::Internal {
             message: format!("cannot start the Run: {error}"),
         };
         let runner = self.inner.runner().map_err(cannot_run)?;
         let run = runner
-            .start(project, dag, writer, self.inner.events.clone())
+            .start(project, plan, writer, self.inner.events.clone())
             .map_err(cannot_run)?;
         Ok(Reply::RunStarted { run })
     }
