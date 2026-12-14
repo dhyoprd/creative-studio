@@ -246,6 +246,13 @@ pub enum Command {
         project: ProjectId,
         shot: ShotId,
     },
+    /// Cancels a Run in progress, cooperatively: it starts nothing more and
+    /// finishes as cancelled, without a Take. A Job it already submitted
+    /// carries on, and its result is cached when it arrives.
+    CancelRun {
+        project: ProjectId,
+        run: RunId,
+    },
 }
 
 /// A successful request's result.
@@ -303,6 +310,10 @@ pub enum Reply {
     },
     /// The Run started; its events follow.
     RunStarted {
+        run: RunId,
+    },
+    /// The Run will finish as cancelled; its `run_finished` follows.
+    CancelRequested {
         run: RunId,
     },
 }
@@ -430,6 +441,8 @@ pub enum RunOutcome {
     Succeeded,
     /// Something failed, for `reason`; the Run yielded no Take.
     Failed { reason: String },
+    /// The Run was cancelled; it yielded no Take.
+    Cancelled,
 }
 
 /// The project mutation behind a `changed` event, named as its command's method.

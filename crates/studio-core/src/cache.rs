@@ -77,6 +77,25 @@ impl NodeCache {
         Ok(stored.map(|outputs| (Tier::Disk, outputs)))
     }
 
+    /// Takes `outputs` made under `key` by an execution that kept their media
+    /// in `from`, which may be another project's bundle: copies what this
+    /// project lacks and caches them for it.
+    pub(crate) fn adopt(
+        &self,
+        key: CacheKey,
+        cost: CostClass,
+        outputs: &Values,
+        from: &BlobStore,
+    ) -> io::Result<()> {
+        for hash in media(outputs) {
+            if !self.blobs.path(hash).is_file() && !self.blobs.copy_in(&from.path(hash), hash)? {
+                return Err(io::Error::other(format!("the blob {hash} is damaged")));
+            }
+        }
+        self.put(key, cost, outputs);
+        Ok(())
+    }
+
     /// Keeps `outputs`, whose media is in the project's blobs, under `key`.
     /// Expensive outputs the disk cache can't take stay in memory instead,
     /// so the open project still doesn't pay for them twice.

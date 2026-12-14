@@ -4,14 +4,14 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
 use studio_core::{
-    Capability, CostClass, EditRate, EndpointDescriptor, EndpointId, Engine, ExecCtx, ExecError,
-    Executor, Format, FrameRequest, FrameStream, JobId, JobNode, JobRequest, JobStatus,
+    Capability, CostClass, EditRate, EndpointDescriptor, EndpointId, Engine, Error, ExecCtx,
+    ExecError, Executor, Format, FrameRequest, FrameStream, JobId, JobNode, JobRequest, JobStatus,
     JobWorkspace, MediaError, MediaReader, MediaSpec, ModelId, NodeId, NodeRegistry,
     NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType, ProjectId, Provider,
     ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational, RunId, Services, ShotId,
@@ -21,6 +21,8 @@ use studio_core::{
 /// A Provider whose Jobs run until their gate opens.
 struct Gated {
     open: Arc<AtomicBool>,
+    /// How many Jobs were submitted.
+    jobs: Arc<AtomicUsize>,
 }
 
 impl Provider for Gated {
@@ -48,6 +50,7 @@ impl Provider for Gated {
         workspace: &'a JobWorkspace,
     ) -> ProviderFuture<'a, Result<JobId, ProviderError>> {
         let dir = workspace.dir.clone();
+        self.jobs.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move { Ok(JobId(dir.to_string_lossy().into_owned())) })
     }
 
@@ -99,6 +102,49 @@ impl Executor for Quick {
     }
 }
 
+/// What a test sees of, and does to, the engine's fake executors and Jobs.
+#[derive(Clone, Default)]
+struct Probe {
+    /// Opens the gate that Jobs and the `patient` Node wait on.
+    gate: Arc<AtomicBool>,
+    jobs: Arc<AtomicUsize>,
+    started: Arc<AtomicUsize>,
+    /// How many `patient` executors stopped because they were cancelled.
+    stopped: Arc<AtomicUsize>,
+}
+
+/// A CPU Node that runs until the gate opens. Cancelled, it stops and hands
+/// back half a result, as a careless executor might.
+struct Patient(Probe);
+
+impl Executor for Patient {
+    fn execute(&self, ctx: &ExecCtx<'_>, _: &Values) -> Result<Values, ExecError> {
+        self.0.started.fetch_add(1, Ordering::SeqCst);
+        let mut text = "done";
+        while !self.0.gate.load(Ordering::SeqCst) {
+            if ctx.is_cancelled() {
+                self.0.stopped.fetch_add(1, Ordering::SeqCst);
+                text = "half";
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(Values::from([(
+            "text".to_owned(),
+            Value::Text(text.to_owned()),
+        )]))
+    }
+}
+
+/// Waits until `condition` holds, failing after ten seconds.
+fn until(what: &str, condition: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !condition() {
+        assert!(std::time::Instant::now() < deadline, "never {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn descriptor(id: &str, output: PortType, capability: Option<Capability>) -> NodeTypeDescriptor {
     NodeTypeDescriptor {
         id: NodeTypeId::new(id),
@@ -122,9 +168,10 @@ fn descriptor(id: &str, output: PortType, capability: Option<Capability>) -> Nod
     }
 }
 
-/// An engine with one CPU worker and one Job-wait worker, a `slow` Node
-/// type whose Jobs wait on `gate`, and a `quick` CPU Node type.
-fn engine(cache: &Path, gate: Arc<AtomicBool>) -> Engine {
+/// An engine with two CPU workers and one Job-wait worker, a `slow` Node
+/// type whose Jobs wait on the gate, a `quick` CPU Node type and a
+/// `patient` one that also waits on the gate.
+fn engine(cache: &Path, probe: &Probe) -> Engine {
     let mut node_types = NodeRegistry::default();
     let slow = JobNode::new(
         |ctx: &ExecCtx<'_>, _: &Values| {
@@ -147,12 +194,23 @@ fn engine(cache: &Path, gate: Arc<AtomicBool>) -> Engine {
     node_types
         .register(descriptor("quick", PortType::Text, None), Arc::new(Quick))
         .unwrap();
+    // Expensive, so a cached result of it would reach the disk cache.
+    let patient = NodeTypeDescriptor {
+        cost: CostClass::Expensive,
+        ..descriptor("patient", PortType::Text, None)
+    };
+    node_types
+        .register(patient, Arc::new(Patient(probe.clone())))
+        .unwrap();
     let services = Services {
         node_types: Arc::new(node_types),
-        providers: Arc::new(ProviderRegistry::new(vec![Arc::new(Gated { open: gate })])),
+        providers: Arc::new(ProviderRegistry::new(vec![Arc::new(Gated {
+            open: probe.gate.clone(),
+            jobs: probe.jobs.clone(),
+        })])),
         media_reader: Arc::new(AnyVideo),
         workers: Workers {
-            cpu: 1,
+            cpu: 2,
             job_waits: 1,
         },
         ..Services::bare(cache.to_owned())
@@ -226,8 +284,8 @@ fn wait_for(events: &Receiver<Event>, timeout: Duration, wanted: impl Fn(&Event)
 #[test]
 fn a_slow_job_does_not_block_cpu_executors() {
     let (cache, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let gate = Arc::new(AtomicBool::new(false));
-    let engine = engine(cache.path(), gate.clone());
+    let probe = Probe::default();
+    let engine = engine(cache.path(), &probe);
     // The slow Node is first, so it is dispatched first.
     let (project, shot, nodes) = shot_with(&engine, dir.path(), &["slow", "quick"]);
     let (slow, quick) = (nodes[0], nodes[1]);
@@ -259,7 +317,7 @@ fn a_slow_job_does_not_block_cpu_executors() {
             _ => {}
         }
     }
-    gate.store(true, Ordering::SeqCst);
+    probe.gate.store(true, Ordering::SeqCst);
     let finished = wait_for(
         &events,
         Duration::from_secs(10),
@@ -280,7 +338,9 @@ fn a_slow_job_does_not_block_cpu_executors() {
 #[test]
 fn run_ids_are_distinct_within_a_session() {
     let (cache, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let engine = engine(cache.path(), Arc::new(AtomicBool::new(true)));
+    let probe = Probe::default();
+    probe.gate.store(true, Ordering::SeqCst);
+    let engine = engine(cache.path(), &probe);
     let (project, shot, _) = shot_with(&engine, dir.path(), &["quick"]);
     let events = engine.subscribe();
 
@@ -304,8 +364,8 @@ fn run_ids_are_distinct_within_a_session() {
 #[test]
 fn closing_a_project_does_not_wait_for_its_runs_and_a_late_take_is_refused() {
     let (cache, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let gate = Arc::new(AtomicBool::new(false));
-    let engine = engine(cache.path(), gate.clone());
+    let probe = Probe::default();
+    let engine = engine(cache.path(), &probe);
     let (project, shot, nodes) = shot_with(&engine, dir.path(), &["slow"]);
     send(
         &engine,
@@ -326,7 +386,7 @@ fn closing_a_project_does_not_wait_for_its_runs_and_a_late_take_is_refused() {
 
     // Returns while the Run still waits on its Job.
     send(&engine, Command::CloseProject { project });
-    gate.store(true, Ordering::SeqCst);
+    probe.gate.store(true, Ordering::SeqCst);
 
     let finished = wait_for(
         &events,
@@ -344,4 +404,156 @@ fn closing_a_project_does_not_wait_for_its_runs_and_a_late_take_is_refused() {
         ),
         "{finished:?}"
     );
+}
+
+fn start(engine: &Engine, project: ProjectId, shot: ShotId) -> RunId {
+    match send(engine, Command::Run { project, shot }) {
+        Reply::RunStarted { run } => run,
+        other => panic!("expected RunStarted, got {other:?}"),
+    }
+}
+
+fn cancel(engine: &Engine, project: ProjectId, run: RunId) -> Result<Reply, Error> {
+    engine.request(Request::new(Command::CancelRun { project, run }))
+}
+
+/// Every event up to `run` finishing.
+fn to_end(events: &Receiver<Event>, run: RunId) -> Vec<Event> {
+    let mut seen = Vec::new();
+    loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("the Run never finished; saw {seen:#?}"));
+        let done = matches!(&event, Event::RunFinished { run: r, .. } if *r == run);
+        seen.push(event);
+        if done {
+            return seen;
+        }
+    }
+}
+
+fn outcome(events: &[Event]) -> RunOutcome {
+    match events.last() {
+        Some(Event::RunFinished { outcome, .. }) => outcome.clone(),
+        other => panic!("expected RunFinished, got {other:?}"),
+    }
+}
+
+fn node_outcome(events: &[Event], wanted: NodeId) -> Option<NodeOutcome> {
+    events.iter().find_map(|event| match event {
+        Event::NodeFinished { node, outcome, .. } if *node == wanted => Some(outcome.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn cancelling_a_run_stops_its_executors_and_never_caches_what_they_return() {
+    let (cache, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let probe = Probe::default();
+    let engine = engine(cache.path(), &probe);
+    let (project, shot, nodes) = shot_with(&engine, dir.path(), &["patient"]);
+    let events = engine.subscribe();
+    let run = start(&engine, project, shot);
+    until("started", || probe.started.load(Ordering::SeqCst) == 1);
+
+    cancel(&engine, project, run).unwrap();
+
+    assert_eq!(outcome(&to_end(&events, run)), RunOutcome::Cancelled);
+    until("stopped", || probe.stopped.load(Ordering::SeqCst) == 1);
+    probe.gate.store(true, Ordering::SeqCst);
+    let next = start(&engine, project, shot);
+    let seen = to_end(&events, next);
+    assert_eq!(node_outcome(&seen, nodes[0]), Some(NodeOutcome::Executed));
+    assert_eq!(probe.started.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn cancelling_a_run_submits_no_job_that_was_still_waiting_its_turn() {
+    let (cache, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let probe = Probe::default();
+    // One Job-wait worker, so the second Job waits for the first.
+    let engine = engine(cache.path(), &probe);
+    let (project, shot, nodes) = shot_with(&engine, dir.path(), &["slow", "slow"]);
+    // A seed of its own, or the two would share one Job.
+    send(
+        &engine,
+        Command::Reroll {
+            project,
+            shot,
+            node: nodes[1],
+        },
+    );
+    let events = engine.subscribe();
+    let run = start(&engine, project, shot);
+    wait_for(&events, Duration::from_secs(10), |event| {
+        matches!(event, Event::JobSubmitted { .. })
+    });
+
+    cancel(&engine, project, run).unwrap();
+    assert_eq!(outcome(&to_end(&events, run)), RunOutcome::Cancelled);
+
+    probe.gate.store(true, Ordering::SeqCst);
+    let next = start(&engine, project, shot);
+    assert_eq!(outcome(&to_end(&events, next)), RunOutcome::Succeeded);
+    // One each: the first Job's late result was used, and the second was
+    // submitted only by the Run that wanted it.
+    assert_eq!(probe.jobs.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn cancelling_one_of_two_runs_leaves_their_shared_execution_running_for_the_other() {
+    let (cache, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let probe = Probe::default();
+    let engine = engine(cache.path(), &probe);
+    let (project, shot, nodes) = shot_with(&engine, dir.path(), &["patient", "quick"]);
+    let events = engine.subscribe();
+    let first = start(&engine, project, shot);
+    until("started", || probe.started.load(Ordering::SeqCst) == 1);
+    let second = start(&engine, project, shot);
+    // Nodes start in order, so once the second Run is past `quick` it
+    // listens to `patient` too.
+    let mut seen = vec![wait_for(
+        &events,
+        Duration::from_secs(10),
+        |event| matches!(event, Event::NodeFinished { run, .. } if *run == second),
+    )];
+
+    cancel(&engine, project, first).unwrap();
+    to_end(&events, first);
+    probe.gate.store(true, Ordering::SeqCst);
+    seen.extend(to_end(&events, second));
+
+    assert_eq!(outcome(&seen), RunOutcome::Succeeded);
+    assert_eq!(probe.stopped.load(Ordering::SeqCst), 0);
+    assert_eq!(probe.started.load(Ordering::SeqCst), 1);
+    assert!(
+        seen.iter().any(|event| matches!(
+            event,
+            Event::NodeFinished { run, node, .. } if *run == second && *node == nodes[0]
+        )),
+        "{seen:#?}"
+    );
+}
+
+#[test]
+fn only_a_run_in_progress_of_the_project_can_be_cancelled() {
+    let (cache, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let probe = Probe::default();
+    let engine = engine(cache.path(), &probe);
+    let (project, shot, _) = shot_with(&engine, dir.path(), &["patient"]);
+    let not_running = |run| Err(Error::RunNotRunning { run });
+    assert_eq!(cancel(&engine, project, RunId(7)), not_running(RunId(7)));
+    let events = engine.subscribe();
+    let run = start(&engine, project, shot);
+
+    assert_eq!(cancel(&engine, ProjectId(99), run), not_running(run));
+    let revision = studio_core::Revision::INITIAL;
+    let expecting = Request::new(Command::CancelRun { project, run }).expecting(revision);
+    assert!(matches!(
+        engine.request(expecting),
+        Err(Error::InvalidRequest { .. })
+    ));
+    probe.gate.store(true, Ordering::SeqCst);
+    assert_eq!(outcome(&to_end(&events, run)), RunOutcome::Succeeded);
+    assert_eq!(cancel(&engine, project, run), not_running(run));
 }
