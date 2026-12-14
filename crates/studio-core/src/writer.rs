@@ -2,7 +2,7 @@
 //! project's bundle and state and applies its requests one at a time.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
@@ -16,7 +16,7 @@ use crate::compile::compile;
 use crate::edit::{Change, Edit, NewId};
 use crate::error::Error;
 use crate::events::EventBus;
-use crate::export::{Export, ExportPlan, ExportRecord, ExportSettings};
+use crate::export::{Export, ExportPlan, ExportRecord, ExportSettings, destination};
 use crate::media::MediaReader;
 use crate::model::{ProjectId, Revision, State};
 use crate::node_types::NodeRegistry;
@@ -292,7 +292,10 @@ impl Writer {
     }
 
     fn plan_export(&mut self, settings: ExportSettings) -> Result<Export, Error> {
-        outside_the_bundle(&settings.path, self.bundle.path())?;
+        let settings = ExportSettings {
+            path: destination(&settings.path, self.bundle.path())?,
+            ..settings
+        };
         let plan = ExportPlan::new(&self.state.project, self.bundle.blobs(), settings.clone())?;
         let record = ExportRecord {
             export: self.bundle.allocate_export()?,
@@ -456,35 +459,6 @@ fn unexpected() -> Error {
     Error::Internal {
         message: "the writer replied with something else".to_owned(),
     }
-}
-
-/// Refuses an Export to a path that names no file, or one in the bundle: a
-/// deliverable lives outside the project, and must never overwrite it. A path
-/// whose folder doesn't exist is left for the Export to fail on.
-fn outside_the_bundle(path: &Path, bundle: &Path) -> Result<(), Error> {
-    let refuse = |why: &str| {
-        Err(Error::InvalidArgument {
-            reason: format!("cannot Export to {}: {why}", path.display()),
-        })
-    };
-    if path.file_name().is_none() || path.is_dir() {
-        return refuse("it doesn't name a file");
-    }
-    if path.to_str().is_none() {
-        return refuse("its path isn't valid UTF-8");
-    }
-    let folder = match path.parent() {
-        Some(folder) if !folder.as_os_str().is_empty() => folder,
-        _ => Path::new("."),
-    };
-    let bundle = std::fs::canonicalize(bundle).map_err(Error::storage)?;
-    let inside = |path: &Path| {
-        std::fs::canonicalize(path).is_ok_and(|resolved| resolved.starts_with(&bundle))
-    };
-    if inside(folder) || inside(path) {
-        return refuse("it is inside the project");
-    }
-    Ok(())
 }
 
 /// Each Shot's selected Take.

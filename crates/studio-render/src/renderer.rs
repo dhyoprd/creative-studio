@@ -42,9 +42,16 @@ impl Gpu {
         let adapter = request(false)
             .or_else(|_| request(true))
             .map_err(|error| no_device(error.to_string()))?;
+        // The adapter's largest pictures, and the buffers to pack them in.
+        let largest = adapter.limits();
+        let required_limits = wgpu::Limits {
+            max_buffer_size: largest.max_buffer_size,
+            max_storage_buffer_binding_size: largest.max_storage_buffer_binding_size,
+            ..wgpu::Limits::downlevel_defaults().using_resolution(largest.clone())
+        };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("studio-render"),
-            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            required_limits,
             ..Default::default()
         }))
         .map_err(|error| no_device(error.to_string()))?;

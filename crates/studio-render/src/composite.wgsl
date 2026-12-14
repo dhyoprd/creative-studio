@@ -7,7 +7,9 @@
 struct Source {
     // x: the luma of black, y: the luma scale, z: the chroma scale.
     range: vec4<f32>,
-    // x: Kr, y: Kb of the YUV matrix.
+    // x: Kr, y: Kb of the YUV matrix. z, w: how much of the chroma plane,
+    // across and down, covers the picture; an odd side's last sample
+    // reaches a luma pixel past it.
     matrix_weights: vec4<f32>,
 }
 
@@ -37,7 +39,8 @@ fn to_linear(rgb: vec3<f32>) -> vec3<f32> {
 @fragment
 fn linearise(in: Corner) -> @location(0) vec4<f32> {
     let y = (textureSample(luma, bilinear, in.uv).r - source.range.x) * source.range.y;
-    let uv = (textureSample(chroma, bilinear, in.uv).rg - vec2<f32>(128.0 / 255.0)) * source.range.z;
+    let at = in.uv * source.matrix_weights.zw;
+    let uv = (textureSample(chroma, bilinear, at).rg - vec2<f32>(128.0 / 255.0)) * source.range.z;
     let kr = source.matrix_weights.x;
     let kb = source.matrix_weights.y;
     let r = y + 2.0 * (1.0 - kr) * uv.y;

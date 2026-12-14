@@ -17,7 +17,7 @@ pub use config::{AppConfig, DEFAULT_PORT, Launch, ServerConfig};
 use std::sync::Arc;
 
 use studio_media::{Decoding, Reader, Writer};
-use studio_render::Renderer;
+use studio_render::{HeadlessPreviews, Renderer};
 
 use studio_core::{Engine, MediaReader, MediaWriter, ProviderRegistry, Services, Workers};
 
@@ -44,6 +44,7 @@ pub fn build_services(config: &AppConfig) -> std::io::Result<Services> {
         media_reader,
         media_writer,
         session_host,
+        previews: Arc::new(HeadlessPreviews::new()),
         workers: Workers::default(),
     })
 }

@@ -262,6 +262,8 @@ impl FrameStream for VideoStream {
         let (target, key) = self.index.locate(time).unwrap_or_else(|| self.index.last());
         if let Some((start, frame)) = &self.held
             && *start == target
+            && self.position == Some(target)
+            && !self.ended
         {
             return Ok(Some(frame.clone()));
         }

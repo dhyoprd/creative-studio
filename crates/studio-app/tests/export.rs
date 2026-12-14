@@ -436,14 +436,45 @@ fn an_export_with_nothing_it_can_show_is_refused() {
     );
     assert_eq!(refused(&root, &path), Err(Error::ClipHasNoMedia { clip }));
 
-    // A deliverable is written outside the project.
+    // A deliverable is written outside the project, and outside any other.
     shot.run_to_end();
-    let inside = root.bundles().join("Pilot.studio").join("out.webm");
-    assert!(matches!(
-        refused(&root, &inside),
-        Err(Error::InvalidArgument { .. })
-    ));
+    root.create("Other", "");
+    for bundle in ["Pilot.studio", "Other.studio"] {
+        let inside = root.bundles().join(bundle).join("out.webm");
+        assert!(matches!(
+            refused(&root, &inside),
+            Err(Error::InvalidArgument { .. })
+        ));
+    }
     assert!(!path.exists());
+}
+
+/// A path is taken as a path, whatever libav would make of its name, and the
+/// history records where the file went. Windows has no colons in names.
+#[cfg(unix)]
+#[test]
+fn a_relative_path_is_recorded_as_the_file_it_wrote() {
+    let root = TestRoot::new();
+    let project = create(&root);
+    let (shot, _) = shot_with_take(&root, project);
+    let track = add_track(&root, project);
+    place(
+        &root,
+        project,
+        track,
+        shot.shot,
+        r(0, 1),
+        (r(0, 1), r(2, 24)),
+    );
+    let relative = PathBuf::from(format!("take:{}.webm", std::process::id()));
+    let written = std::env::current_dir().unwrap().join(&relative);
+
+    export_to_end(&root, project, ExportCodec::Vp9, &relative);
+
+    let exists = written.is_file();
+    let _ = std::fs::remove_file(&written);
+    assert!(exists);
+    assert_eq!(history(&root, project)[0].settings.path, written);
 }
 
 #[test]

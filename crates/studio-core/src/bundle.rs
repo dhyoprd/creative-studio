@@ -24,6 +24,11 @@ const DATABASE: &str = "project.sqlite";
 const BLOBS: &str = "blobs";
 const EXTENSION: &str = "studio";
 
+/// Whether `folder` is a project bundle: `<name>.studio`, holding a database.
+pub(crate) fn is_bundle(folder: &Path) -> bool {
+    folder.extension().is_some_and(|e| e == EXTENSION) && folder.join(DATABASE).is_file()
+}
+
 /// Marks a SQLite file as a studio project ("STUD").
 const APPLICATION_ID: i32 = 0x5354_5544;
 

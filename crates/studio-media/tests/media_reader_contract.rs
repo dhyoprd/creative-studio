@@ -245,6 +245,14 @@ pub fn frame_at_shows_the_frame_showing_at_a_time_and_holds_the_last(reader: &dy
         assert_eq!(shown(counter.nominal(counter.frames)), counter.frames - 1);
         assert_eq!(shown(r(90, 1)), counter.frames - 1);
         assert_eq!(shown(counter.nominal(4)), 4);
+        // The stream carries on from the frame given, even one it has moved
+        // past since giving it.
+        assert_eq!(index_of(&stream.next_frame().unwrap().unwrap()), 5);
+        assert_eq!(
+            index_of(&stream.frame_at(counter.nominal(4)).unwrap().unwrap()),
+            4
+        );
+        assert_eq!(index_of(&stream.next_frame().unwrap().unwrap()), 5);
         assert!(matches!(
             stream.frame_at(r(-1, 24)),
             Err(MediaError::InvalidRequest { .. })
@@ -477,7 +485,7 @@ macro_rules! contract_suite {
             }
             #[test]
             fn frame_at_shows_the_frame_showing_at_a_time_and_holds_the_last() {
-                super::frame_at_shows_the_frame_showing_at_a_time_and_holds_the_last(&$reader);
+                super::frame_at_shows_the_frame_showing_at_a_time_and_holds_the_last(&reader());
             }
 
             #[test]

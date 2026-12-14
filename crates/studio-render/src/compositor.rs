@@ -6,7 +6,8 @@
 use std::sync::Arc;
 
 use studio_core::{
-    ColorRange, DType, Device, Format, Frame, PixelFormat, SyncToken, TensorHandle, YuvMatrix,
+    ColorMeta, ColorRange, DType, Device, Format, Frame, PixelFormat, SyncToken, TensorHandle,
+    YuvMatrix,
 };
 
 use crate::renderer::{Gpu, GpuBuffer, RenderError};
@@ -77,6 +78,12 @@ pub struct Compositor {
 }
 
 impl Compositor {
+    /// How the NV12 it composites encodes colour, as `pack_nv12` writes it.
+    pub const COLOR: ColorMeta = ColorMeta {
+        matrix: YuvMatrix::Bt709,
+        range: ColorRange::Limited,
+    };
+
     pub(crate) fn new(
         gpu: Arc<Gpu>,
         device: Device,
@@ -84,6 +91,12 @@ impl Compositor {
     ) -> Result<Compositor, RenderError> {
         let (width, height) = (format.width(), format.height());
         check_size(&gpu, width, height)?;
+        let nv12 = PixelFormat::Nv12.frame_len(width, height) as u64;
+        if nv12 > gpu.device.limits().max_storage_buffer_binding_size {
+            return Err(RenderError::Unsupported {
+                reason: format!("a {width}x{height} frame is larger than the device can hold"),
+            });
+        }
         let canvas = gpu
             .device
             .create_texture(&wgpu::TextureDescriptor {
@@ -314,7 +327,17 @@ fn source_colour(frame: &Frame) -> [f32; 8] {
         ColorRange::Limited => (16.0 / 255.0, 255.0 / 219.0, 255.0 / 224.0),
         ColorRange::Full => (0.0, 1.0, 1.0),
     };
-    [luma_offset, luma_scale, chroma_scale, 0.0, kr, kb, 0.0, 0.0]
+    let covered = |side: u32| side as f32 / (2 * side.div_ceil(2)) as f32;
+    [
+        luma_offset,
+        luma_scale,
+        chroma_scale,
+        0.0,
+        kr,
+        kb,
+        covered(frame.width),
+        covered(frame.height),
+    ]
 }
 
 /// The largest rectangle of `source`'s shape centred in `canvas`, as x, y,

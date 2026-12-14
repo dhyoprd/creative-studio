@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use crate::export::{ExportError, ExportPlan, SessionHost};
 use crate::media::{
-    FrameRequest, FrameStream, MediaError, MediaReader, MediaSink, MediaSpec, MediaWriter,
+    Frame, FrameRequest, FrameStream, MediaError, MediaReader, MediaSink, MediaSpec, MediaWriter,
     VideoEncoding,
 };
 use crate::node_types::NodeRegistry;
+use crate::preview::{FrameStreamId, PreviewSink};
 use crate::providers::ProviderRegistry;
 use crate::run::Workers;
 
@@ -31,6 +32,8 @@ pub struct Services {
     pub media_writer: Arc<dyn MediaWriter>,
     /// Renders Exports, which span engines: `studio-app`'s (ADR-0018).
     pub session_host: Arc<dyn SessionHost>,
+    /// Where preview Frames go: `studio-render`'s (ADR-0011).
+    pub previews: Arc<dyn PreviewSink>,
     /// How many threads execute Nodes, and wait on Jobs, in Runs.
     pub workers: Workers,
 }
@@ -47,6 +50,7 @@ impl Services {
             media_reader: Arc::new(NoMedia),
             media_writer: Arc::new(NoMedia),
             session_host: Arc::new(NoMedia),
+            previews: Arc::new(NoMedia),
             workers: Workers::default(),
         }
     }
@@ -93,4 +97,12 @@ impl SessionHost for NoMedia {
             reason: "this engine was built without a session host".to_owned(),
         })
     }
+}
+
+impl PreviewSink for NoMedia {
+    fn open_stream(&self) -> FrameStreamId {
+        FrameStreamId(0)
+    }
+
+    fn push(&self, _: FrameStreamId, _: &Frame) {}
 }

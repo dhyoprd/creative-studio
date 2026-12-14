@@ -9,17 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use studio_core::{
-    ColorMeta, ColorRange, ExportError, ExportPlan, Frame, FrameRequest, FrameStream, HostStager,
-    MediaReader, MediaSink, MediaWriter, PixelFormat, SessionHost, TensorHandle, VideoEncoding,
-    YuvMatrix,
+    ExportError, ExportPlan, Frame, FrameRequest, FrameStream, HostStager, MediaReader, MediaSink,
+    MediaWriter, PixelFormat, SessionHost, TensorHandle, VideoEncoding,
 };
 use studio_render::{Compositor, Renderer};
-
-/// How Exports encode colour.
-const COLOR: ColorMeta = ColorMeta {
-    matrix: YuvMatrix::Bt709,
-    range: ColorRange::Limited,
-};
 
 pub(crate) struct Session {
     reader: Arc<dyn MediaReader>,
@@ -81,7 +74,7 @@ impl Session {
                 width: plan.format.width(),
                 height: plan.format.height(),
                 format: PixelFormat::Nv12,
-                color: COLOR,
+                color: Compositor::COLOR,
                 data: self.host_bytes(picture)?,
             };
             sink.write_frame(&frame).map_err(failed)?;
@@ -122,7 +115,7 @@ impl SessionHost for Session {
                     height: plan.format.height(),
                     frame_rate: plan.frame_rate,
                     format: PixelFormat::Nv12,
-                    color: COLOR,
+                    color: Compositor::COLOR,
                 },
             )
             .map_err(failed)?;

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::{Event, ExportOutcome};
 use crate::blobs::BlobStore;
+use crate::bundle::is_bundle;
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::media::VideoCodec;
@@ -161,6 +162,39 @@ impl ExportPlan {
             clips,
         })
     }
+}
+
+/// Where an Export to `path` writes: the absolute path, so that the history
+/// names the file and nothing reads the name as anything but a path. Refused
+/// if it names no file, or lies in a project bundle, `bundle` or another: a
+/// deliverable lives outside the project, and must never overwrite one. A
+/// path whose folder doesn't exist is left for the Export to fail on.
+pub(crate) fn destination(path: &Path, bundle: &Path) -> Result<PathBuf, Error> {
+    let refuse = |why: &str| {
+        Err(Error::InvalidArgument {
+            reason: format!("cannot Export to {}: {why}", path.display()),
+        })
+    };
+    if path.file_name().is_none() || path.is_dir() {
+        return refuse("it doesn't name a file");
+    }
+    let Ok(absolute) = std::path::absolute(path) else {
+        return refuse("it can't be made absolute");
+    };
+    if absolute.to_str().is_none() {
+        return refuse("its path isn't valid UTF-8");
+    }
+    let bundle = std::fs::canonicalize(bundle).map_err(Error::storage)?;
+    // The folder it goes in, and the file it would replace, links followed.
+    let targets = [absolute.parent(), Some(absolute.as_path())];
+    let inside = targets.into_iter().flatten().any(|target| {
+        std::fs::canonicalize(target)
+            .is_ok_and(|real| real.starts_with(&bundle) || real.ancestors().any(is_bundle))
+    });
+    if inside {
+        return refuse("it is inside a project");
+    }
+    Ok(absolute)
 }
 
 /// How many frames at `rate` start before `end`: `ceil(end * rate)`.

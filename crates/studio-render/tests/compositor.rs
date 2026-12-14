@@ -5,7 +5,7 @@ use studio_core::{
     ColorMeta, ColorRange, Device, Format, Frame, HostStager, PixelFormat, PreviewSink, Rational,
     TensorHandle, YuvMatrix,
 };
-use studio_render::{HeadlessPreviews, Renderer};
+use studio_render::{HeadlessPreviews, RenderError, Renderer};
 
 const BLACK: [u8; 3] = [16, 128, 128];
 
@@ -101,6 +101,40 @@ fn a_layer_of_another_shape_is_fitted_whole_and_centred_on_black() {
     assert_region(&out, (64, 64), 0..16, BLACK);
     assert_region(&out, (64, 64), 16..48, colour);
     assert_region(&out, (64, 64), 48..64, BLACK);
+}
+
+/// An odd-sized source's chroma plane reaches one luma pixel past its edge;
+/// each sample must still land on the pixels it covers.
+#[test]
+fn an_odd_sized_layer_keeps_its_chroma_in_place() {
+    let graded = |width: u32| {
+        let mut frame = flat(width, width, [120, 128, 128]);
+        let chroma = &mut frame.data[(width * width) as usize..];
+        for (i, pair) in chroma.chunks_exact_mut(2).enumerate() {
+            pair[0] = 90 + 8 * (i % 8) as u8;
+        }
+        frame
+    };
+
+    let even = composite(16, 16, Some(&graded(16)));
+    let odd = composite(15, 15, Some(&graded(15)));
+
+    // All but the last row and column of blocks, which the edge clamps.
+    for y in 0..14 {
+        for x in 0..14 {
+            let (want, got) = (pixel(&even, 16, 16, x, y), pixel(&odd, 15, 15, x, y));
+            assert!(close(got, want), "({x}, {y}) is {got:?}, not {want:?}");
+        }
+    }
+}
+
+#[test]
+fn a_size_the_device_cannot_hold_is_refused() {
+    let renderer = Renderer::new();
+
+    let refused = renderer.compositor(Format::new(1 << 20, 1 << 20).unwrap());
+
+    assert!(matches!(refused, Err(RenderError::Unsupported { .. })));
 }
 
 #[test]
