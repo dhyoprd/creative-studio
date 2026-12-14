@@ -260,6 +260,39 @@ pub fn frame_at_shows_the_frame_showing_at_a_time_and_holds_the_last(reader: &dy
     }
 }
 
+/// Frame-rate conform (ADR-0015): at each time of another rate the latest
+/// source frame at or before it shows, frames repeating or dropping, never
+/// blending.
+pub fn frame_at_conforms_a_source_to_another_frame_rate(reader: &dyn MediaReader) {
+    // Slower, faster and NTSC rates, each way round.
+    for counter in COUNTERS {
+        for rate in [r(12, 1), r(24, 1), r(25, 1), r(30000, 1001), r(60, 1)] {
+            let mut stream = reader.open(&fixture(counter.file), nv12()).unwrap();
+            for tick in 0.. {
+                let time = rate
+                    .recip()
+                    .unwrap()
+                    .checked_mul(Rational::whole(tick))
+                    .unwrap();
+                if time >= counter.nominal(counter.frames) {
+                    break;
+                }
+                let at = time.checked_mul(counter.frame_rate()).unwrap();
+                let latest = at.num().div_euclid(i64::from(at.den())) as u64;
+
+                let frame = stream.frame_at(time).unwrap().expect("a frame");
+
+                assert_eq!(
+                    index_of(&frame),
+                    latest,
+                    "{} at {time}, conformed to {rate} fps",
+                    counter.file
+                );
+            }
+        }
+    }
+}
+
 pub fn seeking_past_the_end_ends_the_stream_and_before_zero_is_refused(reader: &dyn MediaReader) {
     for counter in COUNTERS {
         let mut stream = reader.open(&fixture(counter.file), nv12()).unwrap();
@@ -488,6 +521,10 @@ macro_rules! contract_suite {
                 super::frame_at_shows_the_frame_showing_at_a_time_and_holds_the_last(&reader());
             }
 
+            #[test]
+            fn frame_at_conforms_a_source_to_another_frame_rate() {
+                super::frame_at_conforms_a_source_to_another_frame_rate(&reader());
+            }
             #[test]
             fn seeking_past_the_end_ends_the_stream_and_before_zero_is_refused() {
                 super::seeking_past_the_end_ends_the_stream_and_before_zero_is_refused(&reader());

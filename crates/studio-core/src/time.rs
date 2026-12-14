@@ -92,6 +92,13 @@ impl Rational {
     }
 }
 
+/// A span of time in seconds: from `start` up to, but not at, `end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct TimeRange {
+    pub start: Rational,
+    pub end: Rational,
+}
+
 fn gcd(mut a: u128, mut b: u128) -> u128 {
     while b != 0 {
         (a, b) = (b, a % b);

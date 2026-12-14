@@ -189,6 +189,21 @@ fn the_same_frames_write_byte_identical_ffv1_files() {
     assert!(std::fs::read(&first).unwrap() == std::fs::read(&second).unwrap());
 }
 
+/// An Export of a range can be any number of frames long, and WebM keeps
+/// times only to the millisecond.
+#[test]
+fn a_webm_lasts_exactly_its_frames_however_many_there_are() {
+    for count in 1..=30 {
+        let (_dir, file) = temp("length.webm");
+        let encoding = encoding(VideoCodec::Vp9, PixelFormat::Nv12);
+
+        write(&file, &encoding, (0..count).map(smooth));
+
+        let spec = Reader::new(Decoding::Software).probe(&file).unwrap();
+        assert_eq!(video_spec(&spec).duration, start(count), "{count} frames");
+    }
+}
+
 #[test]
 fn av1_and_vp9_write_webm_that_decodes_close_to_the_frames() {
     for (codec, name) in [(VideoCodec::Av1, "av1"), (VideoCodec::Vp9, "vp9")] {

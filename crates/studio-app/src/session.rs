@@ -4,13 +4,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use studio_core::{
-    ExportError, ExportPlan, Frame, FrameRequest, FrameStream, HostStager, MediaReader, MediaSink,
-    MediaWriter, PixelFormat, SessionHost, TensorHandle, VideoEncoding,
+    ExportControl, ExportError, ExportPlan, Frame, FrameRequest, FrameStream, HostStager,
+    MediaReader, MediaSink, MediaWriter, PixelFormat, SessionHost, TensorHandle, VideoEncoding,
 };
 use studio_render::{Compositor, Renderer};
 
@@ -42,14 +43,15 @@ impl Session {
         plan: &ExportPlan,
         compositor: &mut Compositor,
         sink: &mut dyn MediaSink,
-        progress: &mut dyn FnMut(u64),
+        control: &mut dyn ExportControl,
     ) -> Result<(), ExportError> {
         // The media of the Clips still to show, by their place in the plan.
         let mut open: BTreeMap<usize, Box<dyn FrameStream>> = BTreeMap::new();
         for index in 0..plan.frames {
-            let time = plan
-                .frame_time(index)
-                .ok_or_else(|| failed("a frame's time doesn't fit in exact time"))?;
+            let (Some(time), Some(pts)) = (plan.timeline_time(index), plan.frame_time(index))
+            else {
+                return Err(failed("a frame's time doesn't fit in exact time"));
+            };
             open.retain(|&clip, _| time < plan.clips[clip].end);
             let layer = match plan.showing(time) {
                 None => None,
@@ -70,7 +72,7 @@ impl Session {
             };
             let picture = compositor.composite(layer.as_ref()).map_err(failed)?;
             let frame = Frame {
-                pts: time,
+                pts,
                 width: plan.format.width(),
                 height: plan.format.height(),
                 format: PixelFormat::Nv12,
@@ -78,7 +80,7 @@ impl Session {
                 data: self.host_bytes(picture)?,
             };
             sink.write_frame(&frame).map_err(failed)?;
-            progress(index + 1);
+            unless_cancelled(control.rendered(index + 1))?;
         }
         Ok(())
     }
@@ -100,8 +102,12 @@ impl Session {
 
 impl SessionHost for Session {
     /// Renders beside the output path and renames over it once complete, so
-    /// a failed Export leaves whatever was there.
-    fn export(&self, plan: &ExportPlan, progress: &mut dyn FnMut(u64)) -> Result<(), ExportError> {
+    /// a failed or cancelled Export leaves whatever was there.
+    fn export(
+        &self,
+        plan: &ExportPlan,
+        control: &mut dyn ExportControl,
+    ) -> Result<(), ExportError> {
         let path = &plan.settings.path;
         let mut compositor = self.renderer.compositor(plan.format).map_err(failed)?;
         let partial = Partial::beside(path);
@@ -119,15 +125,23 @@ impl SessionHost for Session {
                 },
             )
             .map_err(failed)?;
-        self.render(plan, &mut compositor, &mut *sink, progress)?;
+        self.render(plan, &mut compositor, &mut *sink, control)?;
         sink.finish().map_err(failed)?;
+        unless_cancelled(control.commit())?;
         std::fs::rename(&partial.0, path)
             .map_err(|error| failed(format!("cannot write {}: {error}", path.display())))
     }
 }
 
+fn unless_cancelled(control: ControlFlow<()>) -> Result<(), ExportError> {
+    match control {
+        ControlFlow::Continue(()) => Ok(()),
+        ControlFlow::Break(()) => Err(ExportError::Cancelled),
+    }
+}
+
 fn failed(reason: impl Display) -> ExportError {
-    ExportError {
+    ExportError::Failed {
         reason: reason.to_string(),
     }
 }

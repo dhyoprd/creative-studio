@@ -81,11 +81,8 @@ impl Index {
                 .checked_add(frame_time)
                 .ok_or_else(|| unsupported("its timestamps overflow"))?
         };
-        // Containers round timestamps to their time base, so a constant-rate
-        // stream that ends within half a tick of frames / rate ends exactly there.
-        let nominal = frames.checked_mul(frame_time);
-        let duration = match nominal {
-            Some(nominal) if within(end, nominal, half_tick) => nominal,
+        let duration = match frames.checked_mul(frame_time) {
+            Some(nominal) if within(end, nominal, rounding(time_base, frame_time)) => nominal,
             _ => end,
         };
         Ok(Index {
@@ -138,6 +135,22 @@ fn ticks_to_time(ticks: i64, time_base: Rational) -> Result<Rational, MediaError
     Rational::whole(ticks)
         .checked_mul(time_base)
         .ok_or_else(|| unsupported("its timestamps overflow"))
+}
+
+/// How far from `frames / rate` a constant-rate stream's end can be put by
+/// its container rounding timestamps to `time_base`. The end adds two rounded
+/// ones, the last frame's start and its length, so up to a whole tick. Where
+/// ticks are not much shorter than a frame, a whole tick could instead be a
+/// held or dropped frame, so only half of one counts as rounding.
+fn rounding(time_base: Rational, frame_time: Rational) -> Rational {
+    let fine = time_base
+        .checked_mul(Rational::whole(4))
+        .is_some_and(|ticks| ticks < frame_time);
+    let half = Rational::new(1, 2).expect("a non-zero denominator");
+    match time_base.checked_mul(half) {
+        Some(half_tick) if !fine => half_tick,
+        _ => time_base,
+    }
 }
 
 /// Whether `a` and `b` differ by at most `tolerance`.
@@ -322,5 +335,22 @@ impl FrameStream for VideoStream {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(num: i64, den: u32) -> Rational {
+        Rational::new(num, den).unwrap()
+    }
+
+    #[test]
+    fn only_ticks_much_shorter_than_a_frame_round_by_a_whole_tick() {
+        // WebM's milliseconds, at 24 fps.
+        assert_eq!(rounding(r(1, 1000), r(1, 24)), r(1, 1000));
+        // A tick a frame long: one more tick is one more frame.
+        assert_eq!(rounding(r(1, 24), r(1, 24)), r(1, 48));
     }
 }

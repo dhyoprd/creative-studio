@@ -11,7 +11,7 @@ use crate::bundle::Bundle;
 use crate::edit::Change;
 use crate::error::Error;
 use crate::events::EventBus;
-use crate::export::ExportSettings;
+use crate::export::{ExportId, ExportSettings, LiveExports};
 use crate::graph::{Connection, NodeId};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
 use crate::run::{RunId, Runner};
@@ -38,6 +38,8 @@ struct Inner {
     next_project: AtomicU64,
     /// The Run machinery, made by the first Run.
     runner: Mutex<Option<Arc<Runner>>>,
+    /// The Exports that can be cancelled, even once their project is closed.
+    exports: Arc<LiveExports>,
 }
 
 struct OpenBundle {
@@ -57,6 +59,7 @@ impl Engine {
                 projects: Mutex::new(BTreeMap::new()),
                 next_project: AtomicU64::new(1),
                 runner: Mutex::new(None),
+                exports: Arc::default(),
             }),
         }
     }
@@ -322,7 +325,14 @@ impl Engine {
                 project,
                 codec,
                 path,
-            } => self.export(project, expect, ExportSettings { codec, path }),
+                range,
+            } => {
+                let settings = ExportSettings { codec, path, range };
+                self.export(project, expect, settings)
+            }
+            Command::CancelExport { project, export } => {
+                self.cancel_export(project, expect, export)
+            }
             Command::ListExports { project } => {
                 self.to_writer(project, expect, ProjectOp::ListExports)
             }
@@ -376,7 +386,12 @@ impl Engine {
         let id = export.record.export;
         let host = self.inner.services.session_host.clone();
         export
-            .start(host, writer, self.inner.events.clone())
+            .start(
+                host,
+                writer,
+                self.inner.events.clone(),
+                self.inner.exports.clone(),
+            )
             .map_err(|error| Error::Internal {
                 message: format!("cannot start the Export: {error}"),
             })?;
@@ -391,16 +406,25 @@ impl Engine {
         expect: Option<Revision>,
         run: RunId,
     ) -> Result<Reply, Error> {
-        if expect.is_some() {
-            return Err(Error::InvalidRequest {
-                reason: "cancel_run bumps no revision, so it can't expect one".to_owned(),
-            });
-        }
+        expects_no_revision(expect, "cancel_run")?;
         let runner = lock(&self.inner.runner).clone();
         runner
             .ok_or(Error::RunNotRunning { run })?
             .cancel(project, run)?;
         Ok(Reply::CancelRequested { run })
+    }
+
+    /// Cancels an Export in progress. Like a Run, it outlives a closed
+    /// project.
+    fn cancel_export(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        export: ExportId,
+    ) -> Result<Reply, Error> {
+        expects_no_revision(expect, "cancel_export")?;
+        self.inner.exports.cancel(project, export)?;
+        Ok(Reply::ExportCancelRequested { export })
     }
 
     /// Runs a session command under the session lock.
@@ -461,6 +485,16 @@ fn position(index: u32) -> usize {
 
 /// Locks a mutex whose data no panic can leave half-changed: every update to
 /// the guarded map is a single insert, remove or take.
+/// Refuses a `command` that changes no project but expects a revision.
+fn expects_no_revision(expect: Option<Revision>, command: &str) -> Result<(), Error> {
+    match expect {
+        None => Ok(()),
+        Some(_) => Err(Error::InvalidRequest {
+            reason: format!("{command} bumps no revision, so it can't expect one"),
+        }),
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
