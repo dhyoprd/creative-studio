@@ -90,8 +90,8 @@ const MIGRATIONS: &[&str] = &[
         asset INTEGER NOT NULL REFERENCES asset (id),
         PRIMARY KEY (take, position)
      );",
-    // 5: the Timeline. Positions order Tracks from the bottom; Clips are
-    // ordered by their start. Times are exact fractions of a second. A
+    // 5: the Timeline. Positions order Tracks from the bottom; a Track's
+    // Clips are ordered by their start, which never ties. Times are exact fractions of a second. A
     // Clip places either a Shot, perhaps pinned to a Take, or an Asset.
     "ALTER TABLE project ADD COLUMN next_track INTEGER NOT NULL DEFAULT 1;
      ALTER TABLE project ADD COLUMN next_clip INTEGER NOT NULL DEFAULT 1;
@@ -103,7 +103,6 @@ const MIGRATIONS: &[&str] = &[
      CREATE TABLE clip (
         id INTEGER PRIMARY KEY,
         track INTEGER NOT NULL REFERENCES track (id),
-        position INTEGER NOT NULL,
         shot INTEGER REFERENCES shot (id),
         pinned_take INTEGER REFERENCES take (id),
         asset INTEGER REFERENCES asset (id),
@@ -113,7 +112,6 @@ const MIGRATIONS: &[&str] = &[
         in_den INTEGER NOT NULL,
         out_num INTEGER NOT NULL,
         out_den INTEGER NOT NULL,
-        UNIQUE (track, position),
         CHECK ((shot IS NULL) <> (asset IS NULL)),
         CHECK (pinned_take IS NULL OR shot IS NOT NULL)
      );",
@@ -485,7 +483,7 @@ impl Bundle {
         Ok(())
     }
 
-    /// Reads the Tracks from the bottom up, each with its Clips in order.
+    /// Reads the Tracks from the bottom up, then puts each Clip on its Track.
     /// Every Clip must be one the engine would have placed: its times sound,
     /// its source present, and clear of the other Clips on its Track.
     fn load_timeline(&self, storyboard: &Storyboard, assets: &[Asset]) -> Result<Timeline, Error> {
@@ -516,17 +514,17 @@ impl Bundle {
             .prepare(
                 "SELECT id, track, shot, pinned_take, asset,
                         start_num, start_den, in_num, in_den, out_num, out_den
-                 FROM clip ORDER BY track, position",
+                 FROM clip ORDER BY id",
             )
             .map_err(Error::storage)?;
         let rows = clips
             .query_map([], |row| {
                 let id = ClipId(unsigned(row, 0)?);
                 let track = TrackId(unsigned(row, 1)?);
-                let source = match optional(row, 2)? {
+                let source = match optional_unsigned(row, 2)? {
                     Some(shot) => ClipSource::Shot {
                         shot: ShotId(shot),
-                        pinned_take: optional(row, 3)?.map(TakeId),
+                        pinned_take: optional_unsigned(row, 3)?.map(TakeId),
                     },
                     None => ClipSource::Asset {
                         asset: AssetId(unsigned(row, 4)?),
@@ -712,9 +710,9 @@ fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<
         .map_err(Error::storage)?;
     let mut clip_row = tx
         .prepare(
-            "INSERT INTO clip (id, track, position, shot, pinned_take, asset,
+            "INSERT INTO clip (id, track, shot, pinned_take, asset,
                                start_num, start_den, in_num, in_den, out_num, out_den)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         )
         .map_err(Error::storage)?;
     for (position, track) in timeline.tracks.iter().enumerate() {
@@ -729,7 +727,7 @@ fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<
         track_row
             .execute(params![stored(track.id.0)?, stored(position as u64)?, kind])
             .map_err(Error::storage)?;
-        for (position, clip) in track.clips.iter().enumerate() {
+        for clip in &track.clips {
             let (shot, pinned_take, asset) = match clip.source {
                 ClipSource::Shot { shot, pinned_take } => (Some(shot.0), pinned_take, None),
                 ClipSource::Asset { asset } => (None, None, Some(asset.0)),
@@ -738,7 +736,6 @@ fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<
                 .execute(params![
                     stored(clip.id.0)?,
                     stored(track.id.0)?,
-                    stored(position as u64)?,
                     shot.map(stored).transpose()?,
                     pinned_take.map(|t| stored(t.0)).transpose()?,
                     asset.map(stored).transpose()?,
@@ -762,7 +759,7 @@ fn unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
 }
 
 /// Reads a nullable column stored from a `u64`.
-fn optional(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<u64>> {
+fn optional_unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<u64>> {
     match row.get::<_, Option<i64>>(column)? {
         None => Ok(None),
         Some(_) => unsigned(row, column).map(Some),

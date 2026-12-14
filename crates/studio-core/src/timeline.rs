@@ -126,9 +126,10 @@ impl Clip {
         }
     }
 
-    /// Refuses a source the project doesn't hold, and an out point past the
-    /// end of an imported video. A Shot's Takes differ in length and the
-    /// selected one can change, so its Clips aren't bounded.
+    /// Refuses a source the project doesn't hold, a Take's media placed as
+    /// an imported Asset, and an out point past the end of an imported
+    /// video. A Shot's Takes differ in length and the selected one can
+    /// change, so its Clips aren't bounded.
     pub(crate) fn check_source(
         &self,
         storyboard: &Storyboard,
@@ -138,7 +139,7 @@ impl Clip {
             ClipSource::Shot { shot, pinned_take } => {
                 let target = storyboard.shot(shot).ok_or(Error::ShotNotFound { shot })?;
                 if let Some(take) = pinned_take
-                    && !target.takes.iter().any(|t| t.id == take)
+                    && target.take(take).is_none()
                 {
                     return Err(Error::TakeNotFound { shot, take });
                 }
@@ -148,6 +149,18 @@ impl Clip {
                     .iter()
                     .find(|a| a.id == asset)
                     .ok_or(Error::AssetNotFound { asset })?;
+                // Placed this way it would neither follow its Shot's
+                // selected Take nor stop the Shot being deleted.
+                let generated = storyboard
+                    .shots()
+                    .flat_map(|shot| &shot.takes)
+                    .flat_map(|take| &take.outputs)
+                    .any(|output| output.asset == asset);
+                if generated {
+                    return Err(Error::InvalidArgument {
+                        reason: format!("Asset {asset} is a Take's media: place its Shot instead"),
+                    });
+                }
                 if let MediaSpec::Video(video) = &target.spec
                     && self.out_point > video.duration
                 {
@@ -278,12 +291,7 @@ impl Project {
             ClipSource::Shot { shot, pinned_take } => {
                 let shot = self.storyboard.shot(shot)?;
                 let take = pinned_take.or(shot.selected_take)?;
-                shot.takes
-                    .iter()
-                    .find(|t| t.id == take)?
-                    .outputs
-                    .first()?
-                    .asset
+                shot.take(take)?.outputs.first()?.asset
             }
         };
         self.assets.iter().find(|a| a.id == asset)

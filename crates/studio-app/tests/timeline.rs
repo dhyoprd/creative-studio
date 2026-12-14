@@ -168,10 +168,22 @@ fn two_takes(shot: &Shot) -> (TakeId, TakeId) {
     (first, second)
 }
 
-/// Every mutation so far undone and redone leaves `project` as it was, and
-/// each step is applied.
-fn assert_undoes_and_redoes(root: &TestRoot, project: ProjectId, before: Timeline) {
+/// Applies `command`, which must announce itself as `what`, and then undoes
+/// and redoes it.
+fn apply_and_undo(root: &TestRoot, project: ProjectId, command: Command, what: Mutation) {
+    let before = timeline(root, project);
+    let events = root.engine.subscribe();
+    let revision = root.apply(command).unwrap();
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        [Event::Changed {
+            project,
+            revision,
+            what,
+        }]
+    );
     let after = timeline(root, project);
+    assert_ne!(after, before);
     root.undo(project).unwrap();
     assert_eq!(timeline(root, project), before);
     root.redo(project).unwrap();
@@ -199,13 +211,16 @@ fn a_shot_clip_follows_the_selected_take_unless_it_is_pinned() {
     assert_eq!(media(&root, project, following), None);
     let (first, second) = two_takes(&shot);
     let pinned = place(&root, project, track, follow(shot.shot), r(1, 2), span).unwrap();
-    let before = timeline(&root, project);
-    root.apply(Command::PinClip {
+    apply_and_undo(
+        &root,
         project,
-        clip: pinned,
-        take: Some(second),
-    })
-    .unwrap();
+        Command::PinClip {
+            project,
+            clip: pinned,
+            take: Some(second),
+        },
+        Mutation::PinClip,
+    );
     assert_eq!(
         clip(&root, project, pinned).source,
         ClipSource::Shot {
@@ -213,7 +228,6 @@ fn a_shot_clip_follows_the_selected_take_unless_it_is_pinned() {
             pinned_take: Some(second),
         }
     );
-    assert_undoes_and_redoes(&root, project, before);
 
     shot.select(first).unwrap();
 
@@ -236,6 +250,33 @@ fn a_shot_clip_follows_the_selected_take_unless_it_is_pinned() {
         media(&root, project, pinned),
         Some(take_asset(&shot, first))
     );
+}
+
+#[test]
+fn a_takes_media_is_placed_through_its_shot_not_as_an_imported_asset() {
+    let root = TestRoot::new();
+    let shot = Shot::new(&root);
+    let project = shot.project;
+    let take = yielded(&shot.run_to_end().1);
+    let generated = take_asset(&shot, take);
+    let track = add_track(&root, project);
+    let before = root.snapshot(project);
+    let source = ClipSource::Asset { asset: generated };
+
+    let placed = place(
+        &root,
+        project,
+        track,
+        source,
+        Rational::ZERO,
+        (Rational::ZERO, r(1, 2)),
+    );
+
+    assert!(
+        matches!(placed, Err(Error::InvalidArgument { .. })),
+        "{placed:?}"
+    );
+    assert_eq!(root.snapshot(project), before);
 }
 
 #[test]
@@ -316,52 +357,60 @@ fn clips_move_trim_and_come_off_the_timeline() {
     };
     assert_eq!(order(&root), [vec![early, late], vec![]]);
 
-    let before = timeline(&root, project);
-    root.apply(Command::MoveClip {
+    apply_and_undo(
+        &root,
         project,
-        clip: early,
-        track: None,
-        start: Rational::whole(7),
-    })
-    .unwrap();
+        Command::MoveClip {
+            project,
+            clip: early,
+            track: None,
+            start: Rational::whole(7),
+        },
+        Mutation::MoveClip,
+    );
     assert_eq!(order(&root), [vec![late, early], vec![]]);
     assert_eq!(clip(&root, project, early).start, Rational::whole(7));
-    assert_undoes_and_redoes(&root, project, before);
 
-    let before = timeline(&root, project);
-    root.apply(Command::MoveClip {
+    apply_and_undo(
+        &root,
         project,
-        clip: late,
-        track: Some(above),
-        start: Rational::ZERO,
-    })
-    .unwrap();
+        Command::MoveClip {
+            project,
+            clip: late,
+            track: Some(above),
+            start: Rational::ZERO,
+        },
+        Mutation::MoveClip,
+    );
     assert_eq!(order(&root), [vec![early], vec![late]]);
-    assert_undoes_and_redoes(&root, project, before);
 
-    let before = timeline(&root, project);
-    root.apply(Command::TrimClip {
+    apply_and_undo(
+        &root,
         project,
-        clip: late,
-        in_point: r(1001, 30000),
-        out_point: r(1001, 3000),
-    })
-    .unwrap();
+        Command::TrimClip {
+            project,
+            clip: late,
+            in_point: r(1001, 30000),
+            out_point: r(1001, 3000),
+        },
+        Mutation::TrimClip,
+    );
     let trimmed = clip(&root, project, late);
     assert_eq!(
         (trimmed.start, trimmed.in_point, trimmed.out_point),
         (Rational::ZERO, r(1001, 30000), r(1001, 3000))
     );
-    assert_undoes_and_redoes(&root, project, before);
 
-    let before = timeline(&root, project);
-    root.apply(Command::RemoveClip {
+    apply_and_undo(
+        &root,
         project,
-        clip: late,
-    })
-    .unwrap();
+        Command::RemoveClip {
+            project,
+            clip: late,
+        },
+        Mutation::RemoveClip,
+    );
     assert_eq!(order(&root), [vec![early], vec![]]);
-    assert_undoes_and_redoes(&root, project, before);
 }
 
 #[test]

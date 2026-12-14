@@ -682,7 +682,7 @@ impl Edit {
             Edit::SelectTake { shot, take } => {
                 let target = storyboard.shot_mut(shot)?;
                 if let Some(take) = take
-                    && !target.takes.iter().any(|t| t.id == take)
+                    && target.take(take).is_none()
                 {
                     return Err(Error::TakeNotFound { shot, take });
                 }
