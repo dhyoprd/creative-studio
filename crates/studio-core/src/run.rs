@@ -24,9 +24,9 @@ use crate::error::Error;
 use crate::events::EventBus;
 use crate::exec::{ExecCtx, ExecError, MediaRef, Supervisor, Value, Values};
 use crate::graph::NodeId;
-use crate::in_flight::{self, InFlight, Ticket, Update};
+use crate::in_flight::{InFlight, NodeResult, Ticket, Update};
 use crate::job_layer::JobLayer;
-use crate::jobs::JobRequest;
+use crate::jobs::{JobId, JobRequest};
 use crate::media::MediaReader;
 use crate::model::ProjectId;
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, PortDecl};
@@ -127,7 +127,7 @@ impl Runner {
         ));
         let (outbox, inbox) = mpsc::channel();
         // Known before the client is, so it can cancel at once.
-        self.live.add(run, project, outbox.clone());
+        let cancelled = self.live.add(run, project, outbox.clone());
         let coordinator = Coordinator {
             runner: self.clone(),
             project,
@@ -140,6 +140,7 @@ impl Runner {
             writer,
             inbox,
             outbox,
+            cancelled,
         };
         let spawned = std::thread::Builder::new()
             .name(format!("studio-run-{run}"))
@@ -171,7 +172,8 @@ struct LiveRuns(Mutex<BTreeMap<RunId, LiveRun>>);
 
 struct LiveRun {
     project: ProjectId,
-    cancelled: bool,
+    /// Shared with the executions the Run listens to.
+    cancelled: Arc<AtomicBool>,
     inbox: Sender<Message>,
 }
 
@@ -181,35 +183,36 @@ impl LiveRuns {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn add(&self, run: RunId, project: ProjectId, inbox: Sender<Message>) {
+    /// Remembers `run` and returns its cancel flag.
+    fn add(&self, run: RunId, project: ProjectId, inbox: Sender<Message>) -> Arc<AtomicBool> {
+        let cancelled = Arc::new(AtomicBool::new(false));
         let live = LiveRun {
             project,
-            cancelled: false,
+            cancelled: cancelled.clone(),
             inbox,
         };
         self.runs().insert(run, live);
+        cancelled
     }
 
     fn cancel(&self, project: ProjectId, run: RunId) -> Result<(), Error> {
-        let mut runs = self.runs();
+        let runs = self.runs();
         let live = runs
-            .get_mut(&run)
+            .get(&run)
             .filter(|live| live.project == project)
             .ok_or(Error::RunNotRunning { run })?;
-        live.cancelled = true;
+        live.cancelled.store(true, Ordering::SeqCst);
         // Wakes the coordinator, which may have no other news coming.
         let _ = live.inbox.send(Message::Cancel);
         Ok(())
     }
 
-    fn is_cancelled(&self, run: RunId) -> bool {
-        self.runs().get(&run).is_some_and(|live| live.cancelled)
-    }
-
     /// Forgets `run`, saying whether it was cancelled. No cancel of it is
     /// accepted afterwards, so every accepted one is seen here.
     fn end(&self, run: RunId) -> bool {
-        self.runs().remove(&run).is_some_and(|live| live.cancelled)
+        self.runs()
+            .remove(&run)
+            .is_some_and(|live| live.cancelled.load(Ordering::SeqCst))
     }
 }
 
@@ -297,7 +300,7 @@ fn cached_or_execute(
     node: &DagNode,
     inputs: &Values,
     supervisor: &dyn Supervisor,
-) -> in_flight::Result {
+) -> NodeResult {
     let run_it = || execute(node_types, env, run, node, inputs, supervisor);
     // An unregistered type has nothing to look up; executing it says so.
     let Some(descriptor) = node_types.get(&node.node_type) else {
@@ -324,23 +327,6 @@ fn cached_or_execute(
     Ok((NodeOutcome::Executed, outputs))
 }
 
-/// Drives one Run from its first Node to its Take, and publishes its events.
-struct Coordinator {
-    runner: Arc<Runner>,
-    project: ProjectId,
-    run: RunId,
-    dag: ExecutionDag,
-    env: Arc<NodeEnv>,
-    events: EventBus,
-    cache: Arc<NodeCache>,
-    writer: WriterClient,
-    inbox: Receiver<Message>,
-    /// Given to the executions this Run listens to.
-    outbox: Sender<Message>,
-    /// Each Node's position in the DAG.
-    index: BTreeMap<NodeId, usize>,
-}
-
 /// Where each Node of a Run stands.
 #[derive(Clone, PartialEq)]
 enum NodeState {
@@ -356,6 +342,104 @@ enum NodeState {
     Skipped,
 }
 
+/// Which Nodes of a Run are ready, running and finished. A Node is named by
+/// its position in the DAG.
+struct Schedule {
+    states: Vec<NodeState>,
+    /// The Nodes fed by each Node.
+    downstream: Vec<Vec<usize>>,
+    /// How many Nodes feeding each Node are still to finish.
+    upstream_left: Vec<usize>,
+}
+
+impl Schedule {
+    fn new(dag: &ExecutionDag, index: &BTreeMap<NodeId, usize>) -> Schedule {
+        let nodes = &dag.nodes;
+        let mut downstream = vec![Vec::new(); nodes.len()];
+        let mut upstream_left = vec![0usize; nodes.len()];
+        for (i, node) in nodes.iter().enumerate() {
+            let mut feeding: Vec<usize> = node.inputs.iter().map(|x| index[&x.from.node]).collect();
+            feeding.sort_unstable();
+            feeding.dedup();
+            upstream_left[i] = feeding.len();
+            for from in feeding {
+                downstream[from].push(i);
+            }
+        }
+        Schedule {
+            states: vec![NodeState::Waiting; nodes.len()],
+            downstream,
+            upstream_left,
+        }
+    }
+
+    /// The Nodes nothing feeds, which can start at once.
+    fn sources(&self) -> Vec<usize> {
+        (0..self.states.len())
+            .filter(|&i| self.upstream_left[i] == 0)
+            .collect()
+    }
+
+    fn is_over(&self) -> bool {
+        !self
+            .states
+            .iter()
+            .any(|s| matches!(s, NodeState::Waiting | NodeState::Running { .. }))
+    }
+
+    /// Finishes Node `i` with `outputs`, and returns the Nodes now ready.
+    fn succeed(&mut self, i: usize, outputs: Values) -> Vec<usize> {
+        self.states[i] = NodeState::Done(outputs);
+        let mut ready = Vec::new();
+        for &next in &self.downstream[i] {
+            self.upstream_left[next] -= 1;
+            if self.upstream_left[next] == 0 && self.states[next] == NodeState::Waiting {
+                ready.push(next);
+            }
+        }
+        ready
+    }
+
+    /// Fails Node `i`, and returns the Nodes downstream of it, now skipped,
+    /// in DAG order.
+    fn fail(&mut self, i: usize) -> Vec<usize> {
+        self.states[i] = NodeState::Failed;
+        let mut reached = vec![false; self.states.len()];
+        let mut stack = self.downstream[i].clone();
+        while let Some(next) = stack.pop() {
+            if !std::mem::replace(&mut reached[next], true) {
+                stack.extend(&self.downstream[next]);
+            }
+        }
+        // Nothing downstream of a failure can have started.
+        let skipped: Vec<usize> = (0..self.states.len())
+            .filter(|&j| reached[j] && self.states[j] == NodeState::Waiting)
+            .collect();
+        for &j in &skipped {
+            self.states[j] = NodeState::Skipped;
+        }
+        skipped
+    }
+}
+
+/// Drives one Run from its first Node to its Take, and publishes its events.
+struct Coordinator {
+    runner: Arc<Runner>,
+    project: ProjectId,
+    run: RunId,
+    dag: ExecutionDag,
+    env: Arc<NodeEnv>,
+    events: EventBus,
+    cache: Arc<NodeCache>,
+    writer: WriterClient,
+    inbox: Receiver<Message>,
+    /// Given to the executions this Run listens to.
+    outbox: Sender<Message>,
+    cancelled: Arc<AtomicBool>,
+    /// Each Node's position in the DAG.
+    index: BTreeMap<NodeId, usize>,
+}
+
 impl Coordinator {
     fn coordinate(self) {
         // Published here, so a Run that never got a thread announces nothing.
@@ -365,34 +449,14 @@ impl Coordinator {
             shot: self.dag.shot,
             est_cost_usd: self.dag.est_cost_usd,
         });
-        let nodes = &self.dag.nodes;
-        let mut downstream = vec![Vec::new(); nodes.len()];
-        let mut upstream_left = vec![0usize; nodes.len()];
-        for (i, node) in nodes.iter().enumerate() {
-            let mut feeding: Vec<usize> = node
-                .inputs
-                .iter()
-                .map(|x| self.index[&x.from.node])
-                .collect();
-            feeding.sort_unstable();
-            feeding.dedup();
-            upstream_left[i] = feeding.len();
-            for from in feeding {
-                downstream[from].push(i);
-            }
-        }
-        let mut states = vec![NodeState::Waiting; nodes.len()];
+        let mut schedule = Schedule::new(&self.dag, &self.index);
         if !self.is_cancelled() {
-            for i in (0..nodes.len()).filter(|&i| upstream_left[i] == 0) {
-                self.start_node(i, &mut states);
+            for i in schedule.sources() {
+                self.start_node(i, &mut schedule);
             }
         }
         let mut failure = None;
-        while !self.is_cancelled()
-            && states
-                .iter()
-                .any(|s| matches!(s, NodeState::Waiting | NodeState::Running { .. }))
-        {
+        while !self.is_cancelled() && !schedule.is_over() {
             let message = self
                 .inbox
                 .recv()
@@ -400,67 +464,28 @@ impl Coordinator {
             let Message::Node(i, update) = message else {
                 continue;
             };
-            let node = &nodes[i];
             match update {
-                Update::Submitted(job) => {
-                    let endpoint = node.endpoint.as_ref().expect("a Job went to an Endpoint");
-                    self.publish(Event::JobSubmitted {
-                        project: self.project,
-                        run: self.run,
-                        node: node.id,
-                        endpoint: endpoint.id.clone(),
-                        job,
-                    });
-                }
+                Update::Submitted(job) => self.publish_submitted(i, job),
                 Update::Progress(progress) => self.publish(Event::NodeProgress {
                     project: self.project,
                     run: self.run,
-                    node: node.id,
+                    node: self.dag.nodes[i].id,
                     progress,
                 }),
+                // A cancelled Run takes no more results.
+                Update::Landed { .. } if self.is_cancelled() => {}
                 Update::Landed { result, blobs } => {
-                    let shared = matches!(states[i], NodeState::Running { shared: true, .. });
-                    let result = result.and_then(|(outcome, values)| {
-                        if shared {
-                            self.adopt(node, &values, &blobs)?;
-                        }
-                        Ok((outcome, values))
-                    });
-                    match result {
-                        Ok((outcome, values)) => {
-                            states[i] = NodeState::Done(values);
-                            self.publish_finished(node.id, outcome);
-                            for &next in &downstream[i] {
-                                upstream_left[next] -= 1;
-                                if upstream_left[next] == 0 && states[next] == NodeState::Waiting {
-                                    self.start_node(next, &mut states);
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            states[i] = NodeState::Failed;
-                            failure
-                                .get_or_insert_with(|| format!("Node {} failed: {error}", node.id));
-                            let reason = error.to_string();
-                            self.publish_finished(node.id, NodeOutcome::Failed { reason });
-                            self.skip_descendants(i, &downstream, &mut states);
-                        }
-                    }
+                    self.settle(i, result, &blobs, &mut schedule, &mut failure);
                 }
             }
         }
-        // A cancelled Run stops listening to what it still had running.
-        for state in &states {
-            if let NodeState::Running { ticket, .. } = state {
-                self.runner.in_flight.leave(*ticket);
-            }
-        }
+        self.stop_listening(&schedule);
         let (outcome, take) = if self.runner.live.end(self.run) {
             (RunOutcome::Cancelled, None)
         } else {
             match failure {
                 Some(reason) => (RunOutcome::Failed { reason }, None),
-                None => self.yield_take(&states),
+                None => self.yield_take(&schedule.states),
             }
         };
         self.publish(Event::RunFinished {
@@ -471,8 +496,85 @@ impl Coordinator {
         });
     }
 
+    /// Finishes Node `i` as its execution ended, and starts or skips what
+    /// that decides.
+    fn settle(
+        &self,
+        i: usize,
+        result: NodeResult,
+        blobs: &BlobStore,
+        schedule: &mut Schedule,
+        failure: &mut Option<String>,
+    ) {
+        let node = &self.dag.nodes[i];
+        let shared = matches!(schedule.states[i], NodeState::Running { shared: true, .. });
+        let result = result.and_then(|(outcome, outputs)| {
+            if shared {
+                self.adopt(node, &outputs, blobs)?;
+            }
+            Ok((outcome, outputs))
+        });
+        match result {
+            Ok((outcome, outputs)) => {
+                let ready = schedule.succeed(i, outputs);
+                self.publish_finished(node.id, outcome);
+                for next in ready {
+                    self.start_node(next, schedule);
+                }
+            }
+            Err(error) => {
+                failure.get_or_insert_with(|| format!("Node {} failed: {error}", node.id));
+                let reason = error.to_string();
+                self.publish_finished(node.id, NodeOutcome::Failed { reason });
+                for skipped in schedule.fail(i) {
+                    self.publish_finished(self.dag.nodes[skipped].id, NodeOutcome::Skipped);
+                }
+            }
+        }
+    }
+
+    /// Leaves whatever a cancelled Run still had running. A Job it had
+    /// submitted is still announced.
+    fn stop_listening(&self, schedule: &Schedule) {
+        for state in &schedule.states {
+            if let NodeState::Running { ticket, .. } = state {
+                self.runner.in_flight.leave(*ticket);
+            }
+        }
+        while let Ok(message) = self.inbox.try_recv() {
+            if let Message::Node(i, Update::Submitted(job)) = message {
+                self.publish_submitted(i, job);
+            }
+        }
+    }
+
     fn is_cancelled(&self) -> bool {
-        self.runner.live.is_cancelled(self.run)
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn publish(&self, event: Event) {
+        self.events.publish(&event);
+    }
+
+    fn publish_submitted(&self, i: usize, job: JobId) {
+        let node = &self.dag.nodes[i];
+        let endpoint = node.endpoint.as_ref().expect("a Job went to an Endpoint");
+        self.publish(Event::JobSubmitted {
+            project: self.project,
+            run: self.run,
+            node: node.id,
+            endpoint: endpoint.id.clone(),
+            job,
+        });
+    }
+
+    fn publish_finished(&self, node: NodeId, outcome: NodeOutcome) {
+        self.publish(Event::NodeFinished {
+            project: self.project,
+            run: self.run,
+            node,
+            outcome,
+        });
     }
 
     /// Makes the outputs of an execution this Run didn't carry out its own.
@@ -485,18 +587,14 @@ impl Coordinator {
             .map_err(|error| ExecError::failed(format!("cannot take the shared result: {error}")))
     }
 
-    fn publish(&self, event: Event) {
-        self.events.publish(&event);
-    }
-
     /// Hands Node `i` its inputs and queues it on its pool.
-    fn start_node(&self, i: usize, states: &mut [NodeState]) {
+    fn start_node(&self, i: usize, schedule: &mut Schedule) {
         let node = self.dag.nodes[i].clone();
         let inputs: Values = node
             .inputs
             .iter()
             .filter_map(|input| {
-                let NodeState::Done(values) = &states[self.index[&input.from.node]] else {
+                let NodeState::Done(values) = &schedule.states[self.index[&input.from.node]] else {
                     return None;
                 };
                 let value = values.get(&input.from.port)?;
@@ -504,11 +602,15 @@ impl Coordinator {
             })
             .collect();
         let outbox = self.outbox.clone();
-        let (ticket, execution) = self.runner.in_flight.join(node.key, move |update| {
-            // A coordinator that stopped listening has left first.
-            let _ = outbox.send(Message::Node(i, update));
-        });
-        states[i] = NodeState::Running {
+        let cancelled = self.cancelled.clone();
+        let (ticket, execution) = self
+            .runner
+            .in_flight
+            .join(node.key, cancelled, move |update| {
+                // A coordinator that stopped listening has left first.
+                let _ = outbox.send(Message::Node(i, update));
+            });
+        schedule.states[i] = NodeState::Running {
             ticket,
             shared: execution.is_none(),
         };
@@ -540,33 +642,6 @@ impl Coordinator {
         } else {
             self.runner.cpu.spawn(work);
         }
-    }
-
-    /// Marks every Node downstream of Node `i` skipped, in DAG order.
-    fn skip_descendants(&self, i: usize, downstream: &[Vec<usize>], states: &mut [NodeState]) {
-        let mut reached = vec![false; states.len()];
-        let mut stack = downstream[i].clone();
-        while let Some(next) = stack.pop() {
-            if !std::mem::replace(&mut reached[next], true) {
-                stack.extend(&downstream[next]);
-            }
-        }
-        for (j, reached) in reached.into_iter().enumerate() {
-            // Nothing downstream of a failure can have started.
-            if reached && states[j] == NodeState::Waiting {
-                states[j] = NodeState::Skipped;
-                self.publish_finished(self.dag.nodes[j].id, NodeOutcome::Skipped);
-            }
-        }
-    }
-
-    fn publish_finished(&self, node: NodeId, outcome: NodeOutcome) {
-        self.publish(Event::NodeFinished {
-            project: self.project,
-            run: self.run,
-            node,
-            outcome,
-        });
     }
 
     /// The Take of a Run whose every Node finished, kept through the writer,

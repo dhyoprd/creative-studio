@@ -87,11 +87,7 @@ impl NodeCache {
         outputs: &Values,
         from: &BlobStore,
     ) -> io::Result<()> {
-        for hash in media(outputs) {
-            if !self.blobs.path(hash).is_file() && !self.blobs.copy_in(&from.path(hash), hash)? {
-                return Err(io::Error::other(format!("the blob {hash} is damaged")));
-            }
-        }
+        copy_media(outputs, from, &self.blobs)?;
         self.put(key, cost, outputs);
         Ok(())
     }
@@ -112,6 +108,16 @@ impl NodeCache {
         }
         self.memory.entries().insert(key, outputs.clone());
     }
+}
+
+/// Copies what `into` lacks of the blobs `outputs` reference.
+fn copy_media(outputs: &Values, from: &BlobStore, into: &BlobStore) -> io::Result<()> {
+    for hash in media(outputs) {
+        if !into.path(hash).is_file() && !into.copy_in(&from.path(hash), hash)? {
+            return Err(io::Error::other(format!("the blob {hash} is damaged")));
+        }
+    }
+    Ok(())
 }
 
 /// The blobs `outputs` reference.
@@ -173,12 +179,7 @@ impl DiskCache {
     }
 
     fn store(&self, key: &CacheKey, outputs: &Values, from: &BlobStore) -> io::Result<()> {
-        let cached = self.blobs();
-        for hash in media(outputs) {
-            if !cached.path(hash).is_file() && !cached.copy_in(&from.path(hash), hash)? {
-                return Err(io::Error::other(format!("the blob {hash} is damaged")));
-            }
-        }
+        copy_media(outputs, from, &self.blobs())?;
         let entry = self.entry(key);
         let dir = entry.parent().expect("an entry has a prefix folder");
         std::fs::create_dir_all(dir)?;

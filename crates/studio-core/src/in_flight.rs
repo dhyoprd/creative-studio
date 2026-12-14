@@ -1,7 +1,8 @@
 //! Node executions in flight. A Run doesn't own the execution of its Node:
-//! it listens to it. Cancelling a Run stops it listening, and an execution
-//! nobody listens to stops, unless a Job is at stake: that one carries on,
-//! so the result that was paid for is still cached (ADR-0006).
+//! it listens to it. Cancelling a Run means it no longer wants what it
+//! listens to, and an execution no Run wants stops, unless a Job is at
+//! stake: that one carries on, so the result that was paid for is still
+//! cached (ADR-0006).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -13,8 +14,8 @@ use crate::compile::CacheKey;
 use crate::exec::{ExecError, Supervisor, Values};
 use crate::jobs::JobId;
 
-/// How an execution ended.
-pub(crate) type Result = std::result::Result<(NodeOutcome, Values), ExecError>;
+/// How a Node's execution ended.
+pub(crate) type NodeResult = Result<(NodeOutcome, Values), ExecError>;
 
 /// What a listener hears about an execution.
 pub(crate) enum Update {
@@ -23,10 +24,11 @@ pub(crate) enum Update {
     /// Its Job is this far through, from 0 to 1.
     Progress(f32),
     /// It ended. The media of its outputs are in `blobs`.
-    Landed { result: Result, blobs: BlobStore },
+    Landed {
+        result: NodeResult,
+        blobs: BlobStore,
+    },
 }
-
-type Listener = Box<dyn Fn(Update) + Send>;
 
 /// One listener's place on one execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,18 +37,62 @@ pub(crate) struct Ticket {
     listener: u64,
 }
 
+/// A Run's interest in an execution.
+struct Listener {
+    id: u64,
+    /// The Run's cancel flag, read here so that a cancel counts from the
+    /// moment it is accepted, before the Run has stopped listening.
+    cancelled: Arc<AtomicBool>,
+    tell: Box<dyn Fn(Update) + Send>,
+}
+
 /// One execution, and who listens to it.
+#[derive(Default)]
 pub(crate) struct Execution {
-    /// Set once the executor should stop.
-    stopped: AtomicBool,
     audience: Mutex<Audience>,
 }
 
 #[derive(Default)]
 struct Audience {
-    listeners: Vec<(u64, Listener)>,
+    listeners: Vec<Listener>,
     /// Whether a Job was submitted, so the execution is seen through.
     committed: bool,
+    /// Set once the executor was to stop, which it is for good.
+    stopped: bool,
+    /// A Job submitted when nobody wanted to hear of it any more.
+    unannounced: Option<JobId>,
+}
+
+impl Audience {
+    /// The listeners whose Runs still want the result.
+    fn wanting(&self) -> impl Iterator<Item = &Listener> {
+        self.listeners
+            .iter()
+            .filter(|listener| !listener.cancelled.load(Ordering::SeqCst))
+    }
+
+    /// Whether the executor is to stop, deciding so if no Job is at stake
+    /// and no Run wants the result.
+    fn stopped(&mut self) -> bool {
+        if !self.committed && self.wanting().next().is_none() {
+            self.stopped = true;
+        }
+        self.stopped
+    }
+
+    /// Adds `listener`, or hands it back if the execution is to stop.
+    fn admit(&mut self, listener: Listener) -> Result<(), Listener> {
+        if self.stopped() {
+            return Err(listener);
+        }
+        if !listener.cancelled.load(Ordering::SeqCst)
+            && let Some(job) = self.unannounced.take()
+        {
+            (listener.tell)(Update::Submitted(job));
+        }
+        self.listeners.push(listener);
+        Ok(())
+    }
 }
 
 /// Every execution in flight, by the key of what it makes.
@@ -57,36 +103,36 @@ pub(crate) struct InFlight {
 }
 
 impl InFlight {
-    /// Listens to the execution of `key`, joining the one in flight if there
-    /// is one. The execution comes back if this call started it, for the
-    /// caller to carry out and [`land`].
+    /// Listens to the execution of `key` for a Run whose cancel flag is
+    /// `cancelled`, joining the one in flight if there is one. The execution
+    /// comes back if this call started it, for the caller to carry out and
+    /// [`land`].
     ///
     /// [`land`]: InFlight::land
     pub(crate) fn join(
         &self,
         key: CacheKey,
-        listener: impl Fn(Update) + Send + 'static,
+        cancelled: Arc<AtomicBool>,
+        tell: impl Fn(Update) + Send + 'static,
     ) -> (Ticket, Option<Arc<Execution>>) {
         let ticket = Ticket {
             key,
             listener: self.next_listener.fetch_add(1, Ordering::Relaxed),
         };
+        let mut listener = Listener {
+            id: ticket.listener,
+            cancelled,
+            tell: Box::new(tell),
+        };
         let mut executions = self.executions();
         if let Some(execution) = executions.get(&key) {
-            execution
-                .audience()
-                .listeners
-                .push((ticket.listener, Box::new(listener)));
-            return (ticket, None);
+            match execution.audience().admit(listener) {
+                Ok(()) => return (ticket, None),
+                Err(refused) => listener = refused,
+            }
         }
-        let execution = Arc::new(Execution {
-            stopped: AtomicBool::new(false),
-            audience: Mutex::default(),
-        });
-        execution
-            .audience()
-            .listeners
-            .push((ticket.listener, Box::new(listener)));
+        let execution = Arc::new(Execution::default());
+        execution.audience().listeners.push(listener);
         executions.insert(key, execution.clone());
         (ticket, Some(execution))
     }
@@ -98,11 +144,12 @@ impl InFlight {
             return;
         };
         let mut audience = execution.audience();
-        audience.listeners.retain(|(id, _)| *id != ticket.listener);
-        let abandoned = audience.listeners.is_empty() && !audience.committed;
+        audience
+            .listeners
+            .retain(|listener| listener.id != ticket.listener);
+        let stopped = audience.stopped();
         drop(audience);
-        if abandoned {
-            execution.stopped.store(true, Ordering::SeqCst);
+        if stopped {
             executions.remove(&ticket.key);
         }
     }
@@ -112,7 +159,7 @@ impl InFlight {
         &self,
         key: CacheKey,
         execution: &Arc<Execution>,
-        result: Result,
+        result: NodeResult,
         blobs: &BlobStore,
     ) {
         let mut executions = self.executions();
@@ -122,8 +169,8 @@ impl InFlight {
         {
             executions.remove(&key);
         }
-        for (_, listener) in execution.audience().listeners.drain(..) {
-            listener(Update::Landed {
+        for listener in execution.audience().listeners.drain(..) {
+            (listener.tell)(Update::Landed {
                 result: result.clone(),
                 blobs: blobs.clone(),
             });
@@ -139,19 +186,19 @@ impl InFlight {
 
 impl Execution {
     fn audience(&self) -> MutexGuard<'_, Audience> {
-        // As above: each update is a single push, retain or drain.
+        // As above: no update can panic half-way.
         self.audience.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
 impl Supervisor for Execution {
     fn is_cancelled(&self) -> bool {
-        self.stopped.load(Ordering::SeqCst)
+        self.audience().stopped()
     }
 
     fn commit_to_job(&self) -> bool {
         let mut audience = self.audience();
-        if audience.listeners.is_empty() {
+        if audience.wanting().next().is_none() {
             return false;
         }
         audience.committed = true;
@@ -159,14 +206,81 @@ impl Supervisor for Execution {
     }
 
     fn submitted(&self, job: &JobId) {
-        if let Some((_, listener)) = self.audience().listeners.first() {
-            listener(Update::Submitted(job.clone()));
+        let mut audience = self.audience();
+        if let Some(listener) = audience.wanting().next() {
+            (listener.tell)(Update::Submitted(job.clone()));
+            return;
         }
+        audience.unannounced = Some(job.clone());
     }
 
     fn progress(&self, progress: f32) {
-        for (_, listener) in &self.audience().listeners {
-            listener(Update::Progress(progress));
+        for listener in &self.audience().listeners {
+            (listener.tell)(Update::Progress(progress));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{self, Receiver};
+
+    use super::*;
+    use crate::blobs::BlobHash;
+
+    fn key() -> CacheKey {
+        CacheKey(BlobHash::of(b"a Node"))
+    }
+
+    /// Joins as a Run would: with its cancel flag and somewhere to hear.
+    fn join(in_flight: &InFlight) -> (Arc<AtomicBool>, Receiver<Update>, Option<Arc<Execution>>) {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (tell, heard) = mpsc::channel();
+        let (_, started) = in_flight.join(key(), cancelled.clone(), move |update| {
+            let _ = tell.send(update);
+        });
+        (cancelled, heard, started)
+    }
+
+    /// Cancel is accepted before the Run has stopped listening, and no Job
+    /// may be submitted in between.
+    #[test]
+    fn a_run_that_was_cancelled_is_not_worth_a_job() {
+        let in_flight = InFlight::default();
+        let (cancelled, _heard, started) = join(&in_flight);
+        let execution = started.unwrap();
+
+        cancelled.store(true, Ordering::SeqCst);
+
+        assert!(!execution.commit_to_job());
+        assert!(execution.is_cancelled());
+    }
+
+    #[test]
+    fn an_execution_told_to_stop_is_not_joined() {
+        let in_flight = InFlight::default();
+        let (cancelled, _heard, started) = join(&in_flight);
+        cancelled.store(true, Ordering::SeqCst);
+        assert!(started.unwrap().is_cancelled());
+
+        let (_, _heard, next) = join(&in_flight);
+
+        assert!(next.is_some(), "a new execution");
+    }
+
+    #[test]
+    fn a_job_no_run_was_left_to_hear_of_is_told_to_the_one_that_joins() {
+        let in_flight = InFlight::default();
+        let (cancelled, first, started) = join(&in_flight);
+        let execution = started.unwrap();
+        assert!(execution.commit_to_job());
+        cancelled.store(true, Ordering::SeqCst);
+        execution.submitted(&JobId("job-1".to_owned()));
+
+        let (_, second, started) = join(&in_flight);
+
+        assert!(started.is_none(), "the Job is shared");
+        assert!(matches!(second.try_recv(), Ok(Update::Submitted(job)) if job.0 == "job-1"));
+        assert!(first.try_recv().is_err());
     }
 }

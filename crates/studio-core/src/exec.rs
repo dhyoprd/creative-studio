@@ -131,9 +131,10 @@ impl ExecCtx<'_> {
         self.node.params.get(name)
     }
 
-    /// Whether the executor should stop because its Run was cancelled.
-    /// Executors check it between steps. Once the Node has submitted a Job
-    /// it stays `false`, so the result that was paid for is kept.
+    /// Whether the executor should stop because nobody wants its result any
+    /// more. Executors check it between steps. In a Run it stays `false`
+    /// once the Node has submitted a Job, so what was paid for is cached; a
+    /// [`NodeHarness`](crate::NodeHarness), which has no cache, stops at once.
     pub fn is_cancelled(&self) -> bool {
         self.supervisor.is_cancelled()
     }
