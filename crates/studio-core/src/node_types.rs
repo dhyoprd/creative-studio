@@ -48,7 +48,8 @@ pub enum PortType {
     Image,
     Video,
     Audio,
-    /// An input that accepts Video or Image, lifted Frame by Frame.
+    /// Video or Image. An input of it takes either, lifted Frame by Frame;
+    /// an output of it, such as an Asset source's, feeds only such inputs.
     Frames,
 }
 

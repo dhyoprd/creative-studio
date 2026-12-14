@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use studio_app::AppConfig;
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
-    EditRate, Engine, Error, Format, ProjectId, Revision, SceneId, Services, ShotId, Storyboard,
+    AssetId, EditRate, Engine, Error, Format, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId,
+    Revision, RunId, SceneId, Services, ShotId, Storyboard,
 };
 use tempfile::TempDir;
 
@@ -213,6 +214,87 @@ impl TestRoot {
     /// Applies a mutation and returns the revision it reached.
     pub fn apply(&self, command: Command) -> Result<Revision, Error> {
         applied(self.send(command))
+    }
+
+    /// Imports the media file at `path` as an Asset.
+    pub fn import(&self, project: ProjectId, path: PathBuf) -> AssetId {
+        match self
+            .send(Command::ImportMedia { project, path })
+            .expect("import media")
+        {
+            Reply::AssetImported { asset, .. } => asset,
+            other => panic!("expected AssetImported, got {other:?}"),
+        }
+    }
+
+    /// Starts a Run of the Shot, of `targets` if any are given.
+    pub fn run(
+        &self,
+        project: ProjectId,
+        shot: ShotId,
+        targets: Option<Vec<NodeId>>,
+    ) -> Result<RunId, Error> {
+        match self.send(Command::Run {
+            project,
+            shot,
+            targets,
+        })? {
+            Reply::RunStarted { run } => Ok(run),
+            other => panic!("expected RunStarted, got {other:?}"),
+        }
+    }
+
+    /// Adds a Node of `node_type` to the Shot's graph, with `params` set.
+    pub fn add_node<const N: usize>(
+        &self,
+        project: ProjectId,
+        shot: ShotId,
+        node_type: &str,
+        params: [(&str, ParamValue); N],
+    ) -> NodeId {
+        match self
+            .send(Command::AddNode {
+                project,
+                shot,
+                node_type: NodeTypeId::new(node_type),
+                params: params
+                    .into_iter()
+                    .map(|(name, value)| (name.to_owned(), value))
+                    .collect(),
+            })
+            .expect("add a Node")
+        {
+            Reply::NodeAdded { node, .. } => node,
+            other => panic!("expected NodeAdded, got {other:?}"),
+        }
+    }
+
+    /// Feeds input `input` of Node `to` from output `output` of Node `from`.
+    pub fn connect(
+        &self,
+        project: ProjectId,
+        shot: ShotId,
+        (from, output): (NodeId, &str),
+        (to, input): (NodeId, &str),
+    ) {
+        self.apply(Command::Connect {
+            project,
+            shot,
+            from: PortRef::new(from, output),
+            to: PortRef::new(to, input),
+        })
+        .expect("connect");
+    }
+
+    /// Marks Node `node` as an Output Node.
+    pub fn set_output(&self, project: ProjectId, shot: ShotId, node: NodeId) {
+        self.apply(Command::SetOutputNode {
+            project,
+            shot,
+            node,
+            output: true,
+        })
+        .expect("set the Output Node");
     }
 
     /// The project's Storyboard at its current revision.

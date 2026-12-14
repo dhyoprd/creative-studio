@@ -360,9 +360,11 @@ fn a_subscriber_follows_a_run_to_its_take() {
         .connection(ConnectionCommand::Subscribe { project })
         .unwrap();
 
-    let Ok(Reply::RunStarted { run }) =
-        client.request(Request::new(Command::Run { project, shot }))
-    else {
+    let Ok(Reply::RunStarted { run }) = client.request(Request::new(Command::Run {
+        project,
+        shot,
+        targets: None,
+    })) else {
         panic!("expected RunStarted");
     };
 

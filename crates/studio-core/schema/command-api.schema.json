@@ -253,6 +253,48 @@
           "type": "object"
         },
         {
+          "description": "An Asset param is not set.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "param": {
+              "type": "string"
+            },
+            "problem": {
+              "const": "no_asset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "param"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A param names an Asset the project doesn't have.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "unknown_asset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "asset"
+          ],
+          "type": "object"
+        },
+        {
           "description": "No registered Endpoint offers the Capability the Node asks for.",
           "properties": {
             "capability": {
@@ -550,6 +592,13 @@
     "DagNode": {
       "description": "One Node of an Execution DAG.",
       "properties": {
+        "assets": {
+          "additionalProperties": {
+            "$ref": "#/$defs/MediaRef"
+          },
+          "description": "The media of each Asset param, by param name, as of compile.",
+          "type": "object"
+        },
         "endpoint": {
           "anyOf": [
             {
@@ -1456,6 +1505,22 @@
       "description": "A Job's id, as the Provider that runs it assigned it.",
       "type": "string"
     },
+    "MediaRef": {
+      "description": "Media by reference (ADR-0015): bytes kept as a blob of the project's\nbundle, and what a probe of them found.",
+      "properties": {
+        "blob": {
+          "$ref": "#/$defs/BlobHash"
+        },
+        "spec": {
+          "$ref": "#/$defs/MediaSpec"
+        }
+      },
+      "required": [
+        "blob",
+        "spec"
+      ],
+      "type": "object"
+    },
     "MediaSpec": {
       "description": "What a probe found in a media file: its kind and the facts every consumer\nneeds before decoding it.",
       "oneOf": [
@@ -1732,7 +1797,8 @@
         "bool",
         "rational",
         "frame_size",
-        "edit_rate"
+        "edit_rate",
+        "asset"
       ],
       "type": "string"
     },
@@ -1812,6 +1878,19 @@
             "edit_rate"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One of the project's Assets, which compile resolves to its media.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            }
+          },
+          "required": [
+            "asset"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1845,7 +1924,7 @@
         },
         {
           "const": "frames",
-          "description": "An input that accepts Video or Image, lifted Frame by Frame.",
+          "description": "Video or Image. An input of it takes either, lifted Frame by Frame;\nan output of it, such as an Asset source's, feeds only such inputs.",
           "type": "string"
         }
       ]
@@ -3139,6 +3218,16 @@
                 },
                 "shot": {
                   "$ref": "#/$defs/ShotId"
+                },
+                "targets": {
+                  "description": "Given, a partial Run: only these Nodes and the Nodes that feed\nthem run, and it yields a Take only if those include every\nOutput Node.",
+                  "items": {
+                    "$ref": "#/$defs/NodeId"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
                 }
               },
               "required": [

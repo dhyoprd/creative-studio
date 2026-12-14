@@ -245,6 +245,11 @@ pub enum Command {
     Run {
         project: ProjectId,
         shot: ShotId,
+        /// Given, a partial Run: only these Nodes and the Nodes that feed
+        /// them run, and it yields a Take only if those include every
+        /// Output Node.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        targets: Option<Vec<NodeId>>,
     },
     /// Cancels a Run in progress, cooperatively: it starts nothing more and
     /// finishes as cancelled, without a Take. A Job it already submitted

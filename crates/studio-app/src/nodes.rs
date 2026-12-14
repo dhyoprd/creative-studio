@@ -5,31 +5,43 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use studio_core::{
-    Capability, CostClass, EDIT_RATE_PARAM, ExecCtx, ExecError, Executor, FRAME_SIZE_PARAM,
-    JobNode, JobRequest, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue,
-    PortDecl, PortType, Rational, Value, Values,
+    AssetId, Capability, CostClass, EDIT_RATE_PARAM, ExecCtx, ExecError, Executor,
+    FRAME_SIZE_PARAM, FrameRequest, JobNode, JobRequest, NodeRegistry, NodeTypeDescriptor,
+    NodeTypeId, NodeVersion, ParamValue, PixelFormat, PortDecl, PortType, Rational, Value, Values,
 };
 
 /// A text source Node: its `text` param on its `text` output.
 pub const PROMPT: &str = "prompt";
+/// A source Node: the imported Asset its `asset` param names, on its `media`
+/// output, by reference.
+pub const ASSET_SOURCE: &str = "asset_source";
 /// A generic Job Node for `Capability::TextToVideo`: video from its
 /// `prompt` input, `duration` seconds long, at the frame size and Edit Rate
 /// compile resolves.
 pub const TEXT_TO_VIDEO: &str = "text_to_video";
 
+/// A test build's per-frame Node: the media on its `frames` input with red
+/// kept and green and blue halved, on its `video` output.
+pub const TEST_TINT: &str = "test_tint";
+
 /// The default length of a Text-to-video Node's video, in seconds.
 const DEFAULT_DURATION_SECONDS: i64 = 4;
 
-/// Every Node type M1 registers.
+/// Every Node type M1 registers. Test Tint comes with the test feature, so a
+/// release build has none of it.
 pub fn node_types() -> NodeRegistry {
     let mut registry = NodeRegistry::default();
-    let types: [(NodeTypeDescriptor, Arc<dyn Executor>); 2] = [
+    let mut types: Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> = vec![
         (prompt(), Arc::new(Prompt)),
+        (asset_source(), Arc::new(AssetSource)),
         (
             text_to_video(),
             Arc::new(JobNode::new(text_to_video_request, &["video"])),
         ),
     ];
+    if studio_ml::HAS_TEST_PROVIDER {
+        types.push((test_tint(), Arc::new(TestTint)));
+    }
     for (descriptor, executor) in types {
         registry
             .register(descriptor, executor)
@@ -50,6 +62,20 @@ fn prompt() -> NodeTypeDescriptor {
     }
 }
 
+fn asset_source() -> NodeTypeDescriptor {
+    NodeTypeDescriptor {
+        id: NodeTypeId::new(ASSET_SOURCE),
+        version: NodeVersion::Native(1),
+        inputs: Vec::new(),
+        // An image or a video, as the Asset is.
+        outputs: vec![PortDecl::new("media", PortType::Frames)],
+        // Compile reports a Node whose Asset is still unset.
+        params: BTreeMap::from([("asset".to_owned(), ParamValue::Asset(AssetId::UNSET))]),
+        cost: CostClass::Cheap,
+        capability: None,
+    }
+}
+
 fn text_to_video() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
         id: NodeTypeId::new(TEXT_TO_VIDEO),
@@ -65,6 +91,18 @@ fn text_to_video() -> NodeTypeDescriptor {
     }
 }
 
+fn test_tint() -> NodeTypeDescriptor {
+    NodeTypeDescriptor {
+        id: NodeTypeId::new(TEST_TINT),
+        version: NodeVersion::Native(1),
+        inputs: vec![PortDecl::new("frames", PortType::Frames)],
+        outputs: vec![PortDecl::new("video", PortType::Video)],
+        params: BTreeMap::new(),
+        cost: CostClass::Cheap,
+        capability: None,
+    }
+}
+
 /// Puts the Prompt Node's `text` param on its `text` output.
 struct Prompt;
 
@@ -77,6 +115,42 @@ impl Executor for Prompt {
             "text".to_owned(),
             Value::Text(text.clone()),
         )]))
+    }
+}
+
+/// Puts the Asset its param names on the `media` output.
+struct AssetSource;
+
+impl Executor for AssetSource {
+    fn execute(&self, ctx: &ExecCtx<'_>, _: &Values) -> Result<Values, ExecError> {
+        let media = ctx
+            .asset("asset")
+            .ok_or_else(|| ExecError::failed("the Asset source has no Asset"))?;
+        Ok(Values::from([(
+            "media".to_owned(),
+            Value::Media(media.clone()),
+        )]))
+    }
+}
+
+/// Tints every Frame of its `frames` input.
+struct TestTint;
+
+impl Executor for TestTint {
+    fn execute(&self, ctx: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError> {
+        let input = inputs
+            .get("frames")
+            .and_then(Value::as_media)
+            .ok_or_else(|| ExecError::failed("Test Tint has no frames"))?;
+        let rgb = FrameRequest::new(PixelFormat::Rgb8);
+        let video = ctx.map_frames(input, rgb, |mut frame| {
+            for pixel in frame.data.chunks_exact_mut(3) {
+                pixel[1] /= 2;
+                pixel[2] /= 2;
+            }
+            Ok(frame)
+        })?;
+        Ok(Values::from([("video".to_owned(), Value::Media(video))]))
     }
 }
 

@@ -291,7 +291,14 @@ fn a_slow_job_does_not_block_cpu_executors() {
     let (slow, quick) = (nodes[0], nodes[1]);
     let events = engine.subscribe();
 
-    let Reply::RunStarted { run } = send(&engine, Command::Run { project, shot }) else {
+    let Reply::RunStarted { run } = send(
+        &engine,
+        Command::Run {
+            project,
+            shot,
+            targets: None,
+        },
+    ) else {
         panic!("expected RunStarted");
     };
 
@@ -345,16 +352,25 @@ fn run_ids_are_distinct_within_a_session() {
     let events = engine.subscribe();
 
     let runs: Vec<RunId> = (0..2)
-        .map(|_| match send(&engine, Command::Run { project, shot }) {
-            Reply::RunStarted { run } => {
-                wait_for(
-                    &events,
-                    Duration::from_secs(10),
-                    |event| matches!(event, Event::RunFinished { run: r, .. } if *r == run),
-                );
-                run
+        .map(|_| {
+            match send(
+                &engine,
+                Command::Run {
+                    project,
+                    shot,
+                    targets: None,
+                },
+            ) {
+                Reply::RunStarted { run } => {
+                    wait_for(
+                        &events,
+                        Duration::from_secs(10),
+                        |event| matches!(event, Event::RunFinished { run: r, .. } if *r == run),
+                    );
+                    run
+                }
+                other => panic!("expected RunStarted, got {other:?}"),
             }
-            other => panic!("expected RunStarted, got {other:?}"),
         })
         .collect();
 
@@ -377,7 +393,14 @@ fn closing_a_project_does_not_wait_for_its_runs_and_a_late_take_is_refused() {
         },
     );
     let events = engine.subscribe();
-    let Reply::RunStarted { run } = send(&engine, Command::Run { project, shot }) else {
+    let Reply::RunStarted { run } = send(
+        &engine,
+        Command::Run {
+            project,
+            shot,
+            targets: None,
+        },
+    ) else {
         panic!("expected RunStarted");
     };
     wait_for(&events, Duration::from_secs(10), |event| {
@@ -407,7 +430,14 @@ fn closing_a_project_does_not_wait_for_its_runs_and_a_late_take_is_refused() {
 }
 
 fn start(engine: &Engine, project: ProjectId, shot: ShotId) -> RunId {
-    match send(engine, Command::Run { project, shot }) {
+    match send(
+        engine,
+        Command::Run {
+            project,
+            shot,
+            targets: None,
+        },
+    ) {
         Reply::RunStarted { run } => run,
         other => panic!("expected RunStarted, got {other:?}"),
     }

@@ -7,6 +7,7 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -14,9 +15,10 @@ use std::time::{Duration, Instant};
 use common::TestRoot;
 use studio_core::api::{Command, Reply};
 use studio_core::{
-    DagNode, ExecError, ExecutionDag, NodeHarness, NodeId, NodeTypeId, ParamValue, PortRef,
-    ProjectId, Rational, Value, Values,
+    BlobHash, DagNode, ExecError, ExecutionDag, MediaReader, MediaRef, NodeHarness, NodeId,
+    NodeTypeId, ParamValue, PortRef, ProjectId, Rational, Value, Values,
 };
+use studio_media::{Decoding, Reader};
 use tempfile::TempDir;
 
 /// How long the test Provider's Jobs take here: long enough that a Job
@@ -28,6 +30,8 @@ pub struct Subject {
     pub root: Arc<TestRoot>,
     pub node: DagNode,
     pub inputs: Values,
+    /// Each input's blob, which the harness's blob folder has to hold.
+    pub blobs: Vec<(BlobHash, PathBuf)>,
     /// The same Node compiled in another project, so with the same key.
     pub twin: DagNode,
 }
@@ -36,6 +40,12 @@ impl Subject {
     /// A harness over the root's `Services`, with a blob folder of its own.
     fn harness(&self) -> (NodeHarness, TempDir) {
         let blobs = tempfile::tempdir().expect("temporary blob folder");
+        for (hash, file) in &self.blobs {
+            let hex = hash.to_hex();
+            let folder = blobs.path().join(&hex[..2]);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::copy(file, folder.join(hex)).unwrap();
+        }
         let harness =
             NodeHarness::new(self.root.engine.services(), blobs.path()).expect("a Node harness");
         (harness, blobs)
@@ -180,8 +190,58 @@ fn subject(node_of: fn(NodeId, NodeId) -> NodeId, inputs: Values) -> Subject {
         root,
         node,
         inputs,
+        blobs: Vec::new(),
         twin,
     }
+}
+
+/// The video the media Node types run on.
+fn counter() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../studio-media/tests/fixtures/counter-vp9.webm")
+}
+
+/// An Asset source of the imported [`counter`] feeding a Test Tint, compiled
+/// in two projects, taking the Node `node_of` picks.
+fn media_subject(node_of: fn(NodeId, NodeId) -> NodeId) -> Subject {
+    let root = Arc::new(TestRoot::new());
+    let compiled = |name: &str| {
+        let (project, _, _) = root.create(name, "");
+        let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+        let asset = ParamValue::Asset(root.import(project, counter()));
+        let asset = [("asset", asset)];
+        let source = root.add_node(project, shot, "asset_source", asset);
+        let tint = root.add_node(project, shot, "test_tint", []);
+        root.connect(project, shot, (source, "media"), (tint, "frames"));
+        let Reply::Compiled { dag } = root.send(Command::Compile { project, shot }).unwrap() else {
+            panic!("expected Compiled");
+        };
+        let id = node_of(source, tint);
+        dag.nodes.into_iter().find(|n| n.id == id).unwrap()
+    };
+    let (node, twin) = (compiled("Pilot"), compiled("Sequel"));
+    Subject {
+        root: root.clone(),
+        node,
+        inputs: Values::new(),
+        blobs: Vec::new(),
+        twin,
+    }
+}
+
+fn asset_source() -> Subject {
+    media_subject(|source, _| source)
+}
+
+fn test_tint() -> Subject {
+    let mut subject = media_subject(|_, tint| tint);
+    let bytes = std::fs::read(counter()).unwrap();
+    let media = MediaRef {
+        blob: BlobHash::of(&bytes),
+        spec: Reader::new(Decoding::Software).probe(&counter()).unwrap(),
+    };
+    subject.blobs = vec![(media.blob, counter())];
+    subject.inputs = Values::from([("frames".to_owned(), Value::Media(media))]);
+    subject
 }
 
 fn prompt() -> Subject {
@@ -198,5 +258,7 @@ fn text_to_video() -> Subject {
 
 contract_suite! {
     prompt_node => prompt();
+    asset_source_node => asset_source();
+    test_tint_node => test_tint();
     text_to_video_node => text_to_video();
 }
