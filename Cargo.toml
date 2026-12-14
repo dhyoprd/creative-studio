@@ -5,7 +5,7 @@ members = ["crates/*", "tools/*"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.93"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dhyoprd/creative-studio"
 publish = false
@@ -26,8 +26,37 @@ studio-wasm = { path = "crates/studio-wasm" }
 studio-agent = { path = "crates/studio-agent" }
 studio-ui = { path = "crates/studio-ui" }
 
+# The egui stack and `wgpu` move together, to the newest egui minor and the
+# `wgpu` its egui-wgpu uses (ADR-0012).
+egui = "0.38.0"
+eframe = { version = "0.38.0", default-features = false, features = [
+    "accesskit",
+    "default_fonts",
+    "persistence",
+    "wayland",
+    "wgpu_no_default_features",
+    "x11",
+] }
+egui-wgpu = { version = "0.38.0", default-features = false, features = ["macos-window-resize-jitter-fix"] }
+egui_tiles = "0.19.0"
+egui-snarl = "0.13.0"
+egui_kittest = { version = "0.38.0", features = ["eframe", "wgpu"] }
+wgpu = { version = "30.0.0", default-features = false, features = ["std", "wgsl", "vulkan", "metal", "dx12"] }
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 
+# Crates declare the tier dependencies ADR-0003 allows them before they use
+# them.
+[workspace.lints.cargo]
+unused_dependencies = "allow"
+
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Temporary (ADR-0012): drop each once its upstream releases for egui 0.38.
+# https://github.com/zakarumych/egui-snarl/pull/109
+# https://github.com/zakarumych/egui-scale/pull/9
+[patch.crates-io]
+egui-snarl = { git = "https://github.com/dhyoprd/egui-snarl", rev = "4c8187331cdc0dd83e76694703d10d46fd63a162" }
+egui-scale = { git = "https://github.com/dhyoprd/egui-scale", rev = "4a3f38e18f6af507fbb807ba52634a295298fa54" }

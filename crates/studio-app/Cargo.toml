@@ -24,6 +24,11 @@ studio-biz.workspace = true
 studio-wasm.workspace = true
 studio-agent.workspace = true
 studio-ui.workspace = true
+eframe.workspace = true
+egui-wgpu.workspace = true
+# The same winit eframe runs on; its features come from eframe's, but for
+# loading libwayland at run time, so a build needs no Wayland headers.
+winit = { version = "0.30.13", default-features = false, features = ["wayland-dlopen"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "macros", "signal", "sync", "time"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 futures-util = "0.3.34"
@@ -31,7 +36,8 @@ serde_json = "1.0.157"
 getrandom = "0.4.3"
 serde = "1.0.229"
 tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
+thiserror = "2.0.21"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "tracing-log"] }
 
 [features]
 # Registers the deterministic test Provider and the Test Tint Node type, for
@@ -40,6 +46,8 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 test-provider = ["studio-ml/test-provider"]
 
 [dev-dependencies]
+egui.workspace = true
+egui_kittest.workspace = true
 studio-ml = { workspace = true, features = ["test-provider"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 tempfile = "3.27.0"

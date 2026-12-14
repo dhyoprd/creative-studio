@@ -144,7 +144,7 @@ impl Executor for TestTint {
             .ok_or_else(|| ExecError::failed("Test Tint has no frames"))?;
         let rgb = FrameRequest::new(PixelFormat::Rgb8);
         let video = ctx.map_frames(input, rgb, |mut frame| {
-            for pixel in frame.data.chunks_exact_mut(3) {
+            for pixel in frame.data.as_chunks_mut::<3>().0 {
                 pixel[1] /= 2;
                 pixel[2] /= 2;
             }

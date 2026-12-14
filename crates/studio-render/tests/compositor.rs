@@ -110,7 +110,7 @@ fn an_odd_sized_layer_keeps_its_chroma_in_place() {
     let graded = |width: u32| {
         let mut frame = flat(width, width, [120, 128, 128]);
         let chroma = &mut frame.data[(width * width) as usize..];
-        for (i, pair) in chroma.chunks_exact_mut(2).enumerate() {
+        for (i, pair) in chroma.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             pair[0] = 90 + 8 * (i % 8) as u8;
         }
         frame

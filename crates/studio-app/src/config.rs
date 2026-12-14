@@ -39,18 +39,27 @@ pub struct ServerConfig {
 /// The port a headless engine listens on unless `--port` says otherwise.
 pub const DEFAULT_PORT: u16 = 47810;
 
+/// What one run of `studio-app` serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    /// The desktop workspace, which serves no network API.
+    Desktop,
+    /// The JSON-RPC server, with no window.
+    Headless(ServerConfig),
+}
+
 /// One run of `studio-app`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
     pub app: AppConfig,
-    pub server: ServerConfig,
+    pub mode: Mode,
 }
 
 impl Launch {
-    /// Reads `--headless [--port <n>] [--token-file <path>] [--cache-dir <path>]`,
+    /// Reads `[--headless [--port <n>] [--token-file <path>]] [--cache-dir <path>]`,
     /// and in a build with the test Provider, `[--test-provider-latency-ms <n>]
-    /// [--test-provider-progress-steps <n>]`. `--headless` is required until
-    /// the desktop app exists (M2).
+    /// [--test-provider-progress-steps <n>]`. Without `--headless` it is the
+    /// desktop workspace, which takes no server flags.
     pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
         let mut headless = false;
         let (mut cache_dir, mut token_file, mut port) = (None, None, None);
@@ -80,29 +89,36 @@ impl Launch {
                 _ => return Err(format!("unknown argument {}", arg.to_string_lossy())),
             }
         }
-        if !headless {
-            return Err("only --headless is available until the desktop app arrives".to_owned());
+        if !headless && (port.is_some() || token_file.is_some()) {
+            return Err("--port and --token-file need --headless".to_owned());
         }
         let cache_dir = match cache_dir {
             Some(dir) => dir,
             None => user_dir(UserDir::Cache)
                 .ok_or("no platform cache directory could be found; pass --cache-dir <path>")?,
         };
-        let token_file = match token_file {
-            Some(file) => file,
-            None => user_dir(UserDir::Config)
-                .map(|dir| dir.join("engine.token"))
-                .ok_or("no platform config directory could be found; pass --token-file <path>")?,
+        let mode = if headless {
+            let token_file = match token_file {
+                Some(file) => file,
+                None => user_dir(UserDir::Config)
+                    .map(|dir| dir.join("engine.token"))
+                    .ok_or(
+                        "no platform config directory could be found; pass --token-file <path>",
+                    )?,
+            };
+            Mode::Headless(ServerConfig {
+                port: port.unwrap_or(DEFAULT_PORT),
+                token_file,
+            })
+        } else {
+            Mode::Desktop
         };
         Ok(Launch {
             app: AppConfig {
                 cache_dir,
                 providers,
             },
-            server: ServerConfig {
-                port: port.unwrap_or(DEFAULT_PORT),
-                token_file,
-            },
+            mode,
         })
     }
 }
@@ -172,8 +188,11 @@ mod tests {
         .unwrap();
 
         assert_eq!(launch.app.cache_dir, PathBuf::from("/tmp/c"));
-        assert_eq!(launch.server.token_file, PathBuf::from("/tmp/t"));
-        assert_eq!(launch.server.port, 0);
+        let server = ServerConfig {
+            port: 0,
+            token_file: PathBuf::from("/tmp/t"),
+        };
+        assert_eq!(launch.mode, Mode::Headless(server));
         assert_eq!(launch.app.providers, ProvidersConfig::default());
     }
 
@@ -197,11 +216,20 @@ mod tests {
     }
 
     #[test]
-    fn unknown_incomplete_or_non_headless_launches_are_refused() {
+    fn no_mode_flag_is_the_desktop_workspace() {
+        let launch = launch(&["--cache-dir", "/tmp/c"]).unwrap();
+
+        assert_eq!(launch.mode, Mode::Desktop);
+        assert_eq!(launch.app.cache_dir, PathBuf::from("/tmp/c"));
+    }
+
+    #[test]
+    fn unknown_incomplete_or_misplaced_flags_are_refused() {
         assert!(launch(&["--headless", "--bogus"]).is_err());
         assert!(launch(&["--headless", "--cache-dir"]).is_err());
         assert!(launch(&["--headless", "--port", "70000"]).is_err());
-        assert!(launch(&["--cache-dir", "/tmp/c"]).is_err());
+        assert!(launch(&["--port", "0"]).is_err());
+        assert!(launch(&["--token-file", "/tmp/t"]).is_err());
         assert!(launch(&["--headless", "--test-provider-latency-ms", "-1"]).is_err());
         assert!(launch(&["--headless", "--test-provider-progress-steps", "x"]).is_err());
     }

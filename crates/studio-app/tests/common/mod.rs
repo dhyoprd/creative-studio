@@ -8,6 +8,7 @@ pub mod jobs;
 pub mod scenario;
 pub mod shot;
 pub mod studio;
+pub mod ui;
 pub mod wire;
 
 use std::path::{Path, PathBuf};
