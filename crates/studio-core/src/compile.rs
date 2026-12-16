@@ -293,6 +293,35 @@ pub enum CompileError {
     },
 }
 
+impl CompileError {
+    /// The Nodes this problem is about, each once and in id order: where a
+    /// client attaches it. A problem that names none is about the Node Graph
+    /// as a whole.
+    pub fn nodes(&self) -> Vec<NodeId> {
+        let mut nodes = match self {
+            CompileError::Cycle { nodes } => nodes.clone(),
+            CompileError::MistypedConnection { from, to, .. } => vec![from.node, to.node],
+            CompileError::UnknownNodeType { node, .. }
+            | CompileError::UnknownInput { node, .. }
+            | CompileError::UnknownOutput { node, .. }
+            | CompileError::UnconnectedInput { node, .. }
+            | CompileError::OutputNodeNotMedia { node }
+            | CompileError::UnknownParam { node, .. }
+            | CompileError::MistypedParam { node, .. }
+            | CompileError::NoAsset { node, .. }
+            | CompileError::UnknownAsset { node, .. }
+            | CompileError::NoEligibleEndpoint { node, .. }
+            | CompileError::UnknownEndpoint { node, .. }
+            | CompileError::PinLacksCapability { node, .. }
+            | CompileError::PinWithoutCapability { node, .. }
+            | CompileError::AmbiguousRouting { node, .. } => vec![*node],
+        };
+        nodes.sort();
+        nodes.dedup();
+        nodes
+    }
+}
+
 fn list(items: &[impl fmt::Display]) -> String {
     items
         .iter()
@@ -717,6 +746,35 @@ mod tests {
     use crate::time::Rational;
 
     const SHOT: ShotId = ShotId(7);
+
+    #[test]
+    fn every_compile_error_names_the_nodes_it_is_about() {
+        let (a, b) = (NodeId(1), NodeId(2));
+        let from = PortRef::new(a, "video");
+        let to = PortRef::new(b, "prompt");
+
+        assert_eq!(CompileError::Cycle { nodes: vec![a, b] }.nodes(), [a, b]);
+        assert_eq!(
+            CompileError::UnconnectedInput {
+                node: b,
+                port: "prompt".to_owned()
+            }
+            .nodes(),
+            [b]
+        );
+        assert_eq!(
+            CompileError::MistypedConnection {
+                from,
+                from_type: PortType::Video,
+                to,
+                to_type: PortType::Text,
+            }
+            .nodes(),
+            [a, b],
+            "a wire is about both its ends"
+        );
+        assert_eq!(CompileError::Cycle { nodes: vec![] }.nodes(), []);
+    }
     const T2V: Capability = Capability::TextToVideo;
 
     fn node_type(

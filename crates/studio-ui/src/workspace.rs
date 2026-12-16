@@ -3,18 +3,21 @@
 //! project is a request to it, and what the panels show is the projection of
 //! the project the engine last reported.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use egui::{Key, KeyboardShortcut, Modifiers, RichText, TextStyle};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, UiResponse};
 use studio_core::api::{Command, Event, Reply, Request};
-use studio_core::{Engine, Error, NodeTypeDescriptor, ProjectId, Revision, ShotId};
+use studio_core::{Capability, Engine, Error, NodeTypeDescriptor, ProjectId, Revision, ShotId};
 
 use crate::Panel;
 use crate::client::{Client, Incoming};
+use crate::compiled::Compiled;
 use crate::dialogs::Dialogs;
 use crate::fonts;
+use crate::inspector::{self, Endpoints, InspectorPanel};
 use crate::layout::{Layout, Preset};
 use crate::new_project::{Filled, NewProject};
 use crate::node_graph::{self, NodeGraphPanel};
@@ -47,6 +50,12 @@ struct Open {
     projection: Projection,
     storyboard: StoryboardPanel,
     node_graph: NodeGraphPanel,
+    inspector: InspectorPanel,
+    /// What compile last said of the selected Shot's graph.
+    compiled: Option<Compiled>,
+    /// The Shot and revision compile was last asked about, so that it is
+    /// asked once for each state of the graph.
+    compile_asked: Option<(ShotId, Revision)>,
 }
 
 /// What the user asked the workspace to do this frame.
@@ -60,6 +69,8 @@ enum Intent {
     Edit(Edit),
     /// Changes to the Node Graph of a Shot, made by one gesture.
     Graph(ShotId, Vec<node_graph::Edit>),
+    /// Changes to a Node of a Shot, made in the Inspector.
+    Inspect(ShotId, Vec<inspector::Edit>),
     Select(Selection),
     /// Something the user tried that never needed to reach the engine.
     Refused(String),
@@ -75,6 +86,9 @@ pub struct Workspace {
     /// Every Node type the engine has registered, which the Node Graph's
     /// add-Node menu lists.
     node_types: Vec<NodeTypeDescriptor>,
+    /// The Endpoints that serve each Capability a Node type asks for, which
+    /// the Inspector's pin list offers.
+    endpoints: Endpoints,
     selection: Selection,
     /// The last thing that went wrong, until the user dismisses it.
     notice: Option<String>,
@@ -107,6 +121,7 @@ impl Workspace {
             recent,
             open: None,
             node_types: Vec::new(),
+            endpoints: Endpoints::new(),
             selection: Selection::Nothing,
             notice: None,
             new_project: None,
@@ -180,6 +195,33 @@ impl Workspace {
                 project: open.projection.project_id(),
             }));
         }
+        self.compile_selected();
+    }
+
+    /// Asks what compile makes of the selected Shot's graph, once for each
+    /// state the graph is in, so that what is drawn on it is never older
+    /// than the project the window shows.
+    fn compile_selected(&mut self) {
+        let Some(open) = &mut self.open else { return };
+        let (Some(project), Some(revision), Some(shot)) = (
+            open.projection.project(),
+            open.projection.revision(),
+            self.selection.shot(),
+        ) else {
+            return;
+        };
+        let asked = Some((shot, revision));
+        if !open.projection.is_current()
+            || project.storyboard.shot(shot).is_none()
+            || open.compile_asked == asked
+        {
+            return;
+        }
+        open.compile_asked = asked;
+        self.client.send(Request::new(Command::Compile {
+            project: open.projection.project_id(),
+            shot,
+        }));
     }
 
     fn event(&mut self, event: &Event) {
@@ -208,6 +250,9 @@ impl Workspace {
                     projection: Projection::opened(project, revision),
                     storyboard: StoryboardPanel::default(),
                     node_graph: NodeGraphPanel::default(),
+                    inspector: InspectorPanel::default(),
+                    compiled: None,
+                    compile_asked: None,
                 });
             }
             Ok(Reply::Snapshot { snapshot }) => {
@@ -220,8 +265,35 @@ impl Workspace {
                     }
                 }
             }
-            Ok(Reply::NodeTypes { node_types }) => self.node_types = node_types,
+            Ok(Reply::NodeTypes { node_types }) => {
+                let capabilities: BTreeSet<Capability> =
+                    node_types.iter().filter_map(|t| t.capability).collect();
+                for capability in capabilities {
+                    self.client
+                        .send(Request::new(Command::ListEndpoints { capability }));
+                }
+                self.node_types = node_types;
+            }
+            Ok(Reply::Endpoints { endpoints }) => {
+                if let Command::ListEndpoints { capability } = request.command {
+                    self.endpoints.insert(capability, endpoints);
+                }
+            }
+            Ok(Reply::Compiled { dag }) => {
+                if let Some(open) = open_for(&mut self.open, &request) {
+                    open.compiled = Some(Compiled::routed(dag));
+                }
+            }
             Ok(_) => {}
+            // A graph that doesn't compile is an answer, not a failure: the
+            // panel shows every reason on the Node it is about.
+            Err(Error::GraphInvalid { shot, errors })
+                if matches!(request.command, Command::Compile { .. }) =>
+            {
+                if let Some(open) = open_for(&mut self.open, &request) {
+                    open.compiled = Some(Compiled::invalid(shot, errors));
+                }
+            }
             Err(error) => self.refused(&request, &error),
         }
     }
@@ -294,6 +366,11 @@ impl Workspace {
             Intent::Redo => self.edit(|project| Command::Redo { project }),
             Intent::Edit(edit) => self.edit(|project| edit.command(project)),
             Intent::Graph(shot, edits) => self.edits(
+                edits
+                    .into_iter()
+                    .map(|edit| move |project| edit.command(project, shot)),
+            ),
+            Intent::Inspect(shot, edits) => self.edits(
                 edits
                     .into_iter()
                     .map(|edit| move |project| edit.command(project, shot)),
@@ -484,6 +561,7 @@ impl eframe::App for Workspace {
                 selection: self.selection,
                 recent: &self.recent,
                 node_types: &self.node_types,
+                endpoints: &self.endpoints,
                 settled,
                 intents: &mut intents,
             };
@@ -505,6 +583,17 @@ impl eframe::App for Workspace {
     fn on_exit(&mut self) {
         self.shutdown();
     }
+}
+
+/// The open project `request` was about, if it is still the one open: an
+/// answer that arrives after another project was opened is about nothing the
+/// window shows, and Shot ids repeat from one project to the next.
+fn open_for<'a>(open: &'a mut Option<Open>, request: &Request) -> Option<&'a mut Open> {
+    let Command::Compile { project, .. } = request.command else {
+        return None;
+    };
+    open.as_mut()
+        .filter(|open| open.projection.project_id() == project)
 }
 
 /// Whether `request` was a snapshot of `project`.
@@ -531,8 +620,14 @@ fn action_name(command: &Command) -> &'static str {
         Command::RemoveNode { .. } => "Deleting the Node",
         Command::Connect { .. } => "Connecting the ports",
         Command::Disconnect { .. } => "Disconnecting the ports",
+        Command::SetParam { .. } => "Setting the param",
+        Command::SetOutputNode { .. } => "Marking the Output Node",
+        Command::PinEndpoint { .. } => "Pinning the Endpoint",
+        Command::Reroll { .. } => "Re-rolling the Node",
         Command::SetNodeEditor { .. } => "Saving the Node layout",
         Command::ListNodeTypes => "Listing the Node types",
+        Command::ListEndpoints { .. } => "Listing the Endpoints",
+        Command::Compile { .. } => "Compiling the Node Graph",
         Command::Undo { .. } => "Undo",
         Command::Redo { .. } => "Redo",
         Command::Snapshot { .. } => "Loading the project",
@@ -546,6 +641,7 @@ struct Panels<'a> {
     selection: Selection,
     recent: &'a RecentProjects,
     node_types: &'a [NodeTypeDescriptor],
+    endpoints: &'a Endpoints,
     /// Nothing is in flight, and what is shown is as new as what is known.
     settled: bool,
     intents: &'a mut Vec<Intent>,
@@ -572,6 +668,7 @@ impl Behavior<Panel> for Panels<'_> {
                         project,
                         self.selection,
                         self.node_types,
+                        open.compiled.as_ref(),
                         self.settled,
                     );
                     if let Some(shot) = self.selection.shot()
@@ -580,6 +677,25 @@ impl Behavior<Panel> for Panels<'_> {
                         self.intents.push(Intent::Graph(shot, outcome.edits));
                     }
                     self.intents.extend(outcome.select.map(Intent::Select));
+                    self.intents.extend(outcome.refused.map(Intent::Refused));
+                } else {
+                    ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
+                }
+            }
+            (Panel::Inspector, Some(open)) => {
+                if let Some(project) = open.projection.project() {
+                    let outcome = open.inspector.show(
+                        ui,
+                        project,
+                        self.selection,
+                        self.node_types,
+                        self.endpoints,
+                    );
+                    if let Some(shot) = self.selection.shot()
+                        && !outcome.edits.is_empty()
+                    {
+                        self.intents.push(Intent::Inspect(shot, outcome.edits));
+                    }
                     self.intents.extend(outcome.refused.map(Intent::Refused));
                 } else {
                     ui.centered_and_justified(|ui| ui.weak("Loading the project…"));

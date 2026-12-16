@@ -2807,6 +2807,26 @@
           "type": "object"
         },
         {
+          "description": "The Endpoints that serve a Capability, in registration order.",
+          "properties": {
+            "endpoints": {
+              "items": {
+                "$ref": "#/$defs/EndpointDescriptor"
+              },
+              "type": "array"
+            },
+            "reply": {
+              "const": "endpoints",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "endpoints"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A Shot's Takes, oldest first.",
           "properties": {
             "reply": {
@@ -4120,6 +4140,31 @@
           },
           "required": [
             "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Every registered Endpoint that serves `capability`, in registration\norder: the ones a Node asking for it may be pinned to. It is about the\nengine, not a project, so it takes no project and no revision.",
+          "properties": {
+            "method": {
+              "const": "list_endpoints",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "capability": {
+                  "$ref": "#/$defs/Capability"
+                }
+              },
+              "required": [
+                "capability"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
           ],
           "type": "object"
         },

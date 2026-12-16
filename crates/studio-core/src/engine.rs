@@ -270,6 +270,16 @@ impl Engine {
                     node_types: node_types.collect(),
                 })
             }
+            Command::ListEndpoints { capability } => {
+                expects_no_revision(expect, "list_endpoints")?;
+                let endpoints = self.inner.services.providers.endpoints().iter();
+                Ok(Reply::Endpoints {
+                    endpoints: endpoints
+                        .filter(|e| e.offers(capability))
+                        .cloned()
+                        .collect(),
+                })
+            }
             Command::ImportMedia { project, path } => {
                 self.to_writer(project, expect, ProjectOp::ImportMedia(path))
             }

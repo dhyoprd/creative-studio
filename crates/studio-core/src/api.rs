@@ -17,7 +17,7 @@ use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::JobId;
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
-use crate::providers::EndpointId;
+use crate::providers::{Capability, EndpointDescriptor, EndpointId};
 use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
@@ -299,6 +299,12 @@ pub enum Command {
     /// defaults, its cost class and the Capability it asks for. It is about
     /// the engine, not a project, so it takes no project and no revision.
     ListNodeTypes,
+    /// Every registered Endpoint that serves `capability`, in registration
+    /// order: the ones a Node asking for it may be pinned to. It is about the
+    /// engine, not a project, so it takes no project and no revision.
+    ListEndpoints {
+        capability: Capability,
+    },
 
     // Work commands: they start async work and return its id.
     /// Compiles the Shot's Node Graph as of now and Runs it. Its events
@@ -405,6 +411,10 @@ pub enum Reply {
     /// Every registered Node type, in id order.
     NodeTypes {
         node_types: Vec<NodeTypeDescriptor>,
+    },
+    /// The Endpoints that serve a Capability, in registration order.
+    Endpoints {
+        endpoints: Vec<EndpointDescriptor>,
     },
     /// A Shot's Takes, oldest first.
     Takes {

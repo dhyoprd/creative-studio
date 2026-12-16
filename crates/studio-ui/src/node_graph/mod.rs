@@ -15,8 +15,9 @@ use studio_core::{
 };
 
 use crate::Panel;
+use crate::compiled::{Compiled, dollars};
 use crate::selection::Selection;
-use view::NodeGraphView;
+use view::{NodeGraphView, Surroundings};
 
 /// A change the user made to a Shot's Node Graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,13 +95,15 @@ impl NodeGraphPanel {
     /// Draws the panel for the selected Shot of `project`, in which
     /// `selection` is selected. `types` are the registered Node types, which
     /// the add-Node menu lists. `settled` says nothing is in flight, so the
-    /// canvas may take on whatever the project now holds.
+    /// canvas may take on whatever the project now holds. `compiled` is what
+    /// compile last said of a Shot's graph, drawn over the Nodes it is about.
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
         project: &Project,
         selection: Selection,
         types: &[NodeTypeDescriptor],
+        compiled: Option<&Compiled>,
         settled: bool,
     ) -> Outcome {
         let mut out = Outcome::default();
@@ -111,13 +114,45 @@ impl NodeGraphPanel {
             ui.centered_and_justified(|ui| ui.heading(Panel::NodeGraph.empty_heading()));
             return out;
         };
+        let compiled = compiled.and_then(|compiled| compiled.of(shot.id));
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Shot “{}”", shot.name)).strong());
             add_node_menu(ui, types, &mut out);
+            if let Some(compiled) = compiled {
+                run_cost(ui, compiled);
+            }
         });
-        self.view
-            .show(ui, shot, selection.node(), types, settled, &mut out);
+        if let Some(compiled) = compiled {
+            for error in compiled.errors_of_graph(&shot.graph) {
+                ui.colored_label(ERROR, error.to_string());
+            }
+        }
+        let surroundings = Surroundings {
+            selected: selection.node(),
+            types,
+            compiled,
+            settled,
+        };
+        self.view.show(ui, shot, surroundings, &mut out);
         out
+    }
+}
+
+/// The colour of what compile says is wrong.
+pub(crate) const ERROR: Color32 = Color32::from_rgb(0xE5, 0x6B, 0x6B);
+
+/// What a Run of the whole graph would cost, in the panel's header.
+fn run_cost(ui: &mut Ui, compiled: &Compiled) {
+    match compiled.estimated_cost_usd() {
+        Some(usd) => {
+            ui.label(
+                RichText::new(format!("Estimated cost {}", dollars(usd)))
+                    .text_style(egui::TextStyle::Monospace),
+            );
+        }
+        None => {
+            ui.weak("Estimated cost unknown until the graph compiles");
+        }
     }
 }
 

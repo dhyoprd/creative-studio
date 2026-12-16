@@ -20,7 +20,8 @@ use studio_core::{
     Shot, ShotId,
 };
 
-use super::{Edit, Outcome, node_type_buttons, port_color, position_of, type_title};
+use super::{ERROR, Edit, Outcome, node_type_buttons, port_color, position_of, type_title};
+use crate::compiled::{Compiled, dollars};
 use crate::selection::Selection;
 
 /// One Node as the widget draws it: what to write and which ports to show.
@@ -111,18 +112,35 @@ impl Default for NodeGraphView {
     }
 }
 
+/// What the canvas is drawn from, besides the Shot's graph.
+#[derive(Clone, Copy)]
+pub(super) struct Surroundings<'a> {
+    /// The Node the workspace has selected.
+    pub(super) selected: Option<NodeId>,
+    /// Every registered Node type.
+    pub(super) types: &'a [NodeTypeDescriptor],
+    /// What compile last said of this graph, drawn on the Nodes it is about.
+    pub(super) compiled: Option<&'a Compiled>,
+    /// Nothing is in flight, so the canvas may take on the project.
+    pub(super) settled: bool,
+}
+
 impl NodeGraphView {
-    /// Draws `shot`'s Node Graph, in which `selected` is selected, and adds
-    /// what the user asks for to `out`.
+    /// Draws `shot`'s Node Graph in its `surroundings`, and adds what the user
+    /// asks for to `out`.
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
         shot: &Shot,
-        selected: Option<NodeId>,
-        types: &[NodeTypeDescriptor],
-        settled: bool,
+        surroundings: Surroundings<'_>,
         out: &mut Outcome,
     ) {
+        let Surroundings {
+            selected,
+            types,
+            compiled,
+            settled,
+        } = surroundings;
         let graph = &shot.graph;
         // A label that can be selected takes the press that would drag the
         // Node it is the title of.
@@ -153,6 +171,7 @@ impl NodeGraphView {
         let mut viewer = Viewer {
             graph,
             types,
+            compiled,
             selected,
             origin: canvas.min.to_vec2() + egui::vec2(24.0, 24.0),
             clicked: &mut clicked,
@@ -343,6 +362,8 @@ impl NodeGraphView {
 struct Viewer<'a> {
     graph: &'a NodeGraph,
     types: &'a [NodeTypeDescriptor],
+    /// What compile says of the graph, drawn on the Nodes it is about.
+    compiled: Option<&'a Compiled>,
     /// The Node the workspace has selected.
     selected: Option<NodeId>,
     /// Where the canvas puts its origin while it holds no Node, so that the
@@ -453,6 +474,10 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
 
     fn has_body(&mut self, node: &Drawn) -> bool {
         !node.known
+            || self.compiled.is_some_and(|compiled| {
+                compiled.endpoint_of(node.node).is_some()
+                    || !compiled.errors_of(node.node).is_empty()
+            })
             || node.comment.is_some()
             || self
                 .commenting
@@ -471,6 +496,20 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
         let drawn = &snarl[node];
         if !drawn.known {
             ui.weak("This Node type is not registered");
+        }
+        if let Some(compiled) = self.compiled {
+            // A long reason wraps instead of widening the Node.
+            ui.set_max_width(220.0);
+            if let Some(endpoint) = compiled.endpoint_of(drawn.node) {
+                ui.label(&endpoint.id.0);
+                ui.label(
+                    RichText::new(dollars(endpoint.est_cost_usd))
+                        .text_style(egui::TextStyle::Monospace),
+                );
+            }
+            for error in compiled.errors_of(drawn.node) {
+                ui.colored_label(ERROR, error.to_string());
+            }
         }
         if let Some(commenting) = self
             .commenting
