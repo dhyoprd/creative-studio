@@ -13,6 +13,7 @@ use studio_core::api::{Command, Event, Reply, Request};
 use studio_core::{Capability, Engine, Error, NodeTypeDescriptor, ProjectId, Revision, ShotId};
 
 use crate::Panel;
+use crate::assets;
 use crate::client::{Client, Incoming};
 use crate::compiled::Compiled;
 use crate::dialogs::Dialogs;
@@ -69,6 +70,10 @@ enum Intent {
     CloseProject,
     Undo,
     Redo,
+    /// Pick media files to import.
+    ImportFromDialog,
+    /// Import these media files.
+    Import(Vec<PathBuf>),
     Edit(Edit),
     /// Changes to the Node Graph of a Shot, made by one gesture.
     Graph(ShotId, Vec<node_graph::Edit>),
@@ -385,6 +390,12 @@ impl Workspace {
             Intent::CloseProject => self.close_project(),
             Intent::Undo => self.edit(|project| Command::Undo { project }),
             Intent::Redo => self.edit(|project| Command::Redo { project }),
+            Intent::ImportFromDialog => {
+                let start = self.recent.last_folder();
+                let files = self.dialogs.pick_files("Import media", start);
+                self.import(files);
+            }
+            Intent::Import(files) => self.import(files),
             Intent::Edit(edit) => self.edit(|project| edit.command(project)),
             Intent::Graph(shot, edits) => self.edits(
                 edits
@@ -429,6 +440,23 @@ impl Workspace {
             targets,
         };
         self.client.send(Request::new(command));
+    }
+
+    /// Imports each file as an Asset, one request each so that a file that
+    /// can't be imported leaves the others alone.
+    fn import(&mut self, files: Vec<PathBuf>) {
+        if files.is_empty() {
+            return;
+        }
+        if self.open.is_none() {
+            self.notice = Some("Open a project to import media into.".to_owned());
+            return;
+        }
+        self.edits(
+            files
+                .into_iter()
+                .map(|path| move |project| Command::ImportMedia { project, path }),
+        );
     }
 
     fn open_bundle(&mut self, path: PathBuf) {
@@ -590,6 +618,15 @@ impl eframe::App for Workspace {
         self.shortcuts(&ctx, &mut intents);
         egui::Panel::top("bar").show(ui, |ui| self.bar(ui, &mut intents));
         self.status(ui);
+        // Files let go anywhere over the window are media to import.
+        let dropped: Vec<PathBuf> = ctx.input(|input| {
+            (input.raw.dropped_files.iter())
+                .map(|file| file.path().to_owned())
+                .collect()
+        });
+        if !dropped.is_empty() {
+            intents.push(Intent::Import(dropped));
+        }
 
         if let Some(form) = &mut self.new_project {
             match form.show(&ctx, &*self.dialogs) {
@@ -680,6 +717,7 @@ fn action_name(command: &Command) -> &'static str {
         Command::Compile { .. } => "Compiling the Node Graph",
         Command::Run { .. } => "Running the Shot",
         Command::CancelRun { .. } => "Cancelling the Run",
+        Command::ImportMedia { .. } => "Importing the media",
         Command::Undo { .. } => "Undo",
         Command::Redo { .. } => "Redo",
         Command::Snapshot { .. } => "Loading the project",
@@ -733,6 +771,16 @@ impl Behavior<Panel> for Panels<'_> {
                     }
                     self.intents.extend(outcome.select.map(Intent::Select));
                     self.intents.extend(outcome.refused.map(Intent::Refused));
+                } else {
+                    ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
+                }
+            }
+            (Panel::Assets, Some(open)) => {
+                if let Some(project) = open.projection.project() {
+                    let outcome = assets::show(ui, project);
+                    if outcome.import {
+                        self.intents.push(Intent::ImportFromDialog);
+                    }
                 } else {
                     ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
                 }

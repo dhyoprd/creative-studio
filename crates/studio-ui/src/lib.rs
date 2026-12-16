@@ -1,5 +1,6 @@
 //! Presentation: the desktop workspace.
 
+mod assets;
 mod client;
 mod compiled;
 mod dialogs;
