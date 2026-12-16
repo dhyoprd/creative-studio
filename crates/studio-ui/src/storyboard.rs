@@ -126,14 +126,14 @@ struct ShotList {
 
 /// Where everything was drawn this frame, which is what a drop is aimed at.
 #[derive(Debug, Default)]
-struct Layout_ {
+struct Geometry {
     scenes: Vec<(SceneId, Rect)>,
     lists: Vec<ShotList>,
 }
 
 /// Where a drop would put what is dragged.
 #[derive(Debug, PartialEq)]
-enum Drop {
+enum Landing {
     Scene {
         scene: SceneId,
         index: usize,
@@ -147,10 +147,10 @@ enum Drop {
     },
 }
 
-impl Drop {
+impl Landing {
     fn line(&self) -> Rect {
         match self {
-            Drop::Scene { line, .. } | Drop::Shot { line, .. } => *line,
+            Landing::Scene { line, .. } | Landing::Shot { line, .. } => *line,
         }
     }
 }
@@ -167,6 +167,11 @@ pub(crate) struct StoryboardPanel {
 }
 
 impl StoryboardPanel {
+    /// The Script as typed but not yet sent, taken for sending.
+    pub(crate) fn take_script_draft(&mut self) -> Option<String> {
+        self.script.take()
+    }
+
     /// Draws the panel for `project`, in which `selection` is selected.
     pub(crate) fn show(&mut self, ui: &mut Ui, project: &Project, selection: Selection) -> Outcome {
         let mut out = Outcome::default();
@@ -176,7 +181,7 @@ impl StoryboardPanel {
             .show(ui, |ui| {
                 self.script(ui, project, &mut out);
                 ui.add_space(6.0);
-                let mut layout = Layout_::default();
+                let mut layout = Geometry::default();
                 self.scenes(ui, project, selection, &mut out, &mut layout);
                 ui.add_space(6.0);
                 self.unplaced(ui, project, selection, &mut out, &mut layout);
@@ -215,7 +220,7 @@ impl StoryboardPanel {
         project: &Project,
         selection: Selection,
         out: &mut Outcome,
-        layout: &mut Layout_,
+        layout: &mut Geometry,
     ) {
         ui.horizontal(|ui| {
             ui.heading("Scenes");
@@ -294,7 +299,7 @@ impl StoryboardPanel {
         project: &Project,
         selection: Selection,
         out: &mut Outcome,
-        layout: &mut Layout_,
+        layout: &mut Geometry,
     ) {
         let frame = egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -411,7 +416,7 @@ impl StoryboardPanel {
         &mut self,
         ui: &mut Ui,
         project: &Project,
-        layout: &Layout_,
+        layout: &Geometry,
         out: &mut Outcome,
     ) {
         let ctx = ui.ctx().clone();
@@ -438,7 +443,7 @@ impl StoryboardPanel {
 }
 
 /// Where dropping `dragged` at `at` would put it.
-fn aim(dragged: Dragged, at: Pos2, layout: &Layout_) -> Option<Drop> {
+fn aim(dragged: Dragged, at: Pos2, layout: &Geometry) -> Option<Landing> {
     match dragged {
         Dragged::Scene(scene) => {
             let others: Vec<&Rect> = layout
@@ -448,7 +453,7 @@ fn aim(dragged: Dragged, at: Pos2, layout: &Layout_) -> Option<Drop> {
                 .map(|(_, rect)| rect)
                 .collect();
             let (index, line) = slot(&others, at.y, layout_span(layout)?);
-            Some(Drop::Scene { scene, index, line })
+            Some(Landing::Scene { scene, index, line })
         }
         Dragged::Shot(shot) => {
             let list = layout.lists.iter().find(|list| list.area.contains(at))?;
@@ -459,7 +464,7 @@ fn aim(dragged: Dragged, at: Pos2, layout: &Layout_) -> Option<Drop> {
                 .map(|(_, rect)| rect)
                 .collect();
             let (index, line) = slot(&others, at.y, list.area);
-            Some(Drop::Shot {
+            Some(Landing::Shot {
                 shot,
                 scene: list.scene,
                 index,
@@ -487,7 +492,7 @@ fn slot(others: &[&Rect], y: f32, area: Rect) -> (usize, Rect) {
 }
 
 /// The room all Scenes take, for a line to span.
-fn layout_span(layout: &Layout_) -> Option<Rect> {
+fn layout_span(layout: &Geometry) -> Option<Rect> {
     layout
         .scenes
         .iter()
@@ -495,19 +500,19 @@ fn layout_span(layout: &Layout_) -> Option<Rect> {
         .reduce(|a, b| a.union(b))
 }
 
-impl Drop {
+impl Landing {
     /// The edit this drop is, unless it would change nothing.
     fn edit(&self, project: &Project) -> Option<Edit> {
         let storyboard = &project.storyboard;
         match *self {
-            Drop::Scene { scene, index, .. } => {
+            Landing::Scene { scene, index, .. } => {
                 let now = storyboard.scenes.iter().position(|s| s.id == scene)?;
                 (now != index).then_some(Edit::ReorderScene {
                     scene,
                     index: u32::try_from(index).ok()?,
                 })
             }
-            Drop::Shot {
+            Landing::Shot {
                 shot, scene, index, ..
             } => {
                 let list = match scene {

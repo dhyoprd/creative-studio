@@ -4,6 +4,7 @@
 //! the project the engine last reported.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use egui::{Key, KeyboardShortcut, Modifiers, RichText, TextStyle};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, UiResponse};
@@ -20,6 +21,9 @@ use crate::projection::Projection;
 use crate::recent::RecentProjects;
 use crate::selection::Selection;
 use crate::storyboard::{Edit, StoryboardPanel};
+
+/// How long closing the window waits for the engine to say it is done.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 
 /// Where eframe keeps the layout among the user's UI state.
 const LAYOUT: &str = "workspace_layout";
@@ -120,12 +124,30 @@ impl Workspace {
     }
 
     /// Closes the open project through the API and returns once the engine
-    /// has applied everything sent.
+    /// has applied everything sent. A Script still being typed is saved
+    /// first, and a project whose opening is still under way is closed as
+    /// soon as it opens.
     pub fn shutdown(&mut self) {
-        if let Some(open) = self.open.take() {
-            self.client.send(Request::new(Command::CloseProject {
-                project: open.projection.project_id(),
-            }));
+        let draft = self.open.as_mut().and_then(|open| {
+            let typed = open.storyboard.take_script_draft()?;
+            let saved = open.projection.project().map(|project| &project.script);
+            (saved != Some(&typed)).then_some(typed)
+        });
+        if let Some(script) = draft {
+            self.edit(|project| Edit::SetScript(script).command(project));
+        }
+        let deadline = Instant::now() + SHUTDOWN_WAIT;
+        loop {
+            self.close_project();
+            for incoming in self.client.poll() {
+                if let Incoming::Replied(answer) = incoming {
+                    self.replied(answer.request, answer.result);
+                }
+            }
+            if (!self.client.is_busy() && self.open.is_none()) || Instant::now() > deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
         self.client.finish();
     }
@@ -165,6 +187,9 @@ impl Workspace {
                 bundle,
                 revision,
             }) => {
+                // Only one project is open: a second open that was already
+                // under way replaces the first, which is closed.
+                self.close_project();
                 self.recent.opened(&bundle);
                 self.selection = Selection::Nothing;
                 self.open = Some(Open {
@@ -219,15 +244,7 @@ impl Workspace {
                     .open
                     .as_ref()
                     .and_then(|open| open.projection.project())
-                    .and_then(|project| {
-                        let storyboard = &project.storyboard;
-                        storyboard
-                            .scenes
-                            .iter()
-                            .flat_map(|scene| &scene.shots)
-                            .chain(&storyboard.unplaced)
-                            .find(|candidate| candidate.id == *shot)
-                    })
+                    .and_then(|project| project.storyboard.shot(*shot))
                     .map_or_else(
                         || format!("Shot {shot}"),
                         |shot| format!("Shot “{}”", shot.name),
@@ -252,7 +269,7 @@ impl Workspace {
                 self.new_project = Some(NewProject::new(folder));
             }
             Intent::OpenProject => {
-                let start = self.recent.iter().next().and_then(Path::parent);
+                let start = self.recent.last_folder();
                 if let Some(path) = self.dialogs.pick_folder("Open a .studio project", start) {
                     self.open_bundle(path);
                 }

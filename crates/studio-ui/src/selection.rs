@@ -21,12 +21,7 @@ impl Selection {
         let exists = match self {
             Selection::Nothing => true,
             Selection::Scene(scene) => storyboard.scenes.iter().any(|s| s.id == scene),
-            Selection::Shot(shot) => storyboard
-                .scenes
-                .iter()
-                .flat_map(|scene| &scene.shots)
-                .chain(&storyboard.unplaced)
-                .any(|s| s.id == shot),
+            Selection::Shot(shot) => storyboard.shot(shot).is_some(),
         };
         if exists { self } else { Selection::Nothing }
     }

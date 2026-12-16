@@ -514,3 +514,21 @@ fn a_rename_the_engine_refuses_shows_a_message_naming_the_cause() {
     ui.click("Dismiss");
     assert!(!ui.mentions("Renaming the Scene failed"));
 }
+
+#[test]
+fn a_script_still_being_typed_is_saved_when_the_window_closes() {
+    let mut ui = UiHarness::open();
+    let (project, bundle, _) = ui.root.create("Pilot", "A lighthouse.");
+    ui.root.apply_session(Command::CloseProject { project });
+    ui.dialogs.answer(&bundle);
+    ui.menu("File", "Open Project…");
+
+    ui.type_text(Role::MultilineTextInput, " At dusk.");
+    eframe::App::on_exit(ui.harness.state_mut());
+
+    let (reopened, _) = ui.root.open(&bundle).expect("the bundle is closed");
+    assert_eq!(
+        ui.root.snapshot(reopened).project.script,
+        "A lighthouse. At dusk."
+    );
+}

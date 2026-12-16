@@ -6,6 +6,7 @@ mod common;
 use common::TestRoot;
 use common::ui::UiHarness;
 use egui::Role;
+use egui_kittest::kittest::Queryable;
 use studio_core::api::Command;
 
 #[test]
@@ -156,4 +157,49 @@ fn closing_the_window_closes_the_project_and_keeps_every_edit() {
     let (reopened, _) = ui.root.open(&bundle).expect("the bundle is closed");
     let scenes = ui.root.storyboard(reopened).scenes;
     assert_eq!(scenes.len(), 1, "the edit made before closing is saved");
+}
+
+#[test]
+fn opening_another_project_closes_the_first() {
+    let mut ui = UiHarness::open();
+    let mut bundles = Vec::new();
+    for name in ["First", "Second"] {
+        let (project, bundle, _) = ui.root.create(name, "");
+        ui.root.apply_session(Command::CloseProject { project });
+        bundles.push(bundle);
+    }
+
+    for bundle in &bundles {
+        ui.dialogs.answer(bundle);
+        ui.menu("File", "Open Project…");
+    }
+
+    assert_eq!(ui.open_projects(), ["Second"]);
+}
+
+#[test]
+fn a_cancelled_open_dialog_changes_nothing() {
+    let mut ui = UiHarness::open();
+
+    ui.menu("File", "Open Project…");
+
+    assert!(ui.open_projects().is_empty());
+    assert!(ui.has("No project open"));
+    assert_eq!(ui.dialogs.asked(), ["Open a .studio project"]);
+}
+
+#[test]
+fn closing_the_window_while_a_project_is_still_opening_closes_it_too() {
+    let mut ui = UiHarness::open();
+    let (project, bundle, _) = ui.root.create("Pilot", "");
+    ui.root.apply_session(Command::CloseProject { project });
+    ui.dialogs.answer(&bundle);
+    ui.click("File");
+    // The request is out, and the window closes before its reply is shown.
+    ui.harness.get_by_label("Open Project…").click();
+    ui.harness.run_ok();
+
+    eframe::App::on_exit(ui.harness.state_mut());
+
+    assert!(ui.open_projects().is_empty());
 }

@@ -29,6 +29,11 @@ impl RecentProjects {
         self.0.iter().map(PathBuf::as_path)
     }
 
+    /// The folder the newest one is in, where a dialog should start.
+    pub fn last_folder(&self) -> Option<&Path> {
+        self.0.first().and_then(|newest| newest.parent())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
