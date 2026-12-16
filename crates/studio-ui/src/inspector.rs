@@ -1,5 +1,6 @@
 //! The Inspector: the selected Node's params, whether it is an Output Node,
-//! the Endpoint it is pinned to and, for a generation Node, a re-roll. It
+//! the Endpoint it is pinned to and, for a generation Node, a re-roll; and
+//! the selected Shot's Takes, of which it selects one. It
 //! draws what the project holds and hands back what the user asked for as
 //! [`Edit`]s; it sends nothing itself and holds no project data.
 //!
@@ -20,7 +21,8 @@ use crate::compiled::dollars;
 use crate::node_graph::type_title;
 use crate::selection::Selection;
 
-/// A change the user made to the selected Node.
+/// A change the user made to the selected Node, or to the Shot's selected
+/// Take.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Edit {
     /// Sets a param, or without a value returns it to its default.

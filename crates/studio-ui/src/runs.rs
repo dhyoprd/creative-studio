@@ -55,6 +55,8 @@ impl Tracked {
 #[derive(Debug, Default)]
 pub(crate) struct Runs {
     latest: Option<Tracked>,
+    /// A Run was asked for, and the engine has not said it started.
+    starting: bool,
 }
 
 impl Runs {
@@ -63,6 +65,7 @@ impl Runs {
     pub(crate) fn apply(&mut self, event: &Event) {
         match event {
             Event::RunStarted { run, shot, .. } => {
+                self.starting = false;
                 self.latest = Some(Tracked {
                     run: *run,
                     shot: *shot,
@@ -119,6 +122,22 @@ impl Runs {
         }
     }
 
+    /// A Run is on its way to the engine.
+    pub(crate) fn starting(&mut self) {
+        self.starting = true;
+    }
+
+    /// The engine refused the Run that was asked for.
+    pub(crate) fn start_refused(&mut self) {
+        self.starting = false;
+    }
+
+    /// Whether another Run may be asked for: none is under way or on its
+    /// way, so that a double click can't start two.
+    pub(crate) fn is_idle(&self) -> bool {
+        !self.starting && self.active().is_none()
+    }
+
     /// The Run that is under way, if one is.
     pub(crate) fn active(&self) -> Option<RunId> {
         self.latest
@@ -139,6 +158,13 @@ impl Runs {
     pub(crate) fn cancelling(&mut self) {
         if let Some(latest) = self.latest.as_mut().filter(|latest| latest.is_running()) {
             latest.phase = Phase::Running { cancelling: true };
+        }
+    }
+
+    /// The engine refused the cancel: the Run goes on until it says it is over.
+    pub(crate) fn cancel_refused(&mut self) {
+        if let Some(latest) = self.latest.as_mut().filter(|latest| latest.is_running()) {
+            latest.phase = Phase::Running { cancelling: false };
         }
     }
 
@@ -275,6 +301,35 @@ mod tests {
 
         assert!(runs.of(SHOT).is_none(), "it is not about this Shot");
         assert_eq!(runs.of(ShotId(4)).unwrap().node(NodeId(1)), None);
+    }
+
+    #[test]
+    fn a_run_asked_for_blocks_another_until_it_starts_or_is_refused() {
+        let mut runs = Runs::default();
+        assert!(runs.is_idle());
+
+        runs.starting();
+        assert!(!runs.is_idle(), "a second click would start a second Run");
+        runs.start_refused();
+        assert!(runs.is_idle());
+
+        runs.starting();
+        runs.apply(&started(RUN, SHOT));
+        assert!(!runs.is_idle(), "it is under way now");
+        runs.apply(&over(RunOutcome::Succeeded));
+        assert!(runs.is_idle());
+    }
+
+    #[test]
+    fn a_refused_cancel_leaves_the_run_cancellable() {
+        let mut runs = Runs::default();
+        runs.apply(&started(RUN, SHOT));
+        runs.cancelling();
+
+        runs.cancel_refused();
+
+        assert!(!runs.is_cancelling());
+        assert_eq!(runs.active(), Some(RUN));
     }
 
     #[test]

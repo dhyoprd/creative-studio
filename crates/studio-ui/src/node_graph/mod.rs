@@ -16,7 +16,7 @@ use studio_core::{
 
 use crate::Panel;
 use crate::compiled::{Compiled, dollars};
-use crate::runs::{Phase, Runs, Tracked};
+use crate::runs::{Phase, Runs};
 use crate::selection::Selection;
 use view::{NodeGraphView, Surroundings};
 
@@ -148,7 +148,7 @@ impl NodeGraphPanel {
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Shot “{}”", shot.name)).strong());
             add_node_menu(ui, types, &mut out);
-            run_controls(ui, runs, run, selection.node(), &mut out);
+            run_controls(ui, runs, shot.id, selection.node(), &mut out);
             if let Some(compiled) = compiled {
                 run_cost(ui, compiled);
             }
@@ -178,11 +178,11 @@ pub(crate) const ERROR: Color32 = Color32::from_rgb(0xE5, 0x6B, 0x6B);
 fn run_controls(
     ui: &mut Ui,
     runs: &Runs,
-    run: Option<&Tracked>,
+    shot: ShotId,
     selected: Option<NodeId>,
     out: &mut Outcome,
 ) {
-    let idle = runs.active().is_none();
+    let idle = runs.is_idle();
     if ui.add_enabled(idle, egui::Button::new("Run")).clicked() {
         out.run = Some(RunAction::Whole);
     }
@@ -195,14 +195,14 @@ fn run_controls(
     {
         out.run = Some(RunAction::Targets(vec![node]));
     }
-    let cancellable = !idle && !runs.is_cancelling();
+    let cancellable = runs.active().is_some() && !runs.is_cancelling();
     if ui
         .add_enabled(cancellable, egui::Button::new("Cancel"))
         .clicked()
     {
         out.run = Some(RunAction::Cancel);
     }
-    if let Some(run) = run {
+    if let Some(run) = runs.of(shot) {
         let (text, colour) = match run.phase() {
             Phase::Running { cancelling: false } => ("Running", None),
             Phase::Running { cancelling: true } => ("Cancelling", None),
@@ -215,6 +215,9 @@ fn run_controls(
             Some(colour) => text.color(colour),
             None => text,
         });
+    } else if runs.active().is_some() {
+        // The buttons are off, and this Shot has no Run to say why.
+        ui.weak("Another Shot is running");
     }
 }
 

@@ -72,7 +72,8 @@ enum Intent {
     Edit(Edit),
     /// Changes to the Node Graph of a Shot, made by one gesture.
     Graph(ShotId, Vec<node_graph::Edit>),
-    /// Changes to a Node of a Shot, made in the Inspector.
+    /// Changes made in the Inspector to a Node of a Shot, or to which Take of
+    /// the Shot is selected.
     Inspect(ShotId, Vec<inspector::Edit>),
     /// A Run of a Shot, or of some of its Nodes, or the cancel of the one
     /// under way.
@@ -312,6 +313,18 @@ impl Workspace {
             if let Some(open) = &mut self.open {
                 open.projection.fetch_failed();
             }
+        } else if let Command::Run { .. } = request.command {
+            if let Some(open) = &mut self.open {
+                open.runs.start_refused();
+            }
+        } else if let Command::CancelRun { .. } = request.command {
+            if let Some(open) = &mut self.open {
+                open.runs.cancel_refused();
+            }
+            // A Run that ended before the cancel arrived needs no telling.
+            if matches!(error, Error::RunNotRunning { .. }) {
+                return;
+            }
         } else if let Command::OpenProject { path } = &request.command
             && matches!(error, Error::NotAProject { .. })
         {
@@ -396,24 +409,24 @@ impl Workspace {
         let Some(open) = &mut self.open else { return };
         let project = open.projection.project_id();
         self.notice = None;
-        let command = match action {
-            RunAction::Whole => Command::Run {
-                project,
-                shot,
-                targets: None,
-            },
-            RunAction::Targets(nodes) => Command::Run {
-                project,
-                shot,
-                targets: Some(nodes),
-            },
+        let targets = match action {
+            RunAction::Whole => None,
+            RunAction::Targets(nodes) => Some(nodes),
             RunAction::Cancel => {
                 let Some(run) = open.runs.active() else {
                     return;
                 };
                 open.runs.cancelling();
-                Command::CancelRun { project, run }
+                self.client
+                    .send(Request::new(Command::CancelRun { project, run }));
+                return;
             }
+        };
+        open.runs.starting();
+        let command = Command::Run {
+            project,
+            shot,
+            targets,
         };
         self.client.send(Request::new(command));
     }
