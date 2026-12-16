@@ -142,7 +142,7 @@ pub(crate) enum Change {
 }
 
 /// What a change has to tell its client.
-pub(crate) enum NewId {
+pub(crate) enum Report {
     Scene(SceneId),
     Shot(ShotId),
     Node(NodeId),
@@ -193,13 +193,13 @@ impl Change {
     }
 
     /// The edit that makes this change, taking any new id from `state`.
-    pub(crate) fn into_edit(self, state: &mut State) -> Result<(Edit, Option<NewId>), Error> {
+    pub(crate) fn into_edit(self, state: &mut State) -> Result<(Edit, Option<Report>), Error> {
         Ok(match self {
             Change::SetScript(script) => (Edit::SetScript(script), None),
             Change::CreateScene { name, index } => {
                 let id = state.next_ids.scene();
                 let scene = Scene::new(id, name);
-                (Edit::InsertScene { scene, index }, Some(NewId::Scene(id)))
+                (Edit::InsertScene { scene, index }, Some(Report::Scene(id)))
             }
             Change::RenameScene { scene, name } => (Edit::RenameScene { scene, name }, None),
             Change::ReorderScene { scene, index } => (Edit::ReorderScene { scene, index }, None),
@@ -207,7 +207,7 @@ impl Change {
             Change::CreateShot { name, slot } => {
                 let id = state.next_ids.shot();
                 let shot = Shot::new(id, name);
-                (Edit::InsertShot { shot, slot }, Some(NewId::Shot(id)))
+                (Edit::InsertShot { shot, slot }, Some(Report::Shot(id)))
             }
             Change::RenameShot { shot, name } => (Edit::RenameShot { shot, name }, None),
             Change::MoveShot { shot, to } => (Edit::MoveShot { shot, to }, None),
@@ -233,7 +233,7 @@ impl Change {
                     index: None,
                     detached: Vec::new(),
                 };
-                (edit, Some(NewId::Node(id)))
+                (edit, Some(Report::Node(id)))
             }
             Change::RemoveNode { shot, node } => (Edit::RemoveNode { shot, node }, None),
             Change::Connect { shot, connection } => (
@@ -314,7 +314,7 @@ impl Change {
                 };
                 (
                     Edit::InsertTrack { track, index: None },
-                    Some(NewId::Track(id)),
+                    Some(Report::Track(id)),
                 )
             }
             Change::PlaceClip {
@@ -332,7 +332,7 @@ impl Change {
                     in_point,
                     out_point,
                 };
-                (Edit::InsertClip { track, clip }, Some(NewId::Clip(id)))
+                (Edit::InsertClip { track, clip }, Some(Report::Clip(id)))
             }
             Change::MoveClip { clip, track, start } => {
                 let (on, clip) = placed(state, clip)?;
@@ -405,7 +405,7 @@ impl Change {
                         placed.push(id);
                     }
                 }
-                (Edit::All(edits), Some(NewId::Seeded { placed, skipped }))
+                (Edit::All(edits), Some(Report::Seeded { placed, skipped }))
             }
             Change::ImportMedia(Ingested { name, blob, spec }) => {
                 let id = state.next_ids.asset();
@@ -415,7 +415,7 @@ impl Change {
                     blob,
                     spec,
                 };
-                (Edit::InsertAsset { asset }, Some(NewId::Asset(id)))
+                (Edit::InsertAsset { asset }, Some(Report::Asset(id)))
             }
             Change::SelectTake { shot, take } => (
                 Edit::SelectTake {
@@ -453,7 +453,7 @@ impl Change {
                     assets,
                     select: Some(id),
                 };
-                (edit, Some(NewId::Take(id)))
+                (edit, Some(Report::Take(id)))
             }
         })
     }

@@ -8,6 +8,8 @@ mod draw;
 mod gesture;
 mod snap;
 
+pub(crate) use draw::source_name;
+
 use egui::containers::scroll_area::{DragScroll, ScrollSource};
 use egui::{CursorIcon, Id, Rect, Response, Sense, Ui, WidgetInfo, pos2, vec2};
 use studio_core::api::Command;
@@ -162,6 +164,7 @@ impl TimelinePanel {
     /// Draws the panel for `project`, in which `selection` is selected.
     pub(crate) fn show(&mut self, ui: &mut Ui, project: &Project, selection: Selection) -> Outcome {
         let mut out = Outcome::default();
+        let panel = ui.max_rect();
         self.toolbar(ui, project, selection, &mut out);
         ui.separator();
         if project.timeline.tracks.is_empty() {
@@ -180,7 +183,7 @@ impl TimelinePanel {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     names(ui, project);
-                    self.lanes(ui, project, selection, &mut out);
+                    self.lanes(ui, project, selection, panel, &mut out);
                 });
             });
         out
@@ -202,11 +205,7 @@ impl TimelinePanel {
                 self.zoom(ZOOM_STEP, self.playhead_in_view());
             }
             ui.separator();
-            let selected = match selection {
-                Selection::Clip(clip) => project.timeline.clip(clip).map(|(_, clip)| clip),
-                _ => None,
-            };
-            if let Some(clip) = selected {
+            if let Some(clip) = selection.clip_in(project) {
                 pin_button(ui, project, clip, out);
                 if ui.button("Remove Clip").clicked() {
                     out.edits.push(Edit::Remove(clip.id));
@@ -242,7 +241,14 @@ impl TimelinePanel {
     }
 
     /// The ruler and the lanes, scrolled together.
-    fn lanes(&mut self, ui: &mut Ui, project: &Project, selection: Selection, out: &mut Outcome) {
+    fn lanes(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        selection: Selection,
+        panel: Rect,
+        out: &mut Outcome,
+    ) {
         let tracks = &project.timeline.tracks;
         let last = tracks
             .iter()
@@ -302,7 +308,7 @@ impl TimelinePanel {
                     self.clip(ui, drawn, clip, *lane, out);
                 }
             }
-            self.dragging(ui, drawn, &lanes, out);
+            self.dragging(ui, drawn, &lanes, panel, out);
             draw::playhead(ui, scale.x(self.playhead), area.top(), area.bottom());
         });
         self.offset = shown.state.clamped_offset().x;
@@ -428,8 +434,15 @@ impl TimelinePanel {
     }
 
     /// Follows the drag under way: draws where it would leave the Clip, and
-    /// on release asks for that.
-    fn dragging(&mut self, ui: &mut Ui, drawn: Drawn<'_>, lanes: &[Lane], out: &mut Outcome) {
+    /// on release asks for that. Outside `panel` it would leave it as it is.
+    fn dragging(
+        &mut self,
+        ui: &mut Ui,
+        drawn: Drawn<'_>,
+        lanes: &[Lane],
+        panel: Rect,
+        out: &mut Outcome,
+    ) {
         let Drawn { project, scale, .. } = drawn;
         let Some(drag) = self.drag else { return };
         let (released, down, at) = ui.input(|i| {
@@ -444,7 +457,12 @@ impl TimelinePanel {
             self.drag = None;
             return;
         }
-        let Some(at) = at else { return };
+        let Some(at) = at.filter(|&at| panel.contains(at)) else {
+            if released {
+                self.drag = None;
+            }
+            return;
+        };
         let lane = lanes
             .iter()
             .find(|lane| lane.area.y_range().contains(at.y))
@@ -467,10 +485,18 @@ fn lane_id(ui: &Ui, track: TrackId) -> Id {
     ui.scope_id().with(("lane", track))
 }
 
-/// The name of each Track, counted from the bottom one up.
+/// What a Track is called: its kind, numbered among those of that kind from
+/// the bottom one up.
 fn track_name(project: &Project, track: TrackId) -> String {
-    let number = project.timeline.tracks.iter().position(|t| t.id == track);
-    format!("Video {}", number.map_or(0, |at| at + 1))
+    let tracks = &project.timeline.tracks;
+    let Some(at) = tracks.iter().position(|t| t.id == track) else {
+        return format!("Track {track}");
+    };
+    let kind = tracks[at].kind;
+    let number = tracks[..=at].iter().filter(|t| t.kind == kind).count();
+    match kind {
+        TrackKind::Video => format!("Video {number}"),
+    }
 }
 
 /// The column naming the Tracks, which doesn't scroll sideways.

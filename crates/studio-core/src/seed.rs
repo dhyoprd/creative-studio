@@ -77,7 +77,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edit::{Change, Edit, NewId};
+    use crate::edit::{Change, Edit, Report};
     use crate::model::State;
     use crate::storyboard::{Scene, SceneId, Shot};
     use crate::timeline::tests::{project, r, still, take, video};
@@ -110,7 +110,7 @@ mod tests {
         let (edit, reply) = change.into_edit(state).unwrap();
         let inverse = edit.apply(&mut state.project).unwrap();
         match reply {
-            Some(NewId::Seeded { placed, skipped }) => (placed, skipped, inverse),
+            Some(Report::Seeded { placed, skipped }) => (placed, skipped, inverse),
             _ => panic!("seeding says what it placed"),
         }
     }

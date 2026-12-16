@@ -1,7 +1,7 @@
 //! The one selection the whole workspace shares. It is UI state, not project
 //! data: it never goes through the API and undo never reverts it.
 
-use studio_core::{ClipId, NodeId, Project, SceneId, ShotId};
+use studio_core::{Clip, ClipId, NodeId, Project, SceneId, ShotId};
 
 /// What is selected. Later panels select other things; each is one more
 /// variant, and every panel reads this same value.
@@ -26,6 +26,14 @@ impl Selection {
         match self {
             Selection::Shot(shot) | Selection::Node { shot, .. } => Some(shot),
             Selection::Nothing | Selection::Scene(_) | Selection::Clip(_) => None,
+        }
+    }
+
+    /// The selected Clip as `project` holds it, if one is.
+    pub(crate) fn clip_in(self, project: &Project) -> Option<&Clip> {
+        match self {
+            Selection::Clip(clip) => project.timeline.clip(clip).map(|(_, clip)| clip),
+            _ => None,
         }
     }
 

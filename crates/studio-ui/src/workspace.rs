@@ -744,9 +744,9 @@ impl eframe::App for Workspace {
 /// that did needs no telling: its Clips are there to see.
 fn seeded(project: Option<&Project>, placed: &[ClipId], skipped: &[ShotId]) -> Option<String> {
     if skipped.is_empty() {
-        return placed.is_empty().then(|| {
-            "Nothing to seed: every Shot in a Scene is on the Timeline already.".to_owned()
-        });
+        return placed
+            .is_empty()
+            .then(|| "Nothing to seed: no Shot in a Scene is waiting to be placed.".to_owned());
     }
     let names: Vec<String> = skipped
         .iter()

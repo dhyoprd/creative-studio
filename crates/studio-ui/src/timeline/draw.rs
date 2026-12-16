@@ -100,28 +100,38 @@ pub(super) struct Caption {
     pub(super) short_at: Option<Rational>,
 }
 
+/// The name of the Shot or Asset a Clip places.
+pub(crate) fn source_name(project: &Project, source: &ClipSource) -> String {
+    match *source {
+        ClipSource::Shot { shot, .. } => project
+            .storyboard
+            .shot(shot)
+            .map_or_else(|| format!("Shot {shot}"), |shot| shot.name.clone()),
+        ClipSource::Asset { asset } => project
+            .assets
+            .iter()
+            .find(|a| a.id == asset)
+            .map_or_else(|| format!("Asset {asset}"), |a| a.name.clone()),
+    }
+}
+
 pub(super) fn caption(project: &Project, clip: &Clip) -> Caption {
-    let (name, detail) = match clip.source {
+    let detail = match clip.source {
         ClipSource::Shot { shot, pinned_take } => {
-            let found = project.storyboard.shot(shot);
-            let name = found.map_or_else(|| format!("Shot {shot}"), |shot| shot.name.clone());
-            let take = pinned_take.or(found.and_then(|shot| shot.selected_take));
+            let selected = project.storyboard.shot(shot).and_then(|s| s.selected_take);
+            let take = pinned_take.or(selected);
             let take = take.map_or_else(|| "No Take".to_owned(), |take| format!("Take {take}"));
             let pinned = if pinned_take.is_some() {
                 " · Pinned"
             } else {
                 ""
             };
-            (name, format!("{take}{pinned}"))
+            format!("{take}{pinned}")
         }
-        ClipSource::Asset { asset } => {
-            let found = project.assets.iter().find(|a| a.id == asset);
-            let name = found.map_or_else(|| format!("Asset {asset}"), |a| a.name.clone());
-            (name, "Asset".to_owned())
-        }
+        ClipSource::Asset { .. } => "Asset".to_owned(),
     };
     Caption {
-        name,
+        name: source_name(project, &clip.source),
         detail,
         short_at: project.shown_end(clip).filter(|&at| Some(at) != clip.end()),
     }

@@ -46,29 +46,44 @@ pub(super) struct Pointer {
     pub(super) reach: f64,
 }
 
+/// The frames, the playhead and every Clip's edges, but for those of the
+/// Clip being dragged.
+fn snapping(project: &Project, pointer: &Pointer, dragged: Option<ClipId>) -> Snapping {
+    let edges = project
+        .timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .filter(|clip| Some(clip.id) != dragged)
+        .flat_map(|clip| [Some(clip.start), clip.end(), project.shown_end(clip)])
+        .flatten();
+    Snapping {
+        rate: project.edit_rate,
+        targets: std::iter::once(pointer.playhead).chain(edges).collect(),
+        reach: pointer.reach,
+    }
+}
+
 impl Drag {
     pub(super) fn plan(&self, project: &Project, pointer: Pointer) -> Option<Planned> {
         let (track, clip) = project.timeline.clip(self.clip)?;
         let mut clip = clip.clone();
         let end = clip.end()?;
-        // Where the held part was, which it may go back to.
+        // Where the held part was.
         let held = match self.grip {
             Grip::Body | Grip::Head => clip.start,
             Grip::Tail => end,
         };
-        let others = project
-            .timeline
-            .tracks
-            .iter()
-            .flat_map(|track| &track.clips)
-            .filter(|other| other.id != self.clip)
-            .flat_map(|other| [Some(other.start), other.end(), project.shown_end(other)])
-            .flatten();
-        let snapping = Snapping {
-            rate: project.edit_rate,
-            targets: [pointer.playhead, held].into_iter().chain(others).collect(),
-            reach: pointer.reach,
+        let onto = match self.grip {
+            Grip::Body => pointer.lane.unwrap_or(track),
+            Grip::Head | Grip::Tail => track,
         };
+        let mut snapping = snapping(project, &pointer, Some(self.clip));
+        // On its way to another Track, a Clip catches on the time it had. On
+        // its own it doesn't, or a move of a frame or two would fall back.
+        if onto != track {
+            snapping.targets.push(held);
+        }
         let at = seconds(held) + (pointer.at - self.grabbed);
         let edge = match self.grip {
             Grip::Body => {
@@ -88,11 +103,11 @@ impl Drag {
                 Some(edge)
             }
         };
-        let track = match self.grip {
-            Grip::Body => pointer.lane.unwrap_or(track),
-            Grip::Head | Grip::Tail => track,
-        };
-        Some(Planned { track, clip, edge })
+        Some(Planned {
+            track: onto,
+            clip,
+            edge,
+        })
     }
 }
 
@@ -122,8 +137,8 @@ impl Planned {
     }
 }
 
-/// The command that places all of `source` on `track`, dropped at `at`
-/// seconds: snapped like a moved Clip.
+/// The command that places all of `source` on `track`, dropped under the
+/// pointer: snapped like a moved Clip.
 pub(super) fn place(
     project: &Project,
     track: TrackId,
@@ -131,22 +146,11 @@ pub(super) fn place(
     pointer: Pointer,
 ) -> Option<Edit> {
     let out_point = project.whole_length(&source);
-    let edges = project
-        .timeline
-        .tracks
-        .iter()
-        .flat_map(|track| &track.clips)
-        .flat_map(|clip| [Some(clip.start), clip.end(), project.shown_end(clip)])
-        .flatten();
-    let snapping = Snapping {
-        rate: project.edit_rate,
-        targets: std::iter::once(pointer.playhead).chain(edges).collect(),
-        reach: pointer.reach,
-    };
+    let start = snapping(project, &pointer, None).start(pointer.at, out_point)?;
     Some(Edit::Place {
         track,
         source,
-        start: snapping.start(pointer.at, out_point)?,
+        start,
         out_point,
     })
 }

@@ -249,7 +249,8 @@ fn dragging_an_edge_trims_the_clip_where_it_starts() {
     let mut ui = two_clips();
 
     let tail = clip_rect(&ui, 2).right_center() - vec2(2.0, 0.0);
-    drag_by(&mut ui, tail, -16.0);
+    // 4¼ frames' worth, landing on the fourth.
+    drag_by(&mut ui, tail, -17.0);
     let head = clip_rect(&ui, 1).left_center() + vec2(2.0, 0.0);
     drag_by(&mut ui, head, 16.0);
 
@@ -263,6 +264,63 @@ fn dragging_an_edge_trims_the_clip_where_it_starts() {
         (first.start, first.in_point, first.out_point),
         (r(0, 1), r(1, 6), r(1, 2))
     );
+}
+
+#[test]
+fn a_drag_of_one_frame_moves_the_clip_one_frame() {
+    let mut ui = two_clips();
+
+    let from = clip_rect(&ui, 2).center();
+    drag_by(&mut ui, from, ZOOM / 24.0);
+
+    assert_eq!(clip(&ui, 2).start, r(49, 24));
+}
+
+#[test]
+fn a_clip_let_go_outside_the_timeline_stays_where_it_was() {
+    let mut ui = two_clips();
+    let (before, revision) = (timeline(&ui), ui.engine_project().1.revision);
+
+    let from = clip_rect(&ui, 2).center();
+    let elsewhere = ui.rect("Inspector").center() + vec2(0.0, 150.0);
+    ui.drag_between(from, elsewhere);
+
+    assert_eq!(timeline(&ui), before);
+    assert_eq!(ui.engine_project().1.revision, revision);
+}
+
+#[test]
+fn a_trimmed_edge_near_the_playhead_lands_on_it() {
+    let mut ui = two_clips();
+    let ruler = ui.rect("Timeline ruler");
+    ui.click_at(pos2(ruler.left() + 2.25 * ZOOM, ruler.center().y));
+
+    let tail = clip_rect(&ui, 2).right_center() - vec2(2.0, 0.0);
+    drag_by(&mut ui, tail, -0.25 * ZOOM + 5.0);
+
+    assert_eq!(clip(&ui, 2).out_point, r(1, 4));
+}
+
+#[test]
+fn a_trimmed_edge_near_another_clips_edge_lands_on_it() {
+    let mut ui = two_clips();
+
+    // Clip 1's end, taken up to where Clip 2 starts.
+    let tail = clip_rect(&ui, 1).right_center() - vec2(2.0, 0.0);
+    drag_by(&mut ui, tail, 1.5 * ZOOM - 5.0);
+
+    assert_eq!(clip(&ui, 1).out_point, r(2, 1));
+}
+
+#[test]
+fn seeding_with_nothing_to_place_says_so_and_changes_nothing() {
+    let mut ui = open_project(|_, _| {});
+    let revision = ui.engine_project().1.revision;
+
+    ui.click("Seed Timeline");
+
+    assert!(ui.mentions("Nothing to seed: no Shot in a Scene is waiting"));
+    assert_eq!(ui.engine_project().1.revision, revision);
 }
 
 #[test]
