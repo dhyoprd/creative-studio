@@ -86,7 +86,9 @@ fn it_has_nothing_to_edit_until_a_node_is_selected() {
     assert!(ui.has("Nothing selected"));
 
     ui.click("Lighthouse");
-    assert!(ui.has("Nothing selected"), "a Shot has no params");
+    assert!(!ui.has("Nothing selected"), "a Shot has Takes to show");
+    assert!(ui.has("Takes"));
+    assert!(!ui.has("Prompt (Node 1)"), "a Shot has no params");
 
     select_node(&mut ui, "Prompt #1");
     assert!(!ui.has("Nothing selected"));

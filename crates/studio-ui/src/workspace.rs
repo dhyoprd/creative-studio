@@ -20,9 +20,10 @@ use crate::fonts;
 use crate::inspector::{self, Endpoints, InspectorPanel};
 use crate::layout::{Layout, Preset};
 use crate::new_project::{Filled, NewProject};
-use crate::node_graph::{self, NodeGraphPanel};
+use crate::node_graph::{self, NodeGraphPanel, RunAction, Shown};
 use crate::projection::Projection;
 use crate::recent::RecentProjects;
+use crate::runs::Runs;
 use crate::selection::Selection;
 use crate::storyboard::{Edit, StoryboardPanel};
 
@@ -56,6 +57,8 @@ struct Open {
     /// The Shot and revision compile was last asked about, so that it is
     /// asked once for each state of the graph.
     compile_asked: Option<(ShotId, Revision)>,
+    /// How the latest Run of the project went.
+    runs: Runs,
 }
 
 /// What the user asked the workspace to do this frame.
@@ -71,6 +74,9 @@ enum Intent {
     Graph(ShotId, Vec<node_graph::Edit>),
     /// Changes to a Node of a Shot, made in the Inspector.
     Inspect(ShotId, Vec<inspector::Edit>),
+    /// A Run of a Shot, or of some of its Nodes, or the cancel of the one
+    /// under way.
+    Run(ShotId, RunAction),
     Select(Selection),
     /// Something the user tried that never needed to reach the engine.
     Refused(String),
@@ -232,6 +238,7 @@ impl Workspace {
         if let Some(revision) = event.revision() {
             open.projection.changed(revision);
         }
+        open.runs.apply(event);
     }
 
     fn replied(&mut self, request: Request, result: Result<Reply, Error>) {
@@ -253,6 +260,7 @@ impl Workspace {
                     inspector: InspectorPanel::default(),
                     compiled: None,
                     compile_asked: None,
+                    runs: Runs::default(),
                 });
             }
             Ok(Reply::Snapshot { snapshot }) => {
@@ -375,10 +383,39 @@ impl Workspace {
                     .into_iter()
                     .map(|edit| move |project| edit.command(project, shot)),
             ),
+            Intent::Run(shot, action) => self.run(shot, action),
             Intent::Select(selection) => self.selection = selection,
             Intent::Refused(reason) => self.notice = Some(reason),
         }
         ctx.request_repaint();
+    }
+
+    /// Starts a Run of `shot`, or asks for the one under way to be cancelled.
+    /// Neither changes the project, so neither expects a revision.
+    fn run(&mut self, shot: ShotId, action: RunAction) {
+        let Some(open) = &mut self.open else { return };
+        let project = open.projection.project_id();
+        self.notice = None;
+        let command = match action {
+            RunAction::Whole => Command::Run {
+                project,
+                shot,
+                targets: None,
+            },
+            RunAction::Targets(nodes) => Command::Run {
+                project,
+                shot,
+                targets: Some(nodes),
+            },
+            RunAction::Cancel => {
+                let Some(run) = open.runs.active() else {
+                    return;
+                };
+                open.runs.cancelling();
+                Command::CancelRun { project, run }
+            }
+        };
+        self.client.send(Request::new(command));
     }
 
     fn open_bundle(&mut self, path: PathBuf) {
@@ -628,6 +665,8 @@ fn action_name(command: &Command) -> &'static str {
         Command::ListNodeTypes => "Listing the Node types",
         Command::ListEndpoints { .. } => "Listing the Endpoints",
         Command::Compile { .. } => "Compiling the Node Graph",
+        Command::Run { .. } => "Running the Shot",
+        Command::CancelRun { .. } => "Cancelling the Run",
         Command::Undo { .. } => "Undo",
         Command::Redo { .. } => "Redo",
         Command::Snapshot { .. } => "Loading the project",
@@ -663,18 +702,21 @@ impl Behavior<Panel> for Panels<'_> {
             (Panel::Storyboard, None) => self.no_project(ui),
             (Panel::NodeGraph, Some(open)) => {
                 if let Some(project) = open.projection.project() {
-                    let outcome = open.node_graph.show(
-                        ui,
-                        project,
-                        self.selection,
-                        self.node_types,
-                        open.compiled.as_ref(),
-                        self.settled,
-                    );
+                    let shown = Shown {
+                        types: self.node_types,
+                        compiled: open.compiled.as_ref(),
+                        runs: &open.runs,
+                        settled: self.settled,
+                    };
+                    let outcome = open.node_graph.show(ui, project, self.selection, shown);
                     if let Some(shot) = self.selection.shot()
                         && !outcome.edits.is_empty()
                     {
                         self.intents.push(Intent::Graph(shot, outcome.edits));
+                    }
+                    if let Some(shot) = self.selection.shot() {
+                        self.intents
+                            .extend(outcome.run.map(|action| Intent::Run(shot, action)));
                     }
                     self.intents.extend(outcome.select.map(Intent::Select));
                     self.intents.extend(outcome.refused.map(Intent::Refused));

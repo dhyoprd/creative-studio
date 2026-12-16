@@ -8,7 +8,7 @@
 mod view;
 
 use egui::{Color32, RichText, Ui};
-use studio_core::api::Command;
+use studio_core::api::{Command, RunOutcome};
 use studio_core::{
     EditorPosition, NodeEditor, NodeId, NodeTypeDescriptor, NodeTypeId, PortRef, PortType, Project,
     ProjectId, ShotId,
@@ -16,6 +16,7 @@ use studio_core::{
 
 use crate::Panel;
 use crate::compiled::{Compiled, dollars};
+use crate::runs::{Phase, Runs, Tracked};
 use crate::selection::Selection;
 use view::{NodeGraphView, Surroundings};
 
@@ -75,12 +76,39 @@ impl Edit {
     }
 }
 
+/// What the user asked of a Run of the Shot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RunAction {
+    /// Run the whole graph.
+    Whole,
+    /// Run only these Nodes and the Nodes that feed them.
+    Targets(Vec<NodeId>),
+    /// Cancel the Run under way.
+    Cancel,
+}
+
+/// What the panel is drawn from, besides the selected Shot itself.
+#[derive(Clone, Copy)]
+pub(crate) struct Shown<'a> {
+    /// The registered Node types, which the add-Node menu lists.
+    pub(crate) types: &'a [NodeTypeDescriptor],
+    /// What compile last said of a Shot's graph, drawn over the Nodes it is
+    /// about.
+    pub(crate) compiled: Option<&'a Compiled>,
+    /// How the latest Run went, drawn on the Nodes it ran.
+    pub(crate) runs: &'a Runs,
+    /// Nothing is in flight, so the canvas may take on whatever the project
+    /// now holds.
+    pub(crate) settled: bool,
+}
+
 /// What one frame of the panel asks for.
 #[derive(Debug, Default)]
 pub(crate) struct Outcome {
     /// Changes to the Shot's Node Graph, in the order the user made them.
     pub(crate) edits: Vec<Edit>,
     pub(crate) select: Option<Selection>,
+    pub(crate) run: Option<RunAction>,
     /// Why something the user tried was refused before it was ever sent.
     pub(crate) refused: Option<String>,
 }
@@ -93,19 +121,20 @@ pub(crate) struct NodeGraphPanel {
 
 impl NodeGraphPanel {
     /// Draws the panel for the selected Shot of `project`, in which
-    /// `selection` is selected. `types` are the registered Node types, which
-    /// the add-Node menu lists. `settled` says nothing is in flight, so the
-    /// canvas may take on whatever the project now holds. `compiled` is what
-    /// compile last said of a Shot's graph, drawn over the Nodes it is about.
+    /// `selection` is selected.
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
         project: &Project,
         selection: Selection,
-        types: &[NodeTypeDescriptor],
-        compiled: Option<&Compiled>,
-        settled: bool,
+        shown: Shown<'_>,
     ) -> Outcome {
+        let Shown {
+            types,
+            compiled,
+            runs,
+            settled,
+        } = shown;
         let mut out = Outcome::default();
         let Some(shot) = selection
             .shot()
@@ -115,9 +144,11 @@ impl NodeGraphPanel {
             return out;
         };
         let compiled = compiled.and_then(|compiled| compiled.of(shot.id));
+        let run = runs.of(shot.id);
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Shot “{}”", shot.name)).strong());
             add_node_menu(ui, types, &mut out);
+            run_controls(ui, runs, run, selection.node(), &mut out);
             if let Some(compiled) = compiled {
                 run_cost(ui, compiled);
             }
@@ -131,6 +162,7 @@ impl NodeGraphPanel {
             selected: selection.node(),
             types,
             compiled,
+            run,
             settled,
         };
         self.view.show(ui, shot, surroundings, &mut out);
@@ -140,6 +172,51 @@ impl NodeGraphPanel {
 
 /// The colour of what compile says is wrong.
 pub(crate) const ERROR: Color32 = Color32::from_rgb(0xE5, 0x6B, 0x6B);
+
+/// The buttons that Run the Shot, Run only the selected Node and cancel, and
+/// how the latest Run of this Shot is going.
+fn run_controls(
+    ui: &mut Ui,
+    runs: &Runs,
+    run: Option<&Tracked>,
+    selected: Option<NodeId>,
+    out: &mut Outcome,
+) {
+    let idle = runs.active().is_none();
+    if ui.add_enabled(idle, egui::Button::new("Run")).clicked() {
+        out.run = Some(RunAction::Whole);
+    }
+    let only = ui.add_enabled(
+        idle && selected.is_some(),
+        egui::Button::new("Run selected"),
+    );
+    if only.clicked()
+        && let Some(node) = selected
+    {
+        out.run = Some(RunAction::Targets(vec![node]));
+    }
+    let cancellable = !idle && !runs.is_cancelling();
+    if ui
+        .add_enabled(cancellable, egui::Button::new("Cancel"))
+        .clicked()
+    {
+        out.run = Some(RunAction::Cancel);
+    }
+    if let Some(run) = run {
+        let (text, colour) = match run.phase() {
+            Phase::Running { cancelling: false } => ("Running", None),
+            Phase::Running { cancelling: true } => ("Cancelling", None),
+            Phase::Over(RunOutcome::Succeeded) => ("Run succeeded", None),
+            Phase::Over(RunOutcome::Failed { .. }) => ("Run failed", Some(ERROR)),
+            Phase::Over(RunOutcome::Cancelled) => ("Run cancelled", None),
+        };
+        let text = RichText::new(text);
+        ui.label(match colour {
+            Some(colour) => text.color(colour),
+            None => text,
+        });
+    }
+}
 
 /// What a Run of the whole graph would cost, in the panel's header.
 fn run_cost(ui: &mut Ui, compiled: &Compiled) {

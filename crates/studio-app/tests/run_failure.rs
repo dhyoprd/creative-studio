@@ -5,64 +5,21 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use common::shot::{Shot, outcomes, submitted, until_finished, yielded};
+use common::shot::{
+    Shot, VIDEO_NAME, outcomes, root_with_video_name, submitted, until_finished, yielded,
+};
 use common::{TestRoot, blob, files_under};
 use studio_core::api::{Command, Event, NodeOutcome, Reply, RunOutcome};
-use studio_core::{
-    CostClass, Error, ExecCtx, ExecError, Executor, NodeTypeDescriptor, NodeTypeId, NodeVersion,
-    PortDecl, PortType, RunId, TakeId, Value, Values,
-};
+use studio_core::{Error, RunId, TakeId};
 use studio_ml::test_provider::FAIL_MARKER;
 
 const EXECUTED: NodeOutcome = NodeOutcome::Executed;
 const MEMORY_HIT: NodeOutcome = NodeOutcome::MemoryHit;
 const DISK_HIT: NodeOutcome = NodeOutcome::DiskHit;
 const SKIPPED: NodeOutcome = NodeOutcome::Skipped;
-
-/// A Node type that takes video, which no M1 Node type does, so the
-/// Text-to-video Node can have a descendant.
-const VIDEO_NAME: &str = "video_name";
-
-/// Puts the blob hash of its video on its `text` output.
-struct VideoName;
-
-impl Executor for VideoName {
-    fn execute(&self, _: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError> {
-        let video = inputs
-            .get("video")
-            .and_then(Value::as_media)
-            .ok_or_else(|| ExecError::failed("no video"))?;
-        let name = Value::Text(video.blob.to_hex());
-        Ok(Values::from([("text".to_owned(), name)]))
-    }
-}
-
-/// The test composition root, with [`VIDEO_NAME`] registered beside the M1
-/// Node types.
-fn root_with_video_name() -> TestRoot {
-    TestRoot::with_services(|services| {
-        let mut node_types = studio_app::nodes::node_types();
-        node_types
-            .register(
-                NodeTypeDescriptor {
-                    id: NodeTypeId::new(VIDEO_NAME),
-                    version: NodeVersion::Native(1),
-                    inputs: vec![PortDecl::new("video", PortType::Video)],
-                    outputs: vec![PortDecl::new("text", PortType::Text)],
-                    params: BTreeMap::new(),
-                    cost: CostClass::Cheap,
-                    capability: None,
-                },
-                Arc::new(VideoName),
-            )
-            .unwrap();
-        services.node_types = Arc::new(node_types);
-    })
-}
 
 #[test]
 fn a_failed_node_skips_its_descendants_while_independent_branches_run_and_cache() {
