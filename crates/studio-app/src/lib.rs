@@ -18,15 +18,26 @@ pub use config::{AppConfig, DEFAULT_PORT, Launch, Mode, ServerConfig};
 use std::sync::Arc;
 
 use studio_media::{Decoding, Reader, Writer};
-use studio_render::{HeadlessPreviews, Renderer};
+use studio_render::{Renderer, TextureRegistry};
 
 use studio_core::{Engine, MediaReader, MediaWriter, ProviderRegistry, Services, Workers};
 
 /// Builds the engine's `Services` from engine implementations of the core
 /// traits: the M1 Node types, every Provider `studio-ml` offers,
 /// `studio-media`'s reader and writer, and the session host that Exports
-/// through them and `studio-render`'s compositor.
+/// through them and `studio-render`'s compositor. Previews go to a texture
+/// registry of its own; a window that shows them needs the registry, so it
+/// builds the `Services` with [`build_services_with`].
 pub fn build_services(config: &AppConfig) -> std::io::Result<Services> {
+    build_services_with(config, Arc::new(TextureRegistry::new()))
+}
+
+/// [`build_services`] with previews going to `previews`, `studio-render`'s
+/// texture registry, which a viewport in this process draws from (ADR-0011).
+pub fn build_services_with(
+    config: &AppConfig,
+    previews: Arc<TextureRegistry>,
+) -> std::io::Result<Services> {
     std::fs::create_dir_all(&config.cache_dir)?;
     // M1 decodes in software only (ADR-0013).
     let media_reader: Arc<dyn MediaReader> = Arc::new(Reader::new(Decoding::Software));
@@ -45,7 +56,7 @@ pub fn build_services(config: &AppConfig) -> std::io::Result<Services> {
         media_reader,
         media_writer,
         session_host,
-        previews: Arc::new(HeadlessPreviews::new()),
+        previews,
         workers: Workers::default(),
     })
 }
@@ -54,4 +65,9 @@ pub fn build_services(config: &AppConfig) -> std::io::Result<Services> {
 /// Command/Event API over them.
 pub fn compose(config: &AppConfig) -> std::io::Result<Engine> {
     Ok(Engine::new(build_services(config)?))
+}
+
+/// [`compose`] with previews going to `previews`.
+pub fn compose_with(config: &AppConfig, previews: Arc<TextureRegistry>) -> std::io::Result<Engine> {
+    Ok(Engine::new(build_services_with(config, previews)?))
 }

@@ -4,7 +4,9 @@
 
 use std::path::Path;
 
-use studio_core::{Frame, MediaError, MediaSink, MediaWriter, Rational, VideoEncoding};
+use studio_core::{
+    Frame, MediaError, MediaSink, MediaWriter, PixelFormat, Rational, VideoEncoding,
+};
 
 use crate::libav::{self, Encoder};
 
@@ -37,6 +39,11 @@ impl MediaWriter for Writer {
                 "a {}x{} frame has no pixels",
                 encoding.width, encoding.height
             )));
+        }
+        if encoding.format == PixelFormat::P010 {
+            return Err(MediaError::Unsupported {
+                reason: "10-bit P010 frames cannot be encoded yet".to_owned(),
+            });
         }
         let frame_time = (encoding.frame_rate > Rational::ZERO)
             .then(|| encoding.frame_rate.recip())

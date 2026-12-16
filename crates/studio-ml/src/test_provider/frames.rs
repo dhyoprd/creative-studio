@@ -209,6 +209,11 @@ pub fn read_stamp(frame: &Frame) -> Option<Stamp> {
 fn brightness(frame: &Frame, x: usize, y: usize) -> u8 {
     let w = frame.width as usize;
     match frame.format {
+        PixelFormat::P010 => {
+            // The 10-bit luma's top eight bits are the high byte.
+            let luma = i32::from(frame.data[(y * w + x) * 2 + 1]);
+            ((luma - 16).clamp(0, 219) * 255 / 219) as u8
+        }
         PixelFormat::Nv12 => {
             let luma = i32::from(frame.data[y * w + x]);
             ((luma - 16).clamp(0, 219) * 255 / 219) as u8

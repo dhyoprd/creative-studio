@@ -73,7 +73,7 @@ pub struct ImageSpec {
 }
 
 /// The pixel layout a consumer asks a reader for (ADR-0015: the consumer
-/// chooses). Every layout is 8 bits per sample, rows tightly packed.
+/// chooses). Rows are tightly packed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PixelFormat {
     /// R, G, B, A per pixel.
@@ -83,6 +83,10 @@ pub enum PixelFormat {
     /// A full-size luma plane, then one half-size plane of interleaved U, V
     /// samples, limited range, in the YUV matrix [`ColorMeta`] names.
     Nv12,
+    /// [`PixelFormat::Nv12`]'s planes at 16 bits per sample, little-endian,
+    /// the 10-bit value in the high bits. What hardware decoders give for
+    /// 10-bit video; `studio-media` does not read or write it yet.
+    P010,
 }
 
 /// The YUV matrix that relates a frame's luma and chroma to RGB.
@@ -108,10 +112,10 @@ pub enum ColorRange {
 /// compositor converts them correctly (ADR-0015).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ColorMeta {
-    /// For NV12, the matrix its samples are in. For RGB layouts, the matrix
+    /// For NV12 and P010, the matrix its samples are in. For RGB layouts, the matrix
     /// the source was converted from.
     pub matrix: YuvMatrix,
-    /// [`ColorRange::Limited`] for NV12, [`ColorRange::Full`] for RGB.
+    /// [`ColorRange::Limited`] for NV12 and P010, [`ColorRange::Full`] for RGB.
     pub range: ColorRange,
 }
 
@@ -123,6 +127,7 @@ impl PixelFormat {
             PixelFormat::Rgba8 => w * h * 4,
             PixelFormat::Rgb8 => w * h * 3,
             PixelFormat::Nv12 => w * h + 2 * w.div_ceil(2) * h.div_ceil(2),
+            PixelFormat::P010 => 2 * (w * h + 2 * w.div_ceil(2) * h.div_ceil(2)),
         }
     }
 }

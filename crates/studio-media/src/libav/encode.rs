@@ -36,7 +36,7 @@ fn recipe(codec: VideoCodec, format: PixelFormat) -> Recipe {
             encoder: "ffv1",
             muxer: "matroska",
             pixel_format: match format {
-                PixelFormat::Nv12 => AV_PIX_FMT_YUV420P,
+                PixelFormat::Nv12 | PixelFormat::P010 => AV_PIX_FMT_YUV420P,
                 // FFV1's 8-bit RGB is packed; every target is little-endian.
                 PixelFormat::Rgb8 => AV_PIX_FMT_BGR0,
                 PixelFormat::Rgba8 => AV_PIX_FMT_BGRA,
@@ -67,7 +67,7 @@ fn recipe(codec: VideoCodec, format: PixelFormat) -> Recipe {
 /// libav's layout for packed Frames of `format`.
 fn input_format(format: PixelFormat) -> sys::AVPixelFormat {
     match format {
-        PixelFormat::Nv12 => sys::AVPixelFormat::AV_PIX_FMT_NV12,
+        PixelFormat::Nv12 | PixelFormat::P010 => sys::AVPixelFormat::AV_PIX_FMT_NV12,
         PixelFormat::Rgb8 => sys::AVPixelFormat::AV_PIX_FMT_RGB24,
         PixelFormat::Rgba8 => sys::AVPixelFormat::AV_PIX_FMT_RGBA,
     }
@@ -341,7 +341,7 @@ impl Encoder {
         assert_eq!(data.len(), self.input.frame_len(w as u32, h as u32));
         let base = data.as_ptr();
         let (planes, strides): ([*const u8; 4], [c_int; 4]) = match self.input {
-            PixelFormat::Nv12 => (
+            PixelFormat::Nv12 | PixelFormat::P010 => (
                 // SAFETY: the chroma plane starts right after w * h luma bytes.
                 [base, unsafe { base.add(w * h) }, ptr::null(), ptr::null()],
                 [self.width, 2 * ((self.width + 1) / 2), 0, 0],

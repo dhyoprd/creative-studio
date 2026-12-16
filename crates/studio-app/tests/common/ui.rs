@@ -96,6 +96,7 @@ impl<'a> UiHarness<'a> {
     pub fn restored_in(root: TestRoot, storage: Option<&'a MemoryStorage>) -> UiHarness<'a> {
         let dialogs = ScriptedDialogs::default();
         let engine = root.engine.clone();
+        let previews = root.previews.clone();
         let gpu = shared_device().expect("a GPU device; CI has a software one");
         let renderer = WgpuTestRenderer::from_setup(desktop::wgpu_setup(gpu.clone()));
         let mut harness = Harness::builder()
@@ -105,7 +106,7 @@ impl<'a> UiHarness<'a> {
                 let state = cc.wgpu_render_state.as_ref().expect("a wgpu renderer");
                 assert_eq!(state.device, gpu.device, "egui made its own device");
                 cc.storage = storage.map(|storage| storage as &dyn eframe::Storage);
-                Workspace::new(cc, engine, Box::new(dialogs.clone()))
+                Workspace::new(cc, engine, previews, Box::new(dialogs.clone()))
             });
         harness.run();
         let mut ui = UiHarness {

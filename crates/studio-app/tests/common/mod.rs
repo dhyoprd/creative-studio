@@ -12,6 +12,7 @@ pub mod ui;
 pub mod wire;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use studio_app::AppConfig;
 use studio_core::api::{Command, Reply, Request};
@@ -19,10 +20,13 @@ use studio_core::{
     AssetId, EditRate, Engine, Error, Format, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId,
     Revision, RunId, SceneId, Services, ShotId, Storyboard,
 };
+use studio_render::TextureRegistry;
 use tempfile::TempDir;
 
 pub struct TestRoot {
     pub engine: Engine,
+    /// Where the engine's previews go, as the desktop's window draws them.
+    pub previews: Arc<TextureRegistry>,
     bundles: TempDir,
     cache: TempDir,
 }
@@ -58,9 +62,11 @@ impl TestRoot {
     fn composed(bundles: TempDir, cache: TempDir, configure: impl FnOnce(&mut AppConfig)) -> Self {
         let mut config = AppConfig::new(cache.path().join("cache"));
         configure(&mut config);
-        let engine = studio_app::compose(&config).expect("compose");
+        let previews = Arc::new(TextureRegistry::new());
+        let engine = studio_app::compose_with(&config, previews.clone()).expect("compose");
         Self {
             engine,
+            previews,
             bundles,
             cache,
         }
@@ -72,10 +78,13 @@ impl TestRoot {
         let bundles = tempfile::tempdir().expect("temporary bundle directory");
         let cache = tempfile::tempdir().expect("temporary cache directory");
         let config = AppConfig::new(cache.path().join("cache"));
-        let mut services = studio_app::build_services(&config).expect("services");
+        let previews = Arc::new(TextureRegistry::new());
+        let mut services =
+            studio_app::build_services_with(&config, previews.clone()).expect("services");
         adjust(&mut services);
         Self {
             engine: Engine::new(services),
+            previews,
             bundles,
             cache,
         }

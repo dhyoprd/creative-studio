@@ -12,15 +12,15 @@ use studio_core::{
 
 use crate::renderer::{Gpu, GpuBuffer, RenderError};
 
-const CANVAS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) const CANVAS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The compute shader's `workgroup_size`.
 const WORKGROUP: u32 = 64;
 
 /// The two passes: a layer onto the canvas, and the canvas to NV12.
 pub(crate) struct Pipelines {
-    draw: wgpu::RenderPipeline,
+    pub(crate) draw: wgpu::RenderPipeline,
     nv12: wgpu::ComputePipeline,
-    bilinear: wgpu::Sampler,
+    pub(crate) bilinear: wgpu::Sampler,
 }
 
 impl Pipelines {
@@ -201,102 +201,119 @@ impl Compositor {
 
     /// Uploads `frame`'s planes, and says where on the canvas it goes.
     fn prepare(&self, frame: &Frame) -> Result<(wgpu::BindGroup, [f32; 4]), RenderError> {
-        let unsupported = |reason: String| Err(RenderError::Unsupported { reason });
-        let (width, height) = (frame.width, frame.height);
-        if frame.format != PixelFormat::Nv12 {
-            return unsupported(format!("it takes NV12 frames, not {:?}", frame.format));
-        }
-        if frame.data.len() != PixelFormat::Nv12.frame_len(width, height) {
-            return unsupported(format!("a {width}x{height} frame is missing samples"));
-        }
-        check_size(&self.gpu, width, height)?;
-        let luma_len = width as usize * height as usize;
-        let (luma, chroma) = frame.data.split_at(luma_len);
-        let luma = self.plane(luma, wgpu::TextureFormat::R8Unorm, width, height, width);
-        let chroma_width = width.div_ceil(2);
-        let chroma = self.plane(
-            chroma,
-            wgpu::TextureFormat::Rg8Unorm,
-            chroma_width,
-            height.div_ceil(2),
-            2 * chroma_width,
-        );
-        let source = self.uniform(&source_colour(frame).map(f32::to_le_bytes));
-        let bindings = self
-            .gpu
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("layer"),
-                layout: &self.gpu.pipelines.draw.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&luma),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&chroma),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&self.gpu.pipelines.bilinear),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: source.as_entire_binding(),
-                    },
-                ],
-            });
-        Ok((bindings, fitted((width, height), (self.width, self.height))))
-    }
-
-    /// A texture holding one plane of tightly packed rows.
-    fn plane(
-        &self,
-        data: &[u8],
-        format: wgpu::TextureFormat,
-        width: u32,
-        height: u32,
-        bytes_per_row: u32,
-    ) -> wgpu::TextureView {
-        let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("plane"),
-            size: extent(width, height),
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        self.gpu.queue.write_texture(
-            texture.as_image_copy(),
-            data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bytes_per_row),
-                rows_per_image: None,
-            },
-            extent(width, height),
-        );
-        texture.create_view(&Default::default())
+        let bindings = nv12_layer(&self.gpu, frame)?;
+        let at = fitted((frame.width, frame.height), (self.width, self.height));
+        Ok((bindings, at))
     }
 
     /// A uniform buffer holding these words.
     fn uniform(&self, words: &[[u8; 4]]) -> wgpu::Buffer {
-        let data = words.as_flattened();
-        let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("uniform"),
-            size: data.len() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.gpu.queue.write_buffer(&buffer, 0, data);
-        buffer
+        uniform(&self.gpu, words)
     }
 }
 
-fn extent(width: u32, height: u32) -> wgpu::Extent3d {
+/// What the `draw` pipeline binds to draw `frame`, an NV12 Frame of any
+/// size: its planes uploaded, and how to take them to RGB.
+pub(crate) fn nv12_layer(gpu: &Gpu, frame: &Frame) -> Result<wgpu::BindGroup, RenderError> {
+    let unsupported = |reason: String| Err(RenderError::Unsupported { reason });
+    let (width, height) = (frame.width, frame.height);
+    if frame.format != PixelFormat::Nv12 {
+        return unsupported(format!("it takes NV12 frames, not {:?}", frame.format));
+    }
+    if frame.data.len() != PixelFormat::Nv12.frame_len(width, height) {
+        return unsupported(format!("a {width}x{height} frame is missing samples"));
+    }
+    check_size(gpu, width, height)?;
+    let luma_len = width as usize * height as usize;
+    let (luma, chroma) = frame.data.split_at(luma_len);
+    let luma = plane(
+        gpu,
+        luma,
+        wgpu::TextureFormat::R8Unorm,
+        width,
+        height,
+        width,
+    );
+    let chroma_width = width.div_ceil(2);
+    let chroma = plane(
+        gpu,
+        chroma,
+        wgpu::TextureFormat::Rg8Unorm,
+        chroma_width,
+        height.div_ceil(2),
+        2 * chroma_width,
+    );
+    let source = uniform(gpu, &source_colour(frame).map(f32::to_le_bytes));
+    Ok(gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("layer"),
+        layout: &gpu.pipelines.draw.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&luma),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&chroma),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&gpu.pipelines.bilinear),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: source.as_entire_binding(),
+            },
+        ],
+    }))
+}
+
+/// A texture holding one plane of tightly packed rows.
+pub(crate) fn plane(
+    gpu: &Gpu,
+    data: &[u8],
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+    bytes_per_row: u32,
+) -> wgpu::TextureView {
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("plane"),
+        size: extent(width, height),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    gpu.queue.write_texture(
+        texture.as_image_copy(),
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(bytes_per_row),
+            rows_per_image: None,
+        },
+        extent(width, height),
+    );
+    texture.create_view(&Default::default())
+}
+
+/// A uniform buffer holding these words.
+fn uniform(gpu: &Gpu, words: &[[u8; 4]]) -> wgpu::Buffer {
+    let data = words.as_flattened();
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("uniform"),
+        size: data.len() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    gpu.queue.write_buffer(&buffer, 0, data);
+    buffer
+}
+
+pub(crate) fn extent(width: u32, height: u32) -> wgpu::Extent3d {
     wgpu::Extent3d {
         width,
         height,
@@ -304,7 +321,7 @@ fn extent(width: u32, height: u32) -> wgpu::Extent3d {
     }
 }
 
-fn check_size(gpu: &Gpu, width: u32, height: u32) -> Result<(), RenderError> {
+pub(crate) fn check_size(gpu: &Gpu, width: u32, height: u32) -> Result<(), RenderError> {
     let max = gpu.device.limits().max_texture_dimension_2d;
     if width > max || height > max {
         return Err(RenderError::Unsupported {
@@ -340,7 +357,7 @@ fn source_colour(frame: &Frame) -> [f32; 8] {
 
 /// The largest rectangle of `source`'s shape centred in `canvas`, as x, y,
 /// width and height in whole pixels.
-fn fitted(source: (u32, u32), canvas: (u32, u32)) -> [f32; 4] {
+pub(crate) fn fitted(source: (u32, u32), canvas: (u32, u32)) -> [f32; 4] {
     let (sw, sh) = (u64::from(source.0), u64::from(source.1));
     let (cw, ch) = (u64::from(canvas.0), u64::from(canvas.1));
     let (width, height) = if sw * ch > sh * cw {

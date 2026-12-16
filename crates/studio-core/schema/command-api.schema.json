@@ -1629,6 +1629,40 @@
           "type": "object"
         },
         {
+          "description": "A Node previewed the first Frame it made (ADR-0018). `stream` names\nwhere the engine that owns the pixels shows them; the event carries\nnone (ADR-0011).",
+          "properties": {
+            "event": {
+              "const": "preview",
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "pts": {
+              "$ref": "#/$defs/Rational",
+              "description": "When the previewed Frame starts showing, in seconds."
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            },
+            "stream": {
+              "$ref": "#/$defs/FrameStreamId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "run",
+            "node",
+            "stream",
+            "pts"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Run is over. A Run that completed its Output Nodes yielded\n`take`. A new Take, or selecting the one that already held the same\nresult, is applied as its own change before this event.",
           "properties": {
             "event": {
@@ -1878,6 +1912,12 @@
         "height"
       ],
       "type": "object"
+    },
+    "FrameStreamId": {
+      "description": "A stream of preview Frames within an engine session.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
     },
     "ImageSpec": {
       "description": "A still image: one frame, shown at every time.",

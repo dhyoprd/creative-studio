@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupExisting};
 use studio_core::Engine;
-use studio_render::{RenderError, SharedDevice, shared_device_for};
+use studio_render::{RenderError, SharedDevice, TextureRegistry, shared_device_for};
 use studio_ui::{NativeDialogs, Workspace};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -40,9 +40,9 @@ pub enum DesktopError {
     NeverOpened,
 }
 
-/// Opens the workspace as a client of `engine`, and returns once its window
-/// is closed.
-pub fn run(engine: Engine) -> Result<(), DesktopError> {
+/// Opens the workspace as a client of `engine`, showing the previews the
+/// engine sends to `previews`, and returns once its window is closed.
+pub fn run(engine: Engine, previews: Arc<TextureRegistry>) -> Result<(), DesktopError> {
     let mut event_loop = EventLoop::<eframe::UserEvent>::with_user_event().build()?;
     let gpu = device_for_a_window(&mut event_loop)?;
     let options = eframe::NativeOptions {
@@ -66,6 +66,7 @@ pub fn run(engine: Engine) -> Result<(), DesktopError> {
             Ok(Box::new(Workspace::new(
                 cc,
                 engine,
+                previews,
                 Box::new(NativeDialogs),
             )))
         }),

@@ -3,9 +3,11 @@
 //! JSON-RPC 2.0 on WebSocket until interrupted.
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use studio_app::headless::Server;
 use studio_app::{Launch, Mode, ServerConfig, desktop};
+use studio_render::TextureRegistry;
 
 fn main() -> ExitCode {
     let launch = match Launch::from_args(std::env::args_os().skip(1)) {
@@ -17,7 +19,8 @@ fn main() -> ExitCode {
     };
     start_logging(&launch.mode);
     log_libav();
-    let engine = match studio_app::compose(&launch.app) {
+    let previews = Arc::new(TextureRegistry::new());
+    let engine = match studio_app::compose_with(&launch.app, previews.clone()) {
         Ok(engine) => engine,
         Err(error) => {
             eprintln!(
@@ -29,7 +32,7 @@ fn main() -> ExitCode {
     };
     let ran = match &launch.mode {
         Mode::Headless(server) => serve(engine.clone(), server).map_err(|error| error.to_string()),
-        Mode::Desktop => desktop::run(engine.clone()).map_err(|error| error.to_string()),
+        Mode::Desktop => desktop::run(engine.clone(), previews).map_err(|error| error.to_string()),
     };
     engine.shutdown();
     match ran {

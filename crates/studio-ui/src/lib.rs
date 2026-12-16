@@ -13,6 +13,7 @@ mod projection;
 mod recent;
 mod selection;
 mod storyboard;
+mod viewport;
 mod workspace;
 
 pub use client::{Answer, Client, Incoming};

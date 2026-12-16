@@ -17,6 +17,7 @@ use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::JobId;
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
+use crate::preview::FrameStreamId;
 use crate::providers::{Capability, EndpointDescriptor, EndpointId};
 use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
@@ -514,6 +515,17 @@ pub enum Event {
         node: NodeId,
         outcome: NodeOutcome,
     },
+    /// A Node previewed the first Frame it made (ADR-0018). `stream` names
+    /// where the engine that owns the pixels shows them; the event carries
+    /// none (ADR-0011).
+    Preview {
+        project: ProjectId,
+        run: RunId,
+        node: NodeId,
+        stream: FrameStreamId,
+        /// When the previewed Frame starts showing, in seconds.
+        pts: Rational,
+    },
     /// The Run is over. A Run that completed its Output Nodes yielded
     /// `take`. A new Take, or selecting the one that already held the same
     /// result, is applied as its own change before this event.
@@ -547,6 +559,7 @@ impl Event {
             | Event::RunStarted { project, .. }
             | Event::JobSubmitted { project, .. }
             | Event::NodeProgress { project, .. }
+            | Event::Preview { project, .. }
             | Event::NodeFinished { project, .. }
             | Event::RunFinished { project, .. }
             | Event::ExportProgress { project, .. }

@@ -13,6 +13,8 @@ use crate::blobs::BlobStore;
 use crate::compile::CacheKey;
 use crate::exec::{ExecError, Supervisor, Values};
 use crate::jobs::JobId;
+use crate::preview::FrameStreamId;
+use crate::time::Rational;
 
 /// How a Node's execution ended.
 pub(crate) type NodeResult = Result<(NodeOutcome, Values), ExecError>;
@@ -23,6 +25,8 @@ pub(crate) enum Update {
     Submitted(JobId),
     /// Its Job is this far through, from 0 to 1.
     Progress(f32),
+    /// It previewed a Frame, on this stream, which starts at this time.
+    Previewed(FrameStreamId, Rational),
     /// It ended. The media of its outputs are in `blobs`.
     Landed {
         result: NodeResult,
@@ -217,6 +221,12 @@ impl Supervisor for Execution {
     fn progress(&self, progress: f32) {
         for listener in &self.audience().listeners {
             (listener.tell)(Update::Progress(progress));
+        }
+    }
+
+    fn previewed(&self, stream: FrameStreamId, pts: Rational) {
+        for listener in &self.audience().listeners {
+            (listener.tell)(Update::Previewed(stream, pts));
         }
     }
 }

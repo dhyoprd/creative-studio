@@ -1,10 +1,16 @@
 //! Previews (ADR-0011): pixels stay with the engine that owns them, and
 //! events carry only a [`FrameStreamId`].
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use crate::media::Frame;
 
 /// A stream of preview Frames within an engine session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
 pub struct FrameStreamId(pub u64);
 
 /// Where preview Frames go. `studio-render` implements it (ADR-0018).
