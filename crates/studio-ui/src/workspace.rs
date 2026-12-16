@@ -452,6 +452,11 @@ impl Workspace {
             self.notice = Some("Open a project to import media into.".to_owned());
             return;
         }
+        if self.revision().is_none() {
+            // Nothing has been shown yet, so `edits` would drop them unsaid.
+            self.notice = Some("The project is still loading; import the media again.".to_owned());
+            return;
+        }
         self.edits(
             files
                 .into_iter()
