@@ -109,6 +109,10 @@ _Avoid_: workflow, pipeline, Scene Graph
 One operation in a Node Graph.
 _Avoid_: operator, step, task
 
+**Node editor metadata**:
+What a Node carries for the editor alone: its position, whether it is collapsed, and an optional comment. It is stored with the Node and changed through one undoable command, but it never reaches a cache key, the compile result or the estimated cost.
+_Avoid_: layout, UI state
+
 **Output Node**:
 A Node marked as producing a Shot's or Cue's deliverable media; its outputs become Assets when a Run yields a Take.
 _Avoid_: sink, final node
