@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use egui::{RichText, TextEdit, Ui};
 use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
+use studio_core::api::NodeOutcome;
 use studio_core::{
     EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodeTypeDescriptor, PortRef, PortType,
     Shot, ShotId,
@@ -22,6 +23,7 @@ use studio_core::{
 
 use super::{ERROR, Edit, Outcome, node_type_buttons, port_color, position_of, type_title};
 use crate::compiled::{Compiled, dollars};
+use crate::runs::{NodeState, Tracked};
 use crate::selection::Selection;
 
 /// One Node as the widget draws it: what to write and which ports to show.
@@ -121,6 +123,8 @@ pub(super) struct Surroundings<'a> {
     pub(super) types: &'a [NodeTypeDescriptor],
     /// What compile last said of this graph, drawn on the Nodes it is about.
     pub(super) compiled: Option<&'a Compiled>,
+    /// How the latest Run of this Shot went, drawn on the Nodes it ran.
+    pub(super) run: Option<&'a Tracked>,
     /// Nothing is in flight, so the canvas may take on the project.
     pub(super) settled: bool,
 }
@@ -139,6 +143,7 @@ impl NodeGraphView {
             selected,
             types,
             compiled,
+            run,
             settled,
         } = surroundings;
         let graph = &shot.graph;
@@ -172,6 +177,7 @@ impl NodeGraphView {
             graph,
             types,
             compiled,
+            run,
             selected,
             origin: canvas.min.to_vec2() + egui::vec2(24.0, 24.0),
             clicked: &mut clicked,
@@ -364,6 +370,8 @@ struct Viewer<'a> {
     types: &'a [NodeTypeDescriptor],
     /// What compile says of the graph, drawn on the Nodes it is about.
     compiled: Option<&'a Compiled>,
+    /// How the latest Run of this Shot went, drawn on the Nodes it ran.
+    run: Option<&'a Tracked>,
     /// The Node the workspace has selected.
     selected: Option<NodeId>,
     /// Where the canvas puts its origin while it holds no Node, so that the
@@ -478,6 +486,7 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
                 compiled.endpoint_of(node.node).is_some()
                     || !compiled.errors_of(node.node).is_empty()
             })
+            || self.run.is_some_and(|run| run.node(node.node).is_some())
             || node.comment.is_some()
             || self
                 .commenting
@@ -510,6 +519,10 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
             for error in compiled.errors_of(drawn.node) {
                 ui.colored_label(ERROR, error.to_string());
             }
+        }
+        if let Some(state) = self.run.and_then(|run| run.node(drawn.node)) {
+            ui.set_max_width(220.0);
+            run_state(ui, state);
         }
         if let Some(commenting) = self
             .commenting
@@ -650,6 +663,39 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
         }
     }
 }
+
+/// What a Run says of a Node: how far along it is, or how it ended.
+fn run_state(ui: &mut Ui, state: &NodeState) {
+    match state {
+        NodeState::Progress(progress) => {
+            ui.label(
+                RichText::new(format!("{}%", (progress * 100.0).round()))
+                    .text_style(egui::TextStyle::Monospace),
+            );
+        }
+        NodeState::Done(NodeOutcome::Executed) => {
+            ui.colored_label(EXECUTED, "Executed");
+        }
+        NodeState::Done(NodeOutcome::MemoryHit) => {
+            ui.colored_label(CACHED, "Cache hit (memory)");
+        }
+        NodeState::Done(NodeOutcome::DiskHit) => {
+            ui.colored_label(CACHED, "Cache hit (disk)");
+        }
+        NodeState::Done(NodeOutcome::Failed { reason }) => {
+            ui.colored_label(ERROR, "Failed");
+            // A long reason wraps instead of widening the Node.
+            ui.colored_label(ERROR, reason);
+        }
+        NodeState::Done(NodeOutcome::Skipped) => {
+            ui.weak("Skipped");
+        }
+    }
+}
+
+/// The colour of a Node that ran, and of one whose outputs were reused.
+const EXECUTED: egui::Color32 = egui::Color32::from_rgb(0x5B, 0xBE, 0x6B);
+const CACHED: egui::Color32 = egui::Color32::from_rgb(0x3F, 0xC1, 0xC0);
 
 /// The request that removes the wire from `from` to `to`.
 fn disconnection(snarl: &Snarl<Drawn>, from: OutPinId, to: InPinId) -> Option<Edit> {
