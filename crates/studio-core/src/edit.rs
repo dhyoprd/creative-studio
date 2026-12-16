@@ -12,6 +12,7 @@ use crate::model::{Project, Revision, State};
 use crate::node_types::NodeTypeId;
 use crate::providers::EndpointId;
 use crate::run::TakeMedia;
+use crate::seed::{SeededClip, Seeding};
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Slot};
 use crate::take::{Take, TakeId, TakeOutput};
 use crate::time::Rational;
@@ -120,6 +121,11 @@ pub(crate) enum Change {
         clip: ClipId,
         take: Option<TakeId>,
     },
+    /// Places the selected Take of every Storyboard Shot not yet on the
+    /// Timeline, on `track` or the first video Track.
+    SeedTimeline {
+        track: Option<TrackId>,
+    },
     /// Adds media already ingested into the bundle's blobs as an Asset.
     ImportMedia(Ingested),
     SelectTake {
@@ -135,7 +141,7 @@ pub(crate) enum Change {
     },
 }
 
-/// An id a change handed out.
+/// What a change has to tell its client.
 pub(crate) enum NewId {
     Scene(SceneId),
     Shot(ShotId),
@@ -144,6 +150,11 @@ pub(crate) enum NewId {
     Take(TakeId),
     Track(TrackId),
     Clip(ClipId),
+    /// What seeding the Timeline placed, and which Shots it skipped.
+    Seeded {
+        placed: Vec<ClipId>,
+        skipped: Vec<ShotId>,
+    },
 }
 
 impl Change {
@@ -174,6 +185,7 @@ impl Change {
             Change::TrimClip { .. } => Mutation::TrimClip,
             Change::RemoveClip { .. } => Mutation::RemoveClip,
             Change::PinClip { .. } => Mutation::PinClip,
+            Change::SeedTimeline { .. } => Mutation::SeedTimeline,
             Change::ImportMedia(_) => Mutation::ImportMedia,
             Change::SelectTake { .. } => Mutation::SelectTake,
             Change::AddTake { .. } => Mutation::AddTake,
@@ -351,6 +363,49 @@ impl Change {
                 };
                 *pinned_take = take;
                 (Edit::ReplaceClip { track, clip }, None)
+            }
+            Change::SeedTimeline { track } => {
+                let Seeding {
+                    track,
+                    clips,
+                    skipped,
+                } = state.project.seeding(track)?;
+                let mut edits = Vec::new();
+                let mut placed = Vec::new();
+                if !clips.is_empty() {
+                    let track = track.unwrap_or_else(|| {
+                        let track = Track {
+                            id: state.next_ids.track(),
+                            kind: TrackKind::Video,
+                            clips: Vec::new(),
+                        };
+                        let id = track.id;
+                        edits.push(Edit::InsertTrack { track, index: None });
+                        id
+                    });
+                    for SeededClip {
+                        shot,
+                        start,
+                        out_point,
+                    } in clips
+                    {
+                        let id = state.next_ids.clip();
+                        let source = ClipSource::Shot {
+                            shot,
+                            pinned_take: None,
+                        };
+                        let clip = Clip {
+                            id,
+                            source,
+                            start,
+                            in_point: Rational::ZERO,
+                            out_point,
+                        };
+                        edits.push(Edit::InsertClip { track, clip });
+                        placed.push(id);
+                    }
+                }
+                (Edit::All(edits), Some(NewId::Seeded { placed, skipped }))
             }
             Change::ImportMedia(Ingested { name, blob, spec }) => {
                 let id = state.next_ids.asset();
@@ -552,15 +607,33 @@ pub(crate) enum Edit {
         take: TakeId,
         select: Option<TakeId>,
     },
+    /// Several edits made as one, in order: all of them or none.
+    All(Vec<Edit>),
 }
 
 impl Edit {
+    /// Whether applying it would change nothing at all.
+    pub(crate) fn changes_nothing(&self) -> bool {
+        matches!(self, Edit::All(edits) if edits.iter().all(Edit::changes_nothing))
+    }
+
     /// Applies the edit, returning the edit that reverts it. On error
     /// nothing has changed.
     pub(crate) fn apply(self, project: &mut Project) -> Result<Edit, Error> {
+        if let Edit::All(edits) = self {
+            let mut next = project.clone();
+            let mut inverses = edits
+                .into_iter()
+                .map(|edit| edit.apply(&mut next))
+                .collect::<Result<Vec<_>, _>>()?;
+            inverses.reverse();
+            *project = next;
+            return Ok(Edit::All(inverses));
+        }
         let storyboard = &mut project.storyboard;
         let timeline = &mut project.timeline;
         Ok(match self {
+            Edit::All(_) => unreachable!("handled above"),
             Edit::SetScript(script) => {
                 Edit::SetScript(std::mem::replace(&mut project.script, script))
             }

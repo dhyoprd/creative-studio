@@ -332,6 +332,9 @@ impl Engine {
                 clip,
                 take,
             } => self.change(project, expect, Change::PinClip { clip, take }),
+            Command::SeedTimeline { project, track } => {
+                self.change(project, expect, Change::SeedTimeline { track })
+            }
             Command::Undo { project } => self.to_writer(project, expect, ProjectOp::Undo),
             Command::Redo { project } => self.to_writer(project, expect, ProjectOp::Redo),
             Command::Snapshot { project } => self.to_writer(project, expect, ProjectOp::Snapshot),

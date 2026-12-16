@@ -25,6 +25,7 @@ mod preview;
 mod providers;
 mod routing;
 mod run;
+mod seed;
 mod services;
 mod storyboard;
 mod take;

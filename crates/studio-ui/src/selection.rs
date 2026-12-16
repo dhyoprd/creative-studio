@@ -1,7 +1,7 @@
 //! The one selection the whole workspace shares. It is UI state, not project
 //! data: it never goes through the API and undo never reverts it.
 
-use studio_core::{NodeId, Project, SceneId, ShotId};
+use studio_core::{ClipId, NodeId, Project, SceneId, ShotId};
 
 /// What is selected. Later panels select other things; each is one more
 /// variant, and every panel reads this same value.
@@ -16,6 +16,7 @@ pub enum Selection {
         shot: ShotId,
         node: NodeId,
     },
+    Clip(ClipId),
 }
 
 impl Selection {
@@ -24,7 +25,7 @@ impl Selection {
     pub fn shot(self) -> Option<ShotId> {
         match self {
             Selection::Shot(shot) | Selection::Node { shot, .. } => Some(shot),
-            Selection::Nothing | Selection::Scene(_) => None,
+            Selection::Nothing | Selection::Scene(_) | Selection::Clip(_) => None,
         }
     }
 
@@ -47,6 +48,7 @@ impl Selection {
             Selection::Node { shot, node } => storyboard
                 .shot(shot)
                 .is_some_and(|shot| shot.graph.node(node).is_some()),
+            Selection::Clip(clip) => project.timeline.clip(clip).is_some(),
         };
         if exists {
             self

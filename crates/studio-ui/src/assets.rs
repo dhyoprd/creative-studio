@@ -79,7 +79,7 @@ fn row(ui: &mut Ui, asset: &Asset) {
         inner.label(duration_text(video.duration));
         inner.label(frame_rate_text(video.frame_rate));
     }
-    response.on_hover_text("Drag into the Node Graph");
+    response.on_hover_text("Drag into the Node Graph or onto a Track");
 }
 
 /// The Asset let go over `area` this frame, if one was. While one is being

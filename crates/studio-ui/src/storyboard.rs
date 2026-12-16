@@ -430,16 +430,42 @@ impl StoryboardPanel {
         let Some(at) = self.pointer else { return };
         let drop = aim(*dragged, at, layout);
         if released {
-            egui::DragAndDrop::clear_payload(&ctx);
             self.pointer = None;
-            if let Some(edit) = drop.and_then(|drop| drop.edit(project)) {
-                out.edits.push(edit);
+            // Let go anywhere else, it is another panel's to take; egui
+            // clears what nobody took.
+            if let Some(drop) = drop {
+                egui::DragAndDrop::clear_payload(&ctx);
+                out.edits.extend(drop.edit(project));
             }
         } else if let Some(drop) = drop {
             ui.painter()
                 .rect_filled(drop.line(), 1.0, ui.visuals().selection.stroke.color);
         }
     }
+}
+
+/// The Shot let go over `area` this frame, if one was, for another panel to
+/// take. While one is being dragged over it, `area` is outlined.
+pub(crate) fn drop_target(ui: &Ui, area: Rect) -> Option<ShotId> {
+    let ctx = ui.ctx();
+    let Dragged::Shot(shot) = *egui::DragAndDrop::payload::<Dragged>(ctx)? else {
+        return None;
+    };
+    let (released, at) = ctx.input(|i| (i.pointer.any_released(), i.pointer.latest_pos()));
+    if !at.is_some_and(|at| area.contains(at)) {
+        return None;
+    }
+    if released {
+        egui::DragAndDrop::clear_payload(ctx);
+        return Some(shot);
+    }
+    ui.painter().rect_stroke(
+        area,
+        2.0,
+        ui.visuals().selection.stroke,
+        egui::StrokeKind::Inside,
+    );
+    None
 }
 
 /// Where dropping `dragged` at `at` would put it.

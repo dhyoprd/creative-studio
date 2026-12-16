@@ -11,8 +11,8 @@ use common::headless::Headless;
 use common::shot::{Shot, yielded};
 use studio_core::api::{Command, Event, Mutation, Reply, Request};
 use studio_core::{
-    AssetId, Clip, ClipId, ClipSource, Error, ProjectId, Rational, Revision, ShotId, TakeId,
-    Timeline, Track, TrackId, TrackKind,
+    AssetId, Clip, ClipId, ClipSource, Error, ProjectId, Rational, Revision, SceneId, ShotId,
+    TakeId, Timeline, Track, TrackId, TrackKind,
 };
 
 fn r(num: i64, den: u32) -> Rational {
@@ -633,5 +633,146 @@ fn clip_times_cross_the_wire_unchanged() {
     assert_eq!(
         (placed.start, placed.in_point, placed.out_point),
         (start, span.0, span.1)
+    );
+}
+
+/// Runs the Shot in a new or given Scene and returns its Take's length, which
+/// is the half second its Text-to-video Node asks for.
+fn shot_with_take(root: &TestRoot, project: ProjectId, scene: Option<SceneId>) -> ShotId {
+    let shot = Shot::in_project(root, project);
+    let (_, events) = shot.run_to_end();
+    yielded(&events);
+    if let Some(scene) = scene {
+        root.apply(Command::MoveShot {
+            project,
+            shot: shot.shot,
+            scene: Some(scene),
+            index: None,
+        })
+        .unwrap();
+    }
+    shot.shot
+}
+
+/// What `seed_timeline` replied.
+fn seed(root: &TestRoot, project: ProjectId) -> (Revision, Vec<ClipId>, Vec<ShotId>) {
+    match root
+        .send(Command::SeedTimeline {
+            project,
+            track: None,
+        })
+        .unwrap()
+    {
+        Reply::TimelineSeeded {
+            revision,
+            placed,
+            skipped,
+        } => (revision, placed, skipped),
+        other => panic!("expected TimelineSeeded, got {other:?}"),
+    }
+}
+
+#[test]
+fn seeding_places_every_storyboard_shot_with_a_take_as_one_undoable_step() {
+    let root = TestRoot::new();
+    let (project, _, _) = root.create("Pilot", "");
+    let scene = root.create_scene(project, "Cold open").unwrap();
+    let first = shot_with_take(&root, project, Some(scene));
+    let empty = root.create_shot(project, Some(scene), "Unmade").unwrap();
+    let second = shot_with_take(&root, project, Some(scene));
+    shot_with_take(&root, project, None);
+    let before = root.snapshot(project);
+    let events = root.engine.subscribe();
+
+    let (revision, placed, skipped) = seed(&root, project);
+
+    assert_eq!(skipped, [empty]);
+    let [a, b] = placed[..] else {
+        panic!("expected two Clips, got {placed:?}");
+    };
+    let clip = |id, shot, start| Clip {
+        id,
+        source: follow(shot),
+        start,
+        in_point: Rational::ZERO,
+        out_point: r(1, 2),
+    };
+    let seeded = timeline(&root, project);
+    let [track] = &seeded.tracks[..] else {
+        panic!("expected one Track, got {seeded:?}");
+    };
+    assert_eq!(
+        track.clips,
+        [clip(a, first, Rational::ZERO), clip(b, second, r(1, 2))]
+    );
+    assert_eq!(revision, Revision(before.revision.0 + 1));
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        [Event::Changed {
+            project,
+            revision,
+            what: Mutation::SeedTimeline,
+        }]
+    );
+
+    // Seeding again finds nothing to place, and is no step of its own: one
+    // undo takes back the first cut, its Track and all.
+    assert_eq!(seed(&root, project), (revision, vec![], vec![empty]));
+    root.undo(project).unwrap();
+    assert_eq!(timeline(&root, project), Timeline::default());
+    root.redo(project).unwrap();
+    assert_eq!(timeline(&root, project), seeded);
+}
+
+#[test]
+fn seeding_crosses_the_wire() {
+    let engine = Headless::start_with(tempfile::tempdir().unwrap(), &[]);
+    let mut client = engine.client();
+    let mut send = |command| client.request(Request::new(command));
+    let Ok(Reply::Opened { project, .. }) = send(Command::CreateProject {
+        path: engine.bundles(),
+        name: "Pilot".to_owned(),
+        script: String::new(),
+        edit_rate: studio_core::EditRate::new(24, 1).unwrap(),
+        primary_format: studio_core::Format::new(128, 96).unwrap(),
+    }) else {
+        panic!("expected Opened");
+    };
+    let Ok(Reply::SceneCreated { scene, .. }) = send(Command::CreateScene {
+        project,
+        name: "Cold open".to_owned(),
+        index: None,
+    }) else {
+        panic!("expected SceneCreated");
+    };
+    let Ok(Reply::ShotCreated { shot, .. }) = send(Command::CreateShot {
+        project,
+        name: "Lighthouse".to_owned(),
+        scene: Some(scene),
+        index: None,
+    }) else {
+        panic!("expected ShotCreated");
+    };
+
+    let reply = send(Command::SeedTimeline {
+        project,
+        track: None,
+    });
+
+    assert!(
+        matches!(
+            &reply,
+            Ok(Reply::TimelineSeeded { placed, skipped, .. })
+                if placed.is_empty() && skipped == &[shot]
+        ),
+        "{reply:?}"
+    );
+    let refused = send(Command::SeedTimeline {
+        project,
+        track: Some(TrackId(9)),
+    });
+    assert!(
+        matches!(refused, Err(Error::TrackNotFound { track: TrackId(9) })),
+        "{refused:?}"
     );
 }

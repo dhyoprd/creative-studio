@@ -103,7 +103,9 @@ pub struct ExportPlan {
 pub struct PlannedClip {
     /// The video or image the Clip shows.
     pub file: PathBuf,
-    /// When it starts and stops on the Timeline, in seconds.
+    /// When it starts on the Timeline, and when it stops showing: where the
+    /// Clip ends, or sooner where its media runs out
+    /// ([`Project::shown_end`]). In seconds.
     pub start: Rational,
     pub end: Rational,
     /// Where in its media it starts, in seconds.
@@ -188,7 +190,8 @@ impl ExportPlan {
             clips.push(PlannedClip {
                 file: blobs.path(&media.blob),
                 start: clip.start,
-                end,
+                // Black, or the Track below, once its media runs out.
+                end: project.shown_end(clip).ok_or_else(too_long)?,
                 in_point: clip.in_point,
             });
         }

@@ -270,6 +270,18 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         take: Option<TakeId>,
     },
+    /// Makes a first cut: places a Clip covering the whole selected Take of
+    /// every Shot in a Scene that has one and no Clip on the Timeline, in
+    /// Storyboard order, end to end after the last Clip of `track`, or
+    /// without one of the first video Track, which is added if there is
+    /// none. A still Take is placed for five seconds. It is one mutation and
+    /// one undo step; with nothing to place it changes nothing, and the
+    /// revision stays.
+    SeedTimeline {
+        project: ProjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<TrackId>,
+    },
     /// Reverts the session's latest mutation that is not already undone.
     Undo {
         project: ProjectId,
@@ -391,6 +403,14 @@ pub enum Reply {
     ClipPlaced {
         revision: Revision,
         clip: ClipId,
+    },
+    /// `seed_timeline` was applied; the project is now at `revision`.
+    TimelineSeeded {
+        revision: Revision,
+        /// The Clips it placed, in Storyboard order.
+        placed: Vec<ClipId>,
+        /// The Shots it would have placed but that have no Take.
+        skipped: Vec<ShotId>,
     },
     /// `add_node` was applied; the project is now at `revision`.
     NodeAdded {
@@ -647,6 +667,7 @@ pub enum Mutation {
     TrimClip,
     RemoveClip,
     PinClip,
+    SeedTimeline,
     /// A `select_take`, or a Run whose result is a Take the Shot already
     /// has, which the engine selects. The engine's is not undoable.
     SelectTake,

@@ -388,10 +388,14 @@ impl Writer {
         }
     }
 
-    /// Applies a client's change and records its inverse for undo.
+    /// Applies a client's change and records its inverse for undo. A change
+    /// that turns out to change nothing leaves the revision and the undo and
+    /// redo history as they were.
     fn change(&mut self, change: Change) -> Result<Reply, Error> {
         let (inverse, new_id) = self.apply(change)?;
-        self.history.record(inverse);
+        if !inverse.changes_nothing() {
+            self.history.record(inverse);
+        }
         let revision = self.revision;
         Ok(match new_id {
             None => Reply::Applied { revision },
@@ -402,6 +406,11 @@ impl Writer {
             Some(NewId::Track(track)) => Reply::TrackAdded { revision, track },
             Some(NewId::Clip(clip)) => Reply::ClipPlaced { revision, clip },
             Some(NewId::Take(_)) => Reply::Applied { revision },
+            Some(NewId::Seeded { placed, skipped }) => Reply::TimelineSeeded {
+                revision,
+                placed,
+                skipped,
+            },
         })
     }
 
@@ -411,6 +420,9 @@ impl Writer {
         let what = change.mutation();
         let mut next = self.state.clone();
         let (edit, new_id) = change.into_edit(&mut next)?;
+        if edit.changes_nothing() {
+            return Ok((edit, new_id));
+        }
         Ok((self.commit(next, edit, what)?, new_id))
     }
 

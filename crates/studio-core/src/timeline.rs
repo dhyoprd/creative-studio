@@ -10,10 +10,13 @@ use serde::{Deserialize, Serialize};
 use crate::asset::{Asset, AssetId};
 use crate::error::Error;
 use crate::media::MediaSpec;
-use crate::model::Project;
+use crate::model::{EditRate, Project};
 use crate::storyboard::{ShotId, Storyboard};
 use crate::take::TakeId;
 use crate::time::Rational;
+
+/// How long a still is placed for when nothing else says.
+const STILL_SECONDS: i128 = 5;
 
 /// A Track's id within its project. Like Shot ids, never reused.
 #[derive(
@@ -191,12 +194,19 @@ impl Timeline {
         self.tracks.iter().flat_map(|track| &track.clips)
     }
 
+    /// Whether any Clip places `shot`.
+    pub(crate) fn places(&self, shot: ShotId) -> bool {
+        self.user_of(shot).is_some()
+    }
+
+    fn user_of(&self, shot: ShotId) -> Option<&Clip> {
+        self.clips()
+            .find(|clip| matches!(clip.source, ClipSource::Shot { shot: s, .. } if s == shot))
+    }
+
     /// Refuses to lose a Shot that a Clip places.
     pub(crate) fn ensure_unused(&self, shot: ShotId) -> Result<(), Error> {
-        let user = self
-            .clips()
-            .find(|clip| matches!(clip.source, ClipSource::Shot { shot: s, .. } if s == shot));
-        match user {
+        match self.user_of(shot) {
             Some(clip) => Err(Error::ShotInUse {
                 shot,
                 clip: clip.id,
@@ -286,7 +296,12 @@ impl Project {
     /// no such Clip, or its Shot has no Take yet.
     pub fn clip_media(&self, clip: ClipId) -> Option<&Asset> {
         let (_, clip) = self.timeline.clip(clip)?;
-        let asset = match clip.source {
+        self.source_media(&clip.source)
+    }
+
+    /// The media a Clip placing `source` shows now.
+    pub fn source_media(&self, source: &ClipSource) -> Option<&Asset> {
+        let asset = match *source {
             ClipSource::Asset { asset } => asset,
             ClipSource::Shot { shot, pinned_take } => {
                 let shot = self.storyboard.shot(shot)?;
@@ -295,5 +310,209 @@ impl Project {
             }
         };
         self.assets.iter().find(|a| a.id == asset)
+    }
+
+    /// When `clip` stops showing anything on the Timeline: its end, or sooner
+    /// where its video runs out first, leaving a gap for the rest of it. A
+    /// Shot's Takes differ in length, so a Clip following one may be longer
+    /// than the Take now selected; its stored points stand. This is the one
+    /// rule playback, Export and every client resolve the Timeline by. `None`
+    /// if the time can't be held exactly.
+    pub fn shown_end(&self, clip: &Clip) -> Option<Rational> {
+        let end = clip.end()?;
+        let Some(MediaSpec::Video(video)) =
+            self.source_media(&clip.source).map(|asset| &asset.spec)
+        else {
+            return Some(end);
+        };
+        let left = video.duration.checked_sub(clip.in_point)?;
+        let runs_out = clip.start.checked_add(left.max(Rational::ZERO))?;
+        Some(end.min(runs_out))
+    }
+
+    /// The out point of a Clip that places all of `source` from its start:
+    /// the whole of its video, or for a still, or a Shot with no Take yet,
+    /// five seconds rounded to whole frames at the Edit Rate.
+    pub fn whole_length(&self, source: &ClipSource) -> Rational {
+        match self.source_media(source).map(|asset| &asset.spec) {
+            Some(MediaSpec::Video(video)) => video.duration,
+            _ => still_length(self.edit_rate),
+        }
+    }
+}
+
+fn still_length(rate: EditRate) -> Rational {
+    let (num, den) = (i128::from(rate.num()), i128::from(rate.den()));
+    // The nearest whole number of frames, and never none.
+    let frames = ((2 * STILL_SECONDS * num + den) / (2 * den)).max(1);
+    i64::try_from(frames * den)
+        .ok()
+        .and_then(|seconds| Rational::new(seconds, rate.num()).ok())
+        .expect("five seconds at a u32 rate, or one frame of it, fits")
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::blobs::BlobHash;
+    use crate::compile::CacheKey;
+    use crate::graph::NodeId;
+    use crate::media::{ImageSpec, VideoSpec};
+    use crate::model::{Format, Revision};
+    use crate::storyboard::Shot;
+    use crate::take::{Take, TakeOutput};
+
+    pub(crate) fn r(num: i64, den: u32) -> Rational {
+        Rational::new(num, den).unwrap()
+    }
+
+    /// A project at 24 fps with nothing in it.
+    pub(crate) fn project() -> Project {
+        Project {
+            name: "Pilot".into(),
+            script: String::new(),
+            edit_rate: EditRate::new(24, 1).unwrap(),
+            primary_format: Format::new(1080, 1920).unwrap(),
+            storyboard: Storyboard::default(),
+            assets: Vec::new(),
+            timeline: Timeline::default(),
+        }
+    }
+
+    /// Adds an Asset holding `spec`, and returns its id.
+    pub(crate) fn asset(project: &mut Project, spec: MediaSpec) -> AssetId {
+        let id = AssetId(project.assets.len() as u64 + 1);
+        project.assets.push(Asset {
+            id,
+            name: format!("media {id}"),
+            blob: BlobHash::of(&id.0.to_le_bytes()),
+            spec,
+        });
+        id
+    }
+
+    pub(crate) fn video(duration: Rational) -> MediaSpec {
+        MediaSpec::Video(VideoSpec {
+            width: 64,
+            height: 48,
+            codec: "ffv1".into(),
+            frame_rate: Rational::whole(24),
+            frames: 0,
+            duration,
+        })
+    }
+
+    pub(crate) fn still() -> MediaSpec {
+        MediaSpec::Image(ImageSpec {
+            width: 64,
+            height: 48,
+            codec: "png".into(),
+        })
+    }
+
+    /// Gives `shot` a new Take of `spec` and selects it.
+    pub(crate) fn take(project: &mut Project, shot: &mut Shot, spec: MediaSpec) -> TakeId {
+        let asset = asset(project, spec);
+        let id = TakeId(asset.0);
+        shot.takes.push(Take {
+            id,
+            compiled_at: Revision(0),
+            outputs: vec![TakeOutput {
+                node: NodeId(1),
+                key: CacheKey(BlobHash::of(b"take")),
+                asset,
+            }],
+        });
+        shot.selected_take = Some(id);
+        id
+    }
+
+    fn clip_of(source: ClipSource, start: Rational, in_point: Rational, out: Rational) -> Clip {
+        Clip {
+            id: ClipId(1),
+            source,
+            start,
+            in_point,
+            out_point: out,
+        }
+    }
+
+    /// A project with one unplaced Shot, `ShotId(1)`, holding Takes of
+    /// `durations`, the last one selected.
+    fn with_takes(durations: &[Rational]) -> Project {
+        let mut project = project();
+        let mut shot = Shot::new(ShotId(1), "a".into());
+        for &duration in durations {
+            take(&mut project, &mut shot, video(duration));
+        }
+        project.storyboard.unplaced.push(shot);
+        project
+    }
+
+    const FOLLOWING: ClipSource = ClipSource::Shot {
+        shot: ShotId(1),
+        pinned_take: None,
+    };
+
+    #[test]
+    fn a_clip_whose_take_ends_early_shows_up_to_the_takes_end() {
+        let project = with_takes(&[r(2, 1), r(1, 2)]);
+        let clip = clip_of(FOLLOWING, r(10, 1), r(0, 1), r(2, 1));
+
+        assert_eq!(project.shown_end(&clip), Some(r(21, 2)));
+        assert_eq!(clip.end(), Some(r(12, 1)), "the stored points stand");
+    }
+
+    #[test]
+    fn a_clip_within_its_take_shows_all_of_itself() {
+        let project = with_takes(&[r(2, 1)]);
+        let clip = clip_of(FOLLOWING, r(10, 1), r(1, 2), r(3, 2));
+
+        assert_eq!(project.shown_end(&clip), Some(r(11, 1)));
+    }
+
+    #[test]
+    fn a_clip_starting_past_its_takes_end_shows_nothing() {
+        let project = with_takes(&[r(1, 2)]);
+        let clip = clip_of(FOLLOWING, r(10, 1), r(1, 1), r(2, 1));
+
+        assert_eq!(project.shown_end(&clip), Some(r(10, 1)));
+    }
+
+    #[test]
+    fn a_pinned_clip_is_bounded_by_the_take_it_pins() {
+        let project = with_takes(&[r(1, 2), r(2, 1)]);
+        let pinned = ClipSource::Shot {
+            shot: ShotId(1),
+            pinned_take: Some(TakeId(1)),
+        };
+        let clip = clip_of(pinned, r(0, 1), r(0, 1), r(2, 1));
+
+        assert_eq!(project.shown_end(&clip), Some(r(1, 2)));
+    }
+
+    #[test]
+    fn stills_and_shots_without_a_take_show_for_as_long_as_their_clip() {
+        let mut project = with_takes(&[]);
+        let image = asset(&mut project, still());
+
+        for source in [FOLLOWING, ClipSource::Asset { asset: image }] {
+            let clip = clip_of(source, r(1, 1), r(0, 1), r(60, 1));
+            assert_eq!(project.shown_end(&clip), Some(r(61, 1)));
+        }
+    }
+
+    #[test]
+    fn a_source_placed_whole_is_all_of_its_video_or_five_seconds_of_whole_frames() {
+        let mut project = with_takes(&[r(7, 3)]);
+        assert_eq!(project.whole_length(&FOLLOWING), r(7, 3));
+
+        let image = asset(&mut project, still());
+        let image = ClipSource::Asset { asset: image };
+        assert_eq!(project.whole_length(&image), r(5, 1));
+
+        // 5 s is 149.85 frames at 30000/1001 fps, so 150 whole frames.
+        project.edit_rate = EditRate::new(30000, 1001).unwrap();
+        assert_eq!(project.whole_length(&image), r(1001, 200));
     }
 }
