@@ -2,11 +2,16 @@
 //! Node, and what a Run of it yields.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use studio_core::api::{Command, Event, NodeOutcome, Reply, RunOutcome};
-use studio_core::{Error, NodeId, ParamValue, ProjectId, Rational, RunId, ShotId, Take, TakeId};
+use studio_core::{
+    CostClass, Error, ExecCtx, ExecError, Executor, NodeId, NodeTypeDescriptor, NodeTypeId,
+    NodeVersion, ParamValue, PortDecl, PortType, ProjectId, Rational, RunId, ShotId, Take, TakeId,
+    Value, Values,
+};
 
 use super::TestRoot;
 
@@ -183,4 +188,45 @@ fn branch(root: &TestRoot, project: ProjectId, shot: ShotId, text: &str) -> (Nod
     root.connect(project, shot, (prompt, "text"), (video, "prompt"));
     root.set_output(project, shot, video);
     (prompt, video)
+}
+
+/// A Node type that takes video, which no M1 Node type does, so the
+/// Text-to-video Node can have a descendant.
+pub const VIDEO_NAME: &str = "video_name";
+
+/// Puts the blob hash of its video on its `text` output.
+struct VideoName;
+
+impl Executor for VideoName {
+    fn execute(&self, _: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError> {
+        let video = inputs
+            .get("video")
+            .and_then(Value::as_media)
+            .ok_or_else(|| ExecError::failed("no video"))?;
+        let name = Value::Text(video.blob.to_hex());
+        Ok(Values::from([("text".to_owned(), name)]))
+    }
+}
+
+/// The test composition root, with [`VIDEO_NAME`] registered beside the M1
+/// Node types.
+pub fn root_with_video_name() -> TestRoot {
+    TestRoot::with_services(|services| {
+        let mut node_types = studio_app::nodes::node_types();
+        node_types
+            .register(
+                NodeTypeDescriptor {
+                    id: NodeTypeId::new(VIDEO_NAME),
+                    version: NodeVersion::Native(1),
+                    inputs: vec![PortDecl::new("video", PortType::Video)],
+                    outputs: vec![PortDecl::new("text", PortType::Text)],
+                    params: BTreeMap::new(),
+                    cost: CostClass::Cheap,
+                    capability: None,
+                },
+                Arc::new(VideoName),
+            )
+            .unwrap();
+        services.node_types = Arc::new(node_types);
+    })
 }

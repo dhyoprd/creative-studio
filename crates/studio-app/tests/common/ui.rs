@@ -132,6 +132,21 @@ impl<'a> UiHarness<'a> {
         }
     }
 
+    /// Runs frames until `done` says what the test waits for has happened,
+    /// for work that goes on after the workspace has settled, such as a Run.
+    pub fn wait_until(&mut self, what: &str, mut done: impl FnMut(&mut UiHarness) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            self.harness.run_ok();
+            if done(self) {
+                self.settle();
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// Clicks the widget labelled `label` and lets the UI settle.
     pub fn click(&mut self, label: &str) {
         self.harness.get_by_label(label).click();

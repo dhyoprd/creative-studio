@@ -1,5 +1,6 @@
 //! The Inspector: the selected Node's params, whether it is an Output Node,
-//! the Endpoint it is pinned to and, for a generation Node, a re-roll. It
+//! the Endpoint it is pinned to and, for a generation Node, a re-roll; and
+//! the selected Shot's Takes, of which it selects one. It
 //! draws what the project holds and hands back what the user asked for as
 //! [`Edit`]s; it sends nothing itself and holds no project data.
 //!
@@ -12,7 +13,7 @@ use egui::{Id, RichText, Role, TextEdit, Ui, WidgetInfo};
 use studio_core::api::Command;
 use studio_core::{
     Asset, AssetId, Capability, EditRate, EndpointDescriptor, EndpointId, Format, Node, NodeId,
-    NodeTypeDescriptor, ParamKind, ParamValue, Project, ProjectId, Rational, ShotId,
+    NodeTypeDescriptor, ParamKind, ParamValue, Project, ProjectId, Rational, Shot, ShotId, TakeId,
 };
 
 use crate::Panel;
@@ -20,7 +21,8 @@ use crate::compiled::dollars;
 use crate::node_graph::type_title;
 use crate::selection::Selection;
 
-/// A change the user made to the selected Node.
+/// A change the user made to the selected Node, or to the Shot's selected
+/// Take.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Edit {
     /// Sets a param, or without a value returns it to its default.
@@ -39,6 +41,8 @@ pub(crate) enum Edit {
         endpoint: Option<EndpointId>,
     },
     Reroll(NodeId),
+    /// Makes this Take the one the Shot's Clips follow.
+    SelectTake(TakeId),
 }
 
 impl Edit {
@@ -69,6 +73,11 @@ impl Edit {
                 shot,
                 node,
             },
+            Edit::SelectTake(take) => Command::SelectTake {
+                project,
+                shot,
+                take,
+            },
         }
     }
 }
@@ -79,6 +88,30 @@ pub(crate) struct Outcome {
     pub(crate) edits: Vec<Edit>,
     /// Why something the user typed was refused before it was ever sent.
     pub(crate) refused: Option<String>,
+}
+
+/// The Shot's Takes, newest first, with the selected one marked and a button
+/// to select each of the others.
+fn takes(ui: &mut Ui, shot: &Shot, out: &mut Outcome) {
+    ui.label(RichText::new("Takes").strong());
+    if shot.takes.is_empty() {
+        ui.weak("No Takes yet: Run the Shot to make one");
+    }
+    for take in shot.takes.iter().rev() {
+        ui.horizontal(|ui| {
+            ui.label(format!("Take {}", take.id));
+            if shot.selected_take == Some(take.id) {
+                ui.label(RichText::new("Selected").strong());
+            } else {
+                let select = ui.small_button("Select");
+                let name = format!("Select Take {}", take.id);
+                select.widget_info(|| WidgetInfo::labeled(Role::Button, true, name.clone()));
+                if select.clicked() {
+                    out.edits.push(Edit::SelectTake(take.id));
+                }
+            }
+        });
+    }
 }
 
 /// The Endpoints that serve each Capability, as the engine listed them.
@@ -118,12 +151,22 @@ impl InspectorPanel {
         endpoints: &Endpoints,
     ) -> Outcome {
         let mut out = Outcome::default();
-        let selected = selection
+        let shot = selection
             .shot()
+            .and_then(|shot| project.storyboard.shot(shot));
+        let selected = shot
             .zip(selection.node())
-            .and_then(|(shot, node)| project.storyboard.shot(shot)?.graph.node(node));
-        match selected {
-            Some(node) => self.node(ui, project, node, types, endpoints, &mut out),
+            .and_then(|(shot, node)| shot.graph.node(node));
+        match shot {
+            Some(shot) => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if let Some(node) = selected {
+                        self.node(ui, project, node, types, endpoints, &mut out);
+                        ui.separator();
+                    }
+                    takes(ui, shot, &mut out);
+                });
+            }
             None => {
                 ui.centered_and_justified(|ui| ui.heading(Panel::Inspector.empty_heading()));
             }
@@ -147,37 +190,35 @@ impl InspectorPanel {
         out: &mut Outcome,
     ) {
         let declared = types.iter().find(|t| t.id == node.node_type);
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.label(
-                RichText::new(format!(
-                    "{} (Node {})",
-                    type_title(&node.node_type),
-                    node.id
-                ))
-                .strong(),
-            );
-            let Some(declared) = declared else {
-                ui.weak("This Node type is not registered");
-                self.output(ui, node, out);
-                return;
-            };
-            for (name, default) in &declared.params {
-                self.param(ui, project, node, name, default, out);
-            }
-            ui.separator();
+        ui.label(
+            RichText::new(format!(
+                "{} (Node {})",
+                type_title(&node.node_type),
+                node.id
+            ))
+            .strong(),
+        );
+        let Some(declared) = declared else {
+            ui.weak("This Node type is not registered");
             self.output(ui, node, out);
-            if let Some(capability) = declared.capability {
-                self.pin(
-                    ui,
-                    node,
-                    endpoints.get(&capability).map_or(&[], Vec::as_slice),
-                    out,
-                );
-                if ui.button("Re-roll").clicked() {
-                    out.edits.push(Edit::Reroll(node.id));
-                }
+            return;
+        };
+        for (name, default) in &declared.params {
+            self.param(ui, project, node, name, default, out);
+        }
+        ui.separator();
+        self.output(ui, node, out);
+        if let Some(capability) = declared.capability {
+            self.pin(
+                ui,
+                node,
+                endpoints.get(&capability).map_or(&[], Vec::as_slice),
+                out,
+            );
+            if ui.button("Re-roll").clicked() {
+                out.edits.push(Edit::Reroll(node.id));
             }
-        });
+        }
     }
 
     fn output(&mut self, ui: &mut Ui, node: &Node, out: &mut Outcome) {
