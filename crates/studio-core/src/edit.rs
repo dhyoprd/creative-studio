@@ -682,7 +682,9 @@ impl Edit {
                 let graph = storyboard.graph_mut(shot)?;
                 // Every Node must exist before any is changed.
                 for (node, _) in &nodes {
-                    graph.node(*node).ok_or(Error::NodeNotFound { node: *node })?;
+                    graph
+                        .node(*node)
+                        .ok_or(Error::NodeNotFound { node: *node })?;
                 }
                 let mut before = Vec::with_capacity(nodes.len());
                 for (node, editor) in nodes {

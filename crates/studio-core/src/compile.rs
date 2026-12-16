@@ -1101,7 +1101,10 @@ mod tests {
             comment: Some("Check the light on the lens".to_owned()),
         }));
 
-        assert_eq!(tidied, plain, "the Execution DAG, so every key and the cost");
+        assert_eq!(
+            tidied, plain,
+            "the Execution DAG, so every key and the cost"
+        );
         assert!(plain.est_cost_usd > 0.0, "a cost that could have changed");
     }
 

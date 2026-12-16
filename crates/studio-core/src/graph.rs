@@ -90,9 +90,7 @@ fn is_zero(seed: &u64) -> bool {
 
 /// Where a Node sits on a Node editor's canvas, in whole canvas units. Whole
 /// so that a position is exact in JSON and a Node Graph stays comparable.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct EditorPosition {
     pub x: i32,
     pub y: i32,

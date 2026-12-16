@@ -163,6 +163,11 @@ impl<'a> UiHarness<'a> {
     /// Presses and releases the primary button where the pointer is, within
     /// one frame, so the click is handled before anything else is looked at.
     pub fn click_in_one_frame(&mut self) {
+        self.click_button_in_one_frame(egui::PointerButton::Primary);
+    }
+
+    /// [`UiHarness::click_in_one_frame`] with any button.
+    fn click_button_in_one_frame(&mut self, button: egui::PointerButton) {
         let pos = self.harness.ctx.input(|i| i.pointer.latest_pos()).unwrap();
         // Straight into the frame's input; queued events get a frame each.
         for pressed in [true, false] {
@@ -171,13 +176,27 @@ impl<'a> UiHarness<'a> {
                 .events
                 .push(egui::Event::PointerButton {
                     pos,
-                    button: egui::PointerButton::Primary,
+                    button,
                     pressed,
                     modifiers: egui::Modifiers::NONE,
                 });
         }
         self.harness.step();
         self.settle();
+    }
+
+    /// Clicks the primary button at `at`, wherever that is on screen.
+    pub fn click_at(&mut self, at: egui::Pos2) {
+        self.harness.hover_at(at);
+        self.harness.run_ok();
+        self.click_in_one_frame();
+    }
+
+    /// Clicks the secondary button at `at`.
+    pub fn secondary_click_at(&mut self, at: egui::Pos2) {
+        self.harness.hover_at(at);
+        self.harness.run_ok();
+        self.click_button_in_one_frame(egui::PointerButton::Secondary);
     }
 
     /// Presses `key` with the platform's command key held.
@@ -236,6 +255,11 @@ impl<'a> UiHarness<'a> {
     /// to `to` and lets go there.
     pub fn drag_to(&mut self, label: &str, to: egui::Pos2) {
         let from = self.rect(label).center();
+        self.drag_between(from, to);
+    }
+
+    /// Presses at `from`, drags to `to` and lets go there.
+    pub fn drag_between(&mut self, from: egui::Pos2, to: egui::Pos2) {
         let h = &mut self.harness;
         h.hover_at(from);
         h.run_ok();
@@ -290,6 +314,24 @@ impl<'a> UiHarness<'a> {
                 let ink = egui::Rect::from_min_size(painted.pos, painted.galley.size());
                 clip.contains_rect(ink)
             })
+    }
+
+    /// Where each painted run of exactly `text` is on screen. Unlike a
+    /// widget's accessibility rect, this follows a layer that is panned or
+    /// zoomed, as a node canvas is.
+    pub fn painted_at(&self, text: &str) -> Vec<egui::Rect> {
+        self.painted(text)
+            .into_iter()
+            .map(|(clip, painted)| {
+                (
+                    clip,
+                    egui::Rect::from_min_size(painted.pos, painted.galley.size()),
+                )
+            })
+            // Text a layer is clipped away from is not painted anywhere.
+            .filter(|(clip, rect)| clip.intersect(*rect).is_positive())
+            .map(|(_, rect)| rect)
+            .collect()
     }
 
     /// Each painted run of exactly `text`, with the rect it is clipped to.

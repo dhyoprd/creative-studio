@@ -655,5 +655,9 @@ fn editor_metadata_never_re_bills_a_run_after_it_hits_the_cache_on_every_node() 
             .any(|event| matches!(event, Event::JobSubmitted { .. })),
         "a Job was submitted"
     );
-    assert_eq!(probe.jobs.load(Ordering::SeqCst), 1, "nothing was paid again");
+    assert_eq!(
+        probe.jobs.load(Ordering::SeqCst),
+        1,
+        "nothing was paid again"
+    );
 }

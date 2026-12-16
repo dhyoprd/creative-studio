@@ -1,7 +1,7 @@
 //! The one selection the whole workspace shares. It is UI state, not project
 //! data: it never goes through the API and undo never reverts it.
 
-use studio_core::{Project, SceneId, ShotId};
+use studio_core::{NodeId, Project, SceneId, ShotId};
 
 /// What is selected. Later panels select other things; each is one more
 /// variant, and every panel reads this same value.
@@ -11,9 +11,31 @@ pub enum Selection {
     Nothing,
     Scene(SceneId),
     Shot(ShotId),
+    /// A Node within a Shot's Node Graph. The Shot stays selected with it.
+    Node {
+        shot: ShotId,
+        node: NodeId,
+    },
 }
 
 impl Selection {
+    /// The Shot whose Node Graph, Takes and the like the workspace shows:
+    /// the selected Shot, or the Shot a selected Node is in.
+    pub fn shot(self) -> Option<ShotId> {
+        match self {
+            Selection::Shot(shot) | Selection::Node { shot, .. } => Some(shot),
+            Selection::Nothing | Selection::Scene(_) => None,
+        }
+    }
+
+    /// The selected Node, if one is.
+    pub fn node(self) -> Option<NodeId> {
+        match self {
+            Selection::Node { node, .. } => Some(node),
+            _ => None,
+        }
+    }
+
     /// What is still selected once `project` has changed: the selection, or
     /// nothing if what it named is gone.
     pub(crate) fn within(self, project: &Project) -> Selection {
@@ -22,7 +44,17 @@ impl Selection {
             Selection::Nothing => true,
             Selection::Scene(scene) => storyboard.scenes.iter().any(|s| s.id == scene),
             Selection::Shot(shot) => storyboard.shot(shot).is_some(),
+            Selection::Node { shot, node } => storyboard
+                .shot(shot)
+                .is_some_and(|shot| shot.graph.node(node).is_some()),
         };
-        if exists { self } else { Selection::Nothing }
+        if exists {
+            self
+        } else if let Selection::Node { shot, .. } = self {
+            // The Node is gone; its Shot may well not be.
+            Selection::Shot(shot).within(project)
+        } else {
+            Selection::Nothing
+        }
     }
 }

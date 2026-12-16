@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use egui::{Key, KeyboardShortcut, Modifiers, RichText, TextStyle};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, UiResponse};
 use studio_core::api::{Command, Event, Reply, Request};
-use studio_core::{Engine, Error, ProjectId, Revision};
+use studio_core::{Engine, Error, NodeTypeDescriptor, ProjectId, Revision, ShotId};
 
 use crate::Panel;
 use crate::client::{Client, Incoming};
@@ -17,6 +17,7 @@ use crate::dialogs::Dialogs;
 use crate::fonts;
 use crate::layout::{Layout, Preset};
 use crate::new_project::{Filled, NewProject};
+use crate::node_graph::{self, NodeGraphPanel};
 use crate::projection::Projection;
 use crate::recent::RecentProjects;
 use crate::selection::Selection;
@@ -45,6 +46,7 @@ const REDO_ALSO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Ke
 struct Open {
     projection: Projection,
     storyboard: StoryboardPanel,
+    node_graph: NodeGraphPanel,
 }
 
 /// What the user asked the workspace to do this frame.
@@ -56,7 +58,11 @@ enum Intent {
     Undo,
     Redo,
     Edit(Edit),
+    /// Changes to the Node Graph of a Shot, made by one gesture.
+    Graph(ShotId, Vec<node_graph::Edit>),
     Select(Selection),
+    /// Something the user tried that never needed to reach the engine.
+    Refused(String),
 }
 
 /// The desktop workspace.
@@ -66,6 +72,9 @@ pub struct Workspace {
     dialogs: Box<dyn Dialogs>,
     recent: RecentProjects,
     open: Option<Open>,
+    /// Every Node type the engine has registered, which the Node Graph's
+    /// add-Node menu lists.
+    node_types: Vec<NodeTypeDescriptor>,
     selection: Selection,
     /// The last thing that went wrong, until the user dismisses it.
     notice: Option<String>,
@@ -89,12 +98,15 @@ impl Workspace {
             .storage
             .and_then(|storage| eframe::get_value::<RecentProjects>(storage, RECENT))
             .unwrap_or_default();
+        let client = Client::new(engine, cc.egui_ctx.clone());
+        client.send(Request::new(Command::ListNodeTypes));
         Workspace {
             layout,
-            client: Client::new(engine, cc.egui_ctx.clone()),
+            client,
             dialogs,
             recent,
             open: None,
+            node_types: Vec::new(),
             selection: Selection::Nothing,
             notice: None,
             new_project: None,
@@ -195,6 +207,7 @@ impl Workspace {
                 self.open = Some(Open {
                     projection: Projection::opened(project, revision),
                     storyboard: StoryboardPanel::default(),
+                    node_graph: NodeGraphPanel::default(),
                 });
             }
             Ok(Reply::Snapshot { snapshot }) => {
@@ -207,6 +220,7 @@ impl Workspace {
                     }
                 }
             }
+            Ok(Reply::NodeTypes { node_types }) => self.node_types = node_types,
             Ok(_) => {}
             Err(error) => self.refused(&request, &error),
         }
@@ -279,7 +293,13 @@ impl Workspace {
             Intent::Undo => self.edit(|project| Command::Undo { project }),
             Intent::Redo => self.edit(|project| Command::Redo { project }),
             Intent::Edit(edit) => self.edit(|project| edit.command(project)),
+            Intent::Graph(shot, edits) => self.edits(
+                edits
+                    .into_iter()
+                    .map(|edit| move |project| edit.command(project, shot)),
+            ),
             Intent::Select(selection) => self.selection = selection,
+            Intent::Refused(reason) => self.notice = Some(reason),
         }
         ctx.request_repaint();
     }
@@ -303,6 +323,13 @@ impl Workspace {
     /// Sends a mutation of the open project, expecting the revision this
     /// window is showing.
     fn edit(&mut self, command: impl FnOnce(ProjectId) -> Command) {
+        self.edits([command]);
+    }
+
+    /// Sends the mutations of one gesture, in order. The first expects the
+    /// revision this window is showing; each of the rest follows the one
+    /// before it, so it can't expect a revision this window has yet to see.
+    fn edits<C: FnOnce(ProjectId) -> Command>(&mut self, commands: impl IntoIterator<Item = C>) {
         let Some(open) = &self.open else { return };
         let (project, Some(revision)) = (open.projection.project_id(), open.projection.revision())
         else {
@@ -310,8 +337,14 @@ impl Workspace {
             return;
         };
         self.notice = None;
-        self.client
-            .send(Request::new(command(project)).expecting(revision));
+        for (n, command) in commands.into_iter().enumerate() {
+            let request = Request::new(command(project));
+            self.client.send(if n == 0 {
+                request.expecting(revision)
+            } else {
+                request
+            });
+        }
     }
 
     // ---- drawing ----
@@ -444,11 +477,14 @@ impl eframe::App for Workspace {
             }
         }
 
+        let settled = self.is_settled();
         egui::CentralPanel::default().show(ui, |ui| {
             let mut panels = Panels {
                 open: self.open.as_mut(),
                 selection: self.selection,
                 recent: &self.recent,
+                node_types: &self.node_types,
+                settled,
                 intents: &mut intents,
             };
             self.layout.tree.ui(&mut panels, ui);
@@ -491,6 +527,12 @@ fn action_name(command: &Command) -> &'static str {
         Command::RenameShot { .. } => "Renaming the Shot",
         Command::MoveShot { .. } => "Moving the Shot",
         Command::DeleteShot { .. } => "Deleting the Shot",
+        Command::AddNode { .. } => "Adding the Node",
+        Command::RemoveNode { .. } => "Deleting the Node",
+        Command::Connect { .. } => "Connecting the ports",
+        Command::Disconnect { .. } => "Disconnecting the ports",
+        Command::SetNodeEditor { .. } => "Saving the Node layout",
+        Command::ListNodeTypes => "Listing the Node types",
         Command::Undo { .. } => "Undo",
         Command::Redo { .. } => "Redo",
         Command::Snapshot { .. } => "Loading the project",
@@ -503,6 +545,9 @@ struct Panels<'a> {
     open: Option<&'a mut Open>,
     selection: Selection,
     recent: &'a RecentProjects,
+    node_types: &'a [NodeTypeDescriptor],
+    /// Nothing is in flight, and what is shown is as new as what is known.
+    settled: bool,
     intents: &'a mut Vec<Intent>,
 }
 
@@ -520,6 +565,26 @@ impl Behavior<Panel> for Panels<'_> {
                 }
             }
             (Panel::Storyboard, None) => self.no_project(ui),
+            (Panel::NodeGraph, Some(open)) => {
+                if let Some(project) = open.projection.project() {
+                    let outcome = open.node_graph.show(
+                        ui,
+                        project,
+                        self.selection,
+                        self.node_types,
+                        self.settled,
+                    );
+                    if let Some(shot) = self.selection.shot()
+                        && !outcome.edits.is_empty()
+                    {
+                        self.intents.push(Intent::Graph(shot, outcome.edits));
+                    }
+                    self.intents.extend(outcome.select.map(Intent::Select));
+                    self.intents.extend(outcome.refused.map(Intent::Refused));
+                } else {
+                    ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
+                }
+            }
             (panel, _) => {
                 ui.centered_and_justified(|ui| ui.heading(panel.empty_heading()));
             }
