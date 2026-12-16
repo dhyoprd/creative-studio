@@ -1,15 +1,20 @@
 //! The headless UI harness: the real workspace, composed as the desktop
 //! composes it, on `studio-render`'s device (a software adapter in CI).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::wgpu::WgpuTestRenderer;
 use studio_app::desktop;
+use studio_core::ProjectId;
+use studio_core::api::{Command, Reply, Snapshot};
 use studio_render::shared_device;
-use studio_ui::Workspace;
+use studio_ui::{Dialogs, Workspace};
 
 use super::TestRoot;
 
@@ -37,10 +42,41 @@ impl eframe::Storage for MemoryStorage {
     fn flush(&mut self) {}
 }
 
+/// The native dialogs, answered from a script: each ask takes the next
+/// answer, and a dialog nobody scripted is cancelled.
+#[derive(Debug, Default, Clone)]
+pub struct ScriptedDialogs {
+    answers: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl ScriptedDialogs {
+    /// Answers the next dialog with `folder`.
+    pub fn answer(&self, folder: &Path) {
+        self.answers
+            .lock()
+            .unwrap()
+            .push_back(Some(folder.to_owned()));
+    }
+
+    /// The titles of the dialogs shown so far.
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Dialogs for ScriptedDialogs {
+    fn pick_folder(&self, title: &str, _start: Option<&Path>) -> Option<PathBuf> {
+        self.asked.lock().unwrap().push(title.to_owned());
+        self.answers.lock().unwrap().pop_front().flatten()
+    }
+}
+
 pub struct UiHarness<'a> {
-    /// The test composition root the harness is built in. The workspace
-    /// becomes its engine's client with the Storyboard panel.
+    /// The test composition root the harness is built in; the workspace is
+    /// a client of its engine.
     pub root: TestRoot,
+    pub dialogs: ScriptedDialogs,
     pub harness: Harness<'a, Workspace>,
 }
 
@@ -52,7 +88,14 @@ impl<'a> UiHarness<'a> {
 
     /// The workspace of a user whose UI state is `storage`.
     pub fn restored(storage: Option<&'a MemoryStorage>) -> UiHarness<'a> {
-        let root = TestRoot::new();
+        Self::restored_in(TestRoot::new(), storage)
+    }
+
+    /// The workspace of a user whose UI state is `storage`, a client of
+    /// `root`'s engine.
+    pub fn restored_in(root: TestRoot, storage: Option<&'a MemoryStorage>) -> UiHarness<'a> {
+        let dialogs = ScriptedDialogs::default();
+        let engine = root.engine.clone();
         let gpu = shared_device().expect("a GPU device; CI has a software one");
         let renderer = WgpuTestRenderer::from_setup(desktop::wgpu_setup(gpu.clone()));
         let mut harness = Harness::builder()
@@ -62,16 +105,155 @@ impl<'a> UiHarness<'a> {
                 let state = cc.wgpu_render_state.as_ref().expect("a wgpu renderer");
                 assert_eq!(state.device, gpu.device, "egui made its own device");
                 cc.storage = storage.map(|storage| storage as &dyn eframe::Storage);
-                Workspace::new(cc)
+                Workspace::new(cc, engine, Box::new(dialogs.clone()))
             });
         harness.run();
-        UiHarness { root, harness }
+        let mut ui = UiHarness {
+            root,
+            dialogs,
+            harness,
+        };
+        ui.settle();
+        ui
+    }
+
+    /// Runs frames until the workspace is waiting on nothing: every request
+    /// it sent has been answered and shown.
+    pub fn settle(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            // A burst of replies may take more frames than `run` allows for.
+            self.harness.run_ok();
+            if self.harness.state().is_settled() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the workspace never settled");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     /// Clicks the widget labelled `label` and lets the UI settle.
     pub fn click(&mut self, label: &str) {
         self.harness.get_by_label(label).click();
-        self.harness.run();
+        self.settle();
+    }
+
+    /// Picks `item` in the File or Edit menu.
+    pub fn menu(&mut self, menu: &str, item: &str) {
+        self.click(menu);
+        self.click(item);
+    }
+
+    /// Types `text` into the text box that has focus, or is the only one of
+    /// its kind, and lets the UI settle.
+    pub fn type_text(&mut self, role: egui::Role, text: &str) {
+        let node = self.harness.get_by_role(role);
+        node.focus();
+        node.type_text(text);
+        self.settle();
+    }
+
+    /// Moves the pointer onto the widget labelled `label`.
+    pub fn hover(&mut self, label: &str) {
+        let at = self.rect(label).center();
+        self.harness.hover_at(at);
+        self.harness.run_ok();
+    }
+
+    /// Presses and releases the primary button where the pointer is, within
+    /// one frame, so the click is handled before anything else is looked at.
+    pub fn click_in_one_frame(&mut self) {
+        let pos = self.harness.ctx.input(|i| i.pointer.latest_pos()).unwrap();
+        // Straight into the frame's input; queued events get a frame each.
+        for pressed in [true, false] {
+            self.harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+        }
+        self.harness.step();
+        self.settle();
+    }
+
+    /// Presses `key` with the platform's command key held.
+    pub fn command(&mut self, key: egui::Key) {
+        self.harness
+            .key_press_modifiers(egui::Modifiers::COMMAND, key);
+        self.settle();
+    }
+
+    /// Presses `key` with command and shift held.
+    pub fn command_shift(&mut self, key: egui::Key) {
+        self.harness
+            .key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, key);
+        self.settle();
+    }
+
+    /// Whether anything is painted or labelled exactly `label`.
+    pub fn has(&self, label: &str) -> bool {
+        self.harness.query_by_label(label).is_some()
+    }
+
+    /// Whether anything is painted or labelled with `part` in it.
+    pub fn mentions(&self, part: &str) -> bool {
+        self.harness.query_by_label_contains(part).is_some()
+    }
+
+    /// Whether a widget labelled exactly `label` takes clicks.
+    pub fn is_enabled(&self, label: &str) -> bool {
+        !self
+            .harness
+            .get_by_label(label)
+            .accesskit_node()
+            .is_disabled()
+    }
+
+    /// The open project's handle and what the engine holds of it.
+    pub fn engine_project(&self) -> (ProjectId, Snapshot) {
+        let Ok(Reply::OpenProjects { projects }) = self.root.send(Command::ListOpenProjects) else {
+            panic!("expected OpenProjects");
+        };
+        let [open] = projects.as_slice() else {
+            panic!("expected one open project, found {projects:?}");
+        };
+        (open.project, self.root.snapshot(open.project))
+    }
+
+    /// The names of the projects the engine has open.
+    pub fn open_projects(&self) -> Vec<String> {
+        let Ok(Reply::OpenProjects { projects }) = self.root.send(Command::ListOpenProjects) else {
+            panic!("expected OpenProjects");
+        };
+        projects.into_iter().map(|open| open.name).collect()
+    }
+
+    /// Moves the pointer onto the widget labelled `label`, presses, drags
+    /// to `to` and lets go there.
+    pub fn drag_to(&mut self, label: &str, to: egui::Pos2) {
+        let from = self.rect(label).center();
+        let h = &mut self.harness;
+        h.hover_at(from);
+        h.run_ok();
+        h.drag_at(from);
+        h.run_ok();
+        h.hover_at(from + egui::vec2(0.0, if to.y < from.y { -12.0 } else { 12.0 }));
+        h.run_ok();
+        h.hover_at(to);
+        h.run_ok();
+        h.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_ok();
+        h.remove_cursor();
+        self.settle();
     }
 
     /// Where the widget labelled `label` is.

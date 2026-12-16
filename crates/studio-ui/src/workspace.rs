@@ -1,36 +1,362 @@
-//! The eframe app: one window of docked panels, with a bar for the presets.
+//! The eframe app: one window of docked panels, with a bar for the menus and
+//! the presets. It is a client of the engine (ADR-0002): every change to a
+//! project is a request to it, and what the panels show is the projection of
+//! the project the engine last reported.
 
-use egui::{RichText, TextStyle};
+use std::path::{Path, PathBuf};
+
+use egui::{Key, KeyboardShortcut, Modifiers, RichText, TextStyle};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, UiResponse};
+use studio_core::api::{Command, Event, Reply, Request};
+use studio_core::{Engine, Error, ProjectId, Revision};
 
 use crate::Panel;
+use crate::client::{Client, Incoming};
+use crate::dialogs::Dialogs;
 use crate::fonts;
 use crate::layout::{Layout, Preset};
+use crate::new_project::{Filled, NewProject};
+use crate::projection::Projection;
+use crate::recent::RecentProjects;
+use crate::selection::Selection;
+use crate::storyboard::{Edit, StoryboardPanel};
 
 /// Where eframe keeps the layout among the user's UI state.
 const LAYOUT: &str = "workspace_layout";
+/// Where eframe keeps the recent projects.
+const RECENT: &str = "recent_projects";
+
+const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+const REDO: KeyboardShortcut = KeyboardShortcut::new(
+    Modifiers {
+        shift: true,
+        ..Modifiers::COMMAND
+    },
+    Key::Z,
+);
+/// The other way redo is spelled, on the platforms that have one.
+const REDO_ALSO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
+
+/// The project that is open, as the UI holds it.
+struct Open {
+    projection: Projection,
+    storyboard: StoryboardPanel,
+}
+
+/// What the user asked the workspace to do this frame.
+enum Intent {
+    NewProject,
+    OpenProject,
+    OpenRecent(PathBuf),
+    CloseProject,
+    Undo,
+    Redo,
+    Edit(Edit),
+    Select(Selection),
+}
 
 /// The desktop workspace.
 pub struct Workspace {
     layout: Layout,
+    client: Client,
+    dialogs: Box<dyn Dialogs>,
+    recent: RecentProjects,
+    open: Option<Open>,
+    selection: Selection,
+    /// The last thing that went wrong, until the user dismisses it.
+    notice: Option<String>,
+    new_project: Option<NewProject>,
 }
 
 impl Workspace {
-    /// The workspace as this user last left it.
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Workspace {
+    /// The workspace as this user last left it, a client of `engine`.
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        engine: Engine,
+        dialogs: Box<dyn Dialogs>,
+    ) -> Workspace {
         fonts::install(&cc.egui_ctx);
         let layout = cc
             .storage
             .and_then(|storage| eframe::get_value::<Layout>(storage, LAYOUT))
             .filter(Layout::is_whole)
             .unwrap_or_default();
-        Workspace { layout }
+        let recent = cc
+            .storage
+            .and_then(|storage| eframe::get_value::<RecentProjects>(storage, RECENT))
+            .unwrap_or_default();
+        Workspace {
+            layout,
+            client: Client::new(engine, cc.egui_ctx.clone()),
+            dialogs,
+            recent,
+            open: None,
+            selection: Selection::Nothing,
+            notice: None,
+            new_project: None,
+        }
     }
 
-    /// The title and the preset buttons.
-    fn bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+    /// What is selected, across every panel.
+    pub fn selection(&self) -> Selection {
+        self.selection
+    }
+
+    /// The revision of the open project this window shows.
+    pub fn revision(&self) -> Option<Revision> {
+        self.open
+            .as_ref()
+            .and_then(|open| open.projection.revision())
+    }
+
+    /// Whether the workspace is waiting on nothing: no request is out, and
+    /// what it shows is as new as what it knows.
+    pub fn is_settled(&self) -> bool {
+        !self.client.is_busy()
+            && self
+                .open
+                .as_ref()
+                .is_none_or(|open| open.projection.is_current())
+    }
+
+    /// Closes the open project through the API and returns once the engine
+    /// has applied everything sent.
+    pub fn shutdown(&mut self) {
+        if let Some(open) = self.open.take() {
+            self.client.send(Request::new(Command::CloseProject {
+                project: open.projection.project_id(),
+            }));
+        }
+        self.client.finish();
+    }
+
+    // ---- what comes back from the engine ----
+
+    fn pump(&mut self) {
+        for incoming in self.client.poll() {
+            match incoming {
+                Incoming::Replied(answer) => self.replied(answer.request, answer.result),
+                Incoming::Event(event) => self.event(&event),
+            }
+        }
+        if let Some(open) = &mut self.open
+            && open.projection.should_fetch()
+        {
+            self.client.send(Request::new(Command::Snapshot {
+                project: open.projection.project_id(),
+            }));
+        }
+    }
+
+    fn event(&mut self, event: &Event) {
+        let Some(open) = &mut self.open else { return };
+        if event.project() != open.projection.project_id() {
+            return;
+        }
+        if let Some(revision) = event.revision() {
+            open.projection.changed(revision);
+        }
+    }
+
+    fn replied(&mut self, request: Request, result: Result<Reply, Error>) {
+        match result {
+            Ok(Reply::Opened {
+                project,
+                bundle,
+                revision,
+            }) => {
+                self.recent.opened(&bundle);
+                self.selection = Selection::Nothing;
+                self.open = Some(Open {
+                    projection: Projection::opened(project, revision),
+                    storyboard: StoryboardPanel::default(),
+                });
+            }
+            Ok(Reply::Snapshot { snapshot }) => {
+                if let Some(open) = &mut self.open
+                    && snapshot_is_of(&request, open.projection.project_id())
+                {
+                    open.projection.fetched(snapshot);
+                    if let Some(project) = open.projection.project() {
+                        self.selection = self.selection.within(project);
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(error) => self.refused(&request, &error),
+        }
+    }
+
+    /// A request failed: say why, and catch up if the cause was being behind.
+    fn refused(&mut self, request: &Request, error: &Error) {
+        if let Command::Snapshot { .. } = request.command {
+            if let Some(open) = &mut self.open {
+                open.projection.fetch_failed();
+            }
+        } else if let Command::OpenProject { path } = &request.command
+            && matches!(error, Error::NotAProject { .. })
+        {
+            self.recent.forget(path);
+        }
+        if let Error::StaleRevision { current, .. } = error
+            && let Some(open) = &mut self.open
+        {
+            open.projection.stale(*current);
+        }
+        self.notice = Some(self.describe(&request.command, error));
+    }
+
+    /// What went wrong, in words that name the cause.
+    fn describe(&self, command: &Command, error: &Error) -> String {
+        let what = action_name(command);
+        match error {
+            Error::StaleRevision { .. } => format!(
+                "{what} was not made: the project changed since this window last showed it. \
+                 It has been reloaded; try again."
+            ),
+            Error::ShotInUse { shot, clip } => {
+                let name = self
+                    .open
+                    .as_ref()
+                    .and_then(|open| open.projection.project())
+                    .and_then(|project| {
+                        let storyboard = &project.storyboard;
+                        storyboard
+                            .scenes
+                            .iter()
+                            .flat_map(|scene| &scene.shots)
+                            .chain(&storyboard.unplaced)
+                            .find(|candidate| candidate.id == *shot)
+                    })
+                    .map_or_else(
+                        || format!("Shot {shot}"),
+                        |shot| format!("Shot “{}”", shot.name),
+                    );
+                format!("{what} was refused: Clip {clip} on the Timeline uses {name}.")
+            }
+            error => format!("{what} failed: {error}."),
+        }
+    }
+
+    // ---- what the user asks for ----
+
+    fn apply(&mut self, ctx: &egui::Context, intent: Intent) {
+        match intent {
+            Intent::NewProject => {
+                let folder = self
+                    .recent
+                    .iter()
+                    .next()
+                    .and_then(Path::parent)
+                    .map(Path::to_owned);
+                self.new_project = Some(NewProject::new(folder));
+            }
+            Intent::OpenProject => {
+                let start = self.recent.iter().next().and_then(Path::parent);
+                if let Some(path) = self.dialogs.pick_folder("Open a .studio project", start) {
+                    self.open_bundle(path);
+                }
+            }
+            Intent::OpenRecent(path) => self.open_bundle(path),
+            Intent::CloseProject => self.close_project(),
+            Intent::Undo => self.edit(|project| Command::Undo { project }),
+            Intent::Redo => self.edit(|project| Command::Redo { project }),
+            Intent::Edit(edit) => self.edit(|project| edit.command(project)),
+            Intent::Select(selection) => self.selection = selection,
+        }
+        ctx.request_repaint();
+    }
+
+    fn open_bundle(&mut self, path: PathBuf) {
+        self.close_project();
+        self.notice = None;
+        self.client
+            .send(Request::new(Command::OpenProject { path }));
+    }
+
+    fn close_project(&mut self) {
+        if let Some(open) = self.open.take() {
+            self.client.send(Request::new(Command::CloseProject {
+                project: open.projection.project_id(),
+            }));
+        }
+        self.selection = Selection::Nothing;
+    }
+
+    /// Sends a mutation of the open project, expecting the revision this
+    /// window is showing.
+    fn edit(&mut self, command: impl FnOnce(ProjectId) -> Command) {
+        let Some(open) = &self.open else { return };
+        let (project, Some(revision)) = (open.projection.project_id(), open.projection.revision())
+        else {
+            // Nothing has been shown yet, so there is nothing to edit.
+            return;
+        };
+        self.notice = None;
+        self.client
+            .send(Request::new(command(project)).expecting(revision));
+    }
+
+    // ---- drawing ----
+
+    /// The title, the menus and the preset buttons.
+    fn bar(&mut self, ui: &mut egui::Ui, intents: &mut Vec<Intent>) {
+        egui::MenuBar::new().ui(ui, |ui| {
             ui.label(RichText::new("Creative Studio").text_style(fonts::title()));
+            ui.separator();
+            let is_open = self.open.is_some();
+            ui.menu_button("File", |ui| {
+                if ui.button("New Project…").clicked() {
+                    intents.push(Intent::NewProject);
+                    ui.close();
+                }
+                if ui.button("Open Project…").clicked() {
+                    intents.push(Intent::OpenProject);
+                    ui.close();
+                }
+                ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
+                    ui.menu_button("Open Recent", |ui| {
+                        for path in self.recent.iter() {
+                            let name = path.file_name().unwrap_or(path.as_os_str());
+                            if ui
+                                .button(name.to_string_lossy())
+                                .on_hover_text(path.display().to_string())
+                                .clicked()
+                            {
+                                intents.push(Intent::OpenRecent(path.to_owned()));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+                if ui
+                    .add_enabled(is_open, egui::Button::new("Close Project"))
+                    .clicked()
+                {
+                    intents.push(Intent::CloseProject);
+                    ui.close();
+                }
+            });
+            // Not "Edit", which is already a preset.
+            ui.menu_button("History", |ui| {
+                let ctx = ui.ctx().clone();
+                let shortcut = |shortcut: &KeyboardShortcut| ctx.format_shortcut(shortcut);
+                for (name, keys, intent) in
+                    [("Undo", &UNDO, Intent::Undo), ("Redo", &REDO, Intent::Redo)]
+                {
+                    let item = egui::Button::new(name).shortcut_text(shortcut(keys));
+                    let response = ui.add_enabled(is_open, item);
+                    // Named without its shortcut, as a screen reader should say it.
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, is_open, name)
+                    });
+                    if response.clicked() {
+                        intents.push(intent);
+                        ui.close();
+                    }
+                }
+            });
             ui.separator();
             for preset in Preset::ALL {
                 let picked = self.layout.preset == preset;
@@ -40,25 +366,147 @@ impl Workspace {
             }
         });
     }
+
+    /// Undo and redo from the keyboard, unless a text box is taking keys.
+    fn shortcuts(&self, ctx: &egui::Context, intents: &mut Vec<Intent>) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        ctx.input_mut(|input| {
+            if input.consume_shortcut(&REDO) || input.consume_shortcut(&REDO_ALSO) {
+                intents.push(Intent::Redo);
+            } else if input.consume_shortcut(&UNDO) {
+                intents.push(Intent::Undo);
+            }
+        });
+    }
+
+    /// The last thing that went wrong, floating over the workspace so that
+    /// it moves nothing.
+    fn status(&mut self, ui: &mut egui::Ui) {
+        let Some(notice) = self.notice.clone() else {
+            return;
+        };
+        let id = ui.make_persistent_id("notice");
+        egui::Area::new(id)
+            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(8.0, -8.0))
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(ui.visuals().warn_fg_color, notice);
+                        if ui.button("Dismiss").clicked() {
+                            self.notice = None;
+                        }
+                    });
+                });
+            });
+    }
 }
 
 impl eframe::App for Workspace {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::Panel::top("bar").show(ui, |ui| self.bar(ui));
-        egui::CentralPanel::default().show(ui, |ui| self.layout.tree.ui(&mut Panels, ui));
+        let ctx = ui.ctx().clone();
+        self.pump();
+
+        let mut intents = Vec::new();
+        self.shortcuts(&ctx, &mut intents);
+        egui::Panel::top("bar").show(ui, |ui| self.bar(ui, &mut intents));
+        self.status(ui);
+
+        if let Some(form) = &mut self.new_project {
+            match form.show(&ctx, &*self.dialogs) {
+                Filled::Open => {}
+                Filled::Cancelled => self.new_project = None,
+                Filled::Create(command) => {
+                    self.new_project = None;
+                    self.close_project();
+                    self.notice = None;
+                    self.client.send(Request::new(command));
+                }
+            }
+        }
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            let mut panels = Panels {
+                open: self.open.as_mut(),
+                selection: self.selection,
+                recent: &self.recent,
+                intents: &mut intents,
+            };
+            self.layout.tree.ui(&mut panels, ui);
+        });
+
+        // Whatever arrives from here on is taken, and drawn, by the next
+        // frame: the client wakes the UI for it.
+        for intent in intents {
+            self.apply(&ctx, intent);
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, LAYOUT, &self.layout);
+        eframe::set_value(storage, RECENT, &self.recent);
+    }
+
+    fn on_exit(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Whether `request` was a snapshot of `project`.
+fn snapshot_is_of(request: &Request, project: ProjectId) -> bool {
+    matches!(&request.command, Command::Snapshot { project: of } if *of == project)
+}
+
+/// What a command does, for saying that it didn't.
+fn action_name(command: &Command) -> &'static str {
+    match command {
+        Command::CreateProject { .. } => "Creating the project",
+        Command::OpenProject { .. } => "Opening the project",
+        Command::CloseProject { .. } => "Closing the project",
+        Command::SetScript { .. } => "Saving the Script",
+        Command::CreateScene { .. } => "Adding the Scene",
+        Command::RenameScene { .. } => "Renaming the Scene",
+        Command::ReorderScene { .. } => "Moving the Scene",
+        Command::DeleteScene { .. } => "Deleting the Scene",
+        Command::CreateShot { .. } => "Adding the Shot",
+        Command::RenameShot { .. } => "Renaming the Shot",
+        Command::MoveShot { .. } => "Moving the Shot",
+        Command::DeleteShot { .. } => "Deleting the Shot",
+        Command::Undo { .. } => "Undo",
+        Command::Redo { .. } => "Redo",
+        Command::Snapshot { .. } => "Loading the project",
+        _ => "The request",
     }
 }
 
 /// How the dock draws each panel.
-struct Panels;
+struct Panels<'a> {
+    open: Option<&'a mut Open>,
+    selection: Selection,
+    recent: &'a RecentProjects,
+    intents: &'a mut Vec<Intent>,
+}
 
-impl Behavior<Panel> for Panels {
+impl Behavior<Panel> for Panels<'_> {
     fn pane_ui(&mut self, ui: &mut egui::Ui, _tile: TileId, panel: &mut Panel) -> UiResponse {
-        ui.centered_and_justified(|ui| ui.heading(panel.empty_heading()));
+        match (*panel, self.open.as_deref_mut()) {
+            (Panel::Storyboard, Some(open)) => {
+                if let Some(project) = open.projection.project() {
+                    let outcome = open.storyboard.show(ui, project, self.selection);
+                    self.intents
+                        .extend(outcome.edits.into_iter().map(Intent::Edit));
+                    self.intents.extend(outcome.select.map(Intent::Select));
+                } else {
+                    ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
+                }
+            }
+            (Panel::Storyboard, None) => self.no_project(ui),
+            (panel, _) => {
+                ui.centered_and_justified(|ui| ui.heading(panel.empty_heading()));
+            }
+        }
         UiResponse::None
     }
 
@@ -74,5 +522,37 @@ impl Behavior<Panel> for Panels {
             all_panes_must_have_tabs: true,
             ..SimplificationOptions::default()
         }
+    }
+}
+
+impl Panels<'_> {
+    /// The Storyboard before a project is open: how to get one.
+    fn no_project(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() / 4.0);
+            ui.heading(Panel::Storyboard.empty_heading());
+            ui.add_space(8.0);
+            if ui.button("Create a project…").clicked() {
+                self.intents.push(Intent::NewProject);
+            }
+            if ui.button("Open a project…").clicked() {
+                self.intents.push(Intent::OpenProject);
+            }
+            if !self.recent.is_empty() {
+                ui.add_space(12.0);
+                ui.weak("Recent");
+                for path in self.recent.iter() {
+                    let name = path.file_name().unwrap_or(path.as_os_str());
+                    let button = ui.button(name.to_string_lossy());
+                    let label = format!("Reopen {}", name.to_string_lossy());
+                    button.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, label.clone())
+                    });
+                    if button.on_hover_text(path.display().to_string()).clicked() {
+                        self.intents.push(Intent::OpenRecent(path.to_owned()));
+                    }
+                }
+            }
+        });
     }
 }

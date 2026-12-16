@@ -29,8 +29,7 @@ fn main() -> ExitCode {
     };
     let ran = match &launch.mode {
         Mode::Headless(server) => serve(engine.clone(), server).map_err(|error| error.to_string()),
-        // The workspace becomes the engine's client with the Storyboard panel.
-        Mode::Desktop => desktop::run().map_err(|error| error.to_string()),
+        Mode::Desktop => desktop::run(engine.clone()).map_err(|error| error.to_string()),
     };
     engine.shutdown();
     match ran {

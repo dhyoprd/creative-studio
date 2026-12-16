@@ -1,10 +1,21 @@
 //! Presentation: the desktop workspace.
 
+mod client;
+mod dialogs;
 pub mod fonts;
 mod layout;
+mod new_project;
 mod panel;
+mod projection;
+mod recent;
+mod selection;
+mod storyboard;
 mod workspace;
 
+pub use client::{Answer, Client, Incoming};
+pub use dialogs::{Dialogs, NativeDialogs};
 pub use layout::Preset;
 pub use panel::Panel;
+pub use projection::Projection;
+pub use selection::Selection;
 pub use workspace::Workspace;
