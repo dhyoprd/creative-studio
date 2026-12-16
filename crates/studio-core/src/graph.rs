@@ -77,10 +77,53 @@ pub struct Node {
     /// cache key, so only changing it gets a new result (ADR-0006).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub seed: u64,
+    /// How a Node editor shows this Node. It is kept with the Node but is
+    /// never an input of compile, so it can never change a cache key, the
+    /// Execution DAG or what a Run costs (ADR-0006).
+    #[serde(default, skip_serializing_if = "NodeEditor::is_default")]
+    pub editor: NodeEditor,
 }
 
 fn is_zero(seed: &u64) -> bool {
     *seed == 0
+}
+
+/// Where a Node sits on a Node editor's canvas, in whole canvas units. Whole
+/// so that a position is exact in JSON and a Node Graph stays comparable.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema,
+)]
+pub struct EditorPosition {
+    pub x: i32,
+    pub y: i32,
+}
+
+/// What a Node editor remembers about one Node: where it is, whether it is
+/// folded away and a note the author left on it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct NodeEditor {
+    #[serde(default)]
+    pub position: EditorPosition,
+    /// Whether the editor shows only the Node's title.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsed: bool,
+    /// A note on the Node. Never blank: a blank one is no comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+}
+
+impl NodeEditor {
+    fn is_default(&self) -> bool {
+        *self == NodeEditor::default()
+    }
+
+    /// The same metadata with a blank comment taken away.
+    pub(crate) fn tidied(self) -> NodeEditor {
+        NodeEditor {
+            comment: self.comment.filter(|comment| !comment.trim().is_empty()),
+            ..self
+        }
+    }
 }
 
 /// One port of one Node.
@@ -330,6 +373,30 @@ impl NodeGraph {
         Ok(std::mem::replace(&mut self.node_mut(node)?.seed, seed))
     }
 
+    /// Sets a Node's editor metadata, returning what it was.
+    pub(crate) fn set_editor(
+        &mut self,
+        node: NodeId,
+        editor: NodeEditor,
+    ) -> Result<NodeEditor, Error> {
+        Ok(std::mem::replace(&mut self.node_mut(node)?.editor, editor))
+    }
+
+    /// Where a new Node goes so that it covers no other: the first cell of a
+    /// grid, row by row, that holds no Node.
+    pub(crate) fn free_position(&self) -> EditorPosition {
+        const COLUMNS: usize = 4;
+        const CELL: (i32, i32) = (280, 180);
+        let cell = |n: usize| EditorPosition {
+            x: CELL.0 * (n % COLUMNS) as i32,
+            y: CELL.1 * (n / COLUMNS) as i32,
+        };
+        (0..)
+            .map(cell)
+            .find(|at| self.nodes.iter().all(|node| node.editor.position != *at))
+            .expect("a grid has endless cells")
+    }
+
     fn node_index(&self, node: NodeId) -> Result<usize, Error> {
         self.nodes
             .iter()
@@ -353,6 +420,7 @@ impl Node {
             output: false,
             pin: None,
             seed: 0,
+            editor: NodeEditor::default(),
         }
     }
 }

@@ -587,3 +587,73 @@ fn only_a_run_in_progress_of_the_project_can_be_cancelled() {
     assert_eq!(outcome(&to_end(&events, run)), RunOutcome::Succeeded);
     assert_eq!(cancel(&engine, project, run), not_running(run));
 }
+
+#[test]
+fn editor_metadata_never_re_bills_a_run_after_it_hits_the_cache_on_every_node() {
+    use studio_core::api::NodeEditorUpdate;
+    use studio_core::{EditorPosition, NodeEditor};
+
+    let (cache, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let probe = Probe::default();
+    probe.gate.store(true, Ordering::SeqCst);
+    let engine = engine(cache.path(), &probe);
+    let (project, shot, nodes) = shot_with(&engine, dir.path(), &["slow", "quick", "patient"]);
+    send(
+        &engine,
+        Command::SetOutputNode {
+            project,
+            shot,
+            node: nodes[0],
+            output: true,
+        },
+    );
+    let events = engine.subscribe();
+    let first = start(&engine, project, shot);
+    let first_run = to_end(&events, first);
+    assert_eq!(outcome(&first_run), RunOutcome::Succeeded);
+    assert_eq!(probe.jobs.load(Ordering::SeqCst), 1, "the first Run paid");
+
+    send(
+        &engine,
+        Command::SetNodeEditor {
+            project,
+            shot,
+            nodes: nodes
+                .iter()
+                .enumerate()
+                .map(|(i, node)| NodeEditorUpdate {
+                    node: *node,
+                    editor: NodeEditor {
+                        position: EditorPosition {
+                            x: 1000 + i as i32,
+                            y: -40,
+                        },
+                        collapsed: true,
+                        comment: Some("tidied".to_owned()),
+                    },
+                })
+                .collect(),
+        },
+    );
+    let second = start(&engine, project, shot);
+    let second_run = to_end(&events, second);
+
+    assert_eq!(outcome(&second_run), RunOutcome::Succeeded);
+    for node in &nodes {
+        assert!(
+            matches!(
+                node_outcome(&second_run, *node),
+                Some(NodeOutcome::MemoryHit | NodeOutcome::DiskHit)
+            ),
+            "{node} was not a cache hit: {:?}",
+            node_outcome(&second_run, *node)
+        );
+    }
+    assert!(
+        !second_run
+            .iter()
+            .any(|event| matches!(event, Event::JobSubmitted { .. })),
+        "a Job was submitted"
+    );
+    assert_eq!(probe.jobs.load(Ordering::SeqCst), 1, "nothing was paid again");
+}

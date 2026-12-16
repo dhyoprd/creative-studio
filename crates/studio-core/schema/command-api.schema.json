@@ -657,6 +657,21 @@
         }
       ]
     },
+    "CostClass": {
+      "description": "Where a Node's outputs are cached (ADR-0006).",
+      "oneOf": [
+        {
+          "const": "cheap",
+          "description": "Recomputed when needed, kept only in memory.",
+          "type": "string"
+        },
+        {
+          "const": "expensive",
+          "description": "Provider Jobs and ML inference, kept in the per-user disk cache.",
+          "type": "string"
+        }
+      ]
+    },
     "DagInput": {
       "description": "One input of a [`DagNode`] and the upstream output feeding it.",
       "properties": {
@@ -764,6 +779,24 @@
       "required": [
         "num",
         "den"
+      ],
+      "type": "object"
+    },
+    "EditorPosition": {
+      "description": "Where a Node sits on a Node editor's canvas, in whole canvas units. Whole\nso that a position is exact in JSON and a Node Graph stays comparable.",
+      "properties": {
+        "x": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "y": {
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y"
       ],
       "type": "object"
     },
@@ -1949,6 +1982,7 @@
             "set_output_node",
             "pin_endpoint",
             "reroll",
+            "set_node_editor",
             "import_media",
             "add_track",
             "place_clip",
@@ -1976,6 +2010,10 @@
     "Node": {
       "description": "One operation in a Node Graph.",
       "properties": {
+        "editor": {
+          "$ref": "#/$defs/NodeEditor",
+          "description": "How a Node editor shows this Node. It is kept with the Node but is\nnever an input of compile, so it can never change a cache key, the\nExecution DAG or what a Run costs (ADR-0006)."
+        },
         "id": {
           "$ref": "#/$defs/NodeId"
         },
@@ -2015,6 +2053,46 @@
       "required": [
         "id",
         "node_type"
+      ],
+      "type": "object"
+    },
+    "NodeEditor": {
+      "description": "What a Node editor remembers about one Node: where it is, whether it is\nfolded away and a note the author left on it.",
+      "properties": {
+        "collapsed": {
+          "description": "Whether the editor shows only the Node's title.",
+          "type": "boolean"
+        },
+        "comment": {
+          "description": "A note on the Node. Never blank: a blank one is no comment.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "position": {
+          "$ref": "#/$defs/EditorPosition",
+          "default": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      },
+      "type": "object"
+    },
+    "NodeEditorUpdate": {
+      "description": "One Node's new editor metadata, in `set_node_editor`.",
+      "properties": {
+        "editor": {
+          "$ref": "#/$defs/NodeEditor"
+        },
+        "node": {
+          "$ref": "#/$defs/NodeId"
+        }
+      },
+      "required": [
+        "node",
+        "editor"
       ],
       "type": "object"
     },
@@ -2121,6 +2199,63 @@
           "type": "object"
         }
       ]
+    },
+    "NodeTypeDescriptor": {
+      "description": "A Node type as the compiler sees it, and as a client lists it.",
+      "properties": {
+        "capability": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Capability"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Capability a Node of this type asks for. Set, Routing pins an\nEndpoint to the Node at compile, and the Node is a generation Node."
+        },
+        "cost": {
+          "$ref": "#/$defs/CostClass",
+          "description": "Where a Node of this type's outputs are cached."
+        },
+        "id": {
+          "$ref": "#/$defs/NodeTypeId"
+        },
+        "inputs": {
+          "description": "Every input must be connected.",
+          "items": {
+            "$ref": "#/$defs/PortDecl"
+          },
+          "type": "array"
+        },
+        "outputs": {
+          "description": "What a Node of this type produces.",
+          "items": {
+            "$ref": "#/$defs/PortDecl"
+          },
+          "type": "array"
+        },
+        "params": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ParamValue"
+          },
+          "description": "Each param a Node of this type takes, with its default.",
+          "type": "object"
+        },
+        "version": {
+          "$ref": "#/$defs/NodeVersion",
+          "description": "Part of every cache key of a Node of this type."
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "inputs",
+        "outputs",
+        "params",
+        "cost"
+      ],
+      "type": "object"
     },
     "NodeTypeId": {
       "description": "A Node type's id, such as `prompt` or `text_to_video`.",
@@ -2270,6 +2405,22 @@
           "type": "object"
         }
       ]
+    },
+    "PortDecl": {
+      "description": "One named input or output of a Node type.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "ty": {
+          "$ref": "#/$defs/PortType"
+        }
+      },
+      "required": [
+        "name",
+        "ty"
+      ],
+      "type": "object"
     },
     "PortRef": {
       "description": "One port of one Node.",
@@ -2632,6 +2783,26 @@
           "required": [
             "reply",
             "dag"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Every registered Node type, in id order.",
+          "properties": {
+            "node_types": {
+              "items": {
+                "$ref": "#/$defs/NodeTypeDescriptor"
+              },
+              "type": "array"
+            },
+            "reply": {
+              "const": "node_types",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "node_types"
           ],
           "type": "object"
         },
@@ -3487,6 +3658,42 @@
           "type": "object"
         },
         {
+          "description": "Sets how a Node editor shows one or more Nodes of a Shot: where each\nis, whether it is collapsed and its comment. Each Node may be named\nonce, and either every Node is set or none. It is one undo step, and\nit never changes a cache key, a compile or what a Run costs. A client\nsends it once per gesture, not once per movement.",
+          "properties": {
+            "method": {
+              "const": "set_node_editor",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "nodes": {
+                  "items": {
+                    "$ref": "#/$defs/NodeEditorUpdate"
+                  },
+                  "type": "array"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "nodes"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Imports the image or video file at `path`, a path on the engine's\nmachine, as an Asset. Its bytes are copied byte-exact into the\nbundle, and an Asset holding the same bytes as another shares its\nblob (ADR-0007, ADR-0015).",
           "properties": {
             "method": {
@@ -3900,6 +4107,19 @@
           "required": [
             "method",
             "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Every registered Node type: its ports, its params with their\ndefaults, its cost class and the Capability it asks for. It is about\nthe engine, not a project, so it takes no project and no revision.",
+          "properties": {
+            "method": {
+              "const": "list_node_types",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
           ],
           "type": "object"
         },

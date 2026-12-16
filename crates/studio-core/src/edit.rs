@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use crate::api::Mutation;
 use crate::asset::{Asset, AssetId, Ingested};
 use crate::error::Error;
-use crate::graph::{Connection, Detached, Node, NodeId, ParamValue};
+use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, ParamValue};
 use crate::model::{Project, Revision, State};
 use crate::node_types::NodeTypeId;
 use crate::providers::EndpointId;
@@ -88,6 +88,11 @@ pub(crate) enum Change {
         shot: ShotId,
         node: NodeId,
     },
+    /// Sets the editor metadata of one or more Nodes of a Shot, each once.
+    SetNodeEditor {
+        shot: ShotId,
+        nodes: Vec<(NodeId, NodeEditor)>,
+    },
     AddTrack {
         kind: TrackKind,
     },
@@ -162,6 +167,7 @@ impl Change {
             Change::SetOutputNode { .. } => Mutation::SetOutputNode,
             Change::PinEndpoint { .. } => Mutation::PinEndpoint,
             Change::Reroll { .. } => Mutation::Reroll,
+            Change::SetNodeEditor { .. } => Mutation::SetNodeEditor,
             Change::AddTrack { .. } => Mutation::AddTrack,
             Change::PlaceClip { .. } => Mutation::PlaceClip,
             Change::MoveClip { .. } => Mutation::MoveClip,
@@ -199,9 +205,14 @@ impl Change {
                 node_type,
                 params,
             } => {
-                let id = state.project.storyboard.graph_mut(shot)?.allocate();
+                let graph = state.project.storyboard.graph_mut(shot)?;
+                let id = graph.allocate();
                 let node = Node {
                     params,
+                    editor: NodeEditor {
+                        position: graph.free_position(),
+                        ..NodeEditor::default()
+                    },
                     ..Node::new(id, node_type)
                 };
                 let edit = Edit::InsertNode {
@@ -263,6 +274,24 @@ impl Change {
                     .seed;
                 let seed = new_seed(old)?;
                 (Edit::SetSeed { shot, node, seed }, None)
+            }
+            Change::SetNodeEditor { shot, nodes } => {
+                if nodes.is_empty() {
+                    return Err(Error::InvalidArgument {
+                        reason: "set_node_editor needs at least one Node".to_owned(),
+                    });
+                }
+                let mut seen = std::collections::BTreeSet::new();
+                if let Some((node, _)) = nodes.iter().find(|(node, _)| !seen.insert(*node)) {
+                    return Err(Error::InvalidArgument {
+                        reason: format!("set_node_editor names Node {node} more than once"),
+                    });
+                }
+                let nodes = nodes
+                    .into_iter()
+                    .map(|(node, editor)| (node, editor.tidied()))
+                    .collect();
+                (Edit::SetNodeEditor { shot, nodes }, None)
             }
             Change::AddTrack { kind } => {
                 let id = state.next_ids.track();
@@ -474,6 +503,11 @@ pub(crate) enum Edit {
         node: NodeId,
         seed: u64,
     },
+    /// Sets each Node's editor metadata; each Node is named once.
+    SetNodeEditor {
+        shot: ShotId,
+        nodes: Vec<(NodeId, NodeEditor)>,
+    },
     InsertTrack {
         track: Track,
         index: Option<usize>,
@@ -644,6 +678,21 @@ impl Edit {
                 node,
                 seed: storyboard.graph_mut(shot)?.set_seed(node, seed)?,
             },
+            Edit::SetNodeEditor { shot, nodes } => {
+                let graph = storyboard.graph_mut(shot)?;
+                // Every Node must exist before any is changed.
+                for (node, _) in &nodes {
+                    graph.node(*node).ok_or(Error::NodeNotFound { node: *node })?;
+                }
+                let mut before = Vec::with_capacity(nodes.len());
+                for (node, editor) in nodes {
+                    before.push((node, graph.set_editor(node, editor)?));
+                }
+                Edit::SetNodeEditor {
+                    shot,
+                    nodes: before,
+                }
+            }
             Edit::InsertTrack { track, index } => {
                 let id = track.id;
                 timeline.insert_track(track, index)?;
