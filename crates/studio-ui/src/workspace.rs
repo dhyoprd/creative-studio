@@ -5,12 +5,16 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Key, KeyboardShortcut, Modifiers, RichText, TextStyle};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, UiResponse};
 use studio_core::api::{Command, Event, Reply, Request};
-use studio_core::{Capability, Engine, Error, NodeTypeDescriptor, ProjectId, Revision, ShotId};
+use studio_core::{
+    Capability, Engine, Error, FrameStreamId, NodeTypeDescriptor, ProjectId, Revision, ShotId,
+};
+use studio_render::TextureRegistry;
 
 use crate::Panel;
 use crate::assets;
@@ -27,6 +31,7 @@ use crate::recent::RecentProjects;
 use crate::runs::Runs;
 use crate::selection::Selection;
 use crate::storyboard::{Edit, StoryboardPanel};
+use crate::viewport::{Previews, Viewport};
 
 /// How long closing the window waits for the engine to say it is done.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
@@ -58,6 +63,8 @@ struct Open {
     /// The Shot and revision compile was last asked about, so that it is
     /// asked once for each state of the graph.
     compile_asked: Option<(ShotId, Revision)>,
+    /// What the Runs of this project have previewed.
+    previews: Previews,
     /// How the latest Run of the project went.
     runs: Runs,
 }
@@ -102,16 +109,19 @@ pub struct Workspace {
     /// the Inspector's pin list offers.
     endpoints: Endpoints,
     selection: Selection,
+    viewport: Viewport,
     /// The last thing that went wrong, until the user dismisses it.
     notice: Option<String>,
     new_project: Option<NewProject>,
 }
 
 impl Workspace {
-    /// The workspace as this user last left it, a client of `engine`.
+    /// The workspace as this user last left it, a client of `engine`, whose
+    /// previews are shown from `previews` (ADR-0011).
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         engine: Engine,
+        previews: Arc<TextureRegistry>,
         dialogs: Box<dyn Dialogs>,
     ) -> Workspace {
         fonts::install(&cc.egui_ctx);
@@ -135,9 +145,24 @@ impl Workspace {
             node_types: Vec::new(),
             endpoints: Endpoints::new(),
             selection: Selection::Nothing,
+            viewport: Viewport::new(previews, cc.wgpu_render_state.clone(), &cc.egui_ctx),
             notice: None,
             new_project: None,
         }
+    }
+
+    /// The stream whose latest Frame the Preview Viewport shows: the latest
+    /// Preview of the selected Shot's Run, if there is one.
+    pub fn previewed_stream(&self) -> Option<FrameStreamId> {
+        let open = self.open.as_ref()?;
+        let stream = open.previews.of(self.selection.shot()?)?;
+        self.viewport.is_showing(stream).then_some(stream)
+    }
+
+    /// How many textures the viewport has registered with egui, ever: three
+    /// for each stream it showed, however many Frames each held.
+    pub fn texture_registrations(&self) -> usize {
+        self.viewport.registrations()
     }
 
     /// What is selected, across every panel.
@@ -208,6 +233,12 @@ impl Workspace {
             }));
         }
         self.compile_selected();
+        let showing: Vec<_> = self
+            .open
+            .iter()
+            .flat_map(|open| open.previews.streams())
+            .collect();
+        self.viewport.keep_only(showing.into_iter());
     }
 
     /// Asks what compile makes of the selected Shot's graph, once for each
@@ -244,6 +275,7 @@ impl Workspace {
         if let Some(revision) = event.revision() {
             open.projection.changed(revision);
         }
+        open.previews.event(event);
         open.runs.apply(event);
     }
 
@@ -266,6 +298,7 @@ impl Workspace {
                     inspector: InspectorPanel::default(),
                     compiled: None,
                     compile_asked: None,
+                    previews: Previews::default(),
                     runs: Runs::default(),
                 });
             }
@@ -654,6 +687,7 @@ impl eframe::App for Workspace {
                 recent: &self.recent,
                 node_types: &self.node_types,
                 endpoints: &self.endpoints,
+                viewport: &mut self.viewport,
                 settled,
                 intents: &mut intents,
             };
@@ -737,6 +771,7 @@ struct Panels<'a> {
     recent: &'a RecentProjects,
     node_types: &'a [NodeTypeDescriptor],
     endpoints: &'a Endpoints,
+    viewport: &'a mut Viewport,
     /// Nothing is in flight, and what is shown is as new as what is known.
     settled: bool,
     intents: &'a mut Vec<Intent>,
@@ -805,6 +840,17 @@ impl Behavior<Panel> for Panels<'_> {
                         self.intents.push(Intent::Inspect(shot, outcome.edits));
                     }
                     self.intents.extend(outcome.refused.map(Intent::Refused));
+                } else {
+                    ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
+                }
+            }
+            (Panel::PreviewViewport, Some(open)) => {
+                if let Some(project) = open.projection.project() {
+                    let stream = self
+                        .selection
+                        .shot()
+                        .and_then(|shot| open.previews.of(shot));
+                    self.viewport.show(ui, stream, project.primary_format);
                 } else {
                     ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
                 }

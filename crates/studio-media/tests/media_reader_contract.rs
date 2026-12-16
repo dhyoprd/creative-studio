@@ -334,7 +334,7 @@ fn quadrant_colours(frame: &Frame) -> [[u8; 3]; 4] {
     let channels = match frame.format {
         PixelFormat::Rgba8 => 4,
         PixelFormat::Rgb8 => 3,
-        PixelFormat::Nv12 => panic!("not RGB"),
+        PixelFormat::Nv12 | PixelFormat::P010 => panic!("not RGB"),
     };
     let (w, h) = (frame.width as usize, frame.height as usize);
     [

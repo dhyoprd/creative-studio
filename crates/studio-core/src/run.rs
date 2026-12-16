@@ -27,11 +27,12 @@ use crate::graph::NodeId;
 use crate::in_flight::{InFlight, NodeResult, Ticket, Update};
 use crate::job_layer::JobLayer;
 use crate::jobs::{JobId, JobRequest};
-use crate::map_frames::map_frames;
+use crate::map_frames::{FrameIo, map_frames};
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
 use crate::model::ProjectId;
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, PortDecl};
 use crate::pool::WorkerPool;
+use crate::preview::PreviewSink;
 use crate::providers::EndpointDescriptor;
 use crate::services::Services;
 use crate::writer::WriterClient;
@@ -116,6 +117,7 @@ impl Runner {
             blobs: writer.blobs().clone(),
             reader: self.services.media_reader.clone(),
             writer: self.services.media_writer.clone(),
+            previews: self.services.previews.clone(),
         });
         let index = dag
             .nodes
@@ -227,6 +229,7 @@ pub(crate) struct NodeEnv {
     blobs: BlobStore,
     reader: Arc<dyn MediaReader>,
     writer: Arc<dyn MediaWriter>,
+    previews: Arc<dyn PreviewSink>,
 }
 
 impl NodeEnv {
@@ -250,15 +253,13 @@ impl NodeEnv {
         map: impl FnMut(Frame) -> Result<Frame, ExecError>,
         supervisor: &dyn Supervisor,
     ) -> Result<MediaRef, ExecError> {
-        map_frames(
-            &self.blobs,
-            &*self.reader,
-            &*self.writer,
-            supervisor,
-            input,
-            request,
-            map,
-        )
+        let io = FrameIo {
+            blobs: &self.blobs,
+            reader: &*self.reader,
+            writer: &*self.writer,
+            previews: &*self.previews,
+        };
+        map_frames(&io, supervisor, input, request, map)
     }
 }
 
@@ -499,6 +500,13 @@ impl Coordinator {
                     node: self.dag.nodes[i].id,
                     progress,
                 }),
+                Update::Previewed(stream, pts) => self.publish(Event::Preview {
+                    project: self.project,
+                    run: self.run,
+                    node: self.dag.nodes[i].id,
+                    stream,
+                    pts,
+                }),
                 // A cancelled Run takes no more results.
                 Update::Landed { .. } if self.is_cancelled() => {}
                 Update::Landed { result, blobs } => {
@@ -734,6 +742,7 @@ impl NodeHarness {
                 blobs: BlobStore::new(blobs.to_owned()),
                 reader: services.media_reader.clone(),
                 writer: services.media_writer.clone(),
+                previews: services.previews.clone(),
             },
         })
     }

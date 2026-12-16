@@ -20,7 +20,7 @@ fn rate() -> Rational {
 
 fn color(format: PixelFormat) -> ColorMeta {
     match format {
-        PixelFormat::Nv12 => ColorMeta {
+        PixelFormat::Nv12 | PixelFormat::P010 => ColorMeta {
             matrix: YuvMatrix::Bt709,
             range: ColorRange::Limited,
         },
@@ -62,7 +62,7 @@ fn frame(format: PixelFormat, index: u64) -> Frame {
             state ^= state << 17;
             let byte = (state >> 32) as u8;
             match format {
-                PixelFormat::Nv12 => 16 + byte % 220,
+                PixelFormat::Nv12 | PixelFormat::P010 => 16 + byte % 220,
                 PixelFormat::Rgba8 | PixelFormat::Rgb8 => byte,
             }
         })
@@ -314,4 +314,14 @@ fn a_zero_size_or_rate_is_refused() {
             Err(MediaError::InvalidRequest { .. })
         ));
     }
+}
+
+#[test]
+fn ten_bit_p010_frames_are_unsupported_until_media_encodes_them() {
+    let (_dir, file) = temp("p010.mkv");
+    let p010 = encoding(VideoCodec::Ffv1, PixelFormat::P010);
+    assert!(matches!(
+        Writer::new().create(&file, &p010),
+        Err(MediaError::Unsupported { .. })
+    ));
 }

@@ -117,6 +117,8 @@ impl Runs {
             }
             Event::Changed { .. }
             | Event::TakeSelected { .. }
+            // The Preview Viewport takes these in.
+            | Event::Preview { .. }
             | Event::ExportProgress { .. }
             | Event::ExportFinished { .. } => {}
         }

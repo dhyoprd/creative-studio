@@ -23,6 +23,7 @@ fn names(events: &[Event]) -> Vec<String> {
             Event::NodeFinished { node, outcome, .. } => {
                 format!("node_finished:{node}:{outcome:?}")
             }
+            Event::Preview { node, .. } => format!("preview:{node}"),
             Event::TakeSelected { .. } => "take_selected".to_owned(),
             Event::RunFinished { .. } => "run_finished".to_owned(),
             Event::ExportProgress { .. } => "export_progress".to_owned(),

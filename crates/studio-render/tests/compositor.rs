@@ -2,10 +2,10 @@
 //! machine has: CI runs them on a software one.
 
 use studio_core::{
-    ColorMeta, ColorRange, Device, Format, Frame, HostStager, PixelFormat, PreviewSink, Rational,
-    TensorHandle, YuvMatrix,
+    ColorMeta, ColorRange, Device, Format, Frame, HostStager, PixelFormat, Rational, TensorHandle,
+    YuvMatrix,
 };
-use studio_render::{HeadlessPreviews, RenderError, Renderer};
+use studio_render::{RenderError, Renderer};
 
 const BLACK: [u8; 3] = [16, 128, 128];
 
@@ -148,18 +148,4 @@ fn a_stager_leaves_tensors_it_does_not_own() {
     assert!(!renderer.stages(&Device::Cpu));
     assert!(renderer.to_host(&tensor).is_err());
     assert!(renderer.to_host(&TensorHandle::host(vec![0])).is_err());
-}
-
-#[test]
-fn a_headless_preview_sink_keeps_each_streams_latest_frame() {
-    let previews = HeadlessPreviews::new();
-    let (first, second) = (previews.open_stream(), previews.open_stream());
-    assert_ne!(first, second);
-    assert_eq!(previews.latest(first), None);
-
-    previews.push(first, &flat(4, 4, [1, 2, 3]));
-    previews.push(first, &flat(4, 4, [4, 5, 6]));
-
-    assert_eq!(previews.latest(first), Some(flat(4, 4, [4, 5, 6])));
-    assert_eq!(previews.latest(second), None);
 }

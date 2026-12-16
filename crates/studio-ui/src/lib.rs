@@ -15,6 +15,7 @@ mod recent;
 mod runs;
 mod selection;
 mod storyboard;
+mod viewport;
 mod workspace;
 
 pub use client::{Answer, Client, Incoming};

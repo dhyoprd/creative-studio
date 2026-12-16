@@ -1,40 +1,299 @@
-//! The [`PreviewSink`] of an engine with no viewport.
+//! The texture registry (ADR-0011): the [`PreviewSink`] of every build. Each
+//! stream has a ring of three `Rgba8Unorm` display textures that Frames are
+//! tonemapped into, on this engine's own submit. A viewport in this process
+//! resolves a stream to its ring and draws the latest texture, with no copy;
+//! anything else reads the latest Frame back to host memory.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use studio_core::{Frame, FrameStreamId, PreviewSink};
+use studio_core::{
+    ColorMeta, ColorRange, Frame, FrameStreamId, PixelFormat, PreviewSink, Rational, YuvMatrix,
+};
 
-/// Keeps each stream's latest Frame in host memory, for a client to fetch.
-#[derive(Debug, Default)]
-pub struct HeadlessPreviews {
+use crate::compositor::{check_size, fitted};
+use crate::display::{Display, Picture, canvas_texture, display_texture};
+use crate::renderer::{Gpu, RenderError};
+
+/// How many display textures a stream cycles through: one on screen, one
+/// being drawn, one spare while a draw is still in flight.
+const RING: usize = 3;
+
+/// Nothing is shown yet.
+const NONE: usize = usize::MAX;
+
+/// What a registry tells whoever wants to draw again.
+type Repaint = Arc<dyn Fn() + Send + Sync>;
+
+/// A stream's display textures. Cloning it shares them.
+#[derive(Clone)]
+pub struct Ring {
+    textures: Arc<[wgpu::Texture; RING]>,
+    presented: Arc<AtomicUsize>,
+}
+
+impl Ring {
+    /// The stream's three display textures. They are made once, for as long
+    /// as the registry keeps the stream.
+    pub fn textures(&self) -> &[wgpu::Texture; RING] {
+        &self.textures
+    }
+
+    /// Which of the textures holds the latest Frame, if one has been shown.
+    pub fn latest(&self) -> Option<usize> {
+        match self.presented.load(Ordering::Acquire) {
+            NONE => None,
+            slot => Some(slot),
+        }
+    }
+}
+
+/// One stream: its ring, the canvas it is drawn on, and what it last showed.
+struct Stream {
+    ring: Ring,
+    canvas: wgpu::TextureView,
+    /// Held while drawing, so one stream's Frames show in order.
+    shown: Mutex<Option<Shown>>,
+}
+
+#[derive(Clone, Copy)]
+struct Shown {
+    slot: usize,
+    pts: Rational,
+}
+
+/// Every stream's ring of display textures.
+pub struct TextureRegistry {
     next: AtomicU64,
-    latest: Mutex<BTreeMap<FrameStreamId, Frame>>,
+    streams: Mutex<BTreeMap<FrameStreamId, Arc<Stream>>>,
+    repaint: Mutex<Option<Repaint>>,
+    display: OnceLock<Display>,
 }
 
-impl HeadlessPreviews {
-    pub fn new() -> HeadlessPreviews {
-        HeadlessPreviews::default()
+impl TextureRegistry {
+    /// The most streams the registry keeps; opening a ring beyond it lets
+    /// the oldest stream go, so previews don't pile up on the GPU.
+    pub const MAX_STREAMS: usize = 32;
+
+    pub fn new() -> TextureRegistry {
+        TextureRegistry {
+            next: AtomicU64::new(0),
+            streams: Mutex::default(),
+            repaint: Mutex::default(),
+            display: OnceLock::new(),
+        }
     }
 
-    /// The last Frame pushed to `stream`.
-    pub fn latest(&self, stream: FrameStreamId) -> Option<Frame> {
-        self.frames().get(&stream).cloned()
+    /// Calls `repaint` after each Frame is shown, from the thread that
+    /// pushed it. A window passes its own request to repaint.
+    pub fn on_present(&self, repaint: impl Fn() + Send + Sync + 'static) {
+        *lock(&self.repaint) = Some(Arc::new(repaint));
     }
 
-    fn frames(&self) -> MutexGuard<'_, BTreeMap<FrameStreamId, Frame>> {
-        // Every update is a single insert.
-        self.latest.lock().unwrap_or_else(|e| e.into_inner())
+    /// `stream`'s ring, once a Frame has been shown on it and for as long as
+    /// the registry keeps it.
+    pub fn ring(&self, stream: FrameStreamId) -> Option<Ring> {
+        self.stream(stream).map(|stream| stream.ring.clone())
+    }
+
+    /// Shows `frame` as the latest of `stream`. Its size, which a first Frame
+    /// sets for the ring, is the ring's for good: a Frame of another shape is
+    /// fitted whole and centred, on black. A Frame that cannot be shown
+    /// leaves the stream as it was.
+    pub fn present(&self, stream: FrameStreamId, frame: &Frame) -> Result<(), RenderError> {
+        let (gpu, display) = self.display()?;
+        let picture = display.picture(&gpu, frame)?;
+        self.show(
+            stream,
+            &gpu,
+            display,
+            &picture,
+            (frame.width, frame.height),
+            frame.pts,
+        )
+    }
+
+    /// Shows linear light, `width` by `height` pixels of RGBA, as the latest
+    /// of `stream`: what a renderer working in linear `Rgba16Float` hands
+    /// over. Light outside 0 to 1 clamps, since the display is SDR.
+    pub fn present_linear(
+        &self,
+        stream: FrameStreamId,
+        width: u32,
+        height: u32,
+        light: &[[f32; 4]],
+    ) -> Result<(), RenderError> {
+        let (gpu, display) = self.display()?;
+        let picture = display.linear(&gpu, width, height, light)?;
+        self.show(
+            stream,
+            &gpu,
+            display,
+            &picture,
+            (width, height),
+            Rational::ZERO,
+        )
+    }
+
+    /// The latest Frame `stream` showed, as its display texture holds it:
+    /// `Rgba8`, in the ring's size, encoded for an SDR display.
+    pub fn read_back(&self, stream: FrameStreamId) -> Option<Frame> {
+        let stream = self.stream(stream)?;
+        let shown = lock(&stream.shown);
+        let Shown { slot, pts } = (*shown)?;
+        let gpu = Gpu::shared(None).ok()?;
+        let texture = &stream.ring.textures[slot];
+        let (width, height) = (texture.width(), texture.height());
+        let data = read_pixels(&gpu, texture)?;
+        Some(Frame {
+            pts,
+            width,
+            height,
+            format: PixelFormat::Rgba8,
+            color: ColorMeta {
+                matrix: YuvMatrix::Bt709,
+                range: ColorRange::Full,
+            },
+            data,
+        })
+    }
+
+    fn display(&self) -> Result<(Arc<Gpu>, &Display), RenderError> {
+        let gpu = Gpu::shared(None)?;
+        let display = self.display.get_or_init(|| Display::new(&gpu.device));
+        Ok((gpu, display))
+    }
+
+    fn show(
+        &self,
+        id: FrameStreamId,
+        gpu: &Gpu,
+        display: &Display,
+        picture: &Picture,
+        size: (u32, u32),
+        pts: Rational,
+    ) -> Result<(), RenderError> {
+        let stream = self.stream_for(id, gpu, size)?;
+        {
+            let mut shown = lock(&stream.shown);
+            let ring = &stream.ring;
+            let slot = shown.map_or(0, |shown| (shown.slot + 1) % RING);
+            let target = ring.textures[slot].create_view(&Default::default());
+            let (width, height) = (ring.textures[0].width(), ring.textures[0].height());
+            let at = fitted(size, (width, height));
+            display.render(gpu, picture, at, &stream.canvas, &target);
+            *shown = Some(Shown { slot, pts });
+            ring.presented.store(slot, Ordering::Release);
+        }
+        let repaint = lock(&self.repaint).clone();
+        if let Some(repaint) = repaint {
+            repaint();
+        }
+        Ok(())
+    }
+
+    fn stream(&self, id: FrameStreamId) -> Option<Arc<Stream>> {
+        lock(&self.streams).get(&id).cloned()
+    }
+
+    /// `id`'s stream, made at `size` if this is its first Frame.
+    fn stream_for(
+        &self,
+        id: FrameStreamId,
+        gpu: &Gpu,
+        size: (u32, u32),
+    ) -> Result<Arc<Stream>, RenderError> {
+        let mut streams = lock(&self.streams);
+        if let Some(stream) = streams.get(&id) {
+            return Ok(stream.clone());
+        }
+        let (width, height) = size;
+        check_size(gpu, width, height)?;
+        let stream = Arc::new(Stream {
+            ring: Ring {
+                textures: Arc::new(std::array::from_fn(|_| display_texture(gpu, width, height))),
+                presented: Arc::new(AtomicUsize::new(NONE)),
+            },
+            canvas: canvas_texture(gpu, width, height),
+            shown: Mutex::new(None),
+        });
+        streams.insert(id, stream.clone());
+        while streams.len() > Self::MAX_STREAMS {
+            streams.pop_first();
+        }
+        Ok(stream)
     }
 }
 
-impl PreviewSink for HeadlessPreviews {
+impl Default for TextureRegistry {
+    fn default() -> TextureRegistry {
+        TextureRegistry::new()
+    }
+}
+
+impl PreviewSink for TextureRegistry {
     fn open_stream(&self) -> FrameStreamId {
         FrameStreamId(self.next.fetch_add(1, Ordering::Relaxed))
     }
 
+    /// A preview is best effort: a Frame that cannot be shown, for want of a
+    /// GPU or of samples, leaves the stream as it was.
     fn push(&self, stream: FrameStreamId, frame: &Frame) {
-        self.frames().insert(stream, frame.clone());
+        let _ = self.present(stream, frame);
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Every update is a single store.
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `texture`'s pixels, tightly packed, once the GPU has drawn them.
+fn read_pixels(gpu: &Gpu, texture: &wgpu::Texture) -> Option<Vec<u8>> {
+    let (width, height) = (texture.width(), texture.height());
+    let row = 4 * width;
+    let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("display readback"),
+        size: u64::from(padded) * u64::from(height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    let submission = gpu.queue.submit([encoder.finish()]);
+    let (mapped, result) = mpsc::channel();
+    readback.map_async(wgpu::MapMode::Read, .., move |outcome| {
+        let _ = mapped.send(outcome);
+    });
+    gpu.device
+        .poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: None,
+        })
+        .ok()?;
+    result.recv().ok()?.ok()?;
+    let view = readback.get_mapped_range(..).ok()?;
+    let mut data = Vec::with_capacity((row * height) as usize);
+    for line in view.chunks_exact(padded as usize) {
+        data.extend_from_slice(&line[..row as usize]);
+    }
+    Some(data)
 }

@@ -164,6 +164,11 @@ impl Scaler {
             PixelFormat::Rgba8 => sys::AVPixelFormat::AV_PIX_FMT_RGBA,
             PixelFormat::Rgb8 => sys::AVPixelFormat::AV_PIX_FMT_RGB24,
             PixelFormat::Nv12 => sys::AVPixelFormat::AV_PIX_FMT_NV12,
+            PixelFormat::P010 => {
+                return Err(MediaError::Unsupported {
+                    reason: "10-bit P010 frames cannot be decoded yet".to_owned(),
+                });
+            }
         };
         let flags = sys::SwsFlags::SWS_BILINEAR as c_int | sys::SwsFlags::SWS_ACCURATE_RND as c_int;
         // SAFETY: plain values; no filters or parameters.
@@ -267,13 +272,14 @@ impl Scaler {
         match format {
             PixelFormat::Rgba8 => pack(0, width * 4, height),
             PixelFormat::Rgb8 => pack(0, width * 3, height),
+            PixelFormat::P010 => unreachable!("a Scaler is never made for P010"),
             PixelFormat::Nv12 => {
                 pack(0, width, height);
                 pack(1, 2 * width.div_ceil(2), height.div_ceil(2));
             }
         }
         let range = match format {
-            PixelFormat::Nv12 => ColorRange::Limited,
+            PixelFormat::Nv12 | PixelFormat::P010 => ColorRange::Limited,
             PixelFormat::Rgba8 | PixelFormat::Rgb8 => ColorRange::Full,
         };
         Ok(Picture {

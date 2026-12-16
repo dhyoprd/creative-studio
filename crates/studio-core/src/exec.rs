@@ -14,7 +14,9 @@ use crate::compile::DagNode;
 use crate::graph::ParamValue;
 use crate::jobs::{JobId, JobRequest};
 use crate::media::{Frame, FrameRequest, MediaKind, MediaSpec};
+use crate::preview::FrameStreamId;
 use crate::run::{NodeEnv, RunId};
+use crate::time::Rational;
 
 /// Media by reference (ADR-0015): bytes kept as a blob of the project's
 /// bundle, and what a probe of them found.
@@ -106,6 +108,9 @@ pub(crate) trait Supervisor: Sync {
 
     /// The Job is `progress` of the way through, from 0 to 1.
     fn progress(&self, _progress: f32) {}
+
+    /// The executor previewed the Frame at `pts`, on `stream`.
+    fn previewed(&self, _stream: FrameStreamId, _pts: Rational) {}
 }
 
 /// A lone caller's cancel flag, with nobody listening.

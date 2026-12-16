@@ -59,7 +59,7 @@ impl Gpu {
     /// dropped. The Vulkan loader reads its list of devices without locking
     /// it, so dropping one device while another is opened can crash (seen
     /// with Lavapipe, when each engine of a test binary had its own).
-    fn shared(window: Option<wgpu::SurfaceTarget<'_>>) -> Result<Arc<Gpu>, RenderError> {
+    pub(crate) fn shared(window: Option<wgpu::SurfaceTarget<'_>>) -> Result<Arc<Gpu>, RenderError> {
         static SHARED: Mutex<Option<Arc<Gpu>>> = Mutex::new(None);
         // Only ever set whole, so a panic can't leave it half-made.
         let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
