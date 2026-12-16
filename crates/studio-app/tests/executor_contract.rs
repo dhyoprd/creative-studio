@@ -15,8 +15,9 @@ use std::time::{Duration, Instant};
 use common::TestRoot;
 use studio_core::api::{Command, Reply};
 use studio_core::{
-    BlobHash, DagNode, ExecError, ExecutionDag, MediaReader, MediaRef, NodeHarness, NodeId,
-    NodeTypeId, ParamValue, PortRef, ProjectId, Rational, Value, Values,
+    BlobHash, ColorMeta, ColorRange, DagNode, ExecError, ExecutionDag, Frame, MediaReader,
+    MediaRef, NodeHarness, NodeId, NodeTypeId, ParamValue, PixelFormat, PortRef, PreviewSink,
+    ProjectId, Rational, Value, Values, YuvMatrix,
 };
 use studio_media::{Decoding, Reader};
 use tempfile::TempDir;
@@ -241,7 +242,27 @@ fn test_tint() -> Subject {
     };
     subject.blobs = vec![(media.blob, counter())];
     subject.inputs = Values::from([("frames".to_owned(), Value::Media(media))]);
+    warm_up_previews(&subject.root);
     subject
+}
+
+/// Shows one Frame, so that the GPU the first Preview opens is open. A cold
+/// software adapter takes a while over that, and what the contract checks is
+/// how soon an executor stops, not how soon the GPU starts.
+fn warm_up_previews(root: &TestRoot) {
+    let frame = Frame {
+        pts: Rational::ZERO,
+        width: 2,
+        height: 2,
+        format: PixelFormat::Rgb8,
+        color: ColorMeta {
+            matrix: YuvMatrix::Bt709,
+            range: ColorRange::Full,
+        },
+        data: vec![0; 12],
+    };
+    let stream = root.previews.open_stream();
+    root.previews.push(stream, &frame);
 }
 
 fn prompt() -> Subject {
