@@ -280,7 +280,7 @@ impl Workspace {
                 }
             }
             Ok(Reply::Compiled { dag }) => {
-                if let Some(open) = &mut self.open {
+                if let Some(open) = open_for(&mut self.open, &request) {
                     open.compiled = Some(Compiled::routed(dag));
                 }
             }
@@ -290,7 +290,7 @@ impl Workspace {
             Err(Error::GraphInvalid { shot, errors })
                 if matches!(request.command, Command::Compile { .. }) =>
             {
-                if let Some(open) = &mut self.open {
+                if let Some(open) = open_for(&mut self.open, &request) {
                     open.compiled = Some(Compiled::invalid(shot, errors));
                 }
             }
@@ -583,6 +583,17 @@ impl eframe::App for Workspace {
     fn on_exit(&mut self) {
         self.shutdown();
     }
+}
+
+/// The open project `request` was about, if it is still the one open: an
+/// answer that arrives after another project was opened is about nothing the
+/// window shows, and Shot ids repeat from one project to the next.
+fn open_for<'a>(open: &'a mut Option<Open>, request: &Request) -> Option<&'a mut Open> {
+    let Command::Compile { project, .. } = request.command else {
+        return None;
+    };
+    open.as_mut()
+        .filter(|open| open.projection.project_id() == project)
 }
 
 /// Whether `request` was a snapshot of `project`.

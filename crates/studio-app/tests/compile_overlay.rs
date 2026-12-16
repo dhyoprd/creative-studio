@@ -116,11 +116,7 @@ fn a_graph_that_does_not_compile_shows_every_reason_at_once_on_the_node_it_names
 
     select_the_shot(&mut ui);
 
-    let (first, second) = (
-        "Node 2's input \"prompt\" is not connected",
-        "Node 3's input \"prompt\" is not connected",
-    );
-    assert_eq!(first, OFFLINE);
+    let (first, second) = (OFFLINE, "Node 3's input \"prompt\" is not connected");
     let (first_at, second_at) = (painted_once(&ui, first), painted_once(&ui, second));
     for (title, error, other) in [
         ("Text to video #2", first_at, second_at),

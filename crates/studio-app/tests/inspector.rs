@@ -9,7 +9,9 @@ use common::ui::UiHarness;
 use egui::{Key, Pos2};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::Command;
-use studio_core::{EndpointId, Node, NodeId, ParamValue, ProjectId, Rational, ShotId, Storyboard};
+use studio_core::{
+    AssetId, EndpointId, Node, NodeId, ParamValue, ProjectId, Rational, ShotId, Storyboard,
+};
 
 /// Opens a project in the workspace after `setup` has built it through the
 /// engine, as a project the user made earlier.
@@ -241,4 +243,28 @@ fn edits_are_undone_with_the_keyboard_like_any_other() {
     ui.command(Key::Z);
 
     assert!(!node(&ui, video).output);
+}
+
+#[test]
+fn an_asset_param_is_picked_from_the_projects_assets() {
+    let mut ui = UiHarness::open();
+    let (mut source, mut asset) = (NodeId(0), AssetId(0));
+    open_project(&mut ui, |root, project| {
+        let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+        source = root.add_node(project, shot, "asset_source", []);
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studio-media/tests/fixtures/counter-vp9.webm");
+        asset = root.import(project, fixture);
+    });
+    select_the_shot(&mut ui);
+    select_node(&mut ui, "Asset source #1");
+    assert_eq!(node(&ui, source).params.get("asset"), None);
+
+    ui.click("Param asset");
+    ui.click("Asset counter-vp9.webm");
+
+    assert_eq!(
+        node(&ui, source).params.get("asset"),
+        Some(&ParamValue::Asset(asset))
+    );
 }
