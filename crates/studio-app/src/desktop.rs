@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupExisting};
+use studio_core::Engine;
 use studio_render::{RenderError, SharedDevice, shared_device_for};
-use studio_ui::Workspace;
+use studio_ui::{NativeDialogs, Workspace};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -39,8 +40,9 @@ pub enum DesktopError {
     NeverOpened,
 }
 
-/// Opens the workspace and returns once its window is closed.
-pub fn run() -> Result<(), DesktopError> {
+/// Opens the workspace as a client of `engine`, and returns once its window
+/// is closed.
+pub fn run(engine: Engine) -> Result<(), DesktopError> {
     let mut event_loop = EventLoop::<eframe::UserEvent>::with_user_event().build()?;
     let gpu = device_for_a_window(&mut event_loop)?;
     let options = eframe::NativeOptions {
@@ -61,7 +63,11 @@ pub fn run() -> Result<(), DesktopError> {
         options,
         Box::new(move |cc| {
             created.store(true, Ordering::Relaxed);
-            Ok(Box::new(Workspace::new(cc)))
+            Ok(Box::new(Workspace::new(
+                cc,
+                engine,
+                Box::new(NativeDialogs),
+            )))
         }),
         &event_loop,
     );

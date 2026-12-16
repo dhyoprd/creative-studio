@@ -40,6 +40,9 @@ eframe = { version = "0.38.0", default-features = false, features = [
 egui-wgpu = { version = "0.38.0", default-features = false, features = ["macos-window-resize-jitter-fix"] }
 egui_tiles = "0.19.0"
 egui-snarl = "0.13.0"
+# Native file dialogs. `xdg-portal` is the Linux backend that needs neither GTK nor
+# Wayland headers; macOS and Windows use their own.
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 egui_kittest = { version = "0.38.0", features = ["eframe", "wgpu"] }
 wgpu = { version = "30.0.0", default-features = false, features = ["std", "wgsl", "vulkan", "metal", "dx12"] }
 
