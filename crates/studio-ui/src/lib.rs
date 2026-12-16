@@ -5,6 +5,7 @@ mod dialogs;
 pub mod fonts;
 mod layout;
 mod new_project;
+mod node_graph;
 mod panel;
 mod projection;
 mod recent;

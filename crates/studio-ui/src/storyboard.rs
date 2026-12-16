@@ -335,7 +335,7 @@ impl StoryboardPanel {
     ) -> Vec<(ShotId, Rect)> {
         let mut rows = Vec::new();
         for shot in shots {
-            let selected = selection == Selection::Shot(shot.id);
+            let selected = selection.shot() == Some(shot.id);
             let id = ui.scope_id().with(("shot", shot.id));
             let drawn = row(ui, id, selected, Some(Dragged::Shot(shot.id)), |ui| {
                 if let Some(name) = self.name_box(ui, Named::Shot(shot.id), &shot.name) {

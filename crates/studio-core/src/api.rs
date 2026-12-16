@@ -13,10 +13,10 @@ use crate::asset::AssetId;
 use crate::compile::ExecutionDag;
 use crate::error::Error;
 use crate::export::{ExportCodec, ExportId, ExportRecord};
-use crate::graph::{NodeId, ParamValue, PortRef};
+use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::JobId;
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
-use crate::node_types::NodeTypeId;
+use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
 use crate::providers::EndpointId;
 use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
@@ -200,6 +200,16 @@ pub enum Command {
         shot: ShotId,
         node: NodeId,
     },
+    /// Sets how a Node editor shows one or more Nodes of a Shot: where each
+    /// is, whether it is collapsed and its comment. Each Node may be named
+    /// once, and either every Node is set or none. It is one undo step, and
+    /// it never changes a cache key, a compile or what a Run costs. A client
+    /// sends it once per gesture, not once per movement.
+    SetNodeEditor {
+        project: ProjectId,
+        shot: ShotId,
+        nodes: Vec<NodeEditorUpdate>,
+    },
     /// Imports the image or video file at `path`, a path on the engine's
     /// machine, as an Asset. Its bytes are copied byte-exact into the
     /// bundle, and an Asset holding the same bytes as another shares its
@@ -285,6 +295,10 @@ pub enum Command {
         project: ProjectId,
         shot: ShotId,
     },
+    /// Every registered Node type: its ports, its params with their
+    /// defaults, its cost class and the Capability it asks for. It is about
+    /// the engine, not a project, so it takes no project and no revision.
+    ListNodeTypes,
 
     // Work commands: they start async work and return its id.
     /// Compiles the Shot's Node Graph as of now and Runs it. Its events
@@ -388,6 +402,10 @@ pub enum Reply {
     Compiled {
         dag: ExecutionDag,
     },
+    /// Every registered Node type, in id order.
+    NodeTypes {
+        node_types: Vec<NodeTypeDescriptor>,
+    },
     /// A Shot's Takes, oldest first.
     Takes {
         takes: Vec<Take>,
@@ -414,6 +432,13 @@ pub enum Reply {
     Exports {
         exports: Vec<ExportRecord>,
     },
+}
+
+/// One Node's new editor metadata, in `set_node_editor`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeEditorUpdate {
+    pub node: NodeId,
+    pub editor: NodeEditor,
 }
 
 /// One entry of `list_open_projects`.
@@ -591,6 +616,7 @@ pub enum Mutation {
     SetOutputNode,
     PinEndpoint,
     Reroll,
+    SetNodeEditor,
     ImportMedia,
     AddTrack,
     PlaceClip,

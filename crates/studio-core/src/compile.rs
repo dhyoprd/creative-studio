@@ -1076,6 +1076,38 @@ mod tests {
         assert_eq!(other.content_key(&renumbered), key);
     }
 
+    #[test]
+    fn editor_metadata_changes_no_key_no_compile_result_and_no_cost() {
+        use crate::graph::{EditorPosition, NodeEditor};
+        let compiled = |editor: Option<NodeEditor>| {
+            let mut graph = Graph::default();
+            let prompt = graph.add("prompt");
+            let video = graph.add("text_to_video");
+            graph.connect(prompt, "text", video, "prompt");
+            graph.output(video);
+            if let Some(editor) = editor {
+                for node in [prompt, video] {
+                    graph.0.set_editor(node, editor.clone()).unwrap();
+                }
+            }
+            let t2v = endpoint("test/text-to-video", &[T2V]);
+            compile_with(graph, &[t2v]).unwrap()
+        };
+        let plain = compiled(None);
+
+        let tidied = compiled(Some(NodeEditor {
+            position: EditorPosition { x: -300, y: 940 },
+            collapsed: true,
+            comment: Some("Check the light on the lens".to_owned()),
+        }));
+
+        assert_eq!(
+            tidied, plain,
+            "the Execution DAG, so every key and the cost"
+        );
+        assert!(plain.est_cost_usd > 0.0, "a cost that could have changed");
+    }
+
     /// The key of an Asset source whose param names Asset `id` of a project
     /// where that Asset holds `bytes`.
     fn source_key(id: u64, bytes: &[u8]) -> CacheKey {

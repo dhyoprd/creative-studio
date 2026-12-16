@@ -79,7 +79,7 @@ impl fmt::Display for PortType {
 }
 
 /// One named input or output of a Node type.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PortDecl {
     pub name: String,
     pub ty: PortType,
@@ -96,7 +96,8 @@ impl PortDecl {
 }
 
 /// Where a Node's outputs are cached (ADR-0006).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum CostClass {
     /// Recomputed when needed, kept only in memory.
     Cheap,
@@ -104,8 +105,8 @@ pub enum CostClass {
     Expensive,
 }
 
-/// A Node type as the compiler sees it.
-#[derive(Debug, Clone, PartialEq)]
+/// A Node type as the compiler sees it, and as a client lists it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeTypeDescriptor {
     pub id: NodeTypeId,
     /// Part of every cache key of a Node of this type.
@@ -175,6 +176,11 @@ impl NodeRegistry {
     /// The Node type registered as `id`.
     pub fn get(&self, id: &NodeTypeId) -> Option<&NodeTypeDescriptor> {
         self.types.get(id).map(|r| &r.descriptor)
+    }
+
+    /// Every registered Node type's descriptor, in id order.
+    pub fn descriptors(&self) -> impl Iterator<Item = &NodeTypeDescriptor> {
+        self.types.values().map(|r| &r.descriptor)
     }
 
     /// The executor of the Node type registered as `id`.

@@ -46,7 +46,9 @@ pub use export::{
     ExportCodec, ExportControl, ExportError, ExportId, ExportPlan, ExportRecord, ExportSettings,
     PlannedClip, SessionHost,
 };
-pub use graph::{Connection, Node, NodeGraph, NodeId, ParamKind, ParamValue, PortRef};
+pub use graph::{
+    Connection, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, ParamKind, ParamValue, PortRef,
+};
 pub use jobs::{JobId, JobRequest, JobStatus, JobWorkspace};
 pub use media::{
     ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError, MediaKind,

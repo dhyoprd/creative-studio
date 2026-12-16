@@ -1,0 +1,200 @@
+//! The Node Graph panel: the selected Shot's Node Graph, drawn as Nodes with
+//! typed, colour-coded ports and wires. It draws a [`NodeGraph`] and hands
+//! back what the user asked for as [`Edit`]s; it sends nothing itself.
+//!
+//! Only [`view`] knows which node-graph widget draws the canvas, so swapping
+//! it stays local to that file (ADR-0012).
+
+mod view;
+
+use egui::{Color32, RichText, Ui};
+use studio_core::api::Command;
+use studio_core::{
+    EditorPosition, NodeEditor, NodeId, NodeTypeDescriptor, NodeTypeId, PortRef, PortType, Project,
+    ProjectId, ShotId,
+};
+
+use crate::Panel;
+use crate::selection::Selection;
+use view::NodeGraphView;
+
+/// A change the user made to a Shot's Node Graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Edit {
+    AddNode(NodeTypeId),
+    RemoveNode(NodeId),
+    Connect {
+        from: PortRef,
+        to: PortRef,
+    },
+    Disconnect {
+        from: PortRef,
+        to: PortRef,
+    },
+    /// New editor metadata for each of these Nodes, as one change.
+    SetEditor(Vec<(NodeId, NodeEditor)>),
+}
+
+impl Edit {
+    /// The API command that makes this change to `shot` of `project`.
+    pub(crate) fn command(self, project: ProjectId, shot: ShotId) -> Command {
+        match self {
+            Edit::AddNode(node_type) => Command::AddNode {
+                project,
+                shot,
+                node_type,
+                params: Default::default(),
+            },
+            Edit::RemoveNode(node) => Command::RemoveNode {
+                project,
+                shot,
+                node,
+            },
+            Edit::Connect { from, to } => Command::Connect {
+                project,
+                shot,
+                from,
+                to,
+            },
+            Edit::Disconnect { from, to } => Command::Disconnect {
+                project,
+                shot,
+                from,
+                to,
+            },
+            Edit::SetEditor(nodes) => Command::SetNodeEditor {
+                project,
+                shot,
+                nodes: nodes
+                    .into_iter()
+                    .map(|(node, editor)| studio_core::api::NodeEditorUpdate { node, editor })
+                    .collect(),
+            },
+        }
+    }
+}
+
+/// What one frame of the panel asks for.
+#[derive(Debug, Default)]
+pub(crate) struct Outcome {
+    /// Changes to the Shot's Node Graph, in the order the user made them.
+    pub(crate) edits: Vec<Edit>,
+    pub(crate) select: Option<Selection>,
+    /// Why something the user tried was refused before it was ever sent.
+    pub(crate) refused: Option<String>,
+}
+
+/// The panel's own state: what it is in the middle of, never project data.
+#[derive(Debug, Default)]
+pub(crate) struct NodeGraphPanel {
+    view: NodeGraphView,
+}
+
+impl NodeGraphPanel {
+    /// Draws the panel for the selected Shot of `project`, in which
+    /// `selection` is selected. `types` are the registered Node types, which
+    /// the add-Node menu lists. `settled` says nothing is in flight, so the
+    /// canvas may take on whatever the project now holds.
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        selection: Selection,
+        types: &[NodeTypeDescriptor],
+        settled: bool,
+    ) -> Outcome {
+        let mut out = Outcome::default();
+        let Some(shot) = selection
+            .shot()
+            .and_then(|shot| project.storyboard.shot(shot))
+        else {
+            ui.centered_and_justified(|ui| ui.heading(Panel::NodeGraph.empty_heading()));
+            return out;
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Shot “{}”", shot.name)).strong());
+            add_node_menu(ui, types, &mut out);
+        });
+        self.view
+            .show(ui, shot, selection.node(), types, settled, &mut out);
+        out
+    }
+}
+
+/// The menu of every Node type the engine registered.
+fn add_node_menu(ui: &mut Ui, types: &[NodeTypeDescriptor], out: &mut Outcome) {
+    ui.menu_button("Add Node", |ui| {
+        node_type_buttons(ui, types, out);
+    });
+}
+
+/// One button per Node type, each adding a Node of that type.
+fn node_type_buttons(ui: &mut Ui, types: &[NodeTypeDescriptor], out: &mut Outcome) {
+    if types.is_empty() {
+        ui.weak("No Node types are registered");
+    }
+    for node_type in types {
+        if ui.button(type_title(&node_type.id)).clicked() {
+            out.edits.push(Edit::AddNode(node_type.id.clone()));
+            ui.close();
+        }
+    }
+}
+
+/// A Node type's name as the user reads it: `text_to_video` is "Text to
+/// video".
+pub(crate) fn type_title(id: &NodeTypeId) -> String {
+    let words = id.0.replace(['_', '-'], " ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => words,
+    }
+}
+
+/// The colour of a port, and of the wires from and to it, by what flows
+/// through it. Each type has its own, so a wire says what it carries.
+pub(crate) fn port_color(ty: PortType) -> Color32 {
+    match ty {
+        PortType::Text => Color32::from_rgb(0xE0, 0xA4, 0x3A),
+        PortType::Image => Color32::from_rgb(0x5B, 0xBE, 0x6B),
+        PortType::Video => Color32::from_rgb(0x4C, 0x9B, 0xE8),
+        PortType::Audio => Color32::from_rgb(0xB1, 0x7B, 0xE0),
+        PortType::Frames => Color32::from_rgb(0x3F, 0xC1, 0xC0),
+    }
+}
+
+/// Where a Node is drawn, as an egui position.
+fn position_of(position: EditorPosition) -> egui::Pos2 {
+    egui::pos2(position.x as f32, position.y as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_port_type_has_its_own_colour() {
+        let types = [
+            PortType::Text,
+            PortType::Image,
+            PortType::Video,
+            PortType::Audio,
+            PortType::Frames,
+        ];
+
+        let colours: std::collections::BTreeSet<_> =
+            types.iter().map(|ty| port_color(*ty).to_array()).collect();
+
+        assert_eq!(colours.len(), types.len());
+    }
+
+    #[test]
+    fn a_node_type_reads_as_words() {
+        assert_eq!(
+            type_title(&NodeTypeId::new("text_to_video")),
+            "Text to video"
+        );
+        assert_eq!(type_title(&NodeTypeId::new("prompt")), "Prompt");
+    }
+}

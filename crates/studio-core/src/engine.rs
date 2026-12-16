@@ -252,6 +252,24 @@ impl Engine {
                 shot,
                 node,
             } => self.change(project, expect, Change::Reroll { shot, node }),
+            Command::SetNodeEditor {
+                project,
+                shot,
+                nodes,
+            } => {
+                let nodes = nodes
+                    .into_iter()
+                    .map(|update| (update.node, update.editor))
+                    .collect();
+                self.change(project, expect, Change::SetNodeEditor { shot, nodes })
+            }
+            Command::ListNodeTypes => {
+                expects_no_revision(expect, "list_node_types")?;
+                let node_types = self.inner.services.node_types.descriptors().cloned();
+                Ok(Reply::NodeTypes {
+                    node_types: node_types.collect(),
+                })
+            }
             Command::ImportMedia { project, path } => {
                 self.to_writer(project, expect, ProjectOp::ImportMedia(path))
             }

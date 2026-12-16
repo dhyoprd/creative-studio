@@ -1,0 +1,632 @@
+//! `NodeGraphView`: the adapter between the engine's Node Graph and the
+//! node-graph widget that draws it (egui-snarl, ADR-0012). It is the only
+//! file that names the widget.
+//!
+//! The widget keeps a copy of the graph to draw it, but that copy is never
+//! the truth. Whenever nothing is in flight and no gesture is under way, the
+//! copy is made to match the project again. Between those moments the copy
+//! may run ahead, so that a dragged Node follows the pointer, and each
+//! gesture is turned into one request when it ends. Wires, deletes and adds
+//! are never made on the copy at all: they are requested, and appear once the
+//! project has them.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use egui::{RichText, TextEdit, Ui};
+use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget};
+use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
+use studio_core::{
+    EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodeTypeDescriptor, PortRef, PortType,
+    Shot, ShotId,
+};
+
+use super::{Edit, Outcome, node_type_buttons, port_color, position_of, type_title};
+use crate::selection::Selection;
+
+/// One Node as the widget draws it: what to write and which ports to show.
+#[derive(Debug, Clone)]
+struct Drawn {
+    node: NodeId,
+    title: String,
+    /// Whether the engine has a Node type of this Node's type.
+    known: bool,
+    inputs: Vec<Port>,
+    outputs: Vec<Port>,
+    comment: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct Port {
+    name: String,
+    ty: PortType,
+}
+
+impl Drawn {
+    fn of(node: &Node, types: &[NodeTypeDescriptor]) -> Drawn {
+        let declared = types.iter().find(|t| t.id == node.node_type);
+        let ports = |ports: Option<&Vec<studio_core::PortDecl>>| {
+            ports
+                .into_iter()
+                .flatten()
+                .map(|port| Port {
+                    name: port.name.clone(),
+                    ty: port.ty,
+                })
+                .collect()
+        };
+        Drawn {
+            node: node.id,
+            title: format!("{} #{}", type_title(&node.node_type), node.id),
+            known: declared.is_some(),
+            inputs: ports(declared.map(|t| &t.inputs)),
+            outputs: ports(declared.map(|t| &t.outputs)),
+            comment: node.editor.comment.clone(),
+        }
+    }
+
+    fn input(&self, index: usize) -> Option<&Port> {
+        self.inputs.get(index)
+    }
+
+    fn output(&self, index: usize) -> Option<&Port> {
+        self.outputs.get(index)
+    }
+}
+
+/// A comment being typed.
+#[derive(Debug)]
+struct Commenting {
+    node: NodeId,
+    text: String,
+    /// The text box has not taken focus yet.
+    fresh: bool,
+}
+
+/// The widget, and what the adapter remembers about it between frames.
+#[derive(Debug)]
+pub(super) struct NodeGraphView {
+    shot: Option<ShotId>,
+    snarl: Snarl<Drawn>,
+    /// The widget's id for each of the graph's Nodes.
+    ids: BTreeMap<NodeId, SnarlId>,
+    /// What the project said of each Node's editor metadata when the canvas
+    /// last took it on. What the widget shows differently is the user's.
+    synced: BTreeMap<NodeId, (EditorPosition, bool)>,
+    /// A change of the Nodes' editor metadata is on its way to the engine,
+    /// and the canvas has not yet caught up with the project.
+    awaiting: bool,
+    commenting: Option<Commenting>,
+}
+
+impl Default for NodeGraphView {
+    fn default() -> NodeGraphView {
+        NodeGraphView {
+            shot: None,
+            snarl: Snarl::new(),
+            ids: BTreeMap::new(),
+            synced: BTreeMap::new(),
+            awaiting: false,
+            commenting: None,
+        }
+    }
+}
+
+impl NodeGraphView {
+    /// Draws `shot`'s Node Graph, in which `selected` is selected, and adds
+    /// what the user asks for to `out`.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        shot: &Shot,
+        selected: Option<NodeId>,
+        types: &[NodeTypeDescriptor],
+        settled: bool,
+        out: &mut Outcome,
+    ) {
+        let graph = &shot.graph;
+        // A label that can be selected takes the press that would drag the
+        // Node it is the title of.
+        ui.style_mut().interaction.selectable_labels = false;
+        // A pointer that is down may be in the middle of a drag.
+        let gesture = ui.input(|input| input.pointer.any_down());
+        if self.shot != Some(shot.id) {
+            *self = NodeGraphView {
+                shot: Some(shot.id),
+                ..NodeGraphView::default()
+            };
+            self.sync(graph, types);
+            ui.ctx().request_repaint();
+        } else if !gesture && !self.awaiting && self.send_moves(graph, out) {
+            // What the user did on the canvas is on its way. Until the
+            // project has it, the canvas keeps showing it.
+        } else if settled && !gesture {
+            self.awaiting = false;
+            if self.sync(graph, types) {
+                // A new Node is drawn once the widget has measured it.
+                ui.ctx().request_repaint();
+            }
+        }
+
+        let id = ui.scope_id().with(("node_graph", shot.id));
+        let canvas = ui.available_rect_before_wrap();
+        let mut clicked = None;
+        let mut viewer = Viewer {
+            graph,
+            types,
+            selected,
+            origin: canvas.min.to_vec2() + egui::vec2(24.0, 24.0),
+            clicked: &mut clicked,
+            commenting: &mut self.commenting,
+            out,
+        };
+        let style = SnarlStyle {
+            collapsible: Some(true),
+            ..SnarlStyle::new()
+        };
+        SnarlWidget::new()
+            .id(id)
+            .style(style)
+            .show(&mut self.snarl, &mut viewer, ui);
+
+        if !gesture && !self.awaiting && !self.moves(graph).is_empty() {
+            // The widget changed a Node on its own, such as folding it.
+            ui.ctx().request_repaint();
+        }
+        let by_snarl: BTreeMap<SnarlId, NodeId> =
+            self.ids.iter().map(|(node, id)| (*id, *node)).collect();
+        let picked: Vec<NodeId> = egui_snarl::ui::get_selected_nodes(id, ui.ctx())
+            .into_iter()
+            .filter_map(|id| by_snarl.get(&id).copied())
+            .collect();
+        if let Some(node) = clicked {
+            out.select = Some(Selection::Node {
+                shot: shot.id,
+                node,
+            });
+        }
+        self.delete_key(ui, canvas, selected, &picked, out);
+    }
+
+    /// Asks for the Nodes the user moved or folded to be saved, as one
+    /// change. Says whether it did.
+    fn send_moves(&mut self, graph: &NodeGraph, out: &mut Outcome) -> bool {
+        let moves = self.moves(graph);
+        if moves.is_empty() {
+            return false;
+        }
+        out.edits.push(Edit::SetEditor(moves));
+        self.awaiting = true;
+        true
+    }
+
+    /// Makes the widget's copy match the project's graph: its Nodes, where
+    /// each is and whether it is open, and its wires.
+    /// Says whether that changed what the widget has.
+    fn sync(&mut self, graph: &NodeGraph, types: &[NodeTypeDescriptor]) -> bool {
+        let before = (
+            self.ids.clone(),
+            self.snarl.wires().collect::<BTreeSet<_>>(),
+        );
+        let live: BTreeSet<NodeId> = graph.nodes.iter().map(|node| node.id).collect();
+        let gone: Vec<NodeId> = self
+            .ids
+            .keys()
+            .filter(|node| !live.contains(node))
+            .copied()
+            .collect();
+        for node in gone {
+            if let Some(id) = self.ids.remove(&node) {
+                self.snarl.remove_node(id);
+            }
+        }
+        self.synced = graph
+            .nodes
+            .iter()
+            .map(|node| (node.id, (node.editor.position, node.editor.collapsed)))
+            .collect();
+        for node in &graph.nodes {
+            let drawn = Drawn::of(node, types);
+            let (at, open) = (position_of(node.editor.position), !node.editor.collapsed);
+            match self.ids.get(&node.id) {
+                Some(id) => {
+                    if let Some(info) = self.snarl.get_node_info_mut(*id) {
+                        info.value = drawn;
+                        info.pos = at;
+                        info.open = open;
+                    }
+                }
+                None => {
+                    let id = self.snarl.insert_node(at, drawn);
+                    self.snarl.open_node(id, open);
+                    self.ids.insert(node.id, id);
+                }
+            }
+        }
+        let wanted: BTreeSet<(OutPinId, InPinId)> = graph
+            .connections
+            .iter()
+            .filter_map(|connection| self.wire(&connection.from, &connection.to))
+            .collect();
+        let present: BTreeSet<(OutPinId, InPinId)> = self.snarl.wires().collect();
+        for (from, to) in present.difference(&wanted) {
+            self.snarl.disconnect(*from, *to);
+        }
+        for (from, to) in wanted.difference(&present) {
+            self.snarl.connect(*from, *to);
+        }
+        before
+            != (
+                self.ids.clone(),
+                self.snarl.wires().collect::<BTreeSet<_>>(),
+            )
+    }
+
+    /// The widget's wire for a connection, if both its ports are drawn.
+    fn wire(&self, from: &PortRef, to: &PortRef) -> Option<(OutPinId, InPinId)> {
+        let (out_id, in_id) = (*self.ids.get(&from.node)?, *self.ids.get(&to.node)?);
+        let output = self
+            .snarl
+            .get_node(out_id)?
+            .outputs
+            .iter()
+            .position(|port| port.name == from.port)?;
+        let input = self
+            .snarl
+            .get_node(in_id)?
+            .inputs
+            .iter()
+            .position(|port| port.name == to.port)?;
+        Some((
+            OutPinId {
+                node: out_id,
+                output,
+            },
+            InPinId { node: in_id, input },
+        ))
+    }
+
+    /// Every Node that the widget shows somewhere else than it was when the
+    /// canvas last took on the project, or in another state, with the
+    /// metadata it now has.
+    fn moves(&self, graph: &NodeGraph) -> Vec<(NodeId, NodeEditor)> {
+        graph
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let info = self.snarl.get_node_info(*self.ids.get(&node.id)?)?;
+                let position = EditorPosition {
+                    x: info.pos.x.round() as i32,
+                    y: info.pos.y.round() as i32,
+                };
+                let collapsed = !info.open;
+                let was = self.synced.get(&node.id)?;
+                ((position, collapsed) != *was).then(|| {
+                    let editor = NodeEditor {
+                        position,
+                        collapsed,
+                        comment: node.editor.comment.clone(),
+                    };
+                    (node.id, editor)
+                })
+            })
+            .collect()
+    }
+
+    /// Delete takes the selected Nodes off the graph, while the pointer is
+    /// over the canvas and no text box is taking keys.
+    fn delete_key(
+        &self,
+        ui: &Ui,
+        canvas: egui::Rect,
+        selected: Option<NodeId>,
+        picked: &[NodeId],
+        out: &mut Outcome,
+    ) {
+        let over = ui
+            .input(|input| input.pointer.hover_pos())
+            .is_some_and(|at| canvas.contains(at));
+        if ui.ctx().text_edit_focused() || !over {
+            return;
+        }
+        let pressed = ui.input(|input| {
+            input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace)
+        });
+        if pressed {
+            let doomed: BTreeSet<NodeId> =
+                selected.into_iter().chain(picked.iter().copied()).collect();
+            out.edits.extend(doomed.into_iter().map(Edit::RemoveNode));
+        }
+    }
+}
+
+/// What the widget asks of the adapter while it draws.
+struct Viewer<'a> {
+    graph: &'a NodeGraph,
+    types: &'a [NodeTypeDescriptor],
+    /// The Node the workspace has selected.
+    selected: Option<NodeId>,
+    /// Where the canvas puts its origin while it holds no Node, so that the
+    /// first Node is drawn in view, as the widget would otherwise centre
+    /// an empty canvas on the window's corner.
+    origin: egui::Vec2,
+    /// The Node a click landed on this frame.
+    clicked: &'a mut Option<NodeId>,
+    commenting: &'a mut Option<Commenting>,
+    out: &'a mut Outcome,
+}
+
+impl Viewer<'_> {
+    fn core_editor(&self, node: NodeId) -> NodeEditor {
+        self.graph
+            .node(node)
+            .map(|node| node.editor.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl SnarlViewer<Drawn> for Viewer<'_> {
+    fn title(&mut self, node: &Drawn) -> String {
+        node.title.clone()
+    }
+
+    fn inputs(&mut self, node: &Drawn) -> usize {
+        node.inputs.len()
+    }
+
+    fn outputs(&mut self, node: &Drawn) -> usize {
+        node.outputs.len()
+    }
+
+    fn show_input(
+        &mut self,
+        pin: &InPin,
+        ui: &mut Ui,
+        snarl: &mut Snarl<Drawn>,
+    ) -> impl SnarlPin + 'static {
+        match snarl[pin.id.node].input(pin.id.input) {
+            Some(port) => {
+                ui.label(&port.name);
+                pin_of(port.ty)
+            }
+            None => PinInfo::circle(),
+        }
+    }
+
+    fn show_output(
+        &mut self,
+        pin: &OutPin,
+        ui: &mut Ui,
+        snarl: &mut Snarl<Drawn>,
+    ) -> impl SnarlPin + 'static {
+        match snarl[pin.id.node].output(pin.id.output) {
+            Some(port) => {
+                ui.label(&port.name);
+                pin_of(port.ty)
+            }
+            None => PinInfo::circle(),
+        }
+    }
+
+    fn current_transform(
+        &mut self,
+        to_global: &mut egui::emath::TSTransform,
+        snarl: &mut Snarl<Drawn>,
+    ) {
+        if snarl.nodes().next().is_none() {
+            *to_global = egui::emath::TSTransform::from_translation(self.origin);
+        }
+    }
+
+    fn node_frame(
+        &mut self,
+        default: egui::Frame,
+        node: egui_snarl::NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        snarl: &Snarl<Drawn>,
+    ) -> egui::Frame {
+        if self.selected.is_some() && self.selected == snarl.get_node(node).map(|n| n.node) {
+            default.stroke(egui::Stroke::new(2.0, SELECTED))
+        } else {
+            default
+        }
+    }
+
+    fn final_node_rect(
+        &mut self,
+        node: egui_snarl::NodeId,
+        rect: egui::Rect,
+        ui: &mut Ui,
+        snarl: &mut Snarl<Drawn>,
+    ) {
+        // The widget selects only with a modifier key, so a plain click on a
+        // Node is looked for here, in the canvas' own coordinates.
+        let to_global = ui.ctx().layer_transform_to_global(ui.layer_id());
+        let at = ui
+            .input(|input| input.pointer.interact_pos())
+            .map(|at| to_global.map_or(at, |to_global| to_global.inverse() * at));
+        let clicked = ui.input(|input| input.pointer.primary_clicked());
+        if clicked && at.is_some_and(|at| rect.contains(at)) {
+            *self.clicked = snarl.get_node(node).map(|drawn| drawn.node);
+        }
+    }
+
+    fn has_body(&mut self, node: &Drawn) -> bool {
+        !node.known
+            || node.comment.is_some()
+            || self
+                .commenting
+                .as_ref()
+                .is_some_and(|c| c.node == node.node)
+    }
+
+    fn show_body(
+        &mut self,
+        node: egui_snarl::NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut Ui,
+        snarl: &mut Snarl<Drawn>,
+    ) {
+        let drawn = &snarl[node];
+        if !drawn.known {
+            ui.weak("This Node type is not registered");
+        }
+        if let Some(commenting) = self
+            .commenting
+            .as_mut()
+            .filter(|commenting| commenting.node == drawn.node)
+        {
+            let response = ui.add(
+                TextEdit::multiline(&mut commenting.text)
+                    .id_salt(("comment", drawn.node))
+                    .hint_text("Comment")
+                    .desired_rows(2)
+                    .desired_width(160.0),
+            );
+            let name = format!("Comment on {}", drawn.title);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, name.clone())
+            });
+            if commenting.fresh {
+                response.request_focus();
+                commenting.fresh = false;
+            }
+            let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
+            if (response.lost_focus() || cancelled)
+                && let Some(done) = self.commenting.take()
+                && !cancelled
+            {
+                let editor = NodeEditor {
+                    comment: Some(done.text),
+                    ..self.core_editor(done.node)
+                };
+                self.out
+                    .edits
+                    .push(Edit::SetEditor(vec![(done.node, editor)]));
+            }
+        } else if let Some(comment) = &drawn.comment {
+            ui.label(RichText::new(comment).italics());
+        }
+    }
+
+    fn has_graph_menu(&mut self, _pos: egui::Pos2, _snarl: &mut Snarl<Drawn>) -> bool {
+        true
+    }
+
+    fn show_graph_menu(&mut self, _pos: egui::Pos2, ui: &mut Ui, _snarl: &mut Snarl<Drawn>) {
+        ui.label("Add Node");
+        node_type_buttons(ui, self.types, self.out);
+    }
+
+    fn has_node_menu(&mut self, _node: &Drawn) -> bool {
+        true
+    }
+
+    fn show_node_menu(
+        &mut self,
+        node: egui_snarl::NodeId,
+        _inputs: &[InPin],
+        _outputs: &[OutPin],
+        ui: &mut Ui,
+        snarl: &mut Snarl<Drawn>,
+    ) {
+        let drawn = snarl[node].clone();
+        let editor = self.core_editor(drawn.node);
+        let fold = if editor.collapsed {
+            "Expand"
+        } else {
+            "Collapse"
+        };
+        if ui.button(fold).clicked() {
+            let editor = NodeEditor {
+                collapsed: !editor.collapsed,
+                ..editor.clone()
+            };
+            self.out
+                .edits
+                .push(Edit::SetEditor(vec![(drawn.node, editor)]));
+            ui.close();
+        }
+        if ui.button("Edit comment").clicked() {
+            *self.commenting = Some(Commenting {
+                node: drawn.node,
+                text: editor.comment.clone().unwrap_or_default(),
+                fresh: true,
+            });
+            ui.close();
+        }
+        if ui.button("Delete Node").clicked() {
+            self.out.edits.push(Edit::RemoveNode(drawn.node));
+            ui.close();
+        }
+    }
+
+    fn connect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<Drawn>) {
+        let (source, target) = (&snarl[from.id.node], &snarl[to.id.node]);
+        let (Some(output), Some(input)) =
+            (source.output(from.id.output), target.input(to.id.input))
+        else {
+            return;
+        };
+        if !input.ty.accepts(output.ty) {
+            self.out.refused = Some(format!(
+                "Can't connect {} to {}: “{}” of {} makes {}, but “{}” of {} takes {}.",
+                output.ty,
+                input.ty,
+                output.name,
+                source.title,
+                output.ty,
+                input.name,
+                target.title,
+                input.ty,
+            ));
+            return;
+        }
+        self.out.edits.push(Edit::Connect {
+            from: PortRef::new(source.node, &output.name),
+            to: PortRef::new(target.node, &input.name),
+        });
+    }
+
+    fn disconnect(&mut self, from: &OutPin, to: &InPin, snarl: &mut Snarl<Drawn>) {
+        if let Some(edit) = disconnection(snarl, from.id, to.id) {
+            self.out.edits.push(edit);
+        }
+    }
+
+    fn drop_inputs(&mut self, pin: &InPin, snarl: &mut Snarl<Drawn>) {
+        for remote in &pin.remotes {
+            if let Some(edit) = disconnection(snarl, *remote, pin.id) {
+                self.out.edits.push(edit);
+            }
+        }
+    }
+
+    fn drop_outputs(&mut self, pin: &OutPin, snarl: &mut Snarl<Drawn>) {
+        for remote in &pin.remotes {
+            if let Some(edit) = disconnection(snarl, pin.id, *remote) {
+                self.out.edits.push(edit);
+            }
+        }
+    }
+}
+
+/// The request that removes the wire from `from` to `to`.
+fn disconnection(snarl: &Snarl<Drawn>, from: OutPinId, to: InPinId) -> Option<Edit> {
+    let source = snarl.get_node(from.node)?;
+    let target = snarl.get_node(to.node)?;
+    Some(Edit::Disconnect {
+        from: PortRef::new(source.node, &source.output(from.output)?.name),
+        to: PortRef::new(target.node, &target.input(to.input)?.name),
+    })
+}
+
+/// The outline of the selected Node.
+const SELECTED: egui::Color32 = egui::Color32::from_rgb(0xF2, 0xC9, 0x4C);
+
+/// A pin coloured by what flows through it, and its wires the same.
+fn pin_of(ty: PortType) -> PinInfo {
+    let colour = port_color(ty);
+    PinInfo::circle().with_fill(colour).with_wire_color(colour)
+}
