@@ -48,6 +48,7 @@ impl eframe::Storage for MemoryStorage {
 pub struct ScriptedDialogs {
     answers: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
     asked: Arc<Mutex<Vec<String>>>,
+    files: Arc<Mutex<VecDeque<Vec<PathBuf>>>>,
 }
 
 impl ScriptedDialogs {
@@ -57,6 +58,11 @@ impl ScriptedDialogs {
             .lock()
             .unwrap()
             .push_back(Some(folder.to_owned()));
+    }
+
+    /// Answers the next file dialog with `files`.
+    pub fn answer_files(&self, files: &[PathBuf]) {
+        self.files.lock().unwrap().push_back(files.to_vec());
     }
 
     /// The titles of the dialogs shown so far.
@@ -69,6 +75,11 @@ impl Dialogs for ScriptedDialogs {
     fn pick_folder(&self, title: &str, _start: Option<&Path>) -> Option<PathBuf> {
         self.asked.lock().unwrap().push(title.to_owned());
         self.answers.lock().unwrap().pop_front().flatten()
+    }
+
+    fn pick_files(&self, title: &str, _start: Option<&Path>) -> Vec<PathBuf> {
+        self.asked.lock().unwrap().push(title.to_owned());
+        self.files.lock().unwrap().pop_front().unwrap_or_default()
     }
 }
 

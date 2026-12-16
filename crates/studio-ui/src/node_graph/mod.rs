@@ -10,11 +10,12 @@ mod view;
 use egui::{Color32, RichText, Ui};
 use studio_core::api::{Command, RunOutcome};
 use studio_core::{
-    EditorPosition, NodeEditor, NodeId, NodeTypeDescriptor, NodeTypeId, PortRef, PortType, Project,
-    ProjectId, ShotId,
+    AssetId, EditorPosition, NodeEditor, NodeId, NodeTypeDescriptor, NodeTypeId, ParamValue,
+    PortRef, PortType, Project, ProjectId, ShotId,
 };
 
 use crate::Panel;
+use crate::assets;
 use crate::compiled::{Compiled, dollars};
 use crate::runs::{Phase, Runs};
 use crate::selection::Selection;
@@ -24,6 +25,12 @@ use view::{NodeGraphView, Surroundings};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Edit {
     AddNode(NodeTypeId),
+    /// A Node of the type that sources an Asset, with `param` set to it.
+    AddAssetSource {
+        node_type: NodeTypeId,
+        param: String,
+        asset: AssetId,
+    },
     RemoveNode(NodeId),
     Connect {
         from: PortRef,
@@ -46,6 +53,16 @@ impl Edit {
                 shot,
                 node_type,
                 params: Default::default(),
+            },
+            Edit::AddAssetSource {
+                node_type,
+                param,
+                asset,
+            } => Command::AddNode {
+                project,
+                shot,
+                node_type,
+                params: [(param, ParamValue::Asset(asset))].into(),
             },
             Edit::RemoveNode(node) => Command::RemoveNode {
                 project,
@@ -165,7 +182,18 @@ impl NodeGraphPanel {
             run,
             settled,
         };
+        let canvas = ui.available_rect_before_wrap();
         self.view.show(ui, shot, surroundings, &mut out);
+        if let Some(asset) = assets::drop_target(ui, canvas) {
+            match assets::source_type(types) {
+                Some((node_type, param)) => out.edits.push(Edit::AddAssetSource {
+                    node_type,
+                    param,
+                    asset,
+                }),
+                None => out.refused = Some("No Node type takes an Asset.".to_owned()),
+            }
+        }
         out
     }
 }
