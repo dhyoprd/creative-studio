@@ -125,6 +125,10 @@ _Avoid_: template, preset, workflow
 The immutable, compiled form of a Node Graph that is scheduled and executed.
 _Avoid_: Node Graph (when meaning the compiled form), task graph
 
+**Compile overlay**:
+What the Node Graph panel draws from a compile query after each graph change: each Node's routed Endpoint and cost, the Run's total estimated cost, and every reason the graph does not compile, each on the Node it names. It is read from the engine and never stored.
+_Avoid_: preview, validation
+
 **Run**:
 One execution of all or part of an Execution DAG; only a successful Run that completes the Shot's or Cue's Output Nodes yields a Take.
 _Avoid_: job, execution, pipeline, preview (when meaning a partial Run)

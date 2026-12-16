@@ -1,8 +1,10 @@
 //! Presentation: the desktop workspace.
 
 mod client;
+mod compiled;
 mod dialogs;
 pub mod fonts;
+mod inspector;
 mod layout;
 mod new_project;
 mod node_graph;
