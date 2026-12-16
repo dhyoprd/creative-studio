@@ -73,9 +73,12 @@ impl Display {
                 // word, so its top eight are the second byte.
                 let data = frame.data.chunks_exact(2).map(|word| word[1]).collect();
                 let nv12 = Frame {
+                    pts: frame.pts,
+                    width,
+                    height,
                     format: PixelFormat::Nv12,
+                    color: frame.color,
                     data,
-                    ..frame.clone()
                 };
                 Ok(Picture::Video(nv12_layer(gpu, &nv12)?))
             }

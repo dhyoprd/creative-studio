@@ -25,12 +25,13 @@ pub(crate) struct FrameIo<'a> {
     pub(crate) previews: &'a dyn PreviewSink,
 }
 
-/// Reads `input` from `io`'s blobs as `request` asks, and writes what `map` makes
-/// of each of its Frames as an FFV1 video, ingested into `blobs`. The video
-/// runs at the input's frame rate, a variable-rate input at its average; a
-/// still gives one Frame, shown for a second. The first mapped Frame goes to
-/// `io.previews` on a stream of its own, which the `supervisor` is told of. Stops between Frames once the
-/// `supervisor` is cancelled, keeping nothing.
+/// Reads `input` from `io.blobs` as `request` asks, and writes what `map`
+/// makes of each of its Frames as an FFV1 video, ingested into `io.blobs`.
+/// The video runs at the input's frame rate, a variable-rate input at its
+/// average; a still gives one Frame, shown for a second. The first mapped
+/// Frame goes to `io.previews` on a stream of its own, which the `supervisor`
+/// is told of. Stops between Frames once the `supervisor` is cancelled,
+/// keeping nothing.
 pub(crate) fn map_frames(
     io: &FrameIo<'_>,
     supervisor: &dyn Supervisor,

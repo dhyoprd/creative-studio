@@ -96,7 +96,8 @@ impl Viewport {
     /// Lets go of the textures of every stream not in `wanted`, so that a
     /// Shot's older Previews don't stay registered.
     pub(crate) fn keep_only(&mut self, wanted: impl Iterator<Item = FrameStreamId>) {
-        let wanted: BTreeSet<_> = wanted.collect();
+        // A stream the registry let go of has nothing left to draw.
+        let wanted: BTreeSet<_> = wanted.filter(|&stream| self.is_showing(stream)).collect();
         let Some(state) = &self.render_state else {
             return;
         };
@@ -119,12 +120,9 @@ impl Viewport {
     pub(crate) fn show(&mut self, ui: &mut Ui, stream: Option<FrameStreamId>, format: Format) {
         let shown = stream
             .and_then(|stream| Some((stream, self.registry.ring(stream)?)))
-            .and_then(|(stream, ring)| Some((self.textures_of(stream, &ring)?, ring)));
-        let Some((ids, ring)) = shown else {
-            ui.centered_and_justified(|ui| ui.heading(Panel::PreviewViewport.empty_heading()));
-            return;
-        };
-        let Some(slot) = ring.latest() else {
+            .and_then(|(stream, ring)| Some((self.textures_of(stream, &ring)?, ring)))
+            .and_then(|(ids, ring)| Some((ids, ring.latest()?)));
+        let Some((ids, slot)) = shown else {
             ui.centered_and_justified(|ui| ui.heading(Panel::PreviewViewport.empty_heading()));
             return;
         };
