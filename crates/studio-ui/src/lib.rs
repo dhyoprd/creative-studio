@@ -4,6 +4,7 @@ mod assets;
 mod client;
 mod compiled;
 mod dialogs;
+mod export;
 pub mod fonts;
 mod inspector;
 mod layout;

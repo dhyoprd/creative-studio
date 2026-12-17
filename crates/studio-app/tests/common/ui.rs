@@ -49,6 +49,7 @@ pub struct ScriptedDialogs {
     answers: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
     asked: Arc<Mutex<Vec<String>>>,
     files: Arc<Mutex<VecDeque<Vec<PathBuf>>>>,
+    saves: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
 }
 
 impl ScriptedDialogs {
@@ -63,6 +64,11 @@ impl ScriptedDialogs {
     /// Answers the next file dialog with `files`.
     pub fn answer_files(&self, files: &[PathBuf]) {
         self.files.lock().unwrap().push_back(files.to_vec());
+    }
+
+    /// Answers the next save dialog with `path`.
+    pub fn answer_save(&self, path: &Path) {
+        self.saves.lock().unwrap().push_back(Some(path.to_owned()));
     }
 
     /// The titles of the dialogs shown so far.
@@ -80,6 +86,11 @@ impl Dialogs for ScriptedDialogs {
     fn pick_files(&self, title: &str, _start: Option<&Path>) -> Vec<PathBuf> {
         self.asked.lock().unwrap().push(title.to_owned());
         self.files.lock().unwrap().pop_front().unwrap_or_default()
+    }
+
+    fn save_file(&self, title: &str, _file_name: &str, _start: Option<&Path>) -> Option<PathBuf> {
+        self.asked.lock().unwrap().push(title.to_owned());
+        self.saves.lock().unwrap().pop_front().flatten()
     }
 }
 
