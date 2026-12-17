@@ -38,5 +38,6 @@
 --enable-decoder=aac,mp3float,opus,vorbis,flac,alac,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_s16be,pcm_s24be
 
 # Export and intermediates: FFV1, AV1 (SVT-AV1) and VP9 (libvpx) in Matroska/WebM.
---enable-encoder=ffv1,libsvtav1,libvpx_vp9
+# Proxy MJPEG: native mjpeg encoder for background playback proxies.
+--enable-encoder=ffv1,libsvtav1,libvpx_vp9,mjpeg
 --enable-muxer=matroska,webm

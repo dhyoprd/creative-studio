@@ -53,7 +53,10 @@ pub fn build_services_with_playback_clock(
 ) -> std::io::Result<Services> {
     std::fs::create_dir_all(&config.cache_dir)?;
     // M1 decodes in software only (ADR-0013).
-    let media_reader: Arc<dyn MediaReader> = Arc::new(Reader::new(Decoding::Software));
+    let media_reader: Arc<dyn MediaReader> = Arc::new(Reader::with_cache(
+        Decoding::Software,
+        config.cache_dir.clone(),
+    ));
     let media_writer: Arc<dyn MediaWriter> = Arc::new(Writer::new());
     let session_host = Arc::new(session::Session::with_clock(
         media_reader.clone(),

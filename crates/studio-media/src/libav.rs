@@ -6,6 +6,7 @@
 mod decode;
 mod demux;
 mod encode;
+mod mjpeg;
 mod scale;
 
 use std::ffi::{CStr, c_char};
@@ -18,6 +19,7 @@ use studio_core::MediaError;
 pub(crate) use decode::{Decoder, RawFrame, Received};
 pub(crate) use demux::{Input, Packet};
 pub(crate) use encode::Encoder;
+pub(crate) use mjpeg::MjpegEncoder;
 pub(crate) use scale::Converter;
 
 use crate::License;
@@ -217,8 +219,8 @@ mod smoke {
     }
 
     #[test]
-    fn encodes_ffv1_av1_and_vp9_into_matroska_and_webm() {
-        for name in ["ffv1", "libsvtav1", "libvpx-vp9"] {
+    fn encodes_ffv1_av1_vp9_and_mjpeg_into_matroska_and_webm() {
+        for name in ["ffv1", "libsvtav1", "libvpx-vp9", "mjpeg"] {
             assert!(has_encoder(name), "missing encoder {name}");
         }
         for name in ["matroska", "webm"] {
