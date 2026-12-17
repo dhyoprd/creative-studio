@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::export::{ExportControl, ExportError, ExportPlan, SessionHost};
+use crate::frames::{FrameError, FrameOptions, FramePublisher, FrameSubscriptionHost};
 use crate::media::{
     Frame, FrameRequest, FrameStream, MediaError, MediaReader, MediaSink, MediaSpec, MediaWriter,
     VideoEncoding,
@@ -35,6 +36,9 @@ pub struct Services {
     pub session_host: Arc<dyn SessionHost>,
     /// Where preview Frames go: `studio-render`'s (ADR-0011).
     pub previews: Arc<dyn PreviewSink>,
+    /// Starts encoding newly presented preview Frames into subscriptions:
+    /// `studio-app`'s (ADR-0011).
+    pub frame_streams: Arc<dyn FrameSubscriptionHost>,
     /// How many threads execute Nodes, and wait on Jobs, in Runs.
     pub workers: Workers,
 }
@@ -52,6 +56,7 @@ impl Services {
             media_writer: Arc::new(NoMedia),
             session_host: Arc::new(NoMedia),
             previews: Arc::new(NoMedia),
+            frame_streams: Arc::new(NoFrames),
             workers: Workers::default(),
         }
     }
@@ -116,4 +121,21 @@ impl PreviewSink for NoMedia {
     }
 
     fn push(&self, _: FrameStreamId, _: &Frame) {}
+}
+
+/// The frame subscription host of [`Services::bare`]: every subscription is
+/// refused.
+struct NoFrames;
+
+impl FrameSubscriptionHost for NoFrames {
+    fn subscribe(
+        &self,
+        _: FrameStreamId,
+        _: FrameOptions,
+        _: FramePublisher,
+    ) -> Result<(), FrameError> {
+        Err(FrameError::Failed {
+            reason: "this engine was built without frame subscriptions".to_owned(),
+        })
+    }
 }

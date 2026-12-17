@@ -13,6 +13,7 @@ use crate::asset::AssetId;
 use crate::compile::ExecutionDag;
 use crate::error::Error;
 use crate::export::{ExportCodec, ExportId, ExportRecord};
+use crate::frames::DEFAULT_JPEG_QUALITY;
 use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::JobId;
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
@@ -404,6 +405,31 @@ pub enum Command {
         project: ProjectId,
         stream: FrameStreamId,
     },
+
+    // Frame subscription commands: they stream encoded preview Frames of a
+    // stream as binary messages on the connection, and bump no revision.
+    /// Subscribes this connection to encoded preview Frames of `stream`. Each
+    /// newly encoded Frame follows as a binary message until unsubscribed. It
+    /// bumps no revision.
+    SubscribeFrames {
+        stream: FrameStreamId,
+        /// Given, encoded Frames are scaled down to fit within this size.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_size: Option<Format>,
+        /// JPEG quality, from 1 to 100.
+        #[schemars(range(min = 1, max = 100))]
+        #[serde(default = "default_jpeg_quality")]
+        quality: u8,
+    },
+    /// Stops sending encoded preview Frames of `stream` on this connection.
+    /// It bumps no revision.
+    UnsubscribeFrames {
+        stream: FrameStreamId,
+    },
+}
+
+fn default_jpeg_quality() -> u8 {
+    DEFAULT_JPEG_QUALITY
 }
 
 /// A successful request's result.
@@ -524,6 +550,15 @@ pub enum Reply {
     },
     /// The playback stopped.
     PlaybackStopped {
+        stream: FrameStreamId,
+    },
+    /// This connection is subscribed to encoded preview Frames of `stream`.
+    FramesSubscribed {
+        stream: FrameStreamId,
+    },
+    /// This connection is no longer subscribed to encoded preview Frames of
+    /// `stream`.
+    FramesUnsubscribed {
         stream: FrameStreamId,
     },
 }

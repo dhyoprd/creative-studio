@@ -28,6 +28,9 @@ const NONE: usize = usize::MAX;
 /// What a registry tells whoever wants to draw again.
 type Repaint = Arc<dyn Fn() + Send + Sync>;
 
+/// A cheap callback told when a stream shows a new Frame.
+type Watcher = Arc<dyn Fn() + Send + Sync>;
+
 /// A stream's display textures. Cloning it shares them.
 #[derive(Clone)]
 pub struct Ring {
@@ -80,6 +83,8 @@ pub struct TextureRegistry {
     next: AtomicU64,
     streams: Mutex<BTreeMap<FrameStreamId, Arc<Stream>>>,
     repaint: Mutex<Option<Repaint>>,
+    watchers: Mutex<BTreeMap<u64, (FrameStreamId, Watcher)>>,
+    next_watch: AtomicU64,
     display: OnceLock<Display>,
 }
 
@@ -93,6 +98,8 @@ impl TextureRegistry {
             next: AtomicU64::new(0),
             streams: Mutex::default(),
             repaint: Mutex::default(),
+            watchers: Mutex::default(),
+            next_watch: AtomicU64::new(0),
             display: OnceLock::new(),
         }
     }
@@ -101,6 +108,19 @@ impl TextureRegistry {
     /// pushed it. A window passes its own request to repaint.
     pub fn on_present(&self, repaint: impl Fn() + Send + Sync + 'static) {
         *lock(&self.repaint) = Some(Arc::new(repaint));
+    }
+
+    /// Calls `on_frame` after each Frame of `stream` is shown, from the
+    /// thread that pushed it. Returns a handle for [`unwatch`](Self::unwatch).
+    pub fn watch(&self, stream: FrameStreamId, on_frame: impl Fn() + Send + Sync + 'static) -> u64 {
+        let id = self.next_watch.fetch_add(1, Ordering::Relaxed);
+        lock(&self.watchers).insert(id, (stream, Arc::new(on_frame)));
+        id
+    }
+
+    /// Stops the watcher `id` from being called again.
+    pub fn unwatch(&self, id: u64) {
+        lock(&self.watchers).remove(&id);
     }
 
     /// `stream`'s ring, once a Frame has been shown on it and for as long as
@@ -240,6 +260,14 @@ impl TextureRegistry {
             display.render(gpu, picture, at, &stream.canvas, &target);
             *shown = Some(Shown { slot, pts });
             ring.presented.store(slot, Ordering::Release);
+        }
+        let watchers: Vec<Watcher> = lock(&self.watchers)
+            .values()
+            .filter(|(stream, _)| *stream == id)
+            .map(|(_, watcher)| watcher.clone())
+            .collect();
+        for watcher in watchers {
+            watcher();
         }
         let repaint = lock(&self.repaint).clone();
         if let Some(repaint) = repaint {

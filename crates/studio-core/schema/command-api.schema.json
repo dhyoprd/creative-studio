@@ -1340,6 +1340,23 @@
           "type": "object"
         },
         {
+          "description": "The engine could not start a frame subscription, for `reason`.",
+          "properties": {
+            "error": {
+              "const": "frame_subscription_failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Timeline has no Track with this id.",
           "properties": {
             "error": {
@@ -3345,6 +3362,40 @@
             "stream"
           ],
           "type": "object"
+        },
+        {
+          "description": "This connection is subscribed to encoded preview Frames of `stream`.",
+          "properties": {
+            "reply": {
+              "const": "frames_subscribed",
+              "type": "string"
+            },
+            "stream": {
+              "$ref": "#/$defs/FrameStreamId"
+            }
+          },
+          "required": [
+            "reply",
+            "stream"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "This connection is no longer subscribed to encoded preview Frames of\n`stream`.",
+          "properties": {
+            "reply": {
+              "const": "frames_unsubscribed",
+              "type": "string"
+            },
+            "stream": {
+              "$ref": "#/$defs/FrameStreamId"
+            }
+          },
+          "required": [
+            "reply",
+            "stream"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -4934,6 +4985,75 @@
               },
               "required": [
                 "project",
+                "stream"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Subscribes this connection to encoded preview Frames of `stream`. Each\nnewly encoded Frame follows as a binary message until unsubscribed. It\nbumps no revision.",
+          "properties": {
+            "method": {
+              "const": "subscribe_frames",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "max_size": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Format"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Given, encoded Frames are scaled down to fit within this size."
+                },
+                "quality": {
+                  "default": 85,
+                  "description": "JPEG quality, from 1 to 100.",
+                  "format": "uint8",
+                  "maximum": 100,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "stream": {
+                  "$ref": "#/$defs/FrameStreamId"
+                }
+              },
+              "required": [
+                "stream"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stops sending encoded preview Frames of `stream` on this connection.\nIt bumps no revision.",
+          "properties": {
+            "method": {
+              "const": "unsubscribe_frames",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "stream": {
+                  "$ref": "#/$defs/FrameStreamId"
+                }
+              },
+              "required": [
                 "stream"
               ],
               "type": "object"

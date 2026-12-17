@@ -8,6 +8,7 @@
 
 mod config;
 pub mod desktop;
+mod frames;
 pub mod headless;
 pub mod nodes;
 mod session;
@@ -20,7 +21,9 @@ use std::sync::Arc;
 use studio_media::{Decoding, Reader, SystemClock, Writer};
 use studio_render::{Renderer, TextureRegistry};
 
-use studio_core::{Engine, MediaReader, MediaWriter, ProviderRegistry, Services, Workers};
+use studio_core::{
+    Engine, FrameSubscriptionHost, MediaReader, MediaWriter, ProviderRegistry, Services, Workers,
+};
 
 /// Builds the engine's `Services` from engine implementations of the core
 /// traits: the M1 Node types, every Provider `studio-ml` offers,
@@ -59,6 +62,8 @@ pub fn build_services_with_playback_clock(
         previews.clone(),
         clock,
     ));
+    let frame_streams: Arc<dyn FrameSubscriptionHost> =
+        Arc::new(frames::FrameHost::new(previews.clone()));
     Ok(Services {
         cache_dir: config.cache_dir.clone(),
         node_types: Arc::new(nodes::node_types()),
@@ -69,6 +74,7 @@ pub fn build_services_with_playback_clock(
         media_writer,
         session_host,
         previews,
+        frame_streams,
         workers: Workers::default(),
     })
 }

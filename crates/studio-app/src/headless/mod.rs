@@ -1,6 +1,7 @@
 //! The headless server: the Command/Event API as JSON-RPC 2.0 over
-//! WebSocket, on the loopback interface only (ADR-0008, ADR-0034). Text
-//! frames only: binary frames come with chunked upload, after M1.
+//! WebSocket, on the loopback interface only (ADR-0008, ADR-0034). Requests
+//! and events travel as text frames; subscribed frame streams arrive as
+//! binary frames.
 
 mod admission;
 mod connection;
@@ -92,7 +93,8 @@ async fn serve_connection(stream: TcpStream, engine: Engine, token: Arc<AccessTo
     let Ok(socket) = tokio_tungstenite::accept_hdr_async(stream, admit).await else {
         return;
     };
-    let mut connection = Connection::new(engine.clone(), token.role());
+    let frames = Arc::new(connection::FrameMailbox::new());
+    let mut connection = Connection::new(engine.clone(), token.role(), Arc::clone(&frames));
     let (events_tx, mut events) = mpsc::channel(EVENT_BACKLOG);
     let wanted = connection.subscriptions();
     engine.subscribe_with(move |event| {
@@ -145,6 +147,12 @@ async fn serve_connection(stream: TcpStream, engine: Engine, token: Arc<AccessTo
             }
             Some(event) = events.recv() => {
                 if !notify(&mut outgoing, &connection, &event).await {
+                    return;
+                }
+            }
+            frame = frames.next() => {
+                let bytes = studio_core::encode_frame_message(&frame);
+                if outgoing.send(Message::binary(bytes)).await.is_err() {
                     return;
                 }
             }

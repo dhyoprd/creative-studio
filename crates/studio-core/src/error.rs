@@ -150,6 +150,10 @@ pub enum Error {
     #[error("{reason}")]
     PlaybackFailed { reason: String },
 
+    /// The engine could not start a frame subscription, for `reason`.
+    #[error("{reason}")]
+    FrameSubscriptionFailed { reason: String },
+
     /// The Timeline has no Track with this id.
     #[error("Track {track} does not exist")]
     TrackNotFound { track: TrackId },
@@ -222,6 +226,7 @@ impl Error {
             Error::ExportNotRunning { .. } => 2100,
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
+            Error::FrameSubscriptionFailed { .. } => 2300,
         }
     }
 
@@ -447,6 +452,13 @@ mod tests {
                 },
                 2201,
                 "playback_failed",
+            ),
+            (
+                Error::FrameSubscriptionFailed {
+                    reason: String::new(),
+                },
+                2300,
+                "frame_subscription_failed",
             ),
         ];
         for (error, code, tag) in cases {
