@@ -11,6 +11,7 @@ use studio_core::Error;
 use studio_core::api::{
     ConnectionCommand, ConnectionReply, Event, ProtocolVersion, Reply, Request,
 };
+use studio_core::{EncodedFrame, FrameStreamId, decode_frame_message};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::http::{HeaderName, HeaderValue};
 use tungstenite::{Message, WebSocket};
@@ -128,6 +129,27 @@ impl Client {
         self.call(body)
             .map(|result| serde_json::from_value(result).expect("a ConnectionReply"))
             .map_err(|error| error.typed())
+    }
+
+    /// The next encoded frame of `stream`, waiting for it. Event
+    /// notifications that arrive first are queued for `next_event`.
+    pub fn next_frame(&mut self, stream: FrameStreamId) -> EncodedFrame {
+        loop {
+            match self.read() {
+                Message::Binary(bytes) => {
+                    let encoded = decode_frame_message(&bytes)
+                        .expect("the binary message is an encoded frame");
+                    assert_eq!(encoded.stream, stream);
+                    return encoded;
+                }
+                Message::Text(text) => {
+                    let notification: Value = serde_json::from_str(text.as_str()).expect("JSON");
+                    assert_eq!(notification["method"], "event", "{notification}");
+                    self.notifications.push_back(notification);
+                }
+                other => panic!("expected a binary frame or an event, got {other:?}"),
+            }
+        }
     }
 
     /// The next event notification, waiting for it if none is queued.

@@ -39,6 +39,12 @@ impl FrameSubscriptionHost for FrameHost {
             let notifier = notifier.clone();
             self.previews.watch(stream, move || notifier.notify())
         };
+        // A Frame may already be showing when the watch is installed, as with
+        // a Preview stream whose only Frame was pushed before subscribing.
+        // Notify once so the encoding thread seeds from the current Frame.
+        if self.previews.read_back(stream).is_some() {
+            notifier.notify();
+        }
         let previews = self.previews.clone();
         if let Err(error) = thread::Builder::new()
             .name(format!("frame-stream-{}", stream.0))
