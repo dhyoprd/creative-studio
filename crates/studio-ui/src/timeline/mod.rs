@@ -112,6 +112,8 @@ pub(crate) struct Outcome {
     pub(crate) scrub: Option<Rational>,
     /// The user clicked or dragged in the Timeline, so it has focus.
     pub(crate) focused: bool,
+    /// The user asked for the Export dialog.
+    pub(crate) export: bool,
 }
 
 /// How far zoomed, in points per second, and how fast.
@@ -211,6 +213,9 @@ impl TimelinePanel {
             }
             if ui.button("Add Track").clicked() {
                 out.edits.push(Edit::AddTrack);
+            }
+            if ui.button("Export…").clicked() {
+                out.export = true;
             }
             ui.separator();
             if ui.button("Zoom out").clicked() {

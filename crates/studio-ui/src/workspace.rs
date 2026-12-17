@@ -73,6 +73,8 @@ struct Open {
     runs: Runs,
     /// Playback of the selected Shot's Take in the Preview Viewport.
     playback: PlaybackUi,
+    /// The Export dialog and the Export it follows.
+    export: crate::export::ExportDialog,
 }
 
 /// What the user asked the workspace to do this frame.
@@ -330,6 +332,7 @@ impl Workspace {
         if let Some(revision) = event.revision() {
             open.projection.changed(revision);
         }
+        open.export.event(event);
         open.previews.event(event);
         open.runs.apply(event);
         open.playback.event(event);
@@ -339,6 +342,36 @@ impl Workspace {
     }
 
     fn replied(&mut self, request: Request, result: Result<Reply, Error>) {
+        if let Command::Export { project, .. } = &request.command {
+            let Some(open) = self
+                .open
+                .as_mut()
+                .filter(|open| open.projection.project_id() == *project)
+            else {
+                return;
+            };
+            match result {
+                Ok(Reply::ExportStarted { export }) => open.export.started(export),
+                Ok(_) => {}
+                Err(error) => open.export.start_refused(&error),
+            }
+            return;
+        }
+        if let Command::CancelExport { project, export } = &request.command {
+            let Some(open) = self
+                .open
+                .as_mut()
+                .filter(|open| open.projection.project_id() == *project)
+            else {
+                return;
+            };
+            match result {
+                Ok(Reply::ExportCancelRequested { export }) => open.export.cancel_requested(export),
+                Ok(_) => {}
+                Err(error) => open.export.cancel_refused(*export, &error),
+            }
+            return;
+        }
         if is_playback_command(&request.command) {
             match &result {
                 Ok(reply) => self.playback_replied(&request, reply),
@@ -369,6 +402,7 @@ impl Workspace {
                     previews: Previews::default(),
                     runs: Runs::default(),
                     playback: PlaybackUi::new(),
+                    export: crate::export::ExportDialog::new(),
                 });
             }
             Ok(Reply::Snapshot { snapshot }) => {
@@ -953,6 +987,22 @@ impl eframe::App for Workspace {
             self.layout.tree.ui(&mut panels, ui);
         });
 
+        let export_commands = {
+            let dialogs = &*self.dialogs;
+            match self.open.as_mut() {
+                Some(Open {
+                    projection, export, ..
+                }) => match projection.project() {
+                    Some(project) => export.show(&ctx, projection.project_id(), project, dialogs),
+                    None => Vec::new(),
+                },
+                None => Vec::new(),
+            }
+        };
+        for command in export_commands {
+            self.client.send(Request::new(command));
+        }
+
         // Whatever arrives from here on is taken, and drawn, by the next
         // frame: the client wakes the UI for it.
         for intent in intents {
@@ -1161,6 +1211,9 @@ impl Behavior<Panel> for Panels<'_> {
             (Panel::Timeline, Some(open)) => {
                 if let Some(project) = open.projection.project() {
                     let outcome = open.timeline.show(ui, project, self.selection);
+                    if outcome.export {
+                        open.export.open();
+                    }
                     if let Some(time) = outcome.scrub {
                         self.intents.push(Intent::Scrub(time));
                     }
