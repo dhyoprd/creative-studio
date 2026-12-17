@@ -10,7 +10,8 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use studio_core::{
-    ColorMeta, ColorRange, Frame, FrameStreamId, PixelFormat, PreviewSink, Rational, YuvMatrix,
+    ColorMeta, ColorRange, Format, Frame, FrameStreamId, PixelFormat, PlaybackError, PlaybackSink,
+    PreviewSink, Rational, YuvMatrix,
 };
 
 use crate::compositor::{check_size, fitted};
@@ -64,6 +65,16 @@ struct Shown {
     pts: Rational,
 }
 
+/// Everything one call to [`TextureRegistry::show`] needs to draw a Frame.
+struct ToShow<'a> {
+    gpu: &'a Gpu,
+    display: &'a Display,
+    picture: Option<&'a Picture>,
+    size: (u32, u32),
+    layer_size: Option<(u32, u32)>,
+    pts: Rational,
+}
+
 /// Every stream's ring of display textures.
 pub struct TextureRegistry {
     next: AtomicU64,
@@ -105,13 +116,17 @@ impl TextureRegistry {
     pub fn present(&self, stream: FrameStreamId, frame: &Frame) -> Result<(), RenderError> {
         let (gpu, display) = self.display()?;
         let picture = display.picture(&gpu, frame)?;
+        let size = (frame.width, frame.height);
         self.show(
             stream,
-            &gpu,
-            display,
-            &picture,
-            (frame.width, frame.height),
-            frame.pts,
+            ToShow {
+                gpu: &gpu,
+                display,
+                picture: Some(&picture),
+                size,
+                layer_size: Some(size),
+                pts: frame.pts,
+            },
         )
     }
 
@@ -129,11 +144,43 @@ impl TextureRegistry {
         let picture = display.linear(&gpu, width, height, light)?;
         self.show(
             stream,
-            &gpu,
-            display,
-            &picture,
-            (width, height),
-            Rational::ZERO,
+            ToShow {
+                gpu: &gpu,
+                display,
+                picture: Some(&picture),
+                size: (width, height),
+                layer_size: Some((width, height)),
+                pts: Rational::ZERO,
+            },
+        )
+    }
+
+    /// Shows `layer` at `pts`, or a black frame when there is no layer, as
+    /// the latest of `stream`. The stream's ring is `format`'s size; a layer
+    /// of another shape is fitted whole and centred, on black.
+    pub fn present_layer(
+        &self,
+        stream: FrameStreamId,
+        format: Format,
+        pts: Rational,
+        layer: Option<&Frame>,
+    ) -> Result<(), RenderError> {
+        let (gpu, display) = self.display()?;
+        let picture = layer
+            .map(|layer| display.picture(&gpu, layer))
+            .transpose()?;
+        let size = (format.width(), format.height());
+        let layer_size = layer.map(|layer| (layer.width, layer.height));
+        self.show(
+            stream,
+            ToShow {
+                gpu: &gpu,
+                display,
+                picture: picture.as_ref(),
+                size,
+                layer_size,
+                pts,
+            },
         )
     }
 
@@ -160,21 +207,25 @@ impl TextureRegistry {
         })
     }
 
+    fn next_stream(&self) -> FrameStreamId {
+        FrameStreamId(self.next.fetch_add(1, Ordering::Relaxed))
+    }
+
     fn display(&self) -> Result<(Arc<Gpu>, &Display), RenderError> {
         let gpu = Gpu::shared(None)?;
         let display = self.display.get_or_init(|| Display::new(&gpu.device));
         Ok((gpu, display))
     }
 
-    fn show(
-        &self,
-        id: FrameStreamId,
-        gpu: &Gpu,
-        display: &Display,
-        picture: &Picture,
-        size: (u32, u32),
-        pts: Rational,
-    ) -> Result<(), RenderError> {
+    fn show(&self, id: FrameStreamId, to_show: ToShow<'_>) -> Result<(), RenderError> {
+        let ToShow {
+            gpu,
+            display,
+            picture,
+            size,
+            layer_size,
+            pts,
+        } = to_show;
         let stream = self.stream_for(id, gpu, size)?;
         {
             let mut shown = lock(&stream.shown);
@@ -182,7 +233,10 @@ impl TextureRegistry {
             let slot = shown.map_or(0, |shown| (shown.slot + 1) % RING);
             let target = ring.textures[slot].create_view(&Default::default());
             let (width, height) = (ring.textures[0].width(), ring.textures[0].height());
-            let at = fitted(size, (width, height));
+            let at = match picture {
+                Some(_) => fitted(layer_size.unwrap_or(size), (width, height)),
+                None => [0.0; 4],
+            };
             display.render(gpu, picture, at, &stream.canvas, &target);
             *shown = Some(Shown { slot, pts });
             ring.presented.store(slot, Ordering::Release);
@@ -235,13 +289,33 @@ impl Default for TextureRegistry {
 
 impl PreviewSink for TextureRegistry {
     fn open_stream(&self) -> FrameStreamId {
-        FrameStreamId(self.next.fetch_add(1, Ordering::Relaxed))
+        self.next_stream()
     }
 
     /// A preview is best effort: a Frame that cannot be shown, for want of a
     /// GPU or of samples, leaves the stream as it was.
     fn push(&self, stream: FrameStreamId, frame: &Frame) {
         let _ = self.present(stream, frame);
+    }
+}
+
+impl PlaybackSink for TextureRegistry {
+    fn open_playback_stream(&self) -> FrameStreamId {
+        self.next_stream()
+    }
+
+    fn present_layer(
+        &self,
+        stream: FrameStreamId,
+        format: Format,
+        pts: Rational,
+        layer: Option<&Frame>,
+    ) -> Result<(), PlaybackError> {
+        TextureRegistry::present_layer(self, stream, format, pts, layer).map_err(|e| {
+            PlaybackError::Failed {
+                reason: e.to_string(),
+            }
+        })
     }
 }
 

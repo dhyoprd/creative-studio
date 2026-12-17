@@ -27,6 +27,7 @@ use crate::inspector::{self, Endpoints, InspectorPanel};
 use crate::layout::{Layout, Preset};
 use crate::new_project::{Filled, NewProject};
 use crate::node_graph::{self, NodeGraphPanel, RunAction, Shown};
+use crate::playback::{PlaybackKey, PlaybackUi};
 use crate::projection::Projection;
 use crate::recent::RecentProjects;
 use crate::runs::Runs;
@@ -70,6 +71,8 @@ struct Open {
     previews: Previews,
     /// How the latest Run of the project went.
     runs: Runs,
+    /// Playback of the selected Shot's Take in the Preview Viewport.
+    playback: PlaybackUi,
 }
 
 /// What the user asked the workspace to do this frame.
@@ -95,6 +98,8 @@ enum Intent {
     Run(ShotId, RunAction),
     /// Changes to the Timeline, made by one gesture.
     Timeline(Vec<timeline::Edit>),
+    /// A playback control from the Preview Viewport's keyboard.
+    Playback(PlaybackKey),
     Select(Selection),
     /// Something the user tried that never needed to reach the engine.
     Refused(String),
@@ -164,6 +169,12 @@ impl Workspace {
         self.viewport.is_showing(stream).then_some(stream)
     }
 
+    /// The stream playing the selected Shot's selected Take, if playback is
+    /// running.
+    pub fn playback_stream(&self) -> Option<FrameStreamId> {
+        self.open.as_ref()?.playback.stream()
+    }
+
     /// How many textures the viewport has registered with egui, ever: three
     /// for each stream it showed, however many Frames each held.
     pub fn texture_registrations(&self) -> usize {
@@ -189,7 +200,7 @@ impl Workspace {
             && self
                 .open
                 .as_ref()
-                .is_none_or(|open| open.projection.is_current())
+                .is_none_or(|open| open.projection.is_current() && !open.runs.is_starting())
     }
 
     /// Closes the open project through the API and returns once the engine
@@ -238,12 +249,38 @@ impl Workspace {
             }));
         }
         self.compile_selected();
+        self.sync_playback();
         let showing: Vec<_> = self
             .open
             .iter()
-            .flat_map(|open| open.previews.streams())
+            .flat_map(|open| open.previews.streams().chain(open.playback.stream()))
             .collect();
         self.viewport.keep_only(showing.into_iter());
+    }
+
+    /// Starts, replaces or stops the Preview Viewport's playback so that it
+    /// plays the selected Shot's selected Take, or nothing.
+    fn sync_playback(&mut self) {
+        let selection = self.selection;
+        let commands = match &mut self.open {
+            Some(open) => {
+                let Open {
+                    projection,
+                    playback,
+                    ..
+                } = open;
+                playback.sync(
+                    projection
+                        .project()
+                        .map(|project| (projection.project_id(), project)),
+                    selection,
+                )
+            }
+            None => Vec::new(),
+        };
+        for command in commands {
+            self.client.send(Request::new(command));
+        }
     }
 
     /// Asks what compile makes of the selected Shot's graph, once for each
@@ -282,9 +319,17 @@ impl Workspace {
         }
         open.previews.event(event);
         open.runs.apply(event);
+        open.playback.event(event);
     }
 
     fn replied(&mut self, request: Request, result: Result<Reply, Error>) {
+        if is_playback_command(&request.command) {
+            match &result {
+                Ok(reply) => self.playback_replied(&request, reply),
+                Err(error) => self.refused(&request, error),
+            }
+            return;
+        }
         match result {
             Ok(Reply::Opened {
                 project,
@@ -306,6 +351,7 @@ impl Workspace {
                     compile_asked: None,
                     previews: Previews::default(),
                     runs: Runs::default(),
+                    playback: PlaybackUi::new(),
                 });
             }
             Ok(Reply::Snapshot { snapshot }) => {
@@ -361,6 +407,37 @@ impl Workspace {
         }
     }
 
+    /// Takes in a reply to a playback command, sending any follow-up command
+    /// it calls for, such as the seek a frame step paused for.
+    fn playback_replied(&mut self, request: &Request, reply: &Reply) {
+        let commands = {
+            let Some(open) = &mut self.open else { return };
+            let project = match &request.command {
+                Command::StartPlayback { project, .. }
+                | Command::PausePlayback { project, .. }
+                | Command::ResumePlayback { project, .. }
+                | Command::SeekPlayback { project, .. }
+                | Command::StopPlayback { project, .. } => *project,
+                _ => return,
+            };
+            if open.projection.project_id() != project {
+                return;
+            }
+            let Open {
+                projection,
+                playback,
+                ..
+            } = open;
+            let Some(project) = projection.project() else {
+                return;
+            };
+            playback.replied(reply, project)
+        };
+        for command in commands {
+            self.client.send(Request::new(command));
+        }
+    }
+
     /// A request failed: say why, and catch up if the cause was being behind.
     fn refused(&mut self, request: &Request, error: &Error) {
         if let Command::Snapshot { .. } = request.command {
@@ -377,6 +454,31 @@ impl Workspace {
             }
             // A Run that ended before the cancel arrived needs no telling.
             if matches!(error, Error::RunNotRunning { .. }) {
+                return;
+            }
+        } else if let Command::StartPlayback {
+            project, source, ..
+        } = &request.command
+        {
+            if let Some(open) = &mut self.open
+                && open.projection.project_id() == *project
+            {
+                open.playback.start_refused(*project, source);
+            }
+        } else if let Command::PausePlayback { project, stream }
+        | Command::ResumePlayback { project, stream }
+        | Command::SeekPlayback {
+            project, stream, ..
+        }
+        | Command::StopPlayback { project, stream } = &request.command
+        {
+            // A playback that ended before the command arrived needs no telling.
+            if matches!(error, Error::PlaybackNotRunning { .. }) {
+                if let Some(open) = &mut self.open
+                    && open.projection.project_id() == *project
+                {
+                    open.playback.not_running(*stream);
+                }
                 return;
             }
         } else if let Command::OpenProject { path } = &request.command
@@ -462,6 +564,7 @@ impl Workspace {
                     .into_iter()
                     .map(|edit| move |project| edit.command(project)),
             ),
+            Intent::Playback(key) => self.playback_key(key),
             Intent::Select(selection) => self.selection = selection,
             Intent::Refused(reason) => self.notice = Some(reason),
         }
@@ -496,6 +599,26 @@ impl Workspace {
         self.client.send(Request::new(command));
     }
 
+    /// Sends what a playback key asks of the running session. It changes
+    /// nothing of the project, so it expects no revision.
+    fn playback_key(&mut self, key: PlaybackKey) {
+        let commands = {
+            let Some(open) = &mut self.open else { return };
+            let Open {
+                projection,
+                playback,
+                ..
+            } = open;
+            let Some(project) = projection.project() else {
+                return;
+            };
+            playback.key(project, key)
+        };
+        for command in commands {
+            self.client.send(Request::new(command));
+        }
+    }
+
     /// Imports each file as an Asset, one request each so that a file that
     /// can't be imported leaves the others alone.
     fn import(&mut self, files: Vec<PathBuf>) {
@@ -526,7 +649,10 @@ impl Workspace {
     }
 
     fn close_project(&mut self) {
-        if let Some(open) = self.open.take() {
+        if let Some(mut open) = self.open.take() {
+            if let Some(command) = open.playback.stop() {
+                self.client.send(Request::new(command));
+            }
             self.client.send(Request::new(Command::CloseProject {
                 project: open.projection.project_id(),
             }));
@@ -637,6 +763,7 @@ impl Workspace {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        let playing = self.playback_stream().is_some();
         ctx.input_mut(|input| {
             if input.consume_shortcut(&REDO) || input.consume_shortcut(&REDO_ALSO) {
                 intents.push(Intent::Redo);
@@ -649,6 +776,23 @@ impl Workspace {
                     || input.consume_key(Modifiers::NONE, Key::Backspace))
             {
                 intents.push(Intent::Timeline(vec![timeline::Edit::Remove(clip)]));
+            }
+            if playing {
+                if input.consume_key(Modifiers::NONE, Key::Space) {
+                    intents.push(Intent::Playback(PlaybackKey::Toggle));
+                }
+                if input.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+                    intents.push(Intent::Playback(PlaybackKey::Step(-1)));
+                }
+                if input.consume_key(Modifiers::NONE, Key::ArrowRight) {
+                    intents.push(Intent::Playback(PlaybackKey::Step(1)));
+                }
+                if input.consume_key(Modifiers::NONE, Key::Home) {
+                    intents.push(Intent::Playback(PlaybackKey::Home));
+                }
+                if input.consume_key(Modifiers::NONE, Key::End) {
+                    intents.push(Intent::Playback(PlaybackKey::End));
+                }
             }
         });
     }
@@ -728,6 +872,7 @@ impl eframe::App for Workspace {
         for intent in intents {
             self.apply(&ctx, intent);
         }
+        self.sync_playback();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -823,8 +968,25 @@ fn action_name(command: &Command) -> &'static str {
         Command::RemoveClip { .. } => "Removing the Clip",
         Command::PinClip { .. } => "Pinning the Clip",
         Command::SeedTimeline { .. } => "Seeding the Timeline",
+        Command::StartPlayback { .. } => "Starting the playback",
+        Command::PausePlayback { .. } => "Pausing the playback",
+        Command::ResumePlayback { .. } => "Resuming the playback",
+        Command::SeekPlayback { .. } => "Seeking the playback",
+        Command::StopPlayback { .. } => "Stopping the playback",
         _ => "The request",
     }
+}
+
+/// Whether `command` drives a playback session, which bumps no revision.
+fn is_playback_command(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::StartPlayback { .. }
+            | Command::PausePlayback { .. }
+            | Command::ResumePlayback { .. }
+            | Command::SeekPlayback { .. }
+            | Command::StopPlayback { .. }
+    )
 }
 
 /// How the dock draws each panel.
@@ -923,11 +1085,16 @@ impl Behavior<Panel> for Panels<'_> {
             }
             (Panel::PreviewViewport, Some(open)) => {
                 if let Some(project) = open.projection.project() {
-                    let stream = self
+                    let playback = open
+                        .playback
+                        .stream()
+                        .filter(|&stream| self.viewport.is_showing(stream));
+                    let preview = self
                         .selection
                         .shot()
                         .and_then(|shot| open.previews.of(shot));
-                    self.viewport.show(ui, stream, project.primary_format);
+                    self.viewport
+                        .show(ui, playback.or(preview), project.primary_format);
                 } else {
                     ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
                 }

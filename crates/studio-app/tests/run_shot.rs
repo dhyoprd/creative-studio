@@ -28,6 +28,10 @@ fn names(events: &[Event]) -> Vec<String> {
             Event::RunFinished { .. } => "run_finished".to_owned(),
             Event::ExportProgress { .. } => "export_progress".to_owned(),
             Event::ExportFinished { .. } => "export_finished".to_owned(),
+            Event::PlaybackStarted { .. } => "playback_started".to_owned(),
+            Event::PlaybackPosition { .. } => "playback_position".to_owned(),
+            Event::PlaybackPaused { .. } => "playback_paused".to_owned(),
+            Event::PlaybackStopped { .. } => "playback_stopped".to_owned(),
         })
         .collect()
 }

@@ -23,6 +23,7 @@ use crate::error::Error;
 use crate::events::EventBus;
 use crate::media::VideoCodec;
 use crate::model::{Format, Project, ProjectId, Revision};
+use crate::playback::{PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession};
 use crate::time::{Rational, TimeRange};
 use crate::writer::WriterClient;
 
@@ -267,6 +268,15 @@ pub trait SessionHost: Send + Sync {
     /// whatever was at the path as it was.
     fn export(&self, plan: &ExportPlan, control: &mut dyn ExportControl)
     -> Result<(), ExportError>;
+
+    /// Starts playing `plan` on its own frame stream, telling `observer` as
+    /// frames show and when it stops. A paused plan starts paused at its
+    /// start; otherwise it plays at once.
+    fn start_playback(
+        &self,
+        plan: PlaybackPlan,
+        observer: Arc<dyn PlaybackObserver>,
+    ) -> Result<Arc<dyn PlaybackSession>, PlaybackError>;
 }
 
 /// What a [`SessionHost`] tells the engine as it renders one Export, and how

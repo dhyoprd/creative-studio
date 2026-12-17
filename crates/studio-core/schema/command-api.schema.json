@@ -1306,6 +1306,40 @@
           "type": "object"
         },
         {
+          "description": "The project has no playback session on this stream: it stopped, or\nthere never was one.",
+          "properties": {
+            "error": {
+              "const": "playback_not_running",
+              "type": "string"
+            },
+            "stream": {
+              "$ref": "#/$defs/FrameStreamId"
+            }
+          },
+          "required": [
+            "error",
+            "stream"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The playback failed, for `reason`.",
+          "properties": {
+            "error": {
+              "const": "playback_failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Timeline has no Track with this id.",
           "properties": {
             "error": {
@@ -1745,6 +1779,108 @@
             "project",
             "export",
             "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A playback started on `stream`. Its position and stop events follow.",
+          "properties": {
+            "event": {
+              "const": "playback_started",
+              "type": "string"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "stream": {
+              "$ref": "#/$defs/FrameStreamId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "stream"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The playback on `stream` is now showing `pts`, in seconds.",
+          "properties": {
+            "event": {
+              "const": "playback_position",
+              "type": "string"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "pts": {
+              "$ref": "#/$defs/Rational"
+            },
+            "stream": {
+              "$ref": "#/$defs/FrameStreamId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "stream",
+            "pts"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The playback on `stream` paused at `pts`, in seconds.",
+          "properties": {
+            "event": {
+              "const": "playback_paused",
+              "type": "string"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "pts": {
+              "$ref": "#/$defs/Rational"
+            },
+            "stream": {
+              "$ref": "#/$defs/FrameStreamId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "stream",
+            "pts"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The playback on `stream` stopped for `reason`.",
+          "properties": {
+            "dropped_frames": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "event": {
+              "const": "playback_stopped",
+              "type": "string"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "reason": {
+              "$ref": "#/$defs/PlaybackStopReason"
+            },
+            "stream": {
+              "$ref": "#/$defs/FrameStreamId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "stream",
+            "reason",
+            "dropped_frames"
           ],
           "type": "object"
         }
@@ -2447,6 +2583,96 @@
         }
       ]
     },
+    "PlaybackSource": {
+      "description": "What a client asked to play: a Shot's Take or an imported Asset.",
+      "oneOf": [
+        {
+          "description": "A Shot's Take: `take` if given, else the Shot's selected Take.",
+          "properties": {
+            "shot": {
+              "$ref": "#/$defs/ShotId"
+            },
+            "take": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TakeId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "shot",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "shot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An imported Asset on its own.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "type": {
+              "const": "asset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "asset"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PlaybackStopReason": {
+      "description": "Why a playback session stopped.",
+      "oneOf": [
+        {
+          "const": "ended",
+          "description": "It reached the end of what it was playing.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "A client stopped it.",
+          "type": "string"
+        },
+        {
+          "const": "project_closed",
+          "description": "Its project closed.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "It failed, for `reason`.",
+          "properties": {
+            "failed": {
+              "properties": {
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "reason"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "failed"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "PortDecl": {
       "description": "One named input or output of a Node type.",
       "properties": {
@@ -3015,6 +3241,95 @@
           "required": [
             "reply",
             "exports"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The playback started on `stream`; its events follow.",
+          "properties": {
+            "reply": {
+              "const": "playback_started",
+              "type": "string"
+            },
+            "stream": {
+              "$ref": "#/$defs/FrameStreamId"
+            }
+          },
+          "required": [
+            "reply",
+            "stream"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The playback paused at `pts`, in seconds.",
+          "properties": {
+            "pts": {
+              "$ref": "#/$defs/Rational"
+            },
+            "reply": {
+              "const": "playback_paused",
+              "type": "string"
+            },
+            "stream": {
+              "$ref": "#/$defs/FrameStreamId"
+            }
+          },
+          "required": [
+            "reply",
+            "stream",
+            "pts"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The playback resumed.",
+          "properties": {
+            "reply": {
+              "const": "playback_resumed",
+              "type": "string"
+            },
+            "stream": {
+              "$ref": "#/$defs/FrameStreamId"
+            }
+          },
+          "required": [
+            "reply",
+            "stream"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The playback seeked.",
+          "properties": {
+            "reply": {
+              "const": "playback_seeked",
+              "type": "string"
+            },
+            "stream": {
+              "$ref": "#/$defs/FrameStreamId"
+            }
+          },
+          "required": [
+            "reply",
+            "stream"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The playback stopped.",
+          "properties": {
+            "reply": {
+              "const": "playback_stopped",
+              "type": "string"
+            },
+            "stream": {
+              "$ref": "#/$defs/FrameStreamId"
+            }
+          },
+          "required": [
+            "reply",
+            "stream"
           ],
           "type": "object"
         }
@@ -4433,6 +4748,180 @@
               },
               "required": [
                 "project"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Plays a Shot's Take or an Asset on a new stream. Frames follow as\n`playback_position` events, ending with `playback_stopped`. It bumps\nno revision.",
+          "properties": {
+            "method": {
+              "const": "start_playback",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "loop": {
+                  "default": false,
+                  "description": "Given, playback starts over at the window's start when it ends.",
+                  "type": "boolean"
+                },
+                "paused": {
+                  "default": false,
+                  "description": "Given, playback starts paused at `start`.",
+                  "type": "boolean"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "range": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/TimeRange"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Given, only the stretch of the source in this range is played."
+                },
+                "source": {
+                  "$ref": "#/$defs/PlaybackSource"
+                },
+                "start": {
+                  "$ref": "#/$defs/Rational"
+                }
+              },
+              "required": [
+                "project",
+                "source",
+                "start"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Pauses playback on `stream`, returning where it paused.",
+          "properties": {
+            "method": {
+              "const": "pause_playback",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "stream": {
+                  "$ref": "#/$defs/FrameStreamId"
+                }
+              },
+              "required": [
+                "project",
+                "stream"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Resumes playback on `stream`.",
+          "properties": {
+            "method": {
+              "const": "resume_playback",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "stream": {
+                  "$ref": "#/$defs/FrameStreamId"
+                }
+              },
+              "required": [
+                "project",
+                "stream"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Seeks playback on `stream` to `time`.",
+          "properties": {
+            "method": {
+              "const": "seek_playback",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "stream": {
+                  "$ref": "#/$defs/FrameStreamId"
+                },
+                "time": {
+                  "$ref": "#/$defs/Rational"
+                }
+              },
+              "required": [
+                "project",
+                "stream",
+                "time"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stops playback on `stream`.",
+          "properties": {
+            "method": {
+              "const": "stop_playback",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "stream": {
+                  "$ref": "#/$defs/FrameStreamId"
+                }
+              },
+              "required": [
+                "project",
+                "stream"
               ],
               "type": "object"
             }

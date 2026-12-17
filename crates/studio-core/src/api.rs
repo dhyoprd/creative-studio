@@ -17,6 +17,7 @@ use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::JobId;
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
+use crate::playback::{PlaybackSource, PlaybackStopReason};
 use crate::preview::FrameStreamId;
 use crate::providers::{Capability, EndpointDescriptor, EndpointId};
 use crate::run::RunId;
@@ -362,6 +363,47 @@ pub enum Command {
     ListExports {
         project: ProjectId,
     },
+
+    // Playback commands: they show a Shot's Take or an Asset off the
+    // project, and bump no revision.
+    /// Plays a Shot's Take or an Asset on a new stream. Frames follow as
+    /// `playback_position` events, ending with `playback_stopped`. It bumps
+    /// no revision.
+    StartPlayback {
+        project: ProjectId,
+        source: PlaybackSource,
+        start: Rational,
+        /// Given, only the stretch of the source in this range is played.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<TimeRange>,
+        /// Given, playback starts over at the window's start when it ends.
+        #[serde(default, rename = "loop")]
+        looping: bool,
+        /// Given, playback starts paused at `start`.
+        #[serde(default)]
+        paused: bool,
+    },
+    /// Pauses playback on `stream`, returning where it paused.
+    PausePlayback {
+        project: ProjectId,
+        stream: FrameStreamId,
+    },
+    /// Resumes playback on `stream`.
+    ResumePlayback {
+        project: ProjectId,
+        stream: FrameStreamId,
+    },
+    /// Seeks playback on `stream` to `time`.
+    SeekPlayback {
+        project: ProjectId,
+        stream: FrameStreamId,
+        time: Rational,
+    },
+    /// Stops playback on `stream`.
+    StopPlayback {
+        project: ProjectId,
+        stream: FrameStreamId,
+    },
 }
 
 /// A successful request's result.
@@ -462,6 +504,27 @@ pub enum Reply {
     /// The Exports that succeeded, oldest first.
     Exports {
         exports: Vec<ExportRecord>,
+    },
+    /// The playback started on `stream`; its events follow.
+    PlaybackStarted {
+        stream: FrameStreamId,
+    },
+    /// The playback paused at `pts`, in seconds.
+    PlaybackPaused {
+        stream: FrameStreamId,
+        pts: Rational,
+    },
+    /// The playback resumed.
+    PlaybackResumed {
+        stream: FrameStreamId,
+    },
+    /// The playback seeked.
+    PlaybackSeeked {
+        stream: FrameStreamId,
+    },
+    /// The playback stopped.
+    PlaybackStopped {
+        stream: FrameStreamId,
     },
 }
 
@@ -568,6 +631,30 @@ pub enum Event {
         export: ExportId,
         outcome: ExportOutcome,
     },
+    /// A playback started on `stream`. Its position and stop events follow.
+    PlaybackStarted {
+        project: ProjectId,
+        stream: FrameStreamId,
+    },
+    /// The playback on `stream` is now showing `pts`, in seconds.
+    PlaybackPosition {
+        project: ProjectId,
+        stream: FrameStreamId,
+        pts: Rational,
+    },
+    /// The playback on `stream` paused at `pts`, in seconds.
+    PlaybackPaused {
+        project: ProjectId,
+        stream: FrameStreamId,
+        pts: Rational,
+    },
+    /// The playback on `stream` stopped for `reason`.
+    PlaybackStopped {
+        project: ProjectId,
+        stream: FrameStreamId,
+        reason: PlaybackStopReason,
+        dropped_frames: u64,
+    },
 }
 
 impl Event {
@@ -583,7 +670,11 @@ impl Event {
             | Event::NodeFinished { project, .. }
             | Event::RunFinished { project, .. }
             | Event::ExportProgress { project, .. }
-            | Event::ExportFinished { project, .. } => *project,
+            | Event::ExportFinished { project, .. }
+            | Event::PlaybackStarted { project, .. }
+            | Event::PlaybackPosition { project, .. }
+            | Event::PlaybackPaused { project, .. }
+            | Event::PlaybackStopped { project, .. } => *project,
         }
     }
 

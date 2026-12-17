@@ -10,6 +10,7 @@ mod layout;
 mod new_project;
 mod node_graph;
 mod panel;
+mod playback;
 mod projection;
 mod recent;
 mod runs;

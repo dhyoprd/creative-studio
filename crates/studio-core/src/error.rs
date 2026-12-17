@@ -11,6 +11,7 @@ use crate::compile::CompileError;
 use crate::export::ExportId;
 use crate::graph::{NodeId, PortRef};
 use crate::model::{ProjectId, Revision};
+use crate::preview::FrameStreamId;
 use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::TakeId;
@@ -140,6 +141,15 @@ pub enum Error {
     #[error("Export {export} is not in progress")]
     ExportNotRunning { export: ExportId },
 
+    /// The project has no playback session on this stream: it stopped, or
+    /// there never was one.
+    #[error("the playback session is not running")]
+    PlaybackNotRunning { stream: FrameStreamId },
+
+    /// The playback failed, for `reason`.
+    #[error("{reason}")]
+    PlaybackFailed { reason: String },
+
     /// The Timeline has no Track with this id.
     #[error("Track {track} does not exist")]
     TrackNotFound { track: TrackId },
@@ -210,6 +220,8 @@ impl Error {
             Error::AssetNotFound { .. } => 2004,
             Error::ClipHasNoMedia { .. } => 2005,
             Error::ExportNotRunning { .. } => 2100,
+            Error::PlaybackNotRunning { .. } => 2200,
+            Error::PlaybackFailed { .. } => 2201,
         }
     }
 
@@ -421,6 +433,20 @@ mod tests {
                 },
                 2100,
                 "export_not_running",
+            ),
+            (
+                Error::PlaybackNotRunning {
+                    stream: FrameStreamId(1),
+                },
+                2200,
+                "playback_not_running",
+            ),
+            (
+                Error::PlaybackFailed {
+                    reason: String::new(),
+                },
+                2201,
+                "playback_failed",
             ),
         ];
         for (error, code, tag) in cases {

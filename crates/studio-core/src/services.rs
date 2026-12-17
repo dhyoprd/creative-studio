@@ -10,6 +10,7 @@ use crate::media::{
     VideoEncoding,
 };
 use crate::node_types::NodeRegistry;
+use crate::playback::{PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession};
 use crate::preview::{FrameStreamId, PreviewSink};
 use crate::providers::ProviderRegistry;
 use crate::run::Workers;
@@ -94,6 +95,16 @@ impl MediaWriter for NoMedia {
 impl SessionHost for NoMedia {
     fn export(&self, _: &ExportPlan, _: &mut dyn ExportControl) -> Result<(), ExportError> {
         Err(ExportError::Failed {
+            reason: "this engine was built without a session host".to_owned(),
+        })
+    }
+
+    fn start_playback(
+        &self,
+        _: PlaybackPlan,
+        _: Arc<dyn PlaybackObserver>,
+    ) -> Result<Arc<dyn PlaybackSession>, PlaybackError> {
+        Err(PlaybackError::Failed {
             reason: "this engine was built without a session host".to_owned(),
         })
     }

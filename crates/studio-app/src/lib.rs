@@ -17,7 +17,7 @@ pub use config::{AppConfig, DEFAULT_PORT, Launch, Mode, ServerConfig};
 
 use std::sync::Arc;
 
-use studio_media::{Decoding, Reader, Writer};
+use studio_media::{Decoding, Reader, SystemClock, Writer};
 use studio_render::{Renderer, TextureRegistry};
 
 use studio_core::{Engine, MediaReader, MediaWriter, ProviderRegistry, Services, Workers};
@@ -38,14 +38,26 @@ pub fn build_services_with(
     config: &AppConfig,
     previews: Arc<TextureRegistry>,
 ) -> std::io::Result<Services> {
+    build_services_with_playback_clock(config, previews, Arc::new(SystemClock::new()))
+}
+
+/// [`build_services_with`] with playback driven by `clock`; tests advance a
+/// manual clock to step a Take's playback deterministically.
+pub fn build_services_with_playback_clock(
+    config: &AppConfig,
+    previews: Arc<TextureRegistry>,
+    clock: Arc<dyn studio_media::PlaybackClock>,
+) -> std::io::Result<Services> {
     std::fs::create_dir_all(&config.cache_dir)?;
     // M1 decodes in software only (ADR-0013).
     let media_reader: Arc<dyn MediaReader> = Arc::new(Reader::new(Decoding::Software));
     let media_writer: Arc<dyn MediaWriter> = Arc::new(Writer::new());
-    let session_host = Arc::new(session::Session::new(
+    let session_host = Arc::new(session::Session::with_clock(
         media_reader.clone(),
         media_writer.clone(),
         Arc::new(Renderer::new()),
+        previews.clone(),
+        clock,
     ));
     Ok(Services {
         cache_dir: config.cache_dir.clone(),

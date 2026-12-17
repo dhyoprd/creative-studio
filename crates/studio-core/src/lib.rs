@@ -20,6 +20,8 @@ mod map_frames;
 mod media;
 mod model;
 mod node_types;
+mod playback;
+mod playbacks;
 mod pool;
 mod preview;
 mod providers;
@@ -59,6 +61,10 @@ pub use media::{
 pub use model::{EditRate, Format, Project, ProjectId, Revision};
 pub use node_types::{
     CostClass, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType,
+};
+pub use playback::{
+    PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink,
+    PlaybackSource, PlaybackStopReason,
 };
 pub use preview::{FrameStreamId, PreviewSink};
 pub use providers::{

@@ -120,7 +120,12 @@ impl Runs {
             // The Preview Viewport takes these in.
             | Event::Preview { .. }
             | Event::ExportProgress { .. }
-            | Event::ExportFinished { .. } => {}
+            | Event::ExportFinished { .. }
+            // Playback is the Preview Viewport's own.
+            | Event::PlaybackStarted { .. }
+            | Event::PlaybackPosition { .. }
+            | Event::PlaybackPaused { .. }
+            | Event::PlaybackStopped { .. } => {}
         }
     }
 
@@ -138,6 +143,12 @@ impl Runs {
     /// way, so that a double click can't start two.
     pub(crate) fn is_idle(&self) -> bool {
         !self.starting && self.active().is_none()
+    }
+
+    /// Whether a Run was asked for and its `RunStarted` event has not
+    /// arrived yet.
+    pub(crate) fn is_starting(&self) -> bool {
+        self.starting
     }
 
     /// The Run that is under way, if one is.

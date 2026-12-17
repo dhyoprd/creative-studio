@@ -11,29 +11,37 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use studio_core::{
     ExportControl, ExportError, ExportPlan, Frame, FrameRequest, FrameStream, HostStager,
-    MediaReader, MediaSink, MediaWriter, PixelFormat, SessionHost, TensorHandle, VideoEncoding,
+    MediaReader, MediaSink, MediaWriter, PixelFormat, PlaybackError, PlaybackObserver,
+    PlaybackPlan, PlaybackSession, PlaybackSink, SessionHost, TensorHandle, VideoEncoding,
 };
-use studio_render::{Compositor, Renderer};
+use studio_media::PlaybackClock;
+use studio_render::{Compositor, Renderer, TextureRegistry};
 
 pub(crate) struct Session {
     reader: Arc<dyn MediaReader>,
     writer: Arc<dyn MediaWriter>,
     renderer: Arc<Renderer>,
+    previews: Arc<TextureRegistry>,
+    clock: Arc<dyn PlaybackClock>,
     /// One per device-owning engine; M1 has the renderer alone.
     stagers: Vec<Arc<dyn HostStager>>,
 }
 
 impl Session {
-    pub(crate) fn new(
+    pub(crate) fn with_clock(
         reader: Arc<dyn MediaReader>,
         writer: Arc<dyn MediaWriter>,
         renderer: Arc<Renderer>,
+        previews: Arc<TextureRegistry>,
+        clock: Arc<dyn PlaybackClock>,
     ) -> Session {
         Session {
             reader,
             writer,
             stagers: vec![renderer.clone()],
             renderer,
+            previews,
+            clock,
         }
     }
 
@@ -130,6 +138,20 @@ impl SessionHost for Session {
         unless_cancelled(control.commit())?;
         std::fs::rename(&partial.0, path)
             .map_err(|error| failed(format!("cannot write {}: {error}", path.display())))
+    }
+
+    fn start_playback(
+        &self,
+        plan: PlaybackPlan,
+        observer: Arc<dyn PlaybackObserver>,
+    ) -> Result<Arc<dyn PlaybackSession>, PlaybackError> {
+        studio_media::start_playback(
+            plan,
+            self.reader.clone(),
+            self.previews.clone() as Arc<dyn PlaybackSink>,
+            self.clock.clone(),
+            observer,
+        )
     }
 }
 
