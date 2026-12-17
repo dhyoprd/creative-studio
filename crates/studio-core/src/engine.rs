@@ -506,7 +506,7 @@ impl Engine {
                 reason: error.to_string(),
             })?;
         let stream = session.stream();
-        playbacks.insert(project, request, session.clone());
+        playbacks.insert(project, request, session.clone(), writer.clone());
         self.inner
             .events
             .publish(&Event::PlaybackStarted { project, stream });

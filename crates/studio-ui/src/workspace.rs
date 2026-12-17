@@ -13,7 +13,7 @@ use egui_tiles::{Behavior, SimplificationOptions, TileId, UiResponse};
 use studio_core::api::{Command, Event, Reply, Request};
 use studio_core::{
     Capability, ClipId, Engine, Error, FrameStreamId, NodeTypeDescriptor, Project, ProjectId,
-    Revision, ShotId,
+    Rational, Revision, ShotId,
 };
 use studio_render::TextureRegistry;
 
@@ -98,6 +98,10 @@ enum Intent {
     Run(ShotId, RunAction),
     /// Changes to the Timeline, made by one gesture.
     Timeline(Vec<timeline::Edit>),
+    /// The Timeline playhead moved, to this time.
+    Scrub(Rational),
+    /// The user clicked or dragged in the Timeline, so it has focus.
+    TimelineFocus,
     /// A playback control from the Preview Viewport's keyboard.
     Playback(PlaybackKey),
     Select(Selection),
@@ -119,6 +123,8 @@ pub struct Workspace {
     /// the Inspector's pin list offers.
     endpoints: Endpoints,
     selection: Selection,
+    /// Whether the Timeline has focus, which plays it in the viewport.
+    timeline_focused: bool,
     viewport: Viewport,
     /// The last thing that went wrong, until the user dismisses it.
     notice: Option<String>,
@@ -155,6 +161,7 @@ impl Workspace {
             node_types: Vec::new(),
             endpoints: Endpoints::new(),
             selection: Selection::Nothing,
+            timeline_focused: false,
             viewport: Viewport::new(previews, cc.wgpu_render_state.clone(), &cc.egui_ctx),
             notice: None,
             new_project: None,
@@ -259,13 +266,17 @@ impl Workspace {
     }
 
     /// Starts, replaces or stops the Preview Viewport's playback so that it
-    /// plays the selected Shot's selected Take, or nothing.
+    /// plays the Timeline when a Clip is selected or the Timeline has focus
+    /// and has Clips, otherwise the selected Shot's selected Take, or
+    /// nothing.
     fn sync_playback(&mut self) {
         let selection = self.selection;
+        let timeline_focused = self.timeline_focused;
         let commands = match &mut self.open {
             Some(open) => {
                 let Open {
                     projection,
+                    timeline,
                     playback,
                     ..
                 } = open;
@@ -274,6 +285,8 @@ impl Workspace {
                         .project()
                         .map(|project| (projection.project_id(), project)),
                     selection,
+                    timeline_focused,
+                    timeline.playhead(),
                 )
             }
             None => Vec::new(),
@@ -320,6 +333,9 @@ impl Workspace {
         open.previews.event(event);
         open.runs.apply(event);
         open.playback.event(event);
+        if let Some(pts) = open.playback.timeline_position() {
+            open.timeline.set_playhead(pts);
+        }
     }
 
     fn replied(&mut self, request: Request, result: Result<Reply, Error>) {
@@ -341,6 +357,7 @@ impl Workspace {
                 self.close_project();
                 self.recent.opened(&bundle);
                 self.selection = Selection::Nothing;
+                self.timeline_focused = false;
                 self.open = Some(Open {
                     projection: Projection::opened(project, revision),
                     storyboard: StoryboardPanel::default(),
@@ -425,13 +442,18 @@ impl Workspace {
             }
             let Open {
                 projection,
+                timeline,
                 playback,
                 ..
             } = open;
             let Some(project) = projection.project() else {
                 return;
             };
-            playback.replied(reply, project)
+            let commands = playback.replied(reply, project);
+            if let Some(pts) = playback.timeline_position() {
+                timeline.set_playhead(pts);
+            }
+            commands
         };
         for command in commands {
             self.client.send(Request::new(command));
@@ -564,8 +586,21 @@ impl Workspace {
                     .into_iter()
                     .map(|edit| move |project| edit.command(project)),
             ),
+            Intent::Scrub(time) => {
+                self.timeline_focused = true;
+                self.scrub(time);
+            }
+            Intent::TimelineFocus => {
+                self.timeline_focused = true;
+                self.restart_timeline();
+            }
             Intent::Playback(key) => self.playback_key(key),
-            Intent::Select(selection) => self.selection = selection,
+            Intent::Select(selection) => {
+                if !matches!(selection, Selection::Clip(_)) {
+                    self.timeline_focused = false;
+                }
+                self.selection = selection;
+            }
             Intent::Refused(reason) => self.notice = Some(reason),
         }
         ctx.request_repaint();
@@ -599,9 +634,56 @@ impl Workspace {
         self.client.send(Request::new(command));
     }
 
+    /// Restarts the Timeline playing from its playhead when the user focuses
+    /// it and its playback had stopped. It changes nothing of the project, so
+    /// it expects no revision.
+    fn restart_timeline(&mut self) {
+        let commands = {
+            let Some(open) = &mut self.open else { return };
+            let Open {
+                projection,
+                timeline,
+                playback,
+                ..
+            } = open;
+            let Some(project) = projection.project() else {
+                return;
+            };
+            playback.restart_timeline(project, timeline.playhead())
+        };
+        for command in commands {
+            self.client.send(Request::new(command));
+        }
+    }
+
     /// Sends what a playback key asks of the running session. It changes
     /// nothing of the project, so it expects no revision.
     fn playback_key(&mut self, key: PlaybackKey) {
+        let commands = {
+            let Some(open) = &mut self.open else { return };
+            let Open {
+                projection,
+                timeline,
+                playback,
+                ..
+            } = open;
+            let Some(project) = projection.project() else {
+                return;
+            };
+            let commands = playback.key(project, key);
+            if let Some(pts) = playback.timeline_position() {
+                timeline.set_playhead(pts);
+            }
+            commands
+        };
+        for command in commands {
+            self.client.send(Request::new(command));
+        }
+    }
+
+    /// Sends what a Timeline scrub asks of the running session, if any. It
+    /// changes nothing of the project, so it expects no revision.
+    fn scrub(&mut self, time: Rational) {
         let commands = {
             let Some(open) = &mut self.open else { return };
             let Open {
@@ -612,7 +694,7 @@ impl Workspace {
             let Some(project) = projection.project() else {
                 return;
             };
-            playback.key(project, key)
+            playback.scrub(project, time)
         };
         for command in commands {
             self.client.send(Request::new(command));
@@ -658,6 +740,7 @@ impl Workspace {
             }));
         }
         self.selection = Selection::Nothing;
+        self.timeline_focused = false;
     }
 
     /// Sends a mutation of the open project, expecting the revision this
@@ -763,7 +846,10 @@ impl Workspace {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let playing = self.playback_stream().is_some();
+        let playback = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.playback.has_target());
         ctx.input_mut(|input| {
             if input.consume_shortcut(&REDO) || input.consume_shortcut(&REDO_ALSO) {
                 intents.push(Intent::Redo);
@@ -777,7 +863,7 @@ impl Workspace {
             {
                 intents.push(Intent::Timeline(vec![timeline::Edit::Remove(clip)]));
             }
-            if playing {
+            if playback {
                 if input.consume_key(Modifiers::NONE, Key::Space) {
                     intents.push(Intent::Playback(PlaybackKey::Toggle));
                 }
@@ -1075,6 +1161,12 @@ impl Behavior<Panel> for Panels<'_> {
             (Panel::Timeline, Some(open)) => {
                 if let Some(project) = open.projection.project() {
                     let outcome = open.timeline.show(ui, project, self.selection);
+                    if let Some(time) = outcome.scrub {
+                        self.intents.push(Intent::Scrub(time));
+                    }
+                    if outcome.focused {
+                        self.intents.push(Intent::TimelineFocus);
+                    }
                     if !outcome.edits.is_empty() {
                         self.intents.push(Intent::Timeline(outcome.edits));
                     }

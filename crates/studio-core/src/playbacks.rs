@@ -3,14 +3,18 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
 
 use crate::api::Event;
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::model::ProjectId;
-use crate::playback::{PlaybackObserver, PlaybackRequest, PlaybackSession, PlaybackStopReason};
+use crate::playback::{
+    PlaybackError, PlaybackObserver, PlaybackRequest, PlaybackSession, PlaybackStopReason,
+};
 use crate::preview::FrameStreamId;
 use crate::time::Rational;
+use crate::writer::WriterClient;
 
 /// Every playback in progress, by its frame stream.
 pub(crate) struct Playbacks {
@@ -22,18 +26,37 @@ pub(crate) struct Playbacks {
 struct Live {
     project: ProjectId,
     /// The request the session was started from.
-    #[allow(dead_code)]
     request: PlaybackRequest,
+    /// The writer that replans the session as the project changes.
+    writer: WriterClient,
     session: Arc<dyn PlaybackSession>,
 }
 
 impl Playbacks {
-    /// An empty manager publishing to `events`.
+    /// An empty manager publishing to `events`, replanning live sessions as
+    /// their project changes.
     pub(crate) fn new(events: EventBus) -> Arc<Self> {
-        Arc::new(Playbacks {
+        let playbacks = Arc::new(Playbacks {
             events,
             sessions: Mutex::new(BTreeMap::new()),
-        })
+        });
+        let weak = Arc::downgrade(&playbacks);
+        let receiver = playbacks.events.subscribe();
+        thread::Builder::new()
+            .name("studio-playback-replan".to_owned())
+            .spawn(move || {
+                for event in receiver {
+                    let Event::Changed { project, .. } = event else {
+                        continue;
+                    };
+                    let Some(playbacks) = weak.upgrade() else {
+                        break;
+                    };
+                    playbacks.replan(project);
+                }
+            })
+            .expect("a thread for playback replanning");
+        playbacks
     }
 
     /// The observer of `project`'s playbacks: it publishes positions and,
@@ -51,6 +74,7 @@ impl Playbacks {
         project: ProjectId,
         request: PlaybackRequest,
         session: Arc<dyn PlaybackSession>,
+        writer: WriterClient,
     ) {
         let stream = session.stream();
         self.sessions().insert(
@@ -58,6 +82,7 @@ impl Playbacks {
             Live {
                 project,
                 request,
+                writer,
                 session,
             },
         );
@@ -101,6 +126,96 @@ impl Playbacks {
         for session in sessions {
             // A session that already stopped has announced itself.
             let _ = session.stop(reason.clone());
+        }
+    }
+
+    /// Replans each live playback of `project` as of the current revision,
+    /// updating its session or stopping it if it can no longer play. The
+    /// sessions lock is dropped before planning or calling each session.
+    fn replan(&self, project: ProjectId) {
+        let targets: Vec<(
+            FrameStreamId,
+            PlaybackRequest,
+            Arc<dyn PlaybackSession>,
+            WriterClient,
+        )> = {
+            let sessions = self.sessions();
+            sessions
+                .iter()
+                .filter(|(_, live)| live.project == project)
+                .map(|(stream, live)| {
+                    (
+                        *stream,
+                        live.request.clone(),
+                        Arc::clone(&live.session),
+                        live.writer.clone(),
+                    )
+                })
+                .collect()
+        };
+        for (stream, mut request, session, writer) in targets {
+            if !self.is_live(project, stream, &session) {
+                continue;
+            }
+            // `update_plan` keeps the session's current playhead and does not
+            // use `plan.start`; give planning a start that cannot be rejected
+            // as past the end after an edit shortened the source.
+            request.start = request.range.map_or(Rational::ZERO, |range| range.start);
+            let plan = match writer.plan_playback(None, request) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    self.stop_if_live(
+                        project,
+                        stream,
+                        &session,
+                        PlaybackStopReason::Failed {
+                            reason: error.to_string(),
+                        },
+                    );
+                    continue;
+                }
+            };
+            if !self.is_live(project, stream, &session) {
+                continue;
+            }
+            match session.update_plan(plan) {
+                Ok(()) => {}
+                Err(PlaybackError::Failed { reason }) => {
+                    self.stop_if_live(
+                        project,
+                        stream,
+                        &session,
+                        PlaybackStopReason::Failed { reason },
+                    );
+                }
+                Err(PlaybackError::NotRunning) => {}
+            }
+        }
+    }
+
+    /// Whether `session` is still the live session on `stream` of `project`.
+    fn is_live(
+        &self,
+        project: ProjectId,
+        stream: FrameStreamId,
+        session: &Arc<dyn PlaybackSession>,
+    ) -> bool {
+        self.sessions()
+            .get(&stream)
+            .is_some_and(|live| live.project == project && Arc::ptr_eq(&live.session, session))
+    }
+
+    /// Stops `session` for `reason`, unless it is no longer live.
+    fn stop_if_live(
+        &self,
+        project: ProjectId,
+        stream: FrameStreamId,
+        session: &Arc<dyn PlaybackSession>,
+        reason: PlaybackStopReason,
+    ) {
+        if self.is_live(project, stream, session) {
+            // A session that already stopped has announced itself.
+            let _ = session.stop(reason);
         }
     }
 
