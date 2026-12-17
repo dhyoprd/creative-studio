@@ -2,7 +2,7 @@
 //! knows nothing of how the engine was started, so the demo example shares it
 //! with the tests.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
@@ -84,6 +84,9 @@ pub struct Client {
     socket: WebSocket<TcpStream>,
     next_id: u64,
     notifications: VecDeque<Value>,
+    /// Binary frames that arrived while waiting for a reply or event,
+    /// grouped by stream so another stream's frame never breaks the wait.
+    frames: BTreeMap<FrameStreamId, VecDeque<EncodedFrame>>,
 }
 
 impl Client {
@@ -92,6 +95,7 @@ impl Client {
             socket,
             next_id: 1,
             notifications: VecDeque::new(),
+            frames: BTreeMap::new(),
         }
     }
 
@@ -105,7 +109,7 @@ impl Client {
         message["id"] = json!(id);
         self.send_text(&message.to_string());
         loop {
-            let response = self.receive();
+            let response = self.receive_notification();
             if response.get("id").is_none() {
                 self.notifications.push_back(response);
                 continue;
@@ -131,16 +135,21 @@ impl Client {
             .map_err(|error| error.typed())
     }
 
-    /// The next encoded frame of `stream`, waiting for it. Event
-    /// notifications that arrive first are queued for `next_event`.
+    /// The next encoded frame of `stream`, waiting for it. Frames of other
+    /// streams and event notifications that arrive first are queued.
     pub fn next_frame(&mut self, stream: FrameStreamId) -> EncodedFrame {
+        if let Some(encoded) = self.frames.get_mut(&stream).and_then(VecDeque::pop_front) {
+            return encoded;
+        }
         loop {
             match self.read() {
                 Message::Binary(bytes) => {
                     let encoded = decode_frame_message(&bytes)
                         .expect("the binary message is an encoded frame");
-                    assert_eq!(encoded.stream, stream);
-                    return encoded;
+                    if encoded.stream == stream {
+                        return encoded;
+                    }
+                    self.buffer_frame(encoded);
                 }
                 Message::Text(text) => {
                     let notification: Value = serde_json::from_str(text.as_str()).expect("JSON");
@@ -156,7 +165,7 @@ impl Client {
     pub fn next_event(&mut self) -> Event {
         let notification = match self.notifications.pop_front() {
             Some(notification) => notification,
-            None => self.receive(),
+            None => self.receive_notification(),
         };
         assert_eq!(notification["jsonrpc"], "2.0", "{notification}");
         assert_eq!(notification["method"], "event", "{notification}");
@@ -185,6 +194,31 @@ impl Client {
             Message::Text(text) => serde_json::from_str(text.as_str()).expect("JSON"),
             other => panic!("expected a text message, got {other:?}"),
         }
+    }
+
+    /// The next text message holding JSON, buffering any binary frame that
+    /// arrives first so replies and events do not race subscribed frames.
+    fn receive_notification(&mut self) -> Value {
+        loop {
+            match self.read() {
+                Message::Text(text) => {
+                    return serde_json::from_str(text.as_str()).expect("JSON");
+                }
+                Message::Binary(bytes) => {
+                    let encoded = decode_frame_message(&bytes)
+                        .expect("the binary message is an encoded frame");
+                    self.buffer_frame(encoded);
+                }
+                other => panic!("expected a text message, got {other:?}"),
+            }
+        }
+    }
+
+    fn buffer_frame(&mut self, frame: EncodedFrame) {
+        self.frames
+            .entry(frame.stream)
+            .or_default()
+            .push_back(frame);
     }
 
     /// The next message other than a ping or pong.
