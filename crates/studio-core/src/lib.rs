@@ -12,6 +12,8 @@ mod error;
 mod events;
 mod exec;
 mod export;
+mod frame_subscriptions;
+mod frames;
 mod graph;
 mod in_flight;
 mod job_layer;
@@ -48,6 +50,11 @@ pub use exec::{ExecCtx, ExecError, Executor, JobNode, MediaRef, Value, Values};
 pub use export::{
     ExportCodec, ExportControl, ExportError, ExportId, ExportPlan, ExportRecord, ExportSettings,
     PlannedClip, SessionHost,
+};
+pub use frames::{
+    DEFAULT_JPEG_QUALITY, EncodedFrame, FRAME_FORMAT_VERSION, FRAME_HEADER_LEN, FrameError,
+    FrameOptions, FramePublisher, FrameRecvError, FrameSubscription, FrameSubscriptionHost,
+    decode_frame_message, encode_frame_message, frame_channel,
 };
 pub use graph::{
     Connection, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, ParamKind, ParamValue, PortRef,

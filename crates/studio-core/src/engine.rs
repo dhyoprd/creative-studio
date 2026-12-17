@@ -12,6 +12,8 @@ use crate::edit::Change;
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::export::{ExportId, ExportSettings, LiveExports};
+use crate::frame_subscriptions::FrameSubscriptions;
+use crate::frames::{FrameOptions, FrameSubscription};
 use crate::graph::{Connection, NodeId};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
 use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
@@ -46,6 +48,8 @@ struct Inner {
     exports: Arc<LiveExports>,
     /// The playback sessions in progress, which stop with their project.
     playbacks: Arc<Playbacks>,
+    /// The frame subscriptions in progress, which end with their playback.
+    frames: Arc<FrameSubscriptions>,
 }
 
 struct OpenBundle {
@@ -58,7 +62,8 @@ struct OpenBundle {
 impl Engine {
     pub fn new(services: Services) -> Engine {
         let events = EventBus::default();
-        let playbacks = Playbacks::new(events.clone());
+        let frames = FrameSubscriptions::new(services.frame_streams.clone());
+        let playbacks = Playbacks::new(events.clone(), frames.clone());
         Engine {
             inner: Arc::new(Inner {
                 services,
@@ -69,6 +74,7 @@ impl Engine {
                 runner: Mutex::new(None),
                 exports: Arc::default(),
                 playbacks,
+                frames,
             }),
         }
     }
@@ -82,6 +88,26 @@ impl Engine {
     /// project's writer applied them. A reply is sent only after its events.
     pub fn subscribe(&self) -> Receiver<Event> {
         self.inner.events.subscribe()
+    }
+
+    /// Subscribes to the latest frames of `stream` with `options`.
+    pub fn subscribe_frames(
+        &self,
+        stream: FrameStreamId,
+        options: FrameOptions,
+    ) -> Result<FrameSubscription, Error> {
+        self.inner.frames.subscribe(stream, options)
+    }
+
+    /// Takes the subscription last stashed by a SubscribeFrames command on
+    /// `stream`, if one is waiting.
+    pub fn take_frame_subscription(&self, stream: FrameStreamId) -> Option<FrameSubscription> {
+        self.inner.frames.take_local(stream)
+    }
+
+    /// Closes every subscription stashed by SubscribeFrames on `stream`.
+    pub fn unsubscribe_frames(&self, stream: FrameStreamId) {
+        self.inner.frames.unsubscribe_local(stream);
     }
 
     /// Calls `subscriber` with every event from now on, for every project,
@@ -406,6 +432,24 @@ impl Engine {
             } => self.seek_playback(project, expect, stream, time),
             Command::StopPlayback { project, stream } => {
                 self.stop_playback(project, expect, stream)
+            }
+            Command::SubscribeFrames {
+                stream,
+                max_size,
+                quality,
+            } => {
+                expects_no_revision(expect, "subscribe_frames")?;
+                let subscription = self
+                    .inner
+                    .frames
+                    .subscribe(stream, FrameOptions { max_size, quality })?;
+                self.inner.frames.stash_local(stream, subscription);
+                Ok(Reply::FramesSubscribed { stream })
+            }
+            Command::UnsubscribeFrames { stream } => {
+                expects_no_revision(expect, "unsubscribe_frames")?;
+                self.inner.frames.unsubscribe_local(stream);
+                Ok(Reply::FramesUnsubscribed { stream })
             }
         }
     }

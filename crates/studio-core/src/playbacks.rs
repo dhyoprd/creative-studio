@@ -8,6 +8,7 @@ use std::thread;
 use crate::api::Event;
 use crate::error::Error;
 use crate::events::EventBus;
+use crate::frame_subscriptions::FrameSubscriptions;
 use crate::model::ProjectId;
 use crate::playback::{
     PlaybackError, PlaybackObserver, PlaybackRequest, PlaybackSession, PlaybackStopReason,
@@ -20,6 +21,8 @@ use crate::writer::WriterClient;
 pub(crate) struct Playbacks {
     events: EventBus,
     sessions: Mutex<BTreeMap<FrameStreamId, Live>>,
+    /// The subscriptions viewing each stream's frames.
+    frames: Arc<FrameSubscriptions>,
 }
 
 /// One playback in progress, and the project it belongs to.
@@ -34,11 +37,13 @@ struct Live {
 
 impl Playbacks {
     /// An empty manager publishing to `events`, replanning live sessions as
-    /// their project changes.
-    pub(crate) fn new(events: EventBus) -> Arc<Self> {
+    /// their project changes and ending their frame subscriptions when they
+    /// stop.
+    pub(crate) fn new(events: EventBus, frames: Arc<FrameSubscriptions>) -> Arc<Self> {
         let playbacks = Arc::new(Playbacks {
             events,
             sessions: Mutex::new(BTreeMap::new()),
+            frames,
         });
         let weak = Arc::downgrade(&playbacks);
         let receiver = playbacks.events.subscribe();
@@ -243,6 +248,7 @@ impl PlaybackObserver for LiveObserver {
 
     fn stopped(&self, stream: FrameStreamId, reason: PlaybackStopReason, dropped_frames: u64) {
         self.playbacks.finish(stream);
+        self.playbacks.frames.end_stream(stream);
         self.playbacks.events.publish(&Event::PlaybackStopped {
             project: self.project,
             stream,
