@@ -14,9 +14,13 @@ use crate::events::EventBus;
 use crate::export::{ExportId, ExportSettings, LiveExports};
 use crate::graph::{Connection, NodeId};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
+use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
+use crate::playbacks::Playbacks;
+use crate::preview::FrameStreamId;
 use crate::run::{RunId, Runner};
 use crate::services::Services;
 use crate::storyboard::{ShotId, Slot, Storyboard};
+use crate::time::Rational;
 use crate::timeline::Timeline;
 use crate::writer::{ProjectOp, WriterClient, WriterHandle};
 
@@ -40,6 +44,8 @@ struct Inner {
     runner: Mutex<Option<Arc<Runner>>>,
     /// The Exports that can be cancelled, even once their project is closed.
     exports: Arc<LiveExports>,
+    /// The playback sessions in progress, which stop with their project.
+    playbacks: Arc<Playbacks>,
 }
 
 struct OpenBundle {
@@ -51,15 +57,18 @@ struct OpenBundle {
 
 impl Engine {
     pub fn new(services: Services) -> Engine {
+        let events = EventBus::default();
+        let playbacks = Playbacks::new(events.clone());
         Engine {
             inner: Arc::new(Inner {
                 services,
-                events: EventBus::default(),
+                events,
                 session: Mutex::new(()),
                 projects: Mutex::new(BTreeMap::new()),
                 next_project: AtomicU64::new(1),
                 runner: Mutex::new(None),
                 exports: Arc::default(),
+                playbacks,
             }),
         }
     }
@@ -367,6 +376,37 @@ impl Engine {
             Command::ListExports { project } => {
                 self.to_writer(project, expect, ProjectOp::ListExports)
             }
+            Command::StartPlayback {
+                project,
+                source,
+                start,
+                range,
+                looping,
+                paused,
+            } => {
+                let request = PlaybackRequest {
+                    source,
+                    start,
+                    range,
+                    looping,
+                    paused,
+                };
+                self.start_playback(project, expect, request)
+            }
+            Command::PausePlayback { project, stream } => {
+                self.pause_playback(project, expect, stream)
+            }
+            Command::ResumePlayback { project, stream } => {
+                self.resume_playback(project, expect, stream)
+            }
+            Command::SeekPlayback {
+                project,
+                stream,
+                time,
+            } => self.seek_playback(project, expect, stream, time),
+            Command::StopPlayback { project, stream } => {
+                self.stop_playback(project, expect, stream)
+            }
         }
     }
 
@@ -443,6 +483,116 @@ impl Engine {
             .ok_or(Error::RunNotRunning { run })?
             .cancel(project, run)?;
         Ok(Reply::CancelRequested { run })
+    }
+
+    /// Plans a playback of `request`'s source on the project's writer, starts
+    /// it on the session host, announces it and then seeks or resumes it.
+    fn start_playback(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        request: PlaybackRequest,
+    ) -> Result<Reply, Error> {
+        let _session = lock(&self.inner.session);
+        let writer = self.writer(project)?;
+        let plan = writer.plan_playback(expect, request.clone())?;
+        let playbacks = self.inner.playbacks.clone();
+        let session = self
+            .inner
+            .services
+            .session_host
+            .start_playback(plan.clone(), playbacks.observer(project))
+            .map_err(|error| Error::PlaybackFailed {
+                reason: error.to_string(),
+            })?;
+        let stream = session.stream();
+        playbacks.insert(project, request, session.clone());
+        self.inner
+            .events
+            .publish(&Event::PlaybackStarted { project, stream });
+        if plan.paused {
+            session
+                .seek(plan.start)
+                .map_err(|error| playback_error(error, stream))?;
+        } else {
+            session
+                .resume()
+                .map_err(|error| playback_error(error, stream))?;
+        }
+        Ok(Reply::PlaybackStarted { stream })
+    }
+
+    /// Pauses the playback on `stream`, publishing and replying where it
+    /// paused.
+    fn pause_playback(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        stream: FrameStreamId,
+    ) -> Result<Reply, Error> {
+        expects_no_revision(expect, "pause_playback")?;
+        let session = self.inner.playbacks.session(project, stream)?;
+        let pts = session
+            .pause()
+            .map_err(|error| playback_error(error, stream))?;
+        self.inner.events.publish(&Event::PlaybackPaused {
+            project,
+            stream,
+            pts,
+        });
+        Ok(Reply::PlaybackPaused { stream, pts })
+    }
+
+    /// Resumes the playback on `stream`.
+    fn resume_playback(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        stream: FrameStreamId,
+    ) -> Result<Reply, Error> {
+        expects_no_revision(expect, "resume_playback")?;
+        let session = self.inner.playbacks.session(project, stream)?;
+        session
+            .resume()
+            .map_err(|error| playback_error(error, stream))?;
+        Ok(Reply::PlaybackResumed { stream })
+    }
+
+    /// Seeks the playback on `stream` to `time`.
+    fn seek_playback(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        stream: FrameStreamId,
+        time: Rational,
+    ) -> Result<Reply, Error> {
+        expects_no_revision(expect, "seek_playback")?;
+        if time < Rational::ZERO {
+            return Err(Error::InvalidArgument {
+                reason: format!("a playback can't seek before 0, got {time}"),
+            });
+        }
+        let session = self.inner.playbacks.session(project, stream)?;
+        session
+            .seek(time)
+            .map_err(|error| playback_error(error, stream))?;
+        Ok(Reply::PlaybackSeeked { stream })
+    }
+
+    /// Stops the playback on `stream`. Its observer publishes the stop
+    /// before this returns.
+    fn stop_playback(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        stream: FrameStreamId,
+    ) -> Result<Reply, Error> {
+        expects_no_revision(expect, "stop_playback")?;
+        let session = self.inner.playbacks.session(project, stream)?;
+        session
+            .stop(PlaybackStopReason::Stopped)
+            .map_err(|error| playback_error(error, stream))?;
+        Ok(Reply::PlaybackStopped { stream })
     }
 
     /// Cancels an Export in progress. Like a Run, it outlives a closed
@@ -526,6 +676,15 @@ fn expects_no_revision(expect: Option<Revision>, command: &str) -> Result<(), Er
     }
 }
 
+/// How a playback failure is reported: the session's own failure, or a
+/// session that had already stopped.
+fn playback_error(error: PlaybackError, stream: FrameStreamId) -> Error {
+    match error {
+        PlaybackError::Failed { reason } => Error::PlaybackFailed { reason },
+        PlaybackError::NotRunning => Error::PlaybackNotRunning { stream },
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -590,6 +749,8 @@ impl Inner {
             .projects()
             .remove(&project)
             .ok_or(Error::ProjectNotOpen { project })?;
+        self.playbacks
+            .stop_project(project, PlaybackStopReason::ProjectClosed);
         open.writer.close();
         Ok(Reply::Closed { project })
     }
@@ -639,7 +800,9 @@ impl Inner {
 
     fn close_all(&self) {
         let open = std::mem::take(&mut *self.projects());
-        for open in open.into_values() {
+        for (project, open) in open {
+            self.playbacks
+                .stop_project(project, PlaybackStopReason::ProjectClosed);
             open.writer.close();
         }
     }

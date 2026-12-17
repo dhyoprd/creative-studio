@@ -147,11 +147,12 @@ impl Display {
     }
 
     /// Draws `picture` onto `canvas`, in `at` (x, y, width, height), on black,
-    /// then tonemaps the canvas into `target`.
+    /// then tonemaps the canvas into `target`. With no picture, the canvas is
+    /// cleared to black and still tonemapped.
     pub(crate) fn render(
         &self,
         gpu: &Gpu,
-        picture: &Picture,
+        picture: Option<&Picture>,
         at: [f32; 4],
         canvas: &wgpu::TextureView,
         target: &wgpu::TextureView,
@@ -159,15 +160,17 @@ impl Display {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {
             let mut pass = pass(&mut encoder, "draw", canvas);
-            let [x, y, width, height] = at;
-            pass.set_viewport(x, y, width, height, 0.0, 1.0);
-            let (pipeline, bindings) = match picture {
-                Picture::Video(bindings) => (&gpu.pipelines.draw, bindings),
-                Picture::Rgb(bindings) => (&self.show, bindings),
-            };
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, bindings, &[]);
-            pass.draw(0..3, 0..1);
+            if let Some(picture) = picture {
+                let [x, y, width, height] = at;
+                pass.set_viewport(x, y, width, height, 0.0, 1.0);
+                let (pipeline, bindings) = match picture {
+                    Picture::Video(bindings) => (&gpu.pipelines.draw, bindings),
+                    Picture::Rgb(bindings) => (&self.show, bindings),
+                };
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, bindings, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
         let bindings = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("canvas"),

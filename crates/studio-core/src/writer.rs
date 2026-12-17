@@ -20,6 +20,7 @@ use crate::export::{Export, ExportPlan, ExportRecord, ExportSettings, destinatio
 use crate::media::MediaReader;
 use crate::model::{ProjectId, Revision, State};
 use crate::node_types::NodeRegistry;
+use crate::playback::{PlaybackPlan, PlaybackRequest};
 use crate::providers::ProviderRegistry;
 use crate::routing::RoutingPolicy;
 use crate::run::TakeMedia;
@@ -66,6 +67,9 @@ enum Work {
     PlanExport(ExportSettings),
     /// Adds a finished Export to the history.
     RecordExport(ExportRecord),
+    /// Plans a client's Playback of a Shot's Take or an Asset as of the
+    /// current revision.
+    PlanPlayback(PlaybackRequest),
 }
 
 /// What the writer hands back for one piece of [`Work`].
@@ -76,6 +80,8 @@ enum Done {
     /// An Export, ready to render.
     Export(Box<Export>),
     Recorded,
+    /// A Playback plan, ready to play.
+    Playback(PlaybackPlan),
 }
 
 struct Message {
@@ -189,6 +195,18 @@ impl WriterClient {
         }
     }
 
+    /// Plans a playback of `request`'s source as of the current revision.
+    pub(crate) fn plan_playback(
+        &self,
+        expect_revision: Option<Revision>,
+        request: PlaybackRequest,
+    ) -> Result<PlaybackPlan, Error> {
+        match self.send(expect_revision, Work::PlanPlayback(request))? {
+            Done::Playback(plan) => Ok(plan),
+            _ => Err(unexpected()),
+        }
+    }
+
     /// Adds a finished Export to the project's history.
     pub(crate) fn record_export(&self, record: ExportRecord) -> Result<(), Error> {
         match self.send(None, Work::RecordExport(record))? {
@@ -288,7 +306,14 @@ impl Writer {
                 self.bundle.record_export(&record)?;
                 Ok(Done::Recorded)
             }
+            Work::PlanPlayback(request) => self.plan_playback(&request).map(Done::Playback),
         }
+    }
+
+    /// Plans playback of `request`'s source at the current revision, with
+    /// every Clip's media resolved to its file.
+    fn plan_playback(&self, request: &PlaybackRequest) -> Result<PlaybackPlan, Error> {
+        PlaybackPlan::new(&self.state.project, self.bundle.blobs(), request)
     }
 
     fn plan_export(&mut self, settings: ExportSettings) -> Result<Export, Error> {
