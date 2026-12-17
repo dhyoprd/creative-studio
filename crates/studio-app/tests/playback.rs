@@ -954,9 +954,19 @@ fn a_changed_revision_replans_a_timeline_playback_mid_session() {
     let a_take = yielded(&a_events);
     let a_seed = seed_of(&root, &bundle, &a, a_take);
     let b = Shot::in_project(&root, project);
+    root.apply(Command::Reroll {
+        project,
+        shot: b.shot,
+        node: b.video,
+    })
+    .unwrap();
     let (_, b_events) = b.run_to_end();
     let b_take = yielded(&b_events);
     let b_seed = seed_of(&root, &bundle, &b, b_take);
+    assert_ne!(
+        a_seed, b_seed,
+        "the two Takes must be distinguishable by their stamps"
+    );
 
     let bottom = add_track(&root, project);
     let top = add_track(&root, project);

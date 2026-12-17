@@ -89,6 +89,43 @@ impl Scene {
         }
     }
 
+    /// Lets a Run's auto playback show its first Frame and register its ring,
+    /// then stops it so no further stream registers asynchronously while the
+    /// test draws frames.
+    fn settle_playback(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            self.ui.settle();
+            if let Some(stream) = self.ui.harness.state().playback_stream()
+                && self.ui.root.previews.read_back(stream).is_some()
+            {
+                // Draw one frame so the viewport registers the playback ring.
+                self.ui.harness.run_ok();
+                self.ui
+                    .root
+                    .send(Command::StopPlayback {
+                        project: self.project,
+                        stream,
+                    })
+                    .expect("stop auto playback");
+                while self.ui.harness.state().playback_stream() == Some(stream) {
+                    self.ui.settle();
+                    self.ui.harness.run_ok();
+                    assert!(Instant::now() < deadline, "auto playback never stopped");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                self.ui.settle();
+                self.ui.harness.run_ok();
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the Run never started auto playback to settle"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// The stamp of the first frame of the selected Take's first Asset, the
     /// Text-to-video Node's video: the Tint's input.
     fn take_stamp(&self) -> Option<Stamp> {
@@ -207,9 +244,9 @@ fn each_ring_texture_is_registered_with_egui_once_however_often_it_runs() {
     scene.run();
     let first = scene.until_previewed();
     // A Run may show its Preview and also auto-start playback on a stream
-    // of its own; let either register its ring of three before checking
+    // of its own; let both register their rings of three before checking
     // that drawing more frames does not register anything again.
-    scene.ui.settle();
+    scene.settle_playback();
     for _ in 0..5 {
         scene.ui.harness.run_ok();
     }
@@ -264,7 +301,7 @@ fn each_ring_texture_is_registered_with_egui_once_however_often_it_runs() {
     }
     // Let the new Preview and any playback stream the Run starts register
     // their rings, then check that no further frame registers anything.
-    scene.ui.settle();
+    scene.settle_playback();
     for _ in 0..5 {
         scene.ui.harness.run_ok();
     }
