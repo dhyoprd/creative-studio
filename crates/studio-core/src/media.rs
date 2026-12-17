@@ -3,11 +3,12 @@
 //! that `studio-media` implements and `studio-app` injects (ADR-0018). Core
 //! never decodes or encodes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::blobs::BlobHash;
 use crate::time::Rational;
 
 /// What kind of media an Asset holds. Audio, image sequences and 3D join
@@ -200,6 +201,14 @@ pub enum MediaError {
     Encode { reason: String },
 }
 
+/// A stream opened for playback, and whether it was opened from its Proxy.
+pub struct PlaybackStream {
+    /// The stream, reading the Proxy when `proxy` is true, else the original.
+    pub stream: Box<dyn FrameStream>,
+    /// Whether `stream` reads the Proxy rather than the original media.
+    pub proxy: bool,
+}
+
 /// Decodes media files (ADR-0015). Only `studio-media` implements it, and
 /// `studio-app` injects it through [`Services`](crate::Services). Core
 /// resolves an Asset's blob to the file a reader is given.
@@ -212,6 +221,43 @@ pub trait MediaReader: Send + Sync {
     /// Opens `file` as a stream of Frames in the requested layout and size,
     /// positioned at its first frame.
     fn open(&self, file: &Path, request: FrameRequest) -> Result<Box<dyn FrameStream>, MediaError>;
+
+    /// Opens `file` for playback of `blob`, preferring a ready proxy when
+    /// one exists. `target` is the playback size; a larger source may queue
+    /// a background proxy build. The [`PlaybackStream`] says whether the
+    /// stream came from the Proxy. Defaults to [`MediaReader::open`] with
+    /// `proxy` false.
+    fn open_for_playback(
+        &self,
+        file: &Path,
+        blob: &BlobHash,
+        request: FrameRequest,
+        target: (u32, u32),
+    ) -> Result<PlaybackStream, MediaError> {
+        let _ = (blob, target);
+        Ok(PlaybackStream {
+            stream: self.open(file, request)?,
+            proxy: false,
+        })
+    }
+
+    /// Notes that playback of `blob` missed a deadline, so a proxy may be
+    /// built in the background. The default does nothing.
+    fn playback_missed_deadline(&self, file: &Path, blob: &BlobHash) {
+        let _ = (file, blob);
+    }
+
+    /// Whether a proxy for `blob` is ready to open. The default is `false`.
+    fn proxy_ready(&self, blob: &BlobHash) -> bool {
+        let _ = blob;
+        false
+    }
+
+    /// The ready proxy file for `blob`, if any. The default is `None`.
+    fn proxy_file(&self, blob: &BlobHash) -> Option<PathBuf> {
+        let _ = blob;
+        None
+    }
 }
 
 /// An open media file's Frames, in presentation order.

@@ -191,3 +191,151 @@ impl Drop for Partial {
         let _ = std::fs::remove_file(&self.0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::ops::ControlFlow;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use studio_core::{
+        BlobHash, ExportCodec, ExportControl, ExportPlan, ExportSettings, Format, FrameRequest,
+        FrameStream, MediaError, MediaReader, MediaSpec, PixelFormat, PlannedClip, PlaybackStream,
+        Rational, SessionHost,
+    };
+    use studio_media::{Decoding, Reader, SystemClock, Writer};
+    use studio_render::{Renderer, TextureRegistry};
+
+    use super::Session;
+
+    /// Wraps the real cached reader and counts how the session opens clips.
+    struct SpyReader {
+        inner: Reader,
+        open_calls: AtomicUsize,
+        playback_open_calls: AtomicUsize,
+    }
+
+    impl SpyReader {
+        fn with_cache(cache_dir: PathBuf) -> SpyReader {
+            SpyReader {
+                inner: Reader::with_cache(Decoding::Software, cache_dir),
+                open_calls: AtomicUsize::new(0),
+                playback_open_calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl MediaReader for SpyReader {
+        fn probe(&self, file: &Path) -> Result<MediaSpec, MediaError> {
+            self.inner.probe(file)
+        }
+
+        fn open(
+            &self,
+            file: &Path,
+            request: FrameRequest,
+        ) -> Result<Box<dyn FrameStream>, MediaError> {
+            self.open_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.open(file, request)
+        }
+
+        fn open_for_playback(
+            &self,
+            file: &Path,
+            blob: &BlobHash,
+            request: FrameRequest,
+            target: (u32, u32),
+        ) -> Result<PlaybackStream, MediaError> {
+            self.playback_open_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.open_for_playback(file, blob, request, target)
+        }
+
+        fn playback_missed_deadline(&self, file: &Path, blob: &BlobHash) {
+            self.inner.playback_missed_deadline(file, blob);
+        }
+
+        fn proxy_ready(&self, blob: &BlobHash) -> bool {
+            self.inner.proxy_ready(blob)
+        }
+
+        fn proxy_file(&self, blob: &BlobHash) -> Option<PathBuf> {
+            self.inner.proxy_file(blob)
+        }
+    }
+
+    struct NoCancel;
+
+    impl ExportControl for NoCancel {
+        fn rendered(&mut self, _: u64) -> ControlFlow<()> {
+            ControlFlow::Continue(())
+        }
+
+        fn commit(&mut self) -> ControlFlow<()> {
+            ControlFlow::Continue(())
+        }
+    }
+
+    fn r(num: i64, den: u32) -> Rational {
+        Rational::new(num, den).expect("exact rational")
+    }
+
+    fn counter() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studio-media/tests/fixtures/counter-vp9.webm")
+    }
+
+    #[test]
+    fn export_opens_original_media_only_even_with_a_proxy_cache() {
+        let cache = tempfile::tempdir().expect("temporary cache directory");
+        let out_dir = tempfile::tempdir().expect("temporary export directory");
+        let output = out_dir.path().join("export.webm");
+
+        let spy = Arc::new(SpyReader::with_cache(cache.path().to_path_buf()));
+        let session = Session::with_clock(
+            spy.clone(),
+            Arc::new(Writer::new()),
+            Arc::new(Renderer::new()),
+            Arc::new(TextureRegistry::new()),
+            Arc::new(SystemClock::new()),
+        );
+        let plan = ExportPlan {
+            settings: ExportSettings {
+                codec: ExportCodec::Vp9,
+                path: output.clone(),
+                range: None,
+            },
+            frame_rate: r(24, 1),
+            format: Format::new(64, 48).expect("valid format"),
+            first_frame: 0,
+            frames: 4,
+            clips: vec![PlannedClip {
+                file: counter(),
+                start: r(0, 24),
+                end: r(4, 24),
+                in_point: r(2, 24),
+            }],
+        };
+
+        session
+            .export(&plan, &mut NoCancel)
+            .expect("export succeeds");
+
+        assert_eq!(spy.playback_open_calls.load(Ordering::SeqCst), 0);
+        assert!(spy.open_calls.load(Ordering::SeqCst) > 0);
+        assert!(output.is_file(), "export wrote {}", output.display());
+
+        let decoder = Reader::new(Decoding::Software);
+        let MediaSpec::Video(video) =
+            MediaReader::probe(&decoder, &output).expect("probe exported video")
+        else {
+            panic!("exported file is not a video");
+        };
+        assert_eq!((video.width, video.height), (64, 48));
+        let mut stream = MediaReader::open(&decoder, &output, FrameRequest::new(PixelFormat::Nv12))
+            .expect("open exported video");
+        let frames: Vec<_> =
+            std::iter::from_fn(|| stream.next_frame().expect("decode exported frame")).collect();
+        assert_eq!(frames.len(), 4);
+    }
+}

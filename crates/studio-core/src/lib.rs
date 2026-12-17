@@ -62,8 +62,8 @@ pub use graph::{
 pub use jobs::{JobId, JobRequest, JobStatus, JobWorkspace};
 pub use media::{
     ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError, MediaKind,
-    MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, VideoCodec, VideoEncoding,
-    VideoSpec, YuvMatrix,
+    MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, PlaybackStream, VideoCodec,
+    VideoEncoding, VideoSpec, YuvMatrix,
 };
 pub use model::{EditRate, Format, Project, ProjectId, Revision};
 pub use node_types::{

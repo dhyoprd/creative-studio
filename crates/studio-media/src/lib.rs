@@ -8,6 +8,7 @@ mod jpeg;
 pub mod libav;
 mod license;
 mod playback;
+mod proxy;
 mod reader;
 mod still;
 mod video;

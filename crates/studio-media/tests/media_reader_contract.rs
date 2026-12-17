@@ -554,3 +554,579 @@ contract_suite!(
     software,
     studio_media::Reader::new(studio_media::Decoding::Software)
 );
+
+// ----- Proxies -----
+//
+// A cached reader builds a half-size MJPEG proxy in the background when
+// playback misses a deadline or the source is larger than the playback
+// target. `open` (Export) never sees it.
+
+mod proxies {
+    use std::time::{Duration, Instant};
+
+    use studio_core::{BlobHash, FrameStream, MediaWriter, VideoCodec, VideoEncoding, VideoSpec};
+    use studio_media::{Decoding, Reader, Writer};
+
+    use super::*;
+
+    const PROXY_TIMEOUT: Duration = Duration::from_secs(30);
+    const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+    fn cached_reader(cache: &Path) -> Reader {
+        Reader::with_cache(Decoding::Software, cache.to_path_buf())
+    }
+
+    fn blob_of(file: &Path) -> BlobHash {
+        BlobHash::of(&std::fs::read(file).unwrap())
+    }
+
+    fn proxy_path(cache: &Path, blob: &BlobHash) -> PathBuf {
+        cache.join("proxies").join(blob.to_hex())
+    }
+
+    fn video_spec(spec: &MediaSpec) -> &VideoSpec {
+        let MediaSpec::Video(video) = spec else {
+            panic!("expected a video, got {spec:?}");
+        };
+        video
+    }
+
+    fn drain(mut stream: Box<dyn FrameStream>) -> Vec<Frame> {
+        std::iter::from_fn(|| stream.next_frame().unwrap()).collect()
+    }
+
+    fn wait_for_proxy(reader: &Reader, blob: &BlobHash) {
+        let deadline = Instant::now() + PROXY_TIMEOUT;
+        while !reader.proxy_ready(blob) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the proxy of {blob}"
+            );
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    /// A pure RGB colour as BT.709 limited-range NV12 samples `[Y, U, V]`.
+    fn bt709_limited(rgb: [u8; 3]) -> [u8; 3] {
+        let r = f64::from(rgb[0]) / 255.0;
+        let g = f64::from(rgb[1]) / 255.0;
+        let b = f64::from(rgb[2]) / 255.0;
+        let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let u = (b - y) / 1.8556;
+        let v = (r - y) / 1.5748;
+        [
+            (16.0 + 219.0 * y).round().clamp(16.0, 235.0) as u8,
+            (128.0 + 224.0 * u).round().clamp(16.0, 240.0) as u8,
+            (128.0 + 224.0 * v).round().clamp(16.0, 240.0) as u8,
+        ]
+    }
+
+    /// A 64x48 BT.709 limited NV12 frame with one pure colour per quadrant.
+    fn bt709_quadrant_frame(pts: Rational, quadrants: [[u8; 3]; 4]) -> Frame {
+        const WIDTH: usize = 64;
+        const HEIGHT: usize = 48;
+        let samples = quadrants.map(bt709_limited);
+        let quadrant_at = |x: usize, y: usize| (y / (HEIGHT / 2)) * 2 + x / (WIDTH / 2);
+        let mut data = vec![0u8; PixelFormat::Nv12.frame_len(WIDTH as u32, HEIGHT as u32)];
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                data[y * WIDTH + x] = samples[quadrant_at(x, y)][0];
+            }
+        }
+        let uv_width = WIDTH / 2;
+        let uv_offset = WIDTH * HEIGHT;
+        for y in 0..HEIGHT / 2 {
+            for x in 0..uv_width {
+                let [_, u, v] = samples[quadrant_at(x * 2, y * 2)];
+                let at = uv_offset + (y * uv_width + x) * 2;
+                data[at] = u;
+                data[at + 1] = v;
+            }
+        }
+        Frame {
+            pts,
+            width: WIDTH as u32,
+            height: HEIGHT as u32,
+            format: PixelFormat::Nv12,
+            color: ColorMeta {
+                matrix: YuvMatrix::Bt709,
+                range: ColorRange::Limited,
+            },
+            data,
+        }
+    }
+
+    /// Converts each quadrant's NV12 samples to RGB using the frame's own
+    /// colour metadata, and averages the interior of each quadrant.
+    fn nv12_quadrant_rgb_means(frame: &Frame) -> [[f64; 3]; 4] {
+        assert_eq!(frame.format, PixelFormat::Nv12);
+        assert_eq!(frame.color.range, ColorRange::Limited);
+        let (width, height) = (frame.width as usize, frame.height as usize);
+        let (half_w, half_h) = (width / 2, height / 2);
+        let uv_width = width.div_ceil(2);
+        let luma_plane = &frame.data[..width * height];
+        let chroma_plane = &frame.data[width * height..];
+        let (kr, kb) = match frame.color.matrix {
+            YuvMatrix::Bt601 => (0.299, 0.114),
+            YuvMatrix::Bt709 => (0.2126, 0.0722),
+            YuvMatrix::Bt2020 => (0.2627, 0.0593),
+        };
+        let kg = 1.0 - kr - kb;
+        let rgb_at = |x: usize, y: usize| {
+            let luma = (f64::from(luma_plane[y * width + x]) - 16.0) / 219.0;
+            let chroma = (y / 2) * uv_width + x / 2;
+            let cb = (f64::from(chroma_plane[chroma * 2]) - 128.0) / 224.0;
+            let cr = (f64::from(chroma_plane[chroma * 2 + 1]) - 128.0) / 224.0;
+            let r = luma + 2.0 * (1.0 - kr) * cr;
+            let b = luma + 2.0 * (1.0 - kb) * cb;
+            let g = (luma - kr * r - kb * b) / kg;
+            [r * 255.0, g * 255.0, b * 255.0].map(|value| value.clamp(0.0, 255.0))
+        };
+        std::array::from_fn(|quadrant| {
+            let (x0, y0) = ((quadrant % 2) * half_w, (quadrant / 2) * half_h);
+            // Stay clear of JPEG 4:2:0 block edges that straddle quadrants.
+            let (margin_x, margin_y) = (half_w / 3, half_h / 3);
+            let mut sum = [0.0; 3];
+            let mut count = 0.0;
+            for y in (y0 + margin_y)..(y0 + half_h - margin_y) {
+                for x in (x0 + margin_x)..(x0 + half_w - margin_x) {
+                    let rgb = rgb_at(x, y);
+                    for channel in 0..3 {
+                        sum[channel] += rgb[channel];
+                    }
+                    count += 1.0;
+                }
+            }
+            sum.map(|value| value / count)
+        })
+    }
+
+    #[test]
+    fn playback_missed_deadline_builds_a_half_size_proxy_with_exact_pts() {
+        for counter in COUNTERS {
+            let cache = tempfile::tempdir().unwrap();
+            let reader = cached_reader(cache.path());
+            let source = fixture(counter.file);
+            let blob = blob_of(&source);
+
+            let original_spec = reader.probe(&source).unwrap();
+            let original = video_spec(&original_spec).clone();
+            let original_frames = every_frame(&reader, &source);
+            let original_pts: Vec<Rational> =
+                original_frames.iter().map(|frame| frame.pts).collect();
+
+            assert!(!reader.proxy_ready(&blob), "{}", counter.file);
+            assert_eq!(reader.proxy_file(&blob), None, "{}", counter.file);
+
+            reader.playback_missed_deadline(&source, &blob);
+            wait_for_proxy(&reader, &blob);
+
+            let proxy = reader.proxy_file(&blob).expect("a ready proxy");
+            assert_eq!(proxy, proxy_path(cache.path(), &blob), "{}", counter.file);
+            assert!(proxy.starts_with(cache.path()), "{}", counter.file);
+            assert!(proxy.is_file(), "{}", counter.file);
+
+            let opened = reader
+                .open_for_playback(&source, &blob, nv12(), (32, 24))
+                .unwrap();
+            assert!(opened.proxy, "{}", counter.file);
+            let stream = opened.stream;
+            let spec = video_spec(stream.spec()).clone();
+            assert_eq!((spec.width, spec.height), (32, 24), "{}", counter.file);
+            assert_eq!(spec.codec, "mjpeg", "{}", counter.file);
+            assert_eq!(spec.frame_rate, original.frame_rate, "{}", counter.file);
+            assert_eq!(spec.frames, original.frames, "{}", counter.file);
+            assert_eq!(spec.duration, original.duration, "{}", counter.file);
+
+            let frames = drain(stream);
+            for frame in &frames {
+                assert_eq!(frame.format, PixelFormat::Nv12);
+                assert_eq!((frame.width, frame.height), (32, 24));
+                assert_eq!(frame.data.len(), PixelFormat::Nv12.frame_len(32, 24));
+            }
+            let pts: Vec<Rational> = frames.iter().map(|frame| frame.pts).collect();
+            assert_eq!(pts, original_pts, "{}", counter.file);
+        }
+    }
+
+    #[test]
+    fn open_never_uses_a_ready_proxy() {
+        for counter in COUNTERS {
+            let cache = tempfile::tempdir().unwrap();
+            let reader = cached_reader(cache.path());
+            let source = fixture(counter.file);
+            let blob = blob_of(&source);
+
+            reader.playback_missed_deadline(&source, &blob);
+            wait_for_proxy(&reader, &blob);
+            assert!(reader.proxy_ready(&blob));
+
+            let stream = reader.open(&source, nv12()).unwrap();
+            let spec = video_spec(stream.spec()).clone();
+            assert_eq!((spec.width, spec.height), (64, 48), "{}", counter.file);
+            assert_eq!(spec.codec, counter.codec, "{}", counter.file);
+            assert_eq!(spec.frame_rate, counter.frame_rate(), "{}", counter.file);
+            assert_eq!(spec.frames, counter.frames, "{}", counter.file);
+
+            let frames = drain(stream);
+            assert_eq!(frames.len() as u64, counter.frames, "{}", counter.file);
+            for (index, frame) in frames.iter().enumerate() {
+                assert_eq!((frame.width, frame.height), (64, 48), "{}", counter.file);
+                assert_eq!(frame.format, PixelFormat::Nv12);
+                assert_eq!(frame.pts, counter.start(index as u64), "{}", counter.file);
+            }
+        }
+    }
+
+    #[test]
+    fn deleting_a_proxy_falls_back_to_the_original_and_rebuilds() {
+        let cache = tempfile::tempdir().unwrap();
+        let reader = cached_reader(cache.path());
+        let source = fixture(VP9.file);
+        let blob = blob_of(&source);
+
+        reader.playback_missed_deadline(&source, &blob);
+        wait_for_proxy(&reader, &blob);
+        let proxy = reader.proxy_file(&blob).expect("a ready proxy");
+        assert_eq!(proxy, proxy_path(cache.path(), &blob));
+
+        // Let the finished build release its in-flight entry before deleting.
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::remove_file(&proxy).unwrap();
+
+        assert!(!reader.proxy_ready(&blob));
+        assert_eq!(reader.proxy_file(&blob), None);
+
+        let opened = reader
+            .open_for_playback(&source, &blob, nv12(), (32, 24))
+            .unwrap();
+        assert!(!opened.proxy, "a deleted proxy falls back to the original");
+        let mut fallback = opened.stream;
+        let fallback_spec = video_spec(fallback.spec()).clone();
+        assert_eq!((fallback_spec.width, fallback_spec.height), (64, 48));
+        assert_eq!(fallback_spec.codec, VP9.codec);
+        let frame = fallback
+            .next_frame()
+            .unwrap()
+            .expect("the original decodes");
+        assert_eq!((frame.width, frame.height), (64, 48));
+        drop(fallback);
+
+        wait_for_proxy(&reader, &blob);
+        assert_eq!(reader.proxy_file(&blob), Some(proxy));
+        let opened = reader
+            .open_for_playback(&source, &blob, nv12(), (32, 24))
+            .unwrap();
+        assert!(opened.proxy, "the rebuilt proxy is used");
+        let stream = opened.stream;
+        let spec = video_spec(stream.spec()).clone();
+        assert_eq!((spec.width, spec.height), (32, 24));
+        assert_eq!(spec.codec, "mjpeg");
+    }
+
+    #[test]
+    fn a_damaged_proxy_falls_back_to_the_original_and_rebuilds() {
+        let cache = tempfile::tempdir().unwrap();
+        let reader = cached_reader(cache.path());
+        let source = fixture(VP9.file);
+        let blob = blob_of(&source);
+
+        reader.playback_missed_deadline(&source, &blob);
+        wait_for_proxy(&reader, &blob);
+        let proxy = reader.proxy_file(&blob).expect("a ready proxy");
+        assert_eq!(proxy, proxy_path(cache.path(), &blob));
+
+        // Let the finished build release its in-flight entry before corrupting.
+        std::thread::sleep(Duration::from_millis(50));
+
+        // Truncate the header so opening the proxy fails.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&proxy)
+            .unwrap()
+            .set_len(16)
+            .unwrap();
+
+        let opened = reader
+            .open_for_playback(&source, &blob, nv12(), (32, 24))
+            .expect("a damaged proxy falls back to the original");
+        assert!(!opened.proxy, "the damaged proxy is not used");
+        assert!(!proxy.exists(), "the damaged proxy is removed");
+        let mut fallback = opened.stream;
+        let fallback_spec = video_spec(fallback.spec()).clone();
+        assert_eq!((fallback_spec.width, fallback_spec.height), (64, 48));
+        assert_eq!(fallback_spec.codec, VP9.codec);
+        let frame = fallback
+            .next_frame()
+            .unwrap()
+            .expect("the original decodes");
+        assert_eq!((frame.width, frame.height), (64, 48));
+        drop(fallback);
+
+        wait_for_proxy(&reader, &blob);
+        assert!(reader.proxy_ready(&blob));
+        assert_eq!(reader.proxy_file(&blob), Some(proxy));
+        let opened = reader
+            .open_for_playback(&source, &blob, nv12(), (32, 24))
+            .unwrap();
+        assert!(opened.proxy, "the rebuilt proxy is used");
+        let mut stream = opened.stream;
+        let spec = video_spec(stream.spec()).clone();
+        assert_eq!((spec.width, spec.height), (32, 24));
+        assert_eq!(spec.codec, "mjpeg");
+        let frame = stream.next_frame().unwrap().expect("the proxy decodes");
+        assert_eq!((frame.width, frame.height), (32, 24));
+    }
+
+    #[test]
+    fn open_for_playback_queues_a_proxy_when_oversize_for_the_target() {
+        let cache = tempfile::tempdir().unwrap();
+        let reader = cached_reader(cache.path());
+        let source = fixture(H264.file);
+        let blob = blob_of(&source);
+
+        let opened = reader
+            .open_for_playback(&source, &blob, nv12(), (32, 24))
+            .unwrap();
+        assert!(!opened.proxy, "the oversize plan opens the original first");
+        let mut before = opened.stream;
+        let before_spec = video_spec(before.spec()).clone();
+        assert_eq!((before_spec.width, before_spec.height), (64, 48));
+        assert_eq!(before_spec.codec, H264.codec);
+        let frame = before.next_frame().unwrap().unwrap();
+        assert_eq!((frame.width, frame.height), (64, 48));
+        drop(before);
+
+        wait_for_proxy(&reader, &blob);
+        let opened = reader
+            .open_for_playback(&source, &blob, nv12(), (32, 24))
+            .unwrap();
+        assert!(opened.proxy, "the ready proxy is used");
+        let stream = opened.stream;
+        let spec = video_spec(stream.spec()).clone();
+        assert_eq!((spec.width, spec.height), (32, 24));
+        assert_eq!(spec.codec, "mjpeg");
+    }
+
+    #[test]
+    fn a_reader_without_a_cache_never_uses_proxies() {
+        let reader = Reader::new(Decoding::Software);
+        let source = fixture(H264.file);
+        let blob = blob_of(&source);
+
+        assert!(!reader.proxy_ready(&blob));
+        assert_eq!(reader.proxy_file(&blob), None);
+
+        reader.playback_missed_deadline(&source, &blob);
+        assert!(!reader.proxy_ready(&blob));
+        assert_eq!(reader.proxy_file(&blob), None);
+
+        let opened = reader
+            .open_for_playback(&source, &blob, nv12(), (32, 24))
+            .unwrap();
+        assert!(!opened.proxy, "a reader without a cache never uses a proxy");
+        let mut stream = opened.stream;
+        let spec = video_spec(stream.spec()).clone();
+        assert_eq!((spec.width, spec.height), (64, 48));
+        assert_eq!(spec.codec, H264.codec);
+        let frame = stream.next_frame().unwrap().unwrap();
+        assert_eq!((frame.width, frame.height), (64, 48));
+        assert_eq!(frame.format, PixelFormat::Nv12);
+        drop(stream);
+        assert!(!reader.proxy_ready(&blob));
+        assert_eq!(reader.proxy_file(&blob), None);
+    }
+
+    #[test]
+    fn probe_and_open_read_a_proxy_file_by_its_content() {
+        for counter in COUNTERS {
+            let cache = tempfile::tempdir().unwrap();
+            let cached = cached_reader(cache.path());
+            let source = fixture(counter.file);
+            let blob = blob_of(&source);
+
+            let original_spec = cached.probe(&source).unwrap();
+            let original = video_spec(&original_spec).clone();
+            let original_frames = every_frame(&cached, &source);
+            let original_pts: Vec<Rational> =
+                original_frames.iter().map(|frame| frame.pts).collect();
+
+            cached.playback_missed_deadline(&source, &blob);
+            wait_for_proxy(&cached, &blob);
+            let proxy = cached.proxy_file(&blob).expect("a ready proxy");
+
+            let plain = Reader::new(Decoding::Software);
+            let probed = plain.probe(&proxy).unwrap();
+            let spec = video_spec(&probed).clone();
+            assert_eq!((spec.width, spec.height), (32, 24), "{}", counter.file);
+            assert_eq!(spec.codec, "mjpeg", "{}", counter.file);
+            assert_eq!(spec.frame_rate, original.frame_rate, "{}", counter.file);
+            assert_eq!(spec.frames, original.frames, "{}", counter.file);
+            assert_eq!(spec.duration, original.duration, "{}", counter.file);
+
+            let stream = plain.open(&proxy, nv12()).unwrap();
+            assert_eq!(video_spec(stream.spec()), &spec, "{}", counter.file);
+            let frames = drain(stream);
+            for frame in &frames {
+                assert_eq!(frame.format, PixelFormat::Nv12);
+                assert_eq!((frame.width, frame.height), (32, 24));
+                assert_eq!(frame.data.len(), PixelFormat::Nv12.frame_len(32, 24));
+            }
+            let pts: Vec<Rational> = frames.iter().map(|frame| frame.pts).collect();
+            assert_eq!(pts, original_pts, "{}", counter.file);
+        }
+    }
+
+    #[test]
+    fn a_proxy_stream_seeks_and_holds_the_last_frame_like_the_original() {
+        for counter in COUNTERS {
+            let cache = tempfile::tempdir().unwrap();
+            let reader = cached_reader(cache.path());
+            let source = fixture(counter.file);
+            let blob = blob_of(&source);
+            let original_spec = reader.probe(&source).unwrap();
+            let original = video_spec(&original_spec).clone();
+            let original_frames = every_frame(&reader, &source);
+            let original_pts: Vec<Rational> =
+                original_frames.iter().map(|frame| frame.pts).collect();
+
+            reader.playback_missed_deadline(&source, &blob);
+            wait_for_proxy(&reader, &blob);
+
+            let opened = reader
+                .open_for_playback(&source, &blob, nv12(), (32, 24))
+                .unwrap();
+            assert!(opened.proxy, "{}", counter.file);
+            let mut stream = opened.stream;
+            assert!(
+                matches!(
+                    stream.seek(r(-1, 24)),
+                    Err(MediaError::InvalidRequest { .. })
+                ),
+                "{}",
+                counter.file
+            );
+
+            stream.seek(counter.middle(5)).unwrap();
+            let frame = stream.next_frame().unwrap().expect("a frame");
+            assert_eq!(frame.pts, original_pts[5], "{}", counter.file);
+            let next = stream.next_frame().unwrap().expect("a frame");
+            assert_eq!(next.pts, original_pts[6], "{}", counter.file);
+
+            stream.seek(counter.middle(2)).unwrap();
+            let earlier = stream.next_frame().unwrap().expect("a frame");
+            assert_eq!(earlier.pts, original_pts[2], "{}", counter.file);
+
+            stream.seek(original.duration).unwrap();
+            assert_eq!(stream.next_frame().unwrap(), None, "{}", counter.file);
+
+            let held = stream.frame_at(r(90, 1)).unwrap().expect("the last frame");
+            let last = original_pts.last().copied().unwrap();
+            assert_eq!(held.pts, last, "{}", counter.file);
+            assert_eq!((held.width, held.height), (32, 24), "{}", counter.file);
+            assert_eq!(held.format, PixelFormat::Nv12);
+
+            let middle = stream
+                .frame_at(counter.middle(5))
+                .unwrap()
+                .expect("a frame");
+            assert_eq!(middle.pts, original_pts[5], "{}", counter.file);
+            assert!(
+                matches!(
+                    stream.frame_at(r(-1, 24)),
+                    Err(MediaError::InvalidRequest { .. })
+                ),
+                "{}",
+                counter.file
+            );
+        }
+    }
+
+    #[test]
+    fn a_proxy_preserves_bt709_colour() {
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = source_dir.path().join("bt709.mkv");
+        let encoding = VideoEncoding {
+            codec: VideoCodec::Ffv1,
+            width: 64,
+            height: 48,
+            frame_rate: r(24, 1),
+            format: PixelFormat::Nv12,
+            color: ColorMeta {
+                matrix: YuvMatrix::Bt709,
+                range: ColorRange::Limited,
+            },
+        };
+        let frame_quadrants = [
+            QUADRANTS,
+            [QUADRANTS[2], QUADRANTS[3], QUADRANTS[1], QUADRANTS[0]],
+        ];
+        let mut sink = Writer::new().create(&source, &encoding).unwrap();
+        for (index, quadrants) in frame_quadrants.into_iter().enumerate() {
+            let pts = r(index as i64, 24);
+            sink.write_frame(&bt709_quadrant_frame(pts, quadrants))
+                .unwrap();
+        }
+        sink.finish().unwrap();
+
+        let blob = blob_of(&source);
+        let cache = tempfile::tempdir().unwrap();
+        let reader = cached_reader(cache.path());
+        let mut original_stream = reader.open(&source, nv12()).unwrap();
+        let original_frames = drain(reader.open(&source, nv12()).unwrap());
+
+        reader.playback_missed_deadline(&source, &blob);
+        wait_for_proxy(&reader, &blob);
+        assert!(reader.proxy_ready(&blob));
+
+        let opened = reader
+            .open_for_playback(&source, &blob, nv12(), (32, 24))
+            .unwrap();
+        assert!(opened.proxy, "the ready proxy is used");
+        let proxy_frames = drain(opened.stream);
+
+        assert_eq!(original_frames.len(), 2);
+        assert_eq!(proxy_frames.len(), original_frames.len());
+        for (index, (original, proxy)) in original_frames.iter().zip(&proxy_frames).enumerate() {
+            let original_pts = original_stream
+                .frame_at(r(index as i64, 24))
+                .unwrap()
+                .expect("the original frame")
+                .pts;
+            assert_eq!(original.pts, original_pts);
+            assert_eq!(proxy.pts, original_pts);
+            assert_eq!(original.format, PixelFormat::Nv12);
+            assert_eq!(proxy.format, PixelFormat::Nv12);
+            assert_eq!((original.width, original.height), (64, 48));
+            assert_eq!((proxy.width, proxy.height), (32, 24));
+            assert_eq!(
+                original.color,
+                ColorMeta {
+                    matrix: YuvMatrix::Bt709,
+                    range: ColorRange::Limited,
+                }
+            );
+
+            let original_rgb = nv12_quadrant_rgb_means(original);
+            let proxy_rgb = nv12_quadrant_rgb_means(proxy);
+            for quadrant in 0..4 {
+                let expected_rgb = frame_quadrants[index][quadrant];
+                for channel in 0..3 {
+                    let expected = f64::from(expected_rgb[channel]);
+                    assert!(
+                        (original_rgb[quadrant][channel] - expected).abs() <= 2.0,
+                        "frame {index} quadrant {quadrant} channel {channel}: \
+                         original {:?} vs expected {expected_rgb:?}",
+                        original_rgb[quadrant][channel],
+                    );
+                    assert!(
+                        (proxy_rgb[quadrant][channel] - expected).abs() <= 10.0,
+                        "frame {index} quadrant {quadrant} channel {channel}: \
+                         proxy {:?} vs expected {expected_rgb:?}",
+                        proxy_rgb[quadrant][channel],
+                    );
+                }
+            }
+        }
+    }
+}
