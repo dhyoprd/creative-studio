@@ -1,6 +1,8 @@
 //! Ticket #80: playing a Shot's Take or an imported Asset, as frames on a
 //! stream, through the in-process Command/Event API of the test composition
 //! root and over JSON-RPC 2.0 against the real headless binary.
+//! Ticket #82: playing the Timeline, including across edits made while it
+//! plays.
 
 mod common;
 
@@ -12,10 +14,13 @@ use std::time::{Duration, Instant};
 use common::headless::{Client, Headless};
 use common::shot::{Shot, yielded};
 use common::{TestRoot, blob};
-use studio_core::api::{Command, ConnectionCommand, ConnectionReply, Event, Reply, Request};
+use studio_core::api::{
+    Command, ConnectionCommand, ConnectionReply, Event, Mutation, Reply, Request,
+};
 use studio_core::{
-    EditRate, Format, Frame, FrameRequest, FrameStreamId, MediaReader, ParamValue, PixelFormat,
-    PlaybackSource, PlaybackStopReason, ProjectId, Rational, Revision, TakeId,
+    ClipId, ClipSource, EditRate, Format, Frame, FrameRequest, FrameStreamId, MediaReader,
+    ParamValue, PixelFormat, PlaybackSource, PlaybackStopReason, ProjectId, Rational, Revision,
+    ShotId, TakeId, TimeRange, TrackId, TrackKind,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::test_provider::{Stamp, read_stamp};
@@ -246,6 +251,106 @@ fn brightness(frame: &Frame) -> u32 {
         .map(|pixel| u64::from(pixel[0]))
         .sum();
     (red / u64::from(frame.width * frame.height)) as u32
+}
+
+/// A Clip following its Shot's selected Take.
+fn follow(shot: ShotId) -> ClipSource {
+    ClipSource::Shot {
+        shot,
+        pinned_take: None,
+    }
+}
+
+fn add_track(root: &TestRoot, project: ProjectId) -> TrackId {
+    match root
+        .send(Command::AddTrack {
+            project,
+            kind: TrackKind::Video,
+        })
+        .expect("add track")
+    {
+        Reply::TrackAdded { track, .. } => track,
+        other => panic!("expected TrackAdded, got {other:?}"),
+    }
+}
+
+/// Places `source` on `track` at `start`, showing it from `in_point` to
+/// `out_point`.
+fn place(
+    root: &TestRoot,
+    project: ProjectId,
+    track: TrackId,
+    source: ClipSource,
+    start: Rational,
+    (in_point, out_point): (Rational, Rational),
+) -> ClipId {
+    match root
+        .send(Command::PlaceClip {
+            project,
+            track,
+            source,
+            start,
+            in_point,
+            out_point,
+        })
+        .expect("place clip")
+    {
+        Reply::ClipPlaced { clip, .. } => clip,
+        other => panic!("expected ClipPlaced, got {other:?}"),
+    }
+}
+
+/// Asserts `stream` shows a black frame at `pts`.
+fn assert_black_at(root: &TestRoot, project: ProjectId, stream: FrameStreamId, pts: Rational) {
+    seek_playback(root, project, stream, pts);
+    let frame = wait_frame(root, stream, pts);
+    assert_eq!(
+        read_stamp(&frame),
+        None,
+        "the frame at pts {pts} should be black, not a stamped Take frame"
+    );
+    assert_eq!(
+        brightness(&frame),
+        0,
+        "the frame at pts {pts} should be black"
+    );
+}
+
+/// Waits for `stream` to show a frame at `pts` carrying `expected`'s stamp,
+/// or no stamp when `expected` is `None`, and returns it.
+fn wait_for_stamp(
+    root: &TestRoot,
+    stream: FrameStreamId,
+    pts: Rational,
+    expected: Option<Stamp>,
+) -> Frame {
+    let deadline = Instant::now() + PATIENCE;
+    let mut last = None;
+    loop {
+        if let Some(frame) = root.previews.read_back(stream)
+            && frame.pts == pts
+        {
+            let stamp = read_stamp(&frame);
+            if stamp == expected {
+                return frame;
+            }
+            last = Some(stamp);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "stream {stream:?} never showed stamp {expected:?} at {pts}; last was {last:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The whole frame index `pts` falls on at 24 fps.
+fn frame_index(pts: Rational) -> u32 {
+    let frames = pts
+        .checked_mul(Rational::whole(i64::from(FPS)))
+        .expect("a frame time");
+    assert_eq!(frames.den(), 1, "{pts} is not on the 24 fps frame grid");
+    u32::try_from(frames.num()).expect("a frame index")
 }
 
 #[test]
@@ -631,6 +736,290 @@ fn an_imported_asset_plays_paused_to_a_seeked_time() {
             dropped_frames: 0,
         }
     );
+}
+
+#[test]
+fn timeline_playback_resolves_clips_gaps_and_the_shorter_take_rule() {
+    let root = TestRoot::new();
+    let (project, bundle, _) = create_project(&root, "Pilot");
+
+    // Shot A has a half-second Take: 12 frames at 24 fps.
+    let a = Shot::in_project(&root, project);
+    let (_, a_events) = a.run_to_end();
+    let a_take = yielded(&a_events);
+    let a_seed = seed_of(&root, &bundle, &a, a_take);
+
+    // Shot B has a 12-frame Take, then a shorter selected Take a quarter of
+    // a second long: 6 frames.
+    let b = Shot::in_project(&root, project);
+    b.run_to_end();
+    root.apply(Command::SetParam {
+        project,
+        shot: b.shot,
+        node: b.video,
+        name: "duration".to_owned(),
+        value: Some(ParamValue::Rational(r(1, 4))),
+    })
+    .unwrap();
+    let (_, b_events) = b.run_to_end();
+    let b_take = yielded(&b_events);
+    let b_seed = seed_of(&root, &bundle, &b, b_take);
+    let (b_takes, b_selected) = b.takes();
+    assert_eq!(b_takes.len(), 2, "Shot B has its long and short Takes");
+    assert_eq!(b_selected, Some(b_take));
+
+    let bottom = add_track(&root, project);
+    let top = add_track(&root, project);
+    // On the bottom Track: A covers 0..12/24, a four-frame gap follows,
+    // then B is stored as 16/24..24/24 with an out point of 8/24, though
+    // its shorter selected Take runs out at 22/24.
+    place(
+        &root,
+        project,
+        bottom,
+        follow(a.shot),
+        Rational::ZERO,
+        (Rational::ZERO, r(12, 24)),
+    );
+    let clip_b = place(
+        &root,
+        project,
+        bottom,
+        follow(b.shot),
+        r(16, 24),
+        (Rational::ZERO, r(8, 24)),
+    );
+    // On the top Track, A overlays B at 18/24..20/24 with frames 1 and 2.
+    place(
+        &root,
+        project,
+        top,
+        follow(a.shot),
+        r(18, 24),
+        (r(1, 24), r(3, 24)),
+    );
+
+    let stream = start_playback(
+        &root,
+        project,
+        PlaybackSource::Timeline,
+        Rational::ZERO,
+        true,
+    );
+    let shown = wait_frame(&root, stream, Rational::ZERO);
+    assert_stamp(&shown, a_seed, 0);
+
+    // Before the end of A, its frames show from its in point.
+    seek_playback(&root, project, stream, r(5, 24));
+    assert_stamp(&wait_frame(&root, stream, r(5, 24)), a_seed, 5);
+    seek_playback(&root, project, stream, r(11, 24));
+    assert_stamp(&wait_frame(&root, stream, r(11, 24)), a_seed, 11);
+
+    // At A's end and through the gap, no Clip shows: black.
+    assert_black_at(&root, project, stream, r(12, 24));
+    assert_black_at(&root, project, stream, r(15, 24));
+
+    // B starts at 16/24 from its in point, showing the shorter Take.
+    seek_playback(&root, project, stream, r(16, 24));
+    assert_stamp(&wait_frame(&root, stream, r(16, 24)), b_seed, 0);
+    seek_playback(&root, project, stream, r(17, 24));
+    assert_stamp(&wait_frame(&root, stream, r(17, 24)), b_seed, 1);
+
+    // The top Track wins where it overlaps B.
+    seek_playback(&root, project, stream, r(18, 24));
+    assert_stamp(&wait_frame(&root, stream, r(18, 24)), a_seed, 1);
+    seek_playback(&root, project, stream, r(19, 24));
+    assert_stamp(&wait_frame(&root, stream, r(19, 24)), a_seed, 2);
+
+    // Past the overlay, B shows again until its Take's 6 frames run out.
+    seek_playback(&root, project, stream, r(20, 24));
+    assert_stamp(&wait_frame(&root, stream, r(20, 24)), b_seed, 4);
+    seek_playback(&root, project, stream, r(21, 24));
+    assert_stamp(&wait_frame(&root, stream, r(21, 24)), b_seed, 5);
+    assert_black_at(&root, project, stream, r(22, 24));
+    assert_black_at(&root, project, stream, r(23, 24));
+
+    // The shorter-Take rule only shortens what shows: stored Clip points stand.
+    let snapshot = root.snapshot(project);
+    let (_, stored) = snapshot
+        .project
+        .timeline
+        .clip(clip_b)
+        .expect("Clip B is on the Timeline");
+    assert_eq!(
+        (stored.start, stored.in_point, stored.out_point),
+        (r(16, 24), Rational::ZERO, r(8, 24))
+    );
+
+    stop_playback(&root, project, stream);
+}
+
+#[test]
+fn timeline_playback_loops_over_a_range() {
+    let root = TestRoot::new();
+    let (project, bundle, _) = create_project(&root, "Pilot");
+    let shot = Shot::in_project(&root, project);
+    let (_, events) = shot.run_to_end();
+    let take = yielded(&events);
+    let seed = seed_of(&root, &bundle, &shot, take);
+    let track = add_track(&root, project);
+    place(
+        &root,
+        project,
+        track,
+        follow(shot.shot),
+        Rational::ZERO,
+        (Rational::ZERO, r(12, 24)),
+    );
+
+    let start = r(2, 24);
+    let end = r(5, 24);
+    let stream = match root
+        .send(Command::StartPlayback {
+            project,
+            source: PlaybackSource::Timeline,
+            start,
+            range: Some(TimeRange { start, end }),
+            looping: true,
+            paused: false,
+        })
+        .expect("start looping timeline playback")
+    {
+        Reply::PlaybackStarted { stream } => stream,
+        other => panic!("expected PlaybackStarted, got {other:?}"),
+    };
+
+    let deadline = Instant::now() + PATIENCE;
+    let mut seen: Vec<Rational> = Vec::new();
+    let mut last: Option<(Rational, Option<Stamp>)> = None;
+    // Seen in order: the range start, a frame inside the range, and the
+    // range start again after wrapping.
+    let looped = |seen: &[Rational]| -> bool {
+        let Some(first) = seen.iter().position(|&pts| pts == start) else {
+            return false;
+        };
+        let Some(middle) = seen[first + 1..]
+            .iter()
+            .position(|&pts| pts > start && pts < end)
+            .map(|i| first + 1 + i)
+        else {
+            return false;
+        };
+        seen[middle + 1..].contains(&start)
+    };
+    loop {
+        if let Some(frame) = root.previews.read_back(stream) {
+            let stamp = read_stamp(&frame);
+            if last != Some((frame.pts, stamp)) {
+                let pts = frame.pts;
+                assert!(
+                    pts >= start && pts < end,
+                    "played a frame outside the range: {pts}"
+                );
+                assert_eq!(
+                    stamp,
+                    Some(Stamp {
+                        seed,
+                        frame: frame_index(pts),
+                    }),
+                    "unexpected frame at {pts}"
+                );
+                seen.push(pts);
+                last = Some((pts, stamp));
+                if looped(&seen) {
+                    break;
+                }
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "playback never wrapped back over the range; saw pts {seen:?}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        looped(&seen),
+        "the observed sequence never went start, middle, wrap: {seen:?}"
+    );
+
+    stop_playback(&root, project, stream);
+}
+
+#[test]
+fn a_changed_revision_replans_a_timeline_playback_mid_session() {
+    let root = TestRoot::new();
+    let (project, bundle, _) = create_project(&root, "Pilot");
+    let a = Shot::in_project(&root, project);
+    let (_, a_events) = a.run_to_end();
+    let a_take = yielded(&a_events);
+    let a_seed = seed_of(&root, &bundle, &a, a_take);
+    let b = Shot::in_project(&root, project);
+    let (_, b_events) = b.run_to_end();
+    let b_take = yielded(&b_events);
+    let b_seed = seed_of(&root, &bundle, &b, b_take);
+
+    let bottom = add_track(&root, project);
+    let top = add_track(&root, project);
+    let span = (Rational::ZERO, r(12, 24));
+    place(&root, project, bottom, follow(b.shot), Rational::ZERO, span);
+    let clip_a = place(&root, project, top, follow(a.shot), Rational::ZERO, span);
+
+    let before = root.snapshot(project).revision;
+    let events = root.engine.subscribe();
+    let playhead = r(2, 24);
+    let stream = start_playback(&root, project, PlaybackSource::Timeline, playhead, true);
+    let shown = wait_frame(&root, stream, playhead);
+    assert_stamp(&shown, a_seed, 2);
+    assert_eq!(root.snapshot(project).revision, before);
+
+    // Moving the top Clip away leaves the paused playhead over the bottom
+    // Clip: 16/24..28/24, so 2/24 is now B's frame 2.
+    let after_edit = root
+        .apply(Command::MoveClip {
+            project,
+            clip: clip_a,
+            track: None,
+            start: r(16, 24),
+        })
+        .unwrap();
+    assert_eq!(after_edit, Revision(before.0 + 1));
+    let changed = next_event(
+        &events,
+        "the move's changed event",
+        |event| matches!(event, Event::Changed { project: p, .. } if *p == project),
+    );
+    assert_eq!(
+        changed,
+        Event::Changed {
+            project,
+            revision: after_edit,
+            what: Mutation::MoveClip,
+        }
+    );
+
+    // The live session replans at its paused playhead without being seeked.
+    let replanned = wait_for_stamp(
+        &root,
+        stream,
+        playhead,
+        Some(Stamp {
+            seed: b_seed,
+            frame: 2,
+        }),
+    );
+    assert_eq!(replanned.pts, playhead);
+    assert_eq!(root.snapshot(project).revision, after_edit);
+
+    // Seeking after the edit shows the moved top Clip at its new place:
+    // 18/24 is two frames into it.
+    let after_edit_time = r(18, 24);
+    seek_playback(&root, project, stream, after_edit_time);
+    let shown = wait_frame(&root, stream, after_edit_time);
+    assert_stamp(&shown, a_seed, 2);
+    assert_eq!(root.snapshot(project).revision, after_edit);
+
+    stop_playback(&root, project, stream);
+    assert_eq!(root.snapshot(project).revision, after_edit);
 }
 
 fn send(client: &mut Client, command: Command) -> Reply {

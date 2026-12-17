@@ -206,8 +206,26 @@ fn each_ring_texture_is_registered_with_egui_once_however_often_it_runs() {
 
     scene.run();
     let first = scene.until_previewed();
-    scene.ui.harness.run_ok();
-    assert_eq!(scene.ui.harness.state().texture_registrations(), 3);
+    // A Run may show its Preview and also auto-start playback on a stream
+    // of its own; let either register its ring of three before checking
+    // that drawing more frames does not register anything again.
+    scene.ui.settle();
+    for _ in 0..5 {
+        scene.ui.harness.run_ok();
+    }
+    let registered = scene.ui.harness.state().texture_registrations();
+    assert!(
+        registered > 0 && registered % 3 == 0,
+        "each shown stream registers a ring of three textures, got {registered}"
+    );
+    for _ in 0..5 {
+        scene.ui.harness.run_ok();
+    }
+    assert_eq!(
+        scene.ui.harness.state().texture_registrations(),
+        registered,
+        "drawing more frames re-registered textures"
+    );
 
     // A new prompt makes new Frames, previewed on a stream of their own.
     let prompt = scene
@@ -244,11 +262,26 @@ fn each_ring_texture_is_registered_with_egui_once_however_often_it_runs() {
         assert!(Instant::now() < deadline, "no new Preview");
         std::thread::sleep(Duration::from_millis(5));
     }
+    // Let the new Preview and any playback stream the Run starts register
+    // their rings, then check that no further frame registers anything.
+    scene.ui.settle();
+    for _ in 0..5 {
+        scene.ui.harness.run_ok();
+    }
+    let reregistered = scene.ui.harness.state().texture_registrations();
+    let added = reregistered - registered;
+    assert!(
+        added > 0 && added % 3 == 0 && added <= 6,
+        "a new Preview and at most one playback stream add at most two rings of three, got {added} more"
+    );
     for _ in 0..5 {
         scene.ui.harness.run_ok();
     }
 
-    // One stream's ring was freed for the other's, and the ring is not
-    // registered again by every frame drawn.
-    assert_eq!(scene.ui.harness.state().texture_registrations(), 6);
+    // Old streams are not registered again by every frame drawn.
+    assert_eq!(
+        scene.ui.harness.state().texture_registrations(),
+        reregistered,
+        "drawing more frames re-registered new streams"
+    );
 }

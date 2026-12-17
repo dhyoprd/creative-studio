@@ -2584,7 +2584,7 @@
       ]
     },
     "PlaybackSource": {
-      "description": "What a client asked to play: a Shot's Take or an imported Asset.",
+      "description": "What a client asked to play: a Shot's Take, an imported Asset or the\nTimeline.",
       "oneOf": [
         {
           "description": "A Shot's Take: `take` if given, else the Shot's selected Take.",
@@ -2627,6 +2627,19 @@
           "required": [
             "type",
             "asset"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Timeline as it stands, Track upon Track.",
+          "properties": {
+            "type": {
+              "const": "timeline",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
           ],
           "type": "object"
         }

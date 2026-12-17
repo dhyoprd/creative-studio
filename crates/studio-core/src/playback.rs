@@ -1,5 +1,6 @@
-//! Playback (ADR-0018): playing a Shot's Take or an imported Asset, as
-//! frames on a stream, without changing the project or its revision.
+//! Playback (ADR-0018): playing a Shot's Take, an imported Asset or the
+//! Timeline, as frames on a stream, without changing the project or its
+//! revision.
 
 use std::path::PathBuf;
 
@@ -17,7 +18,8 @@ use crate::take::TakeId;
 use crate::time::{Rational, TimeRange};
 use crate::timeline::ClipSource;
 
-/// What a client asked to play: a Shot's Take or an imported Asset.
+/// What a client asked to play: a Shot's Take, an imported Asset or the
+/// Timeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PlaybackSource {
@@ -29,6 +31,8 @@ pub enum PlaybackSource {
     },
     /// An imported Asset on its own.
     Asset { asset: AssetId },
+    /// The Timeline as it stands, Track upon Track.
+    Timeline,
 }
 
 /// One planned stretch of a source's media, with its file resolved.
@@ -104,7 +108,7 @@ impl PlaybackPlan {
         let rate = project.edit_rate;
         let frame_rate = Rational::new(i64::from(rate.num()), rate.den())?;
 
-        let (blob, source_end) = match &request.source {
+        let (clips, source_end) = match &request.source {
             PlaybackSource::Shot { shot, take } => {
                 let (shot, take) = (*shot, *take);
                 let target = project
@@ -135,7 +139,14 @@ impl PlaybackPlan {
                     shot,
                     pinned_take: Some(take),
                 });
-                (asset.blob, source_end)
+                let clip = PlaybackClip {
+                    blob: asset.blob,
+                    file: blobs.path(&asset.blob),
+                    start: Rational::ZERO,
+                    end: source_end,
+                    in_point: Rational::ZERO,
+                };
+                (vec![clip], source_end)
             }
             PlaybackSource::Asset { asset } => {
                 let asset = *asset;
@@ -145,19 +156,51 @@ impl PlaybackPlan {
                     .find(|a| a.id == asset)
                     .ok_or(Error::AssetNotFound { asset })?;
                 let source_end = project.whole_length(&ClipSource::Asset { asset });
-                (target.blob, source_end)
+                let clip = PlaybackClip {
+                    blob: target.blob,
+                    file: blobs.path(&target.blob),
+                    start: Rational::ZERO,
+                    end: source_end,
+                    in_point: Rational::ZERO,
+                };
+                (vec![clip], source_end)
+            }
+            PlaybackSource::Timeline => {
+                if project.timeline.clips().next().is_none() {
+                    return Err(invalid("the Timeline has nothing to play".to_owned()));
+                }
+                let mut clips = Vec::new();
+                let mut source_end = Rational::ZERO;
+                for clip in project.timeline.clips() {
+                    let clip_end = clip.end().ok_or_else(|| {
+                        invalid(format!("Clip {} end doesn't fit in exact time", clip.id))
+                    })?;
+                    if clip_end > source_end {
+                        source_end = clip_end;
+                    }
+                    let Some(asset) = project.source_media(&clip.source) else {
+                        continue;
+                    };
+                    let shown_end = project.shown_end(clip).ok_or_else(|| {
+                        invalid(format!("Clip {} end doesn't fit in exact time", clip.id))
+                    })?;
+                    if shown_end <= clip.start {
+                        continue;
+                    }
+                    clips.push(PlaybackClip {
+                        blob: asset.blob,
+                        file: blobs.path(&asset.blob),
+                        start: clip.start,
+                        end: shown_end,
+                        in_point: clip.in_point,
+                    });
+                }
+                (clips, source_end)
             }
         };
         if source_end <= Rational::ZERO {
             return Err(invalid("the source has no duration to play".to_owned()));
         }
-        let clip = PlaybackClip {
-            blob,
-            file: blobs.path(&blob),
-            start: Rational::ZERO,
-            end: source_end,
-            in_point: Rational::ZERO,
-        };
 
         if request.start < Rational::ZERO {
             return Err(invalid(format!(
@@ -192,7 +235,7 @@ impl PlaybackPlan {
         Ok(PlaybackPlan {
             frame_rate,
             format: project.primary_format,
-            clips: vec![clip],
+            clips,
             start: request.start,
             range: request.range,
             looping: request.looping,

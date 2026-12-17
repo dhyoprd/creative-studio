@@ -108,6 +108,10 @@ impl Edit {
 pub(crate) struct Outcome {
     pub(crate) edits: Vec<Edit>,
     pub(crate) select: Option<Selection>,
+    /// The playhead moved, so playback should scrub to it.
+    pub(crate) scrub: Option<Rational>,
+    /// The user clicked or dragged in the Timeline, so it has focus.
+    pub(crate) focused: bool,
 }
 
 /// How far zoomed, in points per second, and how fast.
@@ -161,6 +165,17 @@ struct Lane {
 }
 
 impl TimelinePanel {
+    /// Where the playhead is, in seconds.
+    pub(crate) fn playhead(&self) -> Rational {
+        self.playhead
+    }
+
+    /// Moves the playhead to `time`, never before 0. It is not a scrub by
+    /// the user, so no Outcome reports it.
+    pub(crate) fn set_playhead(&mut self, time: Rational) {
+        self.playhead = time.max(Rational::ZERO);
+    }
+
     /// Draws the panel for `project`, in which `selection` is selected.
     pub(crate) fn show(&mut self, ui: &mut Ui, project: &Project, selection: Selection) -> Outcome {
         let mut out = Outcome::default();
@@ -283,7 +298,7 @@ impl TimelinePanel {
                 selection,
                 scale,
             };
-            self.ruler(ui, drawn, area);
+            self.ruler(ui, drawn, area, out);
             // The later Track shows on top, so it is drawn on top.
             let lanes: Vec<Lane> = tracks
                 .iter()
@@ -326,22 +341,27 @@ impl TimelinePanel {
     }
 
     /// The ruler: a click or a drag on it puts the playhead there.
-    fn ruler(&mut self, ui: &mut Ui, drawn: Drawn<'_>, area: Rect) {
+    fn ruler(&mut self, ui: &mut Ui, drawn: Drawn<'_>, area: Rect, out: &mut Outcome) {
         let Drawn { project, scale, .. } = drawn;
         let ruler = Rect::from_min_size(area.min, vec2(area.width(), RULER));
         let response = ui.interact(ruler, ui.scope_id().with("ruler"), Sense::click_and_drag());
         response.widget_info(|| WidgetInfo::labeled(egui::Role::Slider, true, "Timeline ruler"));
-        self.seek(&response, drawn);
+        self.seek(&response, drawn, out);
         draw::ruler(ui, ruler, scale, project.edit_rate);
     }
 
-    fn seek(&mut self, response: &Response, drawn: Drawn<'_>) {
+    fn seek(&mut self, response: &Response, drawn: Drawn<'_>, out: &mut Outcome) {
         let Drawn { project, scale, .. } = drawn;
         if (response.clicked() || response.dragged())
             && let Some(pointer) = response.interact_pointer_pos()
             && let Some(time) = snap::frame(scale.at(pointer.x), project.edit_rate)
         {
-            self.playhead = time.max(Rational::ZERO);
+            let time = time.max(Rational::ZERO);
+            out.focused = true;
+            if time != self.playhead {
+                self.playhead = time;
+                out.scrub = Some(time);
+            }
         }
     }
 
@@ -352,7 +372,7 @@ impl TimelinePanel {
         let response = ui.interact(lane.area, lane_id(ui, lane.track), Sense::click());
         let name = format!("Lane of {}", track_name(project, lane.track));
         response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
-        self.seek(&response, drawn);
+        self.seek(&response, drawn, out);
         ui.painter().rect_stroke(
             lane.area,
             0.0,
@@ -414,6 +434,7 @@ impl TimelinePanel {
         });
         if response.clicked() || response.drag_started() {
             out.select = Some(Selection::Clip(clip.id));
+            out.focused = true;
         }
         if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(press) = ui.input(|i| i.pointer.press_origin())

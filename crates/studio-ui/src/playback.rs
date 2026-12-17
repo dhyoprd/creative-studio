@@ -1,6 +1,7 @@
-//! Playback in the Preview Viewport: the selected Shot's selected Take plays
-//! on a stream of its own, and the viewport's keys pause, step and seek it.
-//! It is a client like every other panel: the session lives in the engine and
+//! Playback in the Preview Viewport: the selected Shot's selected Take, or
+//! the Timeline when a Clip is selected or the Timeline has focus, plays on
+//! a stream of its own, and the viewport's keys pause, step and seek it. It
+//! is a client like every other panel: the session lives in the engine and
 //! this only asks for it and follows what the engine says. Playback never
 //! changes the project or its revision.
 
@@ -13,12 +14,41 @@ use studio_core::{
 
 use crate::selection::Selection;
 
-/// The Shot and Take the viewport wants playing, in one project.
+/// The Shot and Take, or the Timeline, the viewport wants playing, in one
+/// project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Target {
     project: ProjectId,
-    shot: ShotId,
-    take: TakeId,
+    source: TargetSource,
+}
+
+/// What a [`Target`] plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetSource {
+    /// A Shot's Take.
+    Shot { shot: ShotId, take: TakeId },
+    /// The Timeline, its top-most Track showing.
+    Timeline,
+}
+
+impl Target {
+    /// The API source this target asks to play.
+    fn playback_source(self) -> PlaybackSource {
+        match self.source {
+            TargetSource::Shot { shot, take } => PlaybackSource::Shot {
+                shot,
+                take: Some(take),
+            },
+            TargetSource::Timeline => PlaybackSource::Timeline,
+        }
+    }
+}
+
+/// A start asked for whose `PlaybackStarted` reply has not arrived yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingStart {
+    target: Target,
+    paused: bool,
 }
 
 /// What a playback key in the viewport asks for.
@@ -30,18 +60,19 @@ pub(crate) enum PlaybackKey {
     Step(i32),
     /// Home: seek to the start.
     Home,
-    /// End: seek to the last frame of the Take.
+    /// End: seek to the last frame of the Take or Timeline.
     End,
 }
 
-/// Playback of the selected Shot's Take in the Preview Viewport.
+/// Playback of the selected Shot's Take or the Timeline in the Preview
+/// Viewport.
 #[derive(Debug)]
 pub(crate) struct PlaybackUi {
-    /// The Shot and Take the viewport wants playing.
+    /// The Shot and Take, or the Timeline, the viewport wants playing.
     target: Option<Target>,
     /// Starts asked for whose `PlaybackStarted` reply has not arrived yet,
     /// oldest first.
-    pending: VecDeque<Target>,
+    pending: VecDeque<PendingStart>,
     /// The stream of the running session, once the engine has named it.
     stream: Option<FrameStreamId>,
     /// Whether the running session is paused.
@@ -52,6 +83,12 @@ pub(crate) struct PlaybackUi {
     /// way, and once it replies, this many frames from where it paused are
     /// seeked.
     pending_step: Option<i32>,
+    /// Seeks asked for by scrubbing whose reply has not arrived yet; until
+    /// they all have, positions reported for older frames are ignored.
+    pending_scrubs: u32,
+    /// A scrub asked for before the Timeline's playback had a stream; once
+    /// it starts, the session pauses and seeks there.
+    pending_scrub: Option<Rational>,
 }
 
 impl PlaybackUi {
@@ -63,6 +100,8 @@ impl PlaybackUi {
             paused: false,
             position: Rational::ZERO,
             pending_step: None,
+            pending_scrubs: 0,
+            pending_scrub: None,
         }
     }
 
@@ -71,16 +110,44 @@ impl PlaybackUi {
         self.stream
     }
 
-    /// Makes playback match the selection: starts the selected Shot's
-    /// selected Take when that changed, stopping the one it replaces, and
+    /// Whether the viewport has a playback target to control, running or
+    /// stopped.
+    pub(crate) fn has_target(&self) -> bool {
+        self.target.is_some()
+    }
+
+    /// Where the Timeline playback is, if the running session plays the
+    /// Timeline.
+    pub(crate) fn timeline_position(&self) -> Option<Rational> {
+        self.stream?;
+        match self.target {
+            Some(Target {
+                source: TargetSource::Timeline,
+                ..
+            }) => Some(self.position),
+            _ => None,
+        }
+    }
+
+    /// Makes playback match the selection: starts the Timeline when a Clip
+    /// is selected or the Timeline has focus and has Clips, otherwise the
+    /// selected Shot's selected Take, stopping the one it replaces, and
     /// stops playback when there is nothing to play. Returns the commands
     /// for the engine.
     pub(crate) fn sync(
         &mut self,
         open: Option<(ProjectId, &Project)>,
         selection: Selection,
+        timeline_focused: bool,
+        timeline_playhead: Rational,
     ) -> Vec<Command> {
-        let desired = open.and_then(|(project, data)| desired(project, data, selection));
+        let (desired, project) = match open {
+            Some((project, data)) => (
+                desired(project, data, selection, timeline_focused),
+                Some(data),
+            ),
+            None => (None, None),
+        };
         if desired == self.target {
             return Vec::new();
         }
@@ -93,23 +160,21 @@ impl PlaybackUi {
                 stream,
             });
         }
+        self.target = desired;
         self.paused = false;
         self.position = Rational::ZERO;
         self.pending_step = None;
-        self.target = desired;
+        self.pending_scrubs = 0;
+        self.pending_scrub = None;
         if let Some(target) = desired {
-            self.pending.push_back(target);
-            commands.push(Command::StartPlayback {
-                project: target.project,
-                source: PlaybackSource::Shot {
-                    shot: target.shot,
-                    take: Some(target.take),
-                },
-                start: Rational::ZERO,
-                range: None,
-                looping: false,
-                paused: false,
-            });
+            let Some(project) = project else {
+                return commands;
+            };
+            let start = match target.source {
+                TargetSource::Timeline => clamp_time(project, target, timeline_playhead),
+                TargetSource::Shot { .. } => Rational::ZERO,
+            };
+            commands.push(self.start_playback(project, target, start, false));
         }
         commands
     }
@@ -128,6 +193,8 @@ impl PlaybackUi {
         self.paused = false;
         self.position = Rational::ZERO;
         self.pending_step = None;
+        self.pending_scrubs = 0;
+        self.pending_scrub = None;
         self.pending.clear();
         command
     }
@@ -142,35 +209,54 @@ impl PlaybackUi {
     /// The engine refused to start a playback of `source` for `project`, so
     /// that start is no longer pending.
     pub(crate) fn start_refused(&mut self, project: ProjectId, source: &PlaybackSource) {
-        let PlaybackSource::Shot {
-            shot,
-            take: Some(take),
-        } = source
-        else {
-            return;
+        let source = match source {
+            PlaybackSource::Shot {
+                shot,
+                take: Some(take),
+            } => TargetSource::Shot {
+                shot: *shot,
+                take: *take,
+            },
+            PlaybackSource::Timeline => TargetSource::Timeline,
+            _ => return,
         };
-        let failed = Target {
-            project,
-            shot: *shot,
-            take: *take,
-        };
-        if let Some(at) = self.pending.iter().position(|pending| *pending == failed) {
+        let failed = Target { project, source };
+        if let Some(at) = self
+            .pending
+            .iter()
+            .position(|pending| pending.target == failed)
+        {
             self.pending.remove(at);
+        }
+        if self.stream.is_none()
+            && matches!(failed.source, TargetSource::Timeline)
+            && !self
+                .pending
+                .iter()
+                .any(|pending| matches!(pending.target.source, TargetSource::Timeline))
+        {
+            self.pending_scrub = None;
+        }
+        if self.stream.is_none() && self.target == Some(failed) {
+            self.paused = false;
+            self.pending_step = None;
         }
     }
 
     /// Takes in what an event says, if it is about the running stream.
     pub(crate) fn event(&mut self, event: &Event) {
         match event {
-            Event::PlaybackStarted { stream, .. } if self.stream == Some(*stream) => {
-                self.paused = false;
-            }
-            Event::PlaybackPosition { stream, pts, .. } if self.stream == Some(*stream) => {
+            Event::PlaybackPosition { stream, pts, .. }
+                if self.stream == Some(*stream) && self.pending_scrubs == 0 =>
+            {
                 self.position = *pts;
             }
             Event::PlaybackPaused { stream, pts, .. } if self.stream == Some(*stream) => {
+                let was_paused = self.paused;
                 self.paused = true;
-                self.position = *pts;
+                if !was_paused && self.pending_scrubs == 0 {
+                    self.position = *pts;
+                }
             }
             Event::PlaybackStopped { stream, .. } if self.stream == Some(*stream) => {
                 self.clear_active();
@@ -191,22 +277,41 @@ impl PlaybackUi {
                     }
                     return commands;
                 };
-                if Some(started) == self.target && self.stream.is_none() {
+                if Some(started.target) == self.target && self.stream.is_none() {
                     self.stream = Some(*stream);
-                    self.paused = false;
-                    self.position = Rational::ZERO;
+                    self.paused = started.paused;
                     self.pending_step = None;
+                    if matches!(started.target.source, TargetSource::Timeline)
+                        && let Some(time) = self.pending_scrub.take()
+                    {
+                        let time = clamp_time(project, started.target, time);
+                        self.paused = true;
+                        self.position = time;
+                        self.pending_scrubs = self.pending_scrubs.saturating_add(1);
+                        commands.push(Command::PausePlayback {
+                            project: started.target.project,
+                            stream: *stream,
+                        });
+                        commands.push(Command::SeekPlayback {
+                            project: started.target.project,
+                            stream: *stream,
+                            time,
+                        });
+                    }
                 } else {
                     // The selection moved on while this start was under way.
                     commands.push(Command::StopPlayback {
-                        project: started.project,
+                        project: started.target.project,
                         stream: *stream,
                     });
                 }
             }
             Reply::PlaybackPaused { stream, pts } if self.stream == Some(*stream) => {
+                let was_paused = self.paused;
                 self.paused = true;
-                self.position = *pts;
+                if !was_paused && self.pending_scrubs == 0 {
+                    self.position = *pts;
+                }
                 if let Some(steps) = self.pending_step.take()
                     && let Some(target) = self.target
                     && let Some(time) = stepped(project, target, *pts, steps)
@@ -224,7 +329,9 @@ impl PlaybackUi {
             }
             // The reply carries no position: PlaybackPosition events and the
             // request keep it.
-            Reply::PlaybackSeeked { .. } => {}
+            Reply::PlaybackSeeked { stream } if self.stream == Some(*stream) => {
+                self.pending_scrubs = self.pending_scrubs.saturating_sub(1);
+            }
             Reply::PlaybackStopped { stream } if self.stream == Some(*stream) => {
                 self.clear_active();
             }
@@ -233,10 +340,95 @@ impl PlaybackUi {
         commands
     }
 
-    /// What `key` asks of the running playback.
-    pub(crate) fn key(&mut self, project: &Project, key: PlaybackKey) -> Vec<Command> {
-        let (Some(target), Some(stream)) = (self.target, self.stream) else {
+    /// Scrubs a Timeline session to `time`, pausing it first when it is
+    /// playing so the paused seek shows the exact frame. A scrub before the
+    /// Timeline's session has a stream either waits for the pending start or
+    /// starts a paused one there.
+    pub(crate) fn scrub(&mut self, project: &Project, time: Rational) -> Vec<Command> {
+        let Some(target) = self.target else {
             return Vec::new();
+        };
+        if !matches!(target.source, TargetSource::Timeline) {
+            return Vec::new();
+        }
+        let time = clamp_time(project, target, time);
+        let Some(stream) = self.stream else {
+            self.position = time;
+            if self.pending.iter().any(|pending| pending.target == target) {
+                self.pending_scrub = Some(time);
+                return Vec::new();
+            }
+            return vec![self.start_playback(project, target, time, true)];
+        };
+        self.position = time;
+        self.pending_step = None;
+        self.pending_scrubs = self.pending_scrubs.saturating_add(1);
+        let seek = Command::SeekPlayback {
+            project: target.project,
+            stream,
+            time,
+        };
+        if self.paused {
+            vec![seek]
+        } else {
+            self.paused = true;
+            vec![
+                Command::PausePlayback {
+                    project: target.project,
+                    stream,
+                },
+                seek,
+            ]
+        }
+    }
+
+    /// Restarts the Timeline playing from `playhead`, when the user focuses
+    /// it and its playback had stopped.
+    pub(crate) fn restart_timeline(
+        &mut self,
+        project: &Project,
+        playhead: Rational,
+    ) -> Vec<Command> {
+        let Some(target) = self.target else {
+            return Vec::new();
+        };
+        if !matches!(target.source, TargetSource::Timeline)
+            || self.stream.is_some()
+            || self.pending.iter().any(|pending| pending.target == target)
+        {
+            return Vec::new();
+        }
+        vec![self.start_playback(project, target, playhead, false)]
+    }
+
+    /// What `key` asks of the running playback. When a stopped playback
+    /// still has a target, Space plays again from where it is and the other
+    /// keys start paused where they seek.
+    pub(crate) fn key(&mut self, project: &Project, key: PlaybackKey) -> Vec<Command> {
+        let Some(target) = self.target else {
+            return Vec::new();
+        };
+        let Some(stream) = self.stream else {
+            if self.pending.iter().any(|pending| pending.target == target) {
+                return Vec::new();
+            }
+            let (time, paused) = match key {
+                PlaybackKey::Toggle => (self.position, false),
+                PlaybackKey::Step(steps) => {
+                    let Some(time) = stepped(project, target, self.position, steps) else {
+                        return Vec::new();
+                    };
+                    (time, true)
+                }
+                PlaybackKey::Home => (Rational::ZERO, true),
+                PlaybackKey::End => {
+                    let Some(time) = last_frame(project, target) else {
+                        return Vec::new();
+                    };
+                    (time, true)
+                }
+            };
+            return vec![self.start_playback(project, target, time, paused)];
         };
         match key {
             PlaybackKey::Toggle => {
@@ -302,21 +494,65 @@ impl PlaybackUi {
         }
     }
 
+    fn start_playback(
+        &mut self,
+        project: &Project,
+        target: Target,
+        time: Rational,
+        paused: bool,
+    ) -> Command {
+        let start = clamp_time(project, target, time);
+        self.target = Some(target);
+        self.paused = paused;
+        self.position = start;
+        self.pending_step = None;
+        self.pending_scrubs = 0;
+        self.pending_scrub = None;
+        self.pending.push_back(PendingStart { target, paused });
+        Command::StartPlayback {
+            project: target.project,
+            source: target.playback_source(),
+            start,
+            range: None,
+            looping: false,
+            paused,
+        }
+    }
+
     fn clear_active(&mut self) {
         self.stream = None;
         self.paused = false;
         self.pending_step = None;
+        self.pending_scrubs = 0;
+        self.pending_scrub = None;
     }
 }
 
-/// The Shot and selected Take `selection` asks to play in `data`.
-fn desired(project: ProjectId, data: &Project, selection: Selection) -> Option<Target> {
+/// The Timeline when a Clip is selected or the Timeline has focus and has
+/// Clips, otherwise the selected Shot's selected Take, in `data`.
+fn desired(
+    project: ProjectId,
+    data: &Project,
+    selection: Selection,
+    timeline_focused: bool,
+) -> Option<Target> {
+    let clip_selected = selection.clip_in(data).is_some();
+    let timeline_has_clips = data
+        .timeline
+        .tracks
+        .iter()
+        .any(|track| !track.clips.is_empty());
+    if clip_selected || (timeline_focused && timeline_has_clips) {
+        return Some(Target {
+            project,
+            source: TargetSource::Timeline,
+        });
+    }
     let shot = selection.shot()?;
     let take = data.storyboard.shot(shot)?.selected_take?;
     Some(Target {
         project,
-        shot,
-        take,
+        source: TargetSource::Shot { shot, take },
     })
 }
 
@@ -326,7 +562,7 @@ fn frame_time(project: &Project) -> Option<Rational> {
     Rational::new(i64::from(rate.den()), rate.num()).ok()
 }
 
-/// `pts` moved by `steps` frames, kept within the Take.
+/// `pts` moved by `steps` frames, kept within the Take or Timeline.
 fn stepped(project: &Project, target: Target, pts: Rational, steps: i32) -> Option<Rational> {
     let frame = frame_time(project)?;
     let offset = frame.checked_mul(Rational::whole(i64::from(steps)))?;
@@ -342,13 +578,38 @@ fn stepped(project: &Project, target: Target, pts: Rational, steps: i32) -> Opti
     Some(time)
 }
 
-/// The last frame of the Take: one frame before the first frame at or past
-/// its whole length.
+/// `time` kept within the source: no earlier than 0 and no later than the
+/// last frame of the Take or Timeline.
+fn clamp_time(project: &Project, target: Target, time: Rational) -> Rational {
+    let time = time.max(Rational::ZERO);
+    match last_frame(project, target) {
+        Some(last) if time > last => last,
+        _ => time,
+    }
+}
+
+/// The last frame of the Take, or of the Timeline, which ends with its last
+/// stored Clip: one frame before the first frame at or past its whole length.
 fn last_frame(project: &Project, target: Target) -> Option<Rational> {
-    let duration = project.whole_length(&ClipSource::Shot {
-        shot: target.shot,
-        pinned_take: Some(target.take),
-    });
+    let duration = match target.source {
+        TargetSource::Shot { shot, take } => project.whole_length(&ClipSource::Shot {
+            shot,
+            pinned_take: Some(take),
+        }),
+        TargetSource::Timeline => project
+            .timeline
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .filter_map(|clip| clip.end())
+            .max()
+            .unwrap_or(Rational::ZERO),
+    };
+    last_frame_of(project, duration)
+}
+
+/// The last frame of a duration at the project's Edit Rate.
+fn last_frame_of(project: &Project, duration: Rational) -> Option<Rational> {
     let rate = project.edit_rate;
     let num = i128::from(duration.num()) * i128::from(rate.num());
     let den = i128::from(duration.den()) * i128::from(rate.den());

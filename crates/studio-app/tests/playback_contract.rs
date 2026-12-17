@@ -185,6 +185,19 @@ fn wait_frame(previews: &TextureRegistry, stream: FrameStreamId, pts: Rational) 
     })
 }
 
+/// One Clip of the counter fixture for a manual playback plan.
+fn counter_clip(start: Rational, end: Rational, in_point: Rational) -> PlaybackClip {
+    let file = counter();
+    let blob = BlobHash::of(&std::fs::read(&file).unwrap());
+    PlaybackClip {
+        blob,
+        file,
+        start,
+        end,
+        in_point,
+    }
+}
+
 /// The counter's frame showing at `at`, decoded with `studio-media`'s reader
 /// and shown through the registry's ordinary preview path.
 fn reference(previews: &TextureRegistry, at: Rational) -> Frame {
@@ -217,6 +230,21 @@ fn assert_same_picture(shown: &Frame, reference: &Frame) {
     assert!(
         worst <= 2,
         "pixels differ from the reference by up to {worst}"
+    );
+}
+
+/// Checks `shown` is a black frame at `pts`.
+fn assert_black(shown: &Frame, pts: Rational) {
+    assert_eq!(shown.pts, pts);
+    assert_eq!(shown.format, PixelFormat::Rgba8);
+    assert_eq!((shown.width, shown.height), (WIDTH, HEIGHT));
+    assert_eq!(shown.data.len(), (WIDTH * HEIGHT * 4) as usize);
+    assert!(
+        shown
+            .data
+            .chunks_exact(4)
+            .all(|pixel| pixel.iter().copied().eq([0, 0, 0, 255])),
+        "a gap shows black"
     );
 }
 
@@ -460,4 +488,89 @@ fn stopping_as_project_closed_ends_the_session() {
     );
     assert_eq!(session.pause(), Err(PlaybackError::NotRunning));
     assert_eq!(session.seek(frame(1)), Err(PlaybackError::NotRunning));
+}
+
+/// A Timeline plan shows each Clip's media where it sits, black in the gaps,
+/// and the top-most Clip where Clips overlap.
+#[test]
+fn a_timeline_plan_shows_clip_boundaries_and_gaps() {
+    let rig = Rig::new();
+    let mut timeline = plan(frame(10), Rational::ZERO, None, false, true);
+    timeline.clips = vec![
+        counter_clip(Rational::ZERO, frame(4), Rational::ZERO),
+        counter_clip(frame(6), frame(10), frame(8)),
+        counter_clip(frame(2), frame(3), frame(12)),
+    ];
+    let (session, observer) = rig.start(timeline);
+    let stream = session.stream();
+
+    // Clip ends are exclusive: 4/24 is the gap after the first Clip, 5/24
+    // is still gap, 6/24 opens the second Clip, and the short top Clip
+    // hides the first only at 2/24.
+    let expected = [
+        (frame(0), Some(frame(0))),
+        (frame(1), Some(frame(1))),
+        (frame(2), Some(frame(12))),
+        (frame(3), Some(frame(3))),
+        (frame(4), None),
+        (frame(5), None),
+        (frame(6), Some(frame(8))),
+        (frame(7), Some(frame(9))),
+        (frame(9), Some(frame(11))),
+    ];
+    for (at, media) in expected {
+        session.seek(at).unwrap();
+        let shown = wait_frame(&rig.previews, stream, at);
+        assert_eq!(shown.pts, at, "read_back carries the seek time");
+        match media {
+            Some(media) => assert_same_picture(&shown, &reference(&rig.previews, media)),
+            None => assert_black(&shown, at),
+        }
+    }
+
+    stop(
+        session.as_ref(),
+        observer.as_ref(),
+        stream,
+        PlaybackStopReason::Stopped,
+    );
+}
+
+/// Updating a paused session's plan keeps the playhead and shows what the
+/// new plan has at that time.
+#[test]
+fn update_plan_moves_a_paused_session_to_the_new_timeline() {
+    let rig = Rig::new();
+    let (session, observer) = rig.start(plan(frame(10), Rational::ZERO, None, false, true));
+    let stream = session.stream();
+
+    session.seek(frame(4)).unwrap();
+    let shown = wait_frame(&rig.previews, stream, frame(4));
+    assert_same_picture(&shown, &reference(&rig.previews, frame(4)));
+
+    // The Clip now starts two frames into its media: frame 4 of the
+    // Timeline shows the counter's frame 6.
+    let mut shifted = plan(frame(10), Rational::ZERO, None, false, true);
+    shifted.clips = vec![counter_clip(Rational::ZERO, frame(10), frame(2))];
+    session.update_plan(shifted).unwrap();
+
+    let shown = rig.previews.read_back(stream).expect("the updated frame");
+    assert_eq!(shown.pts, frame(4), "the playhead stays where it was");
+    assert_same_picture(&shown, &reference(&rig.previews, frame(6)));
+
+    // Moving the Clip off the playhead leaves a gap: black at the same time.
+    let mut moved = plan(frame(10), Rational::ZERO, None, false, true);
+    moved.clips = vec![counter_clip(frame(5), frame(10), Rational::ZERO)];
+    session.update_plan(moved).unwrap();
+
+    let shown = rig.previews.read_back(stream).expect("the gap frame");
+    assert_eq!(shown.pts, frame(4), "the playhead stays where it was");
+    assert_black(&shown, frame(4));
+
+    stop(
+        session.as_ref(),
+        observer.as_ref(),
+        stream,
+        PlaybackStopReason::Stopped,
+    );
 }
