@@ -339,7 +339,7 @@ fn a_subscription_ends_when_its_playback_stream_stops() {
         other => panic!("expected PlaybackStarted, got {other:?}"),
     };
 
-    // Let pause's initial frame show so the subscription only hears the seek.
+    // Let pause's initial frame show so the subscription hears it first.
     wait_for("playback's initial frame", || {
         root.previews
             .read_back(stream)
@@ -356,6 +356,13 @@ fn a_subscription_ends_when_its_playback_stream_stops() {
             },
         )
         .expect("subscribe to playback frames");
+
+    let initial = subscription
+        .recv_timeout(TIMEOUT)
+        .expect("the already presented frame");
+    assert_eq!(initial.stream, stream);
+    assert_eq!(initial.pts, Rational::ZERO);
+    assert_eq!((initial.width, initial.height), (64, 48));
 
     let target = r(2, 24);
     let encoded = receive_seeked(&root, &subscription, project, stream, target);
@@ -388,6 +395,35 @@ fn a_subscription_ends_when_its_playback_stream_stops() {
         Err(FrameRecvError::Ended)
     );
     assert!(subscription.try_recv().is_none());
+}
+
+#[test]
+fn a_subscription_receives_the_frame_already_presented() {
+    let root = TestRoot::new();
+    let stream = root.previews.open_stream();
+    let frame = detailed_frame(WIDTH, HEIGHT, r(7, 24));
+    root.previews
+        .present(stream, &frame)
+        .expect("present the frame before subscribing");
+
+    let subscription = root
+        .engine
+        .subscribe_frames(
+            stream,
+            FrameOptions {
+                max_size: None,
+                quality: DEFAULT_JPEG_QUALITY,
+            },
+        )
+        .expect("subscribe after present");
+    let encoded = subscription
+        .recv_timeout(TIMEOUT)
+        .expect("receive the existing frame");
+    assert_eq!(encoded.stream, stream);
+    assert_eq!(encoded.pts, frame.pts);
+    assert_eq!((encoded.width, encoded.height), (WIDTH, HEIGHT));
+    probe_jpeg(&encoded.jpeg, WIDTH, HEIGHT);
+    subscription.close();
 }
 
 #[test]

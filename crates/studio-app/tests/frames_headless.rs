@@ -220,6 +220,25 @@ fn a_frame_subscription_streams_jpeg_frames_over_json_rpc() {
         Reply::FramesSubscribed { stream }
     );
 
+    let read_frame = |client: &mut Client| loop {
+        match client.read() {
+            Message::Binary(bytes) => {
+                let encoded = studio_core::decode_frame_message(&bytes)
+                    .expect("the binary message is an encoded frame");
+                assert_eq!(encoded.stream, stream);
+                assert_eq!((encoded.width, encoded.height), (WIDTH, HEIGHT));
+                return encoded;
+            }
+            // Events may still arrive while a Frame encodes.
+            Message::Text(_) => continue,
+            other => panic!("expected a binary frame, got {other:?}"),
+        }
+    };
+
+    // Subscribing after the paused playback already showed frame 0 delivers it.
+    let initial = read_frame(&mut client);
+    assert_eq!(initial.pts, Rational::ZERO);
+
     let frame2 = Rational::new(2, 24).unwrap();
     assert_eq!(
         send(
@@ -233,19 +252,8 @@ fn a_frame_subscription_streams_jpeg_frames_over_json_rpc() {
         Reply::PlaybackSeeked { stream }
     );
 
-    let bytes = loop {
-        match client.read() {
-            Message::Binary(bytes) => break bytes,
-            // Events may still arrive while the seeked Frame encodes.
-            Message::Text(_) => continue,
-            other => panic!("expected a binary frame, got {other:?}"),
-        }
-    };
-    let encoded =
-        studio_core::decode_frame_message(&bytes).expect("the binary message is an encoded frame");
-    assert_eq!(encoded.stream, stream);
+    let encoded = read_frame(&mut client);
     assert_eq!(encoded.pts, frame2);
-    assert_eq!((encoded.width, encoded.height), (WIDTH, HEIGHT));
 
     let dir = tempfile::tempdir().unwrap();
     let jpeg_file = dir.path().join("frame.jpg");
