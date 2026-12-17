@@ -6,6 +6,7 @@
 mod common;
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use common::TestRoot;
 use common::shot::{Shot, yielded};
@@ -105,15 +106,38 @@ fn follow(shot: ShotId) -> ClipSource {
     }
 }
 
+/// Focuses the Timeline and leaves its playback paused at 0, so selecting a
+/// Clip does not start playback that moves the playhead while a test drags.
+fn focus_paused_timeline(ui: &mut UiHarness) {
+    let ruler = ui.rect("Timeline ruler");
+    ui.click_at(pos2(ruler.left() + ZOOM, ruler.center().y));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while ui.harness.state().playback_stream().is_none() {
+        ui.settle();
+        assert!(
+            Instant::now() < deadline,
+            "the Timeline playback never started"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    ui.harness.key_press(egui::Key::Space);
+    ui.settle();
+    ui.harness.key_press(egui::Key::Home);
+    ui.settle();
+    assert!(ui.has("Playhead 00:00:00:00"));
+}
+
 /// A project whose one Track holds Clip 1 from 0 and Clip 2 from 2 s, each
 /// half a second long.
 fn two_clips<'a>() -> UiHarness<'a> {
-    open_project(|root, project| {
+    let mut ui = open_project(|root, project| {
         let shot = shot_with_take(root, project, "Lighthouse");
         let track = add_track(root, project);
         place(root, project, track, shot.shot, r(0, 1));
         place(root, project, track, shot.shot, r(2, 1));
-    })
+    });
+    focus_paused_timeline(&mut ui);
+    ui
 }
 
 fn timeline(ui: &UiHarness) -> Timeline {

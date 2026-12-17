@@ -99,15 +99,21 @@ fn encode_stream(
         if publisher.is_closed() {
             break;
         }
-        let generation = notifier.generation();
-        if generation == seen {
+        let before = notifier.generation();
+        if before == seen {
             notifier.wait(seen, POLL);
             continue;
         }
-        seen = generation;
         let Some(frame) = previews.read_back(stream) else {
             continue;
         };
+        // Only encode a snapshot whose generation did not move while it was
+        // read; otherwise the same snapshot could be encoded twice or a newer
+        // Frame skipped.
+        if notifier.generation() != before {
+            continue;
+        }
+        seen = before;
         if publisher.is_closed() {
             break;
         }

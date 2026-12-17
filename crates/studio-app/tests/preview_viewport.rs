@@ -16,7 +16,9 @@ use common::shot::Shot;
 use common::ui::UiHarness;
 use egui::Shape;
 use studio_core::api::{Command, Reply};
-use studio_core::{FrameRequest, MediaReader, MediaSpec, PixelFormat, ProjectId, ShotId, Take};
+use studio_core::{
+    FrameRequest, MediaReader, MediaSpec, PixelFormat, ProjectId, ShotId, Take, TakeId,
+};
 use studio_media::{Decoding, Reader};
 use studio_ml::test_provider::{Stamp, read_stamp};
 
@@ -85,6 +87,63 @@ impl Scene {
                 return stream;
             }
             assert!(Instant::now() < deadline, "the viewport never showed one");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Waits for the Run to finish and select a Take other than `previous`,
+    /// returning the new selected Take's id.
+    fn wait_new_take(&mut self, previous: Option<TakeId>) -> TakeId {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Reply::Takes { selected, .. } = self
+                .ui
+                .root
+                .send(Command::ListTakes {
+                    project: self.project,
+                    shot: self.shot,
+                })
+                .expect("list takes")
+                && selected.is_some()
+                && selected != previous
+            {
+                return selected.expect("a new Take is selected");
+            }
+            self.ui.settle();
+            assert!(Instant::now() < deadline, "the Run never selected a Take");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Lets a Run's auto playback register its ring and stops it, then waits
+    /// until no more stream registrations arrive for longer than a Take can
+    /// play, so drawing more frames cannot race an asynchronous registration.
+    fn settle_playback(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut last = self.ui.harness.state().texture_registrations();
+        let mut quiet_since = Instant::now();
+        loop {
+            self.ui.settle();
+            self.ui.harness.run_ok();
+            if let Some(stream) = self.ui.harness.state().playback_stream() {
+                // Already-ended playback returns PlaybackNotRunning; either
+                // way no later stream should register after it is stopped.
+                let _ = self.ui.root.send(Command::StopPlayback {
+                    project: self.project,
+                    stream,
+                });
+            }
+            let registrations = self.ui.harness.state().texture_registrations();
+            if registrations != last {
+                last = registrations;
+                quiet_since = Instant::now();
+            } else if quiet_since.elapsed() >= Duration::from_millis(700) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the Run's streams never stopped registering"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -206,10 +265,11 @@ fn each_ring_texture_is_registered_with_egui_once_however_often_it_runs() {
 
     scene.run();
     let first = scene.until_previewed();
+    let first_take = scene.wait_new_take(None);
     // A Run may show its Preview and also auto-start playback on a stream
-    // of its own; let either register its ring of three before checking
+    // of its own; let both register their rings of three before checking
     // that drawing more frames does not register anything again.
-    scene.ui.settle();
+    scene.settle_playback();
     for _ in 0..5 {
         scene.ui.harness.run_ok();
     }
@@ -262,9 +322,10 @@ fn each_ring_texture_is_registered_with_egui_once_however_often_it_runs() {
         assert!(Instant::now() < deadline, "no new Preview");
         std::thread::sleep(Duration::from_millis(5));
     }
+    scene.wait_new_take(Some(first_take));
     // Let the new Preview and any playback stream the Run starts register
     // their rings, then check that no further frame registers anything.
-    scene.ui.settle();
+    scene.settle_playback();
     for _ in 0..5 {
         scene.ui.harness.run_ok();
     }
