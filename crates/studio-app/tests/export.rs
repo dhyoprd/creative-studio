@@ -14,8 +14,8 @@ use common::shot::{Shot, yielded};
 use studio_core::api::{Command, ConnectionCommand, Event, ExportOutcome, Reply, Request};
 use studio_core::{
     ClipId, ClipSource, Error, ExportCodec, ExportId, ExportRecord, ExportSettings, Format,
-    FrameRequest, MediaReader, MediaSpec, PixelFormat, ProjectId, Rational, ShotId, TakeId,
-    TimeRange, TrackId, TrackKind, VideoSpec,
+    FrameRequest, MediaReader, MediaSpec, ParamValue, PixelFormat, ProjectId, Rational, ShotId,
+    TakeId, TimeRange, TrackId, TrackKind, VideoSpec,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::test_provider::{Stamp, read_stamp};
@@ -349,7 +349,7 @@ fn a_clip_shows_its_shots_selected_take_as_it_is_when_exported() {
 }
 
 #[test]
-fn a_clip_longer_than_its_take_holds_the_last_frame() {
+fn a_clip_longer_than_its_take_is_black_past_the_takes_end() {
     let root = TestRoot::new();
     let project = create(&root);
     let (shot, seed) = shot_with_take(&root, project);
@@ -363,11 +363,48 @@ fn a_clip_longer_than_its_take_holds_the_last_frame() {
         (r(10, 24), r(14, 24)),
     );
 
-    let path = output(&root, "held.webm");
+    let path = output(&root, "tail.webm");
     export_to_end(&root, project, ExportCodec::Vp9, &path);
 
-    let expected = [10, 11, 11, 11].map(|frame| stamp(seed, frame));
+    let expected = [stamp(seed, 10), stamp(seed, 11), None, None];
     assert_eq!(decode(&path).1, expected);
+}
+
+#[test]
+fn selecting_a_shorter_take_leaves_a_gap_and_the_clips_points_as_they_were() {
+    let root = TestRoot::new();
+    let project = create(&root);
+    let (below, below_seed) = shot_with_take(&root, project);
+    let (above, _) = shot_with_take(&root, project);
+    let bottom = add_track(&root, project);
+    let top = add_track(&root, project);
+    let span = (r(0, 1), r(12, 24));
+    place(&root, project, bottom, below.shot, r(0, 1), span);
+    let clip = place(&root, project, top, above.shot, r(0, 1), span);
+    // A new Take a quarter of a second long: 6 frames.
+    root.apply(Command::SetParam {
+        project,
+        shot: above.shot,
+        node: above.video,
+        name: "duration".to_owned(),
+        value: Some(ParamValue::Rational(r(1, 4))),
+    })
+    .unwrap();
+    let (_, events) = above.run_to_end();
+    let short = seed_of(&root, &above, yielded(&events));
+
+    let path = output(&root, "shorter.webm");
+    export_to_end(&root, project, ExportCodec::Vp9, &path);
+
+    // The Track below shows through the gap.
+    let expected: Vec<_> = (0..6)
+        .map(|frame| stamp(short, frame))
+        .chain((6..12).map(|frame| stamp(below_seed, frame)))
+        .collect();
+    assert_eq!(decode(&path).1, expected);
+    let timeline = root.snapshot(project).project.timeline;
+    let (_, stored) = timeline.clip(clip).unwrap();
+    assert_eq!((stored.in_point, stored.out_point), span);
 }
 
 fn range(start: Rational, end: Rational) -> Option<TimeRange> {

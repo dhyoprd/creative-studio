@@ -15,6 +15,8 @@ mod recent;
 mod runs;
 mod selection;
 mod storyboard;
+mod timecode;
+mod timeline;
 mod viewport;
 mod workspace;
 

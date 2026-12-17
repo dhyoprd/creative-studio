@@ -12,7 +12,8 @@ use egui::{Key, KeyboardShortcut, Modifiers, RichText, TextStyle};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, UiResponse};
 use studio_core::api::{Command, Event, Reply, Request};
 use studio_core::{
-    Capability, Engine, Error, FrameStreamId, NodeTypeDescriptor, ProjectId, Revision, ShotId,
+    Capability, ClipId, Engine, Error, FrameStreamId, NodeTypeDescriptor, Project, ProjectId,
+    Revision, ShotId,
 };
 use studio_render::TextureRegistry;
 
@@ -31,6 +32,7 @@ use crate::recent::RecentProjects;
 use crate::runs::Runs;
 use crate::selection::Selection;
 use crate::storyboard::{Edit, StoryboardPanel};
+use crate::timeline::{self, TimelinePanel};
 use crate::viewport::{Previews, Viewport};
 
 /// How long closing the window waits for the engine to say it is done.
@@ -58,6 +60,7 @@ struct Open {
     storyboard: StoryboardPanel,
     node_graph: NodeGraphPanel,
     inspector: InspectorPanel,
+    timeline: TimelinePanel,
     /// What compile last said of the selected Shot's graph.
     compiled: Option<Compiled>,
     /// The Shot and revision compile was last asked about, so that it is
@@ -90,6 +93,8 @@ enum Intent {
     /// A Run of a Shot, or of some of its Nodes, or the cancel of the one
     /// under way.
     Run(ShotId, RunAction),
+    /// Changes to the Timeline, made by one gesture.
+    Timeline(Vec<timeline::Edit>),
     Select(Selection),
     /// Something the user tried that never needed to reach the engine.
     Refused(String),
@@ -296,6 +301,7 @@ impl Workspace {
                     storyboard: StoryboardPanel::default(),
                     node_graph: NodeGraphPanel::default(),
                     inspector: InspectorPanel::default(),
+                    timeline: TimelinePanel::default(),
                     compiled: None,
                     compile_asked: None,
                     previews: Previews::default(),
@@ -324,6 +330,16 @@ impl Workspace {
             Ok(Reply::Endpoints { endpoints }) => {
                 if let Command::ListEndpoints { capability } = request.command {
                     self.endpoints.insert(capability, endpoints);
+                }
+            }
+            Ok(Reply::TimelineSeeded {
+                placed, skipped, ..
+            }) => {
+                if let Some(open) = &self.open
+                    && let Command::SeedTimeline { project, .. } = request.command
+                    && project == open.projection.project_id()
+                {
+                    self.notice = seeded(open.projection.project(), &placed, &skipped);
                 }
             }
             Ok(Reply::Compiled { dag }) => {
@@ -441,6 +457,11 @@ impl Workspace {
                     .map(|edit| move |project| edit.command(project, shot)),
             ),
             Intent::Run(shot, action) => self.run(shot, action),
+            Intent::Timeline(edits) => self.edits(
+                edits
+                    .into_iter()
+                    .map(|edit| move |project| edit.command(project)),
+            ),
             Intent::Select(selection) => self.selection = selection,
             Intent::Refused(reason) => self.notice = Some(reason),
         }
@@ -610,7 +631,8 @@ impl Workspace {
         });
     }
 
-    /// Undo and redo from the keyboard, unless a text box is taking keys.
+    /// Undo, redo and delete from the keyboard, unless a text box is taking
+    /// keys.
     fn shortcuts(&self, ctx: &egui::Context, intents: &mut Vec<Intent>) {
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -620,6 +642,13 @@ impl Workspace {
                 intents.push(Intent::Redo);
             } else if input.consume_shortcut(&UNDO) {
                 intents.push(Intent::Undo);
+            }
+            // Deleting Nodes is the Node Graph's own, over its canvas.
+            if let Selection::Clip(clip) = self.selection
+                && (input.consume_key(Modifiers::NONE, Key::Delete)
+                    || input.consume_key(Modifiers::NONE, Key::Backspace))
+            {
+                intents.push(Intent::Timeline(vec![timeline::Edit::Remove(clip)]));
             }
         });
     }
@@ -711,6 +740,33 @@ impl eframe::App for Workspace {
     }
 }
 
+/// What to tell of a seed that didn't place every Shot it might have. One
+/// that did needs no telling: its Clips are there to see.
+fn seeded(project: Option<&Project>, placed: &[ClipId], skipped: &[ShotId]) -> Option<String> {
+    if skipped.is_empty() {
+        return placed
+            .is_empty()
+            .then(|| "Nothing to seed: no Shot in a Scene is waiting to be placed.".to_owned());
+    }
+    let names: Vec<String> = skipped
+        .iter()
+        .map(|&shot| {
+            project
+                .and_then(|project| project.storyboard.shot(shot))
+                .map_or_else(|| format!("Shot {shot}"), |shot| format!("“{}”", shot.name))
+        })
+        .collect();
+    let lead = if placed.is_empty() {
+        "Nothing was seeded"
+    } else {
+        "Seeded the Timeline"
+    };
+    Some(format!(
+        "{lead}. Skipped, with no Take yet: {}.",
+        names.join(", ")
+    ))
+}
+
 /// The open project `request` was about, if it is still the one open: an
 /// answer that arrives after another project was opened is about nothing the
 /// window shows, and Shot ids repeat from one project to the next.
@@ -760,6 +816,13 @@ fn action_name(command: &Command) -> &'static str {
         Command::Undo { .. } => "Undo",
         Command::Redo { .. } => "Redo",
         Command::Snapshot { .. } => "Loading the project",
+        Command::AddTrack { .. } => "Adding the Track",
+        Command::PlaceClip { .. } => "Placing the Clip",
+        Command::MoveClip { .. } => "Moving the Clip",
+        Command::TrimClip { .. } => "Trimming the Clip",
+        Command::RemoveClip { .. } => "Removing the Clip",
+        Command::PinClip { .. } => "Pinning the Clip",
+        Command::SeedTimeline { .. } => "Seeding the Timeline",
         _ => "The request",
     }
 }
@@ -839,7 +902,21 @@ impl Behavior<Panel> for Panels<'_> {
                     {
                         self.intents.push(Intent::Inspect(shot, outcome.edits));
                     }
+                    if !outcome.timeline.is_empty() {
+                        self.intents.push(Intent::Timeline(outcome.timeline));
+                    }
                     self.intents.extend(outcome.refused.map(Intent::Refused));
+                } else {
+                    ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
+                }
+            }
+            (Panel::Timeline, Some(open)) => {
+                if let Some(project) = open.projection.project() {
+                    let outcome = open.timeline.show(ui, project, self.selection);
+                    if !outcome.edits.is_empty() {
+                        self.intents.push(Intent::Timeline(outcome.edits));
+                    }
+                    self.intents.extend(outcome.select.map(Intent::Select));
                 } else {
                     ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
                 }

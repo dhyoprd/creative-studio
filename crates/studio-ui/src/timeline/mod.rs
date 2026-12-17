@@ -1,0 +1,534 @@
+//! The Timeline panel: the Tracks and their Clips on a ruler of timecode,
+//! with a playhead, zoom and scroll. It draws a [`Project`] and hands back
+//! what the user asked for as [`Edit`]s, one for each gesture, when the
+//! gesture ends; it sends nothing itself. A refused edit therefore needs no
+//! undoing here: the Clip is drawn where the project has it.
+
+mod draw;
+mod gesture;
+mod snap;
+
+pub(crate) use draw::source_name;
+
+use egui::containers::scroll_area::{DragScroll, ScrollSource};
+use egui::{CursorIcon, Id, Rect, Response, Sense, Ui, WidgetInfo, pos2, vec2};
+use studio_core::api::Command;
+use studio_core::{
+    Clip, ClipId, ClipSource, Project, ProjectId, Rational, TakeId, TrackId, TrackKind,
+};
+
+use self::draw::{HANDLE, HEADER, LANE, REACH, RULER, Scale};
+use self::gesture::{Drag, Grip, Pointer};
+use crate::selection::Selection;
+use crate::{Panel, assets, storyboard, timecode};
+
+/// A change the user made to the Timeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Edit {
+    Seed,
+    AddTrack,
+    /// Places all of a source on a Track.
+    Place {
+        track: TrackId,
+        source: ClipSource,
+        start: Rational,
+        out_point: Rational,
+    },
+    Move {
+        clip: ClipId,
+        track: Option<TrackId>,
+        start: Rational,
+    },
+    Trim {
+        clip: ClipId,
+        in_point: Rational,
+        out_point: Rational,
+    },
+    Remove(ClipId),
+    /// Pins the Clip to a Take, or without one lets it follow again.
+    Pin {
+        clip: ClipId,
+        take: Option<TakeId>,
+    },
+}
+
+impl Edit {
+    /// The API command that makes this change to `project`.
+    pub(crate) fn command(self, project: ProjectId) -> Command {
+        match self {
+            Edit::Seed => Command::SeedTimeline {
+                project,
+                track: None,
+            },
+            Edit::AddTrack => Command::AddTrack {
+                project,
+                kind: TrackKind::Video,
+            },
+            Edit::Place {
+                track,
+                source,
+                start,
+                out_point,
+            } => Command::PlaceClip {
+                project,
+                track,
+                source,
+                start,
+                in_point: Rational::ZERO,
+                out_point,
+            },
+            Edit::Move { clip, track, start } => Command::MoveClip {
+                project,
+                clip,
+                track,
+                start,
+            },
+            Edit::Trim {
+                clip,
+                in_point,
+                out_point,
+            } => Command::TrimClip {
+                project,
+                clip,
+                in_point,
+                out_point,
+            },
+            Edit::Remove(clip) => Command::RemoveClip { project, clip },
+            Edit::Pin { clip, take } => Command::PinClip {
+                project,
+                clip,
+                take,
+            },
+        }
+    }
+}
+
+/// What one frame of the panel asks for.
+#[derive(Debug, Default)]
+pub(crate) struct Outcome {
+    pub(crate) edits: Vec<Edit>,
+    pub(crate) select: Option<Selection>,
+}
+
+/// How far zoomed, in points per second, and how fast.
+const ZOOM: f32 = 96.0;
+const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 2.0..=2400.0;
+const ZOOM_STEP: f32 = 1.5;
+/// Room left after the last Clip to move or drop into, in seconds.
+const SPARE_SECONDS: f32 = 10.0;
+
+/// The panel's own state: how it is looked at and what is under way, never
+/// project data.
+#[derive(Debug)]
+pub(crate) struct TimelinePanel {
+    playhead: Rational,
+    pixels_per_second: f32,
+    /// How far it is scrolled, as last drawn.
+    offset: f32,
+    /// How wide the lanes' view is, as last drawn.
+    width: f32,
+    /// Where to scroll to on the next frame, after a zoom.
+    scroll_to: Option<f32>,
+    drag: Option<Drag>,
+}
+
+impl Default for TimelinePanel {
+    fn default() -> TimelinePanel {
+        TimelinePanel {
+            playhead: Rational::ZERO,
+            pixels_per_second: ZOOM,
+            offset: 0.0,
+            width: 0.0,
+            scroll_to: None,
+            drag: None,
+        }
+    }
+}
+
+/// What the lanes and their Clips are drawn from this frame.
+#[derive(Clone, Copy)]
+struct Drawn<'a> {
+    project: &'a Project,
+    selection: Selection,
+    scale: Scale,
+}
+
+/// One lane as drawn this frame.
+#[derive(Debug, Clone, Copy)]
+struct Lane {
+    track: TrackId,
+    area: Rect,
+}
+
+impl TimelinePanel {
+    /// Draws the panel for `project`, in which `selection` is selected.
+    pub(crate) fn show(&mut self, ui: &mut Ui, project: &Project, selection: Selection) -> Outcome {
+        let mut out = Outcome::default();
+        let panel = ui.max_rect();
+        self.toolbar(ui, project, selection, &mut out);
+        ui.separator();
+        if project.timeline.tracks.is_empty() {
+            self.drag = None;
+            ui.vertical_centered(|ui| {
+                ui.add_space(12.0);
+                ui.heading(Panel::Timeline.empty_heading());
+                ui.weak("Seed the Timeline from the Storyboard, or add a Track");
+            });
+            return out;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("timeline tracks")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    names(ui, project);
+                    self.lanes(ui, project, selection, panel, &mut out);
+                });
+            });
+        out
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui, project: &Project, selection: Selection, out: &mut Outcome) {
+        ui.horizontal(|ui| {
+            if ui.button("Seed Timeline").clicked() {
+                out.edits.push(Edit::Seed);
+            }
+            if ui.button("Add Track").clicked() {
+                out.edits.push(Edit::AddTrack);
+            }
+            ui.separator();
+            if ui.button("Zoom out").clicked() {
+                self.zoom(1.0 / ZOOM_STEP, self.playhead_in_view());
+            }
+            if ui.button("Zoom in").clicked() {
+                self.zoom(ZOOM_STEP, self.playhead_in_view());
+            }
+            ui.separator();
+            if let Some(clip) = selection.clip_in(project) {
+                pin_button(ui, project, clip, out);
+                if ui.button("Remove Clip").clicked() {
+                    out.edits.push(Edit::Remove(clip.id));
+                }
+                ui.separator();
+            }
+            let at = timecode::format(self.playhead, project.edit_rate);
+            let shown = ui.monospace(&at);
+            shown.widget_info(|| {
+                WidgetInfo::labeled(egui::Role::Label, true, format!("Playhead {at}"))
+            });
+        });
+    }
+
+    /// Zooms by `factor`, keeping what is `from_left` points into the lanes
+    /// where it is.
+    fn zoom(&mut self, factor: f32, from_left: f32) {
+        let before = self.pixels_per_second;
+        let after = (before * factor).clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
+        let held = (self.offset + from_left) / before;
+        self.scroll_to = Some((held * after - from_left).max(0.0));
+        self.pixels_per_second = after;
+    }
+
+    /// How far into the view the playhead is, or 0 if it is out of it.
+    fn playhead_in_view(&self) -> f32 {
+        let at = snap::seconds(self.playhead) as f32 * self.pixels_per_second - self.offset;
+        if (0.0..=self.width).contains(&at) {
+            at
+        } else {
+            0.0
+        }
+    }
+
+    /// The ruler and the lanes, scrolled together.
+    fn lanes(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        selection: Selection,
+        panel: Rect,
+        out: &mut Outcome,
+    ) {
+        let tracks = &project.timeline.tracks;
+        let last = tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .filter_map(Clip::end)
+            .max()
+            .unwrap_or(Rational::ZERO);
+        let needed = (snap::seconds(last) as f32 + SPARE_SECONDS) * self.pixels_per_second;
+        let mut scroll = egui::ScrollArea::horizontal()
+            .id_salt("timeline lanes")
+            .auto_shrink(false)
+            // Dragging moves Clips, not the view.
+            .scroll_source(ScrollSource {
+                drag: DragScroll::Never,
+                ..ScrollSource::ALL
+            });
+        if let Some(offset) = self.scroll_to.take() {
+            scroll = scroll.horizontal_scroll_offset(offset);
+        }
+        let shown = scroll.show(ui, |ui| {
+            let size = vec2(
+                needed.max(ui.available_width()),
+                RULER + LANE * tracks.len() as f32,
+            );
+            let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+            let scale = Scale {
+                left: area.left(),
+                pixels_per_second: self.pixels_per_second,
+            };
+            let drawn = Drawn {
+                project,
+                selection,
+                scale,
+            };
+            self.ruler(ui, drawn, area);
+            // The later Track shows on top, so it is drawn on top.
+            let lanes: Vec<Lane> = tracks
+                .iter()
+                .rev()
+                .enumerate()
+                .map(|(row, track)| {
+                    let top = area.top() + RULER + LANE * row as f32;
+                    Lane {
+                        track: track.id,
+                        area: Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), LANE)),
+                    }
+                })
+                .collect();
+            for lane in &lanes {
+                self.lane(ui, drawn, *lane, out);
+            }
+            for lane in &lanes {
+                let Some(track) = tracks.iter().find(|t| t.id == lane.track) else {
+                    continue;
+                };
+                for clip in &track.clips {
+                    self.clip(ui, drawn, clip, *lane, out);
+                }
+            }
+            self.dragging(ui, drawn, &lanes, panel, out);
+            draw::playhead(ui, scale.x(self.playhead), area.top(), area.bottom());
+        });
+        self.offset = shown.state.clamped_offset().x;
+        self.width = shown.inner_rect.width();
+        // Pinched, or scrolled with the zoom key held, over the lanes.
+        if let Some(pointer) = ui.input(|i| i.pointer.hover_pos())
+            && shown.inner_rect.contains(pointer)
+        {
+            let factor = ui.input(|i| i.zoom_delta());
+            if factor != 1.0 {
+                self.zoom(factor, pointer.x - shown.inner_rect.left());
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
+    /// The ruler: a click or a drag on it puts the playhead there.
+    fn ruler(&mut self, ui: &mut Ui, drawn: Drawn<'_>, area: Rect) {
+        let Drawn { project, scale, .. } = drawn;
+        let ruler = Rect::from_min_size(area.min, vec2(area.width(), RULER));
+        let response = ui.interact(ruler, ui.scope_id().with("ruler"), Sense::click_and_drag());
+        response.widget_info(|| WidgetInfo::labeled(egui::Role::Slider, true, "Timeline ruler"));
+        self.seek(&response, drawn);
+        draw::ruler(ui, ruler, scale, project.edit_rate);
+    }
+
+    fn seek(&mut self, response: &Response, drawn: Drawn<'_>) {
+        let Drawn { project, scale, .. } = drawn;
+        if (response.clicked() || response.dragged())
+            && let Some(pointer) = response.interact_pointer_pos()
+            && let Some(time) = snap::frame(scale.at(pointer.x), project.edit_rate)
+        {
+            self.playhead = time.max(Rational::ZERO);
+        }
+    }
+
+    /// An empty lane: a click moves the playhead, and a Shot or an Asset let
+    /// go over it is placed there.
+    fn lane(&mut self, ui: &mut Ui, drawn: Drawn<'_>, lane: Lane, out: &mut Outcome) {
+        let Drawn { project, scale, .. } = drawn;
+        let response = ui.interact(lane.area, lane_id(ui, lane.track), Sense::click());
+        let name = format!("Lane of {}", track_name(project, lane.track));
+        response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
+        self.seek(&response, drawn);
+        ui.painter().rect_stroke(
+            lane.area,
+            0.0,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        let seen = lane.area.intersect(ui.clip_rect());
+        let dropped = storyboard::drop_target(ui, seen)
+            .map(|shot| ClipSource::Shot {
+                shot,
+                pinned_take: None,
+            })
+            .or_else(|| assets::drop_target(ui, seen).map(|asset| ClipSource::Asset { asset }));
+        if let Some(source) = dropped
+            && let Some(at) = ui.input(|i| i.pointer.latest_pos())
+        {
+            let pointer = self.pointer(scale, at.x, Some(lane.track));
+            out.edits
+                .extend(gesture::place(project, lane.track, source, pointer));
+        }
+    }
+
+    fn pointer(&self, scale: Scale, x: f32, lane: Option<TrackId>) -> Pointer {
+        Pointer {
+            at: scale.at(x),
+            lane,
+            playhead: self.playhead,
+            reach: f64::from(REACH / scale.pixels_per_second),
+        }
+    }
+
+    /// One Clip: a click selects it, and dragging it or an edge of it starts
+    /// a gesture.
+    fn clip(&mut self, ui: &mut Ui, drawn: Drawn<'_>, clip: &Clip, lane: Lane, out: &mut Outcome) {
+        let Drawn {
+            project,
+            selection,
+            scale,
+        } = drawn;
+        let rect = scale.clip(clip, lane.area.top());
+        // Narrow Clips keep a middle to be moved by.
+        let handle = HANDLE.min(rect.width() / 3.0);
+        let grip_at = |x: f32| {
+            if x <= rect.left() + handle {
+                Grip::Head
+            } else if x >= rect.right() - handle {
+                Grip::Tail
+            } else {
+                Grip::Body
+            }
+        };
+        let id = lane_id(ui, lane.track).with(clip.id);
+        let response = ui.interact(rect, id, Sense::click_and_drag());
+        let caption = draw::caption(project, clip);
+        let label = draw::label(clip, &caption, project.edit_rate);
+        let selected = selection == Selection::Clip(clip.id);
+        response.widget_info(|| {
+            WidgetInfo::selected(egui::Role::Button, true, selected, label.clone())
+        });
+        if response.clicked() || response.drag_started() {
+            out.select = Some(Selection::Clip(clip.id));
+        }
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && let Some(press) = ui.input(|i| i.pointer.press_origin())
+        {
+            self.drag = Some(Drag {
+                clip: clip.id,
+                grip: grip_at(press.x),
+                grabbed: scale.at(press.x),
+            });
+        }
+        if let Some(pointer) = response.hover_pos() {
+            ui.ctx().set_cursor_icon(match grip_at(pointer.x) {
+                Grip::Body => CursorIcon::Grab,
+                Grip::Head | Grip::Tail => CursorIcon::ResizeHorizontal,
+            });
+        }
+        draw::clip(ui, rect, scale, &caption, selected);
+    }
+
+    /// Follows the drag under way: draws where it would leave the Clip, and
+    /// on release asks for that. Outside `panel` it would leave it as it is.
+    fn dragging(
+        &mut self,
+        ui: &mut Ui,
+        drawn: Drawn<'_>,
+        lanes: &[Lane],
+        panel: Rect,
+        out: &mut Outcome,
+    ) {
+        let Drawn { project, scale, .. } = drawn;
+        let Some(drag) = self.drag else { return };
+        let (released, down, at) = ui.input(|i| {
+            (
+                i.pointer.primary_released(),
+                i.pointer.primary_down(),
+                i.pointer.latest_pos(),
+            )
+        });
+        // Let go elsewhere, such as with the panel hidden: nothing happens.
+        if !(released || down) {
+            self.drag = None;
+            return;
+        }
+        let Some(at) = at.filter(|&at| panel.contains(at)) else {
+            if released {
+                self.drag = None;
+            }
+            return;
+        };
+        let lane = lanes
+            .iter()
+            .find(|lane| lane.area.y_range().contains(at.y))
+            .map(|lane| lane.track);
+        let planned = drag.plan(project, self.pointer(scale, at.x, lane));
+        if released {
+            self.drag = None;
+            out.edits
+                .extend(planned.and_then(|planned| planned.edit(drag.grip, project)));
+        } else if let Some(planned) = planned
+            && let Some(lane) = lanes.iter().find(|lane| lane.track == planned.track)
+        {
+            let rect = scale.clip(&planned.clip, lane.area.top());
+            draw::ghost(ui, rect, planned.edge.map(|edge| scale.x(edge)));
+        }
+    }
+}
+
+fn lane_id(ui: &Ui, track: TrackId) -> Id {
+    ui.scope_id().with(("lane", track))
+}
+
+/// What a Track is called: its kind, numbered among those of that kind from
+/// the bottom one up.
+fn track_name(project: &Project, track: TrackId) -> String {
+    let tracks = &project.timeline.tracks;
+    let Some(at) = tracks.iter().position(|t| t.id == track) else {
+        return format!("Track {track}");
+    };
+    let kind = tracks[at].kind;
+    let number = tracks[..=at].iter().filter(|t| t.kind == kind).count();
+    match kind {
+        TrackKind::Video => format!("Video {number}"),
+    }
+}
+
+/// The column naming the Tracks, which doesn't scroll sideways.
+fn names(ui: &mut Ui, project: &Project) {
+    let tracks = &project.timeline.tracks;
+    let size = vec2(HEADER, RULER + LANE * tracks.len() as f32);
+    let (area, _) = ui.allocate_exact_size(size, Sense::hover());
+    for (row, track) in tracks.iter().rev().enumerate() {
+        let top = area.top() + RULER + LANE * row as f32;
+        let cell = Rect::from_min_size(pos2(area.left(), top), vec2(HEADER, LANE));
+        ui.put(cell, egui::Label::new(track_name(project, track.id)));
+    }
+}
+
+/// Pins a Shot's Clip to the Take it shows now, or lets a pinned one follow.
+fn pin_button(ui: &mut Ui, project: &Project, clip: &Clip, out: &mut Outcome) {
+    let ClipSource::Shot { shot, pinned_take } = clip.source else {
+        return;
+    };
+    let pin = |take| Edit::Pin {
+        clip: clip.id,
+        take,
+    };
+    if pinned_take.is_some() {
+        if ui.button("Unpin Clip").clicked() {
+            out.edits.push(pin(None));
+        }
+    } else {
+        let showing = project.storyboard.shot(shot).and_then(|s| s.selected_take);
+        let button = ui.add_enabled(showing.is_some(), egui::Button::new("Pin Clip"));
+        if button.clicked() {
+            out.edits.push(pin(showing));
+        }
+    }
+}

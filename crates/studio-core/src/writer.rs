@@ -13,7 +13,7 @@ use crate::blobs::BlobStore;
 use crate::bundle::Bundle;
 use crate::cache::MemoryCache;
 use crate::compile::compile;
-use crate::edit::{Change, Edit, NewId};
+use crate::edit::{Change, Edit, Report};
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::export::{Export, ExportPlan, ExportRecord, ExportSettings, destination};
@@ -334,7 +334,7 @@ impl Writer {
             media,
         })?;
         match added {
-            (_, Some(NewId::Take(take))) => Ok(take),
+            (_, Some(Report::Take(take))) => Ok(take),
             _ => Err(Error::Internal {
                 message: "adding a Take handed out no Take id".to_owned(),
             }),
@@ -388,30 +388,42 @@ impl Writer {
         }
     }
 
-    /// Applies a client's change and records its inverse for undo.
+    /// Applies a client's change and records its inverse for undo. A change
+    /// that turns out to change nothing leaves the revision and the undo and
+    /// redo history as they were.
     fn change(&mut self, change: Change) -> Result<Reply, Error> {
-        let (inverse, new_id) = self.apply(change)?;
-        self.history.record(inverse);
+        let (inverse, report) = self.apply(change)?;
+        if !inverse.changes_nothing() {
+            self.history.record(inverse);
+        }
         let revision = self.revision;
-        Ok(match new_id {
+        Ok(match report {
             None => Reply::Applied { revision },
-            Some(NewId::Scene(scene)) => Reply::SceneCreated { revision, scene },
-            Some(NewId::Shot(shot)) => Reply::ShotCreated { revision, shot },
-            Some(NewId::Node(node)) => Reply::NodeAdded { revision, node },
-            Some(NewId::Asset(asset)) => Reply::AssetImported { revision, asset },
-            Some(NewId::Track(track)) => Reply::TrackAdded { revision, track },
-            Some(NewId::Clip(clip)) => Reply::ClipPlaced { revision, clip },
-            Some(NewId::Take(_)) => Reply::Applied { revision },
+            Some(Report::Scene(scene)) => Reply::SceneCreated { revision, scene },
+            Some(Report::Shot(shot)) => Reply::ShotCreated { revision, shot },
+            Some(Report::Node(node)) => Reply::NodeAdded { revision, node },
+            Some(Report::Asset(asset)) => Reply::AssetImported { revision, asset },
+            Some(Report::Track(track)) => Reply::TrackAdded { revision, track },
+            Some(Report::Clip(clip)) => Reply::ClipPlaced { revision, clip },
+            Some(Report::Take(_)) => Reply::Applied { revision },
+            Some(Report::Seeded { placed, skipped }) => Reply::TimelineSeeded {
+                revision,
+                placed,
+                skipped,
+            },
         })
     }
 
     /// Applies `change`, returning the edit that reverts it and any id it
     /// handed out.
-    fn apply(&mut self, change: Change) -> Result<(Edit, Option<NewId>), Error> {
+    fn apply(&mut self, change: Change) -> Result<(Edit, Option<Report>), Error> {
         let what = change.mutation();
         let mut next = self.state.clone();
-        let (edit, new_id) = change.into_edit(&mut next)?;
-        Ok((self.commit(next, edit, what)?, new_id))
+        let (edit, report) = change.into_edit(&mut next)?;
+        if edit.changes_nothing() {
+            return Ok((edit, report));
+        }
+        Ok((self.commit(next, edit, what)?, report))
     }
 
     /// Undoes or redoes one mutation, moving it to the opposite stack. If it

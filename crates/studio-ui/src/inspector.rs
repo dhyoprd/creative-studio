@@ -16,10 +16,12 @@ use studio_core::{
     NodeTypeDescriptor, ParamKind, ParamValue, Project, ProjectId, Rational, Shot, ShotId, TakeId,
 };
 
-use crate::Panel;
 use crate::compiled::dollars;
 use crate::node_graph::type_title;
 use crate::selection::Selection;
+use crate::{Panel, timeline};
+
+mod clip;
 
 /// A change the user made to the selected Node, or to the Shot's selected
 /// Take.
@@ -86,6 +88,8 @@ impl Edit {
 #[derive(Debug, Default)]
 pub(crate) struct Outcome {
     pub(crate) edits: Vec<Edit>,
+    /// Changes to the selected Clip, which the Timeline shows too.
+    pub(crate) timeline: Vec<timeline::Edit>,
     /// Why something the user typed was refused before it was ever sent.
     pub(crate) refused: Option<String>,
 }
@@ -151,6 +155,7 @@ impl InspectorPanel {
         endpoints: &Endpoints,
     ) -> Outcome {
         let mut out = Outcome::default();
+        let clip = selection.clip_in(project);
         let shot = selection
             .shot()
             .and_then(|shot| project.storyboard.shot(shot));
@@ -167,9 +172,15 @@ impl InspectorPanel {
                     takes(ui, shot, &mut out);
                 });
             }
-            None => {
-                ui.centered_and_justified(|ui| ui.heading(Panel::Inspector.empty_heading()));
-            }
+            None => match clip {
+                Some(clip) => {
+                    egui::ScrollArea::vertical()
+                        .show(ui, |ui| self.clip(ui, project, clip, &mut out));
+                }
+                None => {
+                    ui.centered_and_justified(|ui| ui.heading(Panel::Inspector.empty_heading()));
+                }
+            },
         }
         // A box that is no longer drawn, or has let go, keeps nothing.
         if let Some(draft) = &self.draft

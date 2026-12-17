@@ -2030,6 +2030,7 @@
             "trim_clip",
             "remove_clip",
             "pin_clip",
+            "seed_timeline",
             "undo",
             "redo"
           ],
@@ -2748,6 +2749,39 @@
             "reply",
             "revision",
             "clip"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`seed_timeline` was applied; the project is now at `revision`.",
+          "properties": {
+            "placed": {
+              "description": "The Clips it placed, in Storyboard order.",
+              "items": {
+                "$ref": "#/$defs/ClipId"
+              },
+              "type": "array"
+            },
+            "reply": {
+              "const": "timeline_seeded",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "skipped": {
+              "description": "The Shots it would have placed but that have no Take.",
+              "items": {
+                "$ref": "#/$defs/ShotId"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "reply",
+            "revision",
+            "placed",
+            "skipped"
           ],
           "type": "object"
         },
@@ -4027,6 +4061,41 @@
               "required": [
                 "project",
                 "clip"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on the Timeline, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds. It is one mutation and\none undo step; with nothing to place it changes nothing, and the\nrevision stays.",
+          "properties": {
+            "method": {
+              "const": "seed_timeline",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "track": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/TrackId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "project"
               ],
               "type": "object"
             }

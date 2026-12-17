@@ -12,6 +12,7 @@ use crate::model::{Project, Revision, State};
 use crate::node_types::NodeTypeId;
 use crate::providers::EndpointId;
 use crate::run::TakeMedia;
+use crate::seed::{SeededClip, Seeding};
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Slot};
 use crate::take::{Take, TakeId, TakeOutput};
 use crate::time::Rational;
@@ -120,6 +121,11 @@ pub(crate) enum Change {
         clip: ClipId,
         take: Option<TakeId>,
     },
+    /// Places the selected Take of every Storyboard Shot not yet on the
+    /// Timeline, on `track` or the first video Track.
+    SeedTimeline {
+        track: Option<TrackId>,
+    },
     /// Adds media already ingested into the bundle's blobs as an Asset.
     ImportMedia(Ingested),
     SelectTake {
@@ -135,8 +141,8 @@ pub(crate) enum Change {
     },
 }
 
-/// An id a change handed out.
-pub(crate) enum NewId {
+/// What a change has to tell its client.
+pub(crate) enum Report {
     Scene(SceneId),
     Shot(ShotId),
     Node(NodeId),
@@ -144,6 +150,11 @@ pub(crate) enum NewId {
     Take(TakeId),
     Track(TrackId),
     Clip(ClipId),
+    /// What seeding the Timeline placed, and which Shots it skipped.
+    Seeded {
+        placed: Vec<ClipId>,
+        skipped: Vec<ShotId>,
+    },
 }
 
 impl Change {
@@ -174,6 +185,7 @@ impl Change {
             Change::TrimClip { .. } => Mutation::TrimClip,
             Change::RemoveClip { .. } => Mutation::RemoveClip,
             Change::PinClip { .. } => Mutation::PinClip,
+            Change::SeedTimeline { .. } => Mutation::SeedTimeline,
             Change::ImportMedia(_) => Mutation::ImportMedia,
             Change::SelectTake { .. } => Mutation::SelectTake,
             Change::AddTake { .. } => Mutation::AddTake,
@@ -181,13 +193,13 @@ impl Change {
     }
 
     /// The edit that makes this change, taking any new id from `state`.
-    pub(crate) fn into_edit(self, state: &mut State) -> Result<(Edit, Option<NewId>), Error> {
+    pub(crate) fn into_edit(self, state: &mut State) -> Result<(Edit, Option<Report>), Error> {
         Ok(match self {
             Change::SetScript(script) => (Edit::SetScript(script), None),
             Change::CreateScene { name, index } => {
                 let id = state.next_ids.scene();
                 let scene = Scene::new(id, name);
-                (Edit::InsertScene { scene, index }, Some(NewId::Scene(id)))
+                (Edit::InsertScene { scene, index }, Some(Report::Scene(id)))
             }
             Change::RenameScene { scene, name } => (Edit::RenameScene { scene, name }, None),
             Change::ReorderScene { scene, index } => (Edit::ReorderScene { scene, index }, None),
@@ -195,7 +207,7 @@ impl Change {
             Change::CreateShot { name, slot } => {
                 let id = state.next_ids.shot();
                 let shot = Shot::new(id, name);
-                (Edit::InsertShot { shot, slot }, Some(NewId::Shot(id)))
+                (Edit::InsertShot { shot, slot }, Some(Report::Shot(id)))
             }
             Change::RenameShot { shot, name } => (Edit::RenameShot { shot, name }, None),
             Change::MoveShot { shot, to } => (Edit::MoveShot { shot, to }, None),
@@ -221,7 +233,7 @@ impl Change {
                     index: None,
                     detached: Vec::new(),
                 };
-                (edit, Some(NewId::Node(id)))
+                (edit, Some(Report::Node(id)))
             }
             Change::RemoveNode { shot, node } => (Edit::RemoveNode { shot, node }, None),
             Change::Connect { shot, connection } => (
@@ -302,7 +314,7 @@ impl Change {
                 };
                 (
                     Edit::InsertTrack { track, index: None },
-                    Some(NewId::Track(id)),
+                    Some(Report::Track(id)),
                 )
             }
             Change::PlaceClip {
@@ -320,7 +332,7 @@ impl Change {
                     in_point,
                     out_point,
                 };
-                (Edit::InsertClip { track, clip }, Some(NewId::Clip(id)))
+                (Edit::InsertClip { track, clip }, Some(Report::Clip(id)))
             }
             Change::MoveClip { clip, track, start } => {
                 let (on, clip) = placed(state, clip)?;
@@ -352,6 +364,49 @@ impl Change {
                 *pinned_take = take;
                 (Edit::ReplaceClip { track, clip }, None)
             }
+            Change::SeedTimeline { track } => {
+                let Seeding {
+                    track,
+                    clips,
+                    skipped,
+                } = state.project.seeding(track)?;
+                let mut edits = Vec::new();
+                let mut placed = Vec::new();
+                if !clips.is_empty() {
+                    let track = track.unwrap_or_else(|| {
+                        let track = Track {
+                            id: state.next_ids.track(),
+                            kind: TrackKind::Video,
+                            clips: Vec::new(),
+                        };
+                        let id = track.id;
+                        edits.push(Edit::InsertTrack { track, index: None });
+                        id
+                    });
+                    for SeededClip {
+                        shot,
+                        start,
+                        out_point,
+                    } in clips
+                    {
+                        let id = state.next_ids.clip();
+                        let source = ClipSource::Shot {
+                            shot,
+                            pinned_take: None,
+                        };
+                        let clip = Clip {
+                            id,
+                            source,
+                            start,
+                            in_point: Rational::ZERO,
+                            out_point,
+                        };
+                        edits.push(Edit::InsertClip { track, clip });
+                        placed.push(id);
+                    }
+                }
+                (Edit::All(edits), Some(Report::Seeded { placed, skipped }))
+            }
             Change::ImportMedia(Ingested { name, blob, spec }) => {
                 let id = state.next_ids.asset();
                 let asset = Asset {
@@ -360,7 +415,7 @@ impl Change {
                     blob,
                     spec,
                 };
-                (Edit::InsertAsset { asset }, Some(NewId::Asset(id)))
+                (Edit::InsertAsset { asset }, Some(Report::Asset(id)))
             }
             Change::SelectTake { shot, take } => (
                 Edit::SelectTake {
@@ -398,7 +453,7 @@ impl Change {
                     assets,
                     select: Some(id),
                 };
-                (edit, Some(NewId::Take(id)))
+                (edit, Some(Report::Take(id)))
             }
         })
     }
@@ -552,15 +607,33 @@ pub(crate) enum Edit {
         take: TakeId,
         select: Option<TakeId>,
     },
+    /// Several edits made as one, in order: all of them or none.
+    All(Vec<Edit>),
 }
 
 impl Edit {
+    /// Whether applying it would change nothing at all.
+    pub(crate) fn changes_nothing(&self) -> bool {
+        matches!(self, Edit::All(edits) if edits.iter().all(Edit::changes_nothing))
+    }
+
     /// Applies the edit, returning the edit that reverts it. On error
     /// nothing has changed.
     pub(crate) fn apply(self, project: &mut Project) -> Result<Edit, Error> {
+        if let Edit::All(edits) = self {
+            let mut next = project.clone();
+            let mut inverses = edits
+                .into_iter()
+                .map(|edit| edit.apply(&mut next))
+                .collect::<Result<Vec<_>, _>>()?;
+            inverses.reverse();
+            *project = next;
+            return Ok(Edit::All(inverses));
+        }
         let storyboard = &mut project.storyboard;
         let timeline = &mut project.timeline;
         Ok(match self {
+            Edit::All(_) => unreachable!("handled above"),
             Edit::SetScript(script) => {
                 Edit::SetScript(std::mem::replace(&mut project.script, script))
             }
