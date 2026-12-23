@@ -2,6 +2,7 @@
 //! and the dispatch of its calls to the same API the in-process client uses.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -9,12 +10,12 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use studio_core::api::{
-    Command, ConnectionCommand, ConnectionReply, EVENT_NOTIFICATION, Event, ProtocolVersion, Reply,
-    Request, Role,
+    Command, ConnectionCommand, ConnectionReply, ENGINE_EVENT_NOTIFICATION, EVENT_NOTIFICATION,
+    EngineEvent, Event, ProtocolVersion, Reply, Request, Role,
 };
 use studio_core::{
     EncodedFrame, Engine, Error, FrameOptions, FrameRecvError, FrameStreamId, FrameSubscription,
-    ProjectId, Revision,
+    InvalidProviderKey, ProjectId, Revision,
 };
 use tokio::sync::Notify;
 
@@ -117,6 +118,14 @@ impl FrameMailbox {
     }
 }
 
+/// An event on its way to a connection.
+pub(super) enum Published {
+    /// Of one project.
+    Project(Event),
+    /// Of the engine itself.
+    Engine(EngineEvent),
+}
+
 pub(super) struct Connection {
     engine: Engine,
     role: Role,
@@ -141,7 +150,7 @@ impl Connection {
         }
     }
 
-    /// The projects this connection subscribes to, as they change.
+    /// What this connection subscribes to, as it changes.
     pub fn subscriptions(&self) -> Subscriptions {
         self.subscriptions.clone()
     }
@@ -158,11 +167,18 @@ impl Connection {
     }
 
     /// The notification to send for `event`, if this connection subscribed
-    /// to its project and hasn't seen its revision yet.
-    pub fn notification(&self, event: &Event) -> Option<String> {
-        self.subscriptions
-            .take(event)
-            .then(|| jsonrpc::notification(EVENT_NOTIFICATION, event))
+    /// to its project and hasn't seen its revision yet, or to the engine.
+    pub fn notification(&self, event: &Published) -> Option<String> {
+        match event {
+            Published::Project(event) => self
+                .subscriptions
+                .take(event)
+                .then(|| jsonrpc::notification(EVENT_NOTIFICATION, event)),
+            Published::Engine(event) => self
+                .subscriptions
+                .wants_engine()
+                .then(|| jsonrpc::notification(ENGINE_EVENT_NOTIFICATION, event)),
+        }
     }
 
     fn dispatch(&mut self, method: &str, body: Map<String, Value>) -> Result<Value, Error> {
@@ -181,7 +197,7 @@ impl Connection {
         let Request {
             expect_revision,
             command,
-        } = decode::<Request>(body)?;
+        } = decode_request(method, body)?;
         let reply = match command {
             Command::SubscribeFrames {
                 stream,
@@ -272,6 +288,14 @@ impl Connection {
                 self.subscriptions.lock().remove(&project);
                 Ok(ConnectionReply::Unsubscribed { project })
             }
+            ConnectionCommand::SubscribeEngine => {
+                self.subscriptions.set_engine(true);
+                Ok(ConnectionReply::EngineSubscribed)
+            }
+            ConnectionCommand::UnsubscribeEngine => {
+                self.subscriptions.set_engine(false);
+                Ok(ConnectionReply::EngineUnsubscribed)
+            }
         }
     }
 
@@ -288,16 +312,30 @@ impl Connection {
     }
 }
 
-/// Each subscribed project, with the latest revision its connection has been
-/// sent or told about. Shared with the connection's event subscriber, so the
-/// events of other projects are dropped as they are published.
+/// What a connection is subscribed to. Shared with its event subscribers, so
+/// the events it doesn't want are dropped as they are published.
 #[derive(Clone, Default)]
-pub(super) struct Subscriptions(Arc<Mutex<BTreeMap<ProjectId, Revision>>>);
+pub(super) struct Subscriptions {
+    /// Each subscribed project, with the latest revision the connection has
+    /// been sent or told about.
+    projects: Arc<Mutex<BTreeMap<ProjectId, Revision>>>,
+    /// Whether it is sent the engine's own events.
+    engine: Arc<AtomicBool>,
+}
 
 impl Subscriptions {
     /// Whether `event` is of a subscribed project.
     pub fn wants(&self, event: &Event) -> bool {
         self.lock().contains_key(&event.project())
+    }
+
+    /// Whether the connection is sent the engine's own events.
+    pub fn wants_engine(&self) -> bool {
+        self.engine.load(Ordering::SeqCst)
+    }
+
+    fn set_engine(&self, wanted: bool) {
+        self.engine.store(wanted, Ordering::SeqCst);
     }
 
     /// Whether to send `event`: it is of a subscribed project and, if it
@@ -320,7 +358,7 @@ impl Subscriptions {
 
     fn lock(&self) -> MutexGuard<'_, BTreeMap<ProjectId, Revision>> {
         // Every update is a single insert, remove or assignment.
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.projects.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -340,6 +378,17 @@ fn expect_no_revision(expect: Option<Revision>, command: &str) -> Result<(), Err
             reason: format!("{command} targets no project revision, so it can't expect one"),
         }),
     }
+}
+
+/// Reads the engine request `method` names. What serde says of a request it
+/// can't read may quote it, so one that may hold a key gets a reason of its own.
+fn decode_request(method: &str, body: Map<String, Value>) -> Result<Request, Error> {
+    decode(body).map_err(|error| match method {
+        "set_provider_key" => Error::InvalidRequest {
+            reason: format!("set_provider_key needs a provider and a key; {InvalidProviderKey}"),
+        },
+        _ => error,
+    })
 }
 
 fn decode<T: DeserializeOwned>(body: Map<String, Value>) -> Result<T, Error> {

@@ -19,7 +19,7 @@ use crate::error::Error;
 use crate::events::EventBus;
 use crate::export::{Export, ExportPlan, ExportRecord, ExportSettings, destination};
 use crate::graph::NodeId;
-use crate::ledger::{JobChange, JobRecord, JobRecordId, NewJob, Spend, Timestamp};
+use crate::ledger::{JobChange, JobRecord, JobRecordId, JobState, NewJob, Spend, Timestamp};
 use crate::media::MediaReader;
 use crate::model::{ProjectId, Revision, State};
 use crate::node_types::NodeRegistry;
@@ -53,6 +53,11 @@ pub(crate) enum ProjectOp {
     },
     /// Lists the Job ledger.
     ListJobs,
+    /// Notes in the ledger that a Job is to be cancelled, for whoever drives
+    /// it to act on.
+    CancelJob(JobRecordId),
+    /// Dismisses an `unknown` Job.
+    DismissJob(JobRecordId),
 }
 
 /// What a writer is asked: a client's request, or the engine's own.
@@ -94,6 +99,8 @@ enum Work {
     RecordJob(Box<NewJob>),
     /// Writes what became of a Job into the ledger.
     ChangeJob(JobRecordId, JobChange),
+    /// Reads a Job's record.
+    ReadJob(JobRecordId),
 }
 
 /// What the writer hands back for one piece of [`Work`].
@@ -110,6 +117,8 @@ enum Done {
     Playback(PlaybackPlan),
     /// A Job's place in the ledger.
     Job(JobRecordId),
+    /// A Job's record.
+    JobRecord(Box<JobRecord>),
 }
 
 /// A Shot's Execution DAG, with what the project's Routing Policy was when it
@@ -302,6 +311,14 @@ impl WriterClient {
         }
     }
 
+    /// The ledger's record of the Job `id`, or [`Error::JobNotFound`].
+    pub(crate) fn job(&self, id: JobRecordId) -> Result<JobRecord, Error> {
+        match self.send(None, Work::ReadJob(id))? {
+            Done::JobRecord(job) => Ok(*job),
+            _ => Err(unexpected()),
+        }
+    }
+
     /// Keeps a Run's result as the selected Take of `shot`: the Take that
     /// already holds it, or a new one with an Asset for each of its media.
     pub(crate) fn keep_take(
@@ -348,12 +365,12 @@ impl WriterClient {
 }
 
 /// The ledger as the Runs of one Shot ask it.
-pub(crate) struct ShotLedger<'a> {
-    pub(crate) writer: &'a WriterClient,
+pub(crate) struct ShotLedger {
+    pub(crate) writer: WriterClient,
     pub(crate) shot: ShotId,
 }
 
-impl UnknownJobs for ShotLedger<'_> {
+impl UnknownJobs for ShotLedger {
     fn of(&self, node: &DagNode) -> Result<Vec<JobRecordId>, Error> {
         self.writer.unknown_jobs(self.shot, node)
     }
@@ -435,12 +452,23 @@ impl Writer {
                 Ok(Done::Job(id))
             }
             Work::ChangeJob(id, change) => {
-                if let Some(job) = self.bundle.change_job(id, &change, Timestamp::now())? {
-                    self.publish_job(job);
-                }
+                self.change_job(id, &change)?;
                 Ok(Done::Recorded)
             }
+            Work::ReadJob(id) => {
+                let job = self.bundle.job(id)?;
+                Ok(Done::JobRecord(Box::new(job)))
+            }
         }
+    }
+
+    /// Writes `change` into the ledger and announces it, unless where the Job
+    /// stands allows none or it is made already.
+    fn change_job(&mut self, id: JobRecordId, change: &JobChange) -> Result<(), Error> {
+        if let Some(job) = self.bundle.change_job(id, change, Timestamp::now())? {
+            self.publish_job(job);
+        }
+        Ok(())
     }
 
     fn publish_job(&self, job: JobRecord) {
@@ -546,6 +574,22 @@ impl Writer {
                     spend: Spend::of(&jobs),
                     jobs,
                 })
+            }
+            ProjectOp::CancelJob(job) => {
+                let state = self.bundle.job(job)?.state;
+                if !state.is_going() {
+                    return Err(Error::JobIsOver { job, state });
+                }
+                self.change_job(job, &JobChange::CancelRequested)?;
+                Ok(Reply::JobCancelRequested { job })
+            }
+            ProjectOp::DismissJob(job) => {
+                let state = self.bundle.job(job)?.state;
+                if state != JobState::Unknown {
+                    return Err(Error::JobNotUnknown { job, state });
+                }
+                self.change_job(job, &JobChange::Dismissed)?;
+                Ok(Reply::JobDismissed { job })
             }
             ProjectOp::ListTakes(shot) => {
                 let shot = self

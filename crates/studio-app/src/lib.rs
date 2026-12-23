@@ -10,15 +10,19 @@ mod config;
 pub mod desktop;
 mod frames;
 pub mod headless;
+pub mod models_cli;
 pub mod nodes;
+mod private_file;
+pub mod secrets;
 mod session;
 mod token;
 
-pub use config::{AppConfig, DEFAULT_PORT, Launch, Mode, ServerConfig};
+pub use config::{AppConfig, DEFAULT_PORT, KeyStorage, Launch, Mode, ServerConfig};
 
 use std::sync::Arc;
 
 use studio_media::{Decoding, Reader, SystemClock, Writer};
+use studio_ml::weights::{self, Store};
 use studio_render::{Renderer, TextureRegistry};
 
 use studio_core::{
@@ -28,10 +32,12 @@ use studio_core::{
 
 /// Builds the engine's `Services` from engine implementations of the core
 /// traits: the M1 Node types, every Provider `studio-ml` offers,
-/// `studio-media`'s reader and writer, and the session host that Exports
-/// through them and `studio-render`'s compositor. Previews go to a texture
-/// registry of its own; a window that shows them needs the registry, so it
-/// builds the `Services` with [`build_services_with`].
+/// `studio-media`'s reader and writer, the session host that Exports
+/// through them and `studio-render`'s compositor, the store of the user's
+/// Provider Keys, which only `studio-ml` can read, and that of the weights
+/// of local Models. Previews go to a
+/// texture registry of its own; a window that shows them needs the registry,
+/// so it builds the `Services` with [`build_services_with`].
 pub fn build_services(config: &AppConfig) -> std::io::Result<Services> {
     build_services_with(config, Arc::new(TextureRegistry::new()))
 }
@@ -68,18 +74,24 @@ pub fn build_services_with_playback_clock(
     ));
     let frame_streams: Arc<dyn FrameSubscriptionHost> =
         Arc::new(frames::FrameHost::new(previews.clone()));
+    let keyed = studio_ml::keyed_providers();
+    let secrets = secrets::open(&config.keys, &keyed);
+    let key_checker = studio_ml::key_checker(&config.providers, secrets.keys.clone());
+    let providers = studio_ml::providers(&config.providers, secrets.keys);
+    let weights = Store::new(config.models.clone(), weights::catalog(), &config.providers);
     Ok(Services {
         cache_dir: config.cache_dir.clone(),
         consents_file: config.consents_file.clone(),
         node_types: Arc::new(nodes::node_types()),
-        providers: Arc::new(ProviderRegistry::new(studio_ml::providers(
-            &config.providers,
-        ))),
+        providers: Arc::new(ProviderRegistry::new(providers).with_keyed(keyed)),
         media_reader,
         media_writer,
         session_host,
         previews,
         frame_streams,
+        secrets: secrets.store,
+        key_checker,
+        weights: Arc::new(weights),
         workers: Workers::default(),
         // Only its CPU, until something detects more.
         machine: Machine::default(),

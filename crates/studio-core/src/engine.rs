@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
 use crate::acceptance::{RunAcceptance, Terms};
-use crate::api::{Command, Event, OpenProject, Reply, Request};
+use crate::api::{Command, EngineEvent, Event, OpenProject, Reply, Request};
 use crate::bundle::Bundle;
 use crate::compile::ExecutionDag;
 use crate::consents::Consents;
@@ -20,10 +20,13 @@ use crate::export::{ExportId, ExportSettings, LiveExports};
 use crate::frame_subscriptions::FrameSubscriptions;
 use crate::frames::{FrameOptions, FrameSubscription};
 use crate::graph::{Connection, NodeId};
+use crate::ledger::{JobChange, JobRecordId};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
+use crate::models::Models;
 use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
 use crate::playbacks::Playbacks;
 use crate::preview::FrameStreamId;
+use crate::provider_keys::ProviderKeys;
 use crate::reuse::Reuse;
 use crate::routing::{Circumstances, RoutingPolicy};
 use crate::run::{RunId, Runner, reuse};
@@ -43,6 +46,8 @@ pub struct Engine {
 struct Inner {
     services: Services,
     events: EventBus,
+    /// The events that belong to no project.
+    engine_events: EventBus<EngineEvent>,
     /// Serialises session commands, so opening and closing (which touch the
     /// disk) never interleave, while `projects` is held only for map lookups
     /// and project requests never wait on another project's disk work.
@@ -59,6 +64,8 @@ struct Inner {
     playbacks: Arc<Playbacks>,
     /// The frame subscriptions in progress, which end with their playback.
     frames: Arc<FrameSubscriptions>,
+    provider_keys: ProviderKeys,
+    models: Models,
 }
 
 struct OpenBundle {
@@ -73,11 +80,20 @@ impl Engine {
         let events = EventBus::default();
         let frames = FrameSubscriptions::new(services.frame_streams.clone());
         let playbacks = Playbacks::new(events.clone(), frames.clone());
+        let engine_events = EventBus::default();
+        let provider_keys = ProviderKeys::new(
+            services.providers.clone(),
+            services.secrets.clone(),
+            services.key_checker.clone(),
+            engine_events.clone(),
+        );
+        let models = Models::new(services.weights.clone(), engine_events.clone());
         Engine {
             inner: Arc::new(Inner {
                 consents: Consents::new(services.consents_file.clone()),
                 services,
                 events,
+                engine_events,
                 session: Mutex::new(()),
                 projects: Mutex::new(BTreeMap::new()),
                 next_project: AtomicU64::new(1),
@@ -85,6 +101,8 @@ impl Engine {
                 exports: Arc::default(),
                 playbacks,
                 frames,
+                provider_keys,
+                models,
             }),
         }
     }
@@ -126,6 +144,22 @@ impl Engine {
     /// never send a request to this engine.
     pub fn subscribe_with(&self, subscriber: impl FnMut(&Event) -> bool + Send + 'static) {
         self.inner.events.subscribe_with(subscriber);
+    }
+
+    /// Every event about the engine itself from now on, such as a Provider
+    /// Key being set. A reply is sent only after its events.
+    pub fn subscribe_engine(&self) -> Receiver<EngineEvent> {
+        self.inner.engine_events.subscribe()
+    }
+
+    /// Calls `subscriber` with every event about the engine itself from now
+    /// on, until it returns `false`. As with [`Engine::subscribe_with`], it
+    /// must return quickly and never send a request to this engine.
+    pub fn subscribe_engine_with(
+        &self,
+        subscriber: impl FnMut(&EngineEvent) -> bool + Send + 'static,
+    ) {
+        self.inner.engine_events.subscribe_with(subscriber);
     }
 
     /// Applies one request and returns its reply.
@@ -416,6 +450,11 @@ impl Engine {
                 self.run(project, expect, shot, targets.as_deref(), acceptance)
             }
             Command::CancelRun { project, run } => self.cancel_run(project, expect, run),
+            Command::CancelJob { project, job } => self.cancel_job(project, expect, job),
+            Command::DismissJob { project, job } => {
+                expects_no_revision(expect, "dismiss_job")?;
+                self.to_writer(project, None, ProjectOp::DismissJob(job))
+            }
             Command::Export {
                 project,
                 codec,
@@ -481,6 +520,57 @@ impl Engine {
                 self.inner.frames.unsubscribe_local(stream);
                 Ok(Reply::FramesUnsubscribed { stream })
             }
+            Command::ListProviders => {
+                expects_no_revision(expect, "list_providers")?;
+                let providers = self.inner.provider_keys.list();
+                Ok(Reply::Providers { providers })
+            }
+            Command::SetProviderKey { provider, key } => {
+                expects_no_revision(expect, "set_provider_key")?;
+                let status = self.inner.provider_keys.set(&provider, &key)?;
+                Ok(Reply::ProviderUpdated { status })
+            }
+            Command::ClearProviderKey { provider } => {
+                expects_no_revision(expect, "clear_provider_key")?;
+                let status = self.inner.provider_keys.clear(&provider)?;
+                Ok(Reply::ProviderUpdated { status })
+            }
+            Command::CheckProviderKey { provider } => {
+                expects_no_revision(expect, "check_provider_key")?;
+                let runner = self.inner.runner().map_err(|error| Error::Internal {
+                    message: format!("cannot start the check: {error}"),
+                })?;
+                let status = self.inner.provider_keys.check(&provider, runner.jobs())?;
+                Ok(Reply::ProviderUpdated { status })
+            }
+            Command::ListModels => {
+                expects_no_revision(expect, "list_models")?;
+                let models = self.inner.models.list();
+                Ok(Reply::Models { models })
+            }
+            Command::DownloadModel {
+                endpoint,
+                accept_licences,
+            } => {
+                expects_no_revision(expect, "download_model")?;
+                let status = self.inner.models.download(&endpoint, accept_licences)?;
+                Ok(Reply::ModelUpdated { status })
+            }
+            Command::CancelModelDownload { endpoint } => {
+                expects_no_revision(expect, "cancel_model_download")?;
+                self.inner.models.cancel_download(&endpoint)?;
+                Ok(Reply::ModelDownloadCancelRequested { endpoint })
+            }
+            Command::VerifyModel { endpoint } => {
+                expects_no_revision(expect, "verify_model")?;
+                let status = self.inner.models.verify(&endpoint)?;
+                Ok(Reply::ModelUpdated { status })
+            }
+            Command::DeleteModel { endpoint } => {
+                expects_no_revision(expect, "delete_model")?;
+                let status = self.inner.models.delete(&endpoint)?;
+                Ok(Reply::ModelUpdated { status })
+            }
         }
     }
 
@@ -533,27 +623,22 @@ impl Engine {
         let plan = dag.plan(targets)?;
         let reuse = self.reuse(&plan.dag, &writer);
         let ledger = ShotLedger {
-            writer: &writer,
+            writer: writer.clone(),
             shot,
         };
         let consented = self.inner.consents.media();
         let terms = Terms::new(policy.confirm_threshold, acceptance, consented);
-        let clearance = Arc::new(terms.admit(&plan.dag, &reuse, &ledger)?);
+        let clearance = terms.admit(&plan.dag, &reuse, &ledger)?;
+        let new_consents = clearance.new_consents().to_vec();
         let cannot_run = |error: std::io::Error| Error::Internal {
             message: format!("cannot start the Run: {error}"),
         };
         let runner = self.inner.runner().map_err(cannot_run)?;
         let run = runner
-            .start(
-                project,
-                plan,
-                clearance.clone(),
-                writer,
-                self.inner.events.clone(),
-            )
+            .start(project, plan, clearance, writer, self.inner.events.clone())
             .map_err(cannot_run)?;
         // Only now: a Run that never started was no use of the consent.
-        self.inner.consents.add_media(clearance.new_consents());
+        self.inner.consents.add_media(&new_consents);
         Ok(Reply::RunStarted { run })
     }
 
@@ -595,6 +680,34 @@ impl Engine {
             .ok_or(Error::RunNotRunning { run })?
             .cancel(project, run)?;
         Ok(Reply::CancelRequested { run })
+    }
+
+    /// Has a Job's Provider asked to cancel it, unless a Run needs the Job.
+    fn cancel_job(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        job: JobRecordId,
+    ) -> Result<Reply, Error> {
+        expects_no_revision(expect, "cancel_job")?;
+        let writer = self.writer(project)?;
+        let record = writer.job(job)?;
+        let runner = lock(&self.inner.runner).clone();
+        let is_given_up = match runner {
+            // One that has just ended is over for clients, even if whoever
+            // drives it is yet to finish.
+            Some(runner) if record.state.is_going() => runner.cancel_job(project, &record)?,
+            _ => false,
+        };
+        if is_given_up {
+            // Whoever drives the Job writes this too. Here, it is in the
+            // ledger before the reply, unless the Job is over by now.
+            let _ = writer.change_job(job, JobChange::CancelRequested);
+            return Ok(Reply::JobCancelRequested { job });
+        }
+        // It is over, or this engine lacks its Provider: then the ledger keeps
+        // the request for one that has it.
+        writer.request(None, ProjectOp::CancelJob(job))
     }
 
     /// Plans a playback of `request`'s source on the project's writer, starts
@@ -763,8 +876,10 @@ impl Engine {
             .ok_or(Error::ProjectNotOpen { project })
     }
 
-    /// Closes every open project, applying the requests already sent to each.
+    /// Closes every open project, applying the requests already sent to each,
+    /// and stops the downloads of weights, which keep what they have.
     pub fn shutdown(&self) {
+        self.inner.models.stop();
         let _session = lock(&self.inner.session);
         self.inner.close_all();
     }

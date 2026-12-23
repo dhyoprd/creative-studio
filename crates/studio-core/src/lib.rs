@@ -20,6 +20,7 @@ mod frame_subscriptions;
 mod frames;
 mod graph;
 mod in_flight;
+mod job_cancel;
 mod job_layer;
 mod job_watch;
 mod jobs;
@@ -29,6 +30,7 @@ mod machine;
 mod map_frames;
 mod media;
 mod model;
+mod models;
 mod money;
 mod node_types;
 mod playback;
@@ -36,10 +38,12 @@ mod playbacks;
 mod pool;
 mod preview;
 mod pricing;
+mod provider_keys;
 mod providers;
 mod reuse;
 mod routing;
 mod run;
+mod secrets;
 mod seed;
 mod services;
 mod storyboard;
@@ -47,6 +51,7 @@ mod take;
 mod tensor;
 mod time;
 mod timeline;
+mod weights;
 mod writer;
 
 pub use acceptance::{RunAcceptance, RunNeed};
@@ -96,15 +101,23 @@ pub use playback::{
 pub use preview::{FrameStreamId, PreviewSink};
 pub use pricing::{Estimate, Extent, Price, PriceUnit, ResolutionPrice};
 pub use providers::{
-    Capability, EndpointDescriptor, EndpointId, ModelId, OutputRights, Provider, ProviderError,
-    ProviderFuture, ProviderId, ProviderRegistry, Quote, Retirement, UsageTerms,
+    Capability, EndpointDescriptor, EndpointId, KeyedProvider, ModelId, OutputRights, Provider,
+    ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Quote, Retirement, UsageTerms,
 };
 pub use reuse::Reuse;
 pub use routing::{Circumstances, Reach, Rejection, RejectionReason, RoutingPolicy, RoutingPreset};
 pub use run::{NodeHarness, RunId, Workers};
+pub use secrets::{
+    InvalidProviderKey, KeyCheck, KeyChecker, KeyMark, KeyReader, KeySource, KeyStatus,
+    ProviderKey, ProviderStatus, SecretError, SecretStore,
+};
 pub use services::Services;
 pub use storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 pub use take::{Take, TakeId, TakeOutput};
 pub use tensor::{DType, Device, HostStager, StageError, SyncToken, TensorHandle};
 pub use time::{Rational, TimeRange};
 pub use timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind};
+pub use weights::{
+    ConvertedFrom, Licence, ModelState, ModelStatus, WeightError, WeightFailure, WeightFile,
+    WeightFormat, WeightHash, WeightManifest, WeightProgress, WeightStore, WeightWatch,
+};

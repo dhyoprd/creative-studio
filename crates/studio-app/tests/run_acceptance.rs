@@ -8,7 +8,7 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,8 +22,7 @@ use studio_core::{
     Asset, AssetId, Capability, CostClass, EditRate, EndpointId, Error, Estimate, ExecCtx,
     ExecError, Executor, Format, JobRecord, JobRecordId, JobState, NodeId, NodeRegistry,
     NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PortDecl, PortRef, PortType,
-    ProjectId, ProviderRegistry, Rational, RoutingPolicy, RunAcceptance, RunNeed, ShotId, TakeId,
-    Usd, Value, Values,
+    ProjectId, Rational, RoutingPolicy, RunAcceptance, RunNeed, ShotId, TakeId, Usd, Value, Values,
 };
 use studio_ml::test_provider::{
     EST_COST_USD, IMAGE_TO_VIDEO_ENDPOINT, LOSE_ANSWER_MARKER, METERED_TEXT_TO_VIDEO_ENDPOINT,
@@ -385,6 +384,18 @@ fn a_job_of_unknown_fate_asks(studio: &mut dyn Studio, bundles: &Path) {
     yielded(&bench.run(None));
     bench.set_text(prompt, &lost);
     assert_eq!(bench.refused(None), (one_job(), both));
+
+    // A Job the user dismissed asks nothing more.
+    let project = bench.project;
+    let dismiss = |bench: &mut Bench, job| {
+        let job = JobRecordId(job);
+        let dismissed = bench.send(Command::DismissJob { project, job });
+        assert_eq!(dismissed, Reply::JobDismissed { job });
+    };
+    dismiss(&mut bench, 1);
+    assert_eq!(bench.refused(None), (one_job(), vec![repeat(2)]));
+    dismiss(&mut bench, 2);
+    bench.run(None);
 }
 
 #[test]
@@ -522,12 +533,11 @@ fn with_touch_up_and_describe() -> NodeRegistry {
 #[test]
 fn media_derived_from_an_import_asks_however_indirectly_and_no_other() {
     let root = TestRoot::with_services(|services| {
-        let mut config = AppConfig::new(PathBuf::new());
+        let mut config = AppConfig::new(services.cache_dir.clone());
         cloud(&mut config);
+        let in_the_cloud = studio_app::build_services(&config).unwrap();
+        services.providers = in_the_cloud.providers;
         services.node_types = Arc::new(with_touch_up_and_describe());
-        services.providers = Arc::new(ProviderRegistry::new(studio_ml::providers(
-            &config.providers,
-        )));
     });
     let mut studio = InProcess::new(&root.engine);
     let mut bench = Bench::new(&mut studio, root.bundles(), "Lighthouse");

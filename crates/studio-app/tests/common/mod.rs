@@ -6,6 +6,7 @@
 pub mod headless;
 pub mod jobs;
 pub mod scenario;
+pub mod secrecy;
 pub mod shot;
 pub mod studio;
 pub mod ui;
@@ -106,6 +107,11 @@ impl TestRoot {
     /// The per-user cache directory this root composed `Services` with.
     pub fn cache_dir(&self) -> PathBuf {
         self.cache.path().join("cache")
+    }
+
+    /// The folder this root's weights and cache are in.
+    pub fn dir(&self) -> &Path {
+        self.cache.path()
     }
 
     pub fn bundles(&self) -> &Path {

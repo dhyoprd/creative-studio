@@ -11,13 +11,16 @@ use crate::asset::AssetId;
 use crate::compile::CompileError;
 use crate::export::ExportId;
 use crate::graph::{NodeId, PortRef};
+use crate::ledger::{JobRecordId, JobState};
 use crate::model::{ProjectId, Revision};
 use crate::preview::FrameStreamId;
 use crate::pricing::Estimate;
+use crate::providers::{EndpointId, ProviderId};
 use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::TakeId;
 use crate::timeline::{ClipId, TrackId};
+use crate::weights::{Licence, WeightFailure};
 
 /// Every way a request can fail. The variant name (the `error` tag on the
 /// wire) and [`Error::code`] are stable within a protocol major version:
@@ -141,6 +144,23 @@ pub enum Error {
     #[error("Run {run} is not in progress")]
     RunNotRunning { run: RunId },
 
+    /// The project's Job ledger has no Job with this id.
+    #[error("Job {job} does not exist")]
+    JobNotFound { job: JobRecordId },
+
+    /// The Job is over, as `state` says, so there is nothing to cancel.
+    #[error("Job {job} is over: {state}")]
+    JobIsOver { job: JobRecordId, state: JobState },
+
+    /// A Run, of this project or another one, is waiting for the Job.
+    /// Cancelling the last such Run cancels the Job.
+    #[error("Job {job} is needed by a Run in progress")]
+    JobInUse { job: JobRecordId },
+
+    /// Only an `unknown` Job can be dismissed, and this one is in `state`.
+    #[error("Job {job} is not unknown but {state}, so there is nothing to dismiss")]
+    JobNotUnknown { job: JobRecordId, state: JobState },
+
     /// The Run needs its user to agree to something first. Nothing was
     /// submitted. Send it again with a `RunAcceptance` of what they agree to.
     #[error("the Run needs your agreement: {}", in_words(*new_cost, needs))]
@@ -208,6 +228,74 @@ pub enum Error {
     )]
     TakeIsAudioOnly { shot: ShotId, take: TakeId },
 
+    /// No Provider with this id takes a Provider Key.
+    #[error("no Provider {} takes a Provider Key", provider.0)]
+    ProviderTakesNoKey { provider: ProviderId },
+
+    /// The engine reads this Provider's key from an environment variable,
+    /// which wins over a stored one. Nothing was changed.
+    #[error(
+        "the engine's environment variable {variable} holds the Provider Key of {} and wins over \
+         a stored one; unset it and restart the engine to manage the key here",
+        provider.0
+    )]
+    ProviderKeyOverridden {
+        provider: ProviderId,
+        variable: String,
+    },
+
+    /// The store that keeps Provider Keys can't be used; `reason` says what
+    /// to do about it. Nothing was changed.
+    #[error("{reason}")]
+    SecretStoreUnavailable { reason: String },
+
+    /// There is no Provider Key to check.
+    #[error("no Provider Key is set for {}, so there is nothing to check", provider.0)]
+    ProviderKeyMissing { provider: ProviderId },
+
+    /// The catalog has no local Endpoint with this id.
+    #[error("there is no local Model {endpoint}")]
+    ModelNotFound { endpoint: EndpointId },
+
+    /// The Model's weights come under licences that the user must accept
+    /// first. Nothing was downloaded.
+    #[error(
+        "{endpoint} can be downloaded once you accept its licence: {}",
+        licences
+            .iter()
+            .map(|licence| format!("{} ({})", licence.name, licence.url))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )]
+    LicenceNotAccepted {
+        endpoint: EndpointId,
+        licences: Vec<Licence>,
+    },
+
+    /// The Model's weights, or some of them, aren't on this machine.
+    #[error("the weights of {endpoint} are not downloaded")]
+    ModelNotDownloaded { endpoint: EndpointId },
+
+    /// Something on this machine, such as a Job, is using the Model's files.
+    /// Nothing was changed.
+    #[error("{endpoint} is in use; try again when it is not")]
+    ModelInUse { endpoint: EndpointId },
+
+    /// The Model is being downloaded or verified. Nothing was changed.
+    #[error("{endpoint} is being downloaded or verified")]
+    ModelBusy { endpoint: EndpointId },
+
+    /// This engine isn't downloading the Model: it is done, or never began.
+    #[error("{endpoint} is not being downloaded by this engine")]
+    ModelDownloadNotRunning { endpoint: EndpointId },
+
+    /// The Model's weights could not be downloaded, verified or deleted.
+    #[error("{failure}")]
+    WeightsFailed {
+        endpoint: EndpointId,
+        failure: WeightFailure,
+    },
+
     /// Reading or writing the bundle failed.
     #[error("storage error: {message}")]
     Storage { message: String },
@@ -246,6 +334,10 @@ impl Error {
             Error::MediaUnsupported { .. } => 1601,
             Error::TakeNotFound { .. } => 1700,
             Error::RunNotRunning { .. } => 1800,
+            Error::JobNotFound { .. } => 1801,
+            Error::JobIsOver { .. } => 1802,
+            Error::JobInUse { .. } => 1803,
+            Error::JobNotUnknown { .. } => 1804,
             Error::AcceptanceRequired { .. } => 1805,
             Error::Internal { .. } => 1900,
             Error::TrackNotFound { .. } => 2000,
@@ -260,6 +352,17 @@ impl Error {
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
             Error::FrameSubscriptionFailed { .. } => 2300,
+            Error::ProviderTakesNoKey { .. } => 2400,
+            Error::ProviderKeyOverridden { .. } => 2401,
+            Error::SecretStoreUnavailable { .. } => 2402,
+            Error::ProviderKeyMissing { .. } => 2403,
+            Error::ModelNotFound { .. } => 2500,
+            Error::LicenceNotAccepted { .. } => 2501,
+            Error::ModelNotDownloaded { .. } => 2502,
+            Error::ModelInUse { .. } => 2503,
+            Error::ModelBusy { .. } => 2504,
+            Error::ModelDownloadNotRunning { .. } => 2505,
+            Error::WeightsFailed { .. } => 2506,
         }
     }
 
@@ -278,6 +381,7 @@ mod tests {
     #[test]
     fn codes_and_tags_are_stable() {
         let path = PathBuf::from("p.studio");
+        let endpoint = EndpointId("test/weights".to_owned());
         let cases = [
             (
                 Error::InvalidRequest {
@@ -430,6 +534,36 @@ mod tests {
                 "run_not_running",
             ),
             (
+                Error::JobNotFound {
+                    job: JobRecordId(1),
+                },
+                1801,
+                "job_not_found",
+            ),
+            (
+                Error::JobIsOver {
+                    job: JobRecordId(1),
+                    state: JobState::Succeeded,
+                },
+                1802,
+                "job_is_over",
+            ),
+            (
+                Error::JobInUse {
+                    job: JobRecordId(1),
+                },
+                1803,
+                "job_in_use",
+            ),
+            (
+                Error::JobNotUnknown {
+                    job: JobRecordId(1),
+                    state: JobState::Submitted,
+                },
+                1804,
+                "job_not_unknown",
+            ),
+            (
                 Error::AcceptanceRequired {
                     new_cost: Estimate::default(),
                     needs: Vec::new(),
@@ -513,6 +647,89 @@ mod tests {
                 },
                 2300,
                 "frame_subscription_failed",
+            ),
+            (
+                Error::ProviderTakesNoKey {
+                    provider: ProviderId("test".to_owned()),
+                },
+                2400,
+                "provider_takes_no_key",
+            ),
+            (
+                Error::ProviderKeyOverridden {
+                    provider: ProviderId("fal".to_owned()),
+                    variable: "FAL_KEY".to_owned(),
+                },
+                2401,
+                "provider_key_overridden",
+            ),
+            (
+                Error::SecretStoreUnavailable {
+                    reason: String::new(),
+                },
+                2402,
+                "secret_store_unavailable",
+            ),
+            (
+                Error::ProviderKeyMissing {
+                    provider: ProviderId("fal".to_owned()),
+                },
+                2403,
+                "provider_key_missing",
+            ),
+            (
+                Error::ModelNotFound {
+                    endpoint: endpoint.clone(),
+                },
+                2500,
+                "model_not_found",
+            ),
+            (
+                Error::LicenceNotAccepted {
+                    endpoint: endpoint.clone(),
+                    licences: Vec::new(),
+                },
+                2501,
+                "licence_not_accepted",
+            ),
+            (
+                Error::ModelNotDownloaded {
+                    endpoint: endpoint.clone(),
+                },
+                2502,
+                "model_not_downloaded",
+            ),
+            (
+                Error::ModelInUse {
+                    endpoint: endpoint.clone(),
+                },
+                2503,
+                "model_in_use",
+            ),
+            (
+                Error::ModelBusy {
+                    endpoint: endpoint.clone(),
+                },
+                2504,
+                "model_busy",
+            ),
+            (
+                Error::ModelDownloadNotRunning {
+                    endpoint: endpoint.clone(),
+                },
+                2505,
+                "model_download_not_running",
+            ),
+            (
+                Error::WeightsFailed {
+                    endpoint,
+                    failure: WeightFailure::NoSpace {
+                        needed: 2,
+                        available: 1,
+                    },
+                },
+                2506,
+                "weights_failed",
             ),
         ];
         for (error, code, tag) in cases {

@@ -1,29 +1,34 @@
 //! The Jobs this engine waits on. A Run doesn't own its Job: it listens to
 //! it, and so may a later Run that needs the same key. A Job picked up again
 //! after a restart is waited on with nobody listening.
+//!
+//! A Job is given up, to be cancelled at its Provider, once the last Run
+//! listening to it is cancelled. That is decided with its audience locked, as
+//! joining is, so a Run either keeps the Job alive or is turned away from it
+//! and submits one of its own.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 use tokio::sync::{Notify, watch};
 
 use crate::blobs::BlobStore;
 use crate::compile::CacheKey;
+use crate::error::Error;
 use crate::exec::{ExecError, Values};
-use crate::jobs::{JobHandle, JobPhase};
+use crate::jobs::{CancelSignal, JobFailure, JobId, JobPhase};
+use crate::ledger::{JobRecord, JobRecordId, JobState};
 use crate::model::ProjectId;
 use crate::preview::FrameStreamId;
-use crate::providers::ProviderError;
 use crate::time::Rational;
 
 /// What a worker waiting on a Job is told.
 pub(crate) enum Update {
-    /// The Provider answered the submission. Only the worker that made it
-    /// hears this.
-    Answered(Result<JobHandle, ProviderError>),
+    /// The Provider took the Job, and the ledger has its handle.
+    Submitted(JobId),
     /// How far through the Job is, and its phase if its Provider said so.
     Progress(f32, Option<JobPhase>),
     Previewed(FrameStreamId, Rational),
@@ -40,18 +45,28 @@ struct Standing {
     phase: Option<JobPhase>,
 }
 
+/// One listener's place in a Job's audience.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ListenerId(u64);
+
 #[derive(Default)]
 struct Audience {
     standing: Standing,
-    listeners: Vec<Sender<Update>>,
+    listeners: Vec<(ListenerId, Sender<Update>)>,
+    next_listener: u64,
     /// How the Job ended, for whoever still holds it.
     over: Option<Result<Values, ExecError>>,
+    /// Whether its project closed, whose ledger then has the Job for the next
+    /// engine to pick up.
+    project_closed: bool,
+    /// Why the Provider could not be asked to cancel the Job.
+    cancel_trouble: Option<JobFailure>,
 }
 
 impl Audience {
     /// Tells every listener, forgetting those that stopped listening.
     fn tell(&mut self, update: impl Fn() -> Update) {
-        self.listeners.retain(|to| to.send(update()).is_ok());
+        self.listeners.retain(|(_, to)| to.send(update()).is_ok());
     }
 }
 
@@ -59,19 +74,30 @@ impl Audience {
 pub(crate) struct LiveJob {
     /// The project whose ledger has it, if any.
     project: Option<ProjectId>,
+    /// Its place in that ledger, once it is written there.
+    record: OnceLock<JobRecordId>,
     pub(crate) key: CacheKey,
     /// Where the media of its outputs is.
     pub(crate) blobs: BlobStore,
     /// Whether its project may close without waiting for it: the Job can be
     /// picked up again, or cost nothing.
     leavable: bool,
+    /// Whether its Endpoint runs on this machine.
+    local: bool,
     /// Whether its handle is stored, or never will be.
     submitted: AtomicBool,
     audience: Mutex<Audience>,
     /// Set for good once its project closed.
     left: watch::Sender<bool>,
-    /// Woken when somebody starts to listen.
-    joined: Notify,
+    /// Set for good once the Job is given up, with the audience locked.
+    cancelled: watch::Sender<bool>,
+    /// Whether its Provider was asked to cancel it since.
+    cancel_asked: AtomicBool,
+    /// What its Provider sees of that.
+    pub(crate) signal: CancelSignal,
+    /// Woken when there is a reason to poll the Job now: somebody starts to
+    /// listen, or its Provider was asked to cancel it.
+    nudged: Notify,
 }
 
 impl LiveJob {
@@ -80,22 +106,48 @@ impl LiveJob {
         key: CacheKey,
         blobs: BlobStore,
         leavable: bool,
+        local: bool,
     ) -> LiveJob {
         LiveJob {
             project,
+            record: OnceLock::new(),
             key,
             blobs,
             leavable,
+            local,
             submitted: AtomicBool::new(false),
             audience: Mutex::default(),
             left: watch::Sender::new(false),
-            joined: Notify::new(),
+            cancelled: watch::Sender::new(false),
+            cancel_asked: AtomicBool::new(false),
+            signal: CancelSignal::default(),
+            nudged: Notify::new(),
         }
     }
 
+    /// The Job is in its project's ledger as `record`.
+    pub(crate) fn recorded(&self, record: JobRecordId) {
+        let _ = self.record.set(record);
+    }
+
+    /// Whether this is the Job that the ledger of `project` has as `job`.
+    fn is_recorded_as(&self, project: ProjectId, job: &JobRecord) -> bool {
+        self.project == Some(project)
+            && match self.record.get() {
+                Some(record) => *record == job.id,
+                // It is being written there right now.
+                None => job.state == JobState::Submitting && self.key == job.key,
+            }
+    }
+
     /// Sends `to` what is news from now on, starting with where the Job is.
-    pub(crate) fn listen(&self, to: Sender<Update>) {
+    /// `None` if the Job was given up, unless it has a result all the same:
+    /// what it makes has to come from another one.
+    pub(crate) fn listen(&self, to: Sender<Update>) -> Option<ListenerId> {
         let mut audience = self.audience();
+        if self.is_cancelled() && !matches!(audience.over, Some(Ok(_))) {
+            return None;
+        }
         let Standing { progress, phase } = audience.standing;
         let first = match &audience.over {
             Some(result) => Some(Update::Over(result.clone())),
@@ -105,13 +157,21 @@ impl LiveJob {
         if let Some(first) = first {
             let _ = to.send(first);
         }
-        audience.listeners.push(to);
-        self.joined.notify_one();
+        let listener = ListenerId(audience.next_listener);
+        audience.next_listener += 1;
+        audience.listeners.push((listener, to));
+        self.nudged.notify_one();
+        Some(listener)
     }
 
-    /// Waits until somebody starts to listen.
-    pub(crate) async fn joined(&self) {
-        self.joined.notified().await;
+    /// Waits until there is a reason to poll the Job now.
+    pub(crate) async fn nudged(&self) {
+        self.nudged.notified().await;
+    }
+
+    /// The Provider took the Job as `job`, and the ledger has its handle.
+    pub(crate) fn announce(&self, job: &JobId) {
+        self.audience().tell(|| Update::Submitted(job.clone()));
     }
 
     /// The Job is `progress` of the way through. Says whether that is news.
@@ -162,6 +222,57 @@ impl LiveJob {
         let _ = self.left.subscribe().wait_for(|&left| left).await;
     }
 
+    /// Whether nobody wants the Job any more, so its Provider is being asked
+    /// to cancel it.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        *self.cancelled.borrow()
+    }
+
+    /// Waits until nobody wants the Job any more.
+    pub(crate) async fn cancelled(&self) {
+        // As in `left`.
+        let _ = self.cancelled.subscribe().wait_for(|&is| is).await;
+    }
+
+    /// Why the Provider could not be asked to cancel the Job, if it couldn't.
+    pub(crate) fn cancel_trouble(&self) -> Option<JobFailure> {
+        self.audience().cancel_trouble.clone()
+    }
+
+    /// Gives the Job up for good, so that it is cancelled at its Provider and
+    /// joined no more. Its `audience` is locked, so nobody joins meanwhile.
+    fn give_up(&self, _audience: &MutexGuard<'_, Audience>) {
+        // First, so that nobody sees the Job stop without knowing why.
+        self.cancelled.send_replace(true);
+        // One that runs elsewhere has nothing left to stop here, and what it
+        // makes all the same is still to be fetched.
+        if self.local || !self.submitted.load(Ordering::SeqCst) {
+            self.signal.cancel();
+        }
+    }
+
+    /// Gives the Job up although nobody listened to it, as an earlier engine
+    /// had.
+    pub(crate) fn give_up_again(&self) {
+        self.give_up(&self.audience());
+    }
+
+    /// Gives the Job up on a client's request, unless a Run listens to it
+    /// whose result is `wanted`. Says whether the Job is given up: one that is
+    /// over isn't.
+    fn cancel(&self, job: JobRecordId, wanted: impl Fn(&CacheKey) -> bool) -> Result<bool, Error> {
+        let audience = self.audience();
+        if audience.over.is_some() {
+            return Ok(false);
+        }
+        // Whoever listens for a Run cancelled just now is about to leave.
+        if !audience.listeners.is_empty() && wanted(&self.key) {
+            return Err(Error::JobInUse { job });
+        }
+        self.give_up(&audience);
+        Ok(true)
+    }
+
     fn audience(&self) -> MutexGuard<'_, Audience> {
         // No update can panic half-way.
         self.audience.lock().unwrap_or_else(|e| e.into_inner())
@@ -172,7 +283,8 @@ impl LiveJob {
 #[derive(Default)]
 pub(crate) struct LiveJobs {
     registry: Mutex<Registry>,
-    /// Told of each Job that is over or whose handle is stored.
+    /// Told of each Job that is over, whose handle is stored, that lost a
+    /// listener or whose Provider was asked to cancel it.
     settled: Condvar,
 }
 
@@ -185,10 +297,14 @@ struct Registry {
 
 impl Registry {
     /// Whether a project that closes has to wait for `job`: its submission is
-    /// not answered yet, or it is about to be over.
+    /// not answered yet, its Provider is yet to be asked to cancel it, or it
+    /// is about to be over.
     fn is_unsettled(&self, job: &Arc<LiveJob>) -> bool {
         let live = self.jobs.iter().any(|live| Arc::ptr_eq(live, job));
-        live && (job.is_left() || !job.submitted.load(Ordering::SeqCst))
+        let is_asked = || job.cancel_asked.load(Ordering::SeqCst);
+        live && (job.is_left()
+            || !job.submitted.load(Ordering::SeqCst)
+            || (job.is_cancelled() && !is_asked()))
     }
 }
 
@@ -203,10 +319,57 @@ impl LiveJobs {
         true
     }
 
-    /// A live Job making what `key` names.
+    /// A live Job making what `key` names. One that was given up comes last:
+    /// it is of use only if it is over with a result by the time somebody
+    /// listens.
     pub(crate) fn making(&self, key: &CacheKey) -> Option<Arc<LiveJob>> {
         let registry = self.registry();
-        registry.jobs.iter().find(|job| job.key == *key).cloned()
+        let making = registry.jobs.iter().filter(|job| job.key == *key);
+        making.min_by_key(|job| job.is_cancelled()).cloned()
+    }
+
+    /// Takes `listener` out of the audience of `job`. The last one to leave
+    /// gives the Job up if it `gives_up`, as a cancelled Run does and a
+    /// closing project doesn't. A Job whose own project has closed is let go
+    /// instead: that project was promised it can pick the Job up again.
+    pub(crate) fn stop_listening(&self, job: &LiveJob, listener: ListenerId, gives_up: bool) {
+        let _registry = self.registry();
+        let mut audience = job.audience();
+        audience.listeners.retain(|(id, _)| *id != listener);
+        if gives_up && audience.listeners.is_empty() && audience.over.is_none() {
+            if !audience.project_closed {
+                job.give_up(&audience);
+            } else if job.leavable {
+                job.left.send_replace(true);
+            }
+        }
+        self.settled.notify_all();
+    }
+
+    /// Gives up the Job that the ledger of `project` has as `job`, unless a
+    /// Run listens to it whose result is `wanted`. Says whether there is such
+    /// a live Job, given up now or before.
+    pub(crate) fn cancel(
+        &self,
+        project: ProjectId,
+        job: &JobRecord,
+        wanted: impl Fn(&CacheKey) -> bool,
+    ) -> Result<bool, Error> {
+        let found = {
+            let registry = self.registry();
+            let mut jobs = registry.jobs.iter();
+            jobs.find(|live| live.is_recorded_as(project, job)).cloned()
+        };
+        found.map_or(Ok(false), |live| live.cancel(job.id, wanted))
+    }
+
+    /// The Provider was asked to cancel `job`, or couldn't be for `trouble`.
+    pub(crate) fn cancel_asked(&self, job: &LiveJob, trouble: Option<JobFailure>) {
+        let _registry = self.registry();
+        job.audience().cancel_trouble = trouble;
+        job.cancel_asked.store(true, Ordering::SeqCst);
+        job.nudged.notify_one();
+        self.settled.notify_all();
     }
 
     /// The handle of `job` is stored, or could not be.
@@ -226,17 +389,19 @@ impl LiveJobs {
         audience.over = Some(result);
     }
 
-    /// Stops waiting on the Jobs of `project`, which is closing, and on those
-    /// of projects closed before that only it still wanted. Those `wanted`
-    /// elsewhere and those that can't be picked up again go on. None is
-    /// cancelled. A submission under way gets up to `patience` to be
-    /// answered, so that the ledger learns of the Job.
+    /// Stops waiting on the Jobs of `project`, which is closing and whose
+    /// Runs were stopped, and on those of projects closed before that only it
+    /// still wanted. Those `wanted` elsewhere and those that can't be picked
+    /// up again go on. None is cancelled that wasn't before. A submission or
+    /// a cancel under way gets up to `patience` to be answered, so that the
+    /// ledger learns of the Job and the Provider of the cancel.
     pub(crate) fn leave(
         &self,
         project: ProjectId,
         patience: Duration,
         wanted: impl Fn(&CacheKey) -> bool,
     ) {
+        let until = Instant::now() + patience;
         let jobs: Vec<Arc<LiveJob>> = {
             let mut registry = self.registry();
             registry.closed.insert(project);
@@ -245,20 +410,32 @@ impl LiveJobs {
             let of_closed = |job: &&Arc<LiveJob>| job.project.is_some_and(is_closed);
             jobs.iter().filter(of_closed).cloned().collect()
         };
+        // A Run cancelled just before gives its Job up only as it leaves.
+        self.wait(until, |_| {
+            let is_heard = |job: &Arc<LiveJob>| !job.audience().listeners.is_empty();
+            jobs.iter().any(|job| is_heard(job) && !wanted(&job.key))
+        });
         for job in &jobs {
+            job.audience().project_closed = true;
             if job.leavable && !wanted(&job.key) {
                 job.left.send_replace(true);
             }
         }
-        let registry = self.registry();
-        let waited = self
-            .settled
-            .wait_timeout_while(registry, patience, |registry| {
-                jobs.iter().any(|job| registry.is_unsettled(job))
-            });
-        if waited.is_ok_and(|(_, timeout)| timeout.timed_out()) {
-            tracing::warn!(%project, "closed before a Job's submission was answered");
+        let is_settled = self.wait(until, |registry| {
+            jobs.iter().any(|job| registry.is_unsettled(job))
+        });
+        if !is_settled {
+            tracing::warn!(%project, "closed before a Provider answered about a Job");
         }
+    }
+
+    /// Waits while `unsettled`, but no longer than `until`. Says whether it
+    /// no longer is.
+    fn wait(&self, until: Instant, unsettled: impl Fn(&Registry) -> bool) -> bool {
+        let patience = until.saturating_duration_since(Instant::now());
+        self.settled
+            .wait_timeout_while(self.registry(), patience, |registry| unsettled(registry))
+            .is_ok_and(|(_, timeout)| !timeout.timed_out())
     }
 
     fn registry(&self) -> MutexGuard<'_, Registry> {

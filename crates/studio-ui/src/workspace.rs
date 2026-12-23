@@ -1123,6 +1123,8 @@ fn action_name(command: &Command) -> &'static str {
         Command::Compile { .. } => "Compiling the Node Graph",
         Command::Run { .. } => "Running the Shot",
         Command::CancelRun { .. } => "Cancelling the Run",
+        Command::CancelJob { .. } => "Cancelling the Job",
+        Command::DismissJob { .. } => "Dismissing the Job",
         Command::ImportMedia { .. } => "Importing the media",
         Command::Undo { .. } => "Undo",
         Command::Redo { .. } => "Redo",

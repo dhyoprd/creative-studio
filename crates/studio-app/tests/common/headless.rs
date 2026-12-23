@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Process, Stdio};
 
 use tempfile::TempDir;
@@ -30,19 +30,37 @@ impl Headless {
     /// [`Headless::start_in`], with `flags` added to its command line, such
     /// as the test Provider's.
     pub fn start_with(dir: TempDir, flags: &[&str]) -> Self {
-        let mut child = Process::new(env!("CARGO_BIN_EXE_studio-app"))
+        Self::start_as(dir, |process| {
+            process.args(flags);
+        })
+    }
+
+    /// [`Headless::start_in`], with its process as `adjust` changes it, such
+    /// as its environment. It sees no Provider Key this machine's user has in
+    /// theirs, and keeps its own keys in `dir`, beside the token.
+    pub fn start_as(dir: TempDir, adjust: impl FnOnce(&mut Process)) -> Self {
+        let mut process = Process::new(env!("CARGO_BIN_EXE_studio-app"));
+        for provider in studio_ml::keyed_providers() {
+            process.env_remove(provider.key_variable);
+        }
+        process
             .arg("--headless")
             .args(["--port", "0"])
             .arg("--token-file")
             .arg(dir.path().join("engine.token"))
             .arg("--cache-dir")
             .arg(dir.path().join("cache"))
-            .args(flags)
+            .arg("--models-dir")
+            .arg(dir.path().join("models"))
+            .arg("--licenses-file")
+            .arg(dir.path().join("accepted-licences.json"))
+            .arg("--consents-file")
+            .arg(dir.path().join("consents.json"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("start studio-app --headless");
+            .stderr(Stdio::inherit());
+        adjust(&mut process);
+        let mut child = process.spawn().expect("start studio-app --headless");
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut line)
@@ -64,6 +82,16 @@ impl Headless {
 
     pub fn token_file(&self) -> PathBuf {
         self.dir.path().join("engine.token")
+    }
+
+    /// Where the engine keeps Provider Keys.
+    pub fn keys_file(&self) -> PathBuf {
+        self.dir.path().join("provider-keys.json")
+    }
+
+    /// The folder everything of this engine's is in.
+    pub fn dir(&self) -> &Path {
+        self.dir.path()
     }
 
     pub fn token(&self) -> String {

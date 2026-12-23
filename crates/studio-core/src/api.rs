@@ -17,19 +17,21 @@ use crate::export::{ExportCodec, ExportId, ExportRecord};
 use crate::frames::DEFAULT_JPEG_QUALITY;
 use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::{FailureKind, JobId, JobPhase};
-use crate::ledger::{JobRecord, Spend};
+use crate::ledger::{JobRecord, JobRecordId, Spend};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
 use crate::playback::{PlaybackSource, PlaybackStopReason};
 use crate::preview::FrameStreamId;
-use crate::providers::{Capability, EndpointDescriptor, EndpointId};
+use crate::providers::{Capability, EndpointDescriptor, EndpointId, ProviderId};
 use crate::reuse::Reuse;
 use crate::routing::{Rejection, RoutingPolicy};
 use crate::run::RunId;
+use crate::secrets::{ProviderKey, ProviderStatus};
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
 use crate::time::{Rational, TimeRange};
 use crate::timeline::{ClipId, ClipSource, TrackId, TrackKind};
+use crate::weights::ModelStatus;
 
 /// One request: a command plus, optionally, the revision its client expects
 /// the target project to be at. A mismatch is refused with
@@ -373,11 +375,33 @@ pub enum Command {
         acceptance: Option<RunAcceptance>,
     },
     /// Cancels a Run in progress, cooperatively: it starts nothing more and
-    /// finishes as cancelled, without a Take. A Job it already submitted
-    /// carries on, and its result is cached when it arrives.
+    /// finishes as cancelled at once, without a Take. The Jobs it was waiting
+    /// for are cancelled as `cancel_job` does, except those another Run needs.
     CancelRun {
         project: ProjectId,
         run: RunId,
+    },
+    /// Gives up a Job that no Run is waiting for, such as one resumed after a
+    /// restart: one on this machine stops, and any other's Provider is asked
+    /// to cancel it. The reply comes at once, with the request in the ledger
+    /// as the Job's `cancel_requested_at`. `job_updated` events say what
+    /// follows. The Job is `cancelled` only once its Provider confirms it; if
+    /// it finishes anyway, its result is cached for the next Run, and if the
+    /// Provider can't be asked, the Job stays `submitted` with the reason and
+    /// it is asked again. Asking twice changes nothing. A Job that a Run needs
+    /// is refused with `job_in_use`, and one that is over with `job_is_over`.
+    /// It bumps no revision and can't be undone.
+    CancelJob {
+        project: ProjectId,
+        job: JobRecordId,
+    },
+    /// Dismisses an `unknown` Job, so that it asks for no more attention. It
+    /// stays `unknown` in the ledger, and its estimate in the spend. Any other
+    /// Job is refused with `job_not_unknown`; dismissing one twice changes
+    /// nothing. It bumps no revision and can't be undone.
+    DismissJob {
+        project: ProjectId,
+        job: JobRecordId,
     },
     /// Exports the Timeline, as it is now, to a WebM file at `path`, a path
     /// on the engine's machine outside the bundle, at the Edit Rate and the
@@ -464,6 +488,69 @@ pub enum Command {
     /// It bumps no revision.
     UnsubscribeFrames {
         stream: FrameStreamId,
+    },
+
+    // Provider Key commands: keys are per user, so these target no project
+    // and bump no revision. Each change is a `provider_updated` engine event.
+    /// Lists every Provider, whether its Provider Key is set and from where,
+    /// and what the last check of it found. No reply ever holds a key.
+    ListProviders,
+    /// Keeps `key` as the user's key for `provider`, in place of any earlier
+    /// one. It takes effect at once.
+    SetProviderKey {
+        provider: ProviderId,
+        /// It is left out when the command is serialized.
+        #[serde(skip_serializing)]
+        key: ProviderKey,
+    },
+    /// Forgets the user's key for `provider`, if there is one.
+    ClearProviderKey {
+        provider: ProviderId,
+    },
+    /// Asks `provider` whether it accepts the user's key, with a call that
+    /// costs nothing. It replies once the Provider has answered, or within
+    /// half a minute. A key changed meanwhile is not the one that was asked
+    /// about, so what the check found is then dropped.
+    CheckProviderKey {
+        provider: ProviderId,
+    },
+
+    // Model commands: the weights of local Models are per user and shared by
+    // all projects (ADR-0023), so these target no project and bump no
+    // revision. A Model is named by its Endpoint, as each build of its
+    // weights is one. Each change is a `model_updated` engine event.
+    /// Lists every local Model: its files with their source, size, licence
+    /// and output rights, where they are at, and the disk they use.
+    ListModels,
+    /// Starts downloading a Model's weights, carrying on from what an earlier
+    /// download left. It is refused if they don't fit on the disk, or if a
+    /// licence that needs it hasn't been accepted. It replies once the
+    /// download is under way; progress, and any failure, follow as engine
+    /// events. For a Model already downloaded, or downloading, it changes
+    /// nothing.
+    DownloadModel {
+        endpoint: EndpointId,
+        /// The user accepts the licences in the Model's `licences_to_accept`,
+        /// having been shown them. It is remembered for this user.
+        #[serde(default)]
+        accept_licences: bool,
+    },
+    /// Cancels this engine's download of a Model. What it has is kept, and the
+    /// next download carries on from there. Another engine that is waiting
+    /// for the same files takes over.
+    CancelModelDownload {
+        endpoint: EndpointId,
+    },
+    /// Starts comparing a Model's files with their hashes, and deletes those
+    /// that don't match. It replies once that is under way; progress and what
+    /// it finds follow as engine events. A Model in use is refused.
+    VerifyModel {
+        endpoint: EndpointId,
+    },
+    /// Deletes a Model's files from this machine, except those another
+    /// downloaded Model needs too. A Model in use is refused.
+    DeleteModel {
+        endpoint: EndpointId,
     },
 }
 
@@ -578,6 +665,14 @@ pub enum Reply {
     CancelRequested {
         run: RunId,
     },
+    /// The Job's Provider is asked to cancel it; `job_updated` events follow.
+    JobCancelRequested {
+        job: JobRecordId,
+    },
+    /// The Job is dismissed.
+    JobDismissed {
+        job: JobRecordId,
+    },
     /// The Export started; its events follow.
     ExportStarted {
         export: ExportId,
@@ -619,6 +714,29 @@ pub enum Reply {
     /// `stream`.
     FramesUnsubscribed {
         stream: FrameStreamId,
+    },
+    /// Every Provider: those that take a key, then the others.
+    Providers {
+        providers: Vec<ProviderStatus>,
+    },
+    /// A Provider's key was set, cleared or checked. This is how it stands
+    /// now.
+    ProviderUpdated {
+        status: ProviderStatus,
+    },
+    /// Every local Model, in the catalog's order.
+    Models {
+        models: Vec<ModelStatus>,
+    },
+    /// A Model's download or verification is under way, or it was deleted.
+    /// This is how it stands now.
+    ModelUpdated {
+        status: ModelStatus,
+    },
+    /// The download will stop, unless it is just done. A `model_updated`
+    /// engine event follows either way.
+    ModelDownloadCancelRequested {
+        endpoint: EndpointId,
     },
 }
 
@@ -794,6 +912,22 @@ impl Event {
     }
 }
 
+/// A notification about the engine itself rather than any project: to
+/// connections that sent `subscribe_engine`, and in process to
+/// [`Engine::subscribe_engine`](crate::Engine::subscribe_engine). Each event
+/// holds the whole new state of its subject, so a client that missed one only
+/// asks for the list again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum EngineEvent {
+    /// A Provider's key was set, cleared or checked.
+    ProviderUpdated { status: ProviderStatus },
+    /// A local Model's weights are being downloaded or verified, or that ended
+    /// one way or another, or they were deleted. Progress comes a few times a
+    /// second at most.
+    ModelUpdated { status: ModelStatus },
+}
+
 /// How one Node of a Run ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -943,11 +1077,22 @@ pub enum ConnectionCommand {
     Subscribe { project: ProjectId },
     /// Stops sending the project's events to this connection.
     Unsubscribe { project: ProjectId },
+    /// Sends the engine's own events from now on to this connection, as
+    /// [`ENGINE_EVENT_NOTIFICATION`] notifications.
+    SubscribeEngine,
+    /// Stops sending the engine's own events to this connection.
+    UnsubscribeEngine,
 }
 
 impl ConnectionCommand {
     /// Every connection method's name. Any other method is a [`Command`].
-    pub const METHODS: [&str; 3] = ["handshake", "subscribe", "unsubscribe"];
+    pub const METHODS: [&str; 5] = [
+        "handshake",
+        "subscribe",
+        "unsubscribe",
+        "subscribe_engine",
+        "unsubscribe_engine",
+    ];
 }
 
 /// A connection method's result.
@@ -967,10 +1112,16 @@ pub enum ConnectionReply {
     Unsubscribed {
         project: ProjectId,
     },
+    /// Every later [`EngineEvent`] follows as a notification.
+    EngineSubscribed,
+    EngineUnsubscribed,
 }
 
 /// The JSON-RPC method of the notifications that carry an [`Event`].
 pub const EVENT_NOTIFICATION: &str = "event";
+
+/// The JSON-RPC method of the notifications that carry an [`EngineEvent`].
+pub const ENGINE_EVENT_NOTIFICATION: &str = "engine_event";
 
 /// The JSON Schema of the whole API: every request, reply, event and error
 /// under `$defs`, with the connection methods of the WebSocket transport.
@@ -981,6 +1132,7 @@ pub fn json_schema() -> serde_json::Value {
     generator.subschema_for::<ConnectionCommand>();
     generator.subschema_for::<ConnectionReply>();
     generator.subschema_for::<Event>();
+    generator.subschema_for::<EngineEvent>();
     generator.subschema_for::<Error>();
     serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1079,6 +1231,8 @@ mod tests {
             },
             ConnectionCommand::Subscribe { project },
             ConnectionCommand::Unsubscribe { project },
+            ConnectionCommand::SubscribeEngine,
+            ConnectionCommand::UnsubscribeEngine,
         ];
 
         let methods: Vec<_> = every

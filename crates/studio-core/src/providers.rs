@@ -300,11 +300,24 @@ pub trait Provider: Send + Sync {
     ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>>;
 }
 
+/// A Provider that runs Jobs on the user's own account with it, and so takes
+/// a Provider Key (ADR-0034).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyedProvider {
+    /// The id its adapter answers to.
+    pub id: ProviderId,
+    /// Its name, to show.
+    pub name: String,
+    /// The environment variable a headless engine reads its key from.
+    pub key_variable: String,
+}
+
 /// Every Provider the composition root injected, and their Endpoints.
 #[derive(Clone, Default)]
 pub struct ProviderRegistry {
     providers: Vec<Arc<dyn Provider>>,
     endpoints: Vec<EndpointDescriptor>,
+    keyed: Vec<KeyedProvider>,
 }
 
 impl ProviderRegistry {
@@ -314,7 +327,15 @@ impl ProviderRegistry {
         ProviderRegistry {
             providers,
             endpoints,
+            keyed: Vec::new(),
         }
+    }
+
+    /// The same registry, with `keyed` as the Providers that take a key. One
+    /// may be listed before this build has its adapter.
+    pub fn with_keyed(mut self, keyed: Vec<KeyedProvider>) -> ProviderRegistry {
+        self.keyed = keyed;
+        self
     }
 
     /// Every Endpoint of every Provider, in registration order.
@@ -325,6 +346,11 @@ impl ProviderRegistry {
     /// Every registered Provider, for the Job layer to submit to.
     pub fn providers(&self) -> &[Arc<dyn Provider>] {
         &self.providers
+    }
+
+    /// The Providers that take a Provider Key.
+    pub fn keyed(&self) -> &[KeyedProvider] {
+        &self.keyed
     }
 }
 

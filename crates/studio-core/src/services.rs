@@ -14,8 +14,10 @@ use crate::media::{
 use crate::node_types::NodeRegistry;
 use crate::playback::{PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession};
 use crate::preview::{FrameStreamId, PreviewSink};
-use crate::providers::ProviderRegistry;
+use crate::providers::{ProviderFuture, ProviderId, ProviderRegistry};
 use crate::run::Workers;
+use crate::secrets::{KeyCheck, KeyChecker, KeySource, ProviderKey, SecretError, SecretStore};
+use crate::weights::{ModelStatus, WeightError, WeightManifest, WeightStore, WeightWatch};
 
 /// The engine's injected dependencies, built only by `studio-app`, whose
 /// binary and test composition root share one builder. Later M1 tickets add
@@ -44,6 +46,14 @@ pub struct Services {
     /// Starts encoding newly presented preview Frames into subscriptions:
     /// `studio-app`'s (ADR-0011).
     pub frame_streams: Arc<dyn FrameSubscriptionHost>,
+    /// Keeps the user's Provider Keys: `studio-app`'s, one for each platform
+    /// (ADR-0034). The engine can't read a key through it.
+    pub secrets: Arc<dyn SecretStore>,
+    /// Asks Providers whether they accept the user's keys: `studio-ml`'s.
+    pub key_checker: Arc<dyn KeyChecker>,
+    /// Downloads and keeps the weights of local Models: `studio-ml`'s
+    /// (ADR-0023).
+    pub weights: Arc<dyn WeightStore>,
     /// How many threads execute Nodes, and wait on Jobs, in Runs.
     pub workers: Workers,
     /// What local Endpoints can run on.
@@ -52,8 +62,8 @@ pub struct Services {
 
 impl Services {
     /// Services with no Node types, no Providers, a reader and writer that
-    /// support no media and a host that renders nothing, for tests of the
-    /// engine's own rules.
+    /// support no media, a host that renders nothing, a store that keeps no
+    /// key and no local Model, for tests of the engine's own rules.
     pub fn bare(cache_dir: PathBuf) -> Services {
         Services {
             consents_file: cache_dir.join("consents.json"),
@@ -65,6 +75,9 @@ impl Services {
             session_host: Arc::new(NoMedia),
             previews: Arc::new(NoMedia),
             frame_streams: Arc::new(NoFrames),
+            secrets: Arc::new(NoSecrets),
+            key_checker: Arc::new(NoSecrets),
+            weights: Arc::new(NoWeights),
             workers: Workers::default(),
             machine: Machine::default(),
         }
@@ -154,5 +167,86 @@ impl FrameSubscriptionHost for NoFrames {
         Err(FrameError::Failed {
             reason: "this engine was built without frame subscriptions".to_owned(),
         })
+    }
+}
+
+/// The secret store and key checker of [`Services::bare`]: neither can be
+/// used.
+struct NoSecrets;
+
+impl NoSecrets {
+    fn unavailable<T>() -> Result<T, SecretError> {
+        Err(SecretError::Unavailable {
+            reason: "this engine was built without a secret store".to_owned(),
+        })
+    }
+}
+
+impl SecretStore for NoSecrets {
+    fn set(&self, _: &ProviderId, _: &ProviderKey) -> Result<(), SecretError> {
+        Self::unavailable()
+    }
+
+    fn clear(&self, _: &ProviderId) -> Result<(), SecretError> {
+        Self::unavailable()
+    }
+
+    fn has(&self, _: &ProviderId) -> Result<Option<KeySource>, SecretError> {
+        Self::unavailable()
+    }
+}
+
+impl KeyChecker for NoSecrets {
+    fn check<'a>(
+        &'a self,
+        _: &'a ProviderId,
+    ) -> ProviderFuture<'a, Result<Option<KeyCheck>, SecretError>> {
+        Box::pin(async { Self::unavailable() })
+    }
+}
+
+/// The weight store of [`Services::bare`]: its catalog is empty, so nobody
+/// has a manifest to ask it about.
+struct NoWeights;
+
+impl NoWeights {
+    fn not_downloaded(manifest: &WeightManifest) -> Result<(), WeightError> {
+        Err(WeightError::NotDownloaded {
+            endpoint: manifest.endpoint.clone(),
+        })
+    }
+}
+
+impl WeightStore for NoWeights {
+    fn manifests(&self) -> &[WeightManifest] {
+        &[]
+    }
+
+    fn status(&self, manifest: &WeightManifest) -> ModelStatus {
+        unreachable!("no catalog lists {}", manifest.endpoint)
+    }
+
+    fn accept_licences(&self, manifest: &WeightManifest) -> Result<(), WeightError> {
+        Self::not_downloaded(manifest)
+    }
+
+    fn download(
+        &self,
+        manifest: &WeightManifest,
+        _: &mut WeightWatch<'_>,
+    ) -> Result<(), WeightError> {
+        Self::not_downloaded(manifest)
+    }
+
+    fn verify(
+        &self,
+        manifest: &WeightManifest,
+        _: &mut WeightWatch<'_>,
+    ) -> Result<(), WeightError> {
+        Self::not_downloaded(manifest)
+    }
+
+    fn delete(&self, manifest: &WeightManifest) -> Result<(), WeightError> {
+        Self::not_downloaded(manifest)
     }
 }
