@@ -1458,6 +1458,38 @@ fn a_job_whose_handle_could_not_be_stored_is_cancelled_all_the_same() {
     assert_eq!(job.job, Some(JobId("job-1".to_owned())));
 }
 
+/// The ledger can't take the first request to cancel a Job.
+const REFUSE_THE_FIRST_CANCEL: &str = "
+    CREATE TABLE refused (at INTEGER);
+    CREATE TRIGGER full BEFORE UPDATE ON job
+    WHEN NEW.cancel_requested_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM refused)
+    BEGIN
+        INSERT INTO refused VALUES (1);
+        SELECT RAISE(FAIL, 'no room for a request');
+    END;";
+
+/// As when the Job stops before the request to cancel it is written.
+#[test]
+fn a_job_that_ends_before_its_cancel_is_noted_says_it_was_requested() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let bundle = an_idle_project(&cloud, dir.path());
+    sabotage(&bundle, REFUSE_THE_FIRST_CANCEL);
+    let app = App::new(&cloud);
+    let film = app.open(&bundle);
+    let run = app.run_until_submitted(&film);
+    film.cancel(run);
+    until("asked", || cloud.cancelled() == ["job-1"]);
+    assert_eq!(film.job().cancel_requested_at, None);
+
+    cloud.now(Standing::Cancelled);
+
+    let requested = app.hear_of_job("requested", |job| job.cancel_requested_at.is_some());
+    assert_eq!(requested.state, JobState::Submitted);
+    let job = app.hear_state(JobState::Cancelled);
+    assert_eq!(job.cancel_requested_at, requested.cancel_requested_at);
+}
+
 #[test]
 fn a_cancel_that_got_no_answer_is_asked_again_after_a_restart() {
     let (dir, crashed) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
