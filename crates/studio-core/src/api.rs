@@ -21,8 +21,9 @@ use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
 use crate::playback::{PlaybackSource, PlaybackStopReason};
 use crate::preview::FrameStreamId;
-use crate::providers::{Capability, EndpointDescriptor, EndpointId};
+use crate::providers::{Capability, EndpointDescriptor, EndpointId, ProviderId};
 use crate::run::RunId;
+use crate::secrets::{ProviderKey, ProviderStatus};
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
 use crate::time::{Rational, TimeRange};
@@ -438,6 +439,24 @@ pub enum Command {
     UnsubscribeFrames {
         stream: FrameStreamId,
     },
+
+    // Provider Key commands: keys are per user, so these target no project
+    // and bump no revision. Each change is a `provider_updated` engine event.
+    /// Lists every Provider, and whether its Provider Key is set and from
+    /// where. No reply ever holds a key.
+    ListProviders,
+    /// Keeps `key` as the user's key for `provider`, in place of any earlier
+    /// one. It takes effect at once.
+    SetProviderKey {
+        provider: ProviderId,
+        /// It is left out when the command is serialized.
+        #[serde(skip_serializing)]
+        key: ProviderKey,
+    },
+    /// Forgets the user's key for `provider`, if there is one.
+    ClearProviderKey {
+        provider: ProviderId,
+    },
 }
 
 fn default_jpeg_quality() -> u8 {
@@ -582,6 +601,14 @@ pub enum Reply {
     /// `stream`.
     FramesUnsubscribed {
         stream: FrameStreamId,
+    },
+    /// Every Provider: those that take a key, then the others.
+    Providers {
+        providers: Vec<ProviderStatus>,
+    },
+    /// A Provider's key was set or cleared. This is how it stands now.
+    ProviderUpdated {
+        status: ProviderStatus,
     },
 }
 
@@ -757,6 +784,18 @@ impl Event {
     }
 }
 
+/// A notification about the engine itself rather than any project: to
+/// connections that sent `subscribe_engine`, and in process to
+/// [`Engine::subscribe_engine`](crate::Engine::subscribe_engine). Each event
+/// holds the whole new state of its subject, so a client that missed one only
+/// asks for the list again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum EngineEvent {
+    /// A Provider's key was set or cleared.
+    ProviderUpdated { status: ProviderStatus },
+}
+
 /// How one Node of a Run ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -905,11 +944,22 @@ pub enum ConnectionCommand {
     Subscribe { project: ProjectId },
     /// Stops sending the project's events to this connection.
     Unsubscribe { project: ProjectId },
+    /// Sends the engine's own events from now on to this connection, as
+    /// [`ENGINE_EVENT_NOTIFICATION`] notifications.
+    SubscribeEngine,
+    /// Stops sending the engine's own events to this connection.
+    UnsubscribeEngine,
 }
 
 impl ConnectionCommand {
     /// Every connection method's name. Any other method is a [`Command`].
-    pub const METHODS: [&str; 3] = ["handshake", "subscribe", "unsubscribe"];
+    pub const METHODS: [&str; 5] = [
+        "handshake",
+        "subscribe",
+        "unsubscribe",
+        "subscribe_engine",
+        "unsubscribe_engine",
+    ];
 }
 
 /// A connection method's result.
@@ -929,10 +979,16 @@ pub enum ConnectionReply {
     Unsubscribed {
         project: ProjectId,
     },
+    /// Every later [`EngineEvent`] follows as a notification.
+    EngineSubscribed,
+    EngineUnsubscribed,
 }
 
 /// The JSON-RPC method of the notifications that carry an [`Event`].
 pub const EVENT_NOTIFICATION: &str = "event";
+
+/// The JSON-RPC method of the notifications that carry an [`EngineEvent`].
+pub const ENGINE_EVENT_NOTIFICATION: &str = "engine_event";
 
 /// The JSON Schema of the whole API: every request, reply, event and error
 /// under `$defs`, with the connection methods of the WebSocket transport.
@@ -943,6 +999,7 @@ pub fn json_schema() -> serde_json::Value {
     generator.subschema_for::<ConnectionCommand>();
     generator.subschema_for::<ConnectionReply>();
     generator.subschema_for::<Event>();
+    generator.subschema_for::<EngineEvent>();
     generator.subschema_for::<Error>();
     serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1041,6 +1098,8 @@ mod tests {
             },
             ConnectionCommand::Subscribe { project },
             ConnectionCommand::Unsubscribe { project },
+            ConnectionCommand::SubscribeEngine,
+            ConnectionCommand::UnsubscribeEngine,
         ];
 
         let methods: Vec<_> = every

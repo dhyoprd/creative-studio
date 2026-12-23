@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use studio_core::api::{Command, ConnectionCommand, ConnectionReply, Event, Reply, Request};
+use studio_core::api::{
+    Command, ConnectionCommand, ConnectionReply, EngineEvent, Event, Reply, Request,
+};
 use studio_core::{
     EncodedFrame, Engine, Error, FrameOptions, FrameStreamId, FrameSubscription, ProjectId,
 };
@@ -26,6 +28,12 @@ pub trait Studio {
     /// The next event of a watched project, waiting for it.
     fn next_event(&mut self) -> Event;
 
+    /// From now on, receives every event of the engine itself.
+    fn watch_engine(&mut self);
+
+    /// The next event of the engine itself, waiting for it.
+    fn next_engine_event(&mut self) -> EngineEvent;
+
     /// From now on, receives encoded preview frames of `stream`.
     fn subscribe_frames(&mut self, stream: FrameStreamId, options: FrameOptions);
 
@@ -42,6 +50,7 @@ pub struct InProcess {
     engine: Engine,
     events: Receiver<Event>,
     watched: BTreeSet<ProjectId>,
+    engine_events: Option<Receiver<EngineEvent>>,
     frames: BTreeMap<FrameStreamId, FrameSubscription>,
 }
 
@@ -51,6 +60,7 @@ impl InProcess {
             engine: engine.clone(),
             events: engine.subscribe(),
             watched: BTreeSet::new(),
+            engine_events: None,
             frames: BTreeMap::new(),
         }
     }
@@ -75,6 +85,18 @@ impl Studio for InProcess {
                 return event;
             }
         }
+    }
+
+    fn watch_engine(&mut self) {
+        self.engine_events = Some(self.engine.subscribe_engine());
+    }
+
+    fn next_engine_event(&mut self) -> EngineEvent {
+        self.engine_events
+            .as_ref()
+            .expect("the engine is watched")
+            .recv_timeout(PATIENCE)
+            .expect("an engine event within the patience")
     }
 
     fn subscribe_frames(&mut self, stream: FrameStreamId, options: FrameOptions) {
@@ -138,6 +160,17 @@ impl Studio for wire::Client {
 
     fn next_event(&mut self) -> Event {
         wire::Client::next_event(self)
+    }
+
+    fn watch_engine(&mut self) {
+        match self.connection(ConnectionCommand::SubscribeEngine) {
+            Ok(ConnectionReply::EngineSubscribed) => {}
+            other => panic!("expected EngineSubscribed, got {other:?}"),
+        }
+    }
+
+    fn next_engine_event(&mut self) -> EngineEvent {
+        wire::Client::next_engine_event(self)
     }
 
     fn subscribe_frames(&mut self, stream: FrameStreamId, options: FrameOptions) {
