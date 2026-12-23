@@ -709,8 +709,9 @@ mod tests {
             let submitting = scope.spawn(|| layer.run(order(&node), &home, |_| Ok(()), &first));
             until("sent", || slow.sent.available_permits() == 1);
             let joining = scope.spawn(|| layer.run(order(&node), &home, refuse, &second));
+            let making = layer.making(&node.key).unwrap();
+            until("joined", || making.listeners() == 2);
             // Once the first has left, only the second keeps the Job.
-            std::thread::sleep(Duration::from_millis(100));
             first.store(true, Ordering::SeqCst);
             assert_eq!(submitting.join().unwrap(), Err(ExecError::Cancelled));
             let kept = layer
