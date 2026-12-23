@@ -12,6 +12,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# SHA-256 of downloaded weights: the crypto reqwest's TLS already brings.
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
+# How much space a disk has free, which std can't say.
+fs4 = "1.1.1"
 # ADR-0035: loads Microsoft's official ONNX Runtime at run time and links
 # nothing. Pinned exactly until 2.0 is stable. Never enable `download-binaries`
 # or `fetch-models`, which download from pyke's servers; cargo-deny rejects them.
@@ -27,7 +31,7 @@ serde_json = "1.0.157"
 studio-core.workspace = true
 thiserror = "2.0.21"
 # Adapters sleep, and read keys and files, on the Job layer's runtime.
-tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["net", "rt", "sync", "time"] }
 # For the loopback server and the recorder: bodies that aren't text, and the
 # search for secrets in recordings.
 base64 = { version = "0.23.1", optional = true }
