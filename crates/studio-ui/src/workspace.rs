@@ -434,13 +434,17 @@ impl Workspace {
                 }
             }
             Ok(Reply::TimelineSeeded {
-                placed, skipped, ..
+                placed,
+                skipped,
+                audio_only,
+                ..
             }) => {
                 if let Some(open) = &self.open
                     && let Command::SeedTimeline { project, .. } = request.command
                     && project == open.projection.project_id()
                 {
-                    self.notice = seeded(open.projection.project(), &placed, &skipped);
+                    let project = open.projection.project();
+                    self.notice = seeded(project, &placed, &skipped, &audio_only);
                 }
             }
             Ok(Reply::Compiled { dag }) => {
@@ -1025,30 +1029,43 @@ impl eframe::App for Workspace {
     }
 }
 
-/// What to tell of a seed that didn't place every Shot it might have. One
-/// that did needs no telling: its Clips are there to see.
-fn seeded(project: Option<&Project>, placed: &[ClipId], skipped: &[ShotId]) -> Option<String> {
+/// What to tell of a seed that didn't place every Shot it might have, which
+/// it skipped because they have no Take or, for `audio_only`, one without a
+/// picture. One that placed all needs no telling: its Clips are there to see.
+fn seeded(
+    project: Option<&Project>,
+    placed: &[ClipId],
+    skipped: &[ShotId],
+    audio_only: &[ShotId],
+) -> Option<String> {
     if skipped.is_empty() {
         return placed
             .is_empty()
             .then(|| "Nothing to seed: no Shot in a Scene is waiting to be placed.".to_owned());
     }
-    let names: Vec<String> = skipped
-        .iter()
-        .map(|&shot| {
-            project
-                .and_then(|project| project.storyboard.shot(shot))
-                .map_or_else(|| format!("Shot {shot}"), |shot| format!("“{}”", shot.name))
-        })
-        .collect();
+    let name = |&shot: &ShotId| {
+        project
+            .and_then(|project| project.storyboard.shot(shot))
+            .map_or_else(|| format!("Shot {shot}"), |shot| format!("“{}”", shot.name))
+    };
+    let (only_audio, unmade): (Vec<ShotId>, Vec<ShotId>) =
+        skipped.iter().partition(|shot| audio_only.contains(shot));
+    let because = |why: &str, shots: &[ShotId]| {
+        let names: Vec<_> = shots.iter().map(name).collect();
+        (!names.is_empty()).then(|| format!(" Skipped, {why}: {}.", names.join(", ")))
+    };
     let lead = if placed.is_empty() {
         "Nothing was seeded"
     } else {
         "Seeded the Timeline"
     };
+    let reasons = [
+        because("with no Take yet", &unmade),
+        because("as audio can't be placed on the Timeline yet", &only_audio),
+    ];
     Some(format!(
-        "{lead}. Skipped, with no Take yet: {}.",
-        names.join(", ")
+        "{lead}.{}",
+        reasons.into_iter().flatten().collect::<String>()
     ))
 }
 

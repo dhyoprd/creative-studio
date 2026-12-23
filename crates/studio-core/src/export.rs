@@ -142,7 +142,8 @@ impl ExportPlan {
 
     /// Plans an Export of `project`'s Timeline, or of `settings.range` of it.
     /// Refused if that holds no frame, if the whole of an empty Timeline is
-    /// asked for, or if a Clip on the Timeline during it has no Take.
+    /// asked for, or if a Clip on the Timeline during it has no Take, or one
+    /// that holds only audio.
     pub(crate) fn new(
         project: &Project,
         blobs: &BlobStore,
@@ -186,7 +187,7 @@ impl ExportPlan {
                 continue;
             }
             let media = project
-                .clip_media(clip.id)
+                .picture(&clip.source)?
                 .ok_or(Error::ClipHasNoMedia { clip: clip.id })?;
             clips.push(PlannedClip {
                 file: blobs.path(&media.blob),

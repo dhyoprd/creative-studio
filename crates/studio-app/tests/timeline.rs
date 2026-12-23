@@ -667,6 +667,7 @@ fn seed(root: &TestRoot, project: ProjectId) -> (Revision, Vec<ClipId>, Vec<Shot
             revision,
             placed,
             skipped,
+            ..
         } => (revision, placed, skipped),
         other => panic!("expected TimelineSeeded, got {other:?}"),
     }

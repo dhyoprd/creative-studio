@@ -30,8 +30,20 @@ ffmpeg -y -v error -f lavfi -i "color=red:s=32x24,format=rgb24[a];color=lime:s=3
     -frames:v 1 -map_metadata -1 -fflags +bitexact quadrants.png
 ffmpeg -y -v error -i quadrants.png -q:v 2 -map_metadata -1 -fflags +bitexact quadrants.jpg
 
-# Audio only: not an image or a video.
+# Audio only, each a tone of an exact length: 0.1 s of mono PCM, then the
+# kinds of file a Provider or a phone hands over. The MP3 also holds cover
+# art, which doesn't make it a video.
 ffmpeg -y -v error -f lavfi -i "sine=frequency=440:duration=0.1" -map_metadata -1 -fflags +bitexact tone.wav
+ffmpeg -y -v error -f lavfi -i "sine=frequency=440:sample_rate=44100:duration=0.25" -i quadrants.png \
+    -map 0:a -map 1:v -c:a libmp3lame -ac 2 -b:a 64k -c:v copy -disposition:v attached_pic \
+    -map_metadata -1 -fflags +bitexact tone-cover.mp3
+ffmpeg -y -v error -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=0.25" \
+    -c:a libopus -b:a 32k -map_metadata -1 -fflags +bitexact tone.opus
+
+# The VP9 video above with a sound track, longer than its picture.
+ffmpeg -y -v error -i counter-vp9.webm -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=1.5" \
+    -map 0:v -map 1:a -c:v copy -c:a libopus -b:a 16k -map_metadata -1 -fflags +bitexact \
+    counter-sound.webm
 
 # Two frames tagged BT.709, so readers can be checked to pass the matrix on.
 ffmpeg -y -v error -f lavfi -i "$(counter 24 2)" \

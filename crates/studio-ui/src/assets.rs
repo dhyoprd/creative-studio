@@ -8,8 +8,7 @@
 
 use egui::{Align, Layout, RichText, Sense, Ui, UiBuilder, vec2};
 use studio_core::{
-    Asset, AssetId, MediaKind, MediaSpec, NodeTypeDescriptor, NodeTypeId, ParamValue, Project,
-    Rational,
+    Asset, AssetId, MediaKind, MediaSpec, NodeTypeDescriptor, NodeTypeId, Project, Rational,
 };
 
 use crate::Panel;
@@ -49,8 +48,8 @@ pub(crate) fn show(ui: &mut Ui, project: &Project) -> Outcome {
     out
 }
 
-/// One Asset: its name, kind, size, duration and frame rate. Dragging it
-/// carries the Asset.
+/// One Asset: its name and kind, and what its kind has of a size, duration,
+/// frame rate, sample rate and channels. Dragging it carries the Asset.
 fn row(ui: &mut Ui, asset: &Asset) {
     let height = ui.spacing().interact_size.y + 6.0;
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
@@ -73,13 +72,26 @@ fn row(ui: &mut Ui, asset: &Asset) {
     inner.style_mut().interaction.selectable_labels = false;
     inner.label(RichText::new(&asset.name).strong());
     inner.weak(kind_text(asset.kind()));
-    let (width, height) = asset.spec.size();
-    inner.label(size_text(width, height));
-    if let MediaSpec::Video(video) = &asset.spec {
-        inner.label(duration_text(video.duration));
-        inner.label(frame_rate_text(video.frame_rate));
+    if let Some((width, height)) = asset.spec.size() {
+        inner.label(size_text(width, height));
     }
-    response.on_hover_text("Drag into the Node Graph or onto a Track");
+    match &asset.spec {
+        MediaSpec::Video(video) => {
+            inner.label(duration_text(video.duration));
+            inner.label(frame_rate_text(video.frame_rate));
+        }
+        MediaSpec::Audio(audio) => {
+            inner.label(duration_text(audio.duration));
+            inner.label(sample_rate_text(audio.sample_rate));
+            inner.label(channels_text(audio.channels));
+        }
+        MediaSpec::Image(_) => {}
+    }
+    response.on_hover_text(if asset.kind().has_picture() {
+        "Drag into the Node Graph or onto a Track"
+    } else {
+        "Drag into the Node Graph. Audio can't be played or placed on a Track yet"
+    });
 }
 
 /// The Asset let go over `area` this frame, if one was. While one is being
@@ -111,21 +123,16 @@ pub(crate) fn drop_target(ui: &Ui, area: egui::Rect) -> Option<AssetId> {
 /// rather than naming one keeps the panel apart from the Node types the
 /// engine happens to have.
 pub(crate) fn source_type(types: &[NodeTypeDescriptor]) -> Option<(NodeTypeId, String)> {
-    types.iter().find_map(|node_type| {
-        let mut assets = node_type
-            .params
-            .iter()
-            .filter(|(_, default)| matches!(default, ParamValue::Asset(_)));
-        let (name, _) = assets.next()?;
-        (node_type.inputs.is_empty() && assets.next().is_none())
-            .then(|| (node_type.id.clone(), name.clone()))
-    })
+    types
+        .iter()
+        .find_map(|node_type| Some((node_type.id.clone(), node_type.source_param()?.to_owned())))
 }
 
 fn kind_text(kind: MediaKind) -> &'static str {
     match kind {
         MediaKind::Video => "Video",
         MediaKind::Image => "Image",
+        MediaKind::Audio => "Audio",
     }
 }
 
@@ -145,6 +152,19 @@ fn frame_rate_text(rate: Rational) -> String {
         format!("{} fps", rate.num())
     } else {
         format!("{:.2} fps", value(rate))
+    }
+}
+
+/// Samples per second in kilohertz, as short as is exact: 44100 is 44.1.
+fn sample_rate_text(rate: u32) -> String {
+    format!("{} kHz", f64::from(rate) / 1000.0)
+}
+
+fn channels_text(channels: u32) -> String {
+    match channels {
+        1 => "Mono".to_owned(),
+        2 => "Stereo".to_owned(),
+        more => format!("{more} channels"),
     }
 }
 
@@ -170,6 +190,15 @@ mod tests {
     fn a_fractional_frame_rate_is_written_to_the_hundredth() {
         assert_eq!(frame_rate_text(rational(30000, 1001)), "29.97 fps");
         assert_eq!(frame_rate_text(rational(24000, 1001)), "23.98 fps");
+    }
+
+    #[test]
+    fn sound_is_described_by_its_sample_rate_and_channels() {
+        assert_eq!(sample_rate_text(44_100), "44.1 kHz");
+        assert_eq!(sample_rate_text(48_000), "48 kHz");
+        assert_eq!(channels_text(1), "Mono");
+        assert_eq!(channels_text(2), "Stereo");
+        assert_eq!(channels_text(6), "6 channels");
     }
 
     #[test]
