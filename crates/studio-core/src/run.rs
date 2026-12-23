@@ -101,6 +101,11 @@ impl Runner {
         })
     }
 
+    /// The Job layer, whose runtime every call to a Provider runs on.
+    pub(crate) fn jobs(&self) -> &JobLayer {
+        &self.jobs
+    }
+
     /// Starts a Run of `plan`, a Shot of `project`, whose writer is `writer`.
     /// The Run happens on other threads, from `run_started` on.
     pub(crate) fn start(

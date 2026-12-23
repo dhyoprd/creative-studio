@@ -216,6 +216,10 @@ pub enum Error {
     #[error("{reason}")]
     SecretStoreUnavailable { reason: String },
 
+    /// There is no Provider Key to check.
+    #[error("no Provider Key is set for {}, so there is nothing to check", provider.0)]
+    ProviderKeyMissing { provider: ProviderId },
+
     /// Reading or writing the bundle failed.
     #[error("storage error: {message}")]
     Storage { message: String },
@@ -270,6 +274,7 @@ impl Error {
             Error::ProviderTakesNoKey { .. } => 2400,
             Error::ProviderKeyOverridden { .. } => 2401,
             Error::SecretStoreUnavailable { .. } => 2402,
+            Error::ProviderKeyMissing { .. } => 2403,
         }
     }
 
@@ -537,6 +542,13 @@ mod tests {
                 },
                 2402,
                 "secret_store_unavailable",
+            ),
+            (
+                Error::ProviderKeyMissing {
+                    provider: ProviderId("fal".to_owned()),
+                },
+                2403,
+                "provider_key_missing",
             ),
         ];
         for (error, code, tag) in cases {

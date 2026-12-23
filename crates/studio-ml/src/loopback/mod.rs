@@ -1,0 +1,223 @@
+//! Stands in for the hosts of Providers in tests: a server on this machine
+//! that replays recorded exchanges and misbehaves on request. Only a build
+//! with the `test-provider` feature has it, and only there can the HTTP
+//! client be pointed at it
+//! ([`ProvidersConfig::loopback_port`](crate::ProvidersConfig)). The client
+//! then sends every request here instead of to the host it names, so a test
+//! never reaches the internet, whatever URL an adapter is given.
+//!
+//! ```no_run
+//! # use std::time::Duration;
+//! use studio_ml::loopback::{Fault, Loopback, Recording};
+//!
+//! let vendor = Loopback::replay([Recording::load("fal/key_works")]);
+//! vendor.script("api.fal.ai", [Fault::busy(1), Fault::Drop]);
+//! // ... use an engine whose `loopback_port` is `Some(vendor.port())` ...
+//! assert_eq!(vendor.requests().len(), 3);
+//! ```
+//!
+//! Dropping the [`Loopback`] fails the test if any request matched no
+//! recording. The [`Recorder`] makes the recordings.
+
+mod recorder;
+mod recording;
+mod secrets;
+mod server;
+
+use std::collections::{BTreeMap, VecDeque};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+pub use recorder::{RecordError, Recorder};
+pub use recording::{Asked, Body, Exchange, Recording, Reply, Source};
+pub use secrets::{Scrubber, find_secrets, scan_recordings};
+pub use server::Received;
+
+use server::{Reaction, Server};
+
+/// Replays recordings. See the [module](self).
+pub struct Loopback {
+    server: Server,
+    state: Arc<Mutex<State>>,
+}
+
+/// What to do about one request instead of simply answering it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fault {
+    /// Answers as recorded, after this long.
+    Delay(Duration),
+    /// Answers this instead, such as an error or a redirect.
+    Answer(Reply),
+    /// Reads the request, then closes the connection without an answer.
+    Drop,
+    /// Promises the recorded body and sends only this many bytes of it.
+    Truncate(usize),
+    /// Sends a body as long as the recorded one, with a byte changed.
+    Corrupt,
+}
+
+impl Fault {
+    /// The Provider says "not now", and to come back after this many seconds.
+    pub fn busy(retry_after: u32) -> Fault {
+        Fault::status(429, [("retry-after", retry_after.to_string())])
+    }
+
+    /// The Provider sends the client on to `url`.
+    pub fn redirect(url: &str) -> Fault {
+        Fault::status(302, [("location", url.to_owned())])
+    }
+
+    /// The Provider answers `status`, with `headers` and no body.
+    pub fn status<const N: usize>(status: u16, headers: [(&str, String); N]) -> Fault {
+        Fault::Answer(Reply {
+            status,
+            headers: headers
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect(),
+            body: None,
+        })
+    }
+}
+
+#[derive(Default)]
+struct State {
+    exchanges: Vec<Exchange>,
+    /// Which exchanges were replayed.
+    replayed: Vec<bool>,
+    /// The faults to come, each with the part of a URL it waits for.
+    faults: VecDeque<(String, Fault)>,
+    requests: Vec<Received>,
+    /// The requests that matched no recording.
+    unmatched: Vec<Received>,
+}
+
+impl Loopback {
+    /// Serves the exchanges of `recordings`. Where several match a request,
+    /// they are replayed in order, and the last one again after that: so a
+    /// Job can be polled any number of times.
+    pub fn replay(recordings: impl IntoIterator<Item = Recording>) -> Loopback {
+        let exchanges: Vec<_> = recordings
+            .into_iter()
+            .flat_map(|recording| recording.exchanges)
+            .collect();
+        let state = Arc::new(Mutex::new(State {
+            replayed: vec![false; exchanges.len()],
+            exchanges,
+            ..State::default()
+        }));
+        let shared = state.clone();
+        let server = Server::start(Arc::new(move |received| {
+            let (delay, reaction) = lock(&shared).react(received);
+            std::thread::sleep(delay);
+            reaction
+        }));
+        Loopback { server, state }
+    }
+
+    /// Where it listens, on `127.0.0.1`.
+    pub fn port(&self) -> u16 {
+        self.server.port
+    }
+
+    /// Applies `faults`, one to each coming request whose URL contains
+    /// `part`, in order. An exchange that a fault replaced or spoiled is
+    /// still there to be replayed.
+    pub fn script(&self, part: &str, faults: impl IntoIterator<Item = Fault>) {
+        let faults = faults.into_iter().map(|fault| (part.to_owned(), fault));
+        lock(&self.state).faults.extend(faults);
+    }
+
+    /// Every request so far, in the order they came.
+    pub fn requests(&self) -> Vec<Received> {
+        lock(&self.state).requests.clone()
+    }
+
+    /// A port on this machine that nobody listens on.
+    pub fn nobody() -> u16 {
+        TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("a free loopback port")
+            .port()
+    }
+}
+
+impl Drop for Loopback {
+    fn drop(&mut self) {
+        let unmatched = std::mem::take(&mut lock(&self.state).unmatched);
+        if !unmatched.is_empty() && !std::thread::panicking() {
+            panic!("no recording matches these requests: {unmatched:#?}");
+        }
+    }
+}
+
+impl State {
+    /// What to do about `received`, and how long to wait first.
+    fn react(&mut self, received: Received) -> (Duration, Reaction) {
+        self.requests.push(received.clone());
+        let matching = |(_, exchange): &(usize, &Exchange)| exchange.request.matches(&received);
+        let found = self
+            .exchanges
+            .iter()
+            .enumerate()
+            .filter(matching)
+            .map(|(at, _)| at)
+            .reduce(|first, next| if self.replayed[first] { next } else { first });
+        let Some(at) = found else {
+            self.unmatched.push(received);
+            let reply = Reply {
+                status: 501,
+                headers: BTreeMap::new(),
+                body: Some(Body::Text("no recording matches this request".to_owned())),
+            };
+            return (Duration::ZERO, answer(&reply, |_| {}, usize::MAX));
+        };
+        let recorded = &self.exchanges[at].response;
+        let fault = self
+            .faults
+            .iter()
+            .position(|(part, _)| received.url.as_str().contains(part))
+            .and_then(|at| self.faults.remove(at))
+            .map(|(_, fault)| fault);
+        let mut delay = Duration::ZERO;
+        let reaction = match fault {
+            Some(Fault::Answer(reply)) => answer(&reply, |_| {}, usize::MAX),
+            Some(Fault::Drop) => Reaction::Drop,
+            Some(Fault::Truncate(sent)) => answer(recorded, |_| {}, sent),
+            Some(Fault::Corrupt) => answer(recorded, corrupt, usize::MAX),
+            None | Some(Fault::Delay(_)) => {
+                if let Some(Fault::Delay(wait)) = fault {
+                    delay = wait;
+                }
+                self.replayed[at] = true;
+                answer(recorded, |_| {}, usize::MAX)
+            }
+        };
+        (delay, reaction)
+    }
+}
+
+/// `reply` with its body as `change` leaves it, of which `sent` bytes go out.
+fn answer(reply: &Reply, change: impl FnOnce(&mut [u8]), sent: usize) -> Reaction {
+    let mut body = reply.body.as_ref().map(Body::bytes).unwrap_or_default();
+    change(&mut body);
+    Reaction::Answer {
+        status: reply.status,
+        headers: reply.headers.clone().into_iter().collect(),
+        body,
+        sent,
+    }
+}
+
+/// Changes the byte in the middle of `body`.
+fn corrupt(body: &mut [u8]) {
+    let middle = body.len() / 2;
+    if let Some(byte) = body.get_mut(middle) {
+        *byte ^= 0xff;
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}

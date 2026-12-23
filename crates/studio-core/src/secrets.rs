@@ -4,12 +4,13 @@
 //! Provider adapters get the [`KeyReader`].
 
 use std::fmt;
+use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::providers::ProviderId;
+use crate::providers::{ProviderFuture, ProviderId};
 
 /// A user's secret credential for their own account with a Provider.
 ///
@@ -117,9 +118,39 @@ pub enum KeyStatus {
     /// The Provider takes a key and none is set.
     Missing,
     /// A key is set.
-    Set { source: KeySource },
+    Set {
+        source: KeySource,
+        /// What the last check of this key found, if it was checked since the
+        /// engine started. It goes when the key changes. A key changed behind
+        /// the engine's back is only noticed if its store can tell: a
+        /// headless engine's file can, an operating system's store can't.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_check: Option<KeyCheck>,
+    },
     /// The store can't say, for `reason`.
     Unavailable { reason: String },
+}
+
+/// What a check of a Provider Key found: how the Provider answered a call
+/// that costs nothing. Only [`KeyCheck::Rejected`] says that the key is bad.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum KeyCheck {
+    /// The Provider accepts the key. That says nothing of the account's
+    /// credit, or of which Models the key may use.
+    Works,
+    /// The Provider doesn't accept the key: it is mistyped, revoked or
+    /// expired.
+    Rejected,
+    /// The Provider knows the key but refused it this call, for `reason`. A
+    /// key limited to some uses can fail the check and still generate.
+    Restricted { reason: String },
+    /// The Provider could not be reached, for `reason`. That says nothing
+    /// about the key.
+    NoConnection { reason: String },
+    /// The Provider was reached, but its answer says nothing about the key,
+    /// for `reason`: it is too busy, say.
+    Undecided { reason: String },
 }
 
 /// A Provider as clients see it: which one, and whether its key is set.
@@ -153,6 +184,32 @@ pub trait SecretStore: Send + Sync {
     fn clear(&self, provider: &ProviderId) -> Result<(), SecretError>;
     /// Where `provider`'s key is, if there is one.
     fn has(&self, provider: &ProviderId) -> Result<Option<KeySource>, SecretError>;
+    /// A mark of the key `provider` has now, if the store can make one
+    /// without asking the user for anything. By it the engine notices a key
+    /// that was changed other than through this store.
+    fn mark(&self, provider: &ProviderId) -> Option<KeyMark> {
+        let _ = provider;
+        None
+    }
+}
+
+/// Tells one key from another without telling anything about either. It
+/// never leaves the engine's memory.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct KeyMark(u64);
+
+impl KeyMark {
+    /// The mark of `key` under `secret`, which the store draws at random when
+    /// it is made. Marks under different secrets can't be compared.
+    pub fn new(key: &ProviderKey, secret: &RandomState) -> KeyMark {
+        KeyMark(secret.hash_one(key.expose()))
+    }
+}
+
+impl fmt::Debug for KeyMark {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("KeyMark(..)")
+    }
 }
 
 /// Reads the keys a [`SecretStore`] keeps. The composition root hands it to
@@ -162,6 +219,18 @@ pub trait SecretStore: Send + Sync {
 pub trait KeyReader: Send + Sync {
     /// `provider`'s key, if there is one.
     fn read(&self, provider: &ProviderId) -> Result<Option<ProviderKey>, SecretError>;
+}
+
+/// Asks Providers whether they accept the user's keys: `studio-ml`'s, which
+/// reads each key through a [`KeyReader`].
+pub trait KeyChecker: Send + Sync {
+    /// Asks `provider` whether it accepts the user's key, with a call that
+    /// costs nothing. `None` if there is no key to ask about. The Job layer
+    /// drives it, and it gives up by itself within half a minute.
+    fn check<'a>(
+        &'a self,
+        provider: &'a ProviderId,
+    ) -> ProviderFuture<'a, Result<Option<KeyCheck>, SecretError>>;
 }
 
 #[cfg(test)]

@@ -72,6 +72,7 @@ impl Engine {
         let provider_keys = ProviderKeys::new(
             services.providers.clone(),
             services.secrets.clone(),
+            services.key_checker.clone(),
             engine_events.clone(),
         );
         Engine {
@@ -492,6 +493,14 @@ impl Engine {
             Command::ClearProviderKey { provider } => {
                 expects_no_revision(expect, "clear_provider_key")?;
                 let status = self.inner.provider_keys.clear(&provider)?;
+                Ok(Reply::ProviderUpdated { status })
+            }
+            Command::CheckProviderKey { provider } => {
+                expects_no_revision(expect, "check_provider_key")?;
+                let runner = self.inner.runner().map_err(|error| Error::Internal {
+                    message: format!("cannot start the check: {error}"),
+                })?;
+                let status = self.inner.provider_keys.check(&provider, runner.jobs())?;
                 Ok(Reply::ProviderUpdated { status })
             }
         }

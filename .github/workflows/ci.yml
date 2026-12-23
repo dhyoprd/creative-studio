@@ -164,7 +164,10 @@ jobs:
       # the wire-schema drift check (crates/studio-core/tests/schema.rs), the
       # studio-media smoke test against the CI-built FFmpeg, and the M1
       # acceptance scenario in process and over JSON-RPC against the headless
-      # binary (crates/studio-app/tests/m1_acceptance.rs).
+      # binary (crates/studio-app/tests/m1_acceptance.rs). It also searches the
+      # recorded exchanges with Providers for anything shaped like a secret, and
+      # checks that the search finds planted ones
+      # (crates/studio-ml/tests/recordings.rs).
       - name: Test
         run: cargo test --workspace --frozen
 
@@ -209,13 +212,23 @@ jobs:
 
       # The workspace tests turn the test Provider on through studio-app's
       # dev-dependency. Tested alone, studio-ml has it off, as a release build
-      # does, and no normal dependency of studio-app may turn it on.
+      # does, and no normal dependency of studio-app may turn it on. The same
+      # feature is all that lets an adapter be pointed at another host over
+      # plain HTTP. studio-ml's own tests check that without it the setting
+      # changes nothing, and the last command that the app refuses the flag: a
+      # test build would take it, and complain about the port instead.
       - name: Release builds leave out the test Provider
         shell: bash
         run: |
           cargo test -p studio-ml --frozen
           if cargo tree -p studio-app --frozen -e normal,features -i studio-ml | grep test-provider; then
             echo "a release build of studio-app would include the test Provider" >&2
+            exit 1
+          fi
+          said=$(cargo run -p studio-app --bin studio-app --frozen -- --headless --test-loopback-port 9 --port none 2>&1) || true
+          echo "$said"
+          if ! grep -qF -- "--test-loopback-port needs a build with the test Provider" <<<"$said"; then
+            echo "a release build of studio-app could be pointed at another host" >&2
             exit 1
           fi
 

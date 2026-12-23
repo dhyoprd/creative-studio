@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::hash::RandomState;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
 use studio_core::{
-    InvalidProviderKey, KeyReader, KeySource, KeyedProvider, ProviderId, ProviderKey, SecretError,
-    SecretStore,
+    InvalidProviderKey, KeyMark, KeyReader, KeySource, KeyedProvider, ProviderId, ProviderKey,
+    SecretError, SecretStore,
 };
 
 use crate::private_file::{Draft, read_private};
@@ -22,6 +23,8 @@ pub struct HeadlessStore {
     environment: BTreeMap<ProviderId, Variable>,
     /// Held while the file is read, changed and replaced.
     changing: Mutex<()>,
+    /// What the marks of the file's keys are made with.
+    marking: RandomState,
 }
 
 #[derive(Debug)]
@@ -59,6 +62,7 @@ impl HeadlessStore {
             file,
             environment,
             changing: Mutex::new(()),
+            marking: RandomState::new(),
         }
     }
 
@@ -161,6 +165,16 @@ impl SecretStore for HeadlessStore {
             path: self.file.clone(),
         };
         Ok(self.keys()?.contains_key(provider).then(path))
+    }
+
+    /// The operator can edit the file while the engine runs. A variable stays
+    /// as it was when the engine started, so it needs no mark.
+    fn mark(&self, provider: &ProviderId) -> Option<KeyMark> {
+        if self.environment.contains_key(provider) {
+            return None;
+        }
+        let keys = self.keys().ok()?;
+        Some(KeyMark::new(keys.get(provider)?, &self.marking))
     }
 }
 

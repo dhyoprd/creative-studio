@@ -31,7 +31,7 @@ use studio_core::{
 /// traits: the M1 Node types, every Provider `studio-ml` offers,
 /// `studio-media`'s reader and writer, the session host that Exports
 /// through them and `studio-render`'s compositor, and the store of the
-/// user's Provider Keys, which only the Providers can read. Previews go to a
+/// user's Provider Keys, which only `studio-ml` can read. Previews go to a
 /// texture registry of its own; a window that shows them needs the registry,
 /// so it builds the `Services` with [`build_services_with`].
 pub fn build_services(config: &AppConfig) -> std::io::Result<Services> {
@@ -72,6 +72,7 @@ pub fn build_services_with_playback_clock(
         Arc::new(frames::FrameHost::new(previews.clone()));
     let keyed = studio_ml::keyed_providers();
     let secrets = secrets::open(&config.keys, &keyed);
+    let key_checker = studio_ml::key_checker(&config.providers, secrets.keys.clone());
     let providers = studio_ml::providers(&config.providers, secrets.keys);
     Ok(Services {
         cache_dir: config.cache_dir.clone(),
@@ -83,6 +84,7 @@ pub fn build_services_with_playback_clock(
         previews,
         frame_streams,
         secrets: secrets.store,
+        key_checker,
         workers: Workers::default(),
     })
 }

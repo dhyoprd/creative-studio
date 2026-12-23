@@ -434,8 +434,8 @@ pub enum Command {
 
     // Provider Key commands: keys are per user, so these target no project
     // and bump no revision. Each change is a `provider_updated` engine event.
-    /// Lists every Provider, and whether its Provider Key is set and from
-    /// where. No reply ever holds a key.
+    /// Lists every Provider, whether its Provider Key is set and from where,
+    /// and what the last check of it found. No reply ever holds a key.
     ListProviders,
     /// Keeps `key` as the user's key for `provider`, in place of any earlier
     /// one. It takes effect at once.
@@ -447,6 +447,13 @@ pub enum Command {
     },
     /// Forgets the user's key for `provider`, if there is one.
     ClearProviderKey {
+        provider: ProviderId,
+    },
+    /// Asks `provider` whether it accepts the user's key, with a call that
+    /// costs nothing. It replies once the Provider has answered, or within
+    /// half a minute. A key changed meanwhile is not the one that was asked
+    /// about, so what the check found is then dropped.
+    CheckProviderKey {
         provider: ProviderId,
     },
 }
@@ -593,7 +600,8 @@ pub enum Reply {
     Providers {
         providers: Vec<ProviderStatus>,
     },
-    /// A Provider's key was set or cleared. This is how it stands now.
+    /// A Provider's key was set, cleared or checked. This is how it stands
+    /// now.
     ProviderUpdated {
         status: ProviderStatus,
     },
@@ -771,7 +779,7 @@ impl Event {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum EngineEvent {
-    /// A Provider's key was set or cleared.
+    /// A Provider's key was set, cleared or checked.
     ProviderUpdated { status: ProviderStatus },
 }
 

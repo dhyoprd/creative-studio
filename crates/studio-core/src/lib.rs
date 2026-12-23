@@ -86,8 +86,8 @@ pub use providers::{
 pub use routing::{RoutingError, RoutingPolicy, route};
 pub use run::{NodeHarness, RunId, Workers};
 pub use secrets::{
-    InvalidProviderKey, KeyReader, KeySource, KeyStatus, ProviderKey, ProviderStatus, SecretError,
-    SecretStore,
+    InvalidProviderKey, KeyCheck, KeyChecker, KeyMark, KeyReader, KeySource, KeyStatus,
+    ProviderKey, ProviderStatus, SecretError, SecretStore,
 };
 pub use services::Services;
 pub use storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
