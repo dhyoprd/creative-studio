@@ -12,18 +12,35 @@ use studio_ml::ProvidersConfig;
 pub struct AppConfig {
     /// The per-user Node output cache directory.
     pub cache_dir: PathBuf,
+    /// Where the user's Provider Keys are kept.
+    pub keys: KeyStorage,
     /// How `studio-ml`'s Providers are set up.
     pub providers: ProvidersConfig,
 }
 
 impl AppConfig {
-    /// Caching in `cache_dir`, with every Provider set up by default.
+    /// Caching in `cache_dir`, with every Provider set up by default. Keys
+    /// are kept in memory, so a test or demo never touches the user's own;
+    /// [`Launch::from_args`] picks where the app keeps them.
     pub fn new(cache_dir: PathBuf) -> AppConfig {
         AppConfig {
             cache_dir,
+            keys: KeyStorage::Memory,
             providers: ProvidersConfig::default(),
         }
     }
+}
+
+/// Where the user's Provider Keys are kept (ADR-0034).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyStorage {
+    /// The operating system's credential store: the desktop's.
+    CredentialStore,
+    /// Each Provider's environment variable, then this user-only file: a
+    /// headless engine's.
+    EnvironmentThenFile(PathBuf),
+    /// Memory, for as long as the engine runs: a test's or demo's.
+    Memory,
 }
 
 /// How the headless JSON-RPC server is set up. It always binds `127.0.0.1`:
@@ -56,13 +73,17 @@ pub struct Launch {
 }
 
 impl Launch {
-    /// Reads `[--headless [--port <n>] [--token-file <path>]] [--cache-dir <path>]`,
-    /// and in a build with the test Provider, `[--test-provider-latency-ms <n>]
-    /// [--test-provider-progress-steps <n>]`. Without `--headless` it is the
-    /// desktop workspace, which takes no server flags.
+    /// Reads `[--headless [--port <n>] [--token-file <path>]
+    /// [--keys-file <path>]] [--cache-dir <path>]`, and in a build with the
+    /// test Provider, `[--test-provider-latency-ms <n>]
+    /// [--test-provider-progress-steps <n>] [--test-loopback-port <n>]`, the
+    /// last to send what is for a cloud Provider to this machine. Without `--headless` it is the
+    /// desktop workspace, which takes no server flags. The keys file is kept
+    /// beside the token file by default.
     pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
         let mut headless = false;
-        let (mut cache_dir, mut token_file, mut port) = (None, None, None);
+        let (mut cache_dir, mut port) = (None, None);
+        let (mut token_file, mut keys_file) = (None, None);
         let mut providers = ProvidersConfig::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -71,6 +92,7 @@ impl Launch {
                 Some("--headless") => headless = true,
                 Some(flag @ "--cache-dir") => cache_dir = Some(PathBuf::from(value(flag)?)),
                 Some(flag @ "--token-file") => token_file = Some(PathBuf::from(value(flag)?)),
+                Some(flag @ "--keys-file") => keys_file = Some(PathBuf::from(value(flag)?)),
                 Some(flag @ "--port") => port = Some(number(flag, value(flag)?, "a port number")?),
                 Some(flag @ "--test-provider-latency-ms") if studio_ml::HAS_TEST_PROVIDER => {
                     let ms = number(flag, value(flag)?, "a whole number of milliseconds")?;
@@ -80,7 +102,15 @@ impl Launch {
                     providers.test_provider.progress_steps =
                         number(flag, value(flag)?, "a whole number of steps")?;
                 }
-                Some("--test-provider-latency-ms" | "--test-provider-progress-steps") => {
+                Some(flag @ "--test-loopback-port") if studio_ml::HAS_TEST_PROVIDER => {
+                    let port = number(flag, value(flag)?, "a port number")?;
+                    providers.loopback_port = Some(port);
+                }
+                Some(
+                    "--test-provider-latency-ms"
+                    | "--test-provider-progress-steps"
+                    | "--test-loopback-port",
+                ) => {
                     return Err(format!(
                         "{} needs a build with the test Provider (--features test-provider)",
                         arg.to_string_lossy()
@@ -89,15 +119,15 @@ impl Launch {
                 _ => return Err(format!("unknown argument {}", arg.to_string_lossy())),
             }
         }
-        if !headless && (port.is_some() || token_file.is_some()) {
-            return Err("--port and --token-file need --headless".to_owned());
+        if !headless && (port.is_some() || token_file.is_some() || keys_file.is_some()) {
+            return Err("--port, --token-file and --keys-file need --headless".to_owned());
         }
         let cache_dir = match cache_dir {
             Some(dir) => dir,
             None => user_dir(UserDir::Cache)
                 .ok_or("no platform cache directory could be found; pass --cache-dir <path>")?,
         };
-        let mode = if headless {
+        let (mode, keys) = if headless {
             let token_file = match token_file {
                 Some(file) => file,
                 None => user_dir(UserDir::Config)
@@ -106,16 +136,23 @@ impl Launch {
                         "no platform config directory could be found; pass --token-file <path>",
                     )?,
             };
-            Mode::Headless(ServerConfig {
+            let keys_file =
+                keys_file.unwrap_or_else(|| token_file.with_file_name("provider-keys.json"));
+            let server = ServerConfig {
                 port: port.unwrap_or(DEFAULT_PORT),
                 token_file,
-            })
+            };
+            (
+                Mode::Headless(server),
+                KeyStorage::EnvironmentThenFile(keys_file),
+            )
         } else {
-            Mode::Desktop
+            (Mode::Desktop, KeyStorage::CredentialStore)
         };
         Ok(Launch {
             app: AppConfig {
                 cache_dir,
+                keys,
                 providers,
             },
             mode,
@@ -182,6 +219,8 @@ mod tests {
             "/tmp/c",
             "--token-file",
             "/tmp/t",
+            "--keys-file",
+            "/tmp/k",
             "--port",
             "0",
         ])
@@ -193,12 +232,33 @@ mod tests {
             token_file: PathBuf::from("/tmp/t"),
         };
         assert_eq!(launch.mode, Mode::Headless(server));
+        assert_eq!(
+            launch.app.keys,
+            KeyStorage::EnvironmentThenFile(PathBuf::from("/tmp/k"))
+        );
         assert_eq!(launch.app.providers, ProvidersConfig::default());
+    }
+
+    #[test]
+    fn a_headless_engine_keeps_keys_beside_its_token_unless_told_otherwise() {
+        let launch = launch(&[
+            "--headless",
+            "--cache-dir",
+            "/tmp/c",
+            "--token-file",
+            "/tmp/private/engine.token",
+        ])
+        .unwrap();
+
+        assert_eq!(
+            launch.app.keys,
+            KeyStorage::EnvironmentThenFile(PathBuf::from("/tmp/private/provider-keys.json"))
+        );
     }
 
     /// This crate's tests build `studio-ml` with the test Provider.
     #[test]
-    fn the_test_providers_latency_and_progress_steps_come_from_flags() {
+    fn a_test_builds_own_settings_come_from_flags() {
         let launch = launch(&[
             "--headless",
             "--cache-dir",
@@ -207,8 +267,12 @@ mod tests {
             "250",
             "--test-provider-progress-steps",
             "5",
+            "--test-loopback-port",
+            "4000",
         ])
         .unwrap();
+
+        assert_eq!(launch.app.providers.loopback_port, Some(4000));
 
         let test_provider = launch.app.providers.test_provider;
         assert_eq!(test_provider.latency, Duration::from_millis(250));
@@ -220,6 +284,7 @@ mod tests {
         let launch = launch(&["--cache-dir", "/tmp/c"]).unwrap();
 
         assert_eq!(launch.mode, Mode::Desktop);
+        assert_eq!(launch.app.keys, KeyStorage::CredentialStore);
         assert_eq!(launch.app.cache_dir, PathBuf::from("/tmp/c"));
     }
 
@@ -230,7 +295,9 @@ mod tests {
         assert!(launch(&["--headless", "--port", "70000"]).is_err());
         assert!(launch(&["--port", "0"]).is_err());
         assert!(launch(&["--token-file", "/tmp/t"]).is_err());
+        assert!(launch(&["--keys-file", "/tmp/k"]).is_err());
         assert!(launch(&["--headless", "--test-provider-latency-ms", "-1"]).is_err());
         assert!(launch(&["--headless", "--test-provider-progress-steps", "x"]).is_err());
+        assert!(launch(&["--headless", "--test-loopback-port", "70000"]).is_err());
     }
 }

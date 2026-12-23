@@ -16,19 +16,35 @@ workspace = true
 # nothing. Pinned exactly until 2.0 is stable. Never enable `download-binaries`
 # or `fetch-models`, which download from pyke's servers; cargo-deny rejects them.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["api-31", "coreml", "load-dynamic", "tracing"] }
+# The one HTTP client of every cloud adapter and download. TLS is rustls,
+# checked against the operating system's certificate store. Its crypto is
+# AWS-LC, which builds with a C compiler alone: its assembler sources for
+# Windows come assembled. (rustls has deprecated its `ring` provider.) HTTP/2,
+# cookies, compression and JSON stay off, as nothing here needs them.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "system-proxy"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
 studio-core.workspace = true
 thiserror = "2.0.21"
-# The test Provider's Jobs sleep and write on the Job layer's runtime.
-tokio = { version = "1.54.1", features = ["rt", "sync", "time"], optional = true }
+# Adapters sleep, and read keys and files, on the Job layer's runtime.
+tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
+# For the loopback server and the recorder: bodies that aren't text, and the
+# search for secrets in recordings.
+base64 = { version = "0.23.1", optional = true }
+regex = { version = "1.13.2", optional = true }
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+# The HTTP client's tests run it on a runtime of their own.
+tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
 tempfile = "3.27.0"
 
 [features]
 # Runs local Models on NVIDIA GPUs, with the CUDA 13 and cuDNN 9 already on the
 # machine. Off by default until M13 fetches them for users.
 cuda = ["ort/cuda"]
-# The deterministic test Provider (#46, #47). CI and dev builds turn it on;
-# release builds of `studio-app` leave it off, so users never see it.
-test-provider = ["dep:tokio"]
+# The deterministic test Provider (#46, #47), and the loopback server that
+# stands in for every host the HTTP client talks to. CI and dev builds turn it
+# on; release builds of `studio-app` leave it off, so users never see the one
+# and nothing can point a Provider Key at another host with the other.
+test-provider = ["dep:base64", "dep:regex"]

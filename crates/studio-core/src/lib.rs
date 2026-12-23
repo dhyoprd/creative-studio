@@ -35,10 +35,12 @@ mod playbacks;
 mod pool;
 mod preview;
 mod pricing;
+mod provider_keys;
 mod providers;
 mod reuse;
 mod routing;
 mod run;
+mod secrets;
 mod seed;
 mod services;
 mod storyboard;
@@ -94,12 +96,16 @@ pub use playback::{
 pub use preview::{FrameStreamId, PreviewSink};
 pub use pricing::{Estimate, Extent, Price, PriceUnit, ResolutionPrice};
 pub use providers::{
-    Capability, EndpointDescriptor, EndpointId, ModelId, OutputRights, Provider, ProviderError,
-    ProviderFuture, ProviderId, ProviderRegistry, Quote, Retirement, UsageTerms,
+    Capability, EndpointDescriptor, EndpointId, KeyedProvider, ModelId, OutputRights, Provider,
+    ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Quote, Retirement, UsageTerms,
 };
 pub use reuse::Reuse;
 pub use routing::{Circumstances, Reach, Rejection, RejectionReason, RoutingPolicy, RoutingPreset};
 pub use run::{NodeHarness, RunId, Workers};
+pub use secrets::{
+    InvalidProviderKey, KeyCheck, KeyChecker, KeyMark, KeyReader, KeySource, KeyStatus,
+    ProviderKey, ProviderStatus, SecretError, SecretStore,
+};
 pub use services::Services;
 pub use storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 pub use take::{Take, TakeId, TakeOutput};

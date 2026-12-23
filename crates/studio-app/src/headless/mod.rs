@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use crate::config::ServerConfig;
 use crate::token::AccessToken;
-use connection::Connection;
+use connection::{Connection, Published};
 
 /// A bound headless server, ready to serve.
 pub struct Server {
@@ -82,7 +82,9 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 /// How many events a connection may fall behind by. Past that its events are
 /// dropped, and the client sees a gap in revisions and fetches a new
-/// snapshot (ADR-0008), so a client that stops reading can't grow memory.
+/// snapshot (ADR-0008). An engine event leaves no gap, but each holds its
+/// subject's whole state, so the next one makes up for it. This way a client
+/// that stops reading can't grow memory.
 const EVENT_BACKLOG: usize = 1024;
 
 /// Serves one connection from its upgrade to its close.
@@ -96,15 +98,18 @@ async fn serve_connection(stream: TcpStream, engine: Engine, token: Arc<AccessTo
     let frames = Arc::new(connection::FrameMailbox::new());
     let mut connection = Connection::new(engine.clone(), token.role(), Arc::clone(&frames));
     let (events_tx, mut events) = mpsc::channel(EVENT_BACKLOG);
+    let engine_events_tx = events_tx.clone();
     let wanted = connection.subscriptions();
     engine.subscribe_with(move |event| {
-        if !wanted.wants(event) {
-            return !events_tx.is_closed();
-        }
-        !matches!(
-            events_tx.try_send(event.clone()),
-            Err(mpsc::error::TrySendError::Closed(_))
-        )
+        forward(&events_tx, wanted.wants(event), || {
+            Published::Project(event.clone())
+        })
+    });
+    let wanted = connection.subscriptions();
+    engine.subscribe_engine_with(move |event| {
+        forward(&engine_events_tx, wanted.wants_engine(), || {
+            Published::Engine(event.clone())
+        })
     });
     let (mut outgoing, mut incoming) = socket.split();
     loop {
@@ -160,14 +165,26 @@ async fn serve_connection(stream: TcpStream, engine: Engine, token: Arc<AccessTo
     }
 }
 
+/// Queues `event` for a connection that wants it, or drops it if the
+/// connection has fallen too far behind; false once the connection is gone.
+fn forward(
+    events: &mpsc::Sender<Published>,
+    wanted: bool,
+    event: impl FnOnce() -> Published,
+) -> bool {
+    if !wanted {
+        return !events.is_closed();
+    }
+    !matches!(
+        events.try_send(event()),
+        Err(mpsc::error::TrySendError::Closed(_))
+    )
+}
+
 type Outgoing = futures_util::stream::SplitSink<WebSocketStream<TcpStream>, Message>;
 
 /// Sends `event` if the connection subscribed to it; false if the socket failed.
-async fn notify(
-    outgoing: &mut Outgoing,
-    connection: &Connection,
-    event: &studio_core::api::Event,
-) -> bool {
+async fn notify(outgoing: &mut Outgoing, connection: &Connection, event: &Published) -> bool {
     match connection.notification(event) {
         Some(notification) => outgoing.send(Message::text(notification)).await.is_ok(),
         None => true,

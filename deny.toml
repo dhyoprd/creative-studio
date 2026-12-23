@@ -31,6 +31,10 @@ exceptions = [
     # egui's default fonts, kept as fallbacks behind our own faces. Both font
     # licences allow bundling a font with software.
     { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
+    # reqwest's TLS verifier uses this list of Mozilla's root certificates on
+    # WebAssembly only, so it is never in our builds: they trust the operating
+    # system's store. The licence is a permissive one for data.
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
 ]
 
 [bans]

@@ -6,6 +6,7 @@
 pub mod headless;
 pub mod jobs;
 pub mod scenario;
+pub mod secrecy;
 pub mod shot;
 pub mod studio;
 pub mod ui;

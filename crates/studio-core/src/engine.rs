@@ -7,7 +7,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
-use crate::api::{Command, Event, OpenProject, Reply, Request};
+use crate::api::{Command, EngineEvent, Event, OpenProject, Reply, Request};
 use crate::bundle::Bundle;
 use crate::compile::ExecutionDag;
 use crate::date::Date;
@@ -23,6 +23,7 @@ use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
 use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
 use crate::playbacks::Playbacks;
 use crate::preview::FrameStreamId;
+use crate::provider_keys::ProviderKeys;
 use crate::routing::{Circumstances, RoutingPolicy};
 use crate::run::{RunId, Runner, reuse};
 use crate::services::Services;
@@ -41,6 +42,8 @@ pub struct Engine {
 struct Inner {
     services: Services,
     events: EventBus,
+    /// The events that belong to no project.
+    engine_events: EventBus<EngineEvent>,
     /// Serialises session commands, so opening and closing (which touch the
     /// disk) never interleave, while `projects` is held only for map lookups
     /// and project requests never wait on another project's disk work.
@@ -55,6 +58,7 @@ struct Inner {
     playbacks: Arc<Playbacks>,
     /// The frame subscriptions in progress, which end with their playback.
     frames: Arc<FrameSubscriptions>,
+    provider_keys: ProviderKeys,
 }
 
 struct OpenBundle {
@@ -69,10 +73,18 @@ impl Engine {
         let events = EventBus::default();
         let frames = FrameSubscriptions::new(services.frame_streams.clone());
         let playbacks = Playbacks::new(events.clone(), frames.clone());
+        let engine_events = EventBus::default();
+        let provider_keys = ProviderKeys::new(
+            services.providers.clone(),
+            services.secrets.clone(),
+            services.key_checker.clone(),
+            engine_events.clone(),
+        );
         Engine {
             inner: Arc::new(Inner {
                 services,
                 events,
+                engine_events,
                 session: Mutex::new(()),
                 projects: Mutex::new(BTreeMap::new()),
                 next_project: AtomicU64::new(1),
@@ -80,6 +92,7 @@ impl Engine {
                 exports: Arc::default(),
                 playbacks,
                 frames,
+                provider_keys,
             }),
         }
     }
@@ -121,6 +134,22 @@ impl Engine {
     /// never send a request to this engine.
     pub fn subscribe_with(&self, subscriber: impl FnMut(&Event) -> bool + Send + 'static) {
         self.inner.events.subscribe_with(subscriber);
+    }
+
+    /// Every event about the engine itself from now on, such as a Provider
+    /// Key being set. A reply is sent only after its events.
+    pub fn subscribe_engine(&self) -> Receiver<EngineEvent> {
+        self.inner.engine_events.subscribe()
+    }
+
+    /// Calls `subscriber` with every event about the engine itself from now
+    /// on, until it returns `false`. As with [`Engine::subscribe_with`], it
+    /// must return quickly and never send a request to this engine.
+    pub fn subscribe_engine_with(
+        &self,
+        subscriber: impl FnMut(&EngineEvent) -> bool + Send + 'static,
+    ) {
+        self.inner.engine_events.subscribe_with(subscriber);
     }
 
     /// Applies one request and returns its reply.
@@ -478,6 +507,29 @@ impl Engine {
                 expects_no_revision(expect, "unsubscribe_frames")?;
                 self.inner.frames.unsubscribe_local(stream);
                 Ok(Reply::FramesUnsubscribed { stream })
+            }
+            Command::ListProviders => {
+                expects_no_revision(expect, "list_providers")?;
+                let providers = self.inner.provider_keys.list();
+                Ok(Reply::Providers { providers })
+            }
+            Command::SetProviderKey { provider, key } => {
+                expects_no_revision(expect, "set_provider_key")?;
+                let status = self.inner.provider_keys.set(&provider, &key)?;
+                Ok(Reply::ProviderUpdated { status })
+            }
+            Command::ClearProviderKey { provider } => {
+                expects_no_revision(expect, "clear_provider_key")?;
+                let status = self.inner.provider_keys.clear(&provider)?;
+                Ok(Reply::ProviderUpdated { status })
+            }
+            Command::CheckProviderKey { provider } => {
+                expects_no_revision(expect, "check_provider_key")?;
+                let runner = self.inner.runner().map_err(|error| Error::Internal {
+                    message: format!("cannot start the check: {error}"),
+                })?;
+                let status = self.inner.provider_keys.check(&provider, runner.jobs())?;
+                Ok(Reply::ProviderUpdated { status })
             }
         }
     }

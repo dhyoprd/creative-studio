@@ -13,6 +13,7 @@ use crate::graph::{NodeId, PortRef};
 use crate::ledger::{JobRecordId, JobState};
 use crate::model::{ProjectId, Revision};
 use crate::preview::FrameStreamId;
+use crate::providers::ProviderId;
 use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::TakeId;
@@ -212,6 +213,31 @@ pub enum Error {
     )]
     TakeIsAudioOnly { shot: ShotId, take: TakeId },
 
+    /// No Provider with this id takes a Provider Key.
+    #[error("no Provider {} takes a Provider Key", provider.0)]
+    ProviderTakesNoKey { provider: ProviderId },
+
+    /// The engine reads this Provider's key from an environment variable,
+    /// which wins over a stored one. Nothing was changed.
+    #[error(
+        "the engine's environment variable {variable} holds the Provider Key of {} and wins over \
+         a stored one; unset it and restart the engine to manage the key here",
+        provider.0
+    )]
+    ProviderKeyOverridden {
+        provider: ProviderId,
+        variable: String,
+    },
+
+    /// The store that keeps Provider Keys can't be used; `reason` says what
+    /// to do about it. Nothing was changed.
+    #[error("{reason}")]
+    SecretStoreUnavailable { reason: String },
+
+    /// There is no Provider Key to check.
+    #[error("no Provider Key is set for {}, so there is nothing to check", provider.0)]
+    ProviderKeyMissing { provider: ProviderId },
+
     /// Reading or writing the bundle failed.
     #[error("storage error: {message}")]
     Storage { message: String },
@@ -267,6 +293,10 @@ impl Error {
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
             Error::FrameSubscriptionFailed { .. } => 2300,
+            Error::ProviderTakesNoKey { .. } => 2400,
+            Error::ProviderKeyOverridden { .. } => 2401,
+            Error::SecretStoreUnavailable { .. } => 2402,
+            Error::ProviderKeyMissing { .. } => 2403,
         }
     }
 
@@ -542,6 +572,35 @@ mod tests {
                 },
                 2300,
                 "frame_subscription_failed",
+            ),
+            (
+                Error::ProviderTakesNoKey {
+                    provider: ProviderId("test".to_owned()),
+                },
+                2400,
+                "provider_takes_no_key",
+            ),
+            (
+                Error::ProviderKeyOverridden {
+                    provider: ProviderId("fal".to_owned()),
+                    variable: "FAL_KEY".to_owned(),
+                },
+                2401,
+                "provider_key_overridden",
+            ),
+            (
+                Error::SecretStoreUnavailable {
+                    reason: String::new(),
+                },
+                2402,
+                "secret_store_unavailable",
+            ),
+            (
+                Error::ProviderKeyMissing {
+                    provider: ProviderId("fal".to_owned()),
+                },
+                2403,
+                "provider_key_missing",
             ),
         ];
         for (error, code, tag) in cases {

@@ -91,6 +91,7 @@ impl JobLayer {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("studio-jobs")
+            .enable_io()
             .enable_time()
             .build()?;
         Ok(JobLayer {
@@ -317,6 +318,20 @@ impl JobLayer {
         self.live.leave(project, CLOSING_PATIENCE, wanted);
     }
 
+    /// Runs `call`, a call to a Provider outside any Job, on the runtime and
+    /// blocks until it is done. `None` if the call panicked.
+    pub(crate) fn call<T: Send + 'static>(
+        &self,
+        call: impl Future<Output = T> + Send + 'static,
+    ) -> Option<T> {
+        let (done, waiting) = mpsc::channel();
+        self.runtime().spawn(async move {
+            // Whoever asked is still waiting below.
+            let _ = done.send(call.await);
+        });
+        waiting.recv().ok()
+    }
+
     fn provider(&self, id: &ProviderId) -> Option<Arc<dyn Provider>> {
         let mut providers = self.providers.providers().iter();
         providers.find(|provider| provider.id() == *id).cloned()
@@ -345,9 +360,6 @@ impl Submission {
             Ok(handle) => handle,
             Err(error) => {
                 let (end, error) = refused(&error);
-                if self.live.is_cancelled() {
-                    self.write(JobChange::CancelRequested).await;
-                }
                 self.write(JobChange::Ended(end)).await;
                 return jobs.end(&self.live, Err(error));
             }
@@ -446,7 +458,10 @@ impl Submission {
         let Some(entry) = self.entry.clone() else {
             return true;
         };
-        blocking(move || entry.write(change)).await.unwrap_or(false)
+        let live = self.live.clone();
+        blocking(move || entry.write_for(&live, change))
+            .await
+            .unwrap_or(false)
     }
 }
 
