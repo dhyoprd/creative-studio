@@ -79,6 +79,13 @@ async fn stop_signal() -> std::io::Result<()> {
 
 /// Logs to stderr. eframe says why it gave up only through `log`, so the
 /// desktop takes those records too; a headless engine leaves them out.
+///
+/// Mind what more logging would show: tungstenite logs each frame it receives
+/// through `log` at TRACE, and a `set_provider_key` frame holds a key
+/// (ADR-0034). Two things keep that out of a headless engine's log: it takes
+/// no `log` records, and it stops at INFO, whatever the environment asks for.
+/// Before changing either, leave tungstenite's records out.
+/// `tests/provider_keys.rs` fails once a key can be logged.
 fn start_logging(mode: &Mode) {
     let logs = tracing_subscriber::fmt().with_writer(std::io::stderr);
     match mode {
