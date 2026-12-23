@@ -97,8 +97,8 @@ impl PlaybackPlan {
     }
 
     /// Plans playback of `request`'s source in `project`. Refused if the
-    /// source doesn't exist, has no Take or media, or if `start` or `range`
-    /// doesn't fall in it.
+    /// source doesn't exist, has no Take or media, is only audio, or if
+    /// `start` or `range` doesn't fall in it.
     pub(crate) fn new(
         project: &Project,
         blobs: &BlobStore,
@@ -118,27 +118,17 @@ impl PlaybackPlan {
                 let take = take
                     .or(target.selected_take)
                     .ok_or_else(|| invalid(format!("Shot {shot} has no Take to play")))?;
-                let take_record = target
-                    .takes
-                    .iter()
-                    .find(|t| t.id == take)
+                target
+                    .take(take)
                     .ok_or(Error::TakeNotFound { shot, take })?;
-                let asset_id = take_record
-                    .outputs
-                    .first()
-                    .map(|output| output.asset)
-                    .ok_or_else(|| {
-                        invalid(format!("Shot {shot} Take {take} has no output to play"))
-                    })?;
-                let asset = project
-                    .assets
-                    .iter()
-                    .find(|a| a.id == asset_id)
-                    .ok_or(Error::AssetNotFound { asset: asset_id })?;
-                let source_end = project.whole_length(&ClipSource::Shot {
+                let source = ClipSource::Shot {
                     shot,
                     pinned_take: Some(take),
-                });
+                };
+                let asset = project.picture(&source)?.ok_or_else(|| {
+                    invalid(format!("Shot {shot} Take {take} has no output to play"))
+                })?;
+                let source_end = project.whole_length(&source);
                 let clip = PlaybackClip {
                     blob: asset.blob,
                     file: blobs.path(&asset.blob),
@@ -150,12 +140,11 @@ impl PlaybackPlan {
             }
             PlaybackSource::Asset { asset } => {
                 let asset = *asset;
+                let source = ClipSource::Asset { asset };
                 let target = project
-                    .assets
-                    .iter()
-                    .find(|a| a.id == asset)
+                    .picture(&source)?
                     .ok_or(Error::AssetNotFound { asset })?;
-                let source_end = project.whole_length(&ClipSource::Asset { asset });
+                let source_end = project.whole_length(&source);
                 let clip = PlaybackClip {
                     blob: target.blob,
                     file: blobs.path(&target.blob),

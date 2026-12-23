@@ -51,10 +51,10 @@ pub enum PortType {
     Video,
     Audio,
     /// Video or Image. An input of it takes either, lifted Frame by Frame.
-    /// An output of it is one of the two, not yet known which: an Asset
+    /// An output of it is media whose type isn't known yet: an Asset
     /// source's, until its Asset is set
-    /// ([`NodeTypeDescriptor::output_of`]). It may be wired to any of the
-    /// three, and compile checks the wire once the type is known.
+    /// ([`NodeTypeDescriptor::output_of`]). It may be wired to any media
+    /// input, and compile checks the wire once the type is known.
     Frames,
 }
 
@@ -69,7 +69,7 @@ impl PortType {
         let picture = |ty| matches!(ty, PortType::Video | PortType::Image);
         self == from
             || (self == PortType::Frames && picture(from))
-            || (from == PortType::Frames && picture(self))
+            || (from == PortType::Frames && self.is_media())
     }
 }
 
@@ -183,6 +183,7 @@ fn asset_port_type(kind: MediaKind) -> PortType {
     match kind {
         MediaKind::Video => PortType::Video,
         MediaKind::Image => PortType::Image,
+        MediaKind::Audio => PortType::Audio,
     }
 }
 

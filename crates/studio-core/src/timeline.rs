@@ -291,25 +291,52 @@ impl Timeline {
 }
 
 impl Project {
-    /// The media a Clip shows now: its imported Asset, or the Asset of the
-    /// first Output Node of its pinned or selected Take. `None` if there is
-    /// no such Clip, or its Shot has no Take yet.
+    /// The media a Clip shows now: its imported Asset, or the picture of its
+    /// pinned or selected Take. `None` if there is no such Clip, its Shot has
+    /// no Take yet, or what it places is only audio.
     pub fn clip_media(&self, clip: ClipId) -> Option<&Asset> {
         let (_, clip) = self.timeline.clip(clip)?;
         self.source_media(&clip.source)
     }
 
-    /// The media a Clip placing `source` shows now.
+    /// The media a Clip placing `source` shows now, as [`Project::picture`]
+    /// finds it. `None` too for what is only audio, which shows nothing.
     pub fn source_media(&self, source: &ClipSource) -> Option<&Asset> {
-        let asset = match *source {
-            ClipSource::Asset { asset } => asset,
+        self.picture(source).ok().flatten()
+    }
+
+    /// The picture `source` stands for: its imported Asset, or that of the
+    /// first Output Node of its pinned or selected Take whose media has one.
+    /// `None` if there is no such Asset or Take. Refused with
+    /// [`Error::AssetIsAudio`] or [`Error::TakeIsAudioOnly`] if it is only
+    /// audio, which can't be played or placed yet. This is the one rule for
+    /// what shows; everything that plays, places or Exports asks it.
+    pub fn picture(&self, source: &ClipSource) -> Result<Option<&Asset>, Error> {
+        let held = |asset: AssetId| self.assets.iter().find(|a| a.id == asset);
+        match *source {
+            ClipSource::Asset { asset } => match held(asset) {
+                Some(found) if !found.kind().has_picture() => Err(Error::AssetIsAudio { asset }),
+                found => Ok(found),
+            },
             ClipSource::Shot { shot, pinned_take } => {
-                let shot = self.storyboard.shot(shot)?;
-                let take = pinned_take.or(shot.selected_take)?;
-                shot.take(take)?.outputs.first()?.asset
+                let Some(target) = self.storyboard.shot(shot) else {
+                    return Ok(None);
+                };
+                let take = pinned_take.or(target.selected_take);
+                let Some(take) = take.and_then(|take| target.take(take)) else {
+                    return Ok(None);
+                };
+                let mut media = take.outputs.iter().filter_map(|output| held(output.asset));
+                match media.clone().find(|asset| asset.kind().has_picture()) {
+                    Some(picture) => Ok(Some(picture)),
+                    None if media.next().is_none() => Ok(None),
+                    None => Err(Error::TakeIsAudioOnly {
+                        shot,
+                        take: take.id,
+                    }),
+                }
             }
-        };
-        self.assets.iter().find(|a| a.id == asset)
+        }
     }
 
     /// When `clip` stops showing anything on the Timeline: its end, or sooner
@@ -357,7 +384,7 @@ pub(crate) mod tests {
     use crate::blobs::BlobHash;
     use crate::compile::CacheKey;
     use crate::graph::NodeId;
-    use crate::media::{ImageSpec, VideoSpec};
+    use crate::media::{AudioSpec, ImageSpec, VideoSpec};
     use crate::model::{Format, Revision};
     use crate::storyboard::Shot;
     use crate::take::{Take, TakeOutput};
@@ -410,18 +437,37 @@ pub(crate) mod tests {
         })
     }
 
+    pub(crate) fn audio(duration: Rational) -> MediaSpec {
+        MediaSpec::Audio(AudioSpec {
+            codec: "mp3".into(),
+            sample_rate: 44_100,
+            channels: 2,
+            duration,
+        })
+    }
+
     /// Gives `shot` a new Take of `spec` and selects it.
     pub(crate) fn take(project: &mut Project, shot: &mut Shot, spec: MediaSpec) -> TakeId {
-        let asset = asset(project, spec);
-        let id = TakeId(asset.0);
+        take_of(project, shot, [spec])
+    }
+
+    /// Gives `shot` a new Take holding each of `specs` and selects it.
+    pub(crate) fn take_of<const N: usize>(
+        project: &mut Project,
+        shot: &mut Shot,
+        specs: [MediaSpec; N],
+    ) -> TakeId {
+        let assets = specs.map(|spec| asset(project, spec));
+        let id = TakeId(assets[0].0);
+        let outputs = assets.iter().zip(1..).map(|(&asset, node)| TakeOutput {
+            node: NodeId(node),
+            key: CacheKey(BlobHash::of(b"take")),
+            asset,
+        });
         shot.takes.push(Take {
             id,
             compiled_at: Revision(0),
-            outputs: vec![TakeOutput {
-                node: NodeId(1),
-                key: CacheKey(BlobHash::of(b"take")),
-                asset,
-            }],
+            outputs: outputs.collect(),
         });
         shot.selected_take = Some(id);
         id
@@ -500,6 +546,53 @@ pub(crate) mod tests {
             let clip = clip_of(source, r(1, 1), r(0, 1), r(60, 1));
             assert_eq!(project.shown_end(&clip), Some(r(61, 1)));
         }
+    }
+
+    #[test]
+    fn a_take_holding_picture_and_sound_shows_its_picture() {
+        let mut project = project();
+        let mut shot = Shot::new(ShotId(1), "a".into());
+        take_of(
+            &mut project,
+            &mut shot,
+            [audio(r(9, 1)), video(r(2, 1)), still()],
+        );
+        project.storyboard.unplaced.push(shot);
+
+        let shown = project.picture(&FOLLOWING).unwrap().expect("a picture");
+
+        assert_eq!(shown.spec, video(r(2, 1)), "the first with a picture");
+        assert_eq!(project.source_media(&FOLLOWING), Some(shown));
+        assert_eq!(project.whole_length(&FOLLOWING), r(2, 1));
+    }
+
+    #[test]
+    fn audio_alone_shows_nothing_and_says_why() {
+        let mut project = project();
+        let mut shot = Shot::new(ShotId(1), "a".into());
+        let silent = take(&mut project, &mut shot, video(r(1, 1)));
+        let only = take_of(&mut project, &mut shot, [audio(r(1, 1)), audio(r(2, 1))]);
+        project.storyboard.unplaced.push(shot);
+        let song = asset(&mut project, audio(r(3, 1)));
+        let imported = ClipSource::Asset { asset: song };
+        let pinned = |take| ClipSource::Shot {
+            shot: ShotId(1),
+            pinned_take: Some(take),
+        };
+
+        let audio_only = Error::TakeIsAudioOnly {
+            shot: ShotId(1),
+            take: only,
+        };
+        assert_eq!(project.picture(&FOLLOWING), Err(audio_only.clone()));
+        assert_eq!(project.picture(&pinned(only)), Err(audio_only));
+        assert_eq!(
+            project.picture(&imported),
+            Err(Error::AssetIsAudio { asset: song })
+        );
+        assert!(project.picture(&pinned(silent)).unwrap().is_some());
+        assert_eq!(project.source_media(&FOLLOWING), None);
+        assert_eq!(project.source_media(&imported), None);
     }
 
     #[test]

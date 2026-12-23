@@ -14,14 +14,14 @@ use egui::{Key, Pos2, Role, pos2};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::{Command, Reply};
 use studio_core::{
-    Connection, Node, NodeEditor, NodeId, PortRef, ProjectId, Revision, ShotId, Storyboard,
+    Connection, Node, NodeEditor, NodeId, ParamValue, PortRef, ProjectId, Revision, ShotId,
+    Storyboard,
 };
 use studio_ui::Selection;
 
 /// Where a pin is from the text of its port, in canvas units: the canvas is
 /// zoomed, so the labels' height says how many screen points one is.
-const OUTPUT_PIN: f32 = 6.9;
-const INPUT_PIN: f32 = 9.4;
+const PIN: f32 = 9.4;
 /// The height of a port's label, in canvas units.
 const LABEL_HEIGHT: f32 = 12.0;
 
@@ -115,14 +115,15 @@ fn label_rect(ui: &UiHarness, text: &str, n: usize) -> egui::Rect {
 fn input_pin(ui: &UiHarness, text: &str, n: usize) -> Pos2 {
     let rect = label_rect(ui, text, n);
     let zoom = rect.height() / LABEL_HEIGHT;
-    pos2(rect.left() - INPUT_PIN * zoom, rect.center().y)
+    pos2(rect.left() - PIN * zoom, rect.center().y)
 }
 
-/// The pin of the output labelled `text`.
+/// The pin of the output labelled `text`. An output's label is aligned right,
+/// so it is painted leftwards from what [`label_rect`] has as its left.
 fn output_pin(ui: &UiHarness, text: &str, n: usize) -> Pos2 {
     let rect = label_rect(ui, text, n);
     let zoom = rect.height() / LABEL_HEIGHT;
-    pos2(rect.right() - OUTPUT_PIN * zoom, rect.center().y)
+    pos2(rect.left() + PIN * zoom, rect.center().y)
 }
 
 #[test]
@@ -213,6 +214,31 @@ fn a_connection_between_mistyped_ports_is_refused_and_the_reason_shown() {
     assert_eq!(revision(&ui), before, "and nothing was sent");
     assert!(
         ui.mentions("Can't connect text to frames"),
+        "the reason is shown"
+    );
+}
+
+#[test]
+fn an_asset_source_naming_audio_cannot_be_wired_to_a_picture_input() {
+    let mut ui = UiHarness::open();
+    open_project(&mut ui, |root, project| {
+        let tone = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../studio-media/tests/fixtures/tone.wav"
+        );
+        let asset = ParamValue::Asset(root.import(project, tone.into()));
+        let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+        root.add_node(project, shot, "asset_source", [("asset", asset)]);
+        root.add_node(project, shot, "test_tint", []);
+    });
+    select_the_shot(&mut ui);
+    let (from, to) = (output_pin(&ui, "media", 0), input_pin(&ui, "frames", 0));
+
+    ui.drag_between(from, to);
+
+    assert!(graph(&ui).1.is_empty(), "nothing was connected");
+    assert!(
+        ui.mentions("Can't connect audio to frames"),
         "the reason is shown"
     );
 }

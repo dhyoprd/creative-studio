@@ -756,7 +756,7 @@ fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
 mod tests {
     use super::*;
     use crate::graph::Connection;
-    use crate::media::{ImageSpec, MediaSpec, VideoSpec};
+    use crate::media::{AudioSpec, ImageSpec, MediaSpec, VideoSpec};
     use crate::model::{EditRate, Format};
     use crate::node_types::{CostClass, PortDecl};
     use crate::routing::tests::endpoint;
@@ -872,6 +872,13 @@ mod tests {
                 "animate",
                 &[("first_image", PortType::Image)],
                 &[("video", PortType::Video)],
+                &[],
+                None,
+            ),
+            node_type(
+                "listen",
+                &[("sound", PortType::Audio)],
+                &[("text", PortType::Text)],
                 &[],
                 None,
             ),
@@ -1237,6 +1244,74 @@ mod tests {
         assert_eq!(source_key(2, b"one"), key);
     }
 
+    /// Compiles an Asset source naming an Asset of `spec`, feeding the input
+    /// `input` of a Node of type `to`.
+    fn compile_source(spec: MediaSpec, to: &str, input: &str) -> Result<ExecutionDag, Error> {
+        let mut graph = Graph::default();
+        let source = graph.add("source");
+        graph.set(source, "asset", ParamValue::Asset(AssetId(1)));
+        let fed = graph.add(to);
+        graph.connect(source, "media", fed, input);
+        let mut project = project(graph);
+        project.assets.push(Asset {
+            id: AssetId(1),
+            name: "imported".to_owned(),
+            blob: BlobHash::of(b"imported"),
+            spec,
+        });
+        compile(
+            &project,
+            SHOT,
+            Revision(3),
+            &registry(),
+            &[],
+            &RoutingPolicy::default(),
+        )
+    }
+
+    #[test]
+    fn an_asset_source_naming_audio_feeds_an_audio_input_and_no_picture_input() {
+        let audio = || {
+            MediaSpec::Audio(AudioSpec {
+                codec: "mp3".to_owned(),
+                sample_rate: 44_100,
+                channels: 2,
+                duration: Rational::whole(1),
+            })
+        };
+        let still = MediaSpec::Image(ImageSpec {
+            width: 2,
+            height: 2,
+            codec: "png".to_owned(),
+        });
+
+        let refused = errors(compile_source(audio(), "tint", "frames"));
+
+        let [error] = &refused[..] else {
+            panic!("expected one error, got {refused:#?}");
+        };
+        assert_eq!(
+            *error,
+            CompileError::MistypedConnection {
+                from: PortRef::new(NodeId(1), "media"),
+                from_type: PortType::Audio,
+                to: PortRef::new(NodeId(2), "frames"),
+                to_type: PortType::Frames,
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "Node 1's port \"media\" (audio) can't feed Node 2's port \"frames\" (frames)"
+        );
+        assert!(compile_source(audio(), "listen", "sound").is_ok());
+        assert!(compile_source(still.clone(), "tint", "frames").is_ok());
+        assert_eq!(
+            errors(compile_source(still, "listen", "sound")).len(),
+            1,
+            "a picture is not sound"
+        );
+    }
+
     /// A still that is Asset 1, and a video that is Asset 2.
     fn a_still_and_a_video() -> Vec<Asset> {
         let still = MediaSpec::Image(ImageSpec {
@@ -1315,10 +1390,14 @@ mod tests {
     /// It is wired before its Asset is chosen, so the only thing wrong is
     /// what the user still has to do. Text it can never be.
     #[test]
-    fn an_asset_source_with_no_asset_yet_may_feed_any_picture_input() {
+    fn an_asset_source_with_no_asset_yet_may_feed_any_media_input() {
         let (node, param) = (NodeId(1), "asset".to_owned());
 
-        for (to, input) in [("animate", "first_image"), ("tint", "frames")] {
+        for (to, input) in [
+            ("animate", "first_image"),
+            ("tint", "frames"),
+            ("listen", "sound"),
+        ] {
             assert_eq!(
                 feeding(None, to, input),
                 [CompileError::NoAsset {

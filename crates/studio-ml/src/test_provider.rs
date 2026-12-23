@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use studio_core::{
     BlobHash, CancelOutcome, CancelSignal, Capability, EndpointDescriptor, EndpointId, FailureKind,
     FrameRequest, JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase, JobRequest,
-    JobStatus, JobWorkspace, MediaError, MediaReader, ModelId, PixelFormat, Provider,
+    JobStatus, JobWorkspace, MediaError, MediaReader, MediaRef, ModelId, PixelFormat, Provider,
     ProviderError, ProviderFuture, ProviderId, Value,
 };
 
@@ -186,7 +186,7 @@ impl TestProvider {
         if let Some(refused) = scripted(request, refuse_marker) {
             return Err(ProviderError::Failed(refused));
         }
-        let given = |media| workspace.inputs.iter().any(|input| input.media == *media);
+        let given = |media: &MediaRef| workspace.inputs.iter().any(|input| input.media == *media);
         if let Some(missing) = request.inputs().into_iter().find(|media| !given(media)) {
             return Err(ProviderError::Failed(JobFailure::new(
                 FailureKind::InvalidRequest,

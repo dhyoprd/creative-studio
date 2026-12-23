@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::TestRoot;
-use common::shot::{Shot, yielded};
+use common::shot::{Shot, until_finished, yielded};
 use common::ui::UiHarness;
 use egui::{Pos2, pos2, vec2};
 use egui_kittest::kittest::Queryable;
@@ -207,6 +207,54 @@ fn seeding_makes_a_first_cut_says_what_it_skipped_and_undoes_in_one_step() {
 
     assert_eq!(timeline(&ui), Timeline::default());
     assert!(ui.has("No Clips yet"));
+}
+
+/// A Shot of the first Scene named "Narrated", whose Take is only audio.
+fn narrated(root: &TestRoot, project: ProjectId) -> ShotId {
+    let tone = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../studio-media/tests/fixtures")
+        .join("tone.wav");
+    let asset = ParamValue::Asset(root.import(project, tone));
+    let scene = root.storyboard(project).scenes[0].id;
+    let shot = root.create_shot(project, Some(scene), "Narrated").unwrap();
+    let source = root.add_node(project, shot, "asset_source", [("asset", asset)]);
+    root.set_output(project, shot, source);
+    let events = root.engine.subscribe();
+    let run = root.run(project, shot, None).unwrap();
+    yielded(&until_finished(&events, run));
+    shot
+}
+
+#[test]
+fn seeding_says_which_shots_it_skipped_for_being_only_audio() {
+    let mut ui = open_project(|root, project| {
+        shot_with_take(root, project, "Lighthouse");
+        let scene = root.storyboard(project).scenes[0].id;
+        root.create_shot(project, Some(scene), "Unmade").unwrap();
+        narrated(root, project);
+    });
+
+    ui.click("Seed Timeline");
+
+    assert_eq!(timeline(&ui).tracks[0].clips.len(), 1);
+    assert!(ui.mentions("Skipped, with no Take yet: “Unmade”."));
+    assert!(ui.mentions("Skipped, as audio can't be placed on the Timeline yet: “Narrated”."));
+}
+
+#[test]
+fn audio_let_go_over_a_track_is_refused_with_the_reason() {
+    let mut ui = open_project(|root, project| {
+        shot_with_take(root, project, "Lighthouse");
+        narrated(root, project);
+        add_track(root, project);
+    });
+    ui.click("Storyboard");
+
+    let to = at(&ui, "Video 1", 1.0);
+    ui.drag_to("Narrated", to);
+
+    assert!(timeline(&ui).tracks[0].clips.is_empty());
+    assert!(ui.mentions("holds only audio, which can't be played or placed on the Timeline yet"));
 }
 
 #[test]

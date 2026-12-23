@@ -35,6 +35,11 @@ impl MediaWriter for RecordingWriter {
         self.created.lock().unwrap().push(file.to_owned());
         Writer::new().create(file, encoding)
     }
+
+    fn write_still(&self, file: &Path, frame: &Frame) -> Result<(), MediaError> {
+        self.created.lock().unwrap().push(file.to_owned());
+        Writer::new().write_still(file, frame)
+    }
 }
 
 /// What a Job said of itself: the phases it entered, and the Frames it

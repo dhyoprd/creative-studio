@@ -387,21 +387,13 @@ pub(super) fn fold(hash: u64, bytes: &[u8]) -> u64 {
 pub(super) const FOLD_START: u64 = 0xcbf2_9ce4_8422_2325;
 
 /// FNV-1a over every field of the request, so changing any of them changes
-/// every frame. The media it names counts through [`Frames::made_from`] too,
-/// which goes by what was read of it.
+/// every frame.
 fn content_hash(request: &JobRequest) -> u64 {
     let mut hash = FOLD_START;
     let mut eat = |bytes: &[u8]| hash = fold(hash, bytes);
-    // What a video request is made of besides its media, and a still's
-    // without the time. A text-to-video request without a resolution must
-    // hash as it always has, or `MODEL_HASH` has to change.
-    let (prompt, timing, size, resolution, seed): (
-        &String,
-        Option<(&Rational, &EditRate)>,
-        &Format,
-        &Option<Resolution>,
-        &u64,
-    ) = match request {
+    // Only what a request has is hashed: a still no time, and a request
+    // without a resolution as before there were any, which `MODEL_HASH` keeps.
+    let (prompt, time, size, resolution, seed) = match request {
         JobRequest::TextToVideo {
             prompt,
             duration,
@@ -431,13 +423,13 @@ fn content_hash(request: &JobRequest) -> u64 {
     };
     eat(&(prompt.len() as u64).to_le_bytes());
     eat(prompt.as_bytes());
-    if let Some((duration, _)) = timing {
+    if let Some((duration, _)) = time {
         eat(&duration.num().to_le_bytes());
         eat(&duration.den().to_le_bytes());
     }
     eat(&size.width().to_le_bytes());
     eat(&size.height().to_le_bytes());
-    if let Some((_, rate)) = timing {
+    if let Some((_, rate)) = time {
         eat(&rate.num().to_le_bytes());
         eat(&rate.den().to_le_bytes());
     }
@@ -457,7 +449,7 @@ fn mix(mut z: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use studio_core::Format;
+    use studio_core::{ImageSpec, MediaRef, MediaSpec};
 
     use super::*;
 
@@ -466,6 +458,7 @@ mod tests {
             prompt: "A lighthouse at dusk".into(),
             duration: Rational::new(1, 2).unwrap(),
             frame_size: Format::new(128, 96).unwrap(),
+            resolution: None,
             rate: EditRate::new(24, 1).unwrap(),
             seed: 0xdead_beef_0123_4567,
         }
@@ -496,11 +489,15 @@ mod tests {
             rate,
             seed,
             ..
-        } = request();
+        } = request()
+        else {
+            unreachable!("it asks for a video")
+        };
         let generated = Frames::new(&JobRequest::TextToVideo {
             prompt,
             duration: Rational::new(1, 10).unwrap(),
             frame_size,
+            resolution: None,
             rate,
             seed,
         })
@@ -522,12 +519,17 @@ mod tests {
             frame_size,
             rate,
             seed,
-        } = request();
+            ..
+        } = request()
+        else {
+            unreachable!("it asks for a video")
+        };
         let variants = [
             JobRequest::TextToVideo {
                 prompt: "A lighthouse at dawn".into(),
                 duration,
                 frame_size,
+                resolution: None,
                 rate,
                 seed,
             },
@@ -535,6 +537,7 @@ mod tests {
                 prompt: prompt.clone(),
                 duration: Rational::new(13, 24).unwrap(),
                 frame_size,
+                resolution: None,
                 rate,
                 seed,
             },
@@ -542,6 +545,7 @@ mod tests {
                 prompt: prompt.clone(),
                 duration,
                 frame_size: Format::new(128, 128).unwrap(),
+                resolution: None,
                 rate,
                 seed,
             },
@@ -549,6 +553,7 @@ mod tests {
                 prompt: prompt.clone(),
                 duration,
                 frame_size,
+                resolution: None,
                 rate: EditRate::new(25, 1).unwrap(),
                 seed,
             },
@@ -556,8 +561,17 @@ mod tests {
                 prompt: prompt.clone(),
                 duration,
                 frame_size,
+                resolution: None,
                 rate,
                 seed: seed + 1,
+            },
+            JobRequest::TextToVideo {
+                prompt: prompt.clone(),
+                duration,
+                frame_size,
+                resolution: Resolution::new(720),
+                rate,
+                seed,
             },
         ];
         let original = frames(&request());
@@ -627,11 +641,15 @@ mod tests {
             rate,
             seed,
             ..
-        } = request();
+        } = request()
+        else {
+            unreachable!("it asks for a video")
+        };
         let tiny = JobRequest::TextToVideo {
             prompt: prompt.clone(),
             duration,
             frame_size: Format::new(32, 96).unwrap(),
+            resolution: None,
             rate,
             seed,
         };
@@ -639,6 +657,7 @@ mod tests {
             prompt,
             duration: Rational::ZERO,
             frame_size: Format::new(128, 96).unwrap(),
+            resolution: None,
             rate,
             seed,
         };
@@ -648,6 +667,67 @@ mod tests {
                 Frames::new(&refused),
                 Err(ProviderError::Unsupported { .. })
             ));
+        }
+    }
+    fn still_request(prompt: &str) -> JobRequest {
+        JobRequest::TextToImage {
+            prompt: prompt.into(),
+            frame_size: Format::new(128, 96).unwrap(),
+            resolution: None,
+            seed: 7,
+        }
+    }
+
+    /// A request to animate the image whose bytes are `image`.
+    fn animate(image: &[u8]) -> JobRequest {
+        JobRequest::ImageToVideo {
+            first_image: MediaRef {
+                blob: BlobHash::of(image),
+                spec: MediaSpec::Image(ImageSpec {
+                    width: 128,
+                    height: 96,
+                    codec: "png".to_owned(),
+                }),
+            },
+            prompt: "The lamp turns".into(),
+            duration: Rational::new(1, 2).unwrap(),
+            frame_size: Format::new(128, 96).unwrap(),
+            resolution: None,
+            rate: EditRate::new(24, 1).unwrap(),
+            seed: 7,
+        }
+    }
+
+    #[test]
+    fn a_still_is_one_stamped_rgb_frame() {
+        let [still] = frames(&still_request("A lighthouse")).try_into().unwrap();
+
+        assert_eq!((still.width, still.height), (128, 96));
+        assert_eq!(still.format, PixelFormat::Rgb8);
+        assert_eq!(still.data.len(), PixelFormat::Rgb8.frame_len(128, 96));
+        assert_eq!(read_stamp(&still), Some(Stamp { seed: 7, frame: 0 }));
+        assert_eq!(read_input_stamp(&still), None);
+        assert_ne!(frames(&still_request("A harbour"))[0].data, still.data);
+    }
+
+    #[test]
+    fn frames_made_from_an_image_say_which_besides_their_own_stamp() {
+        let (one, other) = (frames(&animate(b"one")), frames(&animate(b"other")));
+
+        assert_eq!(one.len(), 12);
+        for (index, (one, other)) in one.iter().zip(&other).enumerate() {
+            let stamp = Stamp {
+                seed: 7,
+                frame: index as u32,
+            };
+            for (frame, image) in [(one, "one"), (other, "other")] {
+                let made_from = InputStamp::of(&BlobHash::of(image.as_bytes()));
+                assert_eq!(read_stamp(frame), Some(stamp));
+                assert_eq!(read_input_stamp(frame), Some(made_from));
+            }
+        }
+        for frame in frames(&request()) {
+            assert_eq!(read_input_stamp(&frame), None, "made from words alone");
         }
     }
 }

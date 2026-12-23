@@ -42,6 +42,8 @@ pub(crate) fn map_frames(
     let frame_rate = match &input.spec {
         MediaSpec::Video(video) => video.frame_rate,
         MediaSpec::Image(_) => Rational::whole(1),
+        // Compile refuses the connection that would bring it here.
+        MediaSpec::Audio(_) => return Err(ExecError::failed("audio has no Frames")),
     };
     let frame_time = frame_rate
         .recip()

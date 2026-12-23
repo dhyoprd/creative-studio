@@ -10,8 +10,8 @@
 use std::path::{Path, PathBuf};
 
 use studio_core::{
-    ColorMeta, ColorRange, Frame, FrameRequest, MediaError, MediaKind, MediaReader, MediaSpec,
-    PixelFormat, Rational, YuvMatrix,
+    AudioSpec, ColorMeta, ColorRange, Frame, FrameRequest, MediaError, MediaKind, MediaReader,
+    MediaSpec, PixelFormat, Rational, YuvMatrix,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -149,26 +149,82 @@ pub fn probes_stills_as_images(reader: &dyn MediaReader) {
     }
 }
 
+pub fn probes_audio_with_its_exact_length(reader: &dyn MediaReader) {
+    // The MP3's encoder padding and the Opus file's pre-skip are no part of
+    // what plays, though their containers count them.
+    for (file, codec, sample_rate, channels, duration) in [
+        ("tone.wav", "pcm_s16le", 44100, 1, r(1, 10)),
+        ("tone-cover.mp3", "mp3", 44100, 2, r(1, 4)),
+        ("tone.opus", "opus", 48000, 1, r(1, 4)),
+    ] {
+        let spec = reader.probe(&fixture(file)).unwrap();
+
+        assert_eq!(spec.kind(), MediaKind::Audio, "{file}");
+        assert_eq!(spec.size(), None, "{file}: sound has no size");
+        assert_eq!(
+            spec,
+            MediaSpec::Audio(AudioSpec {
+                codec: codec.to_owned(),
+                sample_rate,
+                channels,
+                duration,
+            }),
+            "{file}"
+        );
+    }
+}
+
+/// What makes media a video is its picture, whatever sound comes with it.
+pub fn a_video_with_a_sound_track_is_the_video_it_is_without(reader: &dyn MediaReader) {
+    let silent = reader.probe(&fixture(VP9.file)).unwrap();
+
+    let with_sound = reader.probe(&fixture("counter-sound.webm")).unwrap();
+
+    assert_eq!(with_sound, silent);
+    assert_eq!(
+        every_frame(reader, &fixture("counter-sound.webm")),
+        every_frame(reader, &fixture(VP9.file))
+    );
+}
+
+pub fn audio_has_no_frames_to_open(reader: &dyn MediaReader) {
+    for file in ["tone.wav", "tone-cover.mp3", "tone.opus"] {
+        let opened = reader.open(&fixture(file), nv12());
+
+        assert!(
+            matches!(opened, Err(MediaError::Unsupported { .. })),
+            "{file}"
+        );
+    }
+}
+
 pub fn probes_by_content_not_by_file_name(reader: &dyn MediaReader) {
     let dir = tempfile::tempdir().unwrap();
     let video = dir.path().join("no-extension");
     let still = dir.path().join("photo.mp4");
     std::fs::copy(fixture(VP9.file), &video).unwrap();
     std::fs::copy(fixture("quadrants.png"), &still).unwrap();
+    let audio = dir.path().join("song.png");
+    std::fs::copy(fixture("tone-cover.mp3"), &audio).unwrap();
 
     assert_eq!(reader.probe(&video).unwrap().kind(), MediaKind::Video);
     assert_eq!(reader.probe(&still).unwrap().kind(), MediaKind::Image);
+    assert_eq!(reader.probe(&audio).unwrap().kind(), MediaKind::Audio);
 }
 
-pub fn refuses_what_is_not_an_image_or_a_video(reader: &dyn MediaReader) {
+pub fn refuses_what_is_not_media(reader: &dyn MediaReader) {
     let dir = tempfile::tempdir().unwrap();
     let text = dir.path().join("notes.mp4");
     std::fs::write(&text, "not media at all").unwrap();
     let truncated = dir.path().join("truncated.mp4");
     let bytes = std::fs::read(fixture(H264.file)).unwrap();
     std::fs::write(&truncated, &bytes[..200]).unwrap();
+    // A WAV's header, and no sound after it.
+    let silent = dir.path().join("empty.wav");
+    let bytes = std::fs::read(fixture("tone.wav")).unwrap();
+    std::fs::write(&silent, &bytes[..44]).unwrap();
 
-    for file in [text, truncated, fixture("tone.wav")] {
+    for file in [text, truncated, silent] {
         let probed = reader.probe(&file);
         assert!(
             matches!(probed, Err(MediaError::Unsupported { .. })),
@@ -497,12 +553,24 @@ macro_rules! contract_suite {
                 super::probes_stills_as_images(&reader());
             }
             #[test]
+            fn probes_audio_with_its_exact_length() {
+                super::probes_audio_with_its_exact_length(&reader());
+            }
+            #[test]
+            fn a_video_with_a_sound_track_is_the_video_it_is_without() {
+                super::a_video_with_a_sound_track_is_the_video_it_is_without(&reader());
+            }
+            #[test]
+            fn audio_has_no_frames_to_open() {
+                super::audio_has_no_frames_to_open(&reader());
+            }
+            #[test]
             fn probes_by_content_not_by_file_name() {
                 super::probes_by_content_not_by_file_name(&reader());
             }
             #[test]
-            fn refuses_what_is_not_an_image_or_a_video() {
-                super::refuses_what_is_not_an_image_or_a_video(&reader());
+            fn refuses_what_is_not_media() {
+                super::refuses_what_is_not_media(&reader());
             }
             #[test]
             fn a_missing_file_is_unreadable() {

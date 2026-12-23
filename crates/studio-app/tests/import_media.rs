@@ -141,12 +141,16 @@ fn a_file_that_cannot_be_read_or_is_not_media_imports_nothing() {
     let (project, bundle, _) = root.create("Pilot", "");
     let notes = root.bundles().join("notes.mp4");
     std::fs::write(&notes, "not media at all").unwrap();
+    // A WAV's header, with no sound after it.
+    let silent = root.bundles().join("silent.wav");
+    let tone = std::fs::read(fixture("tone.wav")).unwrap();
+    std::fs::write(&silent, &tone[..44]).unwrap();
     let missing = root.bundles().join("missing.mov");
     let folder = root.bundles().to_owned();
     let events = root.engine.subscribe();
 
     let unreadable = [&missing, &folder].map(|path| import(&root, project, path));
-    let unsupported = [&notes, &fixture("tone.wav")].map(|path| import(&root, project, path));
+    let unsupported = [&notes, &silent].map(|path| import(&root, project, path));
 
     for (path, result) in [&missing, &folder].iter().zip(unreadable) {
         match result {
