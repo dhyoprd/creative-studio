@@ -68,7 +68,7 @@ struct Ahead {
 /// again, and reports why it can't.
 type Opening = JoinHandle<Option<Open>>;
 
-pub(super) struct Readers {
+pub(super) struct OpenMedia {
     reader: Arc<dyn MediaReader>,
     /// The streams used, the latest first.
     kept: VecDeque<Open>,
@@ -77,9 +77,9 @@ pub(super) struct Readers {
     unwanted: Vec<Opening>,
 }
 
-impl Readers {
-    pub(super) fn new(reader: Arc<dyn MediaReader>) -> Readers {
-        Readers {
+impl OpenMedia {
+    pub(super) fn new(reader: Arc<dyn MediaReader>) -> OpenMedia {
+        OpenMedia {
             reader,
             kept: VecDeque::new(),
             ahead: Vec::new(),

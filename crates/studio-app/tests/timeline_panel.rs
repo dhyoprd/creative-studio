@@ -13,7 +13,7 @@ use common::shot::{Shot, yielded};
 use common::ui::UiHarness;
 use egui::{Pos2, pos2, vec2};
 use egui_kittest::kittest::Queryable;
-use studio_core::api::{Command, Reply};
+use studio_core::api::{Command, Event, Reply};
 use studio_core::{
     Clip, ClipId, ClipSource, ParamValue, ProjectId, Rational, ShotId, TakeId, Timeline, TrackId,
     TrackKind,
@@ -245,13 +245,12 @@ fn a_clip_dragged_near_the_playhead_lands_on_it() {
     assert_eq!(clip(&ui, 2).start, r(5, 4));
 }
 
-/// Taking hold of a Clip starts the Timeline playing, so its playhead moves
-/// while the Clip is held. Holding on must not change where the drag lands.
+/// As when the Timeline plays while the Clip is held, which taking hold of a
+/// Clip can start.
 #[test]
-fn a_trim_held_while_the_timeline_plays_lands_under_the_pointer() {
-    let mut ui = open_two_clips();
+fn a_trim_does_not_catch_on_a_playhead_that_moved_while_it_was_held() {
+    let mut ui = two_clips();
     let head = clip_rect(&ui, 1).left_center() + vec2(2.0, 0.0);
-    // Five frames in, within reach of where the playhead soon is.
     let to = head + vec2(5.0 * ZOOM / 24.0, 0.0);
 
     ui.harness.hover_at(head);
@@ -259,17 +258,45 @@ fn a_trim_held_while_the_timeline_plays_lands_under_the_pointer() {
     ui.harness.drag_at(head);
     ui.harness.run_ok();
     ui.harness.hover_at(to);
-    ui.wait_until("the playhead to move", |ui| !ui.has("Playhead 00:00:00:00"));
-    ui.harness.event(egui::Event::PointerButton {
-        pos: to,
-        button: egui::PointerButton::Primary,
-        pressed: false,
-        modifiers: egui::Modifiers::NONE,
-    });
+    ui.harness.run_ok();
+    // One frame past where it is held.
+    for _ in 0..6 {
+        ui.harness.key_press(egui::Key::ArrowRight);
+        ui.settle();
+    }
+    ui.wait_until("the playhead to move", |ui| ui.has("Playhead 00:00:00:06"));
+    ui.harness.drop_at(to);
     ui.harness.run_ok();
     ui.settle();
 
     assert_eq!(clip(&ui, 1).in_point, r(5, 24));
+}
+
+#[test]
+fn a_clip_clicked_after_the_timeline_ended_plays_it_from_the_start() {
+    let mut ui = open_two_clips();
+    ui.click_at(clip_rect(&ui, 1).center());
+    ui.wait_until("the Timeline to play", |ui| {
+        ui.harness.state().playback_stream().is_some()
+    });
+    ui.wait_until("the Timeline to end", |ui| {
+        ui.harness.state().playback_stream().is_none()
+    });
+
+    let events = ui.root.engine.subscribe();
+    ui.click_at(clip_rect(&ui, 2).center());
+    let mut position = None;
+    ui.wait_until("playback to say where it is", |_| {
+        position = position.or_else(|| {
+            std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+                Event::PlaybackPosition { pts, .. } => Some(pts),
+                _ => None,
+            })
+        });
+        position.is_some()
+    });
+
+    assert_eq!(position, Some(Rational::ZERO));
 }
 
 #[test]

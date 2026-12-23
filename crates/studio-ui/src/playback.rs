@@ -175,11 +175,8 @@ impl PlaybackUi {
         }
         self.target = desired;
         self.ended = None;
-        self.paused = false;
         self.position = Rational::ZERO;
-        self.pending_step = None;
-        self.pending_scrubs = 0;
-        self.pending_scrub = None;
+        self.reset_controls();
         if let Some(target) = desired {
             let Some(project) = project else {
                 return commands;
@@ -205,11 +202,8 @@ impl PlaybackUi {
         };
         self.target = None;
         self.ended = None;
-        self.paused = false;
         self.position = Rational::ZERO;
-        self.pending_step = None;
-        self.pending_scrubs = 0;
-        self.pending_scrub = None;
+        self.reset_controls();
         self.pending.clear();
         command
     }
@@ -397,8 +391,9 @@ impl PlaybackUi {
         }
     }
 
-    /// Restarts the Timeline playing from `playhead`, when the user focuses
-    /// it and its playback had stopped.
+    /// Restarts the Timeline playing from `playhead`, or from the start if
+    /// that is its last frame, when the user focuses it and its playback had
+    /// stopped.
     pub(crate) fn restart_timeline(
         &mut self,
         project: &Project,
@@ -413,7 +408,13 @@ impl PlaybackUi {
         {
             return Vec::new();
         }
-        vec![self.start_playback(project, target, playhead, false)]
+        let last = last_frame(project, target);
+        let from = if last.is_some_and(|last| playhead >= last) {
+            Rational::ZERO
+        } else {
+            playhead
+        };
+        vec![self.start_playback(project, target, from, false)]
     }
 
     /// What `key` asks of the running playback. When a stopped playback
@@ -536,11 +537,9 @@ impl PlaybackUi {
     ) -> Command {
         let start = clamp_time(project, target, time);
         self.target = Some(target);
-        self.paused = paused;
         self.position = start;
-        self.pending_step = None;
-        self.pending_scrubs = 0;
-        self.pending_scrub = None;
+        self.reset_controls();
+        self.paused = paused;
         self.pending.push_back(PendingStart { target, paused });
         Command::StartPlayback {
             project: target.project,
@@ -554,6 +553,12 @@ impl PlaybackUi {
 
     fn clear_active(&mut self) {
         self.ended = self.stream.take();
+        self.reset_controls();
+    }
+
+    /// Forgets the pause, steps and scrubs asked of a session that is over or
+    /// being replaced.
+    fn reset_controls(&mut self) {
         self.paused = false;
         self.pending_step = None;
         self.pending_scrubs = 0;
