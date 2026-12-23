@@ -4,13 +4,33 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use studio_core::Provider;
+use studio_core::{KeyReader, KeyedProvider, Provider, ProviderId};
 
 #[cfg(feature = "test-provider")]
 pub mod test_provider;
 
 /// Whether this build has the test Provider: the `test-provider` feature.
 pub const HAS_TEST_PROVIDER: bool = cfg!(feature = "test-provider");
+
+/// fal's Provider id, which its adapter answers to.
+pub const FAL: &str = "fal";
+/// ElevenLabs' Provider id, which its adapter answers to.
+pub const ELEVENLABS: &str = "elevenlabs";
+
+/// The Providers that take a Provider Key (ADR-0034), in the order clients
+/// list them. A user can set a key for one here before its adapter is among
+/// [`providers`].
+pub fn keyed_providers() -> Vec<KeyedProvider> {
+    let keyed = |id: &str, name: &str, key_variable: &str| KeyedProvider {
+        id: ProviderId(id.to_owned()),
+        name: name.to_owned(),
+        key_variable: key_variable.to_owned(),
+    };
+    vec![
+        keyed(FAL, "fal", "FAL_KEY"),
+        keyed(ELEVENLABS, "ElevenLabs", "ELEVENLABS_API_KEY"),
+    ]
+}
 
 /// How the Providers this crate offers are set up. The composition root
 /// fills it from flags or a test.
@@ -30,8 +50,10 @@ pub struct TestProviderConfig {
 }
 
 /// Every Provider this build offers, set up as `config` says. The test
-/// Provider is among them only with the `test-provider` feature.
-pub fn providers(config: &ProvidersConfig) -> Vec<Arc<dyn Provider>> {
+/// Provider is among them only with the `test-provider` feature. `keys` is
+/// for the adapters of [`keyed_providers`], and no adapter here is one yet.
+pub fn providers(config: &ProvidersConfig, keys: Arc<dyn KeyReader>) -> Vec<Arc<dyn Provider>> {
+    let _ = keys;
     #[cfg(feature = "test-provider")]
     {
         vec![Arc::new(test_provider::TestProvider::new(
@@ -47,12 +69,25 @@ pub fn providers(config: &ProvidersConfig) -> Vec<Arc<dyn Provider>> {
 
 #[cfg(test)]
 mod tests {
-    use studio_core::Capability;
+    use studio_core::{Capability, ProviderKey, SecretError};
 
     use super::*;
 
+    /// A user with no Provider Key.
+    struct NoKeys;
+
+    impl KeyReader for NoKeys {
+        fn read(&self, _: &ProviderId) -> Result<Option<ProviderKey>, SecretError> {
+            Ok(None)
+        }
+    }
+
+    fn default_providers() -> Vec<Arc<dyn Provider>> {
+        providers(&ProvidersConfig::default(), Arc::new(NoKeys))
+    }
+
     fn text_to_video_endpoints() -> Vec<studio_core::EndpointDescriptor> {
-        providers(&ProvidersConfig::default())
+        default_providers()
             .iter()
             .flat_map(|p| p.endpoints())
             .filter(|e| e.offers(Capability::TextToVideo))
@@ -82,6 +117,6 @@ mod tests {
     #[test]
     fn without_the_feature_there_is_no_test_provider() {
         assert_eq!(text_to_video_endpoints(), []);
-        assert!(providers(&ProvidersConfig::default()).is_empty());
+        assert!(default_providers().is_empty());
     }
 }
