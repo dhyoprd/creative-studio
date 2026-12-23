@@ -159,6 +159,15 @@ impl InFlight {
         }
     }
 
+    /// Whether a Run still wants what `key` names from an execution in
+    /// flight.
+    pub(crate) fn is_wanted(&self, key: &CacheKey) -> bool {
+        let executions = self.executions();
+        executions
+            .get(key)
+            .is_some_and(|execution| execution.audience().wanting().next().is_some())
+    }
+
     /// Ends `execution` of `key`, telling its listeners how.
     pub(crate) fn land(
         &self,
@@ -203,11 +212,10 @@ impl Supervisor for Execution {
 
     fn commit_to_job(&self) -> bool {
         let mut audience = self.audience();
-        if audience.wanting().next().is_none() {
-            return false;
-        }
-        audience.committed = true;
-        true
+        // Asked again after a submission made no Job, so none is at stake.
+        audience.committed = false;
+        audience.committed = !audience.stopped();
+        audience.committed
     }
 
     fn submitted(&self, job: &JobId) {

@@ -160,9 +160,10 @@ impl fmt::Display for FailureKind {
 }
 
 /// Why a Job has no result.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobFailure {
     /// What went wrong, for the engine to act on. `None` if no kind fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<FailureKind>,
     /// What the Provider said, for people to read. It never holds a key.
     pub reason: String,
@@ -280,6 +281,7 @@ pub struct JobWorkspace {
     /// An existing folder that only this Job writes to.
     pub dir: PathBuf,
     /// The media the request refers to, as [`JobRequest::inputs`] lists it.
+    /// None for a resumed Job, whose Provider was given it before.
     pub inputs: Vec<JobInput>,
     /// `studio-media`'s reader, to decode an input with.
     pub media_reader: Arc<dyn MediaReader>,

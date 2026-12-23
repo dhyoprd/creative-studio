@@ -117,6 +117,8 @@ impl Runs {
             }
             Event::Changed { .. }
             | Event::TakeSelected { .. }
+            // The ledger's news of a Job, which may belong to no Run.
+            | Event::JobUpdated { .. }
             // The Preview Viewport takes these in.
             | Event::Preview { .. }
             | Event::ExportProgress { .. }

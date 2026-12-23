@@ -1,125 +1,69 @@
 //! The Job layer (ADR-0004, ADR-0019): it drives Provider Jobs async on the
 //! one tokio runtime it owns, while the worker that asked for a Job blocks
-//! until the Job is terminal. A Job's outputs are ingested byte-exact into
-//! the project's bundle before the Job counts as succeeded. Jobs live only
-//! in memory in M1; durable Jobs come with M3.
+//! until there is a result. Every Job of a project is in its ledger before
+//! its request is sent, and its Provider's handle before its Run hears of it,
+//! so an engine that opens the project later can pick the Job up again.
 
-use std::path::Path;
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 
-use tempfile::TempDir;
-
-use crate::asset;
 use crate::blobs::BlobStore;
-use crate::exec::{ExecError, MediaRef, Supervisor, Value};
-use crate::jobs::{
-    CancelSignal, JobId, JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace,
-    PhaseSink,
-};
-use crate::media::{Frame, MediaReader, MediaWriter};
-use crate::preview::{FrameStreamId, PreviewSink};
-use crate::providers::{EndpointDescriptor, Provider, ProviderError, ProviderRegistry};
+use crate::cache::copy_media;
+use crate::compile::{CacheKey, DagNode};
+use crate::exec::{ExecError, MediaRef, Supervisor, Values};
+use crate::job_watch::{Desk, JobHome, JobProject, LedgerEntry, Watch, Workspace};
+use crate::jobs::{FailureKind, JobFailure, JobHandle, JobInput, JobRequest, JobWorkspace};
+use crate::ledger::{AfterRestart, JobChange, JobEnd, NewJob, Unfinished};
+use crate::live_jobs::{LiveJob, LiveJobs, Update};
+use crate::model::ProjectId;
+use crate::node_types::PortDecl;
+use crate::providers::{EndpointDescriptor, Provider, ProviderError, ProviderId, ProviderRegistry};
 use crate::services::Services;
-use crate::time::Rational;
 
-/// How long the Job layer first waits between polls of a running Job. The
-/// wait doubles while the Job reports no new progress, up to the longest.
-const FIRST_POLL_WAIT: Duration = Duration::from_millis(10);
-const LONGEST_POLL_WAIT: Duration = Duration::from_millis(500);
 /// How often a worker waiting on a Job checks whether its Run was cancelled.
 const CANCEL_CHECK: Duration = Duration::from_millis(20);
+/// How long to wait before each new attempt at a submission the Provider
+/// certainly didn't take.
+const RETRY_WAITS: [Duration; 3] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+];
+/// How long a closing project waits for a submission under way: until its
+/// answer is in the ledger, nobody can tell whether there is a Job.
+const CLOSING_PATIENCE: Duration = Duration::from_secs(3);
 
 pub(crate) struct JobLayer {
     /// Taken only on drop.
     runtime: Option<tokio::runtime::Runtime>,
     providers: Arc<ProviderRegistry>,
-    media_reader: Arc<dyn MediaReader>,
-    media_writer: Arc<dyn MediaWriter>,
-    previews: Arc<dyn PreviewSink>,
+    desk: Desk,
+    live: Arc<LiveJobs>,
 }
 
-/// What the Job's task tells the worker waiting on it.
-enum Update {
-    Submitted(JobId),
-    Progress(f32, Option<JobPhase>),
-    Previewed(FrameStreamId, Rational),
-    /// The Job is terminal, or could not be submitted or polled. The
-    /// workspace comes back with it, to ingest from.
-    Finished(Result<JobStatus, ProviderError>, TempDir),
+/// What a Node asks of the Job layer.
+pub(crate) struct JobOrder<'a> {
+    pub(crate) node: &'a DagNode,
+    /// The Endpoint Routing chose for the Node.
+    pub(crate) endpoint: &'a EndpointDescriptor,
+    pub(crate) request: JobRequest,
+    /// Where the Node puts the Job's outputs, in order.
+    pub(crate) ports: Vec<PortDecl>,
+    /// The Job that was already making this Node's outputs, if any, when the
+    /// cache was found to lack them.
+    pub(crate) live: Option<Arc<LiveJob>>,
 }
 
-/// What a Job says of itself while it runs, on its way to the worker waiting
-/// on it. It lives as long as the Job's task.
-struct News {
-    updates: mpsc::Sender<Update>,
-    last: Mutex<Standing>,
-}
-
-/// How far a Job is, as last told.
-#[derive(Clone, Copy, Default, PartialEq)]
-struct Standing {
-    /// `None` until a poll gave it.
-    progress: Option<f32>,
-    phase: Option<JobPhase>,
-}
-
-impl News {
-    /// Sends `update`. The worker may have stopped waiting, and then nobody
-    /// is told.
-    fn send(&self, update: Update) {
-        let _ = self.updates.send(update);
-    }
-
-    /// The Job is `progress` of the way through. Says whether that is news.
-    fn progress(&self, progress: f32) -> bool {
-        self.tell(|standing| standing.progress = Some(progress))
-    }
-
-    /// Tells the worker where the Job stands after `change`, if that is
-    /// anywhere new, and says whether it is.
-    fn tell(&self, change: impl FnOnce(&mut Standing)) -> bool {
-        // Held while sending, so updates arrive in order. No panic leaves
-        // the standing half-changed.
-        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-        let before = *last;
-        change(&mut last);
-        let moved = *last != before;
-        if moved {
-            self.send(Update::Progress(last.progress.unwrap_or(0.0), last.phase));
-        }
-        moved
-    }
-}
-
-/// The sinks of a Job's workspace. A Provider may keep the workspace for as
-/// long as it likes, so they don't keep the [`News`]: once the Job is over,
-/// or its task is gone, what they hear goes nowhere.
-struct Reports {
-    news: Weak<News>,
-    previews: Arc<dyn PreviewSink>,
-}
-
-impl PhaseSink for Reports {
-    fn enter(&self, phase: JobPhase) {
-        if let Some(news) = self.news.upgrade() {
-            news.tell(|standing| standing.phase = Some(phase));
-        }
-    }
-}
-
-impl PreviewSink for Reports {
-    fn open_stream(&self) -> FrameStreamId {
-        self.previews.open_stream()
-    }
-
-    fn push(&self, stream: FrameStreamId, frame: &Frame) {
-        self.previews.push(stream, frame);
-        if let Some(news) = self.news.upgrade() {
-            news.send(Update::Previewed(stream, frame.pts));
-        }
-    }
+/// One submission, as often as it is attempted.
+struct Submission<'a> {
+    provider: &'a Arc<dyn Provider>,
+    endpoint: &'a EndpointDescriptor,
+    request: &'a JobRequest,
+    workspace: &'a JobWorkspace,
+    live: &'a LiveJob,
+    updates: &'a Sender<Update>,
+    news: &'a Receiver<Update>,
 }
 
 impl JobLayer {
@@ -133,87 +77,292 @@ impl JobLayer {
         Ok(JobLayer {
             runtime: Some(runtime),
             providers: services.providers.clone(),
-            media_reader: services.media_reader.clone(),
-            media_writer: services.media_writer.clone(),
-            previews: services.previews.clone(),
+            desk: Desk {
+                media_reader: services.media_reader.clone(),
+                media_writer: services.media_writer.clone(),
+                previews: services.previews.clone(),
+            },
+            live: Arc::default(),
         })
     }
 
-    /// Submits `request` to `endpoint` and blocks until the Job is terminal,
-    /// telling `supervisor` as it goes. A succeeded Job's outputs are
-    /// ingested into `blobs` before this returns them. Once `supervisor` is
-    /// cancelled this submits nothing, or stops waiting, and returns
-    /// [`ExecError::Cancelled`]; a submitted Job runs on to its end.
+    /// The Job in flight that makes what `key` names. Look here before the
+    /// cache: a Job leaves only once its result is there.
+    pub(crate) fn making(&self, key: &CacheKey) -> Option<Arc<LiveJob>> {
+        self.live.making(key)
+    }
+
+    /// The Node's outputs from a Job: the one already making them, or else
+    /// one submitted now. Blocks until they are ingested into the blobs of
+    /// `home` and cached, telling `supervisor` as it goes. Once `supervisor`
+    /// is cancelled this submits nothing, or stops waiting, and returns
+    /// [`ExecError::Cancelled`]; a project's submitted Job runs on to its
+    /// end.
     pub(crate) fn run(
         &self,
-        endpoint: &EndpointDescriptor,
-        request: JobRequest,
-        blobs: &BlobStore,
+        order: JobOrder<'_>,
+        home: &JobHome,
         supervisor: &dyn Supervisor,
-    ) -> Result<Vec<Value>, ExecError> {
-        let provider = self.provider(endpoint)?;
-        let inputs = inputs(blobs, request.inputs())?;
-        let dir = blobs.workspace().map_err(|error| {
-            ExecError::failed(format!("cannot make the Job a workspace: {error}"))
+    ) -> Result<Values, ExecError> {
+        let (updates, news) = mpsc::channel();
+        let making = || self.making(&order.node.key);
+        if let Some(live) = order.live.clone().or_else(making) {
+            live.listen(updates);
+            let outputs = wait_until_over(&news, supervisor)?;
+            // The Job may be another project's.
+            copy_media(&outputs, &live.blobs, &home.blobs).map_err(|error| {
+                ExecError::failed(format!("cannot take the Job's result: {error}"))
+            })?;
+            return Ok(outputs);
+        }
+
+        let provider = self.provider(&order.endpoint.provider).ok_or_else(|| {
+            ExecError::failed(format!(
+                "no Provider {} serves the Endpoint {}",
+                order.endpoint.provider.0, order.endpoint.id
+            ))
         })?;
-        let (updates, waiting) = mpsc::channel();
-        let news = Arc::new(News {
-            updates,
-            last: Mutex::default(),
-        });
-        let reports = Arc::new(Reports {
-            news: Arc::downgrade(&news),
-            previews: self.previews.clone(),
-        });
-        let workspace = JobWorkspace {
-            dir: dir.path().to_owned(),
-            inputs,
-            media_reader: self.media_reader.clone(),
-            media_writer: self.media_writer.clone(),
-            previews: reports.clone(),
-            phases: reports,
-            // Never set: a submitted Job runs on to its end.
-            cancel: CancelSignal::default(),
-        };
-        let endpoint = endpoint.clone();
+        let inputs = inputs(&home.blobs, order.request.inputs())?;
+        let live = Arc::new(LiveJob::new(
+            home.project.as_ref().map(|project| project.id),
+            order.node.key,
+            home.blobs.clone(),
+            provider.can_resume() || order.endpoint.local,
+        ));
+        let workspace =
+            Workspace::new(&self.desk, &home.blobs, &live, inputs).map_err(|error| {
+                ExecError::failed(format!("cannot make the Job a workspace: {error}"))
+            })?;
+        live.listen(updates.clone());
         if !supervisor.commit_to_job() {
             return Err(ExecError::Cancelled);
         }
-        self.runtime().spawn(async move {
-            let status = drive(&*provider, &endpoint, &request, &workspace, &news).await;
-            news.send(Update::Finished(status, dir));
-        });
-        loop {
-            if supervisor.is_cancelled() {
-                return Err(ExecError::Cancelled);
+        if !self.live.admit(&live) {
+            return Err(ExecError::failed("the project was closed"));
+        }
+        let submission = Submission {
+            provider: &provider,
+            endpoint: order.endpoint,
+            request: &order.request,
+            workspace: &workspace.given,
+            live: &live,
+            updates: &updates,
+            news: &news,
+        };
+        let taken = self.submit_recorded(&submission, &order, home, supervisor);
+        let (handle, entry, stored) = match taken {
+            Ok(taken) => taken,
+            Err(error) => {
+                self.live.end(&live, Err(error.clone()));
+                return Err(error);
             }
-            match waiting.recv_timeout(CANCEL_CHECK) {
-                Ok(Update::Submitted(job)) => supervisor.submitted(&job),
-                Ok(Update::Progress(progress, phase)) => supervisor.progress(progress, phase),
-                Ok(Update::Previewed(stream, pts)) => supervisor.previewed(stream, pts),
-                Ok(Update::Finished(status, dir)) => {
-                    return finish(status, dir.path(), blobs, &*self.media_reader);
+        };
+        self.live.submitted(&live);
+        let cancel = workspace.given.cancel.clone();
+        self.see_through(Watch {
+            provider,
+            local: order.endpoint.local,
+            handle,
+            ports: order.ports,
+            live,
+            home: home.clone(),
+            entry,
+            stored,
+            desk: self.desk.clone(),
+            workspace: Some(workspace),
+            trouble: None,
+        });
+        let result = wait_until_over(&news, supervisor);
+        if result == Err(ExecError::Cancelled) {
+            // Only outside a project: a Run's committed Job is seen through.
+            cancel.cancel();
+        }
+        result
+    }
+
+    /// Submits the Job with its ledger entry written first, and with the
+    /// handle stored before `supervisor` hears of the Job. Returns also the
+    /// entry, and whether it has the handle.
+    fn submit_recorded(
+        &self,
+        submission: &Submission<'_>,
+        order: &JobOrder<'_>,
+        home: &JobHome,
+        supervisor: &dyn Supervisor,
+    ) -> Result<(JobHandle, Option<LedgerEntry>, bool), ExecError> {
+        let record = |project: &JobProject| {
+            let job = NewJob {
+                shot: project.shot,
+                node: Some(order.node.id),
+                key: order.node.key,
+                endpoint: order.endpoint.clone(),
+                request: order.request.clone(),
+                ports: order.ports.clone(),
+            };
+            let id = project.writer.record_job(job).map_err(|error| {
+                ExecError::failed(format!(
+                    "cannot record the Job, so it was not sent: {error}"
+                ))
+            })?;
+            let writer = project.writer.clone();
+            Ok::<_, ExecError>(LedgerEntry { writer, id })
+        };
+        let entry = home.project.as_ref().map(record).transpose()?;
+        let write = |change| entry.as_ref().is_none_or(|entry| entry.write(change));
+        match self.submit(submission, supervisor) {
+            Ok(handle) => {
+                let stored = write(JobChange::Submitted(handle.clone()));
+                if stored {
+                    supervisor.submitted(&handle.id);
                 }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err(ExecError::failed("the Job stopped without a result"));
-                }
+                Ok((handle, entry, stored))
+            }
+            Err(ProviderError::Cancelled) => {
+                write(JobChange::Ended(JobEnd::Cancelled));
+                Err(ExecError::Cancelled)
+            }
+            Err(error) => {
+                write(JobChange::Ended(refused(&error)));
+                Err(ExecError::Failed {
+                    reason: format!("the Provider did not take the Job: {error}"),
+                    failure: error.kind(),
+                })
             }
         }
     }
 
-    fn provider(&self, endpoint: &EndpointDescriptor) -> Result<Arc<dyn Provider>, ExecError> {
-        self.providers
-            .providers()
-            .iter()
-            .find(|p| p.id() == endpoint.provider)
-            .cloned()
-            .ok_or_else(|| {
-                ExecError::failed(format!(
-                    "no Provider {} serves the Endpoint {}",
-                    endpoint.provider.0, endpoint.id
-                ))
-            })
+    /// Submits the Job, and again for as long as the Provider certainly has
+    /// no Job and may take it the next time.
+    fn submit(
+        &self,
+        submission: &Submission<'_>,
+        supervisor: &dyn Supervisor,
+    ) -> Result<JobHandle, ProviderError> {
+        let mut waits = RETRY_WAITS.into_iter();
+        loop {
+            if submission.live.is_left() {
+                return Err(ProviderError::Failed(JobFailure::other(
+                    "the project was closed before the Job was sent",
+                )));
+            }
+            let error = match self.attempt(submission, supervisor) {
+                Ok(handle) => return Ok(handle),
+                Err(error) => error,
+            };
+            let Some(wait) = waits.next().filter(|_| is_safe_to_retry(&error)) else {
+                return Err(error);
+            };
+            let until = Instant::now() + wait;
+            while Instant::now() < until && !submission.live.is_left() {
+                if !supervisor.commit_to_job() {
+                    // There is no Job, and now nobody wants one.
+                    return Err(ProviderError::Cancelled);
+                }
+                std::thread::sleep(CANCEL_CHECK);
+            }
+        }
+    }
+
+    /// Submits the Job once.
+    fn attempt(
+        &self,
+        submission: &Submission<'_>,
+        supervisor: &dyn Supervisor,
+    ) -> Result<JobHandle, ProviderError> {
+        let provider = submission.provider.clone();
+        let endpoint = submission.endpoint.clone();
+        let request = submission.request.clone();
+        let workspace = submission.workspace.clone();
+        let updates = submission.updates.clone();
+        self.runtime().spawn(async move {
+            let submitted =
+                tokio::spawn(async move { provider.submit(&endpoint, &request, &workspace).await });
+            // An adapter that panicked may have sent the request.
+            let answer = submitted.await.unwrap_or_else(|_| {
+                Err(ProviderError::Unanswered {
+                    reason: "the submission stopped without an answer".to_owned(),
+                })
+            });
+            let _ = updates.send(Update::Answered(answer));
+        });
+        match wait_for_news(submission.news, supervisor) {
+            Some(Update::Answered(answer)) => answer,
+            Some(_) => unreachable!("only the answer ends the wait before there is a Job"),
+            None => {
+                submission.workspace.cancel.cancel();
+                Err(ProviderError::Cancelled)
+            }
+        }
+    }
+
+    /// Picks up the Jobs an earlier engine left in the ledger of `project`,
+    /// polling again those their Providers still have. Call it before any Run
+    /// of the project can start.
+    pub(crate) fn resume(
+        &self,
+        project: &JobProject,
+        blobs: &BlobStore,
+        unfinished: Vec<Unfinished>,
+    ) {
+        for job in unfinished {
+            let entry = LedgerEntry {
+                writer: project.writer.clone(),
+                id: job.record.id,
+            };
+            let provider = self.provider(&job.provider);
+            let can_resume = provider.as_ref().map(|provider| provider.can_resume());
+            let cached = project.cache.is_on_disk(&job.record.key);
+            let handle = match job.after_restart(can_resume, cached) {
+                AfterRestart::Resume(handle) => handle,
+                AfterRestart::Wait(reason) => {
+                    entry.write(JobChange::Waiting(Some(reason)));
+                    continue;
+                }
+                AfterRestart::End(end) => {
+                    entry.write(JobChange::Ended(end));
+                    continue;
+                }
+            };
+            let Some(provider) = provider else {
+                unreachable!("only a Provider that is here resumes a Job");
+            };
+            let (id, key) = (Some(project.id), job.record.key);
+            let live = Arc::new(LiveJob::new(id, key, blobs.clone(), true));
+            self.live.admit(&live);
+            self.live.submitted(&live);
+            self.see_through(Watch {
+                provider,
+                local: job.local,
+                handle,
+                ports: job.ports,
+                live,
+                home: JobHome {
+                    blobs: blobs.clone(),
+                    project: Some(project.clone()),
+                },
+                entry: Some(entry),
+                stored: true,
+                desk: self.desk.clone(),
+                workspace: None,
+                trouble: job.record.error,
+            });
+        }
+    }
+
+    /// Stops waiting on the Jobs of `project`, which is closing, without
+    /// cancelling any at its Provider. Those `wanted` by another project's
+    /// Run go on.
+    pub(crate) fn leave(&self, project: ProjectId, wanted: impl Fn(&CacheKey) -> bool) {
+        self.live.leave(project, CLOSING_PATIENCE, wanted);
+    }
+
+    fn see_through(&self, watch: Watch) {
+        self.runtime().spawn(watch.see_through(self.live.clone()));
+    }
+
+    fn provider(&self, id: &ProviderId) -> Option<Arc<dyn Provider>> {
+        let mut providers = self.providers.providers().iter();
+        providers.find(|provider| provider.id() == *id).cloned()
     }
 
     fn runtime(&self) -> &tokio::runtime::Runtime {
@@ -228,6 +377,62 @@ impl Drop for JobLayer {
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }
+    }
+}
+
+/// Whether a submission that failed with `error` made no Job for certain, and
+/// may work a moment later: the Provider was out of reach or said "not now".
+fn is_safe_to_retry(error: &ProviderError) -> bool {
+    matches!(
+        error,
+        ProviderError::Failed(JobFailure {
+            kind: Some(FailureKind::Unavailable | FailureKind::Overloaded),
+            ..
+        })
+    )
+}
+
+/// How a Job that could not be submitted ended.
+fn refused(error: &ProviderError) -> JobEnd {
+    match error {
+        ProviderError::Unanswered { .. } => JobEnd::Unknown(JobFailure::other(error.to_string())),
+        ProviderError::Failed(failure) => JobEnd::Failed(failure.clone()),
+        _ => JobEnd::Failed(JobFailure {
+            kind: error.kind(),
+            reason: error.to_string(),
+        }),
+    }
+}
+
+/// Waits for the end of a Job, or `None` once `supervisor` is cancelled,
+/// passing on the rest of the `news`.
+fn wait_for_news(news: &Receiver<Update>, supervisor: &dyn Supervisor) -> Option<Update> {
+    loop {
+        if supervisor.is_cancelled() {
+            return None;
+        }
+        match news.recv_timeout(CANCEL_CHECK) {
+            Ok(Update::Progress(progress, phase)) => supervisor.progress(progress, phase),
+            Ok(Update::Previewed(stream, pts)) => supervisor.previewed(stream, pts),
+            Ok(last @ (Update::Answered(_) | Update::Over(_))) => return Some(last),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                let stopped = ExecError::failed("the Job stopped without a result");
+                return Some(Update::Over(Err(stopped)));
+            }
+        }
+    }
+}
+
+/// Waits for the outputs of a submitted Job.
+fn wait_until_over(
+    news: &Receiver<Update>,
+    supervisor: &dyn Supervisor,
+) -> Result<Values, ExecError> {
+    match wait_for_news(news, supervisor) {
+        Some(Update::Over(result)) => result,
+        Some(_) => unreachable!("a submitted Job was answered already"),
+        None => Err(ExecError::Cancelled),
     }
 }
 
@@ -249,92 +454,6 @@ fn inputs(blobs: &BlobStore, media: Vec<&MediaRef>) -> Result<Vec<JobInput>, Exe
             })
         })
         .collect()
-}
-
-/// Submits the Job and polls it until it is terminal, reporting each step.
-async fn drive(
-    provider: &dyn Provider,
-    endpoint: &EndpointDescriptor,
-    request: &JobRequest,
-    workspace: &JobWorkspace,
-    news: &News,
-) -> Result<JobStatus, ProviderError> {
-    let job = provider.submit(endpoint, request, workspace).await?;
-    news.send(Update::Submitted(job.id.clone()));
-    let mut wait = FIRST_POLL_WAIT;
-    loop {
-        match provider.poll(&job, workspace).await? {
-            JobStatus::Running { progress } => {
-                wait = if news.progress(progress.clamp(0.0, 1.0)) {
-                    FIRST_POLL_WAIT
-                } else {
-                    (wait * 2).min(LONGEST_POLL_WAIT)
-                };
-                tokio::time::sleep(wait).await;
-            }
-            terminal => return Ok(terminal),
-        }
-    }
-}
-
-/// A terminal Job's result: a succeeded Job's outputs, its files ingested.
-fn finish(
-    status: Result<JobStatus, ProviderError>,
-    workspace: &Path,
-    blobs: &BlobStore,
-    reader: &dyn MediaReader,
-) -> Result<Vec<Value>, ExecError> {
-    let outputs = match status {
-        Ok(JobStatus::Succeeded { outputs }) => outputs,
-        Ok(JobStatus::Failed(failure)) => {
-            return Err(ExecError::Failed {
-                reason: format!("the Job failed: {failure}"),
-                failure: failure.kind,
-            });
-        }
-        // The engine asked for no cancel, so the Node did not get its result.
-        Ok(JobStatus::Cancelled) => {
-            return Err(ExecError::failed("the Job was cancelled at the Provider"));
-        }
-        Ok(JobStatus::Running { .. }) => unreachable!("drive returns only terminal statuses"),
-        Err(error) => {
-            return Err(ExecError::Failed {
-                reason: format!("the Provider did not finish the Job: {error}"),
-                failure: error.kind(),
-            });
-        }
-    };
-    outputs
-        .into_iter()
-        .map(|output| match output {
-            JobOutput::File(file) => ingest(&file, workspace, blobs, reader).map(Value::Media),
-            JobOutput::Value(Value::Media(_)) => Err(ExecError::failed(
-                "the Job reported media by reference instead of as a file",
-            )),
-            JobOutput::Value(value) => Ok(value),
-        })
-        .collect()
-}
-
-/// Ingests the output `file`, which must be in `workspace`.
-fn ingest(
-    file: &Path,
-    workspace: &Path,
-    blobs: &BlobStore,
-    reader: &dyn MediaReader,
-) -> Result<MediaRef, ExecError> {
-    if !file.starts_with(workspace) {
-        return Err(ExecError::failed(format!(
-            "the Job reported an output outside its workspace: {}",
-            file.display()
-        )));
-    }
-    let ingested = asset::ingest(blobs, reader, file)
-        .map_err(|error| ExecError::failed(format!("cannot ingest the Job's output: {error}")))?;
-    Ok(MediaRef {
-        blob: ingested.blob,
-        spec: ingested.spec,
-    })
 }
 
 #[cfg(test)]

@@ -17,6 +17,7 @@ use crate::edit::{Change, Edit, Report};
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::export::{Export, ExportPlan, ExportRecord, ExportSettings, destination};
+use crate::ledger::{JobChange, JobRecord, JobRecordId, NewJob, Spend, Timestamp};
 use crate::media::MediaReader;
 use crate::model::{ProjectId, Revision, State};
 use crate::node_types::NodeRegistry;
@@ -48,6 +49,8 @@ pub(crate) enum ProjectOp {
     ListTakes(ShotId),
     /// Lists the Export history.
     ListExports,
+    /// Lists the Job ledger.
+    ListJobs,
 }
 
 /// What a writer is asked: a client's request, or the engine's own.
@@ -70,6 +73,10 @@ enum Work {
     /// Plans a client's Playback of a Shot's Take or an Asset as of the
     /// current revision.
     PlanPlayback(PlaybackRequest),
+    /// Adds a Job to the ledger before it is submitted.
+    RecordJob(Box<NewJob>),
+    /// Writes what became of a Job into the ledger.
+    ChangeJob(JobRecordId, JobChange),
 }
 
 /// What the writer hands back for one piece of [`Work`].
@@ -82,6 +89,8 @@ enum Done {
     Recorded,
     /// A Playback plan, ready to play.
     Playback(PlaybackPlan),
+    /// A Job's place in the ledger.
+    Job(JobRecordId),
 }
 
 struct Message {
@@ -215,6 +224,24 @@ impl WriterClient {
         }
     }
 
+    /// Records `job` in the ledger as submitting. It is durable once this
+    /// returns, so the request may then be sent.
+    pub(crate) fn record_job(&self, job: NewJob) -> Result<JobRecordId, Error> {
+        match self.send(None, Work::RecordJob(Box::new(job)))? {
+            Done::Job(id) => Ok(id),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Writes what became of the Job `id` into the ledger. It is durable once
+    /// this returns. A Job that is over stays as it ended.
+    pub(crate) fn change_job(&self, id: JobRecordId, change: JobChange) -> Result<(), Error> {
+        match self.send(None, Work::ChangeJob(id, change))? {
+            Done::Recorded => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
     /// Keeps a Run's result as the selected Take of `shot`: the Take that
     /// already holds it, or a new one with an Asset for each of its media.
     pub(crate) fn keep_take(
@@ -307,7 +334,26 @@ impl Writer {
                 Ok(Done::Recorded)
             }
             Work::PlanPlayback(request) => self.plan_playback(&request).map(Done::Playback),
+            Work::RecordJob(job) => {
+                let job = self.bundle.record_job(&job, Timestamp::now())?;
+                let id = job.id;
+                self.publish_job(job);
+                Ok(Done::Job(id))
+            }
+            Work::ChangeJob(id, change) => {
+                if let Some(job) = self.bundle.change_job(id, &change, Timestamp::now())? {
+                    self.publish_job(job);
+                }
+                Ok(Done::Recorded)
+            }
         }
+    }
+
+    fn publish_job(&self, job: JobRecord) {
+        self.events.publish(&Event::JobUpdated {
+            project: self.id,
+            job,
+        });
     }
 
     /// Plans playback of `request`'s source at the current revision, with
@@ -398,6 +444,13 @@ impl Writer {
             ProjectOp::ListExports => Ok(Reply::Exports {
                 exports: self.bundle.exports()?,
             }),
+            ProjectOp::ListJobs => {
+                let jobs = self.bundle.jobs()?;
+                Ok(Reply::Jobs {
+                    spend: Spend::of(&jobs),
+                    jobs,
+                })
+            }
             ProjectOp::ListTakes(shot) => {
                 let shot = self
                     .state
