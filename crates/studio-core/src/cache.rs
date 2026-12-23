@@ -94,11 +94,12 @@ impl NodeCache {
 
     /// Keeps `outputs`, whose media is in the project's blobs, under `key`.
     /// Expensive outputs the disk cache can't take stay in memory instead,
-    /// so the open project still doesn't pay for them twice.
-    pub(crate) fn put(&self, key: CacheKey, cost: CostClass, outputs: &Values) {
+    /// so the open project still doesn't pay for them twice. Returns whether
+    /// they are on disk.
+    pub(crate) fn put(&self, key: CacheKey, cost: CostClass, outputs: &Values) -> bool {
         if cost == CostClass::Expensive {
             match self.disk.store(&key, outputs, &self.blobs) {
-                Ok(()) => return,
+                Ok(()) => return true,
                 Err(error) => tracing::warn!(
                     %key,
                     %error,
@@ -107,11 +108,17 @@ impl NodeCache {
             }
         }
         self.memory.entries().insert(key, outputs.clone());
+        false
+    }
+
+    /// Whether the disk cache has an entry for `key`.
+    pub(crate) fn is_on_disk(&self, key: &CacheKey) -> bool {
+        self.disk.entry(key).is_file()
     }
 }
 
 /// Copies what `into` lacks of the blobs `outputs` reference.
-fn copy_media(outputs: &Values, from: &BlobStore, into: &BlobStore) -> io::Result<()> {
+pub(crate) fn copy_media(outputs: &Values, from: &BlobStore, into: &BlobStore) -> io::Result<()> {
     for hash in media(outputs) {
         if !into.path(hash).is_file() && !into.copy_in(&from.path(hash), hash)? {
             return Err(io::Error::other(format!("the blob {hash} is damaged")));
