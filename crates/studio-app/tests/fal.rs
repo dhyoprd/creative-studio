@@ -614,6 +614,24 @@ async fn a_poll_that_fails_leaves_the_job_alone() {
     }
 }
 
+/// A key that was revoked after the Job was made isn't the Job's failure.
+#[tokio::test]
+async fn a_finished_job_outlives_its_key() {
+    let over = answered("GET", "/status", 200, json!({ "status": "COMPLETED" }));
+    let rejected = json!({ "detail": "The key is revoked.", "type": "rejected_key" });
+    for status in [401, 403] {
+        let result = answered("GET", "", status, rejected.clone());
+        let (vendor, job) = having(vec![over.clone(), result]);
+
+        let polled = fal(vendor.port())
+            .poll(&job, &Workspace::new().workspace)
+            .await;
+
+        let error = polled.expect_err("the poll fails, and the Job doesn't");
+        assert_eq!(error.kind(), Some(FailureKind::BadKey), "{error}");
+    }
+}
+
 /// fal answers so for another account's request too.
 #[tokio::test]
 async fn a_request_fal_does_not_know_is_an_unknown_job() {

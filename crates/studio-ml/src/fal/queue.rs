@@ -225,8 +225,9 @@ impl Queue<'_> {
                 FailureKind::Expired,
                 said.words("fal no longer has the result", 404),
             )),
-            // These are about this call, and not about the Job.
-            401 | 403 | 429 if said.kind.is_none() => {
+            // These are about this call, whatever else they say: the Job is
+            // over and paid for, and its result still there.
+            401 | 403 | 429 => {
                 return Err(trouble(HttpError::Refused(refused)));
             }
             500.. if !failed && said.kind.is_none() => {
@@ -457,7 +458,8 @@ fn not_allowed(said: &Said, status: u16) -> JobFailure {
         ),
         (_, false) => (
             FailureKind::NoCredit,
-            "the fal account is locked or at its spending limit",
+            "fal doesn't allow this, most likely because the account is locked or at its \
+             spending limit",
         ),
     };
     JobFailure::new(kind, said.words(ours, status))
