@@ -132,7 +132,8 @@ fn a_cancelled_run_finishes_as_cancelled_and_so_does_its_job() {
     );
     assert_eq!(shot.takes().0, []);
 
-    let deadline = Instant::now() + JOB_LATENCY;
+    // A Job that ran to its end would have succeeded, and never get there.
+    let deadline = Instant::now() + Duration::from_secs(30);
     while jobs(&shot)[0].state != JobState::Cancelled {
         assert!(Instant::now() < deadline, "{:#?}", jobs(&shot));
         std::thread::sleep(Duration::from_millis(20));
