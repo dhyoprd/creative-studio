@@ -107,6 +107,8 @@ fn prompt(request: &JobRequest) -> &str {
         JobRequest::TextToVideo { prompt, .. }
         | JobRequest::TextToImage { prompt, .. }
         | JobRequest::ImageToVideo { prompt, .. } => prompt,
+        // It has none, and no Endpoint here takes it.
+        JobRequest::DepthEstimation { .. } => "",
     }
 }
 
