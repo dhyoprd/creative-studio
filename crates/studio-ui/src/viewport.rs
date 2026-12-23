@@ -22,7 +22,7 @@ use crate::Panel;
 pub(crate) struct Previews {
     /// The Shot of each Run in progress.
     runs: BTreeMap<RunId, ShotId>,
-    latest: BTreeMap<ShotId, FrameStreamId>,
+    latest: BTreeMap<ShotId, (RunId, FrameStreamId)>,
 }
 
 impl Previews {
@@ -34,7 +34,7 @@ impl Previews {
             }
             Event::Preview { run, stream, .. } => {
                 if let Some(&shot) = self.runs.get(run) {
-                    self.latest.insert(shot, *stream);
+                    self.latest.insert(shot, (*run, *stream));
                 }
             }
             Event::RunFinished { run, .. } => {
@@ -46,12 +46,18 @@ impl Previews {
 
     /// The stream of `shot`'s latest Preview.
     pub(crate) fn of(&self, shot: ShotId) -> Option<FrameStreamId> {
-        self.latest.get(&shot).copied()
+        self.latest.get(&shot).map(|&(_, stream)| stream)
+    }
+
+    /// The stream of `shot`'s latest Preview while its Run is in progress.
+    pub(crate) fn live(&self, shot: ShotId) -> Option<FrameStreamId> {
+        let (run, stream) = self.latest.get(&shot)?;
+        self.runs.contains_key(run).then_some(*stream)
     }
 
     /// Every stream a Shot still shows.
     pub(crate) fn streams(&self) -> impl Iterator<Item = FrameStreamId> {
-        self.latest.values().copied()
+        self.latest.values().map(|&(_, stream)| stream)
     }
 }
 
@@ -90,7 +96,7 @@ impl Viewport {
 
     /// Whether the registry still holds `stream`'s ring.
     pub(crate) fn is_showing(&self, stream: FrameStreamId) -> bool {
-        self.registry.ring(stream).is_some()
+        self.registry.holds(stream)
     }
 
     /// Lets go of the textures of every stream not in `wanted`, so that a
@@ -210,5 +216,39 @@ mod tests {
         previews.event(&preview(1, 10));
         previews.event(&preview(1, 11));
         assert_eq!(previews.of(shot), Some(FrameStreamId(11)));
+    }
+    /// A playback that is over holds its last frame, but a Run's Preview is
+    /// what to watch while the Run goes on.
+    #[test]
+    fn a_preview_is_live_until_its_run_finishes() {
+        use studio_core::ProjectId;
+        use studio_core::api::RunOutcome;
+        let (project, shot, run) = (ProjectId(1), ShotId(2), RunId(1));
+        let mut previews = Previews::default();
+        previews.event(&Event::RunStarted {
+            project,
+            run,
+            shot,
+            est_cost_usd: 0.0,
+        });
+        assert_eq!(previews.live(shot), None);
+
+        previews.event(&Event::Preview {
+            project,
+            run,
+            node: studio_core::NodeId(1),
+            stream: FrameStreamId(10),
+            pts: studio_core::Rational::ZERO,
+        });
+        assert_eq!(previews.live(shot), Some(FrameStreamId(10)));
+
+        previews.event(&Event::RunFinished {
+            project,
+            run,
+            outcome: RunOutcome::Cancelled,
+            take: None,
+        });
+        assert_eq!(previews.live(shot), None);
+        assert_eq!(previews.of(shot), Some(FrameStreamId(10)));
     }
 }

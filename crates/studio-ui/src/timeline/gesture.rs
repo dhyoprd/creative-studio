@@ -41,6 +41,7 @@ pub(super) struct Pointer {
     pub(super) at: f64,
     /// The Track whose lane it is over.
     pub(super) lane: Option<TrackId>,
+    /// Where the playhead was when the pointer was pressed.
     pub(super) playhead: Rational,
     /// How near, in seconds, the playhead and Clip edges catch.
     pub(super) reach: f64,

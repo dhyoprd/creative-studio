@@ -111,6 +111,9 @@ fn encode_stream(
             continue;
         }
         let Some(frame) = previews.read_back(stream) else {
+            // Nothing to read, as when the registry has let the stream go:
+            // wait for its next Frame.
+            seen = before;
             continue;
         };
         // Only encode a snapshot whose generation did not move while it was

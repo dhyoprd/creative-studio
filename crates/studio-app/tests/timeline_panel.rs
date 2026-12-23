@@ -128,14 +128,19 @@ fn focus_paused_timeline(ui: &mut UiHarness) {
 }
 
 /// A project whose one Track holds Clip 1 from 0 and Clip 2 from 2 s, each
-/// half a second long.
-fn two_clips<'a>() -> UiHarness<'a> {
-    let mut ui = open_project(|root, project| {
+/// half a second long, as it is when just opened: nothing plays yet.
+fn open_two_clips<'a>() -> UiHarness<'a> {
+    open_project(|root, project| {
         let shot = shot_with_take(root, project, "Lighthouse");
         let track = add_track(root, project);
         place(root, project, track, shot.shot, r(0, 1));
         place(root, project, track, shot.shot, r(2, 1));
-    });
+    })
+}
+
+/// [`open_two_clips`], with the Timeline's playback paused at 0.
+fn two_clips<'a>() -> UiHarness<'a> {
+    let mut ui = open_two_clips();
     focus_paused_timeline(&mut ui);
     ui
 }
@@ -238,6 +243,33 @@ fn a_clip_dragged_near_the_playhead_lands_on_it() {
     drag_by(&mut ui, from, -0.75 * ZOOM + 5.0);
 
     assert_eq!(clip(&ui, 2).start, r(5, 4));
+}
+
+/// Taking hold of a Clip starts the Timeline playing, so its playhead moves
+/// while the Clip is held. Holding on must not change where the drag lands.
+#[test]
+fn a_trim_held_while_the_timeline_plays_lands_under_the_pointer() {
+    let mut ui = open_two_clips();
+    let head = clip_rect(&ui, 1).left_center() + vec2(2.0, 0.0);
+    // Five frames in, within reach of where the playhead soon is.
+    let to = head + vec2(5.0 * ZOOM / 24.0, 0.0);
+
+    ui.harness.hover_at(head);
+    ui.harness.run_ok();
+    ui.harness.drag_at(head);
+    ui.harness.run_ok();
+    ui.harness.hover_at(to);
+    ui.wait_until("the playhead to move", |ui| !ui.has("Playhead 00:00:00:00"));
+    ui.harness.event(egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    ui.harness.run_ok();
+    ui.settle();
+
+    assert_eq!(clip(&ui, 1).in_point, r(5, 24));
 }
 
 #[test]
@@ -473,6 +505,33 @@ fn a_shot_dropped_from_the_storyboard_is_placed_where_it_lands() {
             .len(),
         1
     );
+}
+
+/// As when the Timeline plays while the Shot is held.
+#[test]
+fn a_shot_does_not_catch_on_a_playhead_that_moved_while_it_was_held() {
+    let mut ui = two_clips();
+    ui.click("Storyboard");
+    let card = ui.rect("Lighthouse").center();
+    let to = at(&ui, "Video 1", 25.0 / 24.0);
+
+    ui.harness.hover_at(card);
+    ui.harness.run_ok();
+    ui.harness.drag_at(card);
+    ui.harness.run_ok();
+    ui.harness.hover_at(to);
+    ui.harness.run_ok();
+    // One frame short of where it is held.
+    for _ in 0..24 {
+        ui.harness.key_press(egui::Key::ArrowRight);
+        ui.settle();
+    }
+    ui.wait_until("the playhead to move", |ui| ui.has("Playhead 00:00:01:00"));
+    ui.harness.drop_at(to);
+    ui.harness.run_ok();
+    ui.settle();
+
+    assert_eq!(clip(&ui, 3).start, r(25, 24));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Ticket #84: playback opens media through `MediaReader::open_for_playback`,
-//! queues a background proxy when deadlines are missed or the source is
-//! larger than the plan's format, and switches to the ready proxy without
+//! queues a background proxy when deadlines keep being missed or the source
+//! is larger than the plan's format, and switches to the ready proxy without
 //! restarting the session.
 //!
 //! The media is the VP9 counter fixture: 64x48 at 24 fps, 24 frames.
@@ -31,6 +31,12 @@ fn r(num: i64, den: u32) -> Rational {
 /// When frame `index` of the 24 fps source starts.
 fn frame(index: i64) -> Rational {
     r(index, FPS as u32)
+}
+
+/// Just past when frame `index` is due, for a session that began playing at
+/// 0 on the clock.
+fn due(index: i64) -> Duration {
+    Duration::from_nanos((index * 1_000_000_000 / FPS + 1) as u64)
 }
 
 fn counter() -> PathBuf {
@@ -240,7 +246,7 @@ impl Rig {
 }
 
 #[test]
-fn missed_deadlines_build_a_proxy_and_playback_switches_to_it() {
+fn deadlines_missed_again_and_again_build_a_proxy_and_playback_switches_to_it() {
     let rig = Rig::new();
     assert_eq!(rig.file, counter());
     let session = rig.start(plan(Format::new(WIDTH, HEIGHT).unwrap()));
@@ -252,31 +258,32 @@ fn missed_deadlines_build_a_proxy_and_playback_switches_to_it() {
     assert_eq!(first.layer_pts, Some(source_pts_at(Rational::ZERO)));
     assert_eq!(first.size, Some((WIDTH, HEIGHT)));
 
-    // Past frame 5's 208.3 ms deadline and before frame 6's 250 ms deadline.
-    rig.clock.advance(Duration::from_millis(210));
-    let skipped = rig
-        .sink
-        .wait_for_last_pts(frame(5), "frame 5 after missed deadlines");
-    assert_eq!(skipped.stream, stream);
-    assert_eq!(skipped.layer_pts, Some(source_pts_at(frame(5))));
-    assert_eq!(
-        skipped.size,
-        Some((WIDTH, HEIGHT)),
-        "frame 5 still comes from the original source"
-    );
+    // Each step comes to two frames later at once, so one is always skipped.
+    for index in [2, 4, 6] {
+        rig.clock.set(due(index));
+        let shown = rig
+            .sink
+            .wait_for_last_pts(frame(index), "a frame after a missed deadline");
+        assert_eq!(shown.stream, stream);
+        assert_eq!(shown.layer_pts, Some(source_pts_at(frame(index))));
+        assert_eq!(
+            shown.size,
+            Some((WIDTH, HEIGHT)),
+            "frame {index} still comes from the original source"
+        );
+    }
     rig.wait_for_proxy();
 
-    // 210 ms + 42 ms = 252 ms, past frame 6's deadline.
-    rig.clock.advance(Duration::from_millis(42));
+    rig.clock.set(due(7));
     let proxied = rig
         .sink
-        .wait_for_last_pts(frame(6), "frame 6 from the proxy");
+        .wait_for_last_pts(frame(7), "frame 7 from the proxy");
     assert_eq!(proxied.stream, stream);
-    assert_eq!(proxied.layer_pts, Some(source_pts_at(frame(6))));
+    assert_eq!(proxied.layer_pts, Some(source_pts_at(frame(7))));
     assert_eq!(
         proxied.size,
         Some((WIDTH / 2, HEIGHT / 2)),
-        "frame 6 comes from the half-size proxy stream"
+        "frame 7 comes from the half-size proxy stream"
     );
 
     session
@@ -285,11 +292,7 @@ fn missed_deadlines_build_a_proxy_and_playback_switches_to_it() {
     let stopped = rig.observer.wait_for_stop("the session to report its stop");
     assert_eq!(stopped.stream, stream);
     assert_eq!(stopped.reason, PlaybackStopReason::Stopped);
-    assert!(
-        stopped.dropped >= 4,
-        "expected at least frames 1..=4 dropped, got {}",
-        stopped.dropped
-    );
+    assert_eq!(stopped.dropped, 3, "frames 1, 3 and 5 were skipped");
     assert_eq!(
         rig.observer.stops().len(),
         1,
@@ -331,41 +334,38 @@ fn an_oversize_plan_builds_a_proxy_and_later_seeks_use_it() {
         .expect("stop playback");
 }
 
+/// A frame can be late without the next being skipped: 30 ms into its 41.7.
 #[test]
-fn a_late_but_not_skipped_frame_queues_a_proxy() {
+fn frames_late_again_and_again_queue_a_proxy_and_one_late_frame_does_not() {
     let rig = Rig::new();
     let session = rig.start(plan(Format::new(WIDTH, HEIGHT).unwrap()));
-    let stream = session.stream();
+    let late = |index| {
+        rig.clock.set(due(index) + Duration::from_millis(30));
+        rig.sink.wait_for_last_pts(frame(index), "a late frame");
+    };
 
     session.resume().expect("resume playback");
-    let first = rig.sink.wait_for_last_pts(Rational::ZERO, "frame 0");
-    assert_eq!(first.stream, stream);
-    assert_eq!(first.size, Some((WIDTH, HEIGHT)));
-
-    // Frame 1 was due at 41.7 ms and frame 2 is not due until 83.3 ms. At
-    // 70 ms frame 1 is more than half a frame late, without skipping frames.
-    rig.clock.advance(Duration::from_millis(70));
-    let late = rig.sink.wait_for_last_pts(frame(1), "late frame 1");
-    assert_eq!(late.stream, stream);
-    assert_eq!(late.layer_pts, Some(source_pts_at(frame(1))));
-    assert_eq!(
-        late.size,
-        Some((WIDTH, HEIGHT)),
-        "the late frame still comes from the original source"
-    );
-
-    rig.wait_for_proxy();
+    rig.sink.wait_for_last_pts(Rational::ZERO, "frame 0");
+    late(1);
+    // A pause is answered once the late frame has been dealt with. Give a
+    // spurious background proxy time to appear before asserting none.
+    session.pause().expect("pause after frame 1");
+    std::thread::sleep(Duration::from_millis(100));
     assert!(
-        rig.reader.proxy_ready(&rig.blob),
-        "a late but not skipped frame should queue a proxy"
+        rig.reader.proxy_file(&rig.blob).is_none(),
+        "one late frame should not queue a proxy"
     );
+
+    // The pause and resume leave the frames due when they were.
+    session.resume().expect("resume playback");
+    late(2);
+    late(3);
+    rig.wait_for_proxy();
 
     session
         .stop(PlaybackStopReason::Stopped)
         .expect("stop playback");
     let stopped = rig.observer.wait_for_stop("the session to report its stop");
-    assert_eq!(stopped.stream, stream);
-    assert_eq!(stopped.reason, PlaybackStopReason::Stopped);
     assert_eq!(stopped.dropped, 0, "no frames were skipped");
 }
 

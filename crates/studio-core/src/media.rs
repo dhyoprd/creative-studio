@@ -241,8 +241,8 @@ pub trait MediaReader: Send + Sync {
         })
     }
 
-    /// Notes that playback of `blob` missed a deadline, so a proxy may be
-    /// built in the background. The default does nothing.
+    /// Notes that playback of `blob` keeps missing deadlines, so a proxy may
+    /// be built in the background. The default does nothing.
     fn playback_missed_deadline(&self, file: &Path, blob: &BlobHash) {
         let _ = (file, blob);
     }

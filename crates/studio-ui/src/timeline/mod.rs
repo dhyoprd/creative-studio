@@ -128,6 +128,10 @@ const SPARE_SECONDS: f32 = 10.0;
 #[derive(Debug)]
 pub(crate) struct TimelinePanel {
     playhead: Rational,
+    /// Where the playhead was when the pointer was pressed, while it is. The
+    /// Timeline can play during a drag, which must not catch on a playhead
+    /// running on under it.
+    pressed_at: Option<Rational>,
     pixels_per_second: f32,
     /// How far it is scrolled, as last drawn.
     offset: f32,
@@ -142,6 +146,7 @@ impl Default for TimelinePanel {
     fn default() -> TimelinePanel {
         TimelinePanel {
             playhead: Rational::ZERO,
+            pressed_at: None,
             pixels_per_second: ZOOM,
             offset: 0.0,
             width: 0.0,
@@ -182,6 +187,10 @@ impl TimelinePanel {
     pub(crate) fn show(&mut self, ui: &mut Ui, project: &Project, selection: Selection) -> Outcome {
         let mut out = Outcome::default();
         let panel = ui.max_rect();
+        // A drag ends on the frame its button is released.
+        self.pressed_at = ui
+            .input(|i| i.pointer.any_down() || i.pointer.any_released())
+            .then(|| self.pressed_at.unwrap_or(self.playhead));
         self.toolbar(ui, project, selection, &mut out);
         ui.separator();
         if project.timeline.tracks.is_empty() {
@@ -404,7 +413,7 @@ impl TimelinePanel {
         Pointer {
             at: scale.at(x),
             lane,
-            playhead: self.playhead,
+            playhead: self.pressed_at.unwrap_or(self.playhead),
             reach: f64::from(REACH / scale.pixels_per_second),
         }
     }

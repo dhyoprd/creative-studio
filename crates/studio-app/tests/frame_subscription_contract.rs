@@ -460,3 +460,27 @@ fn invalid_jpeg_qualities_are_refused_with_invalid_argument() {
         );
     }
 }
+
+/// A stream left idle while many newer ones open still reaches its
+/// subscriber once it shows a Frame again, as a paused playback does.
+#[test]
+fn a_stream_idle_behind_many_newer_ones_still_reaches_its_subscriber() {
+    let root = TestRoot::new();
+    let previews = &root.previews;
+    let stream = previews.open_stream();
+    let shown = |index| detailed_frame(WIDTH, HEIGHT, r(index, FPS));
+    previews.present(stream, &shown(0)).unwrap();
+    let subscription = root
+        .engine
+        .subscribe_frames(stream, FrameOptions::default())
+        .unwrap();
+    assert_eq!(subscription.recv_timeout(TIMEOUT).unwrap().pts, r(0, FPS));
+
+    for _ in 0..TextureRegistry::MAX_STREAMS {
+        let newer = previews.open_stream();
+        previews.present(newer, &shown(0)).unwrap();
+    }
+    previews.present(stream, &shown(1)).unwrap();
+
+    assert_eq!(subscription.recv_timeout(TIMEOUT).unwrap().pts, r(1, FPS));
+}

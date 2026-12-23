@@ -1,7 +1,7 @@
 //! `studio-media`'s [`MediaReader`]: stills through `image`, video through
 //! libav (ADR-0015), and half-size MJPEG proxies for playback.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -50,42 +50,37 @@ impl Reader {
             decoding,
             cache: Some(Arc::new(Cache {
                 proxies_dir: cache_dir.into().join("proxies"),
-                queued: Mutex::new(HashSet::new()),
+                builds: Mutex::default(),
                 non_video: Mutex::new(HashSet::new()),
             })),
         }
     }
 
-    /// Starts a background proxy build for `blob`, unless one is queued or
-    /// already ready.
+    /// Queues a background proxy build for `blob`, unless one is queued or
+    /// already ready. One thread builds them, one after another, so that
+    /// playback keeps the rest of the machine.
     fn queue_proxy(&self, file: &Path, blob: &BlobHash) {
         let Some(cache) = &self.cache else {
             return;
         };
-        if cache.is_non_video(blob) {
+        if cache.is_non_video(blob) || cache.proxy_path(blob).is_file() {
             return;
         }
-        if cache.proxy_path(blob).is_file() {
+        if !lock(&cache.builds).queue(file, *blob) {
             return;
         }
-        if !cache.claim(*blob) {
-            return;
-        }
-        let source = file.to_path_buf();
-        let encoding = self.decoding;
-        let hash = *blob;
-        let worker_cache = Arc::clone(cache);
+        let (worker, decoding) = (Arc::clone(cache), self.decoding);
         let spawned = std::thread::Builder::new()
             .name("studio-proxy".to_owned())
             .spawn(move || {
-                let _guard = InFlightGuard {
-                    cache: Arc::clone(&worker_cache),
-                    blob: hash,
-                };
-                let _ = build_proxy(&source, &hash, encoding, &worker_cache);
+                let builder = Builder(worker);
+                while let Some((source, blob)) = builder.next() {
+                    let _ = build_proxy(&source, &blob, decoding, &builder.0);
+                }
             });
         if spawned.is_err() {
-            cache.release(*blob);
+            // Dropped, so that a later miss can ask again.
+            *lock(&cache.builds) = Builds::default();
         }
     }
 }
@@ -202,26 +197,17 @@ fn needs_proxy(spec: &MediaSpec, target: (u32, u32)) -> bool {
     )
 }
 
-/// Cached proxies, the blobs whose builds are in flight, and blobs known not
-/// to be video.
+/// Cached proxies, the builds under way, and blobs known not to be video.
 #[derive(Debug)]
 struct Cache {
     proxies_dir: PathBuf,
-    queued: Mutex<HashSet<BlobHash>>,
+    builds: Mutex<Builds>,
     non_video: Mutex<HashSet<BlobHash>>,
 }
 
 impl Cache {
     fn proxy_path(&self, blob: &BlobHash) -> PathBuf {
         self.proxies_dir.join(blob.to_hex())
-    }
-
-    fn claim(&self, blob: BlobHash) -> bool {
-        lock(&self.queued).insert(blob)
-    }
-
-    fn release(&self, blob: BlobHash) {
-        lock(&self.queued).remove(&blob);
     }
 
     fn mark_non_video(&self, blob: BlobHash) {
@@ -233,15 +219,52 @@ impl Cache {
     }
 }
 
-/// Clears a blob's in-flight marker however its build ends.
-struct InFlightGuard {
-    cache: Arc<Cache>,
-    blob: BlobHash,
+/// The proxies still to build, and the one being built.
+#[derive(Debug, Default)]
+struct Builds {
+    waiting: VecDeque<(PathBuf, BlobHash)>,
+    building: Option<BlobHash>,
+    /// Whether a thread is working through them.
+    running: bool,
 }
 
-impl Drop for InFlightGuard {
+impl Builds {
+    /// Queues a build of `blob`'s proxy, unless it is queued already. Whether
+    /// a thread must be started to work through the queue, as it must when
+    /// the last one died with builds waiting.
+    fn queue(&mut self, file: &Path, blob: BlobHash) -> bool {
+        let queued = self.waiting.iter().any(|(_, waiting)| *waiting == blob);
+        if !queued && self.building != Some(blob) {
+            self.waiting.push_back((file.to_owned(), blob));
+        }
+        !std::mem::replace(&mut self.running, true)
+    }
+}
+
+/// The thread working through a [`Cache`]'s builds.
+struct Builder(Arc<Cache>);
+
+impl Builder {
+    /// The next build, now under way, or `None` if none is left, which ends
+    /// the thread's turn.
+    fn next(&self) -> Option<(PathBuf, BlobHash)> {
+        let mut builds = lock(&self.0.builds);
+        let next = builds.waiting.pop_front();
+        builds.building = next.as_ref().map(|(_, blob)| *blob);
+        builds.running = next.is_some();
+        next
+    }
+}
+
+impl Drop for Builder {
+    /// After a build that panicked, leaves the rest to the thread that the
+    /// next missed deadline starts.
     fn drop(&mut self) {
-        self.cache.release(self.blob);
+        if std::thread::panicking() {
+            let mut builds = lock(&self.0.builds);
+            builds.building = None;
+            builds.running = false;
+        }
     }
 }
 
@@ -338,8 +361,6 @@ fn build_proxy(
     };
     writer.finish()?;
     drop(stream);
-    // The worker's InFlightGuard releases the blob's in-flight marker once
-    // this function returns, after any destination rename.
     if let Err(error) = std::fs::rename(&temp, &destination) {
         if !destination.is_file() {
             return Err(MediaError::Encode {
