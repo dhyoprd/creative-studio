@@ -1749,7 +1749,7 @@
           "type": "object"
         },
         {
-          "description": "A Node is `progress` of the way through, from 0 to 1.",
+          "description": "A Node is `progress` of the way through, from 0 to 1. `phase` is what\nits Job is doing, if its Provider has said so. Some phases come before\nthe Job is submitted.",
           "properties": {
             "event": {
               "const": "node_progress",
@@ -1757,6 +1757,16 @@
             },
             "node": {
               "$ref": "#/$defs/NodeId"
+            },
+            "phase": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/JobPhase"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "progress": {
               "format": "float",
@@ -1808,7 +1818,7 @@
           "type": "object"
         },
         {
-          "description": "A Node previewed the first Frame it made (ADR-0018). `stream` names\nwhere the engine that owns the pixels shows them; the event carries\nnone (ADR-0011).",
+          "description": "A Node previewed a Frame it made (ADR-0018). `stream` names\nwhere the engine that owns the pixels shows them; the event carries\nnone (ADR-0011).",
           "properties": {
             "event": {
               "const": "preview",
@@ -2174,6 +2184,51 @@
       ],
       "type": "object"
     },
+    "FailureKind": {
+      "description": "What a Job's failure says about where else, or whether at all, the same\nrequest could work. A failure that fits none of these has no kind.",
+      "oneOf": [
+        {
+          "const": "unavailable",
+          "description": "The Endpoint is down, gone or can't be reached.",
+          "type": "string"
+        },
+        {
+          "const": "overloaded",
+          "description": "The Provider has too much to do and said \"not now\".",
+          "type": "string"
+        },
+        {
+          "const": "refused_content",
+          "description": "The Provider won't make this content.",
+          "type": "string"
+        },
+        {
+          "const": "invalid_request",
+          "description": "The request, or one of its inputs, isn't one the Endpoint takes.",
+          "type": "string"
+        },
+        {
+          "const": "bad_key",
+          "description": "The Provider Key is missing or was rejected.",
+          "type": "string"
+        },
+        {
+          "const": "no_credit",
+          "description": "The Provider account can't pay for the Job.",
+          "type": "string"
+        },
+        {
+          "const": "expired",
+          "description": "The Job finished, but the Provider no longer has its output.",
+          "type": "string"
+        },
+        {
+          "const": "out_of_memory",
+          "description": "The Model doesn't fit in the device's memory.",
+          "type": "string"
+        }
+      ]
+    },
     "Format": {
       "description": "A frame size the Timeline is delivered in, such as 1080×1920 for vertical\n9:16. M1 has one, the primary Format, fixed at project creation.",
       "properties": {
@@ -2229,6 +2284,46 @@
     "JobId": {
       "description": "A Job's id, as the Provider that runs it assigned it.",
       "type": "string"
+    },
+    "JobPhase": {
+      "description": "What a Job is doing. Not every Job goes through every phase, and only\n[`JobPhase::Saving`] has a fixed place: it is the last.",
+      "oneOf": [
+        {
+          "const": "waiting_for_slot",
+          "description": "Waiting for one of the Jobs its Provider runs at once to finish.",
+          "type": "string"
+        },
+        {
+          "const": "waiting_for_device",
+          "description": "Waiting for this machine's GPU.",
+          "type": "string"
+        },
+        {
+          "const": "downloading_weights",
+          "description": "Downloading the Model's weights.",
+          "type": "string"
+        },
+        {
+          "const": "uploading",
+          "description": "Sending its inputs to the Provider.",
+          "type": "string"
+        },
+        {
+          "const": "queued",
+          "description": "In the Provider's own queue.",
+          "type": "string"
+        },
+        {
+          "const": "running",
+          "description": "The Model is at work.",
+          "type": "string"
+        },
+        {
+          "const": "saving",
+          "description": "Fetching or writing its outputs.",
+          "type": "string"
+        }
+      ]
     },
     "KeySource": {
       "description": "Where the engine finds a Provider Key it has.",
@@ -2621,8 +2716,18 @@
           "type": "object"
         },
         {
-          "description": "Its executor failed for `reason`.",
+          "description": "Its executor failed for `reason`. `failure` is what went wrong with\nits Job, if that is why and a kind fits.",
           "properties": {
+            "failure": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FailureKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "outcome": {
               "const": "failed",
               "type": "string"
@@ -5511,8 +5616,18 @@
           "type": "object"
         },
         {
-          "description": "Something failed, for `reason`; the Run yielded no Take.",
+          "description": "Something failed, for `reason`; the Run yielded no Take. `failure` is\nthat of the first Node that failed.",
           "properties": {
+            "failure": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FailureKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "outcome": {
               "const": "failed",
               "type": "string"

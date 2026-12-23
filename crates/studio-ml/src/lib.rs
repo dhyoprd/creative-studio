@@ -47,6 +47,10 @@ pub struct TestProviderConfig {
     pub latency: Duration,
     /// How many polls report progress before the one that finishes the Job.
     pub progress_steps: u32,
+    /// Whether its Jobs are gone with it, as those of a Provider that runs
+    /// them in this process are. Otherwise another instance can carry on
+    /// with a Job from its handle.
+    pub forgetful: bool,
 }
 
 /// Every Provider this build offers, set up as `config` says. The test

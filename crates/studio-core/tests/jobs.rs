@@ -1,0 +1,304 @@
+//! What the Job layer makes of what a Provider reports, through the engine's
+//! public API with a fake Provider that does one scripted thing.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
+use studio_core::{
+    BlobHash, CancelOutcome, Capability, CostClass, EditRate, EndpointDescriptor, EndpointId,
+    Engine, ExecCtx, ExecError, Executor, FailureKind, Format, ImageSpec, JobFailure, JobHandle,
+    JobId, JobNode, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, MediaRef, MediaSpec,
+    ModelId, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType,
+    Provider, ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational, Services,
+    Value, Values,
+};
+
+type Poll = fn(&JobWorkspace) -> Result<JobStatus, ProviderError>;
+
+/// A Provider that takes every Job and answers its polls with `poll`. It
+/// keeps the workspace of every Job for good, as an adapter may.
+struct Scripted {
+    poll: Poll,
+    kept: Mutex<Vec<JobWorkspace>>,
+}
+
+impl Provider for Scripted {
+    fn id(&self) -> ProviderId {
+        ProviderId("scripted".to_owned())
+    }
+
+    fn endpoints(&self) -> Vec<EndpointDescriptor> {
+        vec![EndpointDescriptor {
+            id: EndpointId("scripted/text-to-video".to_owned()),
+            provider: self.id(),
+            model: ModelId("scripted".to_owned()),
+            model_hash: "scripted-1".to_owned(),
+            capabilities: vec![Capability::TextToVideo],
+            local: true,
+            est_cost_usd: 0.5,
+            quality: 0.5,
+        }]
+    }
+
+    fn can_resume(&self) -> bool {
+        false
+    }
+
+    fn submit<'a>(
+        &'a self,
+        _: &'a EndpointDescriptor,
+        _: &'a JobRequest,
+        workspace: &'a JobWorkspace,
+    ) -> ProviderFuture<'a, Result<JobHandle, ProviderError>> {
+        self.kept.lock().unwrap().push(workspace.clone());
+        Box::pin(async { Ok(JobHandle::new(JobId("job-1".to_owned()), ())) })
+    }
+
+    fn poll<'a>(
+        &'a self,
+        _: &'a JobHandle,
+        workspace: &'a JobWorkspace,
+    ) -> ProviderFuture<'a, Result<JobStatus, ProviderError>> {
+        Box::pin(async move { (self.poll)(workspace) })
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        _: &'a JobHandle,
+    ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
+        Box::pin(async { Ok(CancelOutcome::NotHonoured) })
+    }
+}
+
+/// Puts the text it is given on its `text` output.
+struct Echo;
+
+impl Executor for Echo {
+    fn execute(&self, _: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError> {
+        Ok(inputs.clone())
+    }
+}
+
+fn node_types() -> NodeRegistry {
+    let request = |ctx: &ExecCtx<'_>, _: &Values| {
+        Ok(JobRequest::TextToVideo {
+            prompt: "scripted".to_owned(),
+            duration: Rational::whole(1),
+            frame_size: Format::new(2, 2).unwrap(),
+            rate: EditRate::new(24, 1).unwrap(),
+            seed: ctx.node.seed,
+        })
+    };
+    let text = |name: &str| PortDecl::new(name, PortType::Text);
+    let analyse = NodeTypeDescriptor {
+        id: NodeTypeId::new("analyse"),
+        version: NodeVersion::Native(1),
+        inputs: Vec::new(),
+        outputs: vec![text("text")],
+        params: BTreeMap::new(),
+        cost: CostClass::Expensive,
+        capability: Some(Capability::TextToVideo),
+    };
+    let echo = NodeTypeDescriptor {
+        id: NodeTypeId::new("echo"),
+        inputs: vec![text("text")],
+        cost: CostClass::Cheap,
+        capability: None,
+        ..analyse.clone()
+    };
+    let mut registry = NodeRegistry::default();
+    registry
+        .register(analyse, Arc::new(JobNode::new(request, &["text"])))
+        .unwrap();
+    registry.register(echo, Arc::new(Echo)).unwrap();
+    registry
+}
+
+fn send(engine: &Engine, command: Command) -> Reply {
+    engine.request(Request::new(command)).unwrap()
+}
+
+/// Every event of a Run of an `analyse` Node, whose one Job is polled with
+/// `poll`, feeding an `echo` Node.
+fn run(poll: Poll) -> Vec<Event> {
+    let (cache, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let engine = engine(cache.path(), poll);
+    let Reply::Opened { project, .. } = send(
+        &engine,
+        Command::CreateProject {
+            path: dir.path().to_owned(),
+            name: "Pilot".to_owned(),
+            script: String::new(),
+            edit_rate: EditRate::new(24, 1).unwrap(),
+            primary_format: Format::new(2, 2).unwrap(),
+        },
+    ) else {
+        panic!("expected Opened");
+    };
+    let Reply::ShotCreated { shot, .. } = send(
+        &engine,
+        Command::CreateShot {
+            project,
+            name: "Lighthouse".to_owned(),
+            scene: None,
+            index: None,
+        },
+    ) else {
+        panic!("expected ShotCreated");
+    };
+    let [analyse, echo] = ["analyse", "echo"].map(|node_type| {
+        let added = send(
+            &engine,
+            Command::AddNode {
+                project,
+                shot,
+                node_type: NodeTypeId::new(node_type),
+                params: BTreeMap::new(),
+            },
+        );
+        let Reply::NodeAdded { node, .. } = added else {
+            panic!("expected NodeAdded, got {added:?}");
+        };
+        node
+    });
+    send(
+        &engine,
+        Command::Connect {
+            project,
+            shot,
+            from: studio_core::PortRef::new(analyse, "text"),
+            to: studio_core::PortRef::new(echo, "text"),
+        },
+    );
+    let events = engine.subscribe();
+    send(
+        &engine,
+        Command::Run {
+            project,
+            shot,
+            targets: None,
+        },
+    );
+    let mut seen = Vec::new();
+    while !matches!(seen.last(), Some(Event::RunFinished { .. })) {
+        let event = events
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("the Run never finished; saw {seen:#?}"));
+        seen.push(event);
+    }
+    seen
+}
+
+fn engine(cache: &Path, poll: Poll) -> Engine {
+    let provider = Scripted {
+        poll,
+        kept: Mutex::default(),
+    };
+    Engine::new(Services {
+        node_types: Arc::new(node_types()),
+        providers: Arc::new(ProviderRegistry::new(vec![Arc::new(provider)])),
+        ..Services::bare(cache.to_owned())
+    })
+}
+
+fn outcome(events: &[Event]) -> &RunOutcome {
+    match events.last() {
+        Some(Event::RunFinished { outcome, .. }) => outcome,
+        other => panic!("expected RunFinished, got {other:?}"),
+    }
+}
+
+/// Why the Run failed.
+fn failure(events: &[Event]) -> (&str, Option<FailureKind>) {
+    match outcome(events) {
+        RunOutcome::Failed { reason, failure } => (reason, *failure),
+        other => panic!("expected a failed Run, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_analysis_value_reaches_the_nodes_the_job_feeds() {
+    let events = run(|_| {
+        Ok(JobStatus::Succeeded {
+            outputs: vec![JobOutput::Value(Value::Text("two people".to_owned()))],
+        })
+    });
+
+    assert_eq!(outcome(&events), &RunOutcome::Succeeded, "{events:#?}");
+    let executed = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::NodeFinished {
+                    outcome: NodeOutcome::Executed,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(executed, 2, "{events:#?}");
+}
+
+#[test]
+fn media_reported_by_value_fails_the_node() {
+    let events = run(|_| {
+        let media = MediaRef {
+            blob: BlobHash::of(b"elsewhere"),
+            spec: MediaSpec::Image(ImageSpec {
+                width: 2,
+                height: 2,
+                codec: "png".to_owned(),
+            }),
+        };
+        Ok(JobStatus::Succeeded {
+            outputs: vec![JobOutput::Value(Value::Media(media))],
+        })
+    });
+
+    let (reason, kind) = failure(&events);
+    assert!(reason.contains("by reference"), "{reason}");
+    assert_eq!(kind, None);
+}
+
+#[test]
+fn a_failed_poll_gives_the_run_its_kind_as_a_failed_job_does() {
+    let polled = run(|_| {
+        let failure = JobFailure::new(FailureKind::BadKey, "401");
+        Err(ProviderError::Failed(failure))
+    });
+    let ended = run(|_| {
+        let failure = JobFailure::new(FailureKind::RefusedContent, "flagged");
+        Ok(JobStatus::Failed(failure))
+    });
+
+    assert_eq!(failure(&polled).1, Some(FailureKind::BadKey));
+    assert_eq!(failure(&ended).1, Some(FailureKind::RefusedContent));
+    assert!(failure(&ended).0.contains("flagged"));
+}
+
+/// The engine asks for no cancel, so this is news, not a cancelled Run.
+#[test]
+fn a_job_its_provider_cancelled_fails_the_node() {
+    let events = run(|_| Ok(JobStatus::Cancelled));
+
+    let (reason, kind) = failure(&events);
+    assert!(reason.contains("cancelled at the Provider"), "{reason}");
+    assert_eq!(kind, None);
+}
+
+/// Even though the Provider still holds the workspace, and with it the ways
+/// to report on the Job.
+#[test]
+fn a_provider_that_panics_fails_the_node() {
+    let events = run(|workspace| {
+        workspace.phases.enter(JobPhase::Running);
+        panic!("a scripted panic")
+    });
+
+    let (reason, _) = failure(&events);
+    assert!(reason.contains("without a result"), "{reason}");
+}

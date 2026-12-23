@@ -12,7 +12,7 @@ use crate::api::NodeOutcome;
 use crate::blobs::BlobStore;
 use crate::compile::CacheKey;
 use crate::exec::{ExecError, Supervisor, Values};
-use crate::jobs::JobId;
+use crate::jobs::{JobId, JobPhase};
 use crate::preview::FrameStreamId;
 use crate::time::Rational;
 
@@ -23,8 +23,9 @@ pub(crate) type NodeResult = Result<(NodeOutcome, Values), ExecError>;
 pub(crate) enum Update {
     /// It submitted a Job. Only one listener hears this.
     Submitted(JobId),
-    /// Its Job is this far through, from 0 to 1.
-    Progress(f32),
+    /// Its Job is this far through, from 0 to 1, and in this phase if its
+    /// Provider has said so.
+    Progress(f32, Option<JobPhase>),
     /// It previewed a Frame, on this stream, which starts at this time.
     Previewed(FrameStreamId, Rational),
     /// It ended. The media of its outputs are in `blobs`.
@@ -218,9 +219,9 @@ impl Supervisor for Execution {
         audience.unannounced = Some(job.clone());
     }
 
-    fn progress(&self, progress: f32) {
+    fn progress(&self, progress: f32, phase: Option<JobPhase>) {
         for listener in &self.audience().listeners {
-            (listener.tell)(Update::Progress(progress));
+            (listener.tell)(Update::Progress(progress, phase));
         }
     }
 

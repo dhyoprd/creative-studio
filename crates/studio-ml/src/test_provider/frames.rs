@@ -81,6 +81,15 @@ impl Frames {
         })
     }
 
+    /// The frames of the same request working from other media, which
+    /// `digest` tells apart: everything but the stamps differs.
+    pub fn made_from(self, digest: u64) -> Frames {
+        Frames {
+            content: mix(self.content ^ digest),
+            ..self
+        }
+    }
+
     /// How many frames it holds.
     pub fn len(&self) -> u32 {
         self.count
@@ -237,6 +246,16 @@ fn stamp_bits(stamp: Stamp) -> u128 {
     payload | (check << 96) | (u128::from(SYNC) << 112)
 }
 
+/// Folds `bytes` into `hash`, as FNV-1a does.
+pub(super) fn fold(hash: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(hash, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// What [`fold`] starts from.
+pub(super) const FOLD_START: u64 = 0xcbf2_9ce4_8422_2325;
+
 /// FNV-1a over every field of the request, so changing any of them changes
 /// every frame.
 fn content_hash(request: &JobRequest) -> u64 {
@@ -247,13 +266,8 @@ fn content_hash(request: &JobRequest) -> u64 {
         rate,
         seed,
     } = request;
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    let mut eat = |bytes: &[u8]| {
-        for byte in bytes {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
-    };
+    let mut hash = FOLD_START;
+    let mut eat = |bytes: &[u8]| hash = fold(hash, bytes);
     eat(&(prompt.len() as u64).to_le_bytes());
     eat(prompt.as_bytes());
     eat(&duration.num().to_le_bytes());
