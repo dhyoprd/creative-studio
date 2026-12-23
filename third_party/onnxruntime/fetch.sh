@@ -9,9 +9,10 @@
 # --prefix  where to unpack it (default: third_party/onnxruntime/dist)
 #
 # The version, URLs and SHA-256 pins are in versions.env. A package that doesn't
-# match its pin is refused before anything is unpacked. Needs curl and unzip. On
-# Windows, run it in Git Bash. ONNX Runtime comes for macOS on Apple silicon,
-# Linux x64 and Windows x64, the platforms ADR-0035 supports.
+# match its pin is refused before anything is unpacked. Needs curl, and unzip on
+# macOS and Linux. On Windows, run it in Git Bash; it unpacks with the tar.exe
+# that Windows 10 and later include. ONNX Runtime comes for macOS on Apple
+# silicon, Linux x64 and Windows x64, the platforms ADR-0035 supports.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -64,6 +65,26 @@ sha256() {
     fi
 }
 
+# unpack DIR FOLDER FILE...: unpack only these files of the package's FOLDER
+# (. is its top) straight into DIR.
+unpack() {
+    local dir=$1 folder=$2
+    shift 2
+    local files=("$@") depth=0
+    if [ "$folder" != . ]; then
+        files=("${files[@]/#/$folder/}")
+        depth=$(awk -F/ '{ print NF }' <<<"$folder")
+    fi
+    case $(uname -s) in
+        # Git Bash has no unzip, and its own tar can't read a zip. Windows'
+        # tar.exe is bsdtar, which can.
+        MINGW* | MSYS* | CYGWIN*)
+            "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$tmp/package.zip")" \
+                -C "$(cygpath -w "$dir")" --strip-components "$depth" "${files[@]}" ;;
+        *) unzip -qj "$tmp/package.zip" "${files[@]}" -d "$dir" ;;
+    esac
+}
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 echo "Downloading $url"
@@ -76,8 +97,8 @@ fi
 
 rm -rf "$prefix"
 mkdir -p "$prefix/lib" "$prefix/share/licenses/onnxruntime"
-unzip -qj "$tmp/package.zip" "${libraries[@]/#/$from/}" -d "$prefix/lib"
-unzip -qj "$tmp/package.zip" LICENSE ThirdPartyNotices.txt -d "$prefix/share/licenses/onnxruntime"
+unpack "$prefix/lib" "$from" "${libraries[@]}"
+unpack "$prefix/share/licenses/onnxruntime" . LICENSE ThirdPartyNotices.txt
 {
     echo "ONNX Runtime $ONNXRUNTIME_VERSION"
     echo "package: $url"
