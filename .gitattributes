@@ -4,3 +4,11 @@ crates/studio-core/schema/*.json text eol=lf
 # Media fixtures are hashed and decoded byte for byte: never convert them.
 crates/studio-media/tests/fixtures/* binary
 crates/studio-media/tests/fixtures/*.sh text eol=lf
+
+# fetch.sh runs in Git Bash on Windows, which needs LF endings.
+third_party/onnxruntime/fetch.sh text eol=lf
+third_party/onnxruntime/versions.env text eol=lf
+
+# The YuNet weights and the test photo are compared byte for byte.
+crates/studio-ml/tests/fixtures/*.png binary
+crates/studio-ml/tests/fixtures/yunet/*.onnx binary
