@@ -10,6 +10,7 @@ use crate::key_check::{KeyChecks, KeyQuestion};
 
 mod elevenlabs;
 mod fal;
+mod fetch;
 pub mod http;
 mod key_check;
 #[cfg(feature = "test-provider")]
@@ -86,21 +87,14 @@ pub fn key_checker(config: &ProvidersConfig, keys: Arc<dyn KeyReader>) -> Arc<dy
 }
 
 /// Every Provider this build offers, set up as `config` says. The test
-/// Provider is among them only with the `test-provider` feature. `keys` is
-/// for the adapters of [`keyed_providers`], and no adapter here is one yet.
+/// Provider is among them only with the `test-provider` feature. The cloud
+/// adapters read their Provider Keys from `keys`, each time they make a call.
 pub fn providers(config: &ProvidersConfig, keys: Arc<dyn KeyReader>) -> Vec<Arc<dyn Provider>> {
-    let _ = keys;
-    #[cfg(feature = "test-provider")]
-    {
-        vec![Arc::new(test_provider::TestProvider::new(
-            config.test_provider,
-        ))]
-    }
-    #[cfg(not(feature = "test-provider"))]
-    {
-        let _ = config;
-        Vec::new()
-    }
+    vec![
+        #[cfg(feature = "test-provider")]
+        Arc::new(test_provider::TestProvider::new(config.test_provider)),
+        Arc::new(fal::Fal::new(http::Http::new(config), keys)),
+    ]
 }
 
 #[cfg(test)]
@@ -160,8 +154,10 @@ mod tests {
     #[cfg(not(feature = "test-provider"))]
     #[test]
     fn without_the_feature_there_is_no_test_provider() {
+        let providers: Vec<_> = default_providers().iter().map(|p| p.id().0).collect();
+
         assert_eq!(text_to_video_endpoints(), []);
-        assert!(default_providers().is_empty());
+        assert_eq!(providers, [FAL]);
     }
 
     #[cfg(not(feature = "test-provider"))]
