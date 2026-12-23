@@ -215,7 +215,7 @@ impl Watch {
         loop {
             let polled = tokio::select! {
                 biased;
-                () = live.left() => return Err(self.leave()),
+                () = live.left() => return Err(self.leave().await),
                 polled = self.poll() => polled,
             };
             let (trouble, hopeless) = match polled {
@@ -352,7 +352,12 @@ impl Watch {
 
     /// Stops waiting because the project closed. A Job this process runs and
     /// nobody can pick up again stops too.
-    fn leave(&self) -> ExecError {
+    async fn leave(&mut self) -> ExecError {
+        if !self.stored {
+            // The last chance to store the handle. Without it the next engine
+            // can't tell what became of the Job.
+            self.write(JobChange::Waiting(self.trouble.clone())).await;
+        }
         if let Some(workspace) = &self.workspace
             && self.local
             && !self.provider.can_resume()

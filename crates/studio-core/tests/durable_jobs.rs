@@ -241,7 +241,18 @@ struct App {
 
 impl App {
     fn new(cloud: &Arc<Cloud>) -> App {
+        App::with_cache(cloud, tempfile::tempdir().unwrap())
+    }
+
+    /// An engine whose disk cache takes nothing: a file is where it keeps its
+    /// entries.
+    fn without_a_disk_cache(cloud: &Arc<Cloud>) -> App {
         let cache = tempfile::tempdir().unwrap();
+        std::fs::write(cache.path().join("nodes"), b"").unwrap();
+        App::with_cache(cloud, cache)
+    }
+
+    fn with_cache(cloud: &Arc<Cloud>, cache: TempDir) -> App {
         let engine = Engine::new(Services {
             node_types: Arc::new(node_types()),
             providers: Arc::new(ProviderRegistry::new(vec![Arc::new(Adapter(
@@ -456,15 +467,36 @@ fn until(what: &str, condition: impl Fn() -> bool) {
 }
 
 fn is_disk_hit(events: &[Event]) -> bool {
-    events.iter().any(|event| {
-        matches!(
-            event,
-            Event::NodeFinished {
-                outcome: NodeOutcome::DiskHit,
-                ..
-            }
-        )
-    })
+    finished_as(events, &NodeOutcome::DiskHit)
+}
+
+fn finished_as(events: &[Event], wanted: &NodeOutcome) -> bool {
+    events
+        .iter()
+        .any(|event| matches!(event, Event::NodeFinished { outcome, .. } if outcome == wanted))
+}
+
+/// Makes the closed project in `bundle` refuse writes to its ledger as `sql`
+/// says, through triggers in its own database.
+fn sabotage(bundle: &Path, sql: &str) {
+    let database = std::fs::read_dir(bundle)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.is_file()
+                && std::fs::read(path).is_ok_and(|bytes| bytes.starts_with(b"SQLite format 3\0"))
+        })
+        .expect("the bundle's database");
+    let database = rusqlite::Connection::open(database).unwrap();
+    database.execute_batch(sql).unwrap();
+}
+
+/// A closed project whose Shot is ready to Run, and nothing submitted yet.
+fn an_idle_project(cloud: &Arc<Cloud>, dir: &Path) -> PathBuf {
+    let app = App::new(cloud);
+    let bundle = app.create(dir, "film").bundle;
+    app.engine.shutdown();
+    bundle
 }
 
 fn submitted_events(events: &[Event]) -> usize {
@@ -886,4 +918,156 @@ fn the_ledger_is_no_part_of_what_undo_and_revisions_cover() {
     assert_eq!(job.shot, Some(film.shot), "though the Shot is gone");
     app.send(Command::Redo { project });
     assert_eq!(film.job(), job);
+}
+
+#[test]
+fn a_job_that_cannot_be_recorded_is_never_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let bundle = an_idle_project(&cloud, dir.path());
+    sabotage(
+        &bundle,
+        "CREATE TRIGGER full BEFORE INSERT ON job
+         BEGIN SELECT RAISE(ABORT, 'no room for a Job'); END;",
+    );
+    let app = App::new(&cloud);
+    let film = app.open(&bundle);
+
+    film.run();
+    let (events, outcome) = app.run_outcome();
+
+    assert!(
+        matches!(
+            &outcome,
+            RunOutcome::Failed { reason, .. }
+                if reason.contains("cannot record the Job") && reason.contains("no room for a Job")
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(submitted_events(&events), 0);
+    assert_eq!(film.jobs(), (Vec::new(), Spend::default()));
+    assert_eq!(cloud.submissions(), 0);
+}
+
+/// FAIL keeps what the trigger did before it, so only the first write of a
+/// handle fails.
+const REFUSE_THE_FIRST_HANDLE: &str = "
+    CREATE TABLE refused (at INTEGER);
+    CREATE TRIGGER full BEFORE UPDATE ON job
+    WHEN NEW.handle IS NOT NULL AND NOT EXISTS (SELECT 1 FROM refused)
+    BEGIN
+        INSERT INTO refused VALUES (1);
+        SELECT RAISE(FAIL, 'no room for a handle');
+    END;";
+
+#[test]
+fn a_handle_not_yet_stored_is_stored_as_the_project_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let bundle = an_idle_project(&cloud, dir.path());
+    sabotage(&bundle, REFUSE_THE_FIRST_HANDLE);
+    let app = App::new(&cloud);
+    let film = app.open(&bundle);
+    film.run();
+    app.hear("progress", |e| matches!(e, Event::NodeProgress { .. }));
+    assert_eq!(film.job().state, JobState::Submitting);
+
+    film.close();
+    cloud.now(Standing::Done);
+    let reopened = app.open(&bundle);
+
+    app.hear_state(JobState::Succeeded);
+    assert_eq!(reopened.jobs().0.len(), 1);
+    assert_eq!(cloud.submissions(), 1);
+}
+
+#[test]
+fn a_handle_that_cannot_be_stored_is_stored_with_the_next_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let bundle = an_idle_project(&cloud, dir.path());
+    sabotage(&bundle, REFUSE_THE_FIRST_HANDLE);
+    let app = App::new(&cloud);
+    let film = app.open(&bundle);
+
+    film.run();
+    app.hear("progress", |e| matches!(e, Event::NodeProgress { .. }));
+    let job = film.job();
+    assert_eq!((job.state, job.job), (JobState::Submitting, None));
+    cloud.now(Standing::Done);
+    let (events, outcome) = app.run_outcome();
+
+    assert_eq!(outcome, RunOutcome::Succeeded, "{events:#?}");
+    assert_eq!(film.takes().len(), 1);
+    let states: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::JobUpdated { job, .. } => Some(job.state),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states, [JobState::Submitted, JobState::Succeeded]);
+    let job = film.job();
+    assert_eq!(job.job, Some(JobId("job-1".to_owned())));
+    assert!(job.submitted_at.is_some());
+    film.run();
+    assert!(is_disk_hit(&app.run_outcome().0));
+    assert_eq!(cloud.submissions(), 1);
+}
+
+/// Checks a Job of `film` whose result `app` got but could not write to the
+/// disk cache, then opens the project with an engine that can.
+fn is_fetched_again(cloud: &Arc<Cloud>, app: &App, film: &Film<'_>) {
+    let left = film.job();
+    assert_eq!(left.state, JobState::Submitted);
+    let why = left.error.expect("a reason");
+    assert!(
+        why.reason.contains("cannot be written to the cache"),
+        "{why}"
+    );
+    film.run();
+    let (events, outcome) = app.run_outcome();
+    assert_eq!(outcome, RunOutcome::Succeeded);
+    assert!(finished_as(&events, &NodeOutcome::MemoryHit), "{events:#?}");
+    assert_eq!(film.takes().len(), 1);
+    assert_eq!(film.job().state, JobState::Submitted);
+    app.engine.shutdown();
+
+    let next = App::new(cloud);
+    let reopened = next.open(&film.bundle);
+    let job = next.hear_state(JobState::Succeeded);
+    assert_eq!((job.id, job.error), (left.id, None));
+    reopened.run();
+    let (events, outcome) = next.run_outcome();
+    assert_eq!(outcome, RunOutcome::Succeeded);
+    assert!(is_disk_hit(&events), "{events:#?}");
+    assert_eq!(reopened.jobs().0.len(), 1);
+    assert_eq!(cloud.submissions(), 1);
+}
+
+#[test]
+fn a_result_the_disk_cache_cannot_take_is_fetched_again_by_the_next_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    cloud.now(Standing::Done);
+    let app = App::without_a_disk_cache(&cloud);
+    let film = app.create(dir.path(), "film");
+    film.run();
+    assert_eq!(app.run_outcome().1, RunOutcome::Succeeded);
+
+    is_fetched_again(&cloud, &app, &film);
+}
+
+#[test]
+fn a_resumed_result_the_disk_cache_cannot_take_is_fetched_again_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let bundle = leave_a_job(&cloud, dir.path());
+    cloud.now(Standing::Done);
+    let app = App::without_a_disk_cache(&cloud);
+    let film = app.open(&bundle);
+    app.hear_of_job("kept", |job| job.error.is_some());
+    assert_eq!(film.takes(), []);
+
+    is_fetched_again(&cloud, &app, &film);
 }
