@@ -109,15 +109,17 @@ pub(crate) struct InFlight {
 
 impl InFlight {
     /// Listens to the execution of `key` for a Run whose cancel flag is
-    /// `cancelled`, joining the one in flight if there is one. The execution
-    /// comes back if this call started it, for the caller to carry out and
-    /// [`land`].
+    /// `cancelled`, joining the one in flight if there is one. One whose
+    /// result `is_cached` already is as good as over, so it is not joined: a
+    /// new one finds the result. The execution comes back if this call
+    /// started it, for the caller to carry out and [`land`].
     ///
     /// [`land`]: InFlight::land
     pub(crate) fn join(
         &self,
         key: CacheKey,
         cancelled: Arc<AtomicBool>,
+        is_cached: impl FnOnce() -> bool,
         tell: impl Fn(Update) + Send + 'static,
     ) -> (Ticket, Option<Arc<Execution>>) {
         let ticket = Ticket {
@@ -130,7 +132,9 @@ impl InFlight {
             tell: Box::new(tell),
         };
         let mut executions = self.executions();
-        if let Some(execution) = executions.get(&key) {
+        if let Some(execution) = executions.get(&key)
+            && !is_cached()
+        {
             match execution.audience().admit(listener) {
                 Ok(()) => return (ticket, None),
                 Err(refused) => listener = refused,
@@ -157,6 +161,15 @@ impl InFlight {
         if stopped {
             executions.remove(&ticket.key);
         }
+    }
+
+    /// Whether a Run still wants what `key` names from an execution in
+    /// flight.
+    pub(crate) fn is_wanted(&self, key: &CacheKey) -> bool {
+        let executions = self.executions();
+        executions
+            .get(key)
+            .is_some_and(|execution| execution.audience().wanting().next().is_some())
     }
 
     /// Ends `execution` of `key`, telling its listeners how.
@@ -203,11 +216,10 @@ impl Supervisor for Execution {
 
     fn commit_to_job(&self) -> bool {
         let mut audience = self.audience();
-        if audience.wanting().next().is_none() {
-            return false;
-        }
-        audience.committed = true;
-        true
+        // Asked again after a submission made no Job, so none is at stake.
+        audience.committed = false;
+        audience.committed = !audience.stopped();
+        audience.committed
     }
 
     fn submitted(&self, job: &JobId) {
@@ -243,14 +255,37 @@ mod tests {
         CacheKey(BlobHash::of(b"a Node"))
     }
 
+    type Joined = (Arc<AtomicBool>, Receiver<Update>, Option<Arc<Execution>>);
+
     /// Joins as a Run would: with its cancel flag and somewhere to hear.
-    fn join(in_flight: &InFlight) -> (Arc<AtomicBool>, Receiver<Update>, Option<Arc<Execution>>) {
+    fn join(in_flight: &InFlight) -> Joined {
+        join_when(in_flight, false)
+    }
+
+    fn join_when(in_flight: &InFlight, cached: bool) -> Joined {
         let cancelled = Arc::new(AtomicBool::new(false));
         let (tell, heard) = mpsc::channel();
-        let (_, started) = in_flight.join(key(), cancelled.clone(), move |update| {
+        let tell = move |update| {
             let _ = tell.send(update);
-        });
+        };
+        let (_, started) = in_flight.join(key(), cancelled.clone(), || cached, tell);
         (cancelled, heard, started)
+    }
+
+    #[test]
+    fn an_execution_whose_result_is_cached_is_not_joined() {
+        let in_flight = InFlight::default();
+        let (_, first, started) = join(&in_flight);
+        let execution = started.unwrap();
+
+        let (_, _heard, next) = join_when(&in_flight, true);
+
+        assert!(next.is_some(), "a new execution, which hits the cache");
+        // The one before it still tells its own listeners.
+        let result = Err(crate::exec::ExecError::failed("late"));
+        let blobs = BlobStore::new(std::path::PathBuf::new());
+        in_flight.land(key(), &execution, result, &blobs);
+        assert!(matches!(first.try_recv(), Ok(Update::Landed { .. })));
     }
 
     /// Cancel is accepted before the Run has stopped listening, and no Job

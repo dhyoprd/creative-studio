@@ -1,0 +1,508 @@
+//! The Job ledger (ADR-0004): one record per Job in the project's bundle, so
+//! that a Job, and what it cost, outlives the engine that submitted it. It is
+//! no part of the project's state: writing it bumps no revision, and undo
+//! leaves it alone. It holds no Provider Key.
+
+use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::compile::CacheKey;
+use crate::graph::NodeId;
+use crate::jobs::{JobFailure, JobHandle, JobId, JobRequest};
+use crate::node_types::PortDecl;
+use crate::providers::{EndpointDescriptor, EndpointId, ProviderId};
+use crate::storyboard::ShotId;
+
+/// A Job's id in its project's ledger. The Job has it before any Provider
+/// knows of it, and it is never handed out again.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct JobRecordId(pub u64);
+
+impl fmt::Display for JobRecordId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// A moment, in milliseconds since the start of 1970 in UTC.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct Timestamp(pub u64);
+
+impl Timestamp {
+    /// This machine's clock now.
+    pub(crate) fn now() -> Timestamp {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        // A clock set before 1970 can only be wrong.
+        Timestamp(since.map_or(0, |since| since.as_millis() as u64))
+    }
+}
+
+/// Where a Job stands, as its ledger records it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobState {
+    /// Written before the request is sent. After a restart it is `unknown`.
+    Submitting,
+    /// The Provider has the Job, and its handle is stored. After a restart
+    /// the Job is picked up again.
+    Submitted,
+    /// Its outputs are ingested and cached.
+    Succeeded,
+    /// The Provider or an executor said no.
+    Failed,
+    /// It was stopped, and the Provider confirmed it.
+    Cancelled,
+    /// It finished, but the Provider no longer has the output.
+    Expired,
+    /// It may have run and been billed, and nobody can tell. It stays so
+    /// until the user runs it again or dismisses it.
+    Unknown,
+}
+
+impl JobState {
+    /// Whether a Job that stands here may come to stand at `next`. Only a Job
+    /// that is still going moves.
+    pub(crate) fn leads_to(self, next: JobState) -> bool {
+        match self {
+            JobState::Submitting => matches!(
+                next,
+                JobState::Submitted | JobState::Failed | JobState::Cancelled | JobState::Unknown
+            ),
+            JobState::Submitted => !matches!(next, JobState::Submitting | JobState::Submitted),
+            JobState::Succeeded
+            | JobState::Failed
+            | JobState::Cancelled
+            | JobState::Expired
+            | JobState::Unknown => false,
+        }
+    }
+}
+
+/// One Job of a project, as its ledger records it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct JobRecord {
+    pub id: JobRecordId,
+    /// The Shot whose Run submitted it, which may be deleted by now. A Job
+    /// outside any Run has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot: Option<ShotId>,
+    /// The Node it was submitted for. A Job outside any Run has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
+    /// What its outputs are cached under.
+    pub key: CacheKey,
+    /// The Endpoint Routing chose at compile.
+    pub endpoint: EndpointId,
+    /// The Endpoint the Job really went to: `endpoint`, unless it fell back.
+    pub ran_on: EndpointId,
+    pub state: JobState,
+    /// The Provider's own id for the Job, once it has taken it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<JobId>,
+    /// What it was estimated to cost when it was submitted, in US dollars.
+    pub est_cost_usd: f32,
+    /// What the Provider reported it cost, in US dollars. Without it the
+    /// estimate stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_cost_usd: Option<f32>,
+    /// When it was recorded, just before its request was sent.
+    pub created_at: Timestamp,
+    /// When the Provider's handle was stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitted_at: Option<Timestamp>,
+    /// When its last state was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<Timestamp>,
+    /// Why it ended without a result or, for a `submitted` Job, why its
+    /// Provider can't be asked about it for now: it waits, and carries on
+    /// once it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<JobFailure>,
+    /// Whether the user dismissed it: an `unknown` Job that asks for no more
+    /// attention.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dismissed: bool,
+}
+
+impl JobRecord {
+    /// Whether the Provider may have billed it, as far as anybody knows.
+    fn may_be_billed(&self) -> bool {
+        match self.state {
+            // Unless the Provider took it, there was no Job to bill.
+            JobState::Failed | JobState::Cancelled => self.submitted_at.is_some(),
+            _ => true,
+        }
+    }
+
+    /// Applies `change`, made at `at`, or says that the Job's state allows
+    /// no such change.
+    pub(crate) fn apply(&mut self, change: &JobChange, at: Timestamp) -> bool {
+        match change {
+            JobChange::Submitted(handle) => {
+                if !self.state.leads_to(JobState::Submitted) {
+                    return false;
+                }
+                self.state = JobState::Submitted;
+                self.job = Some(handle.id.clone());
+                self.submitted_at = Some(at);
+            }
+            JobChange::Waiting(reason) => {
+                if self.state != JobState::Submitted {
+                    return false;
+                }
+                self.error = reason.clone();
+            }
+            JobChange::Ended(end) => {
+                if !self.state.leads_to(end.state()) {
+                    return false;
+                }
+                self.state = end.state();
+                self.finished_at = Some(at);
+                self.error = end.error().cloned();
+            }
+        }
+        true
+    }
+}
+
+/// What a project has spent on Jobs, in US dollars.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Spend {
+    /// What Providers reported that Jobs cost.
+    pub actual_usd: f32,
+    /// The estimates of the other Jobs that were or may yet be billed: those
+    /// in flight or `unknown`, and those whose Provider took them and
+    /// reported no cost.
+    pub estimated_usd: f32,
+}
+
+impl Spend {
+    /// What `jobs` cost together.
+    pub(crate) fn of(jobs: &[JobRecord]) -> Spend {
+        let (mut actual, mut estimated) = (0.0_f64, 0.0_f64);
+        for job in jobs {
+            match job.actual_cost_usd {
+                Some(cost) => actual += f64::from(cost),
+                None if job.may_be_billed() => estimated += f64::from(job.est_cost_usd),
+                None => {}
+            }
+        }
+        Spend {
+            actual_usd: actual as f32,
+            estimated_usd: estimated as f32,
+        }
+    }
+}
+
+/// A Job about to be submitted, to be recorded as [`JobState::Submitting`].
+#[derive(Debug, Clone)]
+pub(crate) struct NewJob {
+    pub(crate) shot: Option<ShotId>,
+    pub(crate) node: Option<NodeId>,
+    pub(crate) key: CacheKey,
+    /// The Endpoint compiled, which is also where the Job goes.
+    pub(crate) endpoint: EndpointDescriptor,
+    pub(crate) request: JobRequest,
+    /// Where its Node puts its outputs, in order, so that they can be cached
+    /// as the Node's without its executor.
+    pub(crate) ports: Vec<PortDecl>,
+}
+
+/// How a Job ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum JobEnd {
+    Succeeded,
+    Failed(JobFailure),
+    Cancelled,
+    Expired(JobFailure),
+    Unknown(JobFailure),
+}
+
+impl JobEnd {
+    fn state(&self) -> JobState {
+        match self {
+            JobEnd::Succeeded => JobState::Succeeded,
+            JobEnd::Failed(_) => JobState::Failed,
+            JobEnd::Cancelled => JobState::Cancelled,
+            JobEnd::Expired(_) => JobState::Expired,
+            JobEnd::Unknown(_) => JobState::Unknown,
+        }
+    }
+
+    fn error(&self) -> Option<&JobFailure> {
+        match self {
+            JobEnd::Failed(error) | JobEnd::Expired(error) | JobEnd::Unknown(error) => Some(error),
+            JobEnd::Succeeded | JobEnd::Cancelled => None,
+        }
+    }
+}
+
+/// What became of a recorded Job.
+#[derive(Debug, Clone)]
+pub(crate) enum JobChange {
+    /// The Provider took it, and this handle finds it again.
+    Submitted(JobHandle),
+    /// Its Provider can't be asked about it for this reason or, with none,
+    /// can be again.
+    Waiting(Option<JobFailure>),
+    /// It is over.
+    Ended(JobEnd),
+}
+
+/// A Job an earlier engine left unfinished.
+#[derive(Debug, Clone)]
+pub(crate) struct Unfinished {
+    pub(crate) record: JobRecord,
+    /// The Provider that has it, or was being sent it.
+    pub(crate) provider: ProviderId,
+    /// Whether its Endpoint runs on the engine's machine.
+    pub(crate) local: bool,
+    /// Set for a [`JobState::Submitted`] Job.
+    pub(crate) handle: Option<JobHandle>,
+    pub(crate) ports: Vec<PortDecl>,
+}
+
+/// What to do about a Job an earlier engine left unfinished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AfterRestart {
+    /// Poll it again, from this handle.
+    Resume(JobHandle),
+    /// Leave it `submitted`, for this reason.
+    Wait(JobFailure),
+    /// It is over.
+    End(JobEnd),
+}
+
+impl Unfinished {
+    /// What becomes of the Job. `can_resume` is what its Provider says of
+    /// itself, or `None` if this engine doesn't have the Provider, and
+    /// `cached` is whether its result reached the cache.
+    pub(crate) fn after_restart(&self, can_resume: Option<bool>, cached: bool) -> AfterRestart {
+        let closed = || JobFailure::other("the app closed");
+        if self.local && can_resume != Some(true) {
+            // It stopped with the engine, and cost nothing.
+            return AfterRestart::End(JobEnd::Failed(closed()));
+        }
+        let Some(handle) = self.handle.clone() else {
+            return AfterRestart::End(JobEnd::Unknown(closed()));
+        };
+        match can_resume {
+            Some(true) => AfterRestart::Resume(handle),
+            Some(false) if cached => AfterRestart::End(JobEnd::Succeeded),
+            Some(false) => AfterRestart::End(JobEnd::Unknown(closed())),
+            None => AfterRestart::Wait(JobFailure::other(format!(
+                "this engine has no Provider {}",
+                self.provider.0
+            ))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blobs::BlobHash;
+    use crate::jobs::FailureKind;
+
+    const STATES: [JobState; 7] = [
+        JobState::Submitting,
+        JobState::Submitted,
+        JobState::Succeeded,
+        JobState::Failed,
+        JobState::Cancelled,
+        JobState::Expired,
+        JobState::Unknown,
+    ];
+
+    fn record(state: JobState) -> JobRecord {
+        JobRecord {
+            id: JobRecordId(1),
+            shot: Some(ShotId(1)),
+            node: Some(NodeId(2)),
+            key: CacheKey(BlobHash::of(b"a Node")),
+            endpoint: EndpointId("fake/video".to_owned()),
+            ran_on: EndpointId("fake/video".to_owned()),
+            state,
+            job: None,
+            est_cost_usd: 0.5,
+            actual_cost_usd: None,
+            created_at: Timestamp(1),
+            submitted_at: None,
+            finished_at: None,
+            error: None,
+            dismissed: false,
+        }
+    }
+
+    fn handle() -> JobHandle {
+        JobHandle::new(JobId("job-1".to_owned()), "queue/1")
+    }
+
+    fn why() -> JobFailure {
+        JobFailure::new(FailureKind::Unavailable, "503")
+    }
+
+    /// Every change that gives a Job a state.
+    fn changes() -> [(JobChange, JobState); 6] {
+        [
+            (JobChange::Submitted(handle()), JobState::Submitted),
+            (JobChange::Ended(JobEnd::Succeeded), JobState::Succeeded),
+            (JobChange::Ended(JobEnd::Failed(why())), JobState::Failed),
+            (JobChange::Ended(JobEnd::Cancelled), JobState::Cancelled),
+            (JobChange::Ended(JobEnd::Expired(why())), JobState::Expired),
+            (JobChange::Ended(JobEnd::Unknown(why())), JobState::Unknown),
+        ]
+    }
+
+    #[test]
+    fn a_job_moves_only_along_the_state_machine() {
+        use JobState::*;
+        let allowed = [
+            (Submitting, Submitted),
+            (Submitting, Failed),
+            (Submitting, Cancelled),
+            (Submitting, Unknown),
+            (Submitted, Succeeded),
+            (Submitted, Failed),
+            (Submitted, Cancelled),
+            (Submitted, Expired),
+            (Submitted, Unknown),
+        ];
+        for from in STATES {
+            for (change, to) in changes() {
+                let mut job = record(from);
+
+                let applied = job.apply(&change, Timestamp(9));
+
+                assert_eq!(applied, allowed.contains(&(from, to)), "{from:?} to {to:?}");
+                if applied {
+                    assert_eq!(job.state, to);
+                } else {
+                    assert_eq!(job, record(from), "{from:?} is left as it was");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_change_records_its_time_and_reason() {
+        let mut job = record(JobState::Submitting);
+
+        assert!(job.apply(&JobChange::Submitted(handle()), Timestamp(5)));
+        assert_eq!(job.job, Some(JobId("job-1".to_owned())));
+        assert_eq!(
+            (job.submitted_at, job.finished_at),
+            (Some(Timestamp(5)), None)
+        );
+        assert!(job.apply(&JobChange::Ended(JobEnd::Failed(why())), Timestamp(8)));
+
+        assert_eq!(job.submitted_at, Some(Timestamp(5)));
+        assert_eq!(job.finished_at, Some(Timestamp(8)));
+        assert_eq!(job.error, Some(why()));
+    }
+
+    #[test]
+    fn only_a_submitted_job_waits_and_it_stays_submitted() {
+        for state in STATES {
+            let mut job = record(state);
+
+            let waits = job.apply(&JobChange::Waiting(Some(why())), Timestamp(5));
+
+            assert_eq!(waits, state == JobState::Submitted, "{state:?}");
+            assert_eq!(job.state, state);
+            assert_eq!(job.error.is_some(), waits);
+        }
+        let mut job = record(JobState::Submitted);
+        job.apply(&JobChange::Waiting(Some(why())), Timestamp(5));
+        assert!(job.apply(&JobChange::Waiting(None), Timestamp(6)));
+        assert_eq!(job, record(JobState::Submitted), "it carries on as before");
+    }
+
+    fn left(state: JobState, local: bool) -> Unfinished {
+        Unfinished {
+            record: record(state),
+            provider: ProviderId("fake".to_owned()),
+            local,
+            handle: (state == JobState::Submitted).then(handle),
+            ports: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_restart_resumes_what_a_provider_has_and_admits_what_nobody_can_know() {
+        let closed = JobFailure::other("the app closed");
+        let unknown = AfterRestart::End(JobEnd::Unknown(closed.clone()));
+        let failed = AfterRestart::End(JobEnd::Failed(closed));
+        let resume = AfterRestart::Resume(handle());
+        let cloud = |state, can_resume| left(state, false).after_restart(can_resume, false);
+        let local = |state, can_resume| left(state, true).after_restart(can_resume, false);
+
+        // The answer to the submission never arrived.
+        assert_eq!(cloud(JobState::Submitting, Some(true)), unknown);
+        assert_eq!(cloud(JobState::Submitting, Some(false)), unknown);
+        assert_eq!(cloud(JobState::Submitting, None), unknown);
+        assert_eq!(local(JobState::Submitting, Some(true)), unknown);
+        // The Provider has the Job.
+        assert_eq!(cloud(JobState::Submitted, Some(true)), resume);
+        assert_eq!(local(JobState::Submitted, Some(true)), resume);
+        // The Job ran in the engine that stopped: free on this machine,
+        // perhaps billed elsewhere.
+        assert_eq!(local(JobState::Submitting, Some(false)), failed);
+        assert_eq!(local(JobState::Submitted, Some(false)), failed);
+        assert_eq!(local(JobState::Submitted, None), failed);
+        assert_eq!(cloud(JobState::Submitted, Some(false)), unknown);
+        // Its Provider may be back in another build.
+        assert!(matches!(
+            cloud(JobState::Submitted, None),
+            AfterRestart::Wait(why) if why.reason.contains("fake")
+        ));
+    }
+
+    #[test]
+    fn a_result_that_reached_the_cache_settles_a_job_that_cannot_be_resumed() {
+        let job = left(JobState::Submitted, false);
+
+        assert_eq!(
+            job.after_restart(Some(false), true),
+            AfterRestart::End(JobEnd::Succeeded)
+        );
+    }
+
+    #[test]
+    fn spend_keeps_reported_costs_apart_from_the_estimates_that_stand() {
+        let billed = |state| JobRecord {
+            submitted_at: Some(Timestamp(2)),
+            ..record(state)
+        };
+        let reported = JobRecord {
+            actual_cost_usd: Some(0.25),
+            ..billed(JobState::Succeeded)
+        };
+        let jobs = [
+            reported,
+            record(JobState::Submitting),
+            billed(JobState::Submitted),
+            billed(JobState::Succeeded),
+            billed(JobState::Cancelled),
+            record(JobState::Unknown),
+            // The Provider never took these two.
+            record(JobState::Failed),
+            record(JobState::Cancelled),
+        ];
+
+        let spend = Spend::of(&jobs);
+
+        assert_eq!(spend.actual_usd, 0.25);
+        assert_eq!(spend.estimated_usd, 2.5);
+        assert_eq!(Spend::of(&[]), Spend::default());
+    }
+}
