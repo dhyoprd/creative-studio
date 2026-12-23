@@ -1,0 +1,785 @@
+//! Fitting a request to an Endpoint: of the shapes, resolutions and lengths
+//! an Endpoint offers, the ones that best give what a Node asks for, or the
+//! limit that rules the Endpoint out.
+//!
+//! It is a pure function of the two, so that Routing can fit one request to
+//! every candidate and compare what comes out.
+
+use std::cmp::Ordering;
+use std::fmt;
+use std::str::FromStr;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::compile::CompileWarning;
+use crate::error::Error;
+use crate::media::MediaKind;
+use crate::model::{Format, Resolution};
+use crate::pricing::Extent;
+use crate::time::Rational;
+
+/// What an Endpoint can take and make. The default is no limit at all: it
+/// makes any shape, size and length it is asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Limits {
+    /// The shapes it makes. Empty for any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aspects: Vec<Aspect>,
+    /// The resolutions it offers. Empty if it renders the exact size asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resolutions: Vec<Resolution>,
+    /// The lengths it makes.
+    #[serde(default, skip_serializing_if = "Durations::is_any")]
+    pub durations: Durations,
+    /// The kinds of media it works from. Empty for any its Capability takes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<MediaKind>,
+}
+
+/// The lengths of video or audio an Endpoint makes, in seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Durations {
+    /// Any length.
+    #[default]
+    Any,
+    /// These alone, in any order.
+    OneOf(Vec<Rational>),
+    /// From `min` to `max`. With a `step`, only `min` and whole steps after it.
+    Between {
+        min: Rational,
+        max: Rational,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<Rational>,
+    },
+}
+
+impl Durations {
+    fn is_any(&self) -> bool {
+        *self == Durations::Any
+    }
+
+    /// The shortest of them that is at least `asked`, or else the longest.
+    fn shortest_covering(&self, asked: Rational) -> Result<Rational, Rational> {
+        match self {
+            Durations::Any => Ok(asked),
+            Durations::OneOf(offered) => {
+                let long_enough = offered.iter().copied().filter(|&d| d >= asked).min();
+                long_enough.ok_or_else(|| offered.iter().copied().max().unwrap_or(Rational::ZERO))
+            }
+            &Durations::Between { min, max, step } => {
+                let last = whole_steps(min, max, step, i64::div_euclid).unwrap_or(max);
+                if asked > last {
+                    return Err(last);
+                }
+                if asked <= min {
+                    return Ok(min);
+                }
+                let up = |num: i64, den: i64| num.div_euclid(den) + i64::from(num % den != 0);
+                Ok(whole_steps(min, asked, step, up).unwrap_or(asked))
+            }
+        }
+    }
+}
+
+/// `min` and as many whole steps after it as `round` makes of the numerator
+/// and denominator of how many it takes to reach `to`. `None` if there is no
+/// step to take, or the numbers don't fit.
+fn whole_steps(
+    min: Rational,
+    to: Rational,
+    step: Option<Rational>,
+    round: impl Fn(i64, i64) -> i64,
+) -> Option<Rational> {
+    let step = step?;
+    let steps = to.checked_sub(min)?.checked_mul(step.recip()?)?;
+    let steps = Rational::whole(round(steps.num(), i64::from(steps.den())));
+    min.checked_add(step.checked_mul(steps)?)
+}
+
+/// A picture's shape: its width to its height in lowest terms, such as 9:16.
+/// On the wire it is written that way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "RawAspect", into = "RawAspect")]
+pub struct Aspect {
+    width: u32,
+    height: u32,
+}
+
+impl Aspect {
+    /// `width` to `height`, reduced, or `None` if either is 0.
+    pub const fn new(width: u32, height: u32) -> Option<Aspect> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let (mut a, mut b) = (width, height);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        Some(Aspect {
+            width: width / a,
+            height: height / a,
+        })
+    }
+
+    /// The exact shape of `size`.
+    pub fn of(size: Format) -> Aspect {
+        Aspect::new(size.width(), size.height()).expect("a Format has no side of 0")
+    }
+
+    /// The width, in lowest terms with the height.
+    pub const fn width(self) -> u32 {
+        self.width
+    }
+
+    /// The height, in lowest terms with the width.
+    pub const fn height(self) -> u32 {
+        self.height
+    }
+
+    /// Whether `size` has this shape, give or take the pixel that rounding
+    /// to whole ones can cost a side: 854×480 is 16:9.
+    pub fn is_of(self, size: Format) -> bool {
+        let across = u64::from(size.width()) * u64::from(self.height);
+        let down = u64::from(size.height()) * u64::from(self.width);
+        across.abs_diff(down) < u64::from(self.width.max(self.height))
+    }
+
+    /// By how wide they are for their height.
+    fn cmp_width(self, other: Aspect) -> Ordering {
+        let this = u64::from(self.width) * u64::from(other.height);
+        this.cmp(&(u64::from(other.width) * u64::from(self.height)))
+    }
+
+    /// The size of this shape whose shorter side is `resolution`.
+    fn at(self, resolution: Resolution) -> Format {
+        let short = resolution.short_side();
+        let (narrow, broad) = (
+            u64::from(self.width.min(self.height)),
+            u64::from(self.width.max(self.height)),
+        );
+        let long = (u64::from(short) * broad + narrow / 2) / narrow;
+        let long = u32::try_from(long).unwrap_or(u32::MAX);
+        let (width, height) = match self.width <= self.height {
+            true => (short, long),
+            false => (long, short),
+        };
+        Format::new(width, height).expect("neither side is shorter than the resolution")
+    }
+
+    /// The smallest size of this shape, wider than `size`'s, that covers it.
+    fn covering(self, size: Format) -> Format {
+        let width = (u64::from(size.height()) * u64::from(self.width))
+            .div_ceil(u64::from(self.height))
+            .max(1);
+        let width = u32::try_from(width).unwrap_or(u32::MAX);
+        Format::new(width, size.height()).expect("neither side is 0")
+    }
+}
+
+impl fmt::Display for Aspect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.width, self.height)
+    }
+}
+
+impl FromStr for Aspect {
+    type Err = Error;
+
+    fn from_str(written: &str) -> Result<Aspect, Error> {
+        written
+            .split_once(':')
+            .and_then(|(width, height)| Aspect::new(width.parse().ok()?, height.parse().ok()?))
+            .ok_or_else(|| Error::InvalidArgument {
+                reason: format!("an aspect is written like 16:9, not {written:?}"),
+            })
+    }
+}
+
+/// A picture's width to its height, such as 16:9.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "Aspect")]
+struct RawAspect(#[schemars(regex(pattern = r"^[0-9]+:[0-9]+$"))] String);
+
+impl TryFrom<RawAspect> for Aspect {
+    type Error = Error;
+
+    fn try_from(raw: RawAspect) -> Result<Aspect, Error> {
+        raw.0.parse()
+    }
+}
+
+impl From<Aspect> for RawAspect {
+    fn from(aspect: Aspect) -> RawAspect {
+        RawAspect(aspect.to_string())
+    }
+}
+
+/// How finely a generation Node asks to be rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResolutionChoice {
+    /// The smallest resolution the Endpoint offers whose shorter side is at
+    /// least the primary Format's, or its largest if none is.
+    #[default]
+    Auto,
+    /// This one and no other: an Endpoint that doesn't offer it is ruled out.
+    Named(Resolution),
+}
+
+impl fmt::Display for ResolutionChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ResolutionChoice::Auto => f.write_str("auto"),
+            ResolutionChoice::Named(resolution) => resolution.fmt(f),
+        }
+    }
+}
+
+/// What a Node asks of whichever Endpoint takes its Job.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Wishes {
+    /// The size and shape to make: the primary Format. `None` for a Node
+    /// that makes no picture, or one as large as the media it works from.
+    pub frame_size: Option<Format>,
+    pub resolution: ResolutionChoice,
+    /// At least how many seconds to make. `None` for a Node that makes a
+    /// still, or something as long as the media it works from.
+    pub duration: Option<Rational>,
+    /// The kind of each piece of media it works from, where that is known.
+    pub inputs: Vec<MediaKind>,
+    /// How large and long that media is, for what `frame_size` and
+    /// `duration` leave to it.
+    pub source: Extent,
+}
+
+impl Wishes {
+    /// How large and long what an Endpoint makes of these wishes is, once
+    /// they are `fitted` to it.
+    pub fn made(&self, fitted: &Fitted) -> Extent {
+        Extent {
+            frame_size: fitted.frame_size.or(self.source.frame_size),
+            duration: fitted.duration.or(self.source.duration),
+        }
+    }
+}
+
+/// What an Endpoint will be asked for, and will bill.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Fitted {
+    /// The size it renders, in the shape chosen, if the wishes named one.
+    pub frame_size: Option<Format>,
+    /// The resolution chosen, if the Endpoint offers several.
+    pub resolution: Option<Resolution>,
+    /// The seconds it makes, if the wishes named a duration.
+    pub duration: Option<Rational>,
+    /// How it differs from what was asked.
+    pub warnings: Vec<CompileWarning>,
+}
+
+/// The limit of an Endpoint that a request goes past.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "limit", rename_all = "snake_case")]
+pub enum LimitUnmet {
+    /// It doesn't work from media of this kind.
+    #[error("it doesn't take {} input", kind_name(*kind))]
+    Input { kind: MediaKind },
+    /// Every shape it makes is narrower than the primary Format.
+    #[error("it makes nothing as wide as {asked}, only {}", list(offered))]
+    Aspect { asked: Aspect, offered: Vec<Aspect> },
+    /// It doesn't offer the resolution the Node names.
+    #[error("it doesn't offer {asked}, only {}", list(offered))]
+    Resolution {
+        asked: Resolution,
+        offered: Vec<Resolution>,
+    },
+    /// It makes nothing as long as asked, in seconds.
+    #[error("it makes at most {}, not {}", seconds(*longest), seconds(*asked))]
+    Duration { asked: Rational, longest: Rational },
+}
+
+impl Limits {
+    /// The closest to `wishes` that stays within these limits:
+    ///
+    /// - **Aspect:** the shape asked for, otherwise the nearest wider one,
+    ///   with a warning. Nothing is cropped: the Take is letterboxed.
+    /// - **Resolution:** as [`ResolutionChoice`] says.
+    /// - **Duration:** the shortest offered that is long enough, with a
+    ///   warning if it is longer than asked. The Take is never trimmed.
+    pub fn fit(&self, wishes: &Wishes) -> Result<Fitted, LimitUnmet> {
+        let mut warnings = Vec::new();
+        let refused = |kind: &&MediaKind| !self.inputs.is_empty() && !self.inputs.contains(kind);
+        if let Some(&kind) = wishes.inputs.iter().find(refused) {
+            return Err(LimitUnmet::Input { kind });
+        }
+        let resolution = self.resolution(wishes.resolution, wishes.frame_size)?;
+        let frame_size = match wishes.frame_size {
+            Some(size) => {
+                let named = match wishes.resolution {
+                    ResolutionChoice::Named(resolution) => Some(resolution),
+                    ResolutionChoice::Auto => None,
+                };
+                let aspect = self.aspect(size)?;
+                if let Some(made) = aspect {
+                    let asked = Aspect::of(size);
+                    warnings.push(CompileWarning::WiderAspect { asked, made });
+                }
+                Some(match (resolution.or(named), aspect) {
+                    (Some(at), None) if at.short_side() == short_side(size) => size,
+                    (Some(at), aspect) => {
+                        let shape = aspect.or_else(|| self.aspect_of(size));
+                        shape.unwrap_or_else(|| Aspect::of(size)).at(at)
+                    }
+                    (None, None) => size,
+                    (None, Some(wider)) => wider.covering(size),
+                })
+            }
+            None => None,
+        };
+        let duration = match wishes.duration {
+            Some(asked) => {
+                let made = self
+                    .durations
+                    .shortest_covering(asked)
+                    .map_err(|longest| LimitUnmet::Duration { asked, longest })?;
+                if made > asked {
+                    warnings.push(CompileWarning::LongerDuration { asked, made });
+                }
+                Some(made)
+            }
+            None => None,
+        };
+        Ok(Fitted {
+            frame_size,
+            resolution,
+            duration,
+            warnings,
+        })
+    }
+
+    /// Which of the shapes offered `size` has, if these limits name any. An
+    /// adapter finds the shape to ask its vendor for this way, from the
+    /// frame size of the request it was given.
+    pub fn aspect_of(&self, size: Format) -> Option<Aspect> {
+        self.aspects.iter().copied().find(|a| a.is_of(size))
+    }
+
+    /// The nearest wider shape offered, or `None` if `size`'s own is.
+    fn aspect(&self, size: Format) -> Result<Option<Aspect>, LimitUnmet> {
+        if self.aspects.is_empty() || self.aspect_of(size).is_some() {
+            return Ok(None);
+        }
+        let asked = Aspect::of(size);
+        let wider = self.aspects.iter().copied();
+        wider
+            .filter(|aspect| aspect.cmp_width(asked) == Ordering::Greater)
+            .min_by(|a, b| a.cmp_width(*b))
+            .map(Some)
+            .ok_or_else(|| LimitUnmet::Aspect {
+                asked,
+                offered: self.aspects.clone(),
+            })
+    }
+
+    /// The resolution to choose, or `None` if there are none to choose from.
+    fn resolution(
+        &self,
+        choice: ResolutionChoice,
+        size: Option<Format>,
+    ) -> Result<Option<Resolution>, LimitUnmet> {
+        let offered = || self.resolutions.iter().copied();
+        if self.resolutions.is_empty() {
+            return Ok(None);
+        }
+        match choice {
+            ResolutionChoice::Named(asked) if self.resolutions.contains(&asked) => Ok(Some(asked)),
+            ResolutionChoice::Named(asked) => Err(LimitUnmet::Resolution {
+                asked,
+                offered: self.resolutions.clone(),
+            }),
+            ResolutionChoice::Auto => Ok(size.and_then(|size| {
+                let covers = |r: &Resolution| r.short_side() >= short_side(size);
+                offered().filter(covers).min().or_else(|| offered().max())
+            })),
+        }
+    }
+}
+
+fn short_side(size: Format) -> u32 {
+    size.width().min(size.height())
+}
+
+/// A length for people to read.
+pub(crate) fn seconds(time: Rational) -> String {
+    match time.den() {
+        1 => format!("{} s", time.num()),
+        den => format!("{}/{den} s", time.num()),
+    }
+}
+
+fn kind_name(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Video => "video",
+        MediaKind::Image => "image",
+        MediaKind::Audio => "audio",
+    }
+}
+
+fn list(items: &[impl fmt::Display]) -> String {
+    let items: Vec<String> = items.iter().map(ToString::to_string).collect();
+    items.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VERTICAL: (u32, u32) = (1080, 1920);
+
+    fn size(width: u32, height: u32) -> Format {
+        Format::new(width, height).unwrap()
+    }
+
+    fn aspect(written: &str) -> Aspect {
+        written.parse().unwrap()
+    }
+
+    fn resolution(short_side: u32) -> Resolution {
+        Resolution::new(short_side).unwrap()
+    }
+
+    fn whole(seconds: i64) -> Rational {
+        Rational::whole(seconds)
+    }
+
+    /// Limits to these aspects and resolutions.
+    fn limits(aspects: &[&str], resolutions: &[u32]) -> Limits {
+        Limits {
+            aspects: aspects.iter().map(|written| aspect(written)).collect(),
+            resolutions: resolutions.iter().map(|&short| resolution(short)).collect(),
+            ..Limits::default()
+        }
+    }
+
+    fn of_size((width, height): (u32, u32)) -> Wishes {
+        Wishes {
+            frame_size: Some(size(width, height)),
+            ..Wishes::default()
+        }
+    }
+
+    fn named(short_side: u32) -> Wishes {
+        Wishes {
+            resolution: ResolutionChoice::Named(resolution(short_side)),
+            ..of_size(VERTICAL)
+        }
+    }
+
+    /// The size and resolution that come of `wishes`, and the shape made
+    /// instead of the one asked for.
+    #[track_caller]
+    fn picture(limits: &Limits, wishes: &Wishes) -> (Format, Option<u32>, Option<Aspect>) {
+        let fitted = limits.fit(wishes).unwrap();
+        let wider = match fitted.warnings[..] {
+            [] => None,
+            [CompileWarning::WiderAspect { made, .. }] => Some(made),
+            ref other => panic!("unexpected {other:?}"),
+        };
+        let short_side = fitted.resolution.map(Resolution::short_side);
+        (fitted.frame_size.unwrap(), short_side, wider)
+    }
+
+    #[test]
+    fn without_limits_a_request_is_made_as_asked() {
+        let wishes = Wishes {
+            duration: Some(Rational::new(7, 2).unwrap()),
+            inputs: vec![MediaKind::Image],
+            ..of_size((1000, 333))
+        };
+
+        let fitted = Limits::default().fit(&wishes).unwrap();
+
+        assert_eq!(
+            fitted,
+            Fitted {
+                frame_size: wishes.frame_size,
+                resolution: None,
+                duration: wishes.duration,
+                warnings: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_aspect_asked_for_is_preferred_to_a_wider_one() {
+        let limits = limits(&["16:9", "1:1", "9:16"], &[]);
+
+        assert_eq!(
+            picture(&limits, &of_size(VERTICAL)),
+            (size(1080, 1920), None, None)
+        );
+    }
+
+    #[test]
+    fn otherwise_the_nearest_wider_aspect_is_made_large_enough_with_a_warning() {
+        let limits = limits(&["16:9", "9:16", "1:1"], &[]);
+
+        let fitted = limits.fit(&of_size((1080, 1350))).unwrap();
+
+        assert_eq!(fitted.frame_size, Some(size(1350, 1350)));
+        assert_eq!(
+            fitted.warnings,
+            [CompileWarning::WiderAspect {
+                asked: aspect("4:5"),
+                made: aspect("1:1"),
+            }]
+        );
+        assert_eq!(
+            fitted.warnings[0].to_string(),
+            "the Endpoint makes 1:1, not 4:5: the Take will be letterboxed"
+        );
+    }
+
+    #[test]
+    fn only_narrower_aspects_are_a_limit_unmet() {
+        let limits = limits(&["9:16", "1:1"], &[]);
+
+        let unmet = limits.fit(&of_size((1920, 1080))).unwrap_err();
+
+        assert_eq!(
+            unmet,
+            LimitUnmet::Aspect {
+                asked: aspect("16:9"),
+                offered: vec![aspect("9:16"), aspect("1:1")],
+            }
+        );
+        assert_eq!(
+            unmet.to_string(),
+            "it makes nothing as wide as 16:9, only 9:16, 1:1"
+        );
+    }
+
+    #[test]
+    fn a_size_rounded_to_whole_pixels_still_has_its_aspect() {
+        let limits = limits(&["16:9", "21:9"], &[]);
+
+        for rounded in [(854, 480), (853, 480), (1366, 768)] {
+            assert_eq!(picture(&limits, &of_size(rounded)).2, None, "{rounded:?}");
+        }
+        let nearly = picture(&limits, &of_size((1920, 1088)));
+        assert_eq!(nearly.2, Some(aspect("16:9")), "eight pixels off");
+        assert_eq!(limits.aspect_of(size(854, 480)), Some(aspect("16:9")));
+    }
+
+    #[test]
+    fn auto_is_the_smallest_resolution_that_covers_the_format() {
+        let limits = limits(&["9:16"], &[2160, 720, 1080, 1440]);
+
+        assert_eq!(
+            picture(&limits, &of_size(VERTICAL)),
+            (size(1080, 1920), Some(1080), None)
+        );
+        assert_eq!(
+            picture(&limits, &of_size((900, 1600))),
+            (size(1080, 1920), Some(1080), None)
+        );
+    }
+
+    #[test]
+    fn auto_is_the_largest_resolution_if_none_covers_the_format() {
+        let limits = limits(&["9:16"], &[720, 480]);
+
+        assert_eq!(
+            picture(&limits, &of_size(VERTICAL)),
+            (size(720, 1280), Some(720), None)
+        );
+    }
+
+    #[test]
+    fn a_wider_aspect_is_made_at_the_resolution_chosen() {
+        let limits = limits(&["16:9"], &[720, 1080]);
+
+        assert_eq!(
+            picture(&limits, &of_size(VERTICAL)),
+            (size(1920, 1080), Some(1080), Some(aspect("16:9")))
+        );
+    }
+
+    #[test]
+    fn a_named_resolution_is_the_one_made_or_a_limit_unmet() {
+        let limits = limits(&["9:16"], &[720, 1080]);
+
+        assert_eq!(
+            picture(&limits, &named(720)),
+            (size(720, 1280), Some(720), None)
+        );
+        let unmet = limits.fit(&named(480)).unwrap_err();
+        assert_eq!(
+            unmet,
+            LimitUnmet::Resolution {
+                asked: resolution(480),
+                offered: vec![resolution(720), resolution(1080)],
+            }
+        );
+        assert_eq!(unmet.to_string(), "it doesn't offer 480p, only 720p, 1080p");
+    }
+
+    #[test]
+    fn an_endpoint_that_renders_any_size_renders_a_named_resolution() {
+        assert_eq!(
+            picture(&Limits::default(), &named(480)),
+            (size(480, 853), None, None)
+        );
+        assert_eq!(
+            picture(&limits(&["1:1"], &[]), &named(480)),
+            (size(480, 480), None, Some(aspect("1:1")))
+        );
+    }
+
+    /// What `durations` makes of `asked` seconds, and whether it warns.
+    fn length(durations: &Durations, asked: Rational) -> Result<(Rational, bool), LimitUnmet> {
+        let limits = Limits {
+            durations: durations.clone(),
+            ..Limits::default()
+        };
+        let wishes = Wishes {
+            duration: Some(asked),
+            ..Wishes::default()
+        };
+        let fitted = limits.fit(&wishes)?;
+        let made = fitted.duration.unwrap();
+        let warned = match fitted.warnings[..] {
+            [] => false,
+            [CompileWarning::LongerDuration { asked: a, made: m }] => {
+                assert_eq!((a, m), (asked, made));
+                true
+            }
+            ref other => panic!("unexpected {other:?}"),
+        };
+        Ok((made, warned))
+    }
+
+    #[test]
+    fn the_shortest_duration_long_enough_is_made_with_a_warning_if_longer() {
+        let fixed = Durations::OneOf(vec![whole(10), whole(5)]);
+
+        assert_eq!(length(&fixed, whole(5)), Ok((whole(5), false)));
+        assert_eq!(length(&fixed, whole(4)), Ok((whole(5), true)));
+        assert_eq!(length(&fixed, whole(6)), Ok((whole(10), true)));
+        assert_eq!(
+            length(&fixed, whole(11)),
+            Err(LimitUnmet::Duration {
+                asked: whole(11),
+                longest: whole(10),
+            })
+        );
+    }
+
+    #[test]
+    fn a_range_makes_what_was_asked_within_it() {
+        let range = Durations::Between {
+            min: whole(2),
+            max: whole(12),
+            step: None,
+        };
+        let half_over = Rational::new(9, 2).unwrap();
+
+        assert_eq!(length(&range, half_over), Ok((half_over, false)));
+        assert_eq!(length(&range, whole(1)), Ok((whole(2), true)));
+        assert_eq!(length(&range, whole(12)), Ok((whole(12), false)));
+        assert!(length(&range, whole(13)).is_err());
+    }
+
+    #[test]
+    fn a_range_in_steps_makes_whole_steps() {
+        let stepped = Durations::Between {
+            min: whole(3),
+            max: whole(8),
+            step: Some(whole(2)),
+        };
+
+        assert_eq!(length(&stepped, whole(1)), Ok((whole(3), true)));
+        assert_eq!(length(&stepped, whole(5)), Ok((whole(5), false)));
+        let half_over = Rational::new(11, 2).unwrap();
+        assert_eq!(length(&stepped, half_over), Ok((whole(7), true)));
+        assert_eq!(
+            length(&stepped, whole(8)),
+            Err(LimitUnmet::Duration {
+                asked: whole(8),
+                longest: whole(7),
+            }),
+            "the step after 7 is 9"
+        );
+    }
+
+    #[test]
+    fn a_duration_is_read_in_seconds() {
+        let unmet = LimitUnmet::Duration {
+            asked: Rational::new(21, 2).unwrap(),
+            longest: whole(10),
+        };
+
+        assert_eq!(unmet.to_string(), "it makes at most 10 s, not 21/2 s");
+    }
+
+    #[test]
+    fn media_of_a_kind_the_endpoint_does_not_take_is_a_limit_unmet() {
+        let limits = Limits {
+            inputs: vec![MediaKind::Image],
+            ..Limits::default()
+        };
+        let given = |kinds: &[MediaKind]| Wishes {
+            inputs: kinds.to_vec(),
+            ..Wishes::default()
+        };
+
+        assert!(limits.fit(&given(&[MediaKind::Image])).is_ok());
+        assert!(limits.fit(&given(&[])).is_ok());
+        assert_eq!(
+            limits.fit(&given(&[MediaKind::Image, MediaKind::Video])),
+            Err(LimitUnmet::Input {
+                kind: MediaKind::Video
+            })
+        );
+    }
+
+    #[test]
+    fn what_takes_its_size_and_length_from_its_source_is_as_large_and_long() {
+        let source = Extent {
+            frame_size: Some(size(640, 360)),
+            duration: Some(whole(7)),
+        };
+        let wishes = Wishes {
+            source,
+            ..Wishes::default()
+        };
+
+        let fitted = limits(&["1:1"], &[720]).fit(&wishes).unwrap();
+
+        assert_eq!(fitted, Fitted::default(), "nothing to choose");
+        assert_eq!(wishes.made(&fitted), source);
+    }
+
+    #[test]
+    fn limits_are_plain_data() {
+        let limits: Limits = serde_json::from_str(
+            r#"{
+                "aspects": ["16:9", "18:32"],
+                "resolutions": [720],
+                "durations": {"one_of": [{"num": 5, "den": 1}]},
+                "inputs": ["image"]
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(limits.aspects, [aspect("16:9"), aspect("9:16")]);
+        assert_eq!(limits.durations, Durations::OneOf(vec![whole(5)]));
+        assert_eq!(
+            serde_json::from_str::<Limits>("{}").unwrap(),
+            Limits::default()
+        );
+        assert!("16x9".parse::<Aspect>().is_err());
+        assert!("0:9".parse::<Aspect>().is_err());
+    }
+}

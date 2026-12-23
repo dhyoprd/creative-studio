@@ -68,18 +68,18 @@ pub fn route<'a>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::providers::{ModelId, ProviderId};
-
     pub(crate) fn endpoint(id: &str, capabilities: &[Capability]) -> EndpointDescriptor {
         EndpointDescriptor {
-            id: EndpointId(id.to_owned()),
-            provider: ProviderId("test".to_owned()),
-            model: ModelId("procedural".to_owned()),
-            model_hash: format!("{id}-hash"),
-            capabilities: capabilities.to_vec(),
             local: true,
             est_cost_usd: 0.25,
             quality: 0.5,
+            ..EndpointDescriptor::new(
+                id,
+                "test",
+                "procedural",
+                &format!("{id}-hash"),
+                capabilities,
+            )
         }
     }
 

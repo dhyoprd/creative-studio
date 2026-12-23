@@ -291,7 +291,7 @@ impl<'a> Walk<'a> {
             project: self.project,
             shot: self.shot,
         }) {
-            Reply::Compiled { dag } => dag,
+            Reply::Compiled { dag, .. } => dag,
             other => panic!("expected Compiled, got {other:?}"),
         }
     }

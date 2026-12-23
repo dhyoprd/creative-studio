@@ -447,7 +447,7 @@ impl Workspace {
                     self.notice = seeded(project, &placed, &skipped, &audio_only);
                 }
             }
-            Ok(Reply::Compiled { dag }) => {
+            Ok(Reply::Compiled { dag, .. }) => {
                 if let Some(open) = open_for(&mut self.open, &request) {
                     open.compiled = Some(Compiled::routed(dag));
                 }

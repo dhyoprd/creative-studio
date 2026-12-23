@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use studio_core::{
-    AssetId, Capability, CostClass, EDIT_RATE_PARAM, EditRate, ExecCtx, ExecError, Executor,
-    FRAME_SIZE_PARAM, Format, FrameRequest, JobNode, JobRequest, MediaKind, MediaRef, NodeRegistry,
-    NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PixelFormat, PortDecl, PortType,
-    Rational, Value, Values,
+    AssetId, Capability, CostClass, DURATION_PARAM, EDIT_RATE_PARAM, EditRate, ExecCtx, ExecError,
+    Executor, FRAME_SIZE_PARAM, Format, FrameRequest, JobNode, JobRequest, MediaKind, MediaRef,
+    NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PixelFormat, PortDecl,
+    PortType, RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Value, Values,
 };
 
 /// A text source Node: its `text` param on its `text` output.
@@ -17,15 +17,16 @@ pub const PROMPT: &str = "prompt";
 /// output, by reference.
 pub const ASSET_SOURCE: &str = "asset_source";
 /// A generic Job Node for `Capability::TextToVideo`: video from its
-/// `prompt` input, `duration` seconds long, at the frame size and Edit Rate
-/// compile resolves.
+/// `prompt` input, at least `duration` seconds long, at the `resolution`
+/// asked for and the frame size and Edit Rate compile resolves.
 pub const TEXT_TO_VIDEO: &str = "text_to_video";
 /// A generic Job Node for `Capability::TextToImage`: a still from its
-/// `prompt` input, on its `image` output, at the frame size compile resolves.
+/// `prompt` input, on its `image` output, at the `resolution` asked for and
+/// the frame size compile resolves.
 pub const TEXT_TO_IMAGE: &str = "text_to_image";
 /// A generic Job Node for `Capability::ImageToVideo`: video that starts on
-/// its `first_image` input and goes on as its `prompt` input says,
-/// `duration` seconds long, at the frame size and Edit Rate compile resolves.
+/// its `first_image` input and goes on as its `prompt` input says, with the
+/// params of Text to video.
 pub const IMAGE_TO_VIDEO: &str = "image_to_video";
 
 /// A test build's per-frame Node: the media on its `frames` input with red
@@ -98,7 +99,7 @@ fn text_to_video() -> NodeTypeDescriptor {
         version: NodeVersion::Native(1),
         inputs: vec![PortDecl::new("prompt", PortType::Text)],
         outputs: vec![PortDecl::new("video", PortType::Video)],
-        params: BTreeMap::from([default_duration()]),
+        params: BTreeMap::from([default_duration(), default_resolution()]),
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToVideo),
     }
@@ -110,7 +111,7 @@ fn text_to_image() -> NodeTypeDescriptor {
         version: NodeVersion::Native(1),
         inputs: vec![PortDecl::new("prompt", PortType::Text)],
         outputs: vec![PortDecl::new("image", PortType::Image)],
-        params: BTreeMap::new(),
+        params: BTreeMap::from([default_resolution()]),
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToImage),
     }
@@ -125,7 +126,7 @@ fn image_to_video() -> NodeTypeDescriptor {
             PortDecl::new("prompt", PortType::Text),
         ],
         outputs: vec![PortDecl::new("video", PortType::Video)],
-        params: BTreeMap::from([default_duration()]),
+        params: BTreeMap::from([default_duration(), default_resolution()]),
         cost: CostClass::Expensive,
         capability: Some(Capability::ImageToVideo),
     }
@@ -134,7 +135,13 @@ fn image_to_video() -> NodeTypeDescriptor {
 /// The `duration` param of a Node that generates video, with its default.
 fn default_duration() -> (String, ParamValue) {
     let seconds = Rational::whole(DEFAULT_DURATION_SECONDS);
-    ("duration".to_owned(), ParamValue::Rational(seconds))
+    (DURATION_PARAM.to_owned(), ParamValue::Rational(seconds))
+}
+
+/// The `resolution` param of a Node that generates pictures, with its default.
+fn default_resolution() -> (String, ParamValue) {
+    let auto = ParamValue::Resolution(ResolutionChoice::Auto);
+    (RESOLUTION_PARAM.to_owned(), auto)
 }
 
 fn test_tint() -> NodeTypeDescriptor {
@@ -200,28 +207,28 @@ impl Executor for TestTint {
     }
 }
 
-/// The Text-to-video Node's Job: its prompt input, its duration, the frame
-/// size and Edit Rate compile resolved, and its seed.
+/// The Text-to-video Node's Job: its prompt input, the duration, frame size,
+/// resolution and Edit Rate compile resolved, and its seed.
 fn text_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
     let node = Generation { ctx, inputs };
     Ok(JobRequest::TextToVideo {
         prompt: node.prompt()?,
         duration: node.duration()?,
         frame_size: node.frame_size()?,
-        resolution: None,
+        resolution: node.resolution(),
         rate: node.rate()?,
         seed: ctx.node.seed,
     })
 }
 
-/// The Text-to-image Node's Job: its prompt input, the frame size compile
-/// resolved, and its seed.
+/// The Text-to-image Node's Job: its prompt input, the frame size and
+/// resolution compile resolved, and its seed.
 fn text_to_image_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
     let node = Generation { ctx, inputs };
     Ok(JobRequest::TextToImage {
         prompt: node.prompt()?,
         frame_size: node.frame_size()?,
-        resolution: None,
+        resolution: node.resolution(),
         seed: ctx.node.seed,
     })
 }
@@ -235,7 +242,7 @@ fn image_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReque
         prompt: node.prompt()?,
         duration: node.duration()?,
         frame_size: node.frame_size()?,
-        resolution: None,
+        resolution: node.resolution(),
         rate: node.rate()?,
         seed: ctx.node.seed,
     })
@@ -265,7 +272,7 @@ impl Generation<'_> {
     }
 
     fn duration(&self) -> Result<Rational, ExecError> {
-        match self.ctx.param("duration") {
+        match self.ctx.param(DURATION_PARAM) {
             Some(ParamValue::Rational(duration)) => Ok(*duration),
             _ => Err(self.missing("duration")),
         }
@@ -275,6 +282,14 @@ impl Generation<'_> {
         match self.ctx.param(FRAME_SIZE_PARAM) {
             Some(ParamValue::FrameSize(frame_size)) => Ok(*frame_size),
             _ => Err(self.missing("frame size")),
+        }
+    }
+
+    /// The resolution compile chose, if the Endpoint offers several.
+    fn resolution(&self) -> Option<Resolution> {
+        match self.ctx.param(RESOLUTION_PARAM) {
+            Some(ParamValue::Resolution(ResolutionChoice::Named(chosen))) => Some(*chosen),
+            _ => None,
         }
     }
 

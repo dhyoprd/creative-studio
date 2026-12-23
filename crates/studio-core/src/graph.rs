@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::AssetId;
 use crate::error::Error;
+use crate::fitting::ResolutionChoice;
 use crate::model::{EditRate, Format};
 use crate::node_types::NodeTypeId;
 use crate::providers::EndpointId;
@@ -166,6 +167,7 @@ pub enum ParamValue {
     /// An exact number, such as a duration in seconds.
     Rational(Rational),
     FrameSize(Format),
+    Resolution(ResolutionChoice),
     EditRate(EditRate),
     /// One of the project's Assets, which compile resolves to its media.
     Asset(AssetId),
@@ -180,6 +182,7 @@ pub enum ParamKind {
     Bool,
     Rational,
     FrameSize,
+    Resolution,
     EditRate,
     Asset,
 }
@@ -193,6 +196,7 @@ impl ParamValue {
             ParamValue::Bool(_) => ParamKind::Bool,
             ParamValue::Rational(_) => ParamKind::Rational,
             ParamValue::FrameSize(_) => ParamKind::FrameSize,
+            ParamValue::Resolution(_) => ParamKind::Resolution,
             ParamValue::EditRate(_) => ParamKind::EditRate,
             ParamValue::Asset(_) => ParamKind::Asset,
         }
@@ -207,6 +211,7 @@ impl fmt::Display for ParamKind {
             ParamKind::Bool => "bool",
             ParamKind::Rational => "rational",
             ParamKind::FrameSize => "frame_size",
+            ParamKind::Resolution => "resolution",
             ParamKind::EditRate => "edit_rate",
             ParamKind::Asset => "asset",
         })

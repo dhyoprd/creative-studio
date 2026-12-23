@@ -1,0 +1,290 @@
+//! Prices: what an Endpoint charges, by what it makes, and what one Job on
+//! it is estimated to cost.
+
+use std::iter::Sum;
+use std::ops::Add;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::date::Date;
+use crate::media::MediaSpec;
+use crate::model::{Format, Resolution};
+use crate::money::Usd;
+use crate::time::Rational;
+
+/// What an Endpoint charges for a Job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Price {
+    /// For each unit, at every resolution `by_resolution` doesn't name.
+    pub amount: Usd,
+    pub per: PriceUnit,
+    /// The resolutions whose unit costs something else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_resolution: Vec<ResolutionPrice>,
+    /// The day it was last compared with the Provider's own page.
+    pub checked: Date,
+}
+
+/// What an Endpoint charges by. A Job is billed for what it makes, which may
+/// be more than was asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PriceUnit {
+    /// Each Job, whatever it makes.
+    Job,
+    /// Each second of video or audio made.
+    OutputSecond,
+    /// Each million pixels of a picture.
+    Megapixel,
+    /// Each million pixels of a picture for each second it is made for.
+    SecondMegapixel,
+}
+
+/// A unit's price at one resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ResolutionPrice {
+    pub resolution: Resolution,
+    pub amount: Usd,
+}
+
+/// How large and how long a piece of media is, as far as that is known
+/// before it is made. What it doesn't have, such as a still's length, is
+/// `None` too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Extent {
+    pub frame_size: Option<Format>,
+    /// Seconds.
+    pub duration: Option<Rational>,
+}
+
+impl Extent {
+    /// That of media which exists.
+    pub fn of(spec: &MediaSpec) -> Extent {
+        Extent {
+            frame_size: spec
+                .size()
+                .and_then(|(width, height)| Format::new(width, height).ok()),
+            duration: match spec {
+                MediaSpec::Video(video) => Some(video.duration),
+                MediaSpec::Audio(audio) => Some(audio.duration),
+                MediaSpec::Image(_) => None,
+            },
+        }
+    }
+}
+
+impl Price {
+    /// A price of `amount` for each `per`, the same at every resolution, as
+    /// of the day it was `checked`.
+    pub const fn new(amount: Usd, per: PriceUnit, checked: Date) -> Price {
+        Price {
+            amount,
+            per,
+            by_resolution: Vec::new(),
+            checked,
+        }
+    }
+
+    /// What a Job that makes `made`, at `resolution` if the Endpoint offers
+    /// several, costs. It is a minimum if the price goes by something that
+    /// `made` doesn't say.
+    pub fn estimate(&self, made: &Extent, resolution: Option<Resolution>) -> Estimate {
+        let at_resolution = self
+            .by_resolution
+            .iter()
+            .find(|price| Some(price.resolution) == resolution);
+        let amount = at_resolution.map_or(self.amount, |price| price.amount);
+        let seconds = made.duration.map(|duration| {
+            let num = u128::try_from(duration.num()).unwrap_or(0);
+            (num, u128::from(duration.den()))
+        });
+        let megapixels = made.frame_size.map(|size| {
+            let pixels = u128::from(size.width()) * u128::from(size.height());
+            (pixels, 1_000_000)
+        });
+        let units = match self.per {
+            PriceUnit::Job => Some((1, 1)),
+            PriceUnit::OutputSecond => seconds,
+            PriceUnit::Megapixel => megapixels,
+            PriceUnit::SecondMegapixel => seconds.zip(megapixels).map(|(s, m)| {
+                // At most 2^63 by 2^64, and 2^32 by 10^6.
+                (s.0 * m.0, s.1 * m.1)
+            }),
+        };
+        match units {
+            Some((num, den)) => Estimate::exactly(amount.scaled(num, den)),
+            None => Estimate {
+                usd: Usd::ZERO,
+                minimum: true,
+            },
+        }
+    }
+}
+
+/// What something is expected to cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Estimate {
+    /// In US dollars.
+    pub usd: Usd,
+    /// Whether it will cost at least `usd`, because the length of what it
+    /// works from isn't known yet, and not about `usd`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub minimum: bool,
+}
+
+impl Estimate {
+    /// An estimate that nothing unknown can raise.
+    pub const fn exactly(usd: Usd) -> Estimate {
+        Estimate {
+            usd,
+            minimum: false,
+        }
+    }
+}
+
+/// A total is a minimum if any part of it is.
+impl Add for Estimate {
+    type Output = Estimate;
+
+    fn add(self, other: Estimate) -> Estimate {
+        Estimate {
+            usd: self.usd + other.usd,
+            minimum: self.minimum || other.minimum,
+        }
+    }
+}
+
+impl Sum for Estimate {
+    fn sum<I: Iterator<Item = Estimate>>(estimates: I) -> Estimate {
+        estimates.fold(Estimate::default(), Add::add)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CHECKED: Date = Date::new(2026, 12, 23).unwrap();
+
+    fn usd(written: &str) -> Usd {
+        written.parse().unwrap()
+    }
+
+    fn price(amount: &str, per: PriceUnit) -> Price {
+        Price::new(usd(amount), per, CHECKED)
+    }
+
+    fn made(size: Option<(u32, u32)>, seconds: Option<(i64, u32)>) -> Extent {
+        Extent {
+            frame_size: size.map(|(w, h)| Format::new(w, h).unwrap()),
+            duration: seconds.map(|(num, den)| Rational::new(num, den).unwrap()),
+        }
+    }
+
+    fn exactly(written: &str) -> Estimate {
+        Estimate::exactly(usd(written))
+    }
+
+    const AT_LEAST_NOTHING: Estimate = Estimate {
+        usd: Usd::ZERO,
+        minimum: true,
+    };
+
+    #[test]
+    fn a_price_per_job_is_the_same_whatever_is_made() {
+        let price = price("0.04", PriceUnit::Job);
+
+        for made in [
+            made(None, None),
+            made(Some((1920, 1080)), None),
+            made(Some((1920, 1080)), Some((8, 1))),
+        ] {
+            assert_eq!(price.estimate(&made, None), exactly("0.04"));
+        }
+    }
+
+    #[test]
+    fn a_price_per_output_second_goes_by_length_alone() {
+        let price = price("0.07", PriceUnit::OutputSecond);
+
+        let five = price.estimate(&made(Some((1920, 1080)), Some((5, 1))), None);
+        let half = price.estimate(&made(None, Some((1, 2))), None);
+
+        assert_eq!(five, exactly("0.35"));
+        assert_eq!(half, exactly("0.035"));
+        assert_eq!(
+            price.estimate(&made(Some((1920, 1080)), None), None),
+            AT_LEAST_NOTHING,
+            "of a length nobody knows"
+        );
+    }
+
+    #[test]
+    fn a_price_per_megapixel_goes_by_size_alone() {
+        let price = price("0.005", PriceUnit::Megapixel);
+
+        // 1.024 × 1.024 = 1.048576 megapixels.
+        let square = price.estimate(&made(Some((1024, 1024)), None), None);
+
+        assert_eq!(square, exactly("0.00524288"));
+        assert_eq!(
+            price.estimate(&made(None, Some((8, 1))), None),
+            AT_LEAST_NOTHING
+        );
+    }
+
+    #[test]
+    fn a_price_per_second_megapixel_goes_by_both() {
+        let price = price("0.02", PriceUnit::SecondMegapixel);
+
+        // 2.0736 megapixels for five seconds.
+        let video = price.estimate(&made(Some((1920, 1080)), Some((5, 1))), None);
+
+        assert_eq!(video, exactly("0.20736"));
+        for unknown in [
+            made(Some((1920, 1080)), None),
+            made(None, Some((5, 1))),
+            made(None, None),
+        ] {
+            assert_eq!(price.estimate(&unknown, None), AT_LEAST_NOTHING);
+        }
+    }
+
+    #[test]
+    fn a_resolution_in_the_table_has_its_own_price() {
+        let resolution = |short| Resolution::new(short).unwrap();
+        let price = Price {
+            by_resolution: vec![ResolutionPrice {
+                resolution: resolution(1080),
+                amount: usd("0.15"),
+            }],
+            ..price("0.10", PriceUnit::OutputSecond)
+        };
+        let eight = made(None, Some((8, 1)));
+
+        assert_eq!(
+            price.estimate(&eight, Some(resolution(1080))),
+            exactly("1.20")
+        );
+        assert_eq!(
+            price.estimate(&eight, Some(resolution(720))),
+            exactly("0.80")
+        );
+        assert_eq!(price.estimate(&eight, None), exactly("0.80"));
+    }
+
+    #[test]
+    fn a_total_is_exact_and_a_minimum_if_any_part_is() {
+        let known = [exactly("0.10"), exactly("0.20")];
+        let unknown = Estimate {
+            usd: usd("0.30"),
+            minimum: true,
+        };
+
+        assert_eq!(known.into_iter().sum::<Estimate>(), exactly("0.30"));
+        let total: Estimate = known.into_iter().chain([unknown]).sum();
+        assert_eq!((total.usd, total.minimum), (usd("0.60"), true));
+        assert_eq!(std::iter::empty().sum::<Estimate>(), exactly("0"));
+    }
+}

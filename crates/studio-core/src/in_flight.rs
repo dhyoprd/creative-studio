@@ -142,6 +142,14 @@ impl InFlight {
         (ticket, Some(execution))
     }
 
+    /// Whether an execution of `key` is in flight that another Run would join.
+    pub(crate) fn holds(&self, key: &CacheKey) -> bool {
+        self.executions().get(key).is_some_and(|execution| {
+            let audience = execution.audience();
+            !audience.stopped && (audience.committed || audience.wanting().next().is_some())
+        })
+    }
+
     /// Stops listening.
     pub(crate) fn leave(&self, ticket: Ticket) {
         let mut executions = self.executions();
@@ -263,8 +271,27 @@ mod tests {
 
         cancelled.store(true, Ordering::SeqCst);
 
+        assert!(!in_flight.holds(&key()), "nobody would join it");
         assert!(!execution.commit_to_job());
         assert!(execution.is_cancelled());
+    }
+
+    #[test]
+    fn an_execution_is_held_until_it_lands_or_nobody_wants_it() {
+        let in_flight = InFlight::default();
+        assert!(!in_flight.holds(&key()));
+        let (cancelled, _heard, started) = join(&in_flight);
+        let execution = started.unwrap();
+        assert!(in_flight.holds(&key()));
+
+        // Its Job is seen through, even once the Run is cancelled.
+        assert!(execution.commit_to_job());
+        cancelled.store(true, Ordering::SeqCst);
+        assert!(in_flight.holds(&key()));
+
+        let blobs = BlobStore::new(std::path::PathBuf::new());
+        in_flight.land(key(), &execution, Err(ExecError::Cancelled), &blobs);
+        assert!(!in_flight.holds(&key()));
     }
 
     #[test]

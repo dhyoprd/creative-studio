@@ -22,7 +22,7 @@ use studio_core::{
 };
 
 use super::{ERROR, Edit, Outcome, node_type_buttons, port_color, position_of, type_title};
-use crate::compiled::{Compiled, dollars};
+use crate::compiled::{Compiled, estimated};
 use crate::runs::{NodeState, Tracked};
 use crate::selection::Selection;
 
@@ -516,10 +516,9 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
             ui.set_max_width(220.0);
             if let Some(endpoint) = compiled.endpoint_of(drawn.node) {
                 ui.label(&endpoint.id.0);
-                ui.label(
-                    RichText::new(dollars(endpoint.est_cost_usd))
-                        .text_style(egui::TextStyle::Monospace),
-                );
+            }
+            if let Some(cost) = compiled.cost_of(drawn.node) {
+                ui.label(RichText::new(estimated(cost)).text_style(egui::TextStyle::Monospace));
             }
             for error in compiled.errors_of(drawn.node) {
                 ui.colored_label(ERROR, error.to_string());

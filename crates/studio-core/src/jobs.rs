@@ -20,16 +20,19 @@ use crate::time::Rational;
 
 /// One serde variant per Capability. Adding a Capability adds a variant.
 ///
-/// The frame size a request gives is the shape its picture must have. A
-/// `resolution`, where there is one, says how finely an Endpoint that offers
-/// several is to render that shape; without one the frame size says that too.
+/// The frame size a request gives is the one its picture must have. Compile
+/// has already fitted it to the Endpoint: it is in one of the shapes the
+/// Endpoint makes ([`Limits::aspect_of`] says which), and its shorter side is
+/// the `resolution`, which is there if the Endpoint offers several.
+///
+/// [`Limits::aspect_of`]: crate::Limits::aspect_of
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "capability", rename_all = "snake_case")]
 pub enum JobRequest {
-    /// Video from a text prompt. The frame size and rate are the project's
-    /// primary Format and Edit Rate, which compile resolves into the Node's
-    /// params; they refine ADR-0019's shape additively. The camera joins
-    /// with Camera Paths (M4).
+    /// Video from a text prompt. The frame size follows the project's primary
+    /// Format and the rate is its Edit Rate, which compile resolves into the
+    /// Node's params; they refine ADR-0019's shape additively. The camera
+    /// joins with Camera Paths (M4).
     TextToVideo {
         prompt: String,
         /// Seconds.

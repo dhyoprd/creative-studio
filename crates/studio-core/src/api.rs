@@ -21,6 +21,7 @@ use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
 use crate::playback::{PlaybackSource, PlaybackStopReason};
 use crate::preview::FrameStreamId;
 use crate::providers::{Capability, EndpointDescriptor, EndpointId};
+use crate::reuse::Reuse;
 use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
@@ -302,8 +303,9 @@ pub enum Command {
         project: ProjectId,
     },
     /// Compiles a Shot's Node Graph into the Execution DAG a Run would
-    /// execute: each Node's routed Endpoint and the Run's estimated cost.
-    /// Runs nothing.
+    /// execute: each Node's routed Endpoint and cost, and the full cost. With
+    /// it comes what is cached or in flight, and so what a Run would newly
+    /// cost. Runs nothing.
     Compile {
         project: ProjectId,
         shot: ShotId,
@@ -504,7 +506,12 @@ pub enum Reply {
     },
     /// The Shot's Node Graph compiled.
     Compiled {
+        /// What a Run executes, with each Node's cost and warnings, and the
+        /// full cost.
         dag: ExecutionDag,
+        /// Which of its Nodes are cached or in flight now, and the new cost,
+        /// without them.
+        reuse: Reuse,
     },
     /// Every registered Node type, in id order.
     NodeTypes {

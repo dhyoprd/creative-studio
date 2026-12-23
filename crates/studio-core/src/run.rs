@@ -34,6 +34,7 @@ use crate::node_types::{NodeRegistry, NodeTypeDescriptor, PortDecl};
 use crate::pool::WorkerPool;
 use crate::preview::PreviewSink;
 use crate::providers::EndpointDescriptor;
+use crate::reuse::{Reuse, Standing};
 use crate::services::Services;
 use crate::writer::WriterClient;
 
@@ -125,11 +126,7 @@ impl Runner {
             .enumerate()
             .map(|(i, n)| (n.id, i))
             .collect();
-        let cache = Arc::new(NodeCache::new(
-            writer.memory().clone(),
-            self.services.cache_dir.clone(),
-            writer.blobs().clone(),
-        ));
+        let cache = Arc::new(node_cache(&self.services, &writer));
         let (outbox, inbox) = mpsc::channel();
         // Known before the client is, so it can cancel at once.
         let cancelled = self.live.add(run, project, outbox.clone());
@@ -162,6 +159,44 @@ impl Runner {
     pub(crate) fn cancel(&self, project: ProjectId, run: RunId) -> Result<(), Error> {
         self.live.cancel(project, run)
     }
+}
+
+/// The cache as the Runs of `writer`'s project see it.
+fn node_cache(services: &Services, writer: &WriterClient) -> NodeCache {
+    NodeCache::new(
+        writer.memory().clone(),
+        services.cache_dir.clone(),
+        writer.blobs().clone(),
+    )
+}
+
+/// Which results of `dag`, a Shot of `writer`'s project, a Run started now
+/// would find cached or join. Before the first Run there is no `runner`, and
+/// so nothing in flight.
+pub(crate) fn reuse(
+    dag: &ExecutionDag,
+    services: &Services,
+    writer: &WriterClient,
+    runner: Option<&Runner>,
+) -> Reuse {
+    let cache = node_cache(services, writer);
+    let is_cached = |node: &DagNode| {
+        let Some(descriptor) = services.node_types.get(&node.node_type) else {
+            return false;
+        };
+        let outputs = cache.peek(&node.key, descriptor.cost);
+        outputs.is_some_and(|outputs| unfilled_port(descriptor, &outputs).is_none())
+    };
+    Reuse::of(dag, |node| {
+        // In this order: a result is cached before it stops being in flight.
+        if runner.is_some_and(|runner| runner.in_flight.holds(&node.key)) {
+            Standing::InFlight
+        } else if is_cached(node) {
+            Standing::Cached
+        } else {
+            Standing::Missing
+        }
+    })
 }
 
 /// What a Run's coordinator is told.

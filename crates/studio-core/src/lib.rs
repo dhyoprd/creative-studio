@@ -6,12 +6,14 @@ mod blobs;
 mod bundle;
 mod cache;
 mod compile;
+mod date;
 mod edit;
 mod engine;
 mod error;
 mod events;
 mod exec;
 mod export;
+mod fitting;
 mod frame_subscriptions;
 mod frames;
 mod graph;
@@ -21,12 +23,15 @@ mod jobs;
 mod map_frames;
 mod media;
 mod model;
+mod money;
 mod node_types;
 mod playback;
 mod playbacks;
 mod pool;
 mod preview;
+mod pricing;
 mod providers;
+mod reuse;
 mod routing;
 mod run;
 mod seed;
@@ -41,9 +46,10 @@ mod writer;
 pub use asset::{Asset, AssetId};
 pub use blobs::BlobHash;
 pub use compile::{
-    CacheKey, CompileError, DagInput, DagNode, EDIT_RATE_PARAM, ExecutionDag, FRAME_SIZE_PARAM,
-    compile,
+    CacheKey, CompileError, CompileWarning, DURATION_PARAM, DagInput, DagNode, EDIT_RATE_PARAM,
+    ExecutionDag, FRAME_SIZE_PARAM, RESOLUTION_PARAM, compile,
 };
+pub use date::Date;
 pub use engine::Engine;
 pub use error::Error;
 pub use exec::{ExecCtx, ExecError, Executor, JobNode, MediaRef, Value, Values};
@@ -51,6 +57,7 @@ pub use export::{
     ExportCodec, ExportControl, ExportError, ExportId, ExportPlan, ExportRecord, ExportSettings,
     PlannedClip, SessionHost,
 };
+pub use fitting::{Aspect, Durations, Fitted, LimitUnmet, Limits, ResolutionChoice, Wishes};
 pub use frames::{
     DEFAULT_JPEG_QUALITY, EncodedFrame, FRAME_FORMAT_VERSION, FRAME_HEADER_LEN, FrameError,
     FrameOptions, FramePublisher, FrameRecvError, FrameSubscription, FrameSubscriptionHost,
@@ -69,6 +76,7 @@ pub use media::{
     VideoCodec, VideoEncoding, VideoSpec, YuvMatrix,
 };
 pub use model::{EditRate, Format, Project, ProjectId, Resolution, Revision};
+pub use money::Usd;
 pub use node_types::{
     CostClass, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType,
 };
@@ -77,10 +85,12 @@ pub use playback::{
     PlaybackSource, PlaybackStopReason,
 };
 pub use preview::{FrameStreamId, PreviewSink};
+pub use pricing::{Estimate, Extent, Price, PriceUnit, ResolutionPrice};
 pub use providers::{
-    Capability, EndpointDescriptor, EndpointId, ModelId, Provider, ProviderError, ProviderFuture,
-    ProviderId, ProviderRegistry,
+    Capability, EndpointDescriptor, EndpointId, ModelId, OutputRights, Provider, ProviderError,
+    ProviderFuture, ProviderId, ProviderRegistry, Quote, Retirement, UsageTerms,
 };
+pub use reuse::Reuse;
 pub use routing::{RoutingError, RoutingPolicy, route};
 pub use run::{NodeHarness, RunId, Workers};
 pub use services::Services;
