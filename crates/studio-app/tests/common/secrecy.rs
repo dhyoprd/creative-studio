@@ -1,10 +1,13 @@
 //! Test Provider Keys, and the search for them in everything the engine says
 //! and writes (ADR-0034).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use studio_core::api::{Command, Reply, Request};
-use studio_core::{EditRate, Format, ProviderId, ProviderKey};
+use studio_core::api::{Command, Event, Reply, Request};
+use studio_core::{
+    EditRate, Format, NodeTypeId, ParamValue, PortRef, ProviderId, ProviderKey, Rational,
+};
 
 use super::files_under;
 use super::studio::Studio;
@@ -51,7 +54,8 @@ pub fn assert_no_file_leaks(dir: &Path, except: Option<&Path>) {
 }
 
 /// Uses the engine while keys are set, replaced, cleared and refused, with a
-/// project open meanwhile. Returns every reply, error and event.
+/// project open meanwhile that runs one Job. Returns every reply, error and
+/// event.
 pub fn use_with_keys(studio: &mut dyn Studio, bundles: &Path) -> String {
     let mut heard = String::new();
     let mut tell = |studio: &mut dyn Studio, command: Command| {
@@ -73,7 +77,7 @@ pub fn use_with_keys(studio: &mut dyn Studio, bundles: &Path) -> String {
             name: "secrecy".to_owned(),
             script: "Open on a lighthouse.".to_owned(),
             edit_rate: EditRate::new(24, 1).unwrap(),
-            primary_format: Format::new(1080, 1920).unwrap(),
+            primary_format: Format::new(128, 96).unwrap(),
         },
     );
     let Ok(Reply::Opened { project, .. }) = created else {
@@ -92,14 +96,76 @@ pub fn use_with_keys(studio: &mut dyn Studio, bundles: &Path) -> String {
         Command::Snapshot { project },
         clear("fal"),
         set("fal", KEY),
-        Command::CloseProject { project },
     ] {
         tell(studio, command).unwrap();
     }
     tell(studio, set("test", KEY)).unwrap_err();
-    for _ in 0..2 {
-        heard.push_str(&format!("{:?}\n", studio.next_event()));
+    let created = tell(
+        studio,
+        Command::CreateShot {
+            project,
+            name: "Lighthouse".to_owned(),
+            scene: None,
+            index: None,
+        },
+    );
+    let Ok(Reply::ShotCreated { shot, .. }) = created else {
+        panic!("expected ShotCreated, got {created:?}");
+    };
+    let mut add = |node_type: &str, name: &str, value| {
+        let added = tell(
+            studio,
+            Command::AddNode {
+                project,
+                shot,
+                node_type: NodeTypeId::new(node_type),
+                params: BTreeMap::from([(name.to_owned(), value)]),
+            },
+        );
+        let Ok(Reply::NodeAdded { node, .. }) = added else {
+            panic!("expected NodeAdded, got {added:?}");
+        };
+        node
+    };
+    let half_second = ParamValue::Rational(Rational::new(1, 2).unwrap());
+    let prompt = add("prompt", "text", ParamValue::Text("A lighthouse".into()));
+    let video = add("text_to_video", "duration", half_second);
+    for command in [
+        Command::Connect {
+            project,
+            shot,
+            from: PortRef::new(prompt, "text"),
+            to: PortRef::new(video, "prompt"),
+        },
+        Command::SetOutputNode {
+            project,
+            shot,
+            node: video,
+            output: true,
+        },
+        Command::Run {
+            project,
+            shot,
+            targets: None,
+        },
+    ] {
+        tell(studio, command).unwrap();
     }
+    let mut events = Vec::new();
+    while !matches!(events.last(), Some(Event::RunFinished { .. })) {
+        events.push(studio.next_event());
+    }
+    let listed = tell(studio, Command::ListJobs { project }).unwrap();
+    assert!(
+        matches!(&listed, Reply::Jobs { jobs, .. } if jobs.len() == 1),
+        "the ledger holds the Job: {listed:?}"
+    );
+    tell(studio, Command::CloseProject { project }).unwrap();
+    assert!(
+        events.iter().any(|e| matches!(e, Event::JobUpdated { .. })),
+        "{events:?}"
+    );
+    heard.push_str(&format!("{events:?}\n"));
     for _ in 0..5 {
         heard.push_str(&format!("{:?}\n", studio.next_engine_event()));
     }
