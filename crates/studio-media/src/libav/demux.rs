@@ -1,4 +1,4 @@
-//! Demuxing: opening a container and reading its video stream's packets.
+//! Demuxing: opening a container and reading one of its streams' packets.
 
 use std::ffi::CString;
 use std::path::Path;
@@ -9,7 +9,8 @@ use studio_core::{MediaError, Rational};
 
 use super::{error_text, owned};
 
-/// An open container, reading the packets of its best video stream.
+/// An open container, reading the packets of its best video stream, or for
+/// [`Input::open_audio`] its best audio stream.
 pub(crate) struct Input {
     ctx: *mut sys::AVFormatContext,
     stream: i32,
@@ -24,7 +25,35 @@ impl Input {
     /// Opens `file` and picks its video stream. Anything libav can't open,
     /// or that has no video stream, is unsupported.
     pub(crate) fn open(file: &Path) -> Result<Input, MediaError> {
-        let unsupported = |reason: String| MediaError::Unsupported { reason };
+        let mut input = Input::container(file)?;
+        input.stream = input
+            .best_stream(sys::AVMediaType::AVMEDIA_TYPE_VIDEO)
+            .ok_or_else(|| unsupported("it has no video stream".to_owned()))?;
+        if is_cover_art(input.av_stream()) {
+            return Err(unsupported(
+                "its only picture is cover art on an audio file".to_owned(),
+            ));
+        }
+        Ok(input)
+    }
+
+    /// Opens `file` and picks its audio stream, or gives `None` if it has
+    /// none or holds a picture besides cover art. Anything libav can't open
+    /// is unsupported.
+    pub(crate) fn open_audio(file: &Path) -> Result<Option<Input>, MediaError> {
+        let mut input = Input::container(file)?;
+        if input.has_picture() {
+            return Ok(None);
+        }
+        let Some(stream) = input.best_stream(sys::AVMediaType::AVMEDIA_TYPE_AUDIO) else {
+            return Ok(None);
+        };
+        input.stream = stream;
+        Ok(Some(input))
+    }
+
+    /// Opens `file` with no stream picked yet.
+    fn container(file: &Path) -> Result<Input, MediaError> {
         let path = c_path(file).ok_or_else(|| MediaError::Unreadable {
             reason: "libav can't take its path".to_owned(),
         })?;
@@ -37,33 +66,35 @@ impl Input {
         if opened < 0 {
             return Err(unsupported(error_text(opened)));
         }
-        let mut input = Input { ctx, stream: -1 };
+        let input = Input { ctx, stream: -1 };
         // SAFETY: `ctx` is an open format context.
         let found = unsafe { sys::avformat_find_stream_info(ctx, ptr::null_mut()) };
         if found < 0 {
             return Err(unsupported(error_text(found)));
         }
-        // SAFETY: as above; no decoder is requested back.
-        let stream = unsafe {
-            sys::av_find_best_stream(
-                ctx,
-                sys::AVMediaType::AVMEDIA_TYPE_VIDEO,
-                -1,
-                -1,
-                ptr::null_mut(),
-                0,
-            )
-        };
-        if stream < 0 {
-            return Err(unsupported("it has no video stream".to_owned()));
-        }
-        input.stream = stream;
-        if input.av_stream().disposition & sys::AV_DISPOSITION_ATTACHED_PIC != 0 {
-            return Err(unsupported(
-                "its only picture is cover art on an audio file".to_owned(),
-            ));
-        }
         Ok(input)
+    }
+
+    /// The index of the stream libav thinks best of those of `kind`.
+    fn best_stream(&self, kind: sys::AVMediaType) -> Option<i32> {
+        // SAFETY: `ctx` is an open format context; no decoder is requested
+        // back.
+        let stream =
+            unsafe { sys::av_find_best_stream(self.ctx, kind, -1, -1, ptr::null_mut(), 0) };
+        (stream >= 0).then_some(stream)
+    }
+
+    /// Whether any stream is video other than cover art.
+    fn has_picture(&self) -> bool {
+        (0..self.stream_count() as usize).any(|index| {
+            // SAFETY: `index` is below the context's stream count, and
+            // `codecpar` is set for every stream of an open context.
+            let (stream, kind) = unsafe {
+                let stream = &**(*self.ctx).streams.add(index);
+                (stream, (*stream.codecpar).codec_type)
+            };
+            kind == sys::AVMediaType::AVMEDIA_TYPE_VIDEO && !is_cover_art(stream)
+        })
     }
 
     /// How many streams of every kind the container holds.
@@ -78,7 +109,7 @@ impl Input {
         unsafe { &**(*self.ctx).streams.add(self.stream as usize) }
     }
 
-    /// The video stream's time base: the unit of its packet timestamps.
+    /// The stream's time base: the unit of its packet timestamps.
     pub(crate) fn time_base(&self) -> Rational {
         rational(self.av_stream().time_base).unwrap_or(Rational::ZERO)
     }
@@ -106,7 +137,7 @@ impl Input {
         unsafe { owned(sys::avcodec_get_name((*self.av_stream().codecpar).codec_id)) }
     }
 
-    /// Reads the next packet of the video stream into `packet`, skipping
+    /// Reads the next packet of the stream into `packet`, skipping
     /// other streams. `false` at the end of the file.
     pub(crate) fn read(&mut self, packet: &mut Packet) -> Result<bool, MediaError> {
         loop {
@@ -159,6 +190,15 @@ impl Drop for Input {
         // SAFETY: `ctx` was opened by avformat_open_input and is closed once.
         unsafe { sys::avformat_close_input(&mut self.ctx) };
     }
+}
+
+fn unsupported(reason: String) -> MediaError {
+    MediaError::Unsupported { reason }
+}
+
+/// Whether a video stream is a picture attached to a file, not its content.
+fn is_cover_art(stream: &sys::AVStream) -> bool {
+    stream.disposition & sys::AV_DISPOSITION_ATTACHED_PIC != 0
 }
 
 /// A path as libav takes it: the raw bytes on Unix, UTF-8 on Windows,

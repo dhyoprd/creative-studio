@@ -107,6 +107,22 @@ fn it_lists_a_still_with_its_kind_and_size_but_no_duration_or_frame_rate() {
 }
 
 #[test]
+fn it_lists_audio_with_its_kind_duration_sample_rate_and_channels() {
+    let mut ui = UiHarness::open();
+    open_project(&mut ui, |root, project| {
+        import(root, project, "tone-cover.mp3");
+    });
+
+    assert!(ui.has("tone-cover.mp3"));
+    assert!(ui.has("Audio"));
+    assert!(ui.has("0.25 s"));
+    assert!(ui.has("44.1 kHz"));
+    assert!(ui.has("Stereo"));
+    assert!(!ui.mentions(" × "), "sound has no size");
+    assert!(!ui.mentions(" fps"));
+}
+
+#[test]
 fn it_lists_every_asset() {
     let mut ui = UiHarness::open();
     open_project(&mut ui, |root, project| {
@@ -171,7 +187,7 @@ fn an_unsupported_file_shows_its_typed_error_and_creates_no_asset() {
     assert!(assets(&ui).is_empty());
     assert_eq!(ui.engine_project().1.revision, before);
     ui.wait_until("the unsupported media notice", |ui| {
-        ui.mentions("not a supported image or video")
+        ui.mentions("not a supported image, video or audio file")
     });
 }
 

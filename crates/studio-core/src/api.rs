@@ -214,7 +214,7 @@ pub enum Command {
         shot: ShotId,
         nodes: Vec<NodeEditorUpdate>,
     },
-    /// Imports the image or video file at `path`, a path on the engine's
+    /// Imports the image, video or audio file at `path`, a path on the engine's
     /// machine, as an Asset. Its bytes are copied byte-exact into the
     /// bundle, and an Asset holding the same bytes as another shares its
     /// blob (ADR-0007, ADR-0015).
@@ -235,7 +235,8 @@ pub enum Command {
     },
     /// Places a Shot or an imported Asset on a Track as a Clip, showing it
     /// from `in_point` to `out_point` from `start` on the Timeline. Clips on
-    /// one Track can't overlap.
+    /// one Track can't overlap. An audio Asset, or a Take that holds only
+    /// audio, is refused for now.
     PlaceClip {
         project: ProjectId,
         track: TrackId,
@@ -266,7 +267,8 @@ pub enum Command {
         clip: ClipId,
     },
     /// Pins a Shot's Clip to one of the Shot's Takes, or without a `take`
-    /// lets it follow the selected Take again.
+    /// lets it follow the selected Take again. A Take that holds only audio
+    /// is refused for now.
     PinClip {
         project: ProjectId,
         clip: ClipId,
@@ -277,7 +279,8 @@ pub enum Command {
     /// every Shot in a Scene that has one and no Clip on the Timeline, in
     /// Storyboard order, end to end after the last Clip of `track`, or
     /// without one of the first video Track, which is added if there is
-    /// none. A still Take is placed for five seconds. It is one mutation and
+    /// none. A still Take is placed for five seconds, and one that holds only
+    /// audio is skipped for now. It is one mutation and
     /// one undo step; with nothing to place it changes nothing, and the
     /// revision stays.
     SeedTimeline {
@@ -370,7 +373,8 @@ pub enum Command {
     // project, and bump no revision.
     /// Plays a Shot's Take or an Asset on a new stream. Frames follow as
     /// `playback_position` events, ending with `playback_stopped`. It bumps
-    /// no revision.
+    /// no revision. A Take holding picture and sound plays its picture; only
+    /// audio is refused for now.
     StartPlayback {
         project: ProjectId,
         source: PlaybackSource,
@@ -496,8 +500,13 @@ pub enum Reply {
         revision: Revision,
         /// The Clips it placed, in Storyboard order.
         placed: Vec<ClipId>,
-        /// The Shots it would have placed but that have no Take.
+        /// The Shots it would have placed but couldn't, in Storyboard order:
+        /// they have no Take, or are in `audio_only`.
         skipped: Vec<ShotId>,
+        /// Those of `skipped` whose selected Take holds only audio, which
+        /// can't be placed yet.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        audio_only: Vec<ShotId>,
     },
     /// `add_node` was applied; the project is now at `revision`.
     NodeAdded {

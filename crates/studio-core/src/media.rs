@@ -11,13 +11,26 @@ use serde::{Deserialize, Serialize};
 use crate::blobs::BlobHash;
 use crate::time::Rational;
 
-/// What kind of media an Asset holds. Audio, image sequences and 3D join
-/// with their milestones.
+/// What kind of media an Asset holds. Image sequences and 3D join with their
+/// milestones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MediaKind {
     Video,
     Image,
+    /// Sound with no picture. A video with a sound track is a video.
+    Audio,
+}
+
+impl MediaKind {
+    /// Whether media of this kind has a picture to show. Only what has one
+    /// can be played or placed on the Timeline until audio Tracks arrive.
+    pub fn has_picture(self) -> bool {
+        match self {
+            MediaKind::Video | MediaKind::Image => true,
+            MediaKind::Audio => false,
+        }
+    }
 }
 
 /// What a probe found in a media file: its kind and the facts every consumer
@@ -27,22 +40,25 @@ pub enum MediaKind {
 pub enum MediaSpec {
     Video(VideoSpec),
     Image(ImageSpec),
+    Audio(AudioSpec),
 }
 
 impl MediaSpec {
-    /// Video or image.
+    /// Video, image or audio.
     pub fn kind(&self) -> MediaKind {
         match self {
             MediaSpec::Video(_) => MediaKind::Video,
             MediaSpec::Image(_) => MediaKind::Image,
+            MediaSpec::Audio(_) => MediaKind::Audio,
         }
     }
 
-    /// The coded frame size in pixels.
-    pub fn size(&self) -> (u32, u32) {
+    /// The coded frame size in pixels, or `None` for audio, which has none.
+    pub fn size(&self) -> Option<(u32, u32)> {
         match self {
-            MediaSpec::Video(video) => (video.width, video.height),
-            MediaSpec::Image(image) => (image.width, image.height),
+            MediaSpec::Video(video) => Some((video.width, video.height)),
+            MediaSpec::Image(image) => Some((image.width, image.height)),
+            MediaSpec::Audio(_) => None,
         }
     }
 }
@@ -71,6 +87,18 @@ pub struct ImageSpec {
     pub height: u32,
     /// The format's short name, such as `png` or `jpeg`.
     pub codec: String,
+}
+
+/// Sound on its own, as it decodes. Cover art in the file doesn't count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AudioSpec {
+    /// The codec's short name, such as `mp3` or `pcm_s16le`.
+    pub codec: String,
+    /// Samples per second in each channel.
+    pub sample_rate: u32,
+    pub channels: u32,
+    /// How long it plays, in seconds, without any padding its encoder added.
+    pub duration: Rational,
 }
 
 /// The pixel layout a consumer asks a reader for (ADR-0015: the consumer
@@ -185,8 +213,8 @@ pub enum MediaError {
     /// The file can't be read at all: it is missing, a folder, or refused.
     #[error("cannot read it: {reason}")]
     Unreadable { reason: String },
-    /// The bytes are not an image or video this engine decodes.
-    #[error("it is not a supported image or video: {reason}")]
+    /// The bytes are not an image, video or audio file this engine decodes.
+    #[error("it is not a supported image, video or audio file: {reason}")]
     Unsupported { reason: String },
     /// The media opened but a frame could not be decoded.
     #[error("cannot decode it: {reason}")]
@@ -214,12 +242,13 @@ pub struct PlaybackStream {
 /// resolves an Asset's blob to the file a reader is given.
 pub trait MediaReader: Send + Sync {
     /// Reads enough of `file` to say what it is. Fails with
-    /// [`MediaError::Unsupported`] for anything that isn't an image or a
-    /// video, and [`MediaError::Unreadable`] if the file can't be read.
+    /// [`MediaError::Unsupported`] for anything that isn't an image, a video
+    /// or audio, and [`MediaError::Unreadable`] if the file can't be read.
     fn probe(&self, file: &Path) -> Result<MediaSpec, MediaError>;
 
     /// Opens `file` as a stream of Frames in the requested layout and size,
-    /// positioned at its first frame.
+    /// positioned at its first frame. Audio has no Frames, so it is
+    /// [`MediaError::Unsupported`] here.
     fn open(&self, file: &Path, request: FrameRequest) -> Result<Box<dyn FrameStream>, MediaError>;
 
     /// Opens `file` for playback of `blob`, preferring a ready proxy when
@@ -333,4 +362,33 @@ pub trait MediaSink: Send {
 
     /// Encodes whatever is buffered and closes the file.
     fn finish(self: Box<Self>) -> Result<(), MediaError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bundles store an Asset's spec as this JSON, so a project made before
+    /// audio joined must still read, and write back the same.
+    #[test]
+    fn specs_stored_before_audio_joined_read_unchanged() {
+        for (stored, kind) in [
+            (
+                r#"{"kind":"video","codec":"vp9","width":128,"height":96,"frame_rate":{"num":24,"den":1},"duration":{"num":1,"den":1},"frames":24}"#,
+                MediaKind::Video,
+            ),
+            (
+                r#"{"kind":"image","width":64,"height":48,"codec":"png"}"#,
+                MediaKind::Image,
+            ),
+        ] {
+            let spec: MediaSpec = serde_json::from_str(stored).unwrap();
+
+            assert_eq!(spec.kind(), kind);
+            assert_eq!(
+                serde_json::to_value(&spec).unwrap(),
+                serde_json::from_str::<serde_json::Value>(stored).unwrap()
+            );
+        }
+    }
 }

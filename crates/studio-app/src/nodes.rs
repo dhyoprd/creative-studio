@@ -67,7 +67,8 @@ fn asset_source() -> NodeTypeDescriptor {
         id: NodeTypeId::new(ASSET_SOURCE),
         version: NodeVersion::Native(1),
         inputs: Vec::new(),
-        // An image or a video, as the Asset is.
+        // An image or a video, as the Asset is. Compile types it as audio
+        // when the Asset is.
         outputs: vec![PortDecl::new("media", PortType::Frames)],
         // Compile reports a Node whose Asset is still unset.
         params: BTreeMap::from([("asset".to_owned(), ParamValue::Asset(AssetId::UNSET))]),

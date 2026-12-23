@@ -1,5 +1,5 @@
-//! `studio-media`'s [`MediaReader`]: stills through `image`, video through
-//! libav (ADR-0015), and half-size MJPEG proxies for playback.
+//! `studio-media`'s [`MediaReader`]: stills through `image`, video and audio
+//! through libav (ADR-0015), and half-size MJPEG proxies for playback.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use studio_core::{
     PlaybackStream, Rational, YuvMatrix,
 };
 
+use crate::audio;
 use crate::libav::{self, Input, MjpegEncoder};
 use crate::proxy::{self, ProxyWriter};
 use crate::still::{Still, StillStream};
@@ -25,7 +26,7 @@ pub enum Decoding {
     Software,
 }
 
-/// Probes and decodes image and video files.
+/// Probes image, video and audio files, and decodes the first two.
 #[derive(Debug, Clone)]
 pub struct Reader {
     decoding: Decoding,
@@ -86,8 +87,9 @@ impl Reader {
 }
 
 impl MediaReader for Reader {
-    /// Decodes a still in full, or a video's first frame after indexing all
-    /// of its frames, so that whatever probes as supported also decodes.
+    /// Decodes a still or audio in full, or a video's first frame after
+    /// indexing all of its frames, so that whatever probes as supported also
+    /// decodes.
     fn probe(&self, file: &Path) -> Result<MediaSpec, MediaError> {
         readable(file)?;
         if let Some(spec) = proxy::probe(file)? {
@@ -165,6 +167,9 @@ impl MediaReader for Reader {
 fn probe_original(file: &Path, decoding: Decoding) -> Result<MediaSpec, MediaError> {
     if let Some(still) = Still::decode(file)? {
         return Ok(still.spec().clone());
+    }
+    if let Some(audio) = audio::probe(file, decoding)? {
+        return Ok(MediaSpec::Audio(audio));
     }
     let mut video = VideoStream::open(file, FrameRequest::new(PixelFormat::Nv12), decoding)?;
     match video.next_frame() {
@@ -296,7 +301,7 @@ fn build_proxy(
     readable(source)?;
     let spec = match probe_original(source, decoding)? {
         MediaSpec::Video(spec) => spec,
-        MediaSpec::Image(_) => {
+        MediaSpec::Image(_) | MediaSpec::Audio(_) => {
             cache.mark_non_video(*blob);
             return Ok(());
         }

@@ -16,7 +16,7 @@ use std::sync::Once;
 use ffmpeg_sys_next as sys;
 use studio_core::MediaError;
 
-pub(crate) use decode::{Decoder, RawFrame, Received};
+pub(crate) use decode::{Decoder, RawFrame, Received, Sound};
 pub(crate) use demux::{Input, Packet};
 pub(crate) use encode::Encoder;
 pub(crate) use mjpeg::MjpegEncoder;
