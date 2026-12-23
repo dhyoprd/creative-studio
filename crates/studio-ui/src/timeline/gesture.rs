@@ -24,6 +24,9 @@ pub(super) struct Drag {
     pub(super) grip: Grip,
     /// The Timeline time, in seconds, under the pointer when it took hold.
     pub(super) grabbed: f64,
+    /// Where the playhead was then. Taking hold of a Clip can start playback,
+    /// and a drag must not catch on a playhead that runs on under it.
+    pub(super) playhead: Rational,
 }
 
 /// The Clip as letting go would leave it.

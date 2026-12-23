@@ -60,6 +60,8 @@ struct Stream {
     canvas: wgpu::TextureView,
     /// Held while drawing, so one stream's Frames show in order.
     shown: Mutex<Option<Shown>>,
+    /// When it was last drawn on, in the registry's count of draws.
+    drawn: AtomicU64,
 }
 
 #[derive(Clone, Copy)]
@@ -81,6 +83,7 @@ struct ToShow<'a> {
 /// Every stream's ring of display textures.
 pub struct TextureRegistry {
     next: AtomicU64,
+    draws: AtomicU64,
     streams: Mutex<BTreeMap<FrameStreamId, Arc<Stream>>>,
     repaint: Mutex<Option<Repaint>>,
     watchers: Mutex<BTreeMap<u64, (FrameStreamId, Watcher)>>,
@@ -90,12 +93,14 @@ pub struct TextureRegistry {
 
 impl TextureRegistry {
     /// The most streams the registry keeps; opening a ring beyond it lets
-    /// the oldest stream go, so previews don't pile up on the GPU.
+    /// the longest idle stream go, so previews don't pile up on the GPU and
+    /// one still being shown on stays.
     pub const MAX_STREAMS: usize = 32;
 
     pub fn new() -> TextureRegistry {
         TextureRegistry {
             next: AtomicU64::new(0),
+            draws: AtomicU64::new(0),
             streams: Mutex::default(),
             repaint: Mutex::default(),
             watchers: Mutex::default(),
@@ -288,7 +293,9 @@ impl TextureRegistry {
         size: (u32, u32),
     ) -> Result<Arc<Stream>, RenderError> {
         let mut streams = lock(&self.streams);
+        let draw = self.draws.fetch_add(1, Ordering::Relaxed);
         if let Some(stream) = streams.get(&id) {
+            stream.drawn.store(draw, Ordering::Relaxed);
             return Ok(stream.clone());
         }
         let (width, height) = size;
@@ -300,10 +307,16 @@ impl TextureRegistry {
             },
             canvas: canvas_texture(gpu, width, height),
             shown: Mutex::new(None),
+            drawn: AtomicU64::new(draw),
         });
         streams.insert(id, stream.clone());
         while streams.len() > Self::MAX_STREAMS {
-            streams.pop_first();
+            let idle = streams
+                .iter()
+                .min_by_key(|(_, stream)| stream.drawn.load(Ordering::Relaxed))
+                .map(|(&id, _)| id);
+            let Some(idle) = idle else { break };
+            streams.remove(&idle);
         }
         Ok(stream)
     }

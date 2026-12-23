@@ -448,6 +448,7 @@ impl TimelinePanel {
                 clip: clip.id,
                 grip: grip_at(press.x),
                 grabbed: scale.at(press.x),
+                playhead: self.playhead,
             });
         }
         if let Some(pointer) = response.hover_pos() {
@@ -493,7 +494,11 @@ impl TimelinePanel {
             .iter()
             .find(|lane| lane.area.y_range().contains(at.y))
             .map(|lane| lane.track);
-        let planned = drag.plan(project, self.pointer(scale, at.x, lane));
+        let pointer = Pointer {
+            playhead: drag.playhead,
+            ..self.pointer(scale, at.x, lane)
+        };
+        let planned = drag.plan(project, pointer);
         if released {
             self.drag = None;
             out.edits

@@ -75,6 +75,9 @@ pub(crate) struct PlaybackUi {
     pending: VecDeque<PendingStart>,
     /// The stream of the running session, once the engine has named it.
     stream: Option<FrameStreamId>,
+    /// The stream of the target's last session, once that is over. Its last
+    /// frame stays on screen until something newer shows.
+    over: Option<FrameStreamId>,
     /// Whether the running session is paused.
     paused: bool,
     /// Where the session last said it was, or where it was asked to go.
@@ -97,6 +100,7 @@ impl PlaybackUi {
             target: None,
             pending: VecDeque::new(),
             stream: None,
+            over: None,
             paused: false,
             position: Rational::ZERO,
             pending_step: None,
@@ -108,6 +112,15 @@ impl PlaybackUi {
     /// The stream of the running playback, if one is running.
     pub(crate) fn stream(&self) -> Option<FrameStreamId> {
         self.stream
+    }
+
+    /// The stream still holding the last frame of a playback that is over,
+    /// if none is running.
+    pub(crate) fn over(&self) -> Option<FrameStreamId> {
+        match self.stream {
+            Some(_) => None,
+            None => self.over,
+        }
     }
 
     /// Whether the viewport has a playback target to control, running or
@@ -161,6 +174,7 @@ impl PlaybackUi {
             });
         }
         self.target = desired;
+        self.over = None;
         self.paused = false;
         self.position = Rational::ZERO;
         self.pending_step = None;
@@ -190,6 +204,7 @@ impl PlaybackUi {
             _ => None,
         };
         self.target = None;
+        self.over = None;
         self.paused = false;
         self.position = Rational::ZERO;
         self.pending_step = None;
@@ -402,8 +417,9 @@ impl PlaybackUi {
     }
 
     /// What `key` asks of the running playback. When a stopped playback
-    /// still has a target, Space plays again from where it is and the other
-    /// keys start paused where they seek.
+    /// still has a target, Space plays again from where it is, or from the
+    /// start if that is the end, and the other keys start paused where they
+    /// seek.
     pub(crate) fn key(&mut self, project: &Project, key: PlaybackKey) -> Vec<Command> {
         let Some(target) = self.target else {
             return Vec::new();
@@ -413,7 +429,17 @@ impl PlaybackUi {
                 return Vec::new();
             }
             let (time, paused) = match key {
-                PlaybackKey::Toggle => (self.position, false),
+                PlaybackKey::Toggle => {
+                    // One that played to its end plays again from the start.
+                    let at_end =
+                        last_frame(project, target).is_some_and(|last| self.position >= last);
+                    let from = if at_end {
+                        Rational::ZERO
+                    } else {
+                        self.position
+                    };
+                    (from, false)
+                }
                 PlaybackKey::Step(steps) => {
                     let Some(time) = stepped(project, target, self.position, steps) else {
                         return Vec::new();
@@ -520,7 +546,7 @@ impl PlaybackUi {
     }
 
     fn clear_active(&mut self) {
-        self.stream = None;
+        self.over = self.stream.take();
         self.paused = false;
         self.pending_step = None;
         self.pending_scrubs = 0;

@@ -701,6 +701,34 @@ mod proxies {
         })
     }
 
+    /// Proxies are built beside playback, so they mustn't take the machine
+    /// from it however many are wanted.
+    #[test]
+    fn proxies_are_built_one_at_a_time() {
+        let cache = tempfile::tempdir().unwrap();
+        let reader = cached_reader(cache.path());
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/counter-vp9.webm");
+        let blobs: Vec<_> = (0u8..12).map(|index| BlobHash::of(&[index])).collect();
+        for blob in &blobs {
+            reader.playback_missed_deadline(&source, blob);
+        }
+
+        // A proxy is written beside its place and moved there once complete.
+        let deadline = Instant::now() + PROXY_TIMEOUT;
+        let mut most = 0;
+        while !blobs.iter().all(|blob| reader.proxy_ready(blob)) {
+            assert!(Instant::now() < deadline, "the proxies were never built");
+            let unfinished = std::fs::read_dir(cache.path().join("proxies"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|entry| entry.path().extension().is_some_and(|e| e == "tmp"))
+                .count();
+            most = most.max(unfinished);
+        }
+        assert!(most <= 1, "{most} proxies were being built at once");
+    }
+
     #[test]
     fn playback_missed_deadline_builds_a_half_size_proxy_with_exact_pts() {
         for counter in COUNTERS {

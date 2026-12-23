@@ -2,8 +2,10 @@
 //! Clips of a [`PlaybackPlan`] and presents frames to a [`PlaybackSink`] as a
 //! [`PlaybackClock`] says they are due.
 
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
+mod deadlines;
+mod readers;
+
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -11,14 +13,18 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use studio_core::{
-    FrameRequest, FrameStream, FrameStreamId, MediaReader, PixelFormat, PlaybackError,
-    PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink, PlaybackStopReason, Rational,
-    TimeRange,
+    FrameStreamId, MediaReader, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession,
+    PlaybackSink, PlaybackStopReason, Rational, TimeRange,
 };
+
+use self::deadlines::Deadlines;
+use self::readers::Readers;
 
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
 const ACK_POLL: Duration = Duration::from_millis(5);
+/// How many seconds ahead of the playhead media is made ready.
+const LOOK_AHEAD: i64 = 1;
 
 /// The time source playback follows and waits on.
 pub trait PlaybackClock: Send + Sync {
@@ -209,13 +215,14 @@ pub fn start_playback(
         plan,
         grid,
         stream,
+        readers: Readers::new(reader.clone()),
         reader,
+        deadlines: Deadlines::default(),
         sink,
         clock: Arc::clone(&clock),
         observer,
         shared: Arc::clone(&shared),
         controls,
-        readers: BTreeMap::new(),
         paused: true,
         playhead,
         anchor_playhead: playhead,
@@ -223,8 +230,8 @@ pub fn start_playback(
         pass: 0,
         next_k: 0,
         dropped: 0,
-        presented: false,
-        last_position_clock: None,
+        presented: None,
+        last_position: None,
         terminated: false,
     };
     let thread = std::thread::Builder::new()
@@ -439,6 +446,12 @@ impl Grid {
         floor_rational(scaled)?.checked_add(1).ok_or_else(overflow)
     }
 
+    /// The first grid index at or after `time`, or 0 before the window.
+    fn first_index_from(&self, time: Rational) -> Result<u64, PlaybackError> {
+        let rel = rat_sub(time, self.window.start)?;
+        ceil_rational(rat_mul(rel, self.frame_rate)?)
+    }
+
     /// When frame `index` starts showing, in source time.
     fn time_of(&self, index: u64) -> Result<Rational, PlaybackError> {
         rat_add(self.window.start, rat_mul_count(self.interval, index)?)
@@ -481,22 +494,18 @@ impl Grid {
     }
 }
 
-struct OpenClip {
-    stream: Box<dyn FrameStream>,
-    proxy: bool,
-}
-
 struct Worker {
     plan: PlaybackPlan,
     grid: Grid,
     stream: FrameStreamId,
     reader: Arc<dyn MediaReader>,
+    readers: Readers,
+    deadlines: Deadlines,
     sink: Arc<dyn PlaybackSink>,
     clock: Arc<dyn PlaybackClock>,
     observer: Arc<dyn PlaybackObserver>,
     shared: Arc<Shared>,
     controls: Receiver<Control>,
-    readers: BTreeMap<usize, OpenClip>,
     paused: bool,
     playhead: Rational,
     anchor_playhead: Rational,
@@ -504,8 +513,10 @@ struct Worker {
     pass: u64,
     next_k: u64,
     dropped: u64,
-    presented: bool,
-    last_position_clock: Option<Duration>,
+    /// The pts of the frame on screen, once there is one.
+    presented: Option<Rational>,
+    /// The last position reported, and when.
+    last_position: Option<(Rational, Duration)>,
     terminated: bool,
 }
 
@@ -531,6 +542,7 @@ impl Worker {
                 }
                 continue;
             }
+            self.look_ahead();
             let next_ext = match self.grid.next_event_ext(self.pass, self.next_k) {
                 Ok(ext) => ext,
                 Err(error) => {
@@ -629,6 +641,13 @@ impl Worker {
         }
         self.terminated = true;
         self.shared.terminated.store(true, Ordering::SeqCst);
+        // Positions are throttled, so say where it really ended.
+        if reason == PlaybackStopReason::Ended
+            && let Some(pts) = self.presented
+            && self.last_position.is_none_or(|(last, _)| last != pts)
+        {
+            self.report_position(pts, self.clock.now());
+        }
         self.observer.stopped(self.stream, reason, self.dropped);
     }
 
@@ -659,7 +678,7 @@ impl Worker {
         }
         let target = self.grid.normalize(self.plan.looping, self.playhead)?;
         let next_k = self.grid.next_index_after(target)?;
-        if !self.presented {
+        if self.presented.is_none() {
             self.present_at(target, target)?;
         }
         self.playhead = target;
@@ -697,7 +716,6 @@ impl Worker {
         if !plan.looping && current >= grid.window.end {
             self.plan = plan;
             self.grid = grid;
-            self.readers.clear();
             self.playhead = self.grid.window.end;
             return Ok(UpdateOutcome::Ended);
         }
@@ -705,7 +723,6 @@ impl Worker {
         let next_k = grid.next_index_after(target)?;
         self.plan = plan;
         self.grid = grid;
-        self.readers.clear();
         self.playhead = target;
         self.pass = 0;
         self.next_k = next_k;
@@ -764,7 +781,7 @@ impl Worker {
                     } else {
                         self.present_at(pts, pts)?;
                         self.next_k = k.saturating_add(1);
-                        self.missed_presentation(pts, pts)?;
+                        self.note_presentation(pts, pts)?;
                     }
                 }
                 return Ok(Advance::Ended);
@@ -783,7 +800,7 @@ impl Worker {
                 } else {
                     self.present_at(pts, pts)?;
                     self.next_k = k_due + 1;
-                    self.missed_presentation(pts, pts)?;
+                    self.note_presentation(pts, pts)?;
                 }
             }
             return Ok(Advance::Continue);
@@ -821,7 +838,7 @@ impl Worker {
                     self.missed_at(&[first, last, pts]);
                 } else {
                     let ext = self.grid.ext_time_of(pass, k_due)?;
-                    self.missed_presentation(ext, pts)?;
+                    self.note_presentation(ext, pts)?;
                 }
             } else {
                 self.next_k = 0;
@@ -846,37 +863,82 @@ impl Worker {
                     self.present_at(pts, pts)?;
                     self.next_k = k_due.checked_add(1).ok_or_else(overflow)?;
                     let ext = self.grid.ext_time_of(self.pass, k_due)?;
-                    self.missed_presentation(ext, pts)?;
+                    self.note_presentation(ext, pts)?;
                 }
             }
         }
         Ok(Advance::Continue)
     }
 
-    fn missed_deadline(&self, time: Rational) {
-        if let Some(index) = self.clip_at(time) {
-            let clip = &self.plan.clips[index];
-            self.reader.playback_missed_deadline(&clip.file, &clip.blob);
-        }
+    /// Makes the media of the coming cuts ready.
+    fn look_ahead(&mut self) {
+        // Cuts whose times can't be told are met when playback gets there.
+        let cuts = self.upcoming_cuts().unwrap_or_default();
+        let cuts: Vec<_> = cuts
+            .into_iter()
+            .map(|(index, at)| (&self.plan.clips[index], at))
+            .collect();
+        self.readers.look_ahead(&cuts, self.target());
     }
 
-    /// Notifies the reader of each Clip showing at any of `times`, once each.
-    /// A skipped interval credits the Clips at both its first skipped frame
-    /// and the presented frame; looping times are folded into the window by
-    /// [`Worker::clip_at`].
-    fn missed_at(&self, times: &[Rational]) {
-        for (position, &time) in times.iter().enumerate() {
-            let Some(index) = self.clip_at(time) else {
+    /// The next few cuts within [`LOOK_AHEAD`] seconds: the Clip each goes to and the
+    /// time in its media it starts at, soonest first. A loop starting over is
+    /// a cut, and one that carries on through the same media isn't.
+    fn upcoming_cuts(&self) -> Result<Vec<(usize, Rational)>, PlaybackError> {
+        let grid = &self.grid;
+        let steps = ceil_rational(rat_mul(Rational::whole(LOOK_AHEAD), grid.frame_rate)?)?;
+        let until = self.next_k.saturating_add(steps);
+        // What shows can change only where a Clip starts or ends.
+        let mut edges = BTreeSet::new();
+        for clip in &self.plan.clips {
+            edges.insert(grid.first_index_from(clip.start)?);
+            edges.insert(grid.first_index_from(clip.end)?);
+        }
+        let this_pass = (edges.iter().copied())
+            .filter(|&index| self.next_k <= index && index <= until.min(grid.last_index));
+        let next_pass = (self.plan.looping && until > grid.last_index).then(|| {
+            let left = until - grid.last_index - 1;
+            std::iter::once(0).chain(
+                (edges.iter().copied())
+                    .filter(move |&index| 0 < index && index <= left.min(grid.last_index)),
+            )
+        });
+
+        let mut cuts = Vec::new();
+        for index in this_pass.chain(next_pass.into_iter().flatten()) {
+            if cuts.len() == readers::AHEAD {
+                break;
+            }
+            let Some((clip, at)) = self.plan.showing(grid.time_of(index)?) else {
                 continue;
             };
-            if times[..position]
-                .iter()
-                .any(|&earlier| self.clip_at(earlier) == Some(index))
+            if index > 0
+                && let Some((before, was_at)) = self.plan.showing(grid.time_of(index - 1)?)
+                && self.plan.clips[before].blob == self.plan.clips[clip].blob
+                && rat_add(was_at, grid.interval)? == at
             {
                 continue;
             }
-            let clip = &self.plan.clips[index];
-            self.reader.playback_missed_deadline(&clip.file, &clip.blob);
+            cuts.push((clip, at));
+        }
+        Ok(cuts)
+    }
+
+    /// Notes a missed deadline for each media showing at any of `times`, once
+    /// each, and tells the reader of any that keeps missing them. A skipped
+    /// interval counts against the Clips at both its first skipped frame and
+    /// the presented frame; looping times are folded into the window by
+    /// [`Worker::clip_at`].
+    fn missed_at(&mut self, times: &[Rational]) {
+        let clips: BTreeSet<_> = times
+            .iter()
+            .filter_map(|&time| self.clip_at(time))
+            .collect();
+        let mut noted = BTreeSet::new();
+        for clip in clips.into_iter().map(|index| &self.plan.clips[index]) {
+            if noted.insert(clip.blob) && self.deadlines.missed(&clip.blob) {
+                self.reader.playback_missed_deadline(&clip.file, &clip.blob);
+            }
         }
     }
 
@@ -889,15 +951,27 @@ impl Worker {
         Some(index)
     }
 
-    /// Reports a missed deadline for the Clip at `pts` when presenting the
-    /// frame due at `ext_time` finished more than half a frame late.
-    fn missed_presentation(&self, ext_time: Rational, pts: Rational) -> Result<(), PlaybackError> {
+    /// Notes whether the Clip at `pts` met its deadline: it missed it when
+    /// presenting the frame due at `ext_time` finished more than half a frame
+    /// late.
+    fn note_presentation(
+        &mut self,
+        ext_time: Rational,
+        pts: Rational,
+    ) -> Result<(), PlaybackError> {
         let deadline = self.deadline_for(ext_time)?;
         let grace = rational_to_duration(self.grid.interval) / 2;
         if self.clock.now() > deadline.saturating_add(grace) {
-            self.missed_deadline(pts);
+            self.missed_at(&[pts]);
+        } else if let Some(index) = self.clip_at(pts) {
+            self.deadlines.met(&self.plan.clips[index].blob);
         }
         Ok(())
+    }
+
+    /// The size playback shows at, which media larger than needs a Proxy for.
+    fn target(&self) -> (u32, u32) {
+        (self.plan.format.width(), self.plan.format.height())
     }
 
     fn add_dropped(&mut self, count: u64) {
@@ -908,60 +982,30 @@ impl Worker {
         let layer = match self.plan.showing(time) {
             None => None,
             Some((index, media_time)) => {
-                let target = (self.plan.format.width(), self.plan.format.height());
-                let clip = self
-                    .plan
-                    .clips
-                    .get(index)
-                    .ok_or_else(|| failed("the playback plan names a missing Clip"))?;
-                let stream = match self.readers.entry(index) {
-                    Entry::Occupied(entry) => {
-                        let open = entry.into_mut();
-                        if !open.proxy && self.reader.proxy_ready(&clip.blob) {
-                            let request = FrameRequest::new(PixelFormat::Nv12);
-                            let reopened = self
-                                .reader
-                                .open_for_playback(&clip.file, &clip.blob, request, target)
-                                .map_err(|error| failed(error.to_string()))?;
-                            if reopened.proxy {
-                                open.stream = reopened.stream;
-                                open.proxy = true;
-                            }
-                        }
-                        open
-                    }
-                    Entry::Vacant(entry) => {
-                        let request = FrameRequest::new(PixelFormat::Nv12);
-                        let opened = self
-                            .reader
-                            .open_for_playback(&clip.file, &clip.blob, request, target)
-                            .map_err(|error| failed(error.to_string()))?;
-                        entry.insert(OpenClip {
-                            stream: opened.stream,
-                            proxy: opened.proxy,
-                        })
-                    }
-                };
-                stream
-                    .stream
-                    .frame_at(media_time)
+                let clip = &self.plan.clips[index];
+                self.readers
+                    .frame(clip, media_time, self.target())
                     .map_err(|error| failed(error.to_string()))?
             }
         };
         self.sink
             .present_layer(self.stream, self.plan.format, pts, layer.as_ref())
             .map_err(|error| failed(error.to_string()))?;
-        self.presented = true;
+        self.presented = Some(pts);
         let now = self.clock.now();
-        let report = match self.last_position_clock {
+        let report = match self.last_position {
             None => true,
-            Some(last) => now.saturating_sub(last) >= POSITION_INTERVAL,
+            Some((_, last)) => now.saturating_sub(last) >= POSITION_INTERVAL,
         };
         if report {
-            self.last_position_clock = Some(now);
-            self.observer.position(self.stream, pts);
+            self.report_position(pts, now);
         }
         Ok(())
+    }
+
+    fn report_position(&mut self, pts: Rational, now: Duration) {
+        self.last_position = Some((pts, now));
+        self.observer.position(self.stream, pts);
     }
 }
 

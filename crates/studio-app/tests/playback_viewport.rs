@@ -14,7 +14,7 @@ use common::blob;
 use common::shot::{Shot, yielded};
 use common::ui::UiHarness;
 use egui::{Key, Shape};
-use studio_core::api::{Command, Reply};
+use studio_core::api::{Command, Event, Reply};
 use studio_core::{
     EditRate, Format, FrameRequest, FrameStreamId, MediaReader, ParamValue, PixelFormat, ProjectId,
     Rational, ShotId, TakeId,
@@ -224,4 +224,37 @@ fn selecting_a_shot_plays_its_take_and_the_keyboard_pauses_seeks_and_steps() {
         revision,
         "resuming bumps no revision"
     );
+}
+
+#[test]
+fn a_take_that_played_to_its_end_stays_on_screen_and_space_plays_it_again_from_the_start() {
+    let mut ui = UiHarness::open();
+    let (project, bundle) = create(&ui.root);
+    // Half a second long.
+    let shot = Shot::in_project(&ui.root, project);
+    shot.run_to_end();
+    ui.root.apply_session(Command::CloseProject { project });
+    ui.dialogs.answer(&bundle);
+    ui.menu("File", "Open Project…");
+    ui.click("Lighthouse");
+    ui.wait_until("the Take to play", |ui| {
+        ui.harness.state().playback_stream().is_some()
+    });
+    ui.wait_until("the Take to end", |ui| {
+        ui.harness.state().playback_stream().is_none()
+    });
+    assert_eq!(pictures(&ui).len(), 1, "its last frame stays on screen");
+
+    let events = ui.root.engine.subscribe();
+    ui.harness.key_press(Key::Space);
+    ui.settle();
+    ui.wait_until("the Take to play again", |ui| {
+        ui.harness.state().playback_stream().is_some()
+    });
+
+    let first = events.iter().find_map(|event| match event {
+        Event::PlaybackPosition { pts, .. } => Some(pts),
+        _ => None,
+    });
+    assert_eq!(first, Some(Rational::ZERO));
 }

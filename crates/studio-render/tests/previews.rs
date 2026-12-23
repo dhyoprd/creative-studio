@@ -270,7 +270,26 @@ fn a_repaint_is_requested_after_each_presented_frame() {
 }
 
 #[test]
-fn the_oldest_streams_are_let_go_so_previews_do_not_pile_up() {
+fn a_stream_still_shown_on_outlasts_the_newer_ones_left_idle() {
+    let registry = TextureRegistry::new();
+    let open = |shade| {
+        let stream = registry.open_stream();
+        registry.push(stream, &flat_rgb(4, 4, [shade, shade, shade]));
+        stream
+    };
+    let playing = open(1);
+    let idle = open(2);
+    for _ in 1..TextureRegistry::MAX_STREAMS {
+        registry.push(playing, &flat_rgb(4, 4, [1, 1, 1]));
+        open(3);
+    }
+
+    assert!(registry.ring(playing).is_some());
+    assert!(registry.ring(idle).is_none());
+}
+
+#[test]
+fn the_streams_longest_idle_are_let_go_so_previews_do_not_pile_up() {
     let registry = TextureRegistry::new();
     let first = registry.open_stream();
     registry.push(first, &flat_rgb(4, 4, [1, 1, 1]));

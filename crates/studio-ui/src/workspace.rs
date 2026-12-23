@@ -262,7 +262,11 @@ impl Workspace {
         let showing: Vec<_> = self
             .open
             .iter()
-            .flat_map(|open| open.previews.streams().chain(open.playback.stream()))
+            .flat_map(|open| {
+                (open.previews.streams())
+                    .chain(open.playback.stream())
+                    .chain(open.playback.over())
+            })
             .collect();
         self.viewport.keep_only(showing.into_iter());
     }
@@ -1238,8 +1242,14 @@ impl Behavior<Panel> for Panels<'_> {
                         .selection
                         .shot()
                         .and_then(|shot| open.previews.of(shot));
+                    // Streams are numbered as they open, so this is whichever
+                    // of the two showed something last.
+                    let over = open
+                        .playback
+                        .over()
+                        .filter(|&stream| self.viewport.is_showing(stream));
                     self.viewport
-                        .show(ui, playback.or(preview), project.primary_format);
+                        .show(ui, playback.or(preview.max(over)), project.primary_format);
                 } else {
                     ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
                 }
