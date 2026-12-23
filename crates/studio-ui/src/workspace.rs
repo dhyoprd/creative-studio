@@ -423,13 +423,15 @@ impl Workspace {
                 let capabilities: BTreeSet<Capability> =
                     node_types.iter().filter_map(|t| t.capability).collect();
                 for capability in capabilities {
-                    self.client
-                        .send(Request::new(Command::ListEndpoints { capability }));
+                    self.client.send(Request::new(Command::ListEndpoints {
+                        capability,
+                        project: None,
+                    }));
                 }
                 self.node_types = node_types;
             }
-            Ok(Reply::Endpoints { endpoints }) => {
-                if let Command::ListEndpoints { capability } = request.command {
+            Ok(Reply::Endpoints { endpoints, .. }) => {
+                if let Command::ListEndpoints { capability, .. } = request.command {
                     self.endpoints.insert(capability, endpoints);
                 }
             }
@@ -447,7 +449,7 @@ impl Workspace {
                     self.notice = seeded(project, &placed, &skipped, &audio_only);
                 }
             }
-            Ok(Reply::Compiled { dag }) => {
+            Ok(Reply::Compiled { dag, .. }) => {
                 if let Some(open) = open_for(&mut self.open, &request) {
                     open.compiled = Some(Compiled::routed(dag));
                 }
@@ -1092,6 +1094,7 @@ fn action_name(command: &Command) -> &'static str {
         Command::OpenProject { .. } => "Opening the project",
         Command::CloseProject { .. } => "Closing the project",
         Command::SetScript { .. } => "Saving the Script",
+        Command::SetRoutingPolicy { .. } => "Setting the Routing Policy",
         Command::CreateScene { .. } => "Adding the Scene",
         Command::RenameScene { .. } => "Renaming the Scene",
         Command::ReorderScene { .. } => "Moving the Scene",
@@ -1114,6 +1117,8 @@ fn action_name(command: &Command) -> &'static str {
         Command::Compile { .. } => "Compiling the Node Graph",
         Command::Run { .. } => "Running the Shot",
         Command::CancelRun { .. } => "Cancelling the Run",
+        Command::CancelJob { .. } => "Cancelling the Job",
+        Command::DismissJob { .. } => "Dismissing the Job",
         Command::ImportMedia { .. } => "Importing the media",
         Command::Undo { .. } => "Undo",
         Command::Redo { .. } => "Redo",

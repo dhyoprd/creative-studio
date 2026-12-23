@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rusqlite::types::FromSql;
 use rusqlite::{Connection, ErrorCode, OpenFlags, Row, params};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::asset::{Asset, AssetId};
 use crate::blobs::{BlobHash, BlobStore};
@@ -13,8 +16,14 @@ use crate::compile::CacheKey;
 use crate::error::Error;
 use crate::export::{ExportId, ExportRecord};
 use crate::graph::{NodeGraph, NodeId};
+use crate::jobs::JobHandle;
+use crate::ledger::{JobChange, JobRecord, JobRecordId, JobState, NewJob, Timestamp, Unfinished};
 use crate::media::MediaSpec;
 use crate::model::{EditRate, Format, NextIds, Project, Revision, State};
+use crate::money::Usd;
+use crate::pricing::Estimate;
+use crate::providers::{EndpointId, ProviderId};
+use crate::routing::RoutingPolicy;
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 use crate::take::{Take, TakeId, TakeOutput};
 use crate::time::Rational;
@@ -130,7 +139,60 @@ const MIGRATIONS: &[&str] = &[
         revision INTEGER NOT NULL,
         settings TEXT NOT NULL
      );",
+    // 7: the Job ledger. Like the Export history it is no part of the
+    // project's state. A Job outlives its Shot, so `shot` is no reference,
+    // and a Job outside a Run has neither Shot nor Node. `endpoint` is the
+    // one compiled and `ran_on` the one it went to, which `provider` serves,
+    // on this machine if `local`. `request`, `handle` and `error` are in
+    // their serde form, as is `ports`, the Node's outputs the Job fills.
+    // Times are in milliseconds since 1970, and costs in US dollars.
+    "CREATE TABLE job (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        shot INTEGER,
+        node INTEGER,
+        cache_key TEXT NOT NULL CHECK (length(cache_key) = 64),
+        endpoint TEXT NOT NULL,
+        ran_on TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        local INTEGER NOT NULL,
+        request TEXT NOT NULL,
+        ports TEXT NOT NULL,
+        handle TEXT,
+        state TEXT NOT NULL,
+        est_cost_usd REAL NOT NULL,
+        actual_cost_usd REAL,
+        created_at INTEGER NOT NULL,
+        submitted_at INTEGER,
+        finished_at INTEGER,
+        error TEXT,
+        dismissed INTEGER NOT NULL DEFAULT 0
+     );
+     CREATE INDEX job_by_key ON job (cache_key);
+     CREATE INDEX job_by_node ON job (shot, node);",
+    // 8: when a Job was given up, so that the next engine to open the project
+    // still asks its Provider to cancel it.
+    "ALTER TABLE job ADD COLUMN cancel_requested_at INTEGER;",
+    // 9: exact costs in the Job ledger, in billionths of a US dollar, and
+    // whether an estimate is a minimum. Before, each was the nearest `f32`,
+    // which is right to six decimal places for any Job below sixteen dollars.
+    "ALTER TABLE job ADD COLUMN est_cost INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE job ADD COLUMN est_cost_is_minimum INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE job ADD COLUMN actual_cost INTEGER;
+     UPDATE job SET
+        est_cost = CAST(round(round(est_cost_usd, 6) * 1e9) AS INTEGER),
+        actual_cost = CAST(round(round(actual_cost_usd, 6) * 1e9) AS INTEGER);
+     ALTER TABLE job DROP COLUMN est_cost_usd;
+     ALTER TABLE job DROP COLUMN actual_cost_usd;",
+    // 10: the project's RoutingPolicy in its serde form.
+    r#"ALTER TABLE project ADD COLUMN routing_policy TEXT NOT NULL DEFAULT
+        '{"preset":"balanced","reach":"any","commercial_only":false,"confirm_threshold":"1.00"}';"#,
 ];
+
+/// The columns [`Bundle::job_record`] reads, in its order.
+const JOB_RECORD: &str = "id, shot, node, cache_key, endpoint, ran_on, state, handle, \
+                          est_cost, actual_cost, created_at, submitted_at, \
+                          finished_at, error, dismissed, cancel_requested_at, \
+                          est_cost_is_minimum";
 
 /// An open bundle. It holds SQLite's exclusive lock until dropped, so no
 /// other engine process can write the project meanwhile.
@@ -170,8 +232,8 @@ impl Bundle {
         migrate(&mut conn, MIGRATIONS, path)?;
         conn.execute(
             "INSERT INTO project (id, name, script, edit_rate_num, edit_rate_den,
-                                  format_width, format_height, revision)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                                  format_width, format_height, revision, routing_policy)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 project.name,
                 project.script,
@@ -180,6 +242,7 @@ impl Bundle {
                 project.primary_format.width(),
                 project.primary_format.height(),
                 stored(Revision::INITIAL.0)?,
+                written(&project.routing_policy)?,
             ],
         )
         .map_err(Error::storage)?;
@@ -255,12 +318,13 @@ impl Bundle {
             next_take,
             next_track,
             next_clip,
+            routing_policy,
         ) = self
             .conn
             .query_row(
                 "SELECT name, script, edit_rate_num, edit_rate_den,
                         format_width, format_height, revision, next_scene, next_shot,
-                        next_asset, next_take, next_track, next_clip
+                        next_asset, next_take, next_track, next_clip, routing_policy
                  FROM project WHERE id = 1",
                 [],
                 |row| {
@@ -278,6 +342,7 @@ impl Bundle {
                         unsigned(row, 10)?,
                         unsigned(row, 11)?,
                         unsigned(row, 12)?,
+                        row.get::<_, String>(13)?,
                     ))
                 },
             )
@@ -300,6 +365,8 @@ impl Bundle {
             storyboard,
             assets,
             timeline,
+            routing_policy: serde_json::from_str(&routing_policy)
+                .map_err(|error| self.damaged(format!("its Routing Policy is damaged: {error}")))?,
         };
         let stored_ids = NextIds {
             scene: SceneId(next_scene),
@@ -655,6 +722,185 @@ impl Bundle {
         .collect()
     }
 
+    /// Durably records `job` as submitting at `at`, at no new revision.
+    pub(crate) fn record_job(&mut self, job: &NewJob, at: Timestamp) -> Result<JobRecord, Error> {
+        self.conn
+            .execute(
+                "INSERT INTO job (shot, node, cache_key, endpoint, ran_on, provider, local,
+                                  request, ports, state, est_cost, est_cost_is_minimum,
+                                  created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    job.shot.map(|s| stored(s.0)).transpose()?,
+                    job.node.map(|n| stored(n.0)).transpose()?,
+                    job.key.0.to_hex(),
+                    job.endpoint.id.0,
+                    job.endpoint.provider.0,
+                    job.endpoint.local,
+                    json(&job.request)?,
+                    json(&job.ports)?,
+                    word(JobState::Submitting)?,
+                    stored(job.est_cost.usd.as_nanos())?,
+                    job.est_cost.minimum,
+                    stored(at.0)?,
+                ],
+            )
+            .map_err(Error::storage)?;
+        self.job(JobRecordId(
+            u64::try_from(self.conn.last_insert_rowid()).map_err(Error::storage)?,
+        ))
+    }
+
+    /// Durably applies `change` to the Job `id`, at no new revision, and
+    /// returns its record. `None` means that where the Job stands allows no
+    /// such change, or it is made already, and nothing was written.
+    pub(crate) fn change_job(
+        &mut self,
+        id: JobRecordId,
+        change: &JobChange,
+        at: Timestamp,
+    ) -> Result<Option<JobRecord>, Error> {
+        let mut record = self.job(id)?;
+        if !record.apply(change, at) {
+            return Ok(None);
+        }
+        let handle = match change {
+            JobChange::Submitted(handle) => Some(json(handle)?),
+            _ => None,
+        };
+        self.conn
+            .execute(
+                "UPDATE job SET state = ?2, handle = coalesce(?3, handle), submitted_at = ?4,
+                                finished_at = ?5, error = ?6, cancel_requested_at = ?7,
+                                dismissed = ?8
+                 WHERE id = ?1",
+                params![
+                    stored(id.0)?,
+                    word(record.state)?,
+                    handle,
+                    record.submitted_at.map(|t| stored(t.0)).transpose()?,
+                    record.finished_at.map(|t| stored(t.0)).transpose()?,
+                    record.error.as_ref().map(json).transpose()?,
+                    record
+                        .cancel_requested_at
+                        .map(|t| stored(t.0))
+                        .transpose()?,
+                    record.dismissed,
+                ],
+            )
+            .map_err(Error::storage)?;
+        Ok(Some(record))
+    }
+
+    /// Every Job in the ledger, oldest first.
+    pub(crate) fn jobs(&self) -> Result<Vec<JobRecord>, Error> {
+        self.job_rows("ORDER BY id", [], |row| self.job_record(row))
+    }
+
+    /// The Jobs that were still going when they were last written of, oldest
+    /// first.
+    pub(crate) fn unfinished_jobs(&self) -> Result<Vec<Unfinished>, Error> {
+        let going = params![word(JobState::Submitting)?, word(JobState::Submitted)?];
+        self.job_rows("WHERE state IN (?1, ?2) ORDER BY id", going, |row| {
+            let record = self.job_record(row)?;
+            Ok(Unfinished {
+                provider: ProviderId(self.job_column(row, 17)?),
+                local: self.job_column(row, 18)?,
+                ports: self.job_json(row, 19)?,
+                handle: self.optional_job_json(row, 7)?,
+                record,
+            })
+        })
+    }
+
+    /// The Job `id`, or [`Error::JobNotFound`].
+    pub(crate) fn job(&self, id: JobRecordId) -> Result<JobRecord, Error> {
+        let found = self.job_rows("WHERE id = ?1", params![stored(id.0)?], |row| {
+            self.job_record(row)
+        })?;
+        found
+            .into_iter()
+            .next()
+            .ok_or(Error::JobNotFound { job: id })
+    }
+
+    /// What `read` makes of each Job row that `which` selects.
+    fn job_rows<T>(
+        &self,
+        which: &str,
+        params: impl rusqlite::Params,
+        read: impl Fn(&Row<'_>) -> Result<T, Error>,
+    ) -> Result<Vec<T>, Error> {
+        let mut statement = self
+            .conn
+            .prepare(&format!(
+                "SELECT {JOB_RECORD}, provider, local, ports FROM job {which}"
+            ))
+            .map_err(Error::storage)?;
+        let mut rows = statement.query(params).map_err(Error::storage)?;
+        let mut read_rows = Vec::new();
+        while let Some(row) = rows.next().map_err(Error::storage)? {
+            read_rows.push(read(row)?);
+        }
+        Ok(read_rows)
+    }
+
+    /// The record in a row of the columns [`JOB_RECORD`].
+    fn job_record(&self, row: &Row<'_>) -> Result<JobRecord, Error> {
+        let damaged_rows = |error| self.reading("damaged Job rows", error);
+        let number = |column| unsigned(row, column).map_err(damaged_rows);
+        let optional = |column| optional_unsigned(row, column).map_err(damaged_rows);
+        let id = JobRecordId(number(0)?);
+        let key: String = self.job_column(row, 3)?;
+        let key = BlobHash::from_hex(&key)
+            .ok_or_else(|| self.damaged(format!("Job {id} names an invalid cache key {key:?}")))?;
+        let handle: Option<JobHandle> = self.optional_job_json(row, 7)?;
+        Ok(JobRecord {
+            id,
+            shot: optional(1)?.map(ShotId),
+            node: optional(2)?.map(NodeId),
+            key: CacheKey(key),
+            endpoint: EndpointId(self.job_column(row, 4)?),
+            ran_on: EndpointId(self.job_column(row, 5)?),
+            state: serde_json::from_value(self.job_column::<String>(row, 6)?.into()).map_err(
+                |error| self.damaged(format!("the state of Job {id} is damaged: {error}")),
+            )?,
+            job: handle.map(|handle| handle.id),
+            est_cost: Estimate {
+                usd: Usd::from_nanos(number(8)?),
+                minimum: self.job_column(row, 16)?,
+            },
+            actual_cost_usd: optional(9)?.map(Usd::from_nanos),
+            created_at: Timestamp(number(10)?),
+            submitted_at: optional(11)?.map(Timestamp),
+            finished_at: optional(12)?.map(Timestamp),
+            error: self.optional_job_json(row, 13)?,
+            dismissed: self.job_column(row, 14)?,
+            cancel_requested_at: optional(15)?.map(Timestamp),
+        })
+    }
+
+    fn job_column<T: FromSql>(&self, row: &Row<'_>, column: usize) -> Result<T, Error> {
+        row.get(column)
+            .map_err(|error| self.reading("damaged Job rows", error))
+    }
+
+    fn job_json<T: DeserializeOwned>(&self, row: &Row<'_>, column: usize) -> Result<T, Error> {
+        self.optional_job_json(row, column)?
+            .ok_or_else(|| self.damaged("it has damaged Job rows: a value is missing".to_owned()))
+    }
+
+    fn optional_job_json<T: DeserializeOwned>(
+        &self,
+        row: &Row<'_>,
+        column: usize,
+    ) -> Result<Option<T>, Error> {
+        let text: Option<String> = self.job_column(row, column)?;
+        text.map(|text| serde_json::from_str(&text))
+            .transpose()
+            .map_err(|error| self.damaged(format!("it has damaged Job rows: {error}")))
+    }
+
     /// Durably records `state` as of `revision`, all or nothing. The
     /// Storyboard is written whole.
     pub(crate) fn save(&mut self, state: &State, revision: Revision) -> Result<(), Error> {
@@ -663,7 +909,7 @@ impl Bundle {
         tx.execute(
             "UPDATE project SET script = ?1, revision = ?2, next_scene = ?3, next_shot = ?4,
                                 next_asset = ?5, next_take = ?6, next_track = ?7,
-                                next_clip = ?8
+                                next_clip = ?8, routing_policy = ?9
              WHERE id = 1",
             params![
                 project.script,
@@ -674,6 +920,7 @@ impl Bundle {
                 stored(state.next_ids.take.0)?,
                 stored(state.next_ids.track.0)?,
                 stored(state.next_ids.clip.0)?,
+                written(&project.routing_policy)?,
             ],
         )
         .map_err(Error::storage)?;
@@ -832,6 +1079,23 @@ fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<
     Ok(())
 }
 
+/// The serde form of `value`, for a column.
+fn json(value: &impl Serialize) -> Result<String, Error> {
+    serde_json::to_string(value).map_err(|error| Error::Internal {
+        message: format!("cannot serialise a Job: {error}"),
+    })
+}
+
+/// `state` as its column spells it, which is as the wire does.
+fn word(state: JobState) -> Result<String, Error> {
+    match serde_json::to_value(state) {
+        Ok(serde_json::Value::String(word)) => Ok(word),
+        other => Err(Error::Internal {
+            message: format!("cannot serialise a Job state: {other:?}"),
+        }),
+    }
+}
+
 /// Reads a column stored from a `u64`; a negative value is out of range.
 fn unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
     let value: i64 = row.get(column)?;
@@ -844,6 +1108,13 @@ fn optional_unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<u6
         None => Ok(None),
         Some(_) => unsigned(row, column).map(Some),
     }
+}
+
+/// The stored form of `policy`.
+fn written(policy: &RoutingPolicy) -> Result<String, Error> {
+    serde_json::to_string(policy).map_err(|error| Error::Internal {
+        message: format!("cannot serialise a Routing Policy: {error}"),
+    })
 }
 
 /// SQLite integers are signed.
@@ -932,6 +1203,10 @@ fn migrate(conn: &mut Connection, migrations: &[&str], path: &Path) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::{FailureKind, JobFailure, JobId, JobRequest};
+    use crate::ledger::JobEnd;
+    use crate::node_types::{PortDecl, PortType};
+    use crate::providers::{Capability, EndpointDescriptor};
 
     const V1: &str = "CREATE TABLE note (body TEXT NOT NULL);";
     const V2: &str = "ALTER TABLE note ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;";
@@ -1039,5 +1314,203 @@ mod tests {
         for name in ["Pilot", "Pilot 2", "été", "v1.2 cut"] {
             assert!(validate_name(name).is_ok(), "{name:?}");
         }
+    }
+
+    /// A bundle as M2's engine wrote it, before the Job ledger, with a Shot
+    /// and an Export in it.
+    fn version_6_bundle(path: &Path) {
+        std::fs::create_dir(path).unwrap();
+        let mut conn = Connection::open(path.join(DATABASE)).unwrap();
+        conn.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        migrate(&mut conn, &MIGRATIONS[..6], path).unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO project (id, name, script, edit_rate_num, edit_rate_den,
+                                    format_width, format_height, revision, next_shot, next_export)
+               VALUES (1, 'Pilot', 'Draft.', 24, 1, 1080, 1920, 5, 2, 2);
+               INSERT INTO shot (id, scene, position, name, node_graph)
+               VALUES (1, NULL, 0, 'Lighthouse', '{"next_node":1,"nodes":[],"connections":[]}');
+               INSERT INTO export_history (id, revision, settings)
+               VALUES (1, 4, '{"codec":"av1","path":"cut.webm"}');"#,
+        )
+        .unwrap();
+    }
+
+    fn a_new_job() -> NewJob {
+        NewJob {
+            shot: Some(ShotId(1)),
+            node: Some(NodeId(2)),
+            key: CacheKey(BlobHash::of(b"a Node")),
+            endpoint: EndpointDescriptor {
+                est_cost_usd: 0.5,
+                quality: 0.5,
+                ..EndpointDescriptor::new(
+                    "fake/video",
+                    "fake",
+                    "fake",
+                    "fake-1",
+                    &[Capability::TextToVideo],
+                )
+            },
+            est_cost: Estimate {
+                usd: "0.070000001".parse().unwrap(),
+                minimum: true,
+            },
+            request: JobRequest::TextToVideo {
+                prompt: "A lighthouse".to_owned(),
+                duration: Rational::whole(1),
+                frame_size: Format::new(2, 2).unwrap(),
+                resolution: None,
+                rate: EditRate::new(24, 1).unwrap(),
+                seed: 7,
+            },
+            ports: vec![PortDecl::new("video", PortType::Video)],
+        }
+    }
+
+    #[test]
+    fn a_ledger_of_inexact_costs_becomes_exact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_6_bundle(&path);
+        let mut conn = Connection::open(path.join(DATABASE)).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..8], &path).unwrap();
+        let costs: [(f32, Option<f32>); 3] = [(0.3, None), (0.0, Some(1.12)), (0.045, Some(0.01))];
+        for (estimated, actual) in costs {
+            conn.execute(
+                r#"INSERT INTO job (cache_key, endpoint, ran_on, provider, local, request, ports,
+                                    state, est_cost_usd, actual_cost_usd, created_at)
+                   VALUES (?1, 'fake/video', 'fake/video', 'fake', 0, '{}', '[]', 'succeeded',
+                           ?2, ?3, 1)"#,
+                params![BlobHash::of(b"a Node").to_hex(), estimated, actual],
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        let (mut bundle, _, _) = Bundle::open(&path).unwrap();
+
+        let usd = |written: &str| written.parse::<Usd>().unwrap();
+        let read = |job: &JobRecord| (job.est_cost, job.actual_cost_usd);
+        let kept: Vec<_> = bundle.jobs().unwrap().iter().map(read).collect();
+        let exactly = |written| Estimate::exactly(usd(written));
+        assert_eq!(
+            kept,
+            [
+                (exactly("0.30"), None),
+                (exactly("0"), Some(usd("1.12"))),
+                (exactly("0.045"), Some(usd("0.01"))),
+            ]
+        );
+        let new = a_new_job();
+        let recorded = bundle.record_job(&new, Timestamp(3)).unwrap();
+        assert_eq!(recorded.est_cost, new.est_cost, "to the last billionth");
+    }
+
+    #[test]
+    fn a_bundle_from_before_routing_policies_gets_the_defaults_and_keeps_what_is_set() {
+        use crate::routing::{Reach, RoutingPreset};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_6_bundle(&path);
+        let mut conn = Connection::open(path.join(DATABASE)).unwrap();
+        let adds_policies = |step: &&str| step.contains("routing_policy");
+        let before = MIGRATIONS.iter().position(adds_policies).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..before], &path).unwrap();
+        assert_eq!(version(&conn), before as u32);
+        drop(conn);
+
+        let (mut bundle, mut state, revision) = Bundle::open(&path).unwrap();
+        let given = state.project.routing_policy.clone();
+        let policy = RoutingPolicy {
+            reach: Reach::Offline,
+            budget: Some(Usd::from_cents(2_000)),
+            ..given.clone()
+        };
+        state.project.routing_policy = policy.clone();
+        bundle.save(&state, revision.next()).unwrap();
+        drop(bundle);
+        let (_, reopened, _) = Bundle::open(&path).unwrap();
+
+        assert_eq!(revision, Revision(5), "its other data is as it was");
+        assert_eq!(state.project.storyboard.unplaced.len(), 1);
+        assert_eq!(
+            given,
+            RoutingPolicy {
+                preset: RoutingPreset::Balanced,
+                reach: Reach::Any,
+                allowed_providers: None,
+                commercial_only: false,
+                per_job_cap: None,
+                budget: None,
+                confirm_threshold: Usd::from_cents(100),
+            }
+        );
+        assert_eq!(reopened.project.routing_policy, policy);
+    }
+
+    #[test]
+    fn an_m2_bundle_opens_with_an_empty_ledger_it_can_then_keep() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_6_bundle(&path);
+
+        let (mut bundle, state, revision) = Bundle::open(&path).unwrap();
+        assert_eq!(version(&bundle.conn), MIGRATIONS.len() as u32);
+        assert_eq!(bundle.jobs().unwrap(), []);
+        assert_eq!(bundle.exports().unwrap().len(), 1, "what it held is kept");
+        assert_eq!(state.project.storyboard.unplaced[0].name, "Lighthouse");
+        let recorded = bundle.record_job(&a_new_job(), Timestamp(3)).unwrap();
+        // Saving the project rewrites its own rows only.
+        bundle.save(&state, revision).unwrap();
+        drop(bundle);
+        let (bundle, reopened, reopened_at) = Bundle::open(&path).unwrap();
+
+        assert_eq!(bundle.jobs().unwrap(), [recorded]);
+        assert_eq!((reopened.project, reopened_at), (state.project, revision));
+    }
+
+    #[test]
+    fn the_ledger_hands_an_unfinished_job_back_as_it_was_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_6_bundle(&path);
+        let (mut bundle, _, _) = Bundle::open(&path).unwrap();
+        let new = a_new_job();
+        let done = bundle.record_job(&new, Timestamp(1)).unwrap().id;
+        let going = bundle.record_job(&new, Timestamp(2)).unwrap().id;
+        let handle = JobHandle::new(JobId("job-1".to_owned()), ("queue/1", 3));
+        let submitted = JobChange::Submitted(handle.clone());
+        for id in [done, going] {
+            bundle.change_job(id, &submitted, Timestamp(4)).unwrap();
+        }
+        let ended = JobChange::Ended(JobEnd::Succeeded);
+        bundle.change_job(done, &ended, Timestamp(5)).unwrap();
+        let waiting = JobFailure::new(FailureKind::BadKey, "no key is set");
+        let waits = JobChange::Waiting(Some(waiting.clone()));
+        bundle.change_job(going, &waits, Timestamp(6)).unwrap();
+        let given_up = JobChange::CancelRequested;
+        let expected = bundle.change_job(going, &given_up, Timestamp(6)).unwrap();
+        let again = bundle.change_job(done, &submitted, Timestamp(7)).unwrap();
+        drop(bundle);
+
+        let (bundle, _, _) = Bundle::open(&path).unwrap();
+        let [left] = &bundle.unfinished_jobs().unwrap()[..] else {
+            panic!("one Job is unfinished");
+        };
+
+        assert_eq!(again, None, "a finished Job stays finished");
+        assert_eq!(Some(&left.record), expected.as_ref());
+        assert_eq!(left.record.id, going);
+        assert_eq!(left.record.state, JobState::Submitted);
+        assert_eq!(left.record.submitted_at, Some(Timestamp(4)));
+        assert_eq!(left.record.error, Some(waiting));
+        assert_eq!(left.record.cancel_requested_at, Some(Timestamp(6)));
+        assert_eq!(left.record.est_cost, new.est_cost, "still a minimum");
+        assert_eq!(left.record.actual_cost_usd, None);
+        assert_eq!(left.handle, Some(handle));
+        assert_eq!((left.provider.0.as_str(), left.local), ("fake", false));
+        assert_eq!(left.ports, new.ports);
     }
 }

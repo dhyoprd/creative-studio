@@ -16,7 +16,7 @@ use studio_core::{
 
 use crate::Panel;
 use crate::assets;
-use crate::compiled::{Compiled, dollars};
+use crate::compiled::{Compiled, estimated};
 use crate::runs::{Phase, Runs};
 use crate::selection::Selection;
 use view::{NodeGraphView, Surroundings};
@@ -252,10 +252,10 @@ fn run_controls(
 
 /// What a Run of the whole graph would cost, in the panel's header.
 fn run_cost(ui: &mut Ui, compiled: &Compiled) {
-    match compiled.estimated_cost_usd() {
-        Some(usd) => {
+    match compiled.full_cost() {
+        Some(cost) => {
             ui.label(
-                RichText::new(format!("Estimated cost {}", dollars(usd)))
+                RichText::new(format!("Estimated cost {}", estimated(cost)))
                     .text_style(egui::TextStyle::Monospace),
             );
         }

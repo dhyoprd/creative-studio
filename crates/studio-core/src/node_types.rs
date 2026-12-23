@@ -50,9 +50,11 @@ pub enum PortType {
     Image,
     Video,
     Audio,
-    /// Video or Image. An input of it takes either, lifted Frame by Frame;
-    /// an output of it, such as an Asset source's, feeds only such inputs. An
-    /// Asset source whose Asset is audio outputs [`PortType::Audio`] instead.
+    /// Video or Image. An input of it takes either, lifted Frame by Frame.
+    /// An output of it is media whose type isn't known yet: an Asset
+    /// source's, until its Asset is set
+    /// ([`NodeTypeDescriptor::output_of`]). It may be wired to any media
+    /// input, and compile checks the wire once the type is known.
     Frames,
 }
 
@@ -64,8 +66,10 @@ impl PortType {
 
     /// Whether an output of type `from` may feed an input of this type.
     pub fn accepts(self, from: PortType) -> bool {
+        let picture = |ty| matches!(ty, PortType::Video | PortType::Image);
         self == from
-            || (self == PortType::Frames && matches!(from, PortType::Video | PortType::Image))
+            || (self == PortType::Frames && picture(from))
+            || (from == PortType::Frames && self.is_media())
     }
 }
 
@@ -151,6 +155,9 @@ impl NodeTypeDescriptor {
     /// `port`: the one declared, except that an Asset source's
     /// [`PortType::Frames`] output is as precise as the Asset of `assets` it
     /// names. `None` if the type has no such output.
+    ///
+    /// Compile and every client that offers to connect Nodes type outputs by
+    /// this, and check them with [`PortType::accepts`].
     pub fn output_of(&self, node: &Node, port: &str, assets: &[Asset]) -> Option<PortType> {
         let declared = self.output(port)?;
         if declared != PortType::Frames {
@@ -174,8 +181,9 @@ impl NodeTypeDescriptor {
 /// The type of what an Asset source outputs when its Asset is `kind`.
 fn asset_port_type(kind: MediaKind) -> PortType {
     match kind {
+        MediaKind::Video => PortType::Video,
+        MediaKind::Image => PortType::Image,
         MediaKind::Audio => PortType::Audio,
-        MediaKind::Video | MediaKind::Image => PortType::Frames,
     }
 }
 

@@ -8,15 +8,22 @@
 
 mod common;
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use common::TestRoot;
 use common::ui::UiHarness;
 use egui::{Key, Pos2, Role, pos2};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::{Command, Reply};
 use studio_core::{
-    Connection, Node, NodeEditor, NodeId, ParamValue, PortRef, ProjectId, Revision, ShotId,
-    Storyboard,
+    Capability, Connection, CostClass, EndpointId, ExecCtx, ExecError, JobNode, JobRequest, Node,
+    NodeEditor, NodeId, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PortDecl, PortRef,
+    PortType, ProjectId, ProviderRegistry, Resolution, ResolutionChoice, Revision, ShotId,
+    Storyboard, Values,
 };
+use studio_ml::TestProviderConfig;
+use studio_ml::test_provider::{METERED_TEXT_TO_VIDEO_ENDPOINT, TestProvider};
 use studio_ui::Selection;
 
 /// Where a pin is from the text of its port, in canvas units: the canvas is
@@ -241,6 +248,173 @@ fn an_asset_source_naming_audio_cannot_be_wired_to_a_picture_input() {
         ui.mentions("Can't connect audio to frames"),
         "the reason is shown"
     );
+}
+
+/// Drags a wire from an Asset source, naming the fixture `asset` if any, to
+/// the first image of an Image-to-video Node.
+fn wire_to_first_image<'a>(asset: Option<&str>) -> UiHarness<'a> {
+    let mut ui = UiHarness::open();
+    open_project(&mut ui, |root, project| {
+        let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+        let source = root.add_node(project, shot, "asset_source", []);
+        root.add_node(project, shot, "image_to_video", []);
+        if let Some(name) = asset {
+            let fixtures = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../studio-media/tests/fixtures"
+            );
+            let asset = root.import(project, std::path::Path::new(fixtures).join(name));
+            root.apply(Command::SetParam {
+                project,
+                shot,
+                node: source,
+                name: "asset".to_owned(),
+                value: Some(ParamValue::Asset(asset)),
+            })
+            .unwrap();
+        }
+    });
+    select_the_shot(&mut ui);
+    let (from, to) = (
+        output_pin(&ui, "media", 0),
+        input_pin(&ui, "first_image", 0),
+    );
+    ui.drag_between(from, to);
+    ui
+}
+
+#[test]
+fn an_asset_source_is_wired_to_an_image_input_unless_its_asset_is_a_video() {
+    for asset in [Some("quadrants.png"), None] {
+        let ui = wire_to_first_image(asset);
+
+        let connections = graph(&ui).1;
+        let [wire] = &connections[..] else {
+            panic!("naming {asset:?}, expected one connection: {connections:?}");
+        };
+        assert_eq!(wire.from.port, "media");
+        assert_eq!(wire.to.port, "first_image");
+    }
+
+    let ui = wire_to_first_image(Some("counter-vp9.webm"));
+
+    assert!(graph(&ui).1.is_empty(), "nothing was connected");
+    assert!(
+        ui.mentions("Can't connect video to image"),
+        "the reason is shown"
+    );
+}
+
+/// The engine puts new Nodes side by side. What compile says is wrong with
+/// one is drawn on it, and must not make it cover its own output, or the next
+/// Node's input, with the other Node.
+#[test]
+fn a_node_with_compile_errors_stays_clear_of_the_node_beside_it() {
+    for (node_type, output) in [
+        ("asset_source", "media"),
+        ("text_to_video", "video"),
+        ("text_to_image", "image"),
+        ("image_to_video", "video"),
+        ("test_tint", "video"),
+    ] {
+        let mut ui = UiHarness::open();
+        open_project(&mut ui, |root, project| {
+            let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+            root.add_node(project, shot, node_type, []);
+            root.add_node(project, shot, "test_tint", []);
+        });
+        select_the_shot(&mut ui);
+        let mut errors = ui.harness.query_all_by_label_contains("Node 1's");
+        assert!(errors.next().is_some(), "{node_type} shows its error");
+
+        let zoom = label_rect(&ui, output, 0).height() / LABEL_HEIGHT;
+        let from = output_pin(&ui, output, 0);
+        let to = input_pin(&ui, "frames", usize::from(node_type == "test_tint"));
+
+        assert!(
+            from.x + PIN * zoom < to.x,
+            "{node_type} reaches {from:?}, and the Node beside it starts at {to:?}"
+        );
+    }
+}
+
+/// A root with the metered test Endpoints, and a Node type `open_ended` that
+/// generates video of a length only its Endpoint will know.
+fn metered() -> TestRoot {
+    TestRoot::with_services(|services| {
+        let provider = TestProvider::new(TestProviderConfig {
+            metered: true,
+            ..TestProviderConfig::default()
+        });
+        services.providers = Arc::new(ProviderRegistry::new(vec![Arc::new(provider)]));
+        let mut node_types = studio_app::nodes::node_types();
+        let never_run = |_: &ExecCtx<'_>, _: &Values| -> Result<JobRequest, ExecError> {
+            unreachable!("nothing Runs it")
+        };
+        let open_ended = NodeTypeDescriptor {
+            id: NodeTypeId::new("open_ended"),
+            version: NodeVersion::Native(1),
+            inputs: vec![PortDecl::new("prompt", PortType::Text)],
+            outputs: vec![PortDecl::new("video", PortType::Video)],
+            params: BTreeMap::new(),
+            cost: CostClass::Expensive,
+            capability: Some(Capability::TextToVideo),
+        };
+        node_types
+            .register(open_ended, Arc::new(JobNode::new(never_run, &["video"])))
+            .unwrap();
+        services.node_types = Arc::new(node_types);
+    })
+}
+
+#[test]
+fn a_minimum_cost_and_an_unmet_limit_stay_clear_of_the_node_beside_them() {
+    let hd = ResolutionChoice::Named(Resolution::new(720).unwrap());
+    let too_fine = ("resolution", ParamValue::Resolution(hd));
+    for (node_type, param, shown) in [
+        ("open_ended", None, "at least $0.00"),
+        ("text_to_video", Some(too_fine), "it doesn't offer 720p"),
+    ] {
+        let mut ui = UiHarness::restored_in(metered(), None);
+        open_project(&mut ui, |root, project| {
+            let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+            let prompt = root.add_node(project, shot, "prompt", []);
+            let node = root.add_node(project, shot, node_type, []);
+            let beside = root.add_node(project, shot, "test_tint", []);
+            root.connect(project, shot, (prompt, "text"), (node, "prompt"));
+            root.connect(project, shot, (node, "video"), (beside, "frames"));
+            let endpoint = Some(EndpointId(METERED_TEXT_TO_VIDEO_ENDPOINT.to_owned()));
+            root.apply(Command::PinEndpoint {
+                project,
+                shot,
+                node,
+                endpoint,
+            })
+            .unwrap();
+            if let Some((name, value)) = param {
+                root.apply(Command::SetParam {
+                    project,
+                    shot,
+                    node,
+                    name: name.to_owned(),
+                    value: Some(value),
+                })
+                .unwrap();
+            }
+        });
+        select_the_shot(&mut ui);
+        let mut says = ui.harness.query_all_by_label_contains(shown);
+        assert!(says.next().is_some(), "{node_type} says {shown:?}");
+
+        let zoom = label_rect(&ui, "frames", 0).height() / LABEL_HEIGHT;
+        let from = output_pin(&ui, "video", 0);
+        let to = input_pin(&ui, "frames", 0);
+
+        assert!(
+            from.x + PIN * zoom < to.x,
+            "{node_type} reaches {from:?}, and the Node beside it starts at {to:?}"
+        );
+    }
 }
 
 #[test]

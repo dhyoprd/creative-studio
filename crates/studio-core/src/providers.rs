@@ -9,9 +9,14 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::date::Date;
+use crate::fitting::{Fitted, LimitUnmet, Limits, Wishes};
 use crate::jobs::{
     CancelOutcome, FailureKind, JobFailure, JobHandle, JobId, JobRequest, JobStatus, JobWorkspace,
 };
+use crate::machine::DeviceNeed;
+use crate::money::Usd;
+use crate::pricing::{Estimate, Extent, Price};
 
 /// A kind of generation or analysis a Node asks for, independent of which
 /// Model fulfils it. Adding one is an additive change to core (ADR-0019).
@@ -21,12 +26,16 @@ use crate::jobs::{
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
     TextToVideo,
+    TextToImage,
+    ImageToVideo,
 }
 
 impl fmt::Display for Capability {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Capability::TextToVideo => "text_to_video",
+            Capability::TextToImage => "text_to_image",
+            Capability::ImageToVideo => "image_to_video",
         })
     }
 }
@@ -59,6 +68,10 @@ impl fmt::Display for EndpointId {
 }
 
 /// One Model as served by one Provider: the thing a Job is routed to.
+///
+/// It is plain data. Write one as what it says beyond
+/// [`EndpointDescriptor::new`], or read it from its serde form; a field
+/// added later then changes neither.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EndpointDescriptor {
     pub id: EndpointId,
@@ -70,10 +83,40 @@ pub struct EndpointDescriptor {
     pub capabilities: Vec<Capability>,
     /// Whether the Endpoint runs on this machine.
     pub local: bool,
-    /// The estimated cost of one Job, in US dollars.
+    /// What a typical Job costs, in US dollars, for listings. What a Node
+    /// costs is on the compiled Node.
     pub est_cost_usd: f32,
     /// The Model's quality from the curated table, not a Provider's own score.
     pub quality: f32,
+    /// What it charges. Without a price every Job costs `est_cost_usd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<Price>,
+    /// What it can take and make.
+    #[serde(default)]
+    pub limits: Limits,
+    /// How long a typical Job takes, in seconds: the catalog's figure, never
+    /// a measured one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typical_latency_secs: Option<f32>,
+    /// What its output may be used for. `None` if nobody has checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_rights: Option<OutputRights>,
+    /// What its Provider's terms allow. `None` if nobody has checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_terms: Option<UsageTerms>,
+    /// Whether it takes a Node's seed.
+    #[serde(default)]
+    pub takes_seed: bool,
+    /// Whether the same request, seed included, gives the same output.
+    #[serde(default)]
+    pub reproducible: bool,
+    /// When it goes away, if its Provider has said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retirement: Option<Retirement>,
+    /// For one that runs on this machine, the devices it can run on, any one
+    /// of which will do. Empty if it runs on any machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceNeed>,
 }
 
 /// What the output of a Model may be used for, by the Model's own licence
@@ -87,10 +130,86 @@ pub enum OutputRights {
     NonCommercial,
 }
 
+/// What a Provider's terms allow of an Endpoint (ADR-0027).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageTerms {
+    /// Commercial use.
+    Commercial,
+    /// Commercial use with exceptions, which `note` tells the user.
+    Restricted { note: String },
+    /// No commercial use.
+    NonCommercial,
+}
+
+/// The end of an Endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Retirement {
+    /// The first day it takes no more Jobs.
+    pub on: Date,
+    /// The Endpoint to use instead, if there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<EndpointId>,
+}
+
+/// What an Endpoint would make of a Node's wishes, and for how much.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quote {
+    /// What it would be asked for.
+    pub fitted: Fitted,
+    /// How large and long what it makes is.
+    pub made: Extent,
+    /// What it would bill for that.
+    pub cost: Estimate,
+}
+
 impl EndpointDescriptor {
+    /// A cloud Endpoint that costs nothing, has no limits and promises
+    /// nothing: what a descriptor says is what it changes of this one.
+    pub fn new(
+        id: &str,
+        provider: &str,
+        model: &str,
+        model_hash: &str,
+        capabilities: &[Capability],
+    ) -> EndpointDescriptor {
+        EndpointDescriptor {
+            id: EndpointId(id.to_owned()),
+            provider: ProviderId(provider.to_owned()),
+            model: ModelId(model.to_owned()),
+            model_hash: model_hash.to_owned(),
+            capabilities: capabilities.to_vec(),
+            local: false,
+            est_cost_usd: 0.0,
+            quality: 0.0,
+            price: None,
+            limits: Limits::default(),
+            typical_latency_secs: None,
+            output_rights: None,
+            usage_terms: None,
+            takes_seed: false,
+            reproducible: false,
+            retirement: None,
+            devices: Vec::new(),
+        }
+    }
+
     /// Whether this Endpoint fulfils `capability`.
     pub fn offers(&self, capability: Capability) -> bool {
         self.capabilities.contains(&capability)
+    }
+
+    /// Fits `wishes` to this Endpoint's limits and prices the result, or
+    /// says which limit rules it out. It looks at nothing else, so Routing
+    /// can ask it of every candidate.
+    pub fn quote(&self, wishes: &Wishes) -> Result<Quote, LimitUnmet> {
+        let fitted = self.limits.fit(wishes)?;
+        let made = wishes.made(&fitted);
+        let cost = match &self.price {
+            Some(price) => price.estimate(&made, fitted.resolution),
+            None => Estimate::exactly(Usd::from_f32(self.est_cost_usd)),
+        };
+        Ok(Quote { fitted, made, cost })
     }
 }
 
@@ -240,5 +359,133 @@ impl fmt::Debug for ProviderRegistry {
         f.debug_struct("ProviderRegistry")
             .field("endpoints", &self.endpoints)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fitting::{Durations, ResolutionChoice};
+    use crate::model::{Format, Resolution};
+    use crate::pricing::{PriceUnit, ResolutionPrice};
+    use crate::time::Rational;
+
+    fn usd(written: &str) -> Usd {
+        written.parse().unwrap()
+    }
+
+    /// An Endpoint that makes 5 or 10 seconds at 720p for $0.10 a second, or
+    /// at 1080p for $0.20.
+    fn metered() -> EndpointDescriptor {
+        let resolution = |short| Resolution::new(short).unwrap();
+        EndpointDescriptor {
+            price: Some(Price {
+                by_resolution: vec![ResolutionPrice {
+                    resolution: resolution(1080),
+                    amount: usd("0.20"),
+                }],
+                ..Price::new(
+                    usd("0.10"),
+                    PriceUnit::OutputSecond,
+                    Date::new(2026, 12, 23).unwrap(),
+                )
+            }),
+            limits: Limits {
+                resolutions: vec![resolution(720), resolution(1080)],
+                durations: Durations::OneOf(vec![Rational::whole(5), Rational::whole(10)]),
+                ..Limits::default()
+            },
+            est_cost_usd: 0.5,
+            ..EndpointDescriptor::new("metered", "test", "m", "1", &[Capability::TextToVideo])
+        }
+    }
+
+    fn wishes(resolution: ResolutionChoice, seconds: i64) -> Wishes {
+        Wishes {
+            frame_size: Some(Format::new(1080, 1920).unwrap()),
+            resolution,
+            duration: Some(Rational::whole(seconds)),
+            ..Wishes::default()
+        }
+    }
+
+    #[test]
+    fn a_quote_is_for_what_will_be_billed_not_for_what_was_asked() {
+        let quote = |resolution, seconds| {
+            let quote = metered().quote(&wishes(resolution, seconds)).unwrap();
+            (quote.made, quote.cost)
+        };
+        let made = |width, height, seconds| Extent {
+            frame_size: Some(Format::new(width, height).unwrap()),
+            duration: Some(Rational::whole(seconds)),
+        };
+        let hd = ResolutionChoice::Named(Resolution::new(720).unwrap());
+
+        assert_eq!(
+            quote(ResolutionChoice::Auto, 6),
+            (made(1080, 1920, 10), Estimate::exactly(usd("2.00")))
+        );
+        assert_eq!(
+            quote(hd, 4),
+            (made(720, 1280, 5), Estimate::exactly(usd("0.50")))
+        );
+        assert!(metered().quote(&wishes(hd, 11)).is_err());
+    }
+
+    #[test]
+    fn an_endpoint_without_a_price_costs_its_typical_job() {
+        let flat = EndpointDescriptor {
+            price: None,
+            ..metered()
+        };
+
+        let quote = flat.quote(&wishes(ResolutionChoice::Auto, 6)).unwrap();
+
+        assert_eq!(quote.cost, Estimate::exactly(usd("0.50")));
+    }
+
+    #[test]
+    fn a_descriptor_is_data_that_says_only_what_it_must() {
+        let descriptor: EndpointDescriptor = serde_json::from_str(
+            r#"{
+                "id": "fal/a-model",
+                "provider": "fal",
+                "model": "a-model",
+                "model_hash": "1",
+                "capabilities": ["text_to_image"],
+                "local": false,
+                "est_cost_usd": 0.0,
+                "quality": 0.0
+            }"#,
+        )
+        .unwrap();
+
+        let plain = EndpointDescriptor::new(
+            "fal/a-model",
+            "fal",
+            "a-model",
+            "1",
+            &[Capability::TextToImage],
+        );
+        assert_eq!(descriptor, plain);
+
+        let full = EndpointDescriptor {
+            typical_latency_secs: Some(40.0),
+            output_rights: Some(OutputRights::Commercial),
+            usage_terms: Some(UsageTerms::Restricted {
+                note: "No film or TV".to_owned(),
+            }),
+            takes_seed: true,
+            retirement: Some(Retirement {
+                on: Date::new(2027, 1, 4).unwrap(),
+                replacement: Some(plain.id),
+            }),
+            ..metered()
+        };
+        let wire = serde_json::to_string(&full).unwrap();
+        assert_eq!(
+            serde_json::from_str::<EndpointDescriptor>(&wire).unwrap(),
+            full
+        );
     }
 }

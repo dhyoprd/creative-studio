@@ -24,17 +24,21 @@ use crate::error::Error;
 use crate::events::EventBus;
 use crate::exec::{ExecCtx, ExecError, MediaRef, Supervisor, Value, Values};
 use crate::graph::NodeId;
-use crate::in_flight::{InFlight, NodeResult, Ticket, Update};
-use crate::job_layer::JobLayer;
-use crate::jobs::{JobId, JobRequest};
+use crate::in_flight::{InFlight, NodeResult, StopFlag, Stopped, Ticket, Update};
+use crate::job_layer::{JobLayer, JobOrder};
+use crate::job_watch::{JobHome, JobProject};
+use crate::jobs::JobId;
+use crate::ledger::{JobRecord, Unfinished};
+use crate::live_jobs::LiveJob;
 use crate::map_frames::{FrameIo, map_frames};
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
 use crate::model::ProjectId;
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, PortDecl};
 use crate::pool::WorkerPool;
 use crate::preview::PreviewSink;
-use crate::providers::EndpointDescriptor;
+use crate::reuse::{Reuse, Standing};
 use crate::services::Services;
+use crate::storyboard::ShotId;
 use crate::writer::WriterClient;
 
 /// A Run's id, unique within the engine session.
@@ -117,9 +121,14 @@ impl Runner {
     ) -> std::io::Result<RunId> {
         let run = RunId(self.next_run.fetch_add(1, Ordering::Relaxed));
         let RunPlan { dag, yields_take } = plan;
+        let home = self.job_project(project, Some(dag.shot), &writer);
+        let cache = home.cache.clone();
         let env = Arc::new(NodeEnv {
             jobs: self.jobs.clone(),
-            blobs: writer.blobs().clone(),
+            home: JobHome {
+                blobs: writer.blobs().clone(),
+                project: Some(home),
+            },
             reader: self.services.media_reader.clone(),
             writer: self.services.media_writer.clone(),
             previews: self.services.previews.clone(),
@@ -130,14 +139,9 @@ impl Runner {
             .enumerate()
             .map(|(i, n)| (n.id, i))
             .collect();
-        let cache = Arc::new(NodeCache::new(
-            writer.memory().clone(),
-            self.services.cache_dir.clone(),
-            writer.blobs().clone(),
-        ));
         let (outbox, inbox) = mpsc::channel();
         // Known before the client is, so it can cancel at once.
-        let cancelled = self.live.add(run, project, outbox.clone());
+        let stopped = self.live.add(run, project, outbox.clone());
         let coordinator = Coordinator {
             runner: self.clone(),
             project,
@@ -151,7 +155,7 @@ impl Runner {
             writer,
             inbox,
             outbox,
-            cancelled,
+            stopped,
         };
         let spawned = std::thread::Builder::new()
             .name(format!("studio-run-{run}"))
@@ -163,18 +167,108 @@ impl Runner {
         Ok(run)
     }
 
-    /// Cancels `run`, a Run of `project`: it finishes as cancelled.
+    /// Cancels `run`, a Run of `project`: it finishes as cancelled, and its
+    /// Jobs are cancelled at their Providers unless another Run needs them.
     pub(crate) fn cancel(&self, project: ProjectId, run: RunId) -> Result<(), Error> {
         self.live.cancel(project, run)
     }
+
+    /// Asks for `job`, a Job of `project`, to be cancelled at its Provider,
+    /// if this engine is waiting on it: says whether it is. Refused with
+    /// [`Error::JobInUse`] while a Run, of whatever project, needs the Job.
+    pub(crate) fn cancel_job(&self, project: ProjectId, job: &JobRecord) -> Result<bool, Error> {
+        self.jobs
+            .cancel(project, job, |key| self.in_flight.is_wanted(key))
+    }
+
+    /// Picks up the Jobs `unfinished` in the ledger of `project`, which is
+    /// being opened. Call it before any client can Run the project.
+    pub(crate) fn resume(
+        &self,
+        project: ProjectId,
+        writer: &WriterClient,
+        unfinished: Vec<Unfinished>,
+    ) {
+        let home = self.job_project(project, None, writer);
+        self.jobs.resume(&home, writer.blobs(), unfinished);
+    }
+
+    /// Ends the Runs of `project`, which is closing, and stops waiting on its
+    /// Jobs without cancelling them. Its writer must still be running, to
+    /// record what the Jobs come to meanwhile.
+    pub(crate) fn close_project(&self, project: ProjectId) {
+        self.live.close_project(project);
+        self.jobs
+            .leave(project, |key| self.in_flight.is_wanted(key));
+    }
+
+    /// Whether a new Run would join what already makes what `key` names: an
+    /// execution of another Run, or a Job that no Run listens to, such as one
+    /// picked up again after a restart. A Job that was given up is not joined.
+    fn is_making(&self, key: &CacheKey) -> bool {
+        let making = self.jobs.making(key);
+        self.in_flight.is_wanted(key) || making.is_some_and(|job| !job.is_cancelled())
+    }
+
+    /// Where the Jobs for `shot` of `project` belong.
+    fn job_project(
+        &self,
+        project: ProjectId,
+        shot: Option<ShotId>,
+        writer: &WriterClient,
+    ) -> JobProject {
+        JobProject {
+            id: project,
+            shot,
+            writer: writer.clone(),
+            cache: Arc::new(node_cache(&self.services, writer)),
+        }
+    }
+}
+
+/// The cache as the Runs of `writer`'s project see it.
+fn node_cache(services: &Services, writer: &WriterClient) -> NodeCache {
+    NodeCache::new(
+        writer.memory().clone(),
+        services.cache_dir.clone(),
+        writer.blobs().clone(),
+    )
+}
+
+/// Which results of `dag`, a Shot of `writer`'s project, a Run started now
+/// would find cached or join. Without a `runner` there is nothing to join.
+pub(crate) fn reuse(
+    dag: &ExecutionDag,
+    services: &Services,
+    writer: &WriterClient,
+    runner: Option<&Runner>,
+) -> Reuse {
+    let cache = node_cache(services, writer);
+    let is_cached = |node: &DagNode| {
+        let Some(descriptor) = services.node_types.get(&node.node_type) else {
+            return false;
+        };
+        let outputs = cache.peek(&node.key, descriptor.cost);
+        outputs.is_some_and(|outputs| unfilled_port(descriptor, &outputs).is_none())
+    };
+    Reuse::of(dag, |node| {
+        // In this order: a result is cached before it stops being in flight.
+        if runner.is_some_and(|runner| runner.is_making(&node.key)) {
+            Standing::InFlight
+        } else if is_cached(node) {
+            Standing::Cached
+        } else {
+            Standing::Missing
+        }
+    })
 }
 
 /// What a Run's coordinator is told.
 enum Message {
     /// News of the execution behind the Node at this place in the DAG.
     Node(usize, Update),
-    /// The Run was cancelled.
-    Cancel,
+    /// The Run is to stop: it was cancelled, or its project closed.
+    Stop,
 }
 
 /// The Runs in progress, as `cancel_run` reaches them.
@@ -183,9 +277,17 @@ struct LiveRuns(Mutex<BTreeMap<RunId, LiveRun>>);
 
 struct LiveRun {
     project: ProjectId,
-    /// Shared with the executions the Run listens to.
-    cancelled: Arc<AtomicBool>,
+    stopped: StopFlag,
     inbox: Sender<Message>,
+}
+
+impl LiveRun {
+    fn stop(&self, why: Stopped) {
+        // The first reason stands.
+        let _ = self.stopped.set(why);
+        // Wakes the coordinator, which may have no other news coming.
+        let _ = self.inbox.send(Message::Stop);
+    }
 }
 
 impl LiveRuns {
@@ -194,36 +296,41 @@ impl LiveRuns {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Remembers `run` and returns its cancel flag.
-    fn add(&self, run: RunId, project: ProjectId, inbox: Sender<Message>) -> Arc<AtomicBool> {
-        let cancelled = Arc::new(AtomicBool::new(false));
+    /// Remembers `run` and returns the flag that says it is to stop.
+    fn add(&self, run: RunId, project: ProjectId, inbox: Sender<Message>) -> StopFlag {
+        let stopped = StopFlag::default();
         let live = LiveRun {
             project,
-            cancelled: cancelled.clone(),
+            stopped: stopped.clone(),
             inbox,
         };
         self.runs().insert(run, live);
-        cancelled
+        stopped
     }
 
     fn cancel(&self, project: ProjectId, run: RunId) -> Result<(), Error> {
-        let runs = self.runs();
-        let live = runs
+        self.runs()
             .get(&run)
             .filter(|live| live.project == project)
-            .ok_or(Error::RunNotRunning { run })?;
-        live.cancelled.store(true, Ordering::SeqCst);
-        // Wakes the coordinator, which may have no other news coming.
-        let _ = live.inbox.send(Message::Cancel);
+            .ok_or(Error::RunNotRunning { run })?
+            .stop(Stopped::Cancelled);
         Ok(())
     }
 
-    /// Forgets `run`, saying whether it was cancelled. No cancel of it is
-    /// accepted afterwards, so every accepted one is seen here.
-    fn end(&self, run: RunId) -> bool {
-        self.runs()
-            .remove(&run)
-            .is_some_and(|live| live.cancelled.load(Ordering::SeqCst))
+    /// Stops every Run of `project`, which is closing.
+    fn close_project(&self, project: ProjectId) {
+        for live in self.runs().values() {
+            if live.project == project {
+                live.stop(Stopped::ProjectClosed);
+            }
+        }
+    }
+
+    /// Forgets `run`, saying what stopped it, if anything did. No cancel of
+    /// it is accepted afterwards, so every accepted one is seen here.
+    fn end(&self, run: RunId) -> Option<Stopped> {
+        let live = self.runs().remove(&run)?;
+        live.stopped.get().copied()
     }
 }
 
@@ -231,7 +338,7 @@ impl LiveRuns {
 /// read and written, and where new media is ingested.
 pub(crate) struct NodeEnv {
     jobs: Arc<JobLayer>,
-    blobs: BlobStore,
+    home: JobHome,
     reader: Arc<dyn MediaReader>,
     writer: Arc<dyn MediaWriter>,
     previews: Arc<dyn PreviewSink>,
@@ -241,11 +348,10 @@ impl NodeEnv {
     /// Runs a Job for one Node, telling `supervisor` as it goes.
     pub(crate) fn run_job(
         &self,
-        endpoint: &EndpointDescriptor,
-        request: JobRequest,
+        order: JobOrder<'_>,
         supervisor: &dyn Supervisor,
-    ) -> Result<Vec<Value>, ExecError> {
-        self.jobs.run(endpoint, request, &self.blobs, supervisor)
+    ) -> Result<Values, ExecError> {
+        self.jobs.run(order, &self.home, supervisor)
     }
 
     /// Maps the Frames of `input` into a new video, stopping once the
@@ -258,7 +364,7 @@ impl NodeEnv {
         supervisor: &dyn Supervisor,
     ) -> Result<MediaRef, ExecError> {
         let io = FrameIo {
-            blobs: &self.blobs,
+            blobs: &self.home.blobs,
             reader: &*self.reader,
             writer: &*self.writer,
             previews: &*self.previews,
@@ -274,6 +380,7 @@ fn execute(
     env: &NodeEnv,
     run: RunId,
     node: &DagNode,
+    live: Option<Arc<LiveJob>>,
     inputs: &Values,
     supervisor: &dyn Supervisor,
 ) -> Result<Values, ExecError> {
@@ -292,6 +399,8 @@ fn execute(
     let ctx = ExecCtx {
         run,
         node,
+        outputs: &descriptor.outputs,
+        live,
         env,
         supervisor,
     };
@@ -331,7 +440,9 @@ fn cached_or_execute(
     inputs: &Values,
     supervisor: &dyn Supervisor,
 ) -> NodeResult {
-    let run_it = || execute(node_types, env, run, node, inputs, supervisor);
+    // Before the cache: a Job leaves only once its result is there.
+    let live = env.jobs.making(&node.key);
+    let run_it = || execute(node_types, env, run, node, live, inputs, supervisor);
     // An unregistered type has nothing to look up; executing it says so.
     let Some(descriptor) = node_types.get(&node.node_type) else {
         return Ok((NodeOutcome::Executed, run_it()?));
@@ -467,7 +578,8 @@ struct Coordinator {
     inbox: Receiver<Message>,
     /// Given to the executions this Run listens to.
     outbox: Sender<Message>,
-    cancelled: Arc<AtomicBool>,
+    /// Set once this Run is to stop. Shared with those executions.
+    stopped: StopFlag,
     /// Each Node's position in the DAG.
     index: BTreeMap<NodeId, usize>,
 }
@@ -520,13 +632,17 @@ impl Coordinator {
             }
         }
         self.stop_listening(&schedule);
-        let (outcome, take) = if self.runner.live.end(self.run) {
-            (RunOutcome::Cancelled, None)
-        } else {
-            match failure {
-                Some(failed) => (failed, None),
-                None => self.yield_take(&schedule.states),
+        let (outcome, take) = match (self.runner.live.end(self.run), failure) {
+            (Some(Stopped::Cancelled), _) => (RunOutcome::Cancelled, None),
+            (Some(Stopped::ProjectClosed), _) => {
+                let closed = RunOutcome::Failed {
+                    reason: "the project was closed".to_owned(),
+                    failure: None,
+                };
+                (closed, None)
             }
+            (None, Some(failed)) => (failed, None),
+            (None, None) => self.yield_take(&schedule.states),
         };
         self.publish(Event::RunFinished {
             project: self.project,
@@ -600,7 +716,7 @@ impl Coordinator {
     }
 
     fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
+        self.stopped.get().is_some()
     }
 
     fn publish(&self, event: Event) {
@@ -653,14 +769,14 @@ impl Coordinator {
             })
             .collect();
         let outbox = self.outbox.clone();
-        let cancelled = self.cancelled.clone();
-        let (ticket, execution) = self
-            .runner
-            .in_flight
-            .join(node.key, cancelled, move |update| {
-                // A coordinator that stopped listening has left first.
-                let _ = outbox.send(Message::Node(i, update));
-            });
+        let stopped = self.stopped.clone();
+        let is_cached = || self.cache.is_on_disk(&node.key);
+        let tell = move |update| {
+            // A coordinator that stopped listening has left first.
+            let _ = outbox.send(Message::Node(i, update));
+        };
+        let in_flight = &self.runner.in_flight;
+        let (ticket, execution) = in_flight.join(node.key, stopped, is_cached, tell);
         schedule.states[i] = NodeState::Running {
             ticket,
             shared: execution.is_none(),
@@ -685,7 +801,7 @@ impl Coordinator {
             .unwrap_or_else(|_| Err(ExecError::failed("the executor panicked")));
             runner
                 .in_flight
-                .land(node.key, &execution, result, &env.blobs);
+                .land(node.key, &execution, result, &env.home.blobs);
         };
         // A Node with a routed Endpoint waits on a Job (ADR-0019).
         if self.dag.nodes[i].endpoint.is_some() {
@@ -756,7 +872,10 @@ impl NodeHarness {
             node_types: services.node_types.clone(),
             env: NodeEnv {
                 jobs: Arc::new(JobLayer::new(services)?),
-                blobs: BlobStore::new(blobs.to_owned()),
+                home: JobHome {
+                    blobs: BlobStore::new(blobs.to_owned()),
+                    project: None,
+                },
                 reader: services.media_reader.clone(),
                 writer: services.media_writer.clone(),
                 previews: services.previews.clone(),
@@ -771,7 +890,8 @@ impl NodeHarness {
         inputs: &Values,
         cancel: &AtomicBool,
     ) -> Result<Values, ExecError> {
-        execute(&self.node_types, &self.env, RunId(0), node, inputs, cancel)
+        let run = RunId(0);
+        execute(&self.node_types, &self.env, run, node, None, inputs, cancel)
     }
 }
 

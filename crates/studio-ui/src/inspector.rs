@@ -13,7 +13,8 @@ use egui::{Id, RichText, Role, TextEdit, Ui, WidgetInfo};
 use studio_core::api::Command;
 use studio_core::{
     Asset, AssetId, Capability, EditRate, EndpointDescriptor, EndpointId, Format, Node, NodeId,
-    NodeTypeDescriptor, ParamKind, ParamValue, Project, ProjectId, Rational, Shot, ShotId, TakeId,
+    NodeTypeDescriptor, ParamKind, ParamValue, Project, ProjectId, Rational, Resolution,
+    ResolutionChoice, Shot, ShotId, TakeId, Usd,
 };
 
 use crate::compiled::dollars;
@@ -267,7 +268,7 @@ impl InspectorPanel {
                             "{} · {} · {}",
                             endpoint.id,
                             if endpoint.local { "local" } else { "cloud" },
-                            dollars(endpoint.est_cost_usd),
+                            dollars(Usd::from_f32(endpoint.est_cost_usd)),
                         );
                         let item = ui.selectable_label(chosen, text);
                         let name = format!("Pin {}", endpoint.id);
@@ -441,6 +442,7 @@ pub(crate) fn format_param(value: &ParamValue) -> String {
         ParamValue::Rational(r) if r.den() == 1 => r.num().to_string(),
         ParamValue::Rational(r) => format!("{}/{}", r.num(), r.den()),
         ParamValue::FrameSize(format) => format!("{}×{}", format.width(), format.height()),
+        ParamValue::Resolution(choice) => choice.to_string(),
         ParamValue::EditRate(rate) if rate.den() == 1 => rate.num().to_string(),
         ParamValue::EditRate(rate) => format!("{}/{}", rate.num(), rate.den()),
         ParamValue::Asset(asset) => asset.to_string(),
@@ -473,6 +475,9 @@ pub(crate) fn parse_param(kind: ParamKind, written: &str) -> Result<ParamValue, 
             size.map(ParamValue::FrameSize)
                 .ok_or_else(|| format!("“{text}” is not a frame size: write it like 1920×1080."))
         }
+        ParamKind::Resolution => resolution(text)
+            .map(ParamValue::Resolution)
+            .ok_or_else(|| format!("“{text}” is not a resolution: write it like auto or 720p.")),
         ParamKind::EditRate => {
             let (num, den) = text.split_once('/').unwrap_or((text, "1"));
             let rate = EditRate::new(
@@ -485,6 +490,15 @@ pub(crate) fn parse_param(kind: ParamKind, written: &str) -> Result<ParamValue, 
         }
         ParamKind::Asset => Err("An Asset is picked from the project's Assets.".to_owned()),
     }
+}
+
+/// `auto`, or `720p` with or without its p.
+fn resolution(text: &str) -> Option<ResolutionChoice> {
+    if text.eq_ignore_ascii_case("auto") {
+        return Some(ResolutionChoice::Auto);
+    }
+    let short_side = text.strip_suffix(['p', 'P']).unwrap_or(text);
+    Resolution::new(short_side.parse().ok()?).map(ResolutionChoice::Named)
 }
 
 /// `2`, `5/2` or `2.5` as an exact number.
@@ -573,6 +587,24 @@ mod tests {
     }
 
     #[test]
+    fn a_resolution_is_auto_or_the_shorter_side() {
+        let choice = |choice| Ok(ParamValue::Resolution(choice));
+        let hd = ResolutionChoice::Named(Resolution::new(720).unwrap());
+        assert_eq!(
+            parse_param(ParamKind::Resolution, " Auto "),
+            choice(ResolutionChoice::Auto)
+        );
+        assert_eq!(parse_param(ParamKind::Resolution, "720p"), choice(hd));
+        assert_eq!(parse_param(ParamKind::Resolution, "720"), choice(hd));
+        for written in ["", "p", "0p", "hd", "720i"] {
+            assert!(
+                parse_param(ParamKind::Resolution, written).is_err(),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
     fn an_edit_rate_is_frames_per_second_or_a_fraction() {
         let rate = |n, d| Ok(ParamValue::EditRate(EditRate::new(n, d).unwrap()));
         assert_eq!(parse_param(ParamKind::EditRate, "24"), rate(24, 1));
@@ -618,6 +650,8 @@ mod tests {
             ParamValue::Rational(Rational::new(7, 2).unwrap()),
             ParamValue::Rational(Rational::whole(4)),
             ParamValue::FrameSize(Format::new(1080, 1920).unwrap()),
+            ParamValue::Resolution(ResolutionChoice::Auto),
+            ParamValue::Resolution(ResolutionChoice::Named(Resolution::new(720).unwrap())),
             ParamValue::EditRate(EditRate::new(24000, 1001).unwrap()),
             ParamValue::EditRate(EditRate::new(24, 1).unwrap()),
         ];

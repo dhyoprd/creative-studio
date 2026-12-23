@@ -66,6 +66,10 @@ pub struct TestProviderConfig {
     /// them in this process are. Otherwise another instance can carry on
     /// with a Job from its handle.
     pub forgetful: bool,
+    /// Whether it also serves its metered Endpoints, one more for each
+    /// Capability, which have prices and limits like a vendor's. Routing then
+    /// finds two of each.
+    pub metered: bool,
 }
 
 /// What tells a good key of each of [`keyed_providers`] from a bad one.

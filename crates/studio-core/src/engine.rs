@@ -5,9 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::SystemTime;
 
 use crate::api::{Command, EngineEvent, Event, OpenProject, Reply, Request};
 use crate::bundle::Bundle;
+use crate::compile::ExecutionDag;
+use crate::date::Date;
 use crate::edit::Change;
 use crate::error::Error;
 use crate::events::EventBus;
@@ -15,13 +18,15 @@ use crate::export::{ExportId, ExportSettings, LiveExports};
 use crate::frame_subscriptions::FrameSubscriptions;
 use crate::frames::{FrameOptions, FrameSubscription};
 use crate::graph::{Connection, NodeId};
+use crate::ledger::{JobChange, JobRecordId};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
 use crate::models::Models;
 use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
 use crate::playbacks::Playbacks;
 use crate::preview::FrameStreamId;
 use crate::provider_keys::ProviderKeys;
-use crate::run::{RunId, Runner};
+use crate::routing::{Circumstances, RoutingPolicy};
+use crate::run::{RunId, Runner, reuse};
 use crate::services::Services;
 use crate::storyboard::{ShotId, Slot, Storyboard};
 use crate::time::Rational;
@@ -173,6 +178,9 @@ impl Engine {
             Command::SetScript { project, script } => {
                 self.change(project, expect, Change::SetScript(script))
             }
+            Command::SetRoutingPolicy { project, policy } => {
+                self.change(project, expect, Change::SetRoutingPolicy(policy))
+            }
             Command::CreateScene {
                 project,
                 name,
@@ -307,13 +315,12 @@ impl Engine {
                 },
             ),
             Command::Compile { project, shot } => {
+                let writer = self.writer(project)?;
+                let dag = self.compile(&writer, expect, shot)?;
+                let runner = lock(&self.inner.runner).clone();
                 let services = &self.inner.services;
-                let op = ProjectOp::Compile {
-                    shot,
-                    node_types: services.node_types.clone(),
-                    providers: services.providers.clone(),
-                };
-                self.to_writer(project, expect, op)
+                let reuse = reuse(&dag, services, &writer, runner.as_deref());
+                Ok(Reply::Compiled { dag, reuse })
             }
             Command::Reroll {
                 project,
@@ -338,7 +345,21 @@ impl Engine {
                     node_types: node_types.collect(),
                 })
             }
-            Command::ListEndpoints { capability } => {
+            Command::ListEndpoints {
+                capability,
+                project: Some(project),
+            } => {
+                let op = ProjectOp::ListEndpoints {
+                    capability,
+                    providers: self.inner.services.providers.clone(),
+                    circumstances: self.circumstances(),
+                };
+                self.to_writer(project, expect, op)
+            }
+            Command::ListEndpoints {
+                capability,
+                project: None,
+            } => {
                 expects_no_revision(expect, "list_endpoints")?;
                 let endpoints = self.inner.services.providers.endpoints().iter();
                 Ok(Reply::Endpoints {
@@ -346,6 +367,7 @@ impl Engine {
                         .filter(|e| e.offers(capability))
                         .cloned()
                         .collect(),
+                    rejected: None,
                 })
             }
             Command::ImportMedia { project, path } => {
@@ -420,6 +442,11 @@ impl Engine {
                 targets,
             } => self.run(project, expect, shot, targets.as_deref()),
             Command::CancelRun { project, run } => self.cancel_run(project, expect, run),
+            Command::CancelJob { project, job } => self.cancel_job(project, expect, job),
+            Command::DismissJob { project, job } => {
+                expects_no_revision(expect, "dismiss_job")?;
+                self.to_writer(project, None, ProjectOp::DismissJob(job))
+            }
             Command::Export {
                 project,
                 codec,
@@ -435,6 +462,7 @@ impl Engine {
             Command::ListExports { project } => {
                 self.to_writer(project, expect, ProjectOp::ListExports)
             }
+            Command::ListJobs { project } => self.to_writer(project, expect, ProjectOp::ListJobs),
             Command::StartPlayback {
                 project,
                 source,
@@ -538,6 +566,31 @@ impl Engine {
         }
     }
 
+    /// Compiles the Node Graph of `shot` on its project's `writer`.
+    fn compile(
+        &self,
+        writer: &WriterClient,
+        expect: Option<Revision>,
+        shot: ShotId,
+    ) -> Result<ExecutionDag, Error> {
+        let services = &self.inner.services;
+        writer.compile(
+            expect,
+            shot,
+            services.node_types.clone(),
+            services.providers.clone(),
+            self.circumstances(),
+        )
+    }
+
+    /// What Routing goes by at this moment.
+    fn circumstances(&self) -> Circumstances {
+        Circumstances {
+            today: Date::of(SystemTime::now()),
+            machine: self.inner.services.machine.clone(),
+        }
+    }
+
     /// Compiles the Shot's Node Graph on its writer and starts a Run of it,
     /// or with `targets` of them and what feeds them.
     fn run(
@@ -548,21 +601,7 @@ impl Engine {
         targets: Option<&[NodeId]>,
     ) -> Result<Reply, Error> {
         let writer = self.writer(project)?;
-        let services = &self.inner.services;
-        let compiled = writer.request(
-            expect,
-            ProjectOp::Compile {
-                shot,
-                node_types: services.node_types.clone(),
-                providers: services.providers.clone(),
-            },
-        )?;
-        let Reply::Compiled { dag } = compiled else {
-            return Err(Error::Internal {
-                message: "compiling replied with something else".to_owned(),
-            });
-        };
-        let plan = dag.plan(targets)?;
+        let plan = self.compile(&writer, expect, shot)?.plan(targets)?;
         let cannot_run = |error: std::io::Error| Error::Internal {
             message: format!("cannot start the Run: {error}"),
         };
@@ -611,6 +650,34 @@ impl Engine {
             .ok_or(Error::RunNotRunning { run })?
             .cancel(project, run)?;
         Ok(Reply::CancelRequested { run })
+    }
+
+    /// Has a Job's Provider asked to cancel it, unless a Run needs the Job.
+    fn cancel_job(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        job: JobRecordId,
+    ) -> Result<Reply, Error> {
+        expects_no_revision(expect, "cancel_job")?;
+        let writer = self.writer(project)?;
+        let record = writer.job(job)?;
+        let runner = lock(&self.inner.runner).clone();
+        let is_given_up = match runner {
+            // One that has just ended is over for clients, even if whoever
+            // drives it is yet to finish.
+            Some(runner) if record.state.is_going() => runner.cancel_job(project, &record)?,
+            _ => false,
+        };
+        if is_given_up {
+            // Whoever drives the Job writes this too. Here, it is in the
+            // ledger before the reply, unless the Job is over by now.
+            let _ = writer.change_job(job, JobChange::CancelRequested);
+            return Ok(Reply::JobCancelRequested { job });
+        }
+        // It is over, or this engine lacks its Provider: then the ledger keeps
+        // the request for one that has it.
+        writer.request(None, ProjectOp::CancelJob(job))
     }
 
     /// Plans a playback of `request`'s source on the project's writer, starts
@@ -852,6 +919,7 @@ impl Inner {
             storyboard: Storyboard::default(),
             assets: Vec::new(),
             timeline: Timeline::default(),
+            routing_policy: RoutingPolicy::default(),
         };
         let bundle = Bundle::create(dir, &project)?;
         let identity = identity(bundle.path())?;
@@ -872,6 +940,17 @@ impl Inner {
         self.register(identity, bundle, state, revision)
     }
 
+    /// Stops what the project is doing, then its writer.
+    fn wind_up(&self, project: ProjectId, open: OpenBundle) {
+        self.playbacks
+            .stop_project(project, PlaybackStopReason::ProjectClosed);
+        let runner = lock(&self.runner).clone();
+        if let Some(runner) = runner {
+            runner.close_project(project);
+        }
+        open.writer.close();
+    }
+
     /// Returns once the writer has applied every earlier request and the
     /// bundle is closed on disk, so the bundle can be reopened at once.
     fn close(&self, project: ProjectId) -> Result<Reply, Error> {
@@ -879,9 +958,7 @@ impl Inner {
             .projects()
             .remove(&project)
             .ok_or(Error::ProjectNotOpen { project })?;
-        self.playbacks
-            .stop_project(project, PlaybackStopReason::ProjectClosed);
-        open.writer.close();
+        self.wind_up(project, open);
         Ok(Reply::Closed { project })
     }
 
@@ -908,11 +985,20 @@ impl Inner {
     ) -> Result<Reply, Error> {
         let id = ProjectId(self.next_project.fetch_add(1, Ordering::Relaxed));
         let path = bundle.path().to_owned();
+        let unfinished = bundle.unfinished_jobs()?;
         let media = self.services.media_reader.clone();
         let writer = WriterHandle::spawn(id, bundle, state, revision, self.events.clone(), media)
             .map_err(|error| Error::Internal {
             message: format!("cannot start the project's writer: {error}"),
         })?;
+        if !unfinished.is_empty() {
+            // Before the project is known, so that no Run misses a Job.
+            match self.runner() {
+                Ok(runner) => runner.resume(id, &writer.client(), unfinished),
+                // Without one nothing can Run either.
+                Err(error) => tracing::warn!(%error, "cannot pick up the project's Jobs"),
+            }
+        }
         self.projects().insert(
             id,
             OpenBundle {
@@ -931,9 +1017,7 @@ impl Inner {
     fn close_all(&self) {
         let open = std::mem::take(&mut *self.projects());
         for (project, open) in open {
-            self.playbacks
-                .stop_project(project, PlaybackStopReason::ProjectClosed);
-            open.writer.close();
+            self.wind_up(project, open);
         }
     }
 }

@@ -101,7 +101,7 @@ impl Projection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use studio_core::{EditRate, Format, Storyboard, Timeline};
+    use studio_core::{EditRate, Format, RoutingPolicy, Storyboard, Timeline};
 
     fn snapshot(revision: u64) -> Snapshot {
         Snapshot {
@@ -114,6 +114,7 @@ mod tests {
                 storyboard: Storyboard::default(),
                 assets: Vec::new(),
                 timeline: Timeline::default(),
+                routing_policy: RoutingPolicy::default(),
             },
         }
     }

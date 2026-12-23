@@ -19,6 +19,7 @@ fn names(events: &[Event]) -> Vec<String> {
             Event::Changed { what, .. } => format!("changed:{what:?}"),
             Event::RunStarted { .. } => "run_started".to_owned(),
             Event::JobSubmitted { node, .. } => format!("job_submitted:{node}"),
+            Event::JobUpdated { .. } => "job_updated".to_owned(),
             Event::NodeProgress { node, .. } => format!("node_progress:{node}"),
             Event::NodeFinished { node, outcome, .. } => {
                 format!("node_finished:{node}:{outcome:?}")
@@ -45,6 +46,9 @@ fn running_a_shot_emits_its_events_in_order_and_yields_the_selected_take() {
     let (run, events) = shot.run_to_end();
 
     let mut names = names(&events);
+    // The ledger's events are the project's, so they come between the Run's
+    // own in no fixed order. `durable_jobs.rs` checks them.
+    names.retain(|name| name != "job_updated");
     // How many progress events a Job reports is the Provider's business.
     names.dedup();
     let (prompt, video) = (shot.prompt, shot.video);
@@ -298,6 +302,7 @@ fn provider_output() -> Vec<u8> {
         prompt: "A lighthouse at dusk".to_owned(),
         duration: Rational::new(1, 2).unwrap(),
         frame_size: Format::new(1080, 1920).unwrap(),
+        resolution: None,
         rate: EditRate::new(24, 1).unwrap(),
         seed: 0,
     };

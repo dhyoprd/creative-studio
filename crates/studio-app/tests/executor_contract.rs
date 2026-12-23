@@ -169,7 +169,7 @@ fn compiled(root: &TestRoot, name: &str) -> (ExecutionDag, NodeId, NodeId) {
         to: PortRef::new(video, "prompt"),
     })
     .unwrap();
-    let Reply::Compiled { dag } = root.send(Command::Compile { project, shot }).unwrap() else {
+    let Reply::Compiled { dag, .. } = root.send(Command::Compile { project, shot }).unwrap() else {
         panic!("expected Compiled");
     };
     (dag, prompt, video)
@@ -213,7 +213,8 @@ fn media_subject(node_of: fn(NodeId, NodeId) -> NodeId) -> Subject {
         let source = root.add_node(project, shot, "asset_source", asset);
         let tint = root.add_node(project, shot, "test_tint", []);
         root.connect(project, shot, (source, "media"), (tint, "frames"));
-        let Reply::Compiled { dag } = root.send(Command::Compile { project, shot }).unwrap() else {
+        let Reply::Compiled { dag, .. } = root.send(Command::Compile { project, shot }).unwrap()
+        else {
             panic!("expected Compiled");
         };
         let id = node_of(source, tint);

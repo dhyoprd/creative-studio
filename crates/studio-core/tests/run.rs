@@ -10,12 +10,12 @@ use std::time::Duration;
 
 use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
 use studio_core::{
-    CancelOutcome, Capability, CostClass, EditRate, EndpointDescriptor, EndpointId, Engine, Error,
+    CancelOutcome, Capability, CostClass, EditRate, EndpointDescriptor, Engine, Error, Estimate,
     ExecCtx, ExecError, Executor, Format, FrameRequest, FrameStream, JobHandle, JobId, JobNode,
-    JobOutput, JobRequest, JobStatus, JobWorkspace, MediaError, MediaReader, MediaSpec, ModelId,
-    NodeId, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType,
-    ProjectId, Provider, ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational,
-    RunId, Services, ShotId, Value, Values, VideoSpec, Workers,
+    JobOutput, JobRequest, JobStatus, JobWorkspace, MediaError, MediaReader, MediaSpec, NodeId,
+    NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType, ProjectId,
+    Provider, ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational, Reuse, RunId,
+    Services, ShotId, Usd, Value, Values, VideoSpec, Workers,
 };
 
 /// A Provider whose Jobs run until their gate opens.
@@ -32,14 +32,16 @@ impl Provider for Gated {
 
     fn endpoints(&self) -> Vec<EndpointDescriptor> {
         vec![EndpointDescriptor {
-            id: EndpointId("gated/text-to-video".to_owned()),
-            provider: self.id(),
-            model: ModelId("gated".to_owned()),
-            model_hash: "gated-1".to_owned(),
-            capabilities: vec![Capability::TextToVideo],
             local: true,
             est_cost_usd: 0.5,
             quality: 0.5,
+            ..EndpointDescriptor::new(
+                "gated/text-to-video",
+                "gated",
+                "gated",
+                "gated-1",
+                &[Capability::TextToVideo],
+            )
         }]
     }
 
@@ -193,6 +195,7 @@ fn engine(cache: &Path, probe: &Probe) -> Engine {
                 prompt: "slow".to_owned(),
                 duration: Rational::whole(1),
                 frame_size: Format::new(2, 2).unwrap(),
+                resolution: None,
                 rate: EditRate::new(24, 1).unwrap(),
                 seed: ctx.node.seed,
             })
@@ -536,12 +539,17 @@ fn cancelling_a_run_submits_no_job_that_was_still_waiting_its_turn() {
     cancel(&engine, project, run).unwrap();
     assert_eq!(outcome(&to_end(&events, run)), RunOutcome::Cancelled);
 
-    probe.gate.store(true, Ordering::SeqCst);
     let next = start(&engine, project, shot);
+    wait_for(
+        &events,
+        Duration::from_secs(10),
+        |event| matches!(event, Event::JobSubmitted { run, .. } if *run == next),
+    );
+    probe.gate.store(true, Ordering::SeqCst);
     assert_eq!(outcome(&to_end(&events, next)), RunOutcome::Succeeded);
-    // One each: the first Job's late result was used, and the second was
-    // submitted only by the Run that wanted it.
-    assert_eq!(probe.jobs.load(Ordering::SeqCst), 2);
+    // The cancelled Run submitted only its first Job. That one was given up,
+    // so the next Run submitted both of its own.
+    assert_eq!(probe.jobs.load(Ordering::SeqCst), 3);
 }
 
 #[test]
@@ -674,4 +682,54 @@ fn editor_metadata_never_re_bills_a_run_after_it_hits_the_cache_on_every_node() 
         1,
         "nothing was paid again"
     );
+}
+
+/// What a Run of the Shot would find made or being made, and newly cost.
+fn reuse(engine: &Engine, project: ProjectId, shot: ShotId) -> Reuse {
+    match send(engine, Command::Compile { project, shot }) {
+        Reply::Compiled { reuse, .. } => reuse,
+        other => panic!("expected Compiled, got {other:?}"),
+    }
+}
+
+/// Another Run would join the Job, so it is not paid for again; and once it
+/// is done, its result is cached.
+#[test]
+fn a_job_in_flight_is_left_out_of_the_new_cost() {
+    let (cache, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let probe = Probe::default();
+    let engine = engine(cache.path(), &probe);
+    let (project, shot, nodes) = shot_with(&engine, dir.path(), &["slow"]);
+    let events = engine.subscribe();
+    let half_a_dollar = Estimate::exactly(Usd::from_cents(50));
+    let nothing = Estimate::exactly(Usd::ZERO);
+
+    let before = reuse(&engine, project, shot);
+    assert_eq!(
+        (&before.in_flight, before.new_cost),
+        (&vec![], half_a_dollar)
+    );
+
+    let targets = None;
+    send(
+        &engine,
+        Command::Run {
+            project,
+            shot,
+            targets,
+        },
+    );
+    wait_for(&events, Duration::from_secs(10), |event| {
+        matches!(event, Event::JobSubmitted { .. })
+    });
+    let during = reuse(&engine, project, shot);
+    assert_eq!((&during.in_flight, during.new_cost), (&nodes, nothing));
+
+    probe.gate.store(true, Ordering::SeqCst);
+    wait_for(&events, Duration::from_secs(10), |event| {
+        matches!(event, Event::RunFinished { .. })
+    });
+    let after = reuse(&engine, project, shot);
+    assert_eq!((&after.cached, after.new_cost), (&nodes, nothing));
+    assert!(after.in_flight.is_empty());
 }

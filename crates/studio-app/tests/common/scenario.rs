@@ -291,7 +291,7 @@ impl<'a> Walk<'a> {
             project: self.project,
             shot: self.shot,
         }) {
-            Reply::Compiled { dag } => dag,
+            Reply::Compiled { dag, .. } => dag,
             other => panic!("expected Compiled, got {other:?}"),
         }
     }
@@ -761,8 +761,9 @@ impl<'a> Walk<'a> {
 
         let reply = self.send(Command::ListEndpoints {
             capability: Capability::TextToVideo,
+            project: None,
         });
-        let Reply::Endpoints { endpoints } = reply else {
+        let Reply::Endpoints { endpoints, .. } = reply else {
             panic!("expected Endpoints, got {reply:?}");
         };
         assert_eq!(endpoints.len(), 1, "{endpoints:#?}");

@@ -12,17 +12,32 @@ use crate::asset::{Asset, AssetId};
 use crate::blobs::BlobHash;
 use crate::error::Error;
 use crate::exec::MediaRef;
+use crate::fitting::{Aspect, Fitted, LimitUnmet, ResolutionChoice, Wishes, seconds};
 use crate::graph::{Node, NodeGraph, NodeId, ParamKind, ParamValue, PortRef};
-use crate::model::{Project, Revision};
+use crate::media::MediaKind;
+use crate::model::{Format, Project, Revision};
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortType};
+use crate::pricing::{Estimate, Extent};
 use crate::providers::{Capability, EndpointDescriptor, EndpointId};
-use crate::routing::{RoutingError, RoutingPolicy, route};
+use crate::routing::{Circumstances, Rejection, Routed, Router, RoutingError};
 use crate::storyboard::ShotId;
+use crate::time::Rational;
 
-/// The resolved param compile gives each generation Node: the primary
-/// Format's frame size.
+/// The resolved param compile gives each generation Node: the frame size its
+/// Endpoint renders, in the aspect and at the resolution chosen. It is the
+/// primary Format's unless the Endpoint's limits, or a resolution the Node
+/// names, make it another.
 pub const FRAME_SIZE_PARAM: &str = "frame_size";
-/// The resolved param compile gives each generation Node: the Edit Rate.
+/// The param with which a generation Node asks for a
+/// [`ResolutionChoice`]. Compile resolves it to the one chosen of those the
+/// Endpoint offers, or takes it away if it offers none: the frame size then
+/// says it all.
+pub const RESOLUTION_PARAM: &str = "resolution";
+/// The param with which a generation Node asks for a length in seconds.
+/// Compile resolves it to the one the Endpoint makes.
+pub const DURATION_PARAM: &str = "duration";
+/// The resolved param compile gives each generation Node that makes video:
+/// the Edit Rate.
 pub const EDIT_RATE_PARAM: &str = "edit_rate";
 
 /// The compiled form of one Shot's Node Graph at one revision.
@@ -34,8 +49,10 @@ pub struct ExecutionDag {
     pub revision: Revision,
     /// Every Node, each after the Nodes it takes inputs from.
     pub nodes: Vec<DagNode>,
-    /// What a Run of the whole DAG would cost, in US dollars, if nothing
-    /// were cached: the sum of its routed Endpoints' estimates.
+    /// The full cost: what a Run of the whole DAG would cost if nothing were
+    /// cached, the sum of its Nodes' costs.
+    pub cost: Estimate,
+    /// `cost` as the nearest `f32`, for clients that knew it as one.
     pub est_cost_usd: f32,
 }
 
@@ -69,7 +86,8 @@ impl ExecutionDag {
             .iter()
             .all(|node| !node.output || wanted.contains(&node.id));
         self.nodes.retain(|node| wanted.contains(&node.id));
-        self.est_cost_usd = est_cost_usd(&self.nodes);
+        self.cost = full_cost(&self.nodes);
+        self.est_cost_usd = self.cost.usd.as_f32();
         Ok(RunPlan {
             dag: self,
             yields_take,
@@ -86,12 +104,8 @@ pub(crate) struct RunPlan {
 }
 
 /// What running `nodes` costs if nothing is cached.
-fn est_cost_usd(nodes: &[DagNode]) -> f32 {
-    nodes
-        .iter()
-        .filter_map(|n| n.endpoint.as_ref())
-        .map(|e| e.est_cost_usd)
-        .sum()
+fn full_cost(nodes: &[DagNode]) -> Estimate {
+    nodes.iter().filter_map(|node| node.cost).sum()
 }
 
 /// A Node output's content address (ADR-0006): a BLAKE3 hash over the
@@ -118,7 +132,9 @@ pub struct DagNode {
     /// The Node type's version at compile.
     pub version: NodeVersion,
     /// Every param the Node runs with: those set on it, its type's defaults
-    /// for the rest, and for a generation Node the frame size and Edit Rate.
+    /// for the rest, and for a generation Node the frame size and, if it
+    /// makes video, the Edit Rate. A generation Node's frame size, resolution
+    /// and duration are those its Endpoint will be asked for.
     pub params: BTreeMap<String, ParamValue>,
     /// The media of each Asset param, by param name, as of compile.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -128,6 +144,18 @@ pub struct DagNode {
     /// The Endpoint Routing chose, for a Node that asks for a Capability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<EndpointDescriptor>,
+    /// What its Job costs, for a Node that asks for a Capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Estimate>,
+    /// What the user should know before it runs. None of it stops a Run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<CompileWarning>,
+    /// The Endpoints that offer the Capability it asks for but were ruled
+    /// out, by id, each with the filter that did. Any that is neither here
+    /// nor its `endpoint` was eligible, and ranked lower. A pinned Node has
+    /// none: nothing else was considered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected: Vec<Rejection>,
     /// Each input with the output that feeds it.
     pub inputs: Vec<DagInput>,
     /// Whether this is an Output Node.
@@ -199,6 +227,35 @@ pub struct DagInput {
     pub from: PortRef,
 }
 
+/// Something about a compiled Node that its author may not expect.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "warning", rename_all = "snake_case")]
+pub enum CompileWarning {
+    /// The Endpoint can't make the primary Format's shape, so it makes the
+    /// nearest wider one. Nothing is cropped: the Take is shown letterboxed.
+    WiderAspect { asked: Aspect, made: Aspect },
+    /// The Endpoint can't make a length as short as asked, in seconds. The
+    /// Take is as long as `made`, and so is what is billed.
+    LongerDuration { asked: Rational, made: Rational },
+}
+
+impl fmt::Display for CompileWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CompileWarning::WiderAspect { asked, made } => write!(
+                f,
+                "the Endpoint makes {made}, not {asked}: the Take will be letterboxed"
+            ),
+            CompileWarning::LongerDuration { asked, made } => write!(
+                f,
+                "the Endpoint makes {}, not {}: the Take will be longer",
+                seconds(*made),
+                seconds(*asked)
+            ),
+        }
+    }
+}
+
 /// One reason a Node Graph doesn't compile. Compile reports all of them at once.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "problem", rename_all = "snake_case")]
@@ -257,11 +314,16 @@ pub enum CompileError {
     #[error("Node {node} uses the unknown Asset {asset}")]
     UnknownAsset { node: NodeId, asset: AssetId },
 
-    /// No registered Endpoint offers the Capability the Node asks for.
-    #[error("no Endpoint offers {capability} for Node {node}")]
+    /// No Endpoint can fulfil the Capability the Node asks for: either none
+    /// offers it, or every one that does was ruled out.
+    #[error("{}", no_eligible_endpoint(*node, *capability, rejected))]
     NoEligibleEndpoint {
         node: NodeId,
         capability: Capability,
+        /// Every Endpoint that offers it, by id, each with the filter that
+        /// ruled it out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rejected: Vec<Rejection>,
     },
 
     /// The Node is pinned to an Endpoint that isn't registered, such as a retired one.
@@ -280,8 +342,9 @@ pub enum CompileError {
     #[error("Node {node} is pinned to {endpoint}, but it asks for no Capability")]
     PinWithoutCapability { node: NodeId, endpoint: EndpointId },
 
-    /// Several Endpoints offer the Capability and nothing ranks them yet:
-    /// pin the Node to one.
+    /// Several Endpoints offer the Capability and nothing ranks them. No
+    /// longer produced: Routing now ranks them. It stays for clients that
+    /// know it.
     #[error(
         "several Endpoints offer {capability} for Node {node}: pin it to one of {}",
         list(endpoints)
@@ -290,6 +353,15 @@ pub enum CompileError {
         node: NodeId,
         capability: Capability,
         endpoints: Vec<EndpointId>,
+    },
+
+    /// What the Node asks for goes past a limit of the Endpoint it is
+    /// pinned to.
+    #[error("Node {node} can't use {endpoint}: {unmet}")]
+    LimitUnmet {
+        node: NodeId,
+        endpoint: EndpointId,
+        unmet: LimitUnmet,
     },
 }
 
@@ -314,12 +386,24 @@ impl CompileError {
             | CompileError::UnknownEndpoint { node, .. }
             | CompileError::PinLacksCapability { node, .. }
             | CompileError::PinWithoutCapability { node, .. }
-            | CompileError::AmbiguousRouting { node, .. } => vec![*node],
+            | CompileError::AmbiguousRouting { node, .. }
+            | CompileError::LimitUnmet { node, .. } => vec![*node],
         };
         nodes.sort();
         nodes.dedup();
         nodes
     }
+}
+
+fn no_eligible_endpoint(node: NodeId, capability: Capability, rejected: &[Rejection]) -> String {
+    if rejected.is_empty() {
+        return format!("no Endpoint offers {capability} for Node {node}");
+    }
+    let reasons: Vec<String> = rejected.iter().map(ToString::to_string).collect();
+    format!(
+        "every Endpoint that offers {capability} is ruled out for Node {node}: {}",
+        reasons.join("; ")
+    )
 }
 
 fn list(items: &[impl fmt::Display]) -> String {
@@ -330,78 +414,82 @@ fn list(items: &[impl fmt::Display]) -> String {
         .join(", ")
 }
 
-/// Compiles the Node Graph of `shot` in `project`, as of `revision`. Fails
-/// with [`Error::GraphInvalid`] listing every problem, or
-/// [`Error::ShotNotFound`]. Runs nothing.
+/// Compiles the Node Graph of `shot` in `project`, as of `revision`, routed
+/// by the project's Routing Policy under `circumstances`. Fails with
+/// [`Error::GraphInvalid`] listing every problem, or [`Error::ShotNotFound`].
+/// Runs nothing.
 pub fn compile(
     project: &Project,
     shot: ShotId,
     revision: Revision,
     node_types: &NodeRegistry,
     endpoints: &[EndpointDescriptor],
-    policy: &RoutingPolicy,
+    circumstances: &Circumstances,
 ) -> Result<ExecutionDag, Error> {
     let graph = &project
         .storyboard
         .shot(shot)
         .ok_or(Error::ShotNotFound { shot })?
         .graph;
+    let (order, cycles) = match topological_order(graph) {
+        Ok(order) => (order, Vec::new()),
+        // In any order: it won't compile, but what else is wrong is said too.
+        Err(cycles) => (graph.nodes.iter().map(|node| node.id).collect(), cycles),
+    };
     let mut compiler = Compiler {
         project,
         graph,
         node_types,
-        endpoints,
-        policy,
+        router: Router {
+            policy: &project.routing_policy,
+            endpoints,
+            circumstances,
+        },
+        made: BTreeMap::new(),
         errors: Vec::new(),
     };
-    let mut compiled: BTreeMap<NodeId, DagNode> = graph
-        .nodes
-        .iter()
-        .filter_map(|node| compiler.node(node))
-        .map(|node| (node.id, node))
+    let mut nodes: Vec<DagNode> = order
+        .into_iter()
+        .filter_map(|id| compiler.node(graph.node(id)?))
         .collect();
     let mut errors = compiler.errors;
     errors.extend(connection_errors(graph, node_types, &project.assets));
-    let order = match topological_order(graph) {
-        Ok(order) => order,
-        Err(cycles) => {
-            errors.extend(
-                cycles
-                    .into_iter()
-                    .map(|nodes| CompileError::Cycle { nodes }),
-            );
-            Vec::new()
-        }
-    };
+    errors.extend(
+        cycles
+            .into_iter()
+            .map(|nodes| CompileError::Cycle { nodes }),
+    );
     if !errors.is_empty() {
         return Err(Error::GraphInvalid { shot, errors });
     }
     let mut keys = BTreeMap::new();
-    let nodes: Vec<DagNode> = order
-        .into_iter()
-        .filter_map(|id| compiled.remove(&id))
-        .map(|mut node| {
-            // Topological order: every upstream key is already known.
-            node.key = node.content_key(&keys);
-            keys.insert(node.id, node.key);
-            node
-        })
-        .collect();
+    for node in &mut nodes {
+        // Topological order: every upstream key is already known.
+        node.key = node.content_key(&keys);
+        keys.insert(node.id, node.key);
+    }
+    let cost = full_cost(&nodes);
     Ok(ExecutionDag {
         shot,
         revision,
-        est_cost_usd: est_cost_usd(&nodes),
         nodes,
+        cost,
+        est_cost_usd: cost.usd.as_f32(),
     })
 }
 
-/// Compiles one Node at a time, collecting every problem it finds.
+/// Compiles one Node at a time, each after the Nodes that feed it, collecting
+/// every problem it finds.
 struct Compiler<'a> {
     project: &'a Project,
     graph: &'a NodeGraph,
     node_types: &'a NodeRegistry,
-    endpoints: &'a [EndpointDescriptor],
-    policy: &'a RoutingPolicy,
+    router: Router<'a>,
+    /// How large and long what each Node so far makes is, where that is
+    /// known: an Asset source's is its Asset's, and a generation Node's is
+    /// what its Endpoint will be asked for. Any other Node may change what
+    /// it is given, so nothing is known of what it makes.
+    made: BTreeMap<NodeId, Extent>,
     errors: Vec<CompileError>,
 }
 
@@ -421,12 +509,29 @@ impl Compiler<'_> {
                 .push(CompileError::OutputNodeNotMedia { node: node.id });
         }
         let mut params = self.params(node, node_type);
-        if node_type.capability.is_some() {
-            self.resolve_generation_params(&mut params);
-        }
         let assets = self.assets(node.id, &params);
         let inputs = self.inputs(node, node_type);
-        let endpoint = self.endpoint(node, node_type);
+        if let Some(source) = node_type.source_param().and_then(|p| assets.get(p)) {
+            self.made.insert(node.id, Extent::of(&source.spec));
+        }
+        let (mut endpoint, mut cost) = (None, None);
+        let (mut warnings, mut rejected) = (Vec::new(), Vec::new());
+        if let Some(capability) = node_type.capability
+            && let Some(routed) = self.route(node, capability, &params, &inputs)
+        {
+            self.made.insert(node.id, routed.quote.made);
+            self.resolve(capability, &routed.quote.fitted, &mut params);
+            endpoint = Some(routed.endpoint);
+            cost = Some(routed.quote.cost);
+            warnings = routed.quote.fitted.warnings;
+            rejected = routed.rejected;
+        }
+        if let (None, Some(pin)) = (node_type.capability, &node.pin) {
+            self.errors.push(CompileError::PinWithoutCapability {
+                node: node.id,
+                endpoint: pin.clone(),
+            });
+        }
         Some(DagNode {
             id: node.id,
             node_type: node.node_type.clone(),
@@ -435,6 +540,9 @@ impl Compiler<'_> {
             assets,
             seed: node.seed,
             endpoint,
+            cost,
+            warnings,
+            rejected,
             inputs,
             output: node.output,
             // Set once every upstream key is known.
@@ -475,17 +583,96 @@ impl Compiler<'_> {
         params
     }
 
-    /// A generation Node renders at the primary Format's frame size and the
-    /// Edit Rate, so both are part of its cache key.
-    fn resolve_generation_params(&self, params: &mut BTreeMap<String, ParamValue>) {
-        params.insert(
-            FRAME_SIZE_PARAM.to_owned(),
-            ParamValue::FrameSize(self.project.primary_format),
-        );
-        params.insert(
-            EDIT_RATE_PARAM.to_owned(),
-            ParamValue::EditRate(self.project.edit_rate),
-        );
+    /// The Endpoint Routing chooses for `node`, which asks for `capability`.
+    /// Why there is none is recorded.
+    fn route(
+        &mut self,
+        node: &Node,
+        capability: Capability,
+        params: &BTreeMap<String, ParamValue>,
+        inputs: &[DagInput],
+    ) -> Option<Routed> {
+        let wishes = self.wishes(capability, params, inputs);
+        let routed = self.router.route(capability, node.pin.as_ref(), &wishes);
+        routed
+            .map_err(|error| {
+                self.errors.push(routing_error(node.id, capability, error));
+            })
+            .ok()
+    }
+
+    /// Replaces what a generation Node's `params` ask for with what was
+    /// `fitted` to its Endpoint, so that its cache key says what it makes. So
+    /// does the Edit Rate of a Node that makes video. A still has no rate, so
+    /// its key has none: projects of any Edit Rate share it.
+    fn resolve(
+        &self,
+        capability: Capability,
+        fitted: &Fitted,
+        params: &mut BTreeMap<String, ParamValue>,
+    ) {
+        params.remove(RESOLUTION_PARAM);
+        let resolution = fitted.resolution.map(ResolutionChoice::Named);
+        let edit_rate = match capability {
+            Capability::TextToVideo | Capability::ImageToVideo => Some(self.project.edit_rate),
+            Capability::TextToImage => None,
+        };
+        let resolved = [
+            (
+                FRAME_SIZE_PARAM,
+                fitted.frame_size.map(ParamValue::FrameSize),
+            ),
+            (RESOLUTION_PARAM, resolution.map(ParamValue::Resolution)),
+            (DURATION_PARAM, fitted.duration.map(ParamValue::Rational)),
+            (EDIT_RATE_PARAM, edit_rate.map(ParamValue::EditRate)),
+        ];
+        for (name, value) in resolved {
+            params.extend(value.map(|value| (name.to_owned(), value)));
+        }
+    }
+
+    /// What a Node that asks for `capability` wants of its Endpoint, by its
+    /// `params` and by what feeds its `inputs`.
+    fn wishes(
+        &self,
+        capability: Capability,
+        params: &BTreeMap<String, ParamValue>,
+        inputs: &[DagInput],
+    ) -> Wishes {
+        let media: Vec<(PortType, Extent)> = inputs
+            .iter()
+            .filter_map(|input| {
+                let from = self.graph.node(input.from.node)?;
+                let port = self.node_types.get(&from.node_type)?.output_of(
+                    from,
+                    &input.from.port,
+                    &self.project.assets,
+                )?;
+                let made = self.made.get(&from.id).copied().unwrap_or_default();
+                port.is_media().then_some((port, made))
+            })
+            .collect();
+        let picture = media.iter().find(|(port, _)| *port != PortType::Audio);
+        let timed = media.iter().filter(|(port, _)| *port != PortType::Image);
+        // Unknown as soon as one of them is.
+        let lengths: Option<Vec<Rational>> = timed.map(|(_, made)| made.duration).collect();
+        let source = Extent {
+            frame_size: picture.and_then(|(_, made)| made.frame_size),
+            duration: lengths.and_then(|lengths| lengths.into_iter().max()),
+        };
+        Wishes {
+            frame_size: asked_size(self.project, capability),
+            resolution: match params.get(RESOLUTION_PARAM) {
+                Some(ParamValue::Resolution(choice)) => *choice,
+                _ => ResolutionChoice::Auto,
+            },
+            duration: match params.get(DURATION_PARAM) {
+                Some(ParamValue::Rational(duration)) => Some(*duration),
+                _ => None,
+            },
+            inputs: media.iter().filter_map(|(port, _)| kind(*port)).collect(),
+            source,
+        }
     }
 
     /// The media of each Asset param.
@@ -542,29 +729,46 @@ impl Compiler<'_> {
         }
         inputs
     }
+}
 
-    /// The Endpoint Routing chooses for a Node that asks for a Capability.
-    fn endpoint(
-        &mut self,
-        node: &Node,
-        node_type: &NodeTypeDescriptor,
-    ) -> Option<EndpointDescriptor> {
-        let Some(capability) = node_type.capability else {
-            if let Some(pin) = &node.pin {
-                self.errors.push(CompileError::PinWithoutCapability {
-                    node: node.id,
-                    endpoint: pin.clone(),
-                });
-            }
-            return None;
-        };
-        match route(capability, node.pin.as_ref(), self.policy, self.endpoints) {
-            Ok(endpoint) => Some(endpoint.clone()),
-            Err(error) => {
-                self.errors.push(routing_error(node.id, capability, error));
-                None
-            }
+/// The size and shape a Node that asks for `capability` wants its picture
+/// in, if it makes one.
+fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
+    match capability {
+        Capability::TextToVideo | Capability::TextToImage | Capability::ImageToVideo => {
+            Some(project.primary_format)
         }
+    }
+}
+
+/// Which of the `endpoints` that offer `capability` are ruled out in
+/// `project` for a Node that asks for nothing beyond the primary Format, by
+/// id.
+pub(crate) fn rejected(
+    project: &Project,
+    capability: Capability,
+    endpoints: &[EndpointDescriptor],
+    circumstances: &Circumstances,
+) -> Vec<Rejection> {
+    let router = Router {
+        policy: &project.routing_policy,
+        endpoints,
+        circumstances,
+    };
+    let wishes = Wishes {
+        frame_size: asked_size(project, capability),
+        ..Wishes::default()
+    };
+    router.rejected(capability, &wishes)
+}
+
+/// The kind of media an output of type `port` puts out, if that is known.
+fn kind(port: PortType) -> Option<MediaKind> {
+    match port {
+        PortType::Image => Some(MediaKind::Image),
+        PortType::Video => Some(MediaKind::Video),
+        PortType::Audio => Some(MediaKind::Audio),
+        PortType::Text | PortType::Frames => None,
     }
 }
 
@@ -576,11 +780,15 @@ fn routing_error(node: NodeId, capability: Capability, error: RoutingError) -> C
             endpoint,
             capability,
         },
-        RoutingError::NoEligibleEndpoint => CompileError::NoEligibleEndpoint { node, capability },
-        RoutingError::Ambiguous(endpoints) => CompileError::AmbiguousRouting {
+        RoutingError::PinLimitUnmet(endpoint, unmet) => CompileError::LimitUnmet {
+            node,
+            endpoint,
+            unmet,
+        },
+        RoutingError::NoEligibleEndpoint(rejected) => CompileError::NoEligibleEndpoint {
             node,
             capability,
-            endpoints,
+            rejected,
         },
     }
 }
@@ -743,11 +951,16 @@ fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::date::Date;
+    use crate::fitting::{Durations, Limits};
     use crate::graph::Connection;
-    use crate::media::{AudioSpec, ImageSpec, MediaSpec};
-    use crate::model::{EditRate, Format};
+    use crate::media::{AudioSpec, ImageSpec, MediaSpec, VideoSpec};
+    use crate::model::{EditRate, Format, Resolution};
+    use crate::money::Usd;
     use crate::node_types::{CostClass, PortDecl};
-    use crate::routing::tests::endpoint;
+    use crate::pricing::{Price, PriceUnit};
+    use crate::routing::tests::{circumstances, endpoint};
+    use crate::routing::{Reach, RejectionReason, RoutingPolicy, RoutingPreset};
     use crate::storyboard::{Shot, Slot, Storyboard};
     use crate::time::Rational;
 
@@ -850,6 +1063,38 @@ mod tests {
                 None,
             ),
             node_type(
+                "text_to_image",
+                &[("prompt", PortType::Text)],
+                &[("image", PortType::Image)],
+                &[],
+                Some(Capability::TextToImage),
+            ),
+            node_type(
+                "animate",
+                &[("first_image", PortType::Image)],
+                &[("video", PortType::Video)],
+                &[],
+                None,
+            ),
+            node_type(
+                "sized_video",
+                &[("prompt", PortType::Text)],
+                &[("video", PortType::Video)],
+                &[
+                    ("duration", ParamValue::Rational(Rational::whole(4))),
+                    ("resolution", ParamValue::Resolution(ResolutionChoice::Auto)),
+                ],
+                Some(T2V),
+            ),
+            // As long as the video it is given: it has no duration of its own.
+            node_type(
+                "restyle",
+                &[("video", PortType::Frames)],
+                &[("video", PortType::Video)],
+                &[],
+                Some(Capability::ImageToVideo),
+            ),
+            node_type(
                 "listen",
                 &[("sound", PortType::Audio)],
                 &[("text", PortType::Text)],
@@ -919,6 +1164,7 @@ mod tests {
             storyboard,
             assets: Vec::new(),
             timeline: Default::default(),
+            routing_policy: RoutingPolicy::default(),
         }
     }
 
@@ -929,7 +1175,7 @@ mod tests {
             Revision(3),
             &registry(),
             endpoints,
-            &RoutingPolicy::default(),
+            &circumstances(),
         )
     }
 
@@ -1052,6 +1298,9 @@ mod tests {
             assets: BTreeMap::new(),
             seed: 7,
             endpoint: Some(endpoint("test/text-to-video", &[T2V])),
+            cost: None,
+            warnings: Vec::new(),
+            rejected: Vec::new(),
             inputs: vec![
                 input("prompt", NodeId(1), "text"),
                 input("style", NodeId(2), "text"),
@@ -1143,6 +1392,13 @@ mod tests {
         endpoint.est_cost_usd = 9.0;
         endpoint.quality = 0.9;
         endpoint.local = !endpoint.local;
+        endpoint.limits.resolutions = vec![Resolution::new(720).unwrap()];
+        endpoint.takes_seed = !endpoint.takes_seed;
+        other.cost = Some(Estimate::exactly(Usd::from_cents(900)));
+        other.warnings = vec![CompileWarning::LongerDuration {
+            asked: Rational::whole(3),
+            made: Rational::whole(4),
+        }];
 
         assert_eq!(other.content_key(&renumbered), key);
     }
@@ -1202,7 +1458,7 @@ mod tests {
             Revision(3),
             &registry(),
             &[],
-            &RoutingPolicy::default(),
+            &circumstances(),
         )
         .unwrap()
         .nodes[0]
@@ -1239,7 +1495,7 @@ mod tests {
             Revision(3),
             &registry(),
             &[],
-            &RoutingPolicy::default(),
+            &circumstances(),
         )
     }
 
@@ -1283,6 +1539,417 @@ mod tests {
             errors(compile_source(still, "listen", "sound")).len(),
             1,
             "a picture is not sound"
+        );
+    }
+
+    /// A still that is Asset 1, and a video that is Asset 2.
+    fn a_still_and_a_video() -> Vec<Asset> {
+        let still = MediaSpec::Image(ImageSpec {
+            width: 2,
+            height: 2,
+            codec: "png".to_owned(),
+        });
+        let video = MediaSpec::Video(VideoSpec {
+            width: 2,
+            height: 2,
+            codec: "vp9".to_owned(),
+            frame_rate: Rational::whole(24),
+            frames: 24,
+            duration: Rational::whole(1),
+        });
+        [("still.png", still), ("clip.webm", video)]
+            .into_iter()
+            .zip(1..)
+            .map(|((name, spec), id)| Asset {
+                id: AssetId(id),
+                name: name.to_owned(),
+                blob: BlobHash::of(name.as_bytes()),
+                spec,
+            })
+            .collect()
+    }
+
+    /// What compile says of an Asset source, its param set to `asset`, that
+    /// feeds the input `input` of a Node of type `to`.
+    fn feeding(asset: Option<ParamValue>, to: &str, input: &str) -> Vec<CompileError> {
+        let mut graph = Graph::default();
+        let source = graph.add("source");
+        if let Some(asset) = asset {
+            graph.set(source, "asset", asset);
+        }
+        let fed = graph.add(to);
+        graph.connect(source, "media", fed, input);
+        let mut project = project(graph);
+        project.assets = a_still_and_a_video();
+        match compile(
+            &project,
+            SHOT,
+            Revision(3),
+            &registry(),
+            &[],
+            &circumstances(),
+        ) {
+            Ok(_) => Vec::new(),
+            refused => errors(refused),
+        }
+    }
+
+    #[test]
+    fn an_asset_source_is_typed_by_the_asset_it_names() {
+        let [still, video] = [1, 2].map(|id| Some(ParamValue::Asset(AssetId(id))));
+
+        assert_eq!(feeding(still.clone(), "animate", "first_image"), []);
+        assert_eq!(feeding(still, "tint", "frames"), [], "as in M1");
+        assert_eq!(feeding(video.clone(), "tint", "frames"), [], "as in M1");
+        let refused = feeding(video, "animate", "first_image");
+        assert_eq!(
+            refused,
+            [CompileError::MistypedConnection {
+                from: PortRef::new(NodeId(1), "media"),
+                from_type: PortType::Video,
+                to: PortRef::new(NodeId(2), "first_image"),
+                to_type: PortType::Image,
+            }]
+        );
+        assert_eq!(
+            refused[0].to_string(),
+            "Node 1's port \"media\" (video) can't feed Node 2's port \"first_image\" (image)"
+        );
+    }
+
+    /// It is wired before its Asset is chosen, so the only thing wrong is
+    /// what the user still has to do. Text it can never be.
+    #[test]
+    fn an_asset_source_with_no_asset_yet_may_feed_any_media_input() {
+        let (node, param) = (NodeId(1), "asset".to_owned());
+
+        for (to, input) in [
+            ("animate", "first_image"),
+            ("tint", "frames"),
+            ("listen", "sound"),
+        ] {
+            assert_eq!(
+                feeding(None, to, input),
+                [CompileError::NoAsset {
+                    node,
+                    param: param.clone()
+                }]
+            );
+            assert_eq!(
+                feeding(Some(ParamValue::Asset(AssetId(9))), to, input),
+                [CompileError::UnknownAsset {
+                    node,
+                    asset: AssetId(9)
+                }]
+            );
+        }
+        assert_eq!(feeding(None, "caption", "text").len(), 2);
+    }
+
+    #[test]
+    fn a_still_is_generated_at_the_frame_size_and_no_rate() {
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        let still = graph.add("text_to_image");
+        graph.connect(prompt, "text", still, "prompt");
+        graph.output(still);
+
+        let t2i = endpoint("t2i", &[Capability::TextToImage]);
+        let dag = compile_with(graph, &[t2i]).unwrap();
+
+        assert_eq!(
+            dag.nodes[1].params,
+            BTreeMap::from([(
+                "frame_size".to_owned(),
+                ParamValue::FrameSize(Format::new(1080, 1920).unwrap())
+            )])
+        );
+    }
+
+    /// An Endpoint for `capability` that charges `amount` for each `per`.
+    fn priced(
+        id: &str,
+        capability: Capability,
+        amount: &str,
+        per: PriceUnit,
+    ) -> EndpointDescriptor {
+        let checked = Date::new(2026, 12, 23).unwrap();
+        EndpointDescriptor {
+            price: Some(Price::new(amount.parse().unwrap(), per, checked)),
+            ..endpoint(id, &[capability])
+        }
+    }
+
+    /// One that makes vertical video of 5 or 10 seconds, at 720p or 1080p,
+    /// for ten cents a second.
+    fn limited() -> EndpointDescriptor {
+        EndpointDescriptor {
+            limits: Limits {
+                aspects: vec![Aspect::new(9, 16).unwrap()],
+                resolutions: [720, 1080].map(|r| Resolution::new(r).unwrap()).into(),
+                durations: Durations::OneOf([5, 10].map(Rational::whole).into()),
+                ..Limits::default()
+            },
+            ..priced("limited", T2V, "0.10", PriceUnit::OutputSecond)
+        }
+    }
+
+    /// A prompt feeding a `sized_video` Output Node with `params` set.
+    fn sized_video(params: &[(&str, ParamValue)]) -> Graph {
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        let video = graph.add("sized_video");
+        graph.connect(prompt, "text", video, "prompt");
+        for (name, value) in params {
+            graph.set(video, name, value.clone());
+        }
+        graph.output(video);
+        graph
+    }
+
+    fn duration(seconds: i64) -> (&'static str, ParamValue) {
+        ("duration", ParamValue::Rational(Rational::whole(seconds)))
+    }
+
+    fn at(short_side: u32) -> (&'static str, ParamValue) {
+        let named = ResolutionChoice::Named(Resolution::new(short_side).unwrap());
+        ("resolution", ParamValue::Resolution(named))
+    }
+
+    fn size(width: u32, height: u32) -> (&'static str, ParamValue) {
+        let size = Format::new(width, height).unwrap();
+        ("frame_size", ParamValue::FrameSize(size))
+    }
+
+    fn dollars(written: &str) -> Estimate {
+        Estimate::exactly(written.parse().unwrap())
+    }
+
+    #[test]
+    fn a_node_is_compiled_to_what_its_endpoint_makes_and_costed_for_that() {
+        let graph = sized_video(&[duration(6)]);
+
+        let dag = compile_with(graph, &[limited()]).unwrap();
+
+        let video = &dag.nodes[1];
+        for (name, value) in [duration(10), at(1080), size(1080, 1920)] {
+            assert_eq!(video.params.get(name), Some(&value), "{name}");
+        }
+        assert_eq!(video.cost, Some(dollars("1.00")), "for ten seconds");
+        assert_eq!(
+            video.warnings,
+            [CompileWarning::LongerDuration {
+                asked: Rational::whole(6),
+                made: Rational::whole(10),
+            }]
+        );
+        assert_eq!((dag.cost, dag.est_cost_usd), (dollars("1.00"), 1.0));
+        assert_eq!(dag.nodes[0].cost, None, "a prompt has no Job");
+    }
+
+    #[test]
+    fn what_was_fitted_is_in_the_key_and_what_was_asked_is_not() {
+        let key = |params: &[(&str, ParamValue)]| {
+            compile_with(sized_video(params), &[limited()])
+                .unwrap()
+                .nodes[1]
+                .key
+        };
+        let ten_seconds = key(&[duration(10)]);
+
+        assert_eq!(key(&[duration(6)]), ten_seconds, "the same ten seconds");
+        assert_eq!(key(&[duration(6), at(1080)]), ten_seconds);
+        assert_ne!(key(&[duration(5)]), ten_seconds);
+        assert_ne!(key(&[duration(6), at(720)]), ten_seconds);
+    }
+
+    /// M1's and M2's Nodes had no resolution param. An Endpoint that renders
+    /// any size leaves none behind, so what they paid for is still found.
+    #[test]
+    fn a_node_that_needs_no_fitting_keeps_the_key_it_had() {
+        let old = keys("A lighthouse", 0).1;
+        let mut graph = sized_video(&[]);
+        graph.set(
+            NodeId(1),
+            "text",
+            ParamValue::Text("A lighthouse".to_owned()),
+        );
+        let unlimited = endpoint("test/text-to-video", &[T2V]);
+
+        let mut dag = compile_with(graph, &[unlimited]).unwrap();
+
+        let video = &mut dag.nodes[1];
+        assert!(!video.params.contains_key("resolution"));
+        // The only difference left is this test's name for the type.
+        video.node_type = NodeTypeId::new("text_to_video");
+        let upstream = BTreeMap::from([(NodeId(1), dag.nodes[0].key)]);
+        assert_eq!(dag.nodes[1].content_key(&upstream), old);
+    }
+
+    #[test]
+    fn asking_for_more_than_the_pinned_endpoint_offers_does_not_compile() {
+        let unmet = |params: &[(&str, ParamValue)]| {
+            let mut graph = sized_video(params);
+            graph.pin(NodeId(2), "limited");
+            let refused = errors(compile_with(graph, &[limited()]));
+            let [error] = &refused[..] else {
+                panic!("expected one error, got {refused:#?}");
+            };
+            assert_eq!(error.nodes(), [NodeId(2)]);
+            error.to_string()
+        };
+
+        assert_eq!(
+            unmet(&[duration(11)]),
+            "Node 2 can't use limited: it makes at most 10 s, not 11 s"
+        );
+        assert_eq!(
+            unmet(&[at(480)]),
+            "Node 2 can't use limited: it doesn't offer 480p, only 720p, 1080p"
+        );
+    }
+
+    #[test]
+    fn each_node_is_priced_by_what_it_makes_and_the_full_cost_is_their_sum() {
+        let mut graph = sized_video(&[duration(5)]);
+        let still = graph.add("text_to_image");
+        graph.connect(NodeId(1), "text", still, "prompt");
+        let t2i = Capability::TextToImage;
+
+        let dag = compile_with(
+            graph,
+            &[limited(), priced("t2i", t2i, "0.01", PriceUnit::Megapixel)],
+        )
+        .unwrap();
+
+        let costs: Vec<_> = dag.nodes.iter().map(|node| node.cost).collect();
+        // 1080 × 1920 is 2.0736 megapixels.
+        assert_eq!(
+            costs,
+            [None, Some(dollars("0.50")), Some(dollars("0.020736"))]
+        );
+        assert_eq!(dag.cost, dollars("0.520736"));
+        let plan = dag.plan(Some(&[still])).unwrap();
+        assert_eq!(plan.dag.cost, dollars("0.020736"), "of a part of it");
+        assert_eq!(plan.dag.est_cost_usd, 0.020736);
+    }
+
+    /// A second of video from a `restyle` Node costs ten cents.
+    fn restyled(graph: Graph, assets: Vec<Asset>) -> ExecutionDag {
+        let mut project = project(graph);
+        project.assets = assets;
+        let restyle = priced(
+            "restyle",
+            Capability::ImageToVideo,
+            "0.10",
+            PriceUnit::OutputSecond,
+        );
+        compile(
+            &project,
+            SHOT,
+            Revision(3),
+            &registry(),
+            &[restyle, limited()],
+            &circumstances(),
+        )
+        .unwrap()
+    }
+
+    /// An Asset source for Asset `asset`.
+    fn source(graph: &mut Graph, asset: u64) -> NodeId {
+        let source = graph.add("source");
+        graph.set(source, "asset", ParamValue::Asset(AssetId(asset)));
+        source
+    }
+
+    #[test]
+    fn a_node_as_long_as_its_input_is_priced_by_the_assets_length() {
+        let mut graph = Graph::default();
+        let clip = source(&mut graph, 2);
+        let restyle = graph.add("restyle");
+        graph.connect(clip, "media", restyle, "video");
+
+        let dag = restyled(graph, a_still_and_a_video());
+
+        assert_eq!(dag.nodes[1].cost, Some(dollars("0.10")), "one second");
+    }
+
+    #[test]
+    fn a_node_as_long_as_its_input_is_priced_by_the_upstream_nodes_fitted_length() {
+        let mut graph = sized_video(&[duration(6)]);
+        let first = graph.add("restyle");
+        graph.connect(NodeId(2), "video", first, "video");
+        let second = graph.add("restyle");
+        graph.connect(first, "video", second, "video");
+
+        let dag = restyled(graph, Vec::new());
+
+        // Ten seconds, not the six asked for, and passed on again.
+        assert_eq!(dag.nodes[2].cost, Some(dollars("1.00")));
+        assert_eq!(dag.nodes[3].cost, Some(dollars("1.00")));
+        assert_eq!(dag.cost, dollars("3.00"));
+    }
+
+    #[test]
+    fn a_length_nobody_knows_yet_makes_the_node_and_every_total_a_minimum() {
+        let mut graph = sized_video(&[duration(5)]);
+        let clip = source(&mut graph, 2);
+        // What a tint makes of a video isn't known before it runs.
+        let tint = graph.add("tint");
+        graph.connect(clip, "media", tint, "frames");
+        let restyle = graph.add("restyle");
+        graph.connect(tint, "video", restyle, "video");
+
+        let dag = restyled(graph, a_still_and_a_video());
+
+        let cost = |id: NodeId| dag.nodes.iter().find(|n| n.id == id).unwrap().cost;
+        let at_least = |written: &str| Estimate {
+            minimum: true,
+            ..dollars(written)
+        };
+        assert_eq!(cost(NodeId(2)), Some(dollars("0.50")), "known");
+        assert_eq!(cost(restyle), Some(at_least("0")));
+        assert_eq!(dag.cost, at_least("0.50"));
+        let known = dag.clone().plan(Some(&[NodeId(2)])).unwrap();
+        assert_eq!(known.dag.cost, dollars("0.50"));
+        let unknown = dag.plan(Some(&[restyle])).unwrap();
+        assert_eq!(unknown.dag.cost, at_least("0"));
+    }
+
+    #[test]
+    fn an_endpoint_that_takes_no_video_is_not_given_one() {
+        let mut graph = Graph::default();
+        let clip = source(&mut graph, 2);
+        let restyle = graph.add("restyle");
+        graph.connect(clip, "media", restyle, "video");
+        let mut project = project(graph);
+        project.assets = a_still_and_a_video();
+        let mut images_only = endpoint("i2v", &[Capability::ImageToVideo]);
+        images_only.limits.inputs = vec![MediaKind::Image];
+
+        let refused = errors(compile(
+            &project,
+            SHOT,
+            Revision(3),
+            &registry(),
+            &[images_only],
+            &circumstances(),
+        ));
+
+        assert_eq!(
+            refused,
+            [CompileError::NoEligibleEndpoint {
+                node: restyle,
+                capability: Capability::ImageToVideo,
+                rejected: vec![Rejection {
+                    endpoint: EndpointId("i2v".to_owned()),
+                    reason: RejectionReason::LimitUnmet {
+                        unmet: LimitUnmet::Input {
+                            kind: MediaKind::Video
+                        },
+                    },
+                }],
+            }]
         );
     }
 
@@ -1349,6 +2016,7 @@ mod tests {
             CompileError::NoEligibleEndpoint {
                 node: unrouted,
                 capability: T2V,
+                rejected: vec![],
             },
             CompileError::UnconnectedInput {
                 node: unfed,
@@ -1389,9 +2057,13 @@ mod tests {
     }
 
     #[test]
-    fn a_pin_routes_among_several_eligible_endpoints_and_without_one_compile_asks_for_it() {
-        let endpoints = [endpoint("a", &[T2V]), endpoint("b", &[T2V])];
-        let graph = |pin: Option<&str>| {
+    fn a_pin_routes_among_several_eligible_endpoints_and_without_one_the_best_is_chosen() {
+        let better = EndpointDescriptor {
+            quality: 0.9,
+            ..endpoint("better", &[T2V])
+        };
+        let endpoints = [endpoint("a", &[T2V]), better];
+        let routed = |pin: Option<&str>| {
             let mut graph = Graph::default();
             let prompt = graph.add("prompt");
             let video = graph.add("text_to_video");
@@ -1399,25 +2071,84 @@ mod tests {
             if let Some(pin) = pin {
                 graph.pin(video, pin);
             }
-            (graph, video)
+            let dag = compile_with(graph, &endpoints).unwrap();
+            dag.nodes[1].endpoint.clone().unwrap().id.0
         };
 
-        let (pinned, _) = graph(Some("b"));
-        let dag = compile_with(pinned, &endpoints).unwrap();
-        let (unpinned, video) = graph(None);
-        let errors = errors(compile_with(unpinned, &endpoints));
+        assert_eq!(routed(Some("a")), "a");
+        assert_eq!(routed(None), "better");
+    }
 
+    /// The policy reaches a result only through the Endpoint it chooses.
+    #[test]
+    fn a_policy_that_leaves_the_choice_leaves_the_cache_keys() {
+        let endpoints = [endpoint("test", &[T2V])];
+        let keys = |policy: RoutingPolicy| {
+            let mut project = project(sized_video(&[]));
+            project.routing_policy = policy;
+            let compiled = compile(
+                &project,
+                SHOT,
+                Revision(3),
+                &registry(),
+                &endpoints,
+                &circumstances(),
+            );
+            let nodes = compiled.unwrap().nodes.into_iter();
+            nodes.map(|node| node.key).collect::<Vec<_>>()
+        };
+        let other = RoutingPolicy {
+            preset: RoutingPreset::Local,
+            reach: Reach::Offline,
+            per_job_cap: Some(Usd::from_cents(25)),
+            budget: Some(Usd::ZERO),
+            confirm_threshold: Usd::ZERO,
+            ..RoutingPolicy::default()
+        };
+
+        assert_eq!(keys(other), keys(RoutingPolicy::default()));
+    }
+
+    #[test]
+    fn a_node_carries_the_endpoints_ruled_out_for_it_and_an_error_lists_every_one() {
+        let named = |params: &[(&str, ParamValue)], endpoints: &[EndpointDescriptor]| {
+            compile_with(sized_video(params), endpoints)
+        };
+        let offering = |id: &str, short_side: u32| {
+            let mut offering = endpoint(id, &[T2V]);
+            offering.limits.resolutions = vec![Resolution::new(short_side).unwrap()];
+            offering
+        };
+        let ruled_out = |id: &str, short_side: u32, asked: u32| Rejection {
+            endpoint: EndpointId(id.to_owned()),
+            reason: RejectionReason::LimitUnmet {
+                unmet: LimitUnmet::Resolution {
+                    asked: Resolution::new(asked).unwrap(),
+                    offered: vec![Resolution::new(short_side).unwrap()],
+                },
+            },
+        };
+        let endpoints = [offering("hd", 720), offering("fine", 1080)];
+
+        let dag = named(&[at(1080)], &endpoints).unwrap();
+        let refused = errors(named(&[at(2160)], &endpoints));
+
+        let video = &dag.nodes[1];
+        assert_eq!(video.endpoint.as_ref().unwrap().id.0, "fine");
+        assert_eq!(video.rejected, [ruled_out("hd", 720, 1080)]);
+        assert_eq!(dag.nodes[0].rejected, [], "a prompt asks for no Endpoint");
         assert_eq!(
-            dag.nodes[1].endpoint.as_ref().map(|e| &e.id),
-            Some(&EndpointId("b".into()))
+            refused,
+            [CompileError::NoEligibleEndpoint {
+                node: NodeId(2),
+                capability: T2V,
+                rejected: vec![ruled_out("fine", 1080, 2160), ruled_out("hd", 720, 2160)],
+            }]
         );
         assert_eq!(
-            errors,
-            [CompileError::AmbiguousRouting {
-                node: video,
-                capability: T2V,
-                endpoints: vec![EndpointId("a".into()), EndpointId("b".into())],
-            }]
+            refused[0].to_string(),
+            "every Endpoint that offers text_to_video is ruled out for Node 2: \
+             fine: it doesn't offer 2160p, only 1080p; hd: it doesn't offer 2160p, only 720p"
         );
     }
 
@@ -1452,7 +2183,7 @@ mod tests {
             Revision(3),
             &registry(),
             &[],
-            &RoutingPolicy::default(),
+            &circumstances(),
         );
 
         assert_eq!(

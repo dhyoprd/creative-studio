@@ -1,10 +1,14 @@
-//! The deterministic test Provider: a real local Provider whose one
-//! Endpoint renders procedural frames, so the whole path runs with no keys,
-//! network or GPU. Compiled only with the `test-provider` feature.
+//! The deterministic test Provider: a real local Provider whose Endpoints,
+//! one for each Capability, render procedural frames, so the whole path runs
+//! with no keys, network or GPU. Compiled only with the `test-provider`
+//! feature. With [`TestProviderConfig::metered`] it serves three more, with
+//! limits, and prices of every other unit.
 //!
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
-//! any, as FFV1 in Matroska through the workspace's `MediaWriter`, so decoded
-//! frames match [`Frames::frame`] bit for bit. Its first
+//! any, through the workspace's `MediaWriter`: a video as FFV1 in Matroska
+//! and an image as a lossless still, so decoded frames match
+//! [`Frames::frame`] bit for bit. Those made from an image say which, as
+//! [`read_input_stamp`] reads it. Its first
 //! [`TestProviderConfig::progress_steps`] polls report progress; the next one
 //! finishes it. The polls share the configured latency between them.
 //!
@@ -25,28 +29,47 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use studio_core::{
-    BlobHash, CancelOutcome, CancelSignal, Capability, EndpointDescriptor, EndpointId, FailureKind,
-    FrameRequest, JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase, JobRequest,
-    JobStatus, JobWorkspace, MediaError, MediaReader, ModelId, PixelFormat, Provider,
-    ProviderError, ProviderFuture, ProviderId, Value,
+    Aspect, BlobHash, CancelOutcome, CancelSignal, Capability, Date, Durations, EndpointDescriptor,
+    FailureKind, FrameRequest, JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase,
+    JobRequest, JobStatus, JobWorkspace, Limits, MediaError, MediaKind, MediaReader, MediaRef,
+    OutputRights, PixelFormat, Price, PriceUnit, Provider, ProviderError, ProviderFuture,
+    ProviderId, Rational, Resolution, ResolutionPrice, UsageTerms, Usd, Value,
 };
 
-pub use frames::{Frames, MIN_SIDE, Stamp, read_stamp};
+pub use frames::{Frames, InputStamp, MIN_SIDE, Stamp, read_input_stamp, read_stamp};
 
 use crate::TestProviderConfig;
 
 /// The test Provider's id.
 pub const PROVIDER: &str = "test";
-/// Its one Endpoint, for `Capability::TextToVideo`.
+/// Its Endpoint for `Capability::TextToVideo`.
 pub const ENDPOINT: &str = "test/text-to-video";
-/// The procedural Model behind it.
+/// Its Endpoint for `Capability::TextToImage`.
+pub const TEXT_TO_IMAGE_ENDPOINT: &str = "test/text-to-image";
+/// Its Endpoint for `Capability::ImageToVideo`.
+pub const IMAGE_TO_VIDEO_ENDPOINT: &str = "test/image-to-video";
+/// A metered Endpoint for `Capability::TextToVideo`: 9:16, 1:1 or 16:9, in
+/// 1, 2 or 4 seconds, for $0.10 a second at 96p and $0.25 at 192p.
+pub const METERED_TEXT_TO_VIDEO_ENDPOINT: &str = "test/metered-text-to-video";
+/// A metered Endpoint for `Capability::TextToImage`: any shape at 96p or
+/// 192p, for $2.00 a megapixel.
+pub const METERED_TEXT_TO_IMAGE_ENDPOINT: &str = "test/metered-text-to-image";
+/// A metered Endpoint for `Capability::ImageToVideo`: any shape and size, in
+/// half seconds from 1 to 3, for $1.50 a megapixel for each second.
+pub const METERED_IMAGE_TO_VIDEO_ENDPOINT: &str = "test/metered-image-to-video";
+/// The procedural Model behind them.
 pub const MODEL: &str = "test-procedural";
 /// The Model's fixed hash. Bump it whenever the frames for the same request change.
 pub const MODEL_HASH: &str = "test-procedural-1";
 /// A nominal, non-zero cost per Job, so cost estimates are visible.
 pub const EST_COST_USD: f32 = 0.01;
+/// The day its prices were made up.
+const PRICED_ON: Date = Date::new(2026, 12, 23).expect("a day in December");
 /// A fixed quality.
 pub const QUALITY: f32 = 0.5;
+/// That of its metered Endpoints, which are better as well as dearer, so
+/// that Routing has something to weigh.
+pub const METERED_QUALITY: f32 = 0.9;
 /// A prompt containing this makes the Job end `Failed`, with no kind.
 pub const FAIL_MARKER: &str = "[test-provider:fail]";
 /// A prompt containing this makes the submission's answer get lost.
@@ -80,8 +103,11 @@ fn scripted(request: &JobRequest, marker: fn(FailureKind) -> String) -> Option<J
 }
 
 fn prompt(request: &JobRequest) -> &str {
-    let JobRequest::TextToVideo { prompt, .. } = request;
-    prompt
+    match request {
+        JobRequest::TextToVideo { prompt, .. }
+        | JobRequest::TextToImage { prompt, .. }
+        | JobRequest::ImageToVideo { prompt, .. } => prompt,
+    }
 }
 
 /// The test Provider. It keeps its Jobs in memory, and unless it is
@@ -163,14 +189,25 @@ impl TestProvider {
         request: &JobRequest,
         workspace: &JobWorkspace,
     ) -> Result<JobHandle, ProviderError> {
-        if endpoint.id.0 != ENDPOINT {
-            return Err(ProviderError::UnknownEndpoint {
-                endpoint: endpoint.id.clone(),
+        let ours = self.endpoints().into_iter().find(|e| e.id == endpoint.id);
+        let ours = ours.ok_or_else(|| ProviderError::UnknownEndpoint {
+            endpoint: endpoint.id.clone(),
+        })?;
+        if !ours.offers(request.capability()) {
+            return Err(ProviderError::Unsupported {
+                reason: format!("{} does not offer {}", ours.id, request.capability()),
             });
         }
         Frames::new(request)?;
         if let Some(refused) = scripted(request, refuse_marker) {
             return Err(ProviderError::Failed(refused));
+        }
+        let given = |media: &MediaRef| workspace.inputs.iter().any(|input| input.media == *media);
+        if let Some(missing) = request.inputs().into_iter().find(|media| !given(media)) {
+            return Err(ProviderError::Failed(JobFailure::new(
+                FailureKind::InvalidRequest,
+                format!("the workspace lacks the input {}", missing.blob),
+            )));
         }
         let mut digest = None;
         if !workspace.inputs.is_empty() {
@@ -230,7 +267,7 @@ impl TestProvider {
                 match job.scripted_failure() {
                     Some(failure) => progress.outcome = Some(JobStatus::Failed(failure)),
                     None => {
-                        let file = workspace.dir.join(format!("{}.mkv", handle.id));
+                        let file = workspace.dir.join(handle.id.to_string());
                         let (job, workspace) = (job.clone(), workspace.clone());
                         progress.writing = Some(tokio::task::spawn_blocking(move || {
                             write(&job, &workspace, file)
@@ -343,7 +380,8 @@ fn read(input: &JobInput, reader: &dyn MediaReader, digest: u64) -> Result<u64, 
     Ok(frames::fold(frames::fold(digest, &bytes), &frame.data))
 }
 
-/// Renders the Job into `file`, through the workspace's writer.
+/// Renders the Job into `file`, through the workspace's writer, with the
+/// extension of what it makes added.
 fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
     let (request, digest) = &job.work;
     let mut generated = match Frames::new(request) {
@@ -358,7 +396,18 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
         workspace.previews.push(stream, &generated.frame(0));
     }
     workspace.phases.enter(JobPhase::Saving);
+    let file = file.with_extension(if generated.is_still() { "png" } else { "mkv" });
     let written: Result<bool, MediaError> = (|| {
+        if generated.is_still() {
+            if job.is_cancelled(workspace) {
+                return Ok(false);
+            }
+            let still = generated.frame(0);
+            return workspace
+                .media_writer
+                .write_still(&file, &still)
+                .map(|()| true);
+        }
         let mut sink = workspace
             .media_writer
             .create(&file, &generated.encoding())?;
@@ -388,22 +437,91 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
     }
 }
 
+/// An Endpoint that makes whatever it is asked for, for the nominal cost.
+fn endpoint(id: &str, capability: Capability) -> EndpointDescriptor {
+    let cost = Usd::from_f32(EST_COST_USD);
+    EndpointDescriptor {
+        local: true,
+        est_cost_usd: EST_COST_USD,
+        quality: QUALITY,
+        price: Some(Price::new(cost, PriceUnit::Job, PRICED_ON)),
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Commercial),
+        takes_seed: true,
+        reproducible: true,
+        ..EndpointDescriptor::new(id, PROVIDER, MODEL, MODEL_HASH, &[capability])
+    }
+}
+
+/// The metered Endpoints. Their sizes and lengths are small, so that their
+/// Jobs are quick to render.
+fn metered() -> [EndpointDescriptor; 3] {
+    let price = |cents, per| Price::new(Usd::from_cents(cents), per, PRICED_ON);
+    let resolution = |short_side| Resolution::new(short_side).expect("not 0");
+    let aspect = |(width, height)| Aspect::new(width, height).expect("neither is 0");
+    let resolutions = vec![resolution(96), resolution(192)];
+    [
+        EndpointDescriptor {
+            est_cost_usd: 0.2,
+            price: Some(Price {
+                by_resolution: vec![ResolutionPrice {
+                    resolution: resolution(192),
+                    amount: Usd::from_cents(25),
+                }],
+                ..price(10, PriceUnit::OutputSecond)
+            }),
+            limits: Limits {
+                aspects: [(9, 16), (1, 1), (16, 9)].map(aspect).into(),
+                resolutions: resolutions.clone(),
+                durations: Durations::OneOf([1, 2, 4].map(Rational::whole).into()),
+                ..Limits::default()
+            },
+            quality: METERED_QUALITY,
+            ..endpoint(METERED_TEXT_TO_VIDEO_ENDPOINT, Capability::TextToVideo)
+        },
+        EndpointDescriptor {
+            est_cost_usd: 0.03,
+            price: Some(price(200, PriceUnit::Megapixel)),
+            limits: Limits {
+                resolutions,
+                ..Limits::default()
+            },
+            quality: METERED_QUALITY,
+            ..endpoint(METERED_TEXT_TO_IMAGE_ENDPOINT, Capability::TextToImage)
+        },
+        EndpointDescriptor {
+            est_cost_usd: 0.05,
+            price: Some(price(150, PriceUnit::SecondMegapixel)),
+            limits: Limits {
+                durations: Durations::Between {
+                    min: Rational::whole(1),
+                    max: Rational::whole(3),
+                    step: Rational::whole(2).recip(),
+                },
+                inputs: vec![MediaKind::Image],
+                ..Limits::default()
+            },
+            quality: METERED_QUALITY,
+            ..endpoint(METERED_IMAGE_TO_VIDEO_ENDPOINT, Capability::ImageToVideo)
+        },
+    ]
+}
+
 impl Provider for TestProvider {
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER.to_owned())
     }
 
     fn endpoints(&self) -> Vec<EndpointDescriptor> {
-        vec![EndpointDescriptor {
-            id: EndpointId(ENDPOINT.to_owned()),
-            provider: self.id(),
-            model: ModelId(MODEL.to_owned()),
-            model_hash: MODEL_HASH.to_owned(),
-            capabilities: vec![Capability::TextToVideo],
-            local: true,
-            est_cost_usd: EST_COST_USD,
-            quality: QUALITY,
-        }]
+        let mut endpoints = vec![
+            endpoint(ENDPOINT, Capability::TextToVideo),
+            endpoint(TEXT_TO_IMAGE_ENDPOINT, Capability::TextToImage),
+            endpoint(IMAGE_TO_VIDEO_ENDPOINT, Capability::ImageToVideo),
+        ];
+        if self.config.metered {
+            endpoints.extend(metered());
+        }
+        endpoints
     }
 
     fn can_resume(&self) -> bool {

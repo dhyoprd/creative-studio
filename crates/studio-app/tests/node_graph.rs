@@ -91,7 +91,7 @@ impl<'a> Shot<'a> {
             project: self.project,
             shot: self.shot,
         })? {
-            Reply::Compiled { dag } => Ok(dag),
+            Reply::Compiled { dag, .. } => Ok(dag),
             other => panic!("expected Compiled, got {other:?}"),
         }
     }

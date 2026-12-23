@@ -12,17 +12,18 @@ use crate::asset;
 use crate::blobs::BlobStore;
 use crate::bundle::Bundle;
 use crate::cache::MemoryCache;
-use crate::compile::compile;
+use crate::compile::{ExecutionDag, compile, rejected};
 use crate::edit::{Change, Edit, Report};
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::export::{Export, ExportPlan, ExportRecord, ExportSettings, destination};
+use crate::ledger::{JobChange, JobRecord, JobRecordId, JobState, NewJob, Spend, Timestamp};
 use crate::media::MediaReader;
 use crate::model::{ProjectId, Revision, State};
 use crate::node_types::NodeRegistry;
 use crate::playback::{PlaybackPlan, PlaybackRequest};
-use crate::providers::ProviderRegistry;
-use crate::routing::RoutingPolicy;
+use crate::providers::{Capability, ProviderRegistry};
+use crate::routing::Circumstances;
 use crate::run::TakeMedia;
 use crate::storyboard::ShotId;
 use crate::take::TakeId;
@@ -37,17 +38,24 @@ pub(crate) enum ProjectOp {
     Undo,
     Redo,
     Snapshot,
-    /// Compiles a Shot's Node Graph as of the current revision, against the
-    /// registries current when the request was made.
-    Compile {
-        shot: ShotId,
-        node_types: Arc<NodeRegistry>,
-        providers: Arc<ProviderRegistry>,
-    },
     /// Lists a Shot's Takes.
     ListTakes(ShotId),
     /// Lists the Export history.
     ListExports,
+    /// Lists the Endpoints that offer a Capability, and which of them the
+    /// project's Routing Policy rules out.
+    ListEndpoints {
+        capability: Capability,
+        providers: Arc<ProviderRegistry>,
+        circumstances: Circumstances,
+    },
+    /// Lists the Job ledger.
+    ListJobs,
+    /// Notes in the ledger that a Job is to be cancelled, for whoever drives
+    /// it to act on.
+    CancelJob(JobRecordId),
+    /// Dismisses an `unknown` Job.
+    DismissJob(JobRecordId),
 }
 
 /// What a writer is asked: a client's request, or the engine's own.
@@ -63,6 +71,14 @@ enum Work {
         compiled_at: Revision,
         media: Vec<TakeMedia>,
     },
+    /// Compiles a Shot's Node Graph as of the current revision, against the
+    /// registries current when the request was made.
+    Compile {
+        shot: ShotId,
+        node_types: Arc<NodeRegistry>,
+        providers: Arc<ProviderRegistry>,
+        circumstances: Circumstances,
+    },
     /// Plans a client's Export of the Timeline as of the current revision.
     PlanExport(ExportSettings),
     /// Adds a finished Export to the history.
@@ -70,6 +86,12 @@ enum Work {
     /// Plans a client's Playback of a Shot's Take or an Asset as of the
     /// current revision.
     PlanPlayback(PlaybackRequest),
+    /// Adds a Job to the ledger before it is submitted.
+    RecordJob(Box<NewJob>),
+    /// Writes what became of a Job into the ledger.
+    ChangeJob(JobRecordId, JobChange),
+    /// Reads a Job's record.
+    ReadJob(JobRecordId),
 }
 
 /// What the writer hands back for one piece of [`Work`].
@@ -77,11 +99,16 @@ enum Done {
     Reply(Reply),
     /// The Take holding a Run's result.
     Take(TakeId),
+    Compiled(ExecutionDag),
     /// An Export, ready to render.
     Export(Box<Export>),
     Recorded,
     /// A Playback plan, ready to play.
     Playback(PlaybackPlan),
+    /// A Job's place in the ledger.
+    Job(JobRecordId),
+    /// A Job's record.
+    JobRecord(Box<JobRecord>),
 }
 
 struct Message {
@@ -183,6 +210,27 @@ impl WriterClient {
         }
     }
 
+    /// Compiles the Node Graph of `shot` as of the current revision.
+    pub(crate) fn compile(
+        &self,
+        expect_revision: Option<Revision>,
+        shot: ShotId,
+        node_types: Arc<NodeRegistry>,
+        providers: Arc<ProviderRegistry>,
+        circumstances: Circumstances,
+    ) -> Result<ExecutionDag, Error> {
+        let work = Work::Compile {
+            shot,
+            node_types,
+            providers,
+            circumstances,
+        };
+        match self.send(expect_revision, work)? {
+            Done::Compiled(dag) => Ok(dag),
+            _ => Err(unexpected()),
+        }
+    }
+
     /// Plans an Export as `settings` say and gives it its id.
     pub(crate) fn plan_export(
         &self,
@@ -211,6 +259,32 @@ impl WriterClient {
     pub(crate) fn record_export(&self, record: ExportRecord) -> Result<(), Error> {
         match self.send(None, Work::RecordExport(record))? {
             Done::Recorded => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Records `job` in the ledger as submitting. It is durable once this
+    /// returns, so the request may then be sent.
+    pub(crate) fn record_job(&self, job: NewJob) -> Result<JobRecordId, Error> {
+        match self.send(None, Work::RecordJob(Box::new(job)))? {
+            Done::Job(id) => Ok(id),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Writes what became of the Job `id` into the ledger. It is durable once
+    /// this returns. A Job that is over stays as it ended.
+    pub(crate) fn change_job(&self, id: JobRecordId, change: JobChange) -> Result<(), Error> {
+        match self.send(None, Work::ChangeJob(id, change))? {
+            Done::Recorded => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// The ledger's record of the Job `id`, or [`Error::JobNotFound`].
+    pub(crate) fn job(&self, id: JobRecordId) -> Result<JobRecord, Error> {
+        match self.send(None, Work::ReadJob(id))? {
+            Done::JobRecord(job) => Ok(*job),
             _ => Err(unexpected()),
         }
     }
@@ -299,6 +373,20 @@ impl Writer {
                 compiled_at,
                 media,
             } => self.keep_take(shot, compiled_at, media).map(Done::Take),
+            Work::Compile {
+                shot,
+                node_types,
+                providers,
+                circumstances,
+            } => compile(
+                &self.state.project,
+                shot,
+                self.revision,
+                &node_types,
+                providers.endpoints(),
+                &circumstances,
+            )
+            .map(Done::Compiled),
             Work::PlanExport(settings) => {
                 self.plan_export(settings).map(Box::new).map(Done::Export)
             }
@@ -307,7 +395,37 @@ impl Writer {
                 Ok(Done::Recorded)
             }
             Work::PlanPlayback(request) => self.plan_playback(&request).map(Done::Playback),
+            Work::RecordJob(job) => {
+                let job = self.bundle.record_job(&job, Timestamp::now())?;
+                let id = job.id;
+                self.publish_job(job);
+                Ok(Done::Job(id))
+            }
+            Work::ChangeJob(id, change) => {
+                self.change_job(id, &change)?;
+                Ok(Done::Recorded)
+            }
+            Work::ReadJob(id) => {
+                let job = self.bundle.job(id)?;
+                Ok(Done::JobRecord(Box::new(job)))
+            }
         }
+    }
+
+    /// Writes `change` into the ledger and announces it, unless where the Job
+    /// stands allows none or it is made already.
+    fn change_job(&mut self, id: JobRecordId, change: &JobChange) -> Result<(), Error> {
+        if let Some(job) = self.bundle.change_job(id, change, Timestamp::now())? {
+            self.publish_job(job);
+        }
+        Ok(())
+    }
+
+    fn publish_job(&self, job: JobRecord) {
+        self.events.publish(&Event::JobUpdated {
+            project: self.id,
+            job: Box::new(job),
+        });
     }
 
     /// Plans playback of `request`'s source at the current revision, with
@@ -374,20 +492,6 @@ impl Writer {
                     project: self.state.project.clone(),
                 },
             }),
-            ProjectOp::Compile {
-                shot,
-                node_types,
-                providers,
-            } => Ok(Reply::Compiled {
-                dag: compile(
-                    &self.state.project,
-                    shot,
-                    self.revision,
-                    &node_types,
-                    providers.endpoints(),
-                    &RoutingPolicy::default(),
-                )?,
-            }),
             ProjectOp::Change(change) => self.change(change),
             ProjectOp::ImportMedia(path) => {
                 let ingested = asset::ingest(self.bundle.blobs(), &*self.media, &path)?;
@@ -398,6 +502,45 @@ impl Writer {
             ProjectOp::ListExports => Ok(Reply::Exports {
                 exports: self.bundle.exports()?,
             }),
+            ProjectOp::ListEndpoints {
+                capability,
+                providers,
+                circumstances,
+            } => {
+                let endpoints = providers.endpoints();
+                let project = &self.state.project;
+                Ok(Reply::Endpoints {
+                    rejected: Some(rejected(project, capability, endpoints, &circumstances)),
+                    endpoints: endpoints
+                        .iter()
+                        .filter(|endpoint| endpoint.offers(capability))
+                        .cloned()
+                        .collect(),
+                })
+            }
+            ProjectOp::ListJobs => {
+                let jobs = self.bundle.jobs()?;
+                Ok(Reply::Jobs {
+                    spend: Spend::of(&jobs),
+                    jobs,
+                })
+            }
+            ProjectOp::CancelJob(job) => {
+                let state = self.bundle.job(job)?.state;
+                if !state.is_going() {
+                    return Err(Error::JobIsOver { job, state });
+                }
+                self.change_job(job, &JobChange::CancelRequested)?;
+                Ok(Reply::JobCancelRequested { job })
+            }
+            ProjectOp::DismissJob(job) => {
+                let state = self.bundle.job(job)?.state;
+                if state != JobState::Unknown {
+                    return Err(Error::JobNotUnknown { job, state });
+                }
+                self.change_job(job, &JobChange::Dismissed)?;
+                Ok(Reply::JobDismissed { job })
+            }
             ProjectOp::ListTakes(shot) => {
                 let shot = self
                     .state

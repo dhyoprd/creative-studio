@@ -2,12 +2,14 @@
 //! how clients reach it.
 
 use std::fmt;
+use std::num::NonZeroU32;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
 use crate::error::Error;
+use crate::routing::RoutingPolicy;
 use crate::storyboard::{SceneId, ShotId, Storyboard};
 use crate::take::TakeId;
 use crate::timeline::{ClipId, Timeline, TrackId};
@@ -175,6 +177,33 @@ impl From<Format> for RawFormat {
     }
 }
 
+/// How finely a generation is rendered, by the pixels along a picture's
+/// shorter side, as vendors name it: 720 is 720p. The picture's shape is its
+/// frame size's to say.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct Resolution(NonZeroU32);
+
+impl Resolution {
+    /// `short_side` pixels, or `None` if that is 0.
+    pub fn new(short_side: u32) -> Option<Resolution> {
+        NonZeroU32::new(short_side).map(Resolution)
+    }
+
+    /// The pixels along the shorter side.
+    pub fn short_side(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl fmt::Display for Resolution {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}p", self.0)
+    }
+}
+
 /// A project's own data.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Project {
@@ -187,6 +216,7 @@ pub struct Project {
     /// The imported media, by id.
     pub assets: Vec<Asset>,
     pub timeline: Timeline,
+    pub routing_policy: RoutingPolicy,
 }
 
 /// Everything a project's writer keeps and its bundle stores: the project
@@ -382,6 +412,7 @@ mod tests {
                     }],
                 }],
             },
+            routing_policy: RoutingPolicy::default(),
         };
         let ahead = NextIds {
             scene: SceneId(7),

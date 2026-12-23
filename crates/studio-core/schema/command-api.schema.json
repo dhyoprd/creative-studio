@@ -1,5 +1,10 @@
 {
   "$defs": {
+    "Aspect": {
+      "description": "A picture's shape: its width to its height in lowest terms, such as 9:16.\nOn the wire it is written that way.",
+      "pattern": "^[0-9]+:[0-9]+$",
+      "type": "string"
+    },
     "Asset": {
       "description": "A durable, content-addressed, user-visible media item in a project.",
       "properties": {
@@ -76,7 +81,9 @@
     "Capability": {
       "description": "A kind of generation or analysis a Node asks for, independent of which\nModel fulfils it. Adding one is an additive change to core (ADR-0019).",
       "enum": [
-        "text_to_video"
+        "text_to_video",
+        "text_to_image",
+        "image_to_video"
       ],
       "type": "string"
     },
@@ -412,7 +419,7 @@
           "type": "object"
         },
         {
-          "description": "No registered Endpoint offers the Capability the Node asks for.",
+          "description": "No Endpoint can fulfil the Capability the Node asks for: either none\noffers it, or every one that does was ruled out.",
           "properties": {
             "capability": {
               "$ref": "#/$defs/Capability"
@@ -423,6 +430,13 @@
             "problem": {
               "const": "no_eligible_endpoint",
               "type": "string"
+            },
+            "rejected": {
+              "description": "Every Endpoint that offers it, by id, each with the filter that\nruled it out.",
+              "items": {
+                "$ref": "#/$defs/Rejection"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -500,7 +514,7 @@
           "type": "object"
         },
         {
-          "description": "Several Endpoints offer the Capability and nothing ranks them yet:\npin the Node to one.",
+          "description": "Several Endpoints offer the Capability and nothing ranks them. No\nlonger produced: Routing now ranks them. It stays for clients that\nknow it.",
           "properties": {
             "capability": {
               "$ref": "#/$defs/Capability"
@@ -526,8 +540,101 @@
             "endpoints"
           ],
           "type": "object"
+        },
+        {
+          "description": "What the Node asks for goes past a limit of the Endpoint it is\npinned to.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "limit_unmet",
+              "type": "string"
+            },
+            "unmet": {
+              "$ref": "#/$defs/LimitUnmet"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "endpoint",
+            "unmet"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "CompileWarning": {
+      "description": "Something about a compiled Node that its author may not expect.",
+      "oneOf": [
+        {
+          "description": "The Endpoint can't make the primary Format's shape, so it makes the\nnearest wider one. Nothing is cropped: the Take is shown letterboxed.",
+          "properties": {
+            "asked": {
+              "$ref": "#/$defs/Aspect"
+            },
+            "made": {
+              "$ref": "#/$defs/Aspect"
+            },
+            "warning": {
+              "const": "wider_aspect",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "asked",
+            "made"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Endpoint can't make a length as short as asked, in seconds. The\nTake is as long as `made`, and so is what is billed.",
+          "properties": {
+            "asked": {
+              "$ref": "#/$defs/Rational"
+            },
+            "made": {
+              "$ref": "#/$defs/Rational"
+            },
+            "warning": {
+              "const": "longer_duration",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "asked",
+            "made"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ComputeDevice": {
+      "description": "A device this machine has.",
+      "properties": {
+        "tier": {
+          "$ref": "#/$defs/DeviceTier"
+        },
+        "vram_bytes": {
+          "description": "The bytes of video memory Models may use on it. `None` if it has none\nof its own, or nobody could tell.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "tier"
+      ],
+      "type": "object"
     },
     "Connection": {
       "description": "Feeds the input `to` from the output `from`. An input has at most one.",
@@ -798,6 +905,17 @@
           "description": "The media of each Asset param, by param name, as of compile.",
           "type": "object"
         },
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Estimate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What its Job costs, for a Node that asks for a Capability."
+        },
         "endpoint": {
           "anyOf": [
             {
@@ -834,8 +952,15 @@
           "additionalProperties": {
             "$ref": "#/$defs/ParamValue"
           },
-          "description": "Every param the Node runs with: those set on it, its type's defaults\nfor the rest, and for a generation Node the frame size and Edit Rate.",
+          "description": "Every param the Node runs with: those set on it, its type's defaults\nfor the rest, and for a generation Node the frame size and, if it\nmakes video, the Edit Rate. A generation Node's frame size, resolution\nand duration are those its Endpoint will be asked for.",
           "type": "object"
+        },
+        "rejected": {
+          "description": "The Endpoints that offer the Capability it asks for but were ruled\nout, by id, each with the filter that did. Any that is neither here\nnor its `endpoint` was eligible, and ranked lower. A pinned Node has\nnone: nothing else was considered.",
+          "items": {
+            "$ref": "#/$defs/Rejection"
+          },
+          "type": "array"
         },
         "seed": {
           "description": "The Node's seed.",
@@ -846,6 +971,13 @@
         "version": {
           "$ref": "#/$defs/NodeVersion",
           "description": "The Node type's version at compile."
+        },
+        "warnings": {
+          "description": "What the user should know before it runs. None of it stops a Run.",
+          "items": {
+            "$ref": "#/$defs/CompileWarning"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -859,6 +991,103 @@
         "key"
       ],
       "type": "object"
+    },
+    "Date": {
+      "description": "A day of the Gregorian calendar. On the wire it is written `2026-12-23`.",
+      "format": "date",
+      "type": "string"
+    },
+    "DeviceNeed": {
+      "description": "A device an Endpoint can run on.",
+      "properties": {
+        "tier": {
+          "$ref": "#/$defs/DeviceTier"
+        },
+        "vram_bytes": {
+          "description": "The bytes of video memory it takes there, if it needs a certain amount.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "tier"
+      ],
+      "type": "object"
+    },
+    "DeviceTier": {
+      "description": "A way to run a local Model.",
+      "enum": [
+        "cpu",
+        "metal",
+        "core_ml",
+        "cuda"
+      ],
+      "type": "string"
+    },
+    "Durations": {
+      "description": "The lengths of video or audio an Endpoint makes, in seconds.",
+      "oneOf": [
+        {
+          "const": "any",
+          "description": "Any length.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "These alone, in any order.",
+          "properties": {
+            "one_of": {
+              "items": {
+                "$ref": "#/$defs/Rational"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "one_of"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "From `min` to `max`. With a `step`, only `min` and whole steps after it.",
+          "properties": {
+            "between": {
+              "properties": {
+                "max": {
+                  "$ref": "#/$defs/Rational"
+                },
+                "min": {
+                  "$ref": "#/$defs/Rational"
+                },
+                "step": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Rational"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "min",
+                "max"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "between"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "EditRate": {
       "description": "The Timeline's fixed frame rate as an exact fraction, in lowest terms,\nsuch as 24/1 or 30000/1001.",
@@ -899,7 +1128,7 @@
       "type": "object"
     },
     "EndpointDescriptor": {
-      "description": "One Model as served by one Provider: the thing a Job is routed to.",
+      "description": "One Model as served by one Provider: the thing a Job is routed to.\n\nIt is plain data. Write one as what it says beyond\n[`EndpointDescriptor::new`], or read it from its serde form; a field\nadded later then changes neither.",
       "properties": {
         "capabilities": {
           "items": {
@@ -907,13 +1136,25 @@
           },
           "type": "array"
         },
+        "devices": {
+          "description": "For one that runs on this machine, the devices it can run on, any one\nof which will do. Empty if it runs on any machine.",
+          "items": {
+            "$ref": "#/$defs/DeviceNeed"
+          },
+          "type": "array"
+        },
         "est_cost_usd": {
-          "description": "The estimated cost of one Job, in US dollars.",
+          "description": "What a typical Job costs, in US dollars, for listings. What a Node\ncosts is on the compiled Node.",
           "format": "float",
           "type": "number"
         },
         "id": {
           "$ref": "#/$defs/EndpointId"
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits",
+          "default": {},
+          "description": "What it can take and make."
         },
         "local": {
           "description": "Whether the Endpoint runs on this machine.",
@@ -926,6 +1167,28 @@
           "description": "The weights hash or the Provider's model version. It is part of the\ncache key (ADR-0006).",
           "type": "string"
         },
+        "output_rights": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputRights"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What its output may be used for. `None` if nobody has checked."
+        },
+        "price": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Price"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it charges. Without a price every Job costs `est_cost_usd`."
+        },
         "provider": {
           "$ref": "#/$defs/ProviderId"
         },
@@ -933,6 +1196,46 @@
           "description": "The Model's quality from the curated table, not a Provider's own score.",
           "format": "float",
           "type": "number"
+        },
+        "reproducible": {
+          "default": false,
+          "description": "Whether the same request, seed included, gives the same output.",
+          "type": "boolean"
+        },
+        "retirement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Retirement"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When it goes away, if its Provider has said so."
+        },
+        "takes_seed": {
+          "default": false,
+          "description": "Whether it takes a Node's seed.",
+          "type": "boolean"
+        },
+        "typical_latency_secs": {
+          "description": "How long a typical Job takes, in seconds: the catalog's figure, never\na measured one.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "usage_terms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UsageTerms"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What its Provider's terms allow. `None` if nobody has checked."
         }
       },
       "required": [
@@ -1426,6 +1729,82 @@
           "type": "object"
         },
         {
+          "description": "The project's Job ledger has no Job with this id.",
+          "properties": {
+            "error": {
+              "const": "job_not_found",
+              "type": "string"
+            },
+            "job": {
+              "$ref": "#/$defs/JobRecordId"
+            }
+          },
+          "required": [
+            "error",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Job is over, as `state` says, so there is nothing to cancel.",
+          "properties": {
+            "error": {
+              "const": "job_is_over",
+              "type": "string"
+            },
+            "job": {
+              "$ref": "#/$defs/JobRecordId"
+            },
+            "state": {
+              "$ref": "#/$defs/JobState"
+            }
+          },
+          "required": [
+            "error",
+            "job",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Run, of this project or another one, is waiting for the Job.\nCancelling the last such Run cancels the Job.",
+          "properties": {
+            "error": {
+              "const": "job_in_use",
+              "type": "string"
+            },
+            "job": {
+              "$ref": "#/$defs/JobRecordId"
+            }
+          },
+          "required": [
+            "error",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Only an `unknown` Job can be dismissed, and this one is in `state`.",
+          "properties": {
+            "error": {
+              "const": "job_not_unknown",
+              "type": "string"
+            },
+            "job": {
+              "$ref": "#/$defs/JobRecordId"
+            },
+            "state": {
+              "$ref": "#/$defs/JobState"
+            }
+          },
+          "required": [
+            "error",
+            "job",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The project has no Export with this id in progress: it finished, is\npast the point of being cancelled, or there never was one.",
           "properties": {
             "error": {
@@ -1875,6 +2254,23 @@
         }
       ]
     },
+    "Estimate": {
+      "description": "What something is expected to cost.",
+      "properties": {
+        "minimum": {
+          "description": "Whether it will cost at least `usd`, because the length of what it\nworks from isn't known yet, and not about `usd`.",
+          "type": "boolean"
+        },
+        "usd": {
+          "$ref": "#/$defs/Usd",
+          "description": "In US dollars."
+        }
+      },
+      "required": [
+        "usd"
+      ],
+      "type": "object"
+    },
     "Event": {
       "description": "A notification to subscribers.",
       "oneOf": [
@@ -1993,6 +2389,27 @@
             "run",
             "node",
             "endpoint",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The ledger's record of a Job is new or changed, and `job` is how it\nstands now. A Job that an earlier session left, and that belongs to no\nRun any more, is heard of only here.",
+          "properties": {
+            "event": {
+              "const": "job_updated",
+              "type": "string"
+            },
+            "job": {
+              "$ref": "#/$defs/JobRecord"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
             "job"
           ],
           "type": "object"
@@ -2293,8 +2710,12 @@
     "ExecutionDag": {
       "description": "The compiled form of one Shot's Node Graph at one revision.",
       "properties": {
+        "cost": {
+          "$ref": "#/$defs/Estimate",
+          "description": "The full cost: what a Run of the whole DAG would cost if nothing were\ncached, the sum of its Nodes' costs."
+        },
         "est_cost_usd": {
-          "description": "What a Run of the whole DAG would cost, in US dollars, if nothing\nwere cached: the sum of its routed Endpoints' estimates.",
+          "description": "`cost` as the nearest `f32`, for clients that knew it as one.",
           "format": "float",
           "type": "number"
         },
@@ -2318,6 +2739,7 @@
         "shot",
         "revision",
         "nodes",
+        "cost",
         "est_cost_usd"
       ],
       "type": "object"
@@ -2530,6 +2952,30 @@
       ],
       "type": "object"
     },
+    "JobFailure": {
+      "description": "Why a Job has no result.",
+      "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FailureKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What went wrong, for the engine to act on. `None` if no kind fits."
+        },
+        "reason": {
+          "description": "What the Provider said, for people to read. It never holds a key.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    },
     "JobId": {
       "description": "A Job's id, as the Provider that runs it assigned it.",
       "type": "string"
@@ -2570,6 +3016,185 @@
         {
           "const": "saving",
           "description": "Fetching or writing its outputs.",
+          "type": "string"
+        }
+      ]
+    },
+    "JobRecord": {
+      "description": "One Job of a project, as its ledger records it.",
+      "properties": {
+        "actual_cost_usd": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the Provider reported it cost, in US dollars. Without it the\nestimate stands."
+        },
+        "cancel_requested_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When it was given up, because its Runs or the Job itself were\ncancelled. Its Provider is asked to cancel it from then on, also after\na restart, and `state` says what came of that: a Job that is still\n`submitted` is being cancelled, and one that finished anyway\n`succeeded`."
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it was recorded, just before its request was sent."
+        },
+        "dismissed": {
+          "description": "Whether the user dismissed it: an `unknown` Job that asks for no more\nattention.",
+          "type": "boolean"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/EndpointId",
+          "description": "The Endpoint Routing chose at compile."
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it ended without a result or, for a `submitted` Job, why its\nProvider can't be asked about it, or to cancel it, for now: it waits,\nand carries on once it can."
+        },
+        "est_cost": {
+          "$ref": "#/$defs/Estimate",
+          "description": "What compile estimated it to cost, as of when it was submitted."
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When its last state was recorded."
+        },
+        "id": {
+          "$ref": "#/$defs/JobRecordId"
+        },
+        "job": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Provider's own id for the Job, once it has taken it."
+        },
+        "key": {
+          "$ref": "#/$defs/CacheKey",
+          "description": "What its outputs are cached under."
+        },
+        "node": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Node it was submitted for. A Job outside any Run has none."
+        },
+        "ran_on": {
+          "$ref": "#/$defs/EndpointId",
+          "description": "The Endpoint the Job really went to: `endpoint`, unless it fell back."
+        },
+        "shot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShotId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Shot whose Run submitted it, which may be deleted by now. A Job\noutside any Run has none."
+        },
+        "state": {
+          "$ref": "#/$defs/JobState"
+        },
+        "submitted_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the Provider's handle was stored."
+        }
+      },
+      "required": [
+        "id",
+        "key",
+        "endpoint",
+        "ran_on",
+        "state",
+        "est_cost",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "JobRecordId": {
+      "description": "A Job's id in its project's ledger. The Job has it before any Provider\nknows of it, and it is never handed out again.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "JobState": {
+      "description": "Where a Job stands, as its ledger records it.",
+      "oneOf": [
+        {
+          "const": "submitting",
+          "description": "Written before the request is sent. After a restart it is `unknown`.",
+          "type": "string"
+        },
+        {
+          "const": "submitted",
+          "description": "The Provider has the Job, and its handle is stored. After a restart\nthe Job is picked up again. It stays so while the Provider is asked to\ncancel it, until the Provider says how it ended.",
+          "type": "string"
+        },
+        {
+          "const": "succeeded",
+          "description": "Its outputs are ingested and cached.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The Provider or an executor said no.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "It was stopped, and the Provider confirmed it.",
+          "type": "string"
+        },
+        {
+          "const": "expired",
+          "description": "It finished, but the Provider no longer has the output.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "It may have run and been billed, and nobody can tell. It stays so\nuntil the user runs it again or dismisses it.",
           "type": "string"
         }
       ]
@@ -2825,6 +3450,145 @@
       ],
       "type": "object"
     },
+    "LimitUnmet": {
+      "description": "The limit of an Endpoint that a request goes past.",
+      "oneOf": [
+        {
+          "description": "It doesn't work from media of this kind.",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/MediaKind"
+            },
+            "limit": {
+              "const": "input",
+              "type": "string"
+            }
+          },
+          "required": [
+            "limit",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Every shape it makes is narrower than the primary Format.",
+          "properties": {
+            "asked": {
+              "$ref": "#/$defs/Aspect"
+            },
+            "limit": {
+              "const": "aspect",
+              "type": "string"
+            },
+            "offered": {
+              "items": {
+                "$ref": "#/$defs/Aspect"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "limit",
+            "asked",
+            "offered"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It doesn't offer the resolution the Node names.",
+          "properties": {
+            "asked": {
+              "$ref": "#/$defs/Resolution"
+            },
+            "limit": {
+              "const": "resolution",
+              "type": "string"
+            },
+            "offered": {
+              "items": {
+                "$ref": "#/$defs/Resolution"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "limit",
+            "asked",
+            "offered"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It makes nothing as long as asked, in seconds.",
+          "properties": {
+            "asked": {
+              "$ref": "#/$defs/Rational"
+            },
+            "limit": {
+              "const": "duration",
+              "type": "string"
+            },
+            "longest": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "limit",
+            "asked",
+            "longest"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Limits": {
+      "description": "What an Endpoint can take and make. The default is no limit at all: it\nmakes any shape, size and length it is asked for.",
+      "properties": {
+        "aspects": {
+          "description": "The shapes it makes. Empty for any.",
+          "items": {
+            "$ref": "#/$defs/Aspect"
+          },
+          "type": "array"
+        },
+        "durations": {
+          "$ref": "#/$defs/Durations",
+          "description": "The lengths it makes."
+        },
+        "inputs": {
+          "description": "The kinds of media it works from. Empty for any its Capability takes.",
+          "items": {
+            "$ref": "#/$defs/MediaKind"
+          },
+          "type": "array"
+        },
+        "resolutions": {
+          "description": "The resolutions it offers. Empty if it renders the exact size asked.",
+          "items": {
+            "$ref": "#/$defs/Resolution"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "MediaKind": {
+      "description": "What kind of media an Asset holds. Image sequences and 3D join with their\nmilestones.",
+      "oneOf": [
+        {
+          "enum": [
+            "video",
+            "image"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "audio",
+          "description": "Sound with no picture. A video with a sound track is a video.",
+          "type": "string"
+        }
+      ]
+    },
     "MediaRef": {
       "description": "Media by reference (ADR-0015): bytes kept as a blob of the project's\nbundle, and what a probe of them found.",
       "properties": {
@@ -3022,6 +3786,7 @@
         {
           "enum": [
             "set_script",
+            "set_routing_policy",
             "create_scene",
             "rename_scene",
             "reorder_scene",
@@ -3391,6 +4156,7 @@
         "bool",
         "rational",
         "frame_size",
+        "resolution",
         "edit_rate",
         "asset"
       ],
@@ -3458,6 +4224,18 @@
           },
           "required": [
             "frame_size"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "resolution": {
+              "$ref": "#/$defs/ResolutionChoice"
+            }
+          },
+          "required": [
+            "resolution"
           ],
           "type": "object"
         },
@@ -3637,7 +4415,61 @@
         },
         {
           "const": "frames",
-          "description": "Video or Image. An input of it takes either, lifted Frame by Frame;\nan output of it, such as an Asset source's, feeds only such inputs. An\nAsset source whose Asset is audio outputs [`PortType::Audio`] instead.",
+          "description": "Video or Image. An input of it takes either, lifted Frame by Frame.\nAn output of it is media whose type isn't known yet: an Asset\nsource's, until its Asset is set\n([`NodeTypeDescriptor::output_of`]). It may be wired to any media\ninput, and compile checks the wire once the type is known.",
+          "type": "string"
+        }
+      ]
+    },
+    "Price": {
+      "description": "What an Endpoint charges for a Job.",
+      "properties": {
+        "amount": {
+          "$ref": "#/$defs/Usd",
+          "description": "For each unit, at every resolution `by_resolution` doesn't name."
+        },
+        "by_resolution": {
+          "description": "The resolutions whose unit costs something else.",
+          "items": {
+            "$ref": "#/$defs/ResolutionPrice"
+          },
+          "type": "array"
+        },
+        "checked": {
+          "$ref": "#/$defs/Date",
+          "description": "The day it was last compared with the Provider's own page."
+        },
+        "per": {
+          "$ref": "#/$defs/PriceUnit"
+        }
+      },
+      "required": [
+        "amount",
+        "per",
+        "checked"
+      ],
+      "type": "object"
+    },
+    "PriceUnit": {
+      "description": "What an Endpoint charges by. A Job is billed for what it makes, which may\nbe more than was asked for.",
+      "oneOf": [
+        {
+          "const": "job",
+          "description": "Each Job, whatever it makes.",
+          "type": "string"
+        },
+        {
+          "const": "output_second",
+          "description": "Each second of video or audio made.",
+          "type": "string"
+        },
+        {
+          "const": "megapixel",
+          "description": "Each million pixels of a picture.",
+          "type": "string"
+        },
+        {
+          "const": "second_megapixel",
+          "description": "Each million pixels of a picture for each second it is made for.",
           "type": "string"
         }
       ]
@@ -3661,6 +4493,9 @@
         "primary_format": {
           "$ref": "#/$defs/Format"
         },
+        "routing_policy": {
+          "$ref": "#/$defs/RoutingPolicy"
+        },
         "script": {
           "description": "The natural-language source text the production starts from.",
           "type": "string"
@@ -3679,7 +4514,8 @@
         "primary_format",
         "storyboard",
         "assets",
-        "timeline"
+        "timeline",
+        "routing_policy"
       ],
       "type": "object"
     },
@@ -3759,6 +4595,206 @@
         "den"
       ],
       "type": "object"
+    },
+    "Reach": {
+      "description": "How far from this machine a Job may go.",
+      "oneOf": [
+        {
+          "const": "any",
+          "description": "Anywhere.",
+          "type": "string"
+        },
+        {
+          "const": "local_only",
+          "description": "Nowhere: only Endpoints on this machine.",
+          "type": "string"
+        },
+        {
+          "const": "offline",
+          "description": "As `local_only`, and without a connection: nothing may be fetched\nfirst either.",
+          "type": "string"
+        }
+      ]
+    },
+    "Rejection": {
+      "description": "An Endpoint that offers the Capability asked for, but was ruled out.",
+      "properties": {
+        "endpoint": {
+          "$ref": "#/$defs/EndpointId"
+        },
+        "reason": {
+          "$ref": "#/$defs/RejectionReason"
+        }
+      },
+      "required": [
+        "endpoint",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "RejectionReason": {
+      "description": "The filter that ruled an Endpoint out, with what it went by. An Endpoint\nthat several would rule out has the first of them, in this order.",
+      "oneOf": [
+        {
+          "description": "It takes no more Jobs since the day `on`.",
+          "properties": {
+            "filter": {
+              "const": "retired",
+              "type": "string"
+            },
+            "on": {
+              "$ref": "#/$defs/Date"
+            },
+            "replacement": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EndpointId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "filter",
+            "on"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The policy's allowed Providers don't include its own.",
+          "properties": {
+            "filter": {
+              "const": "provider_not_allowed",
+              "type": "string"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            }
+          },
+          "required": [
+            "filter",
+            "provider"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It isn't on this machine, and the policy's `reach` ends there.",
+          "properties": {
+            "filter": {
+              "const": "out_of_reach",
+              "type": "string"
+            },
+            "reach": {
+              "$ref": "#/$defs/Reach"
+            }
+          },
+          "required": [
+            "filter",
+            "reach"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The policy allows commercial rights only, and these aren't known to\nbe. Without `rights` or `terms`, nobody has checked them.",
+          "properties": {
+            "filter": {
+              "const": "not_commercial",
+              "type": "string"
+            },
+            "rights": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputRights"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "terms": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/UsageTerms"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "filter"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What the Node asks for goes past one of its limits.",
+          "properties": {
+            "filter": {
+              "const": "limit_unmet",
+              "type": "string"
+            },
+            "unmet": {
+              "$ref": "#/$defs/LimitUnmet"
+            }
+          },
+          "required": [
+            "filter",
+            "unmet"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It runs on this machine, which has none of the devices it `needs`.",
+          "properties": {
+            "filter": {
+              "const": "no_device",
+              "type": "string"
+            },
+            "has": {
+              "items": {
+                "$ref": "#/$defs/ComputeDevice"
+              },
+              "type": "array"
+            },
+            "needs": {
+              "items": {
+                "$ref": "#/$defs/DeviceNeed"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "filter",
+            "needs",
+            "has"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its Job is estimated to cost more than the policy's per-Job cap.",
+          "properties": {
+            "cap": {
+              "$ref": "#/$defs/Usd"
+            },
+            "estimate": {
+              "$ref": "#/$defs/Estimate"
+            },
+            "filter": {
+              "const": "over_job_cap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "filter",
+            "estimate",
+            "cap"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Reply": {
       "description": "A successful request's result.",
@@ -4026,16 +5062,22 @@
           "description": "The Shot's Node Graph compiled.",
           "properties": {
             "dag": {
-              "$ref": "#/$defs/ExecutionDag"
+              "$ref": "#/$defs/ExecutionDag",
+              "description": "What a Run executes, with each Node's cost and warnings, and the\nfull cost."
             },
             "reply": {
               "const": "compiled",
               "type": "string"
+            },
+            "reuse": {
+              "$ref": "#/$defs/Reuse",
+              "description": "Which of its Nodes are cached or in flight now, and the new cost,\nwithout them."
             }
           },
           "required": [
             "reply",
-            "dag"
+            "dag",
+            "reuse"
           ],
           "type": "object"
         },
@@ -4067,6 +5109,16 @@
                 "$ref": "#/$defs/EndpointDescriptor"
               },
               "type": "array"
+            },
+            "rejected": {
+              "description": "Those of them that are ruled out in the project asked about, each\nwith why, by id. The others are eligible. Absent if no project was\nasked about.",
+              "items": {
+                "$ref": "#/$defs/Rejection"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
             },
             "reply": {
               "const": "endpoints",
@@ -4110,6 +5162,30 @@
           "type": "object"
         },
         {
+          "description": "Every Job in the project's ledger, oldest first.",
+          "properties": {
+            "jobs": {
+              "items": {
+                "$ref": "#/$defs/JobRecord"
+              },
+              "type": "array"
+            },
+            "reply": {
+              "const": "jobs",
+              "type": "string"
+            },
+            "spend": {
+              "$ref": "#/$defs/Spend"
+            }
+          },
+          "required": [
+            "reply",
+            "jobs",
+            "spend"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Run started; its events follow.",
           "properties": {
             "reply": {
@@ -4140,6 +5216,40 @@
           "required": [
             "reply",
             "run"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Job's Provider is asked to cancel it; `job_updated` events follow.",
+          "properties": {
+            "job": {
+              "$ref": "#/$defs/JobRecordId"
+            },
+            "reply": {
+              "const": "job_cancel_requested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Job is dismissed.",
+          "properties": {
+            "job": {
+              "$ref": "#/$defs/JobRecordId"
+            },
+            "reply": {
+              "const": "job_dismissed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "job"
           ],
           "type": "object"
         },
@@ -4483,7 +5593,7 @@
           "type": "object"
         },
         {
-          "description": "Stops the project's writer once every earlier request is applied.",
+          "description": "Stops the project's writer once every earlier request is applied.\nIts Runs end as failed. Its cloud Jobs aren't cancelled: opening the\nproject again picks them up.",
           "properties": {
             "method": {
               "const": "close_project",
@@ -4538,6 +5648,35 @@
               "required": [
                 "project",
                 "script"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Replaces the project's Routing Policy as a whole. The next compile\ngoes by it. Existing Takes stay, and nothing becomes Stale.",
+          "properties": {
+            "method": {
+              "const": "set_routing_policy",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "policy": {
+                  "$ref": "#/$defs/RoutingPolicy"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "policy"
               ],
               "type": "object"
             }
@@ -5575,7 +6714,7 @@
           "type": "object"
         },
         {
-          "description": "Compiles a Shot's Node Graph into the Execution DAG a Run would\nexecute: each Node's routed Endpoint and the Run's estimated cost.\nRuns nothing.",
+          "description": "Compiles a Shot's Node Graph into the Execution DAG a Run would\nexecute: each Node's routed Endpoint and cost, the Endpoints that were\nruled out for it and why, and the full cost. With it comes what is\ncached or in flight, and so what a Run would newly cost. Runs nothing.",
           "properties": {
             "method": {
               "const": "compile",
@@ -5633,6 +6772,31 @@
           "type": "object"
         },
         {
+          "description": "The project's Jobs, oldest first, with those of earlier sessions, and\nwhat they cost. Undo changes neither.",
+          "properties": {
+            "method": {
+              "const": "list_jobs",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Every registered Node type: its ports, its params with their\ndefaults, its cost class and the Capability it asks for. It is about\nthe engine, not a project, so it takes no project and no revision.",
           "properties": {
             "method": {
@@ -5646,7 +6810,7 @@
           "type": "object"
         },
         {
-          "description": "Every registered Endpoint that serves `capability`, in registration\norder: the ones a Node asking for it may be pinned to. It is about the\nengine, not a project, so it takes no project and no revision.",
+          "description": "Every registered Endpoint that serves `capability`, in registration\norder: the ones a Node asking for it may be pinned to.\n\nGiven a `project`, it also says which of them the project's Routing\nPolicy rules out for a Node that asks for nothing beyond the primary\nFormat. What a Node asks for besides, such as a length, may rule out\nmore: `compile` says so. Without one it is about the engine alone, and\ntakes no revision.",
           "properties": {
             "method": {
               "const": "list_endpoints",
@@ -5656,6 +6820,16 @@
               "properties": {
                 "capability": {
                   "$ref": "#/$defs/Capability"
+                },
+                "project": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ProjectId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -5710,7 +6884,7 @@
           "type": "object"
         },
         {
-          "description": "Cancels a Run in progress, cooperatively: it starts nothing more and\nfinishes as cancelled, without a Take. A Job it already submitted\ncarries on, and its result is cached when it arrives.",
+          "description": "Cancels a Run in progress, cooperatively: it starts nothing more and\nfinishes as cancelled at once, without a Take. The Jobs it was waiting\nfor are cancelled as `cancel_job` does, except those another Run needs.",
           "properties": {
             "method": {
               "const": "cancel_run",
@@ -5728,6 +6902,64 @@
               "required": [
                 "project",
                 "run"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Gives up a Job that no Run is waiting for, such as one resumed after a\nrestart: one on this machine stops, and any other's Provider is asked\nto cancel it. The reply comes at once, with the request in the ledger\nas the Job's `cancel_requested_at`. `job_updated` events say what\nfollows. The Job is `cancelled` only once its Provider confirms it; if\nit finishes anyway, its result is cached for the next Run, and if the\nProvider can't be asked, the Job stays `submitted` with the reason and\nit is asked again. Asking twice changes nothing. A Job that a Run needs\nis refused with `job_in_use`, and one that is over with `job_is_over`.\nIt bumps no revision and can't be undone.",
+          "properties": {
+            "method": {
+              "const": "cancel_job",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "job": {
+                  "$ref": "#/$defs/JobRecordId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "job"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Dismisses an `unknown` Job, so that it asks for no more attention. It\nstays `unknown` in the ledger, and its estimate in the spend. Any other\nJob is refused with `job_not_unknown`; dismissing one twice changes\nnothing. It bumps no revision and can't be undone.",
+          "properties": {
+            "method": {
+              "const": "dismiss_job",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "job": {
+                  "$ref": "#/$defs/JobRecordId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "job"
               ],
               "type": "object"
             }
@@ -6306,6 +7538,104 @@
       },
       "type": "object"
     },
+    "Resolution": {
+      "description": "How finely a generation is rendered, by the pixels along a picture's\nshorter side, as vendors name it: 720 is 720p. The picture's shape is its\nframe size's to say.",
+      "format": "uint32",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "ResolutionChoice": {
+      "description": "How finely a generation Node asks to be rendered.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "The smallest resolution the Endpoint offers whose shorter side is at\nleast the primary Format's, or its largest if none is.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "This one and no other: an Endpoint that doesn't offer it is ruled out.",
+          "properties": {
+            "named": {
+              "$ref": "#/$defs/Resolution"
+            }
+          },
+          "required": [
+            "named"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ResolutionPrice": {
+      "description": "A unit's price at one resolution.",
+      "properties": {
+        "amount": {
+          "$ref": "#/$defs/Usd"
+        },
+        "resolution": {
+          "$ref": "#/$defs/Resolution"
+        }
+      },
+      "required": [
+        "resolution",
+        "amount"
+      ],
+      "type": "object"
+    },
+    "Retirement": {
+      "description": "The end of an Endpoint.",
+      "properties": {
+        "on": {
+          "$ref": "#/$defs/Date",
+          "description": "The first day it takes no more Jobs."
+        },
+        "replacement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EndpointId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Endpoint to use instead, if there is one."
+        }
+      },
+      "required": [
+        "on"
+      ],
+      "type": "object"
+    },
+    "Reuse": {
+      "description": "Which results of an Execution DAG are there already, and what a Run of it\nwould newly cost, as of the moment it was asked.",
+      "properties": {
+        "cached": {
+          "description": "The Nodes whose result is cached, in the DAG's order.",
+          "items": {
+            "$ref": "#/$defs/NodeId"
+          },
+          "type": "array"
+        },
+        "in_flight": {
+          "description": "The Nodes whose result is being made by a Run in progress, which\nanother Run joins, in the DAG's order.",
+          "items": {
+            "$ref": "#/$defs/NodeId"
+          },
+          "type": "array"
+        },
+        "new_cost": {
+          "$ref": "#/$defs/Estimate",
+          "description": "What a Run of the DAG would add to what is already paid for: the cost\nof every other Node. Nodes with the same key share one result, which\nis counted once."
+        }
+      },
+      "required": [
+        "cached",
+        "in_flight",
+        "new_cost"
+      ],
+      "type": "object"
+    },
     "Revision": {
       "description": "A project's revision: bumped by every applied mutation (ADR-0008).",
       "format": "uint64",
@@ -6318,6 +7648,92 @@
         {
           "const": "full",
           "description": "Projects, Jobs and content exchange.",
+          "type": "string"
+        }
+      ]
+    },
+    "RoutingPolicy": {
+      "description": "A project's rules for Routing and for what a Run may cost. Changing them\naffects the next compile only: Takes stay as they are, and nothing\nbecomes Stale.",
+      "properties": {
+        "allowed_providers": {
+          "description": "The only Providers that may be used. Without it every one may,\nincluding those a later release adds.",
+          "items": {
+            "$ref": "#/$defs/ProviderId"
+          },
+          "type": [
+            "array",
+            "null"
+          ],
+          "uniqueItems": true
+        },
+        "budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The most the project may spend in all. Routing doesn't look at it."
+        },
+        "commercial_only": {
+          "description": "Whether to use only Endpoints whose output is known to be free for\npaid work: by the Model's licence and by its Provider's terms, without\nexceptions.",
+          "type": "boolean"
+        },
+        "confirm_threshold": {
+          "$ref": "#/$defs/Usd",
+          "description": "A Run whose new cost is above this asks first. Routing doesn't look\nat it."
+        },
+        "per_job_cap": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The most one Job may be estimated to cost."
+        },
+        "preset": {
+          "$ref": "#/$defs/RoutingPreset",
+          "description": "What to favour among the Endpoints the other rules leave."
+        },
+        "reach": {
+          "$ref": "#/$defs/Reach",
+          "description": "How far from this machine a Job may go."
+        }
+      },
+      "required": [
+        "preset",
+        "reach",
+        "commercial_only",
+        "confirm_threshold"
+      ],
+      "type": "object"
+    },
+    "RoutingPreset": {
+      "description": "What Routing favours.",
+      "oneOf": [
+        {
+          "const": "quality",
+          "description": "The best Model, whatever it costs. Cost and speed only decide between\nnear equals.",
+          "type": "string"
+        },
+        {
+          "const": "balanced",
+          "description": "A good Model for the money.",
+          "type": "string"
+        },
+        {
+          "const": "economy",
+          "description": "The cheapest. Quality and speed only decide between similar prices.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "Any Endpoint on this machine before every one that isn't, then as\n`balanced`.",
           "type": "string"
         }
       ]
@@ -6476,6 +7892,24 @@
       ],
       "type": "object"
     },
+    "Spend": {
+      "description": "What a project has spent on Jobs, to the exact amount.",
+      "properties": {
+        "actual_usd": {
+          "$ref": "#/$defs/Usd",
+          "description": "What Providers reported that Jobs cost, in US dollars."
+        },
+        "estimated": {
+          "$ref": "#/$defs/Estimate",
+          "description": "The estimates of the other Jobs that were or may yet be billed: those\nin flight or `unknown`, and those whose Provider took them and\nreported no cost, even if they were cancelled since. It is a minimum if\nany of theirs is."
+        }
+      },
+      "required": [
+        "actual_usd",
+        "estimated"
+      ],
+      "type": "object"
+    },
     "Storyboard": {
       "description": "A project's single planned sequence: its Scenes in order, each with its\nShots in order, and the unplaced Shots that belong to no Scene yet.",
       "properties": {
@@ -6585,6 +8019,12 @@
       ],
       "type": "object"
     },
+    "Timestamp": {
+      "description": "A moment, in milliseconds since the start of 1970 in UTC.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
     "Track": {
       "description": "One lane of the Timeline.",
       "properties": {
@@ -6624,6 +8064,47 @@
           "type": "string"
         }
       ]
+    },
+    "UsageTerms": {
+      "description": "What a Provider's terms allow of an Endpoint (ADR-0027).",
+      "oneOf": [
+        {
+          "const": "commercial",
+          "description": "Commercial use.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Commercial use with exceptions, which `note` tells the user.",
+          "properties": {
+            "restricted": {
+              "properties": {
+                "note": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "note"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "restricted"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "non_commercial",
+          "description": "No commercial use.",
+          "type": "string"
+        }
+      ]
+    },
+    "Usd": {
+      "description": "An amount of US dollars, as a whole number of billionths.\n\nWhole, because totals are compared with budgets: every sum is exact and\nthe same in any order, where adding `f32`s drifts by fractions of a cent\n(ten times $0.01 is not $0.10). Billionths, because vendors price single\ntokens and pixels far below a cent. A `u64` of them holds 18 billion\ndollars, and arithmetic that would pass that stops there. It is never\nnegative: neither prices nor totals are.\n\nOn the wire it is a decimal string such as `\"0.045\"`, because a client\nthat reads JSON numbers as floats would bring the drift back.",
+      "pattern": "^[0-9]+(\\.[0-9]{1,9})?$",
+      "type": "string"
     },
     "VideoSpec": {
       "description": "A video stream, timed exactly. Times count from its first frame, at 0.",

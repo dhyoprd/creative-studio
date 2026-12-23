@@ -16,11 +16,14 @@ use crate::export::{ExportCodec, ExportId, ExportRecord};
 use crate::frames::DEFAULT_JPEG_QUALITY;
 use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::{FailureKind, JobId, JobPhase};
+use crate::ledger::{JobRecord, JobRecordId, Spend};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
 use crate::playback::{PlaybackSource, PlaybackStopReason};
 use crate::preview::FrameStreamId;
 use crate::providers::{Capability, EndpointDescriptor, EndpointId, ProviderId};
+use crate::reuse::Reuse;
+use crate::routing::{Rejection, RoutingPolicy};
 use crate::run::RunId;
 use crate::secrets::{ProviderKey, ProviderStatus};
 use crate::storyboard::{SceneId, ShotId};
@@ -74,6 +77,8 @@ pub enum Command {
         path: PathBuf,
     },
     /// Stops the project's writer once every earlier request is applied.
+    /// Its Runs end as failed. Its cloud Jobs aren't cancelled: opening the
+    /// project again picks them up.
     CloseProject {
         project: ProjectId,
     },
@@ -85,6 +90,12 @@ pub enum Command {
     SetScript {
         project: ProjectId,
         script: String,
+    },
+    /// Replaces the project's Routing Policy as a whole. The next compile
+    /// goes by it. Existing Takes stay, and nothing becomes Stale.
+    SetRoutingPolicy {
+        project: ProjectId,
+        policy: RoutingPolicy,
     },
     /// Creates an empty Scene at `index` among the Scenes, or after the last.
     CreateScene {
@@ -304,8 +315,9 @@ pub enum Command {
         project: ProjectId,
     },
     /// Compiles a Shot's Node Graph into the Execution DAG a Run would
-    /// execute: each Node's routed Endpoint and the Run's estimated cost.
-    /// Runs nothing.
+    /// execute: each Node's routed Endpoint and cost, the Endpoints that were
+    /// ruled out for it and why, and the full cost. With it comes what is
+    /// cached or in flight, and so what a Run would newly cost. Runs nothing.
     Compile {
         project: ProjectId,
         shot: ShotId,
@@ -315,15 +327,27 @@ pub enum Command {
         project: ProjectId,
         shot: ShotId,
     },
+    /// The project's Jobs, oldest first, with those of earlier sessions, and
+    /// what they cost. Undo changes neither.
+    ListJobs {
+        project: ProjectId,
+    },
     /// Every registered Node type: its ports, its params with their
     /// defaults, its cost class and the Capability it asks for. It is about
     /// the engine, not a project, so it takes no project and no revision.
     ListNodeTypes,
     /// Every registered Endpoint that serves `capability`, in registration
-    /// order: the ones a Node asking for it may be pinned to. It is about the
-    /// engine, not a project, so it takes no project and no revision.
+    /// order: the ones a Node asking for it may be pinned to.
+    ///
+    /// Given a `project`, it also says which of them the project's Routing
+    /// Policy rules out for a Node that asks for nothing beyond the primary
+    /// Format. What a Node asks for besides, such as a length, may rule out
+    /// more: `compile` says so. Without one it is about the engine alone, and
+    /// takes no revision.
     ListEndpoints {
         capability: Capability,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectId>,
     },
 
     // Work commands: they start async work and return its id.
@@ -340,11 +364,33 @@ pub enum Command {
         targets: Option<Vec<NodeId>>,
     },
     /// Cancels a Run in progress, cooperatively: it starts nothing more and
-    /// finishes as cancelled, without a Take. A Job it already submitted
-    /// carries on, and its result is cached when it arrives.
+    /// finishes as cancelled at once, without a Take. The Jobs it was waiting
+    /// for are cancelled as `cancel_job` does, except those another Run needs.
     CancelRun {
         project: ProjectId,
         run: RunId,
+    },
+    /// Gives up a Job that no Run is waiting for, such as one resumed after a
+    /// restart: one on this machine stops, and any other's Provider is asked
+    /// to cancel it. The reply comes at once, with the request in the ledger
+    /// as the Job's `cancel_requested_at`. `job_updated` events say what
+    /// follows. The Job is `cancelled` only once its Provider confirms it; if
+    /// it finishes anyway, its result is cached for the next Run, and if the
+    /// Provider can't be asked, the Job stays `submitted` with the reason and
+    /// it is asked again. Asking twice changes nothing. A Job that a Run needs
+    /// is refused with `job_in_use`, and one that is over with `job_is_over`.
+    /// It bumps no revision and can't be undone.
+    CancelJob {
+        project: ProjectId,
+        job: JobRecordId,
+    },
+    /// Dismisses an `unknown` Job, so that it asks for no more attention. It
+    /// stays `unknown` in the ledger, and its estimate in the spend. Any other
+    /// Job is refused with `job_not_unknown`; dismissing one twice changes
+    /// nothing. It bumps no revision and can't be undone.
+    DismissJob {
+        project: ProjectId,
+        job: JobRecordId,
     },
     /// Exports the Timeline, as it is now, to a WebM file at `path`, a path
     /// on the engine's machine outside the bundle, at the Edit Rate and the
@@ -569,7 +615,12 @@ pub enum Reply {
     },
     /// The Shot's Node Graph compiled.
     Compiled {
+        /// What a Run executes, with each Node's cost and warnings, and the
+        /// full cost.
         dag: ExecutionDag,
+        /// Which of its Nodes are cached or in flight now, and the new cost,
+        /// without them.
+        reuse: Reuse,
     },
     /// Every registered Node type, in id order.
     NodeTypes {
@@ -578,12 +629,22 @@ pub enum Reply {
     /// The Endpoints that serve a Capability, in registration order.
     Endpoints {
         endpoints: Vec<EndpointDescriptor>,
+        /// Those of them that are ruled out in the project asked about, each
+        /// with why, by id. The others are eligible. Absent if no project was
+        /// asked about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rejected: Option<Vec<Rejection>>,
     },
     /// A Shot's Takes, oldest first.
     Takes {
         takes: Vec<Take>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         selected: Option<TakeId>,
+    },
+    /// Every Job in the project's ledger, oldest first.
+    Jobs {
+        jobs: Vec<JobRecord>,
+        spend: Spend,
     },
     /// The Run started; its events follow.
     RunStarted {
@@ -592,6 +653,14 @@ pub enum Reply {
     /// The Run will finish as cancelled; its `run_finished` follows.
     CancelRequested {
         run: RunId,
+    },
+    /// The Job's Provider is asked to cancel it; `job_updated` events follow.
+    JobCancelRequested {
+        job: JobRecordId,
+    },
+    /// The Job is dismissed.
+    JobDismissed {
+        job: JobRecordId,
     },
     /// The Export started; its events follow.
     ExportStarted {
@@ -716,6 +785,13 @@ pub enum Event {
         endpoint: EndpointId,
         job: JobId,
     },
+    /// The ledger's record of a Job is new or changed, and `job` is how it
+    /// stands now. A Job that an earlier session left, and that belongs to no
+    /// Run any more, is heard of only here.
+    JobUpdated {
+        project: ProjectId,
+        job: Box<JobRecord>,
+    },
     /// A Node is `progress` of the way through, from 0 to 1. `phase` is what
     /// its Job is doing, if its Provider has said so. Some phases come before
     /// the Job is submitted.
@@ -801,6 +877,7 @@ impl Event {
             | Event::TakeSelected { project, .. }
             | Event::RunStarted { project, .. }
             | Event::JobSubmitted { project, .. }
+            | Event::JobUpdated { project, .. }
             | Event::NodeProgress { project, .. }
             | Event::Preview { project, .. }
             | Event::NodeFinished { project, .. }
@@ -895,6 +972,7 @@ pub enum ExportOutcome {
 #[serde(rename_all = "snake_case")]
 pub enum Mutation {
     SetScript,
+    SetRoutingPolicy,
     CreateScene,
     RenameScene,
     ReorderScene,

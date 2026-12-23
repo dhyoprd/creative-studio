@@ -24,7 +24,7 @@ thiserror = "2.0.21"
 tracing = "0.1.44"
 # The Job layer's runtime: Provider Jobs are async (ADR-0019), and their
 # adapters use its sockets.
-tokio = { version = "1.54.1", features = ["net", "rt-multi-thread", "time"] }
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

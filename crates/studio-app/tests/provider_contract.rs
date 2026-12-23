@@ -9,7 +9,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use common::jobs::{Workspace, decode, failure, finish, outputs, run, submit_and_finish};
+use common::jobs::{Workspace, decode, failure, finish, media, outputs, run, submit_and_finish};
 use studio_core::{
     CancelOutcome, EditRate, EndpointDescriptor, EndpointId, FailureKind, Format, JobHandle, JobId,
     JobPhase, JobRequest, JobStatus, MediaReader, MediaSpec, PixelFormat, Provider, ProviderError,
@@ -28,15 +28,27 @@ pub struct Subject {
     pub request: JobRequest,
     /// Requests that each differ from `request` in one field.
     pub others: Vec<JobRequest>,
-    /// Two media files that `request` can work from, each to other effect.
-    pub inputs: [PathBuf; 2],
+    /// The files of the media those requests name, if they name any.
+    pub files: Vec<PathBuf>,
     /// Requests that fail, at submission or as a Job, each with the kind of
     /// failure it must be: every kind this Provider can meet.
     pub failing: Vec<(JobRequest, Option<FailureKind>)>,
 }
 
+impl Subject {
+    /// A workspace holding the media `request` names, as a Job's does.
+    fn workspace(&self, request: &JobRequest) -> Workspace {
+        let named = request.inputs();
+        let files = self
+            .files
+            .iter()
+            .filter(|file| named.contains(&&media(file)));
+        Workspace::with_inputs(&files.map(PathBuf::as_path).collect::<Vec<_>>())
+    }
+}
+
 async fn reaches_a_terminal_status_that_stays(subject: Subject) {
-    let workspace = Workspace::new();
+    let workspace = subject.workspace(&subject.request);
     let provider = subject.provider.as_ref();
 
     let (job, statuses) =
@@ -52,7 +64,7 @@ async fn reaches_a_terminal_status_that_stays(subject: Subject) {
 }
 
 async fn reports_progress_from_zero_to_one_never_going_back(subject: Subject) {
-    let workspace = Workspace::new();
+    let workspace = subject.workspace(&subject.request);
 
     let statuses = run(
         subject.provider.as_ref(),
@@ -77,14 +89,7 @@ async fn reports_progress_from_zero_to_one_never_going_back(subject: Subject) {
 }
 
 async fn outputs_media_written_through_the_media_writer(subject: Subject) {
-    let workspace = Workspace::new();
-    let JobRequest::TextToVideo {
-        duration,
-        frame_size,
-        rate,
-        ..
-    } = &subject.request;
-
+    let workspace = subject.workspace(&subject.request);
     let outputs = outputs(
         &run(
             subject.provider.as_ref(),
@@ -103,24 +108,45 @@ async fn outputs_media_written_through_the_media_writer(subject: Subject) {
             "{} was not written through the MediaWriter",
             output.display()
         );
-        let MediaSpec::Video(video) = Reader::new(Decoding::Software).probe(&output).unwrap()
-        else {
-            panic!("{} is not a video", output.display());
-        };
-        assert_eq!(
-            (video.width, video.height),
-            (frame_size.width(), frame_size.height())
-        );
-        assert_eq!(
-            video.frame_rate,
-            Rational::new(i64::from(rate.num()), rate.den()).unwrap()
-        );
-        assert!(video.duration >= *duration, "{video:?}");
+        let spec = Reader::new(Decoding::Software).probe(&output).unwrap();
+        is_as_asked(&spec, &subject.request);
+    }
+}
+
+/// Whether `made` is the kind of media `request` asks for, at its size, rate
+/// and length.
+fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
+    let (frame_size, time) = match request {
+        JobRequest::TextToImage { frame_size, .. } => (frame_size, None),
+        JobRequest::TextToVideo {
+            duration,
+            frame_size,
+            rate,
+            ..
+        }
+        | JobRequest::ImageToVideo {
+            duration,
+            frame_size,
+            rate,
+            ..
+        } => (frame_size, Some((duration, rate))),
+    };
+    assert_eq!(made.size(), Some((frame_size.width(), frame_size.height())));
+    match (made, time) {
+        (MediaSpec::Image(_), None) => {}
+        (MediaSpec::Video(video), Some((duration, rate))) => {
+            assert_eq!(
+                video.frame_rate,
+                Rational::new(i64::from(rate.num()), rate.den()).unwrap()
+            );
+            assert!(video.duration >= *duration, "{video:?}");
+        }
+        _ => panic!("{request:?} made {made:?}"),
     }
 }
 
 async fn says_its_phases_and_saves_last(subject: Subject) {
-    let workspace = Workspace::new();
+    let workspace = subject.workspace(&subject.request);
 
     outputs(
         &run(
@@ -141,7 +167,7 @@ async fn says_its_phases_and_saves_last(subject: Subject) {
 
 async fn fails_with_the_right_kind_and_no_output(subject: Subject) {
     for (request, kind) in &subject.failing {
-        let workspace = Workspace::new();
+        let workspace = subject.workspace(request);
 
         let failure = failure(
             subject.provider.as_ref(),
@@ -157,36 +183,27 @@ async fn fails_with_the_right_kind_and_no_output(subject: Subject) {
     }
 }
 
-async fn works_from_its_inputs_and_leaves_them_alone(subject: Subject) {
-    let [one, other] = &subject.inputs;
-    let before = std::fs::read(one).unwrap();
-    let mut decoded = Vec::new();
-    for input in [one, one, other] {
-        let workspace = Workspace::with_inputs(&[input]);
-        let statuses = run(
-            subject.provider.as_ref(),
-            &subject.endpoint,
-            &subject.request,
-            &workspace,
-        )
-        .await;
-        let output = outputs(&statuses).remove(0);
-        decoded.push(decode(&output, PixelFormat::Nv12).1);
-    }
+async fn leaves_its_inputs_alone(subject: Subject) {
+    let workspace = subject.workspace(&subject.request);
+    let inputs = &workspace.workspace.inputs;
+    assert_eq!(inputs.len(), subject.request.inputs().len());
+    assert!(!inputs.is_empty(), "the request names no media");
 
-    assert!(
-        decoded[0] == decoded[1],
-        "the same input made another output"
-    );
-    assert!(
-        decoded[0] != decoded[2],
-        "another input made the same output"
-    );
-    assert!(std::fs::read(one).unwrap() == before, "the input changed");
+    run(
+        subject.provider.as_ref(),
+        &subject.endpoint,
+        &subject.request,
+        &workspace,
+    )
+    .await;
+
+    for input in inputs {
+        assert_eq!(media(&input.file), input.media, "the input changed");
+    }
 }
 
 async fn an_input_it_cannot_read_is_an_invalid_request(subject: Subject) {
-    let mut workspace = Workspace::with_inputs(&[&subject.inputs[0]]);
+    let mut workspace = subject.workspace(&subject.request);
     workspace.workspace.inputs[0].file = workspace.dir().join("gone.png");
 
     let failure = failure(
@@ -206,7 +223,7 @@ async fn another_instance_carries_on_from_a_stored_handle_or_it_says_it_cannot(s
     let (provider, fresh) = (subject.provider.as_ref(), subject.fresh.as_ref());
     let mut handles = Vec::new();
     for _ in 0..2 {
-        let submitted = Workspace::new();
+        let submitted = subject.workspace(&subject.request);
         let job = provider
             .submit(&subject.endpoint, &subject.request, &submitted.workspace)
             .await
@@ -214,7 +231,7 @@ async fn another_instance_carries_on_from_a_stored_handle_or_it_says_it_cannot(s
         let stored = serde_json::to_string(&job).unwrap();
         handles.push(serde_json::from_str::<JobHandle>(&stored).unwrap());
     }
-    let workspace = Workspace::new();
+    let workspace = subject.workspace(&subject.request);
     assert_eq!(provider.can_resume(), fresh.can_resume());
 
     if fresh.can_resume() {
@@ -249,7 +266,7 @@ async fn ends_as_the_cancel_said(
 
 async fn a_cancel_says_whether_it_was_honoured(subject: Subject) {
     let provider = subject.provider.as_ref();
-    let workspace = Workspace::new();
+    let workspace = subject.workspace(&subject.request);
     let job = provider
         .submit(&subject.endpoint, &subject.request, &workspace.workspace)
         .await
@@ -262,7 +279,7 @@ async fn a_cancel_says_whether_it_was_honoured(subject: Subject) {
 
 async fn cancelling_a_finished_job_is_not_honoured_and_changes_nothing(subject: Subject) {
     let provider = subject.provider.as_ref();
-    let workspace = Workspace::new();
+    let workspace = subject.workspace(&subject.request);
     let (job, statuses) =
         submit_and_finish(provider, &subject.endpoint, &subject.request, &workspace).await;
 
@@ -275,7 +292,7 @@ async fn cancelling_a_finished_job_is_not_honoured_and_changes_nothing(subject: 
 }
 
 async fn a_cancelled_workspace_stops_the_submission(subject: Subject) {
-    let workspace = Workspace::new();
+    let workspace = subject.workspace(&subject.request);
     workspace.workspace.cancel.cancel();
 
     let submitted = subject
@@ -295,7 +312,7 @@ async fn the_same_request_gives_the_same_frames_and_any_change_others(subject: S
         .into_iter()
         .chain(&subject.others);
     for request in requests {
-        let workspace = Workspace::new();
+        let workspace = subject.workspace(request);
         let outputs = outputs(
             &run(
                 subject.provider.as_ref(),
@@ -308,7 +325,7 @@ async fn the_same_request_gives_the_same_frames_and_any_change_others(subject: S
         decoded.push(
             outputs
                 .iter()
-                .map(|output| decode(output, PixelFormat::Nv12).1)
+                .map(|output| decode(output, PixelFormat::Rgb8).1)
                 .collect::<Vec<_>>(),
         );
     }
@@ -323,7 +340,7 @@ async fn the_same_request_gives_the_same_frames_and_any_change_others(subject: S
 }
 
 async fn refuses_foreign_endpoints_and_unknown_jobs(subject: Subject) {
-    let workspace = Workspace::new();
+    let workspace = subject.workspace(&subject.request);
     let foreign = EndpointDescriptor {
         id: EndpointId("elsewhere/text-to-video".to_owned()),
         ..subject.endpoint.clone()
@@ -376,16 +393,6 @@ macro_rules! contract_suite {
             }
 
             #[tokio::test]
-            async fn works_from_its_inputs_and_leaves_them_alone() {
-                super::works_from_its_inputs_and_leaves_them_alone($subject).await;
-            }
-
-            #[tokio::test]
-            async fn an_input_it_cannot_read_is_an_invalid_request() {
-                super::an_input_it_cannot_read_is_an_invalid_request($subject).await;
-            }
-
-            #[tokio::test]
             async fn another_instance_carries_on_from_a_stored_handle_or_it_says_it_cannot() {
                 super::another_instance_carries_on_from_a_stored_handle_or_it_says_it_cannot(
                     $subject,
@@ -422,18 +429,60 @@ macro_rules! contract_suite {
     };
 }
 
+/// The checks of an Endpoint whose requests name media, beside the rest.
+macro_rules! input_suite {
+    ($name:ident, $subject:expr) => {
+        mod $name {
+            use super::*;
+
+            #[tokio::test]
+            async fn leaves_its_inputs_alone() {
+                super::leaves_its_inputs_alone($subject).await;
+            }
+
+            #[tokio::test]
+            async fn an_input_it_cannot_read_is_an_invalid_request() {
+                super::an_input_it_cannot_read_is_an_invalid_request($subject).await;
+            }
+        }
+    };
+}
+
 fn text_to_video(prompt: &str, seed: u64) -> JobRequest {
     JobRequest::TextToVideo {
         prompt: prompt.to_owned(),
         duration: Rational::new(1, 2).unwrap(),
         frame_size: Format::new(128, 96).unwrap(),
+        resolution: None,
         rate: EditRate::new(24, 1).unwrap(),
         seed,
     }
 }
 
-/// The test Provider, forgetful or not.
-fn test_provider(forgetful: bool) -> Subject {
+fn text_to_image(prompt: &str, seed: u64) -> JobRequest {
+    JobRequest::TextToImage {
+        prompt: prompt.to_owned(),
+        frame_size: Format::new(128, 96).unwrap(),
+        resolution: None,
+        seed,
+    }
+}
+
+fn image_to_video(first_image: &str, prompt: &str, seed: u64) -> JobRequest {
+    JobRequest::ImageToVideo {
+        first_image: media(&fixture(first_image)),
+        prompt: prompt.to_owned(),
+        duration: Rational::new(1, 2).unwrap(),
+        frame_size: Format::new(128, 96).unwrap(),
+        resolution: None,
+        rate: EditRate::new(24, 1).unwrap(),
+        seed,
+    }
+}
+
+/// The test Provider, forgetful or not, by its Endpoint for what `request`
+/// asks for of a prompt and a seed.
+fn test_provider(forgetful: bool, request: fn(&str, u64) -> JobRequest) -> Subject {
     use studio_ml::TestProviderConfig;
     use studio_ml::test_provider::{FAIL_MARKER, TestProvider, fail_marker, refuse_marker};
 
@@ -442,11 +491,14 @@ fn test_provider(forgetful: bool) -> Subject {
             latency: std::time::Duration::from_millis(20),
             progress_steps: 3,
             forgetful,
+            metered: false,
         }))
     };
     let provider = instance();
-    let endpoint = provider.endpoints().remove(0);
-    let fails = |marker: &str| text_to_video(&format!("A lighthouse {marker}"), 7);
+    let asked = request("A lighthouse at dusk", 7);
+    let mut endpoints = provider.endpoints().into_iter();
+    let endpoint = endpoints.find(|e| e.offers(asked.capability())).unwrap();
+    let fails = |marker: &str| request(&format!("A lighthouse {marker}"), 7);
     let typed = FailureKind::ALL.into_iter().flat_map(|kind| {
         [fail_marker(kind), refuse_marker(kind)].map(|marker| (fails(&marker), Some(kind)))
     });
@@ -454,14 +506,25 @@ fn test_provider(forgetful: bool) -> Subject {
         provider,
         fresh: instance(),
         endpoint,
-        request: text_to_video("A lighthouse at dusk", 7),
+        request: asked,
         others: vec![
-            text_to_video("A lighthouse at dusk", 8),
-            text_to_video("A lighthouse at dawn", 7),
+            request("A lighthouse at dusk", 8),
+            request("A lighthouse at dawn", 7),
         ],
-        inputs: ["quadrants.png", "counter-vp9.webm"].map(fixture),
+        files: Vec::new(),
         failing: typed.chain([(fails(FAIL_MARKER), None)]).collect(),
     }
+}
+
+/// The test Provider by its Image-to-video Endpoint.
+fn animating(forgetful: bool) -> Subject {
+    let mut subject = test_provider(forgetful, |prompt, seed| {
+        image_to_video("quadrants.png", prompt, seed)
+    });
+    let another = image_to_video("quadrants.jpg", "A lighthouse at dusk", 7);
+    subject.others.push(another);
+    subject.files = ["quadrants.png", "quadrants.jpg"].map(fixture).into();
+    subject
 }
 
 fn fixture(name: &str) -> PathBuf {
@@ -470,5 +533,15 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-contract_suite!(the_test_provider, test_provider(false));
-contract_suite!(the_forgetful_test_provider, test_provider(true));
+contract_suite!(the_test_provider, test_provider(false, text_to_video));
+contract_suite!(
+    the_forgetful_test_provider,
+    test_provider(true, text_to_video)
+);
+contract_suite!(
+    the_test_provider_making_images,
+    test_provider(false, text_to_image)
+);
+contract_suite!(the_test_provider_animating, animating(false));
+input_suite!(the_test_provider_given_an_image, animating(false));
+input_suite!(the_forgetful_test_provider_given_an_image, animating(true));
