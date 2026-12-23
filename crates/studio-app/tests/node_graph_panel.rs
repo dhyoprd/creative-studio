@@ -281,7 +281,10 @@ fn an_asset_source_is_wired_to_an_image_input_unless_its_asset_is_a_video() {
     for asset in [Some("quadrants.png"), None] {
         let ui = wire_to_first_image(asset);
 
-        let [wire] = graph(&ui).1.try_into().expect("one connection");
+        let connections = graph(&ui).1;
+        let [wire] = &connections[..] else {
+            panic!("naming {asset:?}, expected one connection: {connections:?}");
+        };
         assert_eq!(wire.from.port, "media");
         assert_eq!(wire.to.port, "first_image");
     }
@@ -293,6 +296,39 @@ fn an_asset_source_is_wired_to_an_image_input_unless_its_asset_is_a_video() {
         ui.mentions("Can't connect video to image"),
         "the reason is shown"
     );
+}
+
+/// The engine puts new Nodes side by side. What compile says is wrong with
+/// one is drawn on it, and must not make it cover its own output, or the next
+/// Node's input, with the other Node.
+#[test]
+fn a_node_with_compile_errors_stays_clear_of_the_node_beside_it() {
+    for (node_type, output) in [
+        ("asset_source", "media"),
+        ("text_to_video", "video"),
+        ("text_to_image", "image"),
+        ("image_to_video", "video"),
+        ("test_tint", "video"),
+    ] {
+        let mut ui = UiHarness::open();
+        open_project(&mut ui, |root, project| {
+            let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+            root.add_node(project, shot, node_type, []);
+            root.add_node(project, shot, "test_tint", []);
+        });
+        select_the_shot(&mut ui);
+        let mut errors = ui.harness.query_all_by_label_contains("Node 1's");
+        assert!(errors.next().is_some(), "{node_type} shows its error");
+
+        let zoom = label_rect(&ui, output, 0).height() / LABEL_HEIGHT;
+        let from = output_pin(&ui, output, 0);
+        let to = input_pin(&ui, "frames", usize::from(node_type == "test_tint"));
+
+        assert!(
+            from.x + PIN * zoom < to.x,
+            "{node_type} reaches {from:?}, and the Node beside it starts at {to:?}"
+        );
+    }
 }
 
 #[test]
