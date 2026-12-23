@@ -11,6 +11,7 @@ use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, ParamValue};
 use crate::model::{Project, Revision, State};
 use crate::node_types::NodeTypeId;
 use crate::providers::EndpointId;
+use crate::routing::RoutingPolicy;
 use crate::run::TakeMedia;
 use crate::seed::{SeededClip, Seeding};
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Slot};
@@ -21,6 +22,7 @@ use crate::timeline::{Clip, ClipId, ClipSource, Track, TrackId, TrackKind};
 /// A project mutation as a client asks for it.
 pub(crate) enum Change {
     SetScript(String),
+    SetRoutingPolicy(RoutingPolicy),
     CreateScene {
         name: String,
         index: Option<usize>,
@@ -164,6 +166,7 @@ impl Change {
     pub(crate) fn mutation(&self) -> Mutation {
         match self {
             Change::SetScript(_) => Mutation::SetScript,
+            Change::SetRoutingPolicy(_) => Mutation::SetRoutingPolicy,
             Change::CreateScene { .. } => Mutation::CreateScene,
             Change::RenameScene { .. } => Mutation::RenameScene,
             Change::ReorderScene { .. } => Mutation::ReorderScene,
@@ -198,6 +201,7 @@ impl Change {
     pub(crate) fn into_edit(self, state: &mut State) -> Result<(Edit, Option<Report>), Error> {
         Ok(match self {
             Change::SetScript(script) => (Edit::SetScript(script), None),
+            Change::SetRoutingPolicy(policy) => (Edit::SetRoutingPolicy(policy), None),
             Change::CreateScene { name, index } => {
                 let id = state.next_ids.scene();
                 let scene = Scene::new(id, name);
@@ -498,6 +502,7 @@ fn new_seed(old: u64) -> Result<u64, Error> {
 #[derive(Clone)]
 pub(crate) enum Edit {
     SetScript(String),
+    SetRoutingPolicy(RoutingPolicy),
     InsertScene {
         scene: Scene,
         index: Option<usize>,
@@ -646,6 +651,9 @@ impl Edit {
             Edit::All(_) => unreachable!("handled above"),
             Edit::SetScript(script) => {
                 Edit::SetScript(std::mem::replace(&mut project.script, script))
+            }
+            Edit::SetRoutingPolicy(policy) => {
+                Edit::SetRoutingPolicy(std::mem::replace(&mut project.routing_policy, policy))
             }
             Edit::InsertScene { scene, index } => {
                 let id = scene.id;

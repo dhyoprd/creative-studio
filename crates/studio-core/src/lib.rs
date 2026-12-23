@@ -24,6 +24,7 @@ mod job_watch;
 mod jobs;
 mod ledger;
 mod live_jobs;
+mod machine;
 mod map_frames;
 mod media;
 mod model;
@@ -77,6 +78,7 @@ pub use jobs::{
     JobPhase, JobRequest, JobStatus, JobWorkspace, PhaseSink,
 };
 pub use ledger::{JobRecord, JobRecordId, JobState, Spend, Timestamp};
+pub use machine::{ComputeDevice, DeviceNeed, DeviceTier, Machine};
 pub use media::{
     AudioSpec, ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError,
     MediaKind, MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, PlaybackStream,
@@ -98,7 +100,7 @@ pub use providers::{
     ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Quote, Retirement, UsageTerms,
 };
 pub use reuse::Reuse;
-pub use routing::{RoutingError, RoutingPolicy, route};
+pub use routing::{Circumstances, Reach, Rejection, RejectionReason, RoutingPolicy, RoutingPreset};
 pub use run::{NodeHarness, RunId, Workers};
 pub use secrets::{
     InvalidProviderKey, KeyCheck, KeyChecker, KeyMark, KeyReader, KeySource, KeyStatus,

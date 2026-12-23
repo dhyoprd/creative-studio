@@ -423,13 +423,15 @@ impl Workspace {
                 let capabilities: BTreeSet<Capability> =
                     node_types.iter().filter_map(|t| t.capability).collect();
                 for capability in capabilities {
-                    self.client
-                        .send(Request::new(Command::ListEndpoints { capability }));
+                    self.client.send(Request::new(Command::ListEndpoints {
+                        capability,
+                        project: None,
+                    }));
                 }
                 self.node_types = node_types;
             }
-            Ok(Reply::Endpoints { endpoints }) => {
-                if let Command::ListEndpoints { capability } = request.command {
+            Ok(Reply::Endpoints { endpoints, .. }) => {
+                if let Command::ListEndpoints { capability, .. } = request.command {
                     self.endpoints.insert(capability, endpoints);
                 }
             }
@@ -1092,6 +1094,7 @@ fn action_name(command: &Command) -> &'static str {
         Command::OpenProject { .. } => "Opening the project",
         Command::CloseProject { .. } => "Closing the project",
         Command::SetScript { .. } => "Saving the Script",
+        Command::SetRoutingPolicy { .. } => "Setting the Routing Policy",
         Command::CreateScene { .. } => "Adding the Scene",
         Command::RenameScene { .. } => "Renaming the Scene",
         Command::ReorderScene { .. } => "Moving the Scene",

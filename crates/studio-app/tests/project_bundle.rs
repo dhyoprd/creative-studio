@@ -189,6 +189,7 @@ fn a_snapshot_returns_the_project_at_the_current_revision() {
                 storyboard: Storyboard::default(),
                 assets: Vec::new(),
                 timeline: Default::default(),
+                routing_policy: Default::default(),
             },
         }
     );

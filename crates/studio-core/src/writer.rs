@@ -12,7 +12,7 @@ use crate::asset;
 use crate::blobs::BlobStore;
 use crate::bundle::Bundle;
 use crate::cache::MemoryCache;
-use crate::compile::{ExecutionDag, compile};
+use crate::compile::{ExecutionDag, compile, rejected};
 use crate::edit::{Change, Edit, Report};
 use crate::error::Error;
 use crate::events::EventBus;
@@ -22,8 +22,8 @@ use crate::media::MediaReader;
 use crate::model::{ProjectId, Revision, State};
 use crate::node_types::NodeRegistry;
 use crate::playback::{PlaybackPlan, PlaybackRequest};
-use crate::providers::ProviderRegistry;
-use crate::routing::RoutingPolicy;
+use crate::providers::{Capability, ProviderRegistry};
+use crate::routing::Circumstances;
 use crate::run::TakeMedia;
 use crate::storyboard::ShotId;
 use crate::take::TakeId;
@@ -42,6 +42,13 @@ pub(crate) enum ProjectOp {
     ListTakes(ShotId),
     /// Lists the Export history.
     ListExports,
+    /// Lists the Endpoints that offer a Capability, and which of them the
+    /// project's Routing Policy rules out.
+    ListEndpoints {
+        capability: Capability,
+        providers: Arc<ProviderRegistry>,
+        circumstances: Circumstances,
+    },
     /// Lists the Job ledger.
     ListJobs,
     /// Notes in the ledger that a Job is to be cancelled, for whoever drives
@@ -70,6 +77,7 @@ enum Work {
         shot: ShotId,
         node_types: Arc<NodeRegistry>,
         providers: Arc<ProviderRegistry>,
+        circumstances: Circumstances,
     },
     /// Plans a client's Export of the Timeline as of the current revision.
     PlanExport(ExportSettings),
@@ -209,11 +217,13 @@ impl WriterClient {
         shot: ShotId,
         node_types: Arc<NodeRegistry>,
         providers: Arc<ProviderRegistry>,
+        circumstances: Circumstances,
     ) -> Result<ExecutionDag, Error> {
         let work = Work::Compile {
             shot,
             node_types,
             providers,
+            circumstances,
         };
         match self.send(expect_revision, work)? {
             Done::Compiled(dag) => Ok(dag),
@@ -367,13 +377,14 @@ impl Writer {
                 shot,
                 node_types,
                 providers,
+                circumstances,
             } => compile(
                 &self.state.project,
                 shot,
                 self.revision,
                 &node_types,
                 providers.endpoints(),
-                &RoutingPolicy::default(),
+                &circumstances,
             )
             .map(Done::Compiled),
             Work::PlanExport(settings) => {
@@ -491,6 +502,22 @@ impl Writer {
             ProjectOp::ListExports => Ok(Reply::Exports {
                 exports: self.bundle.exports()?,
             }),
+            ProjectOp::ListEndpoints {
+                capability,
+                providers,
+                circumstances,
+            } => {
+                let endpoints = providers.endpoints();
+                let project = &self.state.project;
+                Ok(Reply::Endpoints {
+                    rejected: Some(rejected(project, capability, endpoints, &circumstances)),
+                    endpoints: endpoints
+                        .iter()
+                        .filter(|endpoint| endpoint.offers(capability))
+                        .cloned()
+                        .collect(),
+                })
+            }
             ProjectOp::ListJobs => {
                 let jobs = self.bundle.jobs()?;
                 Ok(Reply::Jobs {

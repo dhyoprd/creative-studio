@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
 use crate::error::Error;
+use crate::routing::RoutingPolicy;
 use crate::storyboard::{SceneId, ShotId, Storyboard};
 use crate::take::TakeId;
 use crate::timeline::{ClipId, Timeline, TrackId};
@@ -215,6 +216,7 @@ pub struct Project {
     /// The imported media, by id.
     pub assets: Vec<Asset>,
     pub timeline: Timeline,
+    pub routing_policy: RoutingPolicy,
 }
 
 /// Everything a project's writer keeps and its bundle stores: the project
@@ -410,6 +412,7 @@ mod tests {
                     }],
                 }],
             },
+            routing_policy: RoutingPolicy::default(),
         };
         let ahead = NextIds {
             scene: SceneId(7),

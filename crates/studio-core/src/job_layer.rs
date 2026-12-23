@@ -629,6 +629,7 @@ mod tests {
             endpoint: Some(endpoint.clone()),
             cost: None,
             warnings: Vec::new(),
+            rejected: Vec::new(),
             inputs: Vec::new(),
             output: true,
             key: CacheKey(BlobHash::of(b"a Node")),

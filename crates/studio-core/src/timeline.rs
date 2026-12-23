@@ -403,6 +403,7 @@ pub(crate) mod tests {
             storyboard: Storyboard::default(),
             assets: Vec::new(),
             timeline: Timeline::default(),
+            routing_policy: Default::default(),
         }
     }
 

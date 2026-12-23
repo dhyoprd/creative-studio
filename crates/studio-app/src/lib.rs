@@ -24,7 +24,8 @@ use studio_media::{Decoding, Reader, SystemClock, Writer};
 use studio_render::{Renderer, TextureRegistry};
 
 use studio_core::{
-    Engine, FrameSubscriptionHost, MediaReader, MediaWriter, ProviderRegistry, Services, Workers,
+    Engine, FrameSubscriptionHost, Machine, MediaReader, MediaWriter, ProviderRegistry, Services,
+    Workers,
 };
 
 /// Builds the engine's `Services` from engine implementations of the core
@@ -86,6 +87,8 @@ pub fn build_services_with_playback_clock(
         secrets: secrets.store,
         key_checker,
         workers: Workers::default(),
+        // Only its CPU, until something detects more.
+        machine: Machine::default(),
     })
 }
 

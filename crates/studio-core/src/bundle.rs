@@ -23,6 +23,7 @@ use crate::model::{EditRate, Format, NextIds, Project, Revision, State};
 use crate::money::Usd;
 use crate::pricing::Estimate;
 use crate::providers::{EndpointId, ProviderId};
+use crate::routing::RoutingPolicy;
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 use crate::take::{Take, TakeId, TakeOutput};
 use crate::time::Rational;
@@ -182,6 +183,9 @@ const MIGRATIONS: &[&str] = &[
         actual_cost = CAST(round(round(actual_cost_usd, 6) * 1e9) AS INTEGER);
      ALTER TABLE job DROP COLUMN est_cost_usd;
      ALTER TABLE job DROP COLUMN actual_cost_usd;",
+    // 10: the project's RoutingPolicy in its serde form.
+    r#"ALTER TABLE project ADD COLUMN routing_policy TEXT NOT NULL DEFAULT
+        '{"preset":"balanced","reach":"any","commercial_only":false,"confirm_threshold":"1.00"}';"#,
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -228,8 +232,8 @@ impl Bundle {
         migrate(&mut conn, MIGRATIONS, path)?;
         conn.execute(
             "INSERT INTO project (id, name, script, edit_rate_num, edit_rate_den,
-                                  format_width, format_height, revision)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                                  format_width, format_height, revision, routing_policy)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 project.name,
                 project.script,
@@ -238,6 +242,7 @@ impl Bundle {
                 project.primary_format.width(),
                 project.primary_format.height(),
                 stored(Revision::INITIAL.0)?,
+                written(&project.routing_policy)?,
             ],
         )
         .map_err(Error::storage)?;
@@ -313,12 +318,13 @@ impl Bundle {
             next_take,
             next_track,
             next_clip,
+            routing_policy,
         ) = self
             .conn
             .query_row(
                 "SELECT name, script, edit_rate_num, edit_rate_den,
                         format_width, format_height, revision, next_scene, next_shot,
-                        next_asset, next_take, next_track, next_clip
+                        next_asset, next_take, next_track, next_clip, routing_policy
                  FROM project WHERE id = 1",
                 [],
                 |row| {
@@ -336,6 +342,7 @@ impl Bundle {
                         unsigned(row, 10)?,
                         unsigned(row, 11)?,
                         unsigned(row, 12)?,
+                        row.get::<_, String>(13)?,
                     ))
                 },
             )
@@ -358,6 +365,8 @@ impl Bundle {
             storyboard,
             assets,
             timeline,
+            routing_policy: serde_json::from_str(&routing_policy)
+                .map_err(|error| self.damaged(format!("its Routing Policy is damaged: {error}")))?,
         };
         let stored_ids = NextIds {
             scene: SceneId(next_scene),
@@ -900,7 +909,7 @@ impl Bundle {
         tx.execute(
             "UPDATE project SET script = ?1, revision = ?2, next_scene = ?3, next_shot = ?4,
                                 next_asset = ?5, next_take = ?6, next_track = ?7,
-                                next_clip = ?8
+                                next_clip = ?8, routing_policy = ?9
              WHERE id = 1",
             params![
                 project.script,
@@ -911,6 +920,7 @@ impl Bundle {
                 stored(state.next_ids.take.0)?,
                 stored(state.next_ids.track.0)?,
                 stored(state.next_ids.clip.0)?,
+                written(&project.routing_policy)?,
             ],
         )
         .map_err(Error::storage)?;
@@ -1098,6 +1108,13 @@ fn optional_unsigned(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<u6
         None => Ok(None),
         Some(_) => unsigned(row, column).map(Some),
     }
+}
+
+/// The stored form of `policy`.
+fn written(policy: &RoutingPolicy) -> Result<String, Error> {
+    serde_json::to_string(policy).map_err(|error| Error::Internal {
+        message: format!("cannot serialise a Routing Policy: {error}"),
+    })
 }
 
 /// SQLite integers are signed.
@@ -1388,6 +1405,49 @@ mod tests {
         let new = a_new_job();
         let recorded = bundle.record_job(&new, Timestamp(3)).unwrap();
         assert_eq!(recorded.est_cost, new.est_cost, "to the last billionth");
+    }
+
+    #[test]
+    fn a_bundle_from_before_routing_policies_gets_the_defaults_and_keeps_what_is_set() {
+        use crate::routing::{Reach, RoutingPreset};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_6_bundle(&path);
+        let mut conn = Connection::open(path.join(DATABASE)).unwrap();
+        let adds_policies = |step: &&str| step.contains("routing_policy");
+        let before = MIGRATIONS.iter().position(adds_policies).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..before], &path).unwrap();
+        assert_eq!(version(&conn), before as u32);
+        drop(conn);
+
+        let (mut bundle, mut state, revision) = Bundle::open(&path).unwrap();
+        let given = state.project.routing_policy.clone();
+        let policy = RoutingPolicy {
+            reach: Reach::Offline,
+            budget: Some(Usd::from_cents(2_000)),
+            ..given.clone()
+        };
+        state.project.routing_policy = policy.clone();
+        bundle.save(&state, revision.next()).unwrap();
+        drop(bundle);
+        let (_, reopened, _) = Bundle::open(&path).unwrap();
+
+        assert_eq!(revision, Revision(5), "its other data is as it was");
+        assert_eq!(state.project.storyboard.unplaced.len(), 1);
+        assert_eq!(
+            given,
+            RoutingPolicy {
+                preset: RoutingPreset::Balanced,
+                reach: Reach::Any,
+                allowed_providers: None,
+                commercial_only: false,
+                per_job_cap: None,
+                budget: None,
+                confirm_threshold: Usd::from_cents(100),
+            }
+        );
+        assert_eq!(reopened.project.routing_policy, policy);
     }
 
     #[test]

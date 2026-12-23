@@ -419,7 +419,7 @@
           "type": "object"
         },
         {
-          "description": "No registered Endpoint offers the Capability the Node asks for.",
+          "description": "No Endpoint can fulfil the Capability the Node asks for: either none\noffers it, or every one that does was ruled out.",
           "properties": {
             "capability": {
               "$ref": "#/$defs/Capability"
@@ -430,6 +430,13 @@
             "problem": {
               "const": "no_eligible_endpoint",
               "type": "string"
+            },
+            "rejected": {
+              "description": "Every Endpoint that offers it, by id, each with the filter that\nruled it out.",
+              "items": {
+                "$ref": "#/$defs/Rejection"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -507,7 +514,7 @@
           "type": "object"
         },
         {
-          "description": "Several Endpoints offer the Capability and nothing ranks them yet:\npin the Node to one.",
+          "description": "Several Endpoints offer the Capability and nothing ranks them. No\nlonger produced: Routing now ranks them. It stays for clients that\nknow it.",
           "properties": {
             "capability": {
               "$ref": "#/$defs/Capability"
@@ -535,7 +542,7 @@
           "type": "object"
         },
         {
-          "description": "What the Node asks for goes past a limit of the Endpoint it was\nrouted to.",
+          "description": "What the Node asks for goes past a limit of the Endpoint it is\npinned to.",
           "properties": {
             "endpoint": {
               "$ref": "#/$defs/EndpointId"
@@ -607,6 +614,27 @@
           "type": "object"
         }
       ]
+    },
+    "ComputeDevice": {
+      "description": "A device this machine has.",
+      "properties": {
+        "tier": {
+          "$ref": "#/$defs/DeviceTier"
+        },
+        "vram_bytes": {
+          "description": "The bytes of video memory Models may use on it. `None` if it has none\nof its own, or nobody could tell.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "tier"
+      ],
+      "type": "object"
     },
     "Connection": {
       "description": "Feeds the input `to` from the output `from`. An input has at most one.",
@@ -911,6 +939,13 @@
           "description": "Every param the Node runs with: those set on it, its type's defaults\nfor the rest, and for a generation Node the frame size and, if it\nmakes video, the Edit Rate. A generation Node's frame size, resolution\nand duration are those its Endpoint will be asked for.",
           "type": "object"
         },
+        "rejected": {
+          "description": "The Endpoints that offer the Capability it asks for but were ruled\nout, by id, each with the filter that did. Any that is neither here\nnor its `endpoint` was eligible, and ranked lower. A pinned Node has\nnone: nothing else was considered.",
+          "items": {
+            "$ref": "#/$defs/Rejection"
+          },
+          "type": "array"
+        },
         "seed": {
           "description": "The Node's seed.",
           "format": "uint64",
@@ -944,6 +979,37 @@
     "Date": {
       "description": "A day of the Gregorian calendar. On the wire it is written `2026-12-23`.",
       "format": "date",
+      "type": "string"
+    },
+    "DeviceNeed": {
+      "description": "A device an Endpoint can run on.",
+      "properties": {
+        "tier": {
+          "$ref": "#/$defs/DeviceTier"
+        },
+        "vram_bytes": {
+          "description": "The bytes of video memory it takes there, if it needs a certain amount.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "tier"
+      ],
+      "type": "object"
+    },
+    "DeviceTier": {
+      "description": "A way to run a local Model.",
+      "enum": [
+        "cpu",
+        "metal",
+        "core_ml",
+        "cuda"
+      ],
       "type": "string"
     },
     "Durations": {
@@ -1051,6 +1117,13 @@
         "capabilities": {
           "items": {
             "$ref": "#/$defs/Capability"
+          },
+          "type": "array"
+        },
+        "devices": {
+          "description": "For one that runs on this machine, the devices it can run on, any one\nof which will do. Empty if it runs on any machine.",
+          "items": {
+            "$ref": "#/$defs/DeviceNeed"
           },
           "type": "array"
         },
@@ -3395,6 +3468,7 @@
         {
           "enum": [
             "set_script",
+            "set_routing_policy",
             "create_scene",
             "rename_scene",
             "reorder_scene",
@@ -4101,6 +4175,9 @@
         "primary_format": {
           "$ref": "#/$defs/Format"
         },
+        "routing_policy": {
+          "$ref": "#/$defs/RoutingPolicy"
+        },
         "script": {
           "description": "The natural-language source text the production starts from.",
           "type": "string"
@@ -4119,7 +4196,8 @@
         "primary_format",
         "storyboard",
         "assets",
-        "timeline"
+        "timeline",
+        "routing_policy"
       ],
       "type": "object"
     },
@@ -4199,6 +4277,206 @@
         "den"
       ],
       "type": "object"
+    },
+    "Reach": {
+      "description": "How far from this machine a Job may go.",
+      "oneOf": [
+        {
+          "const": "any",
+          "description": "Anywhere.",
+          "type": "string"
+        },
+        {
+          "const": "local_only",
+          "description": "Nowhere: only Endpoints on this machine.",
+          "type": "string"
+        },
+        {
+          "const": "offline",
+          "description": "As `local_only`, and without a connection: nothing may be fetched\nfirst either.",
+          "type": "string"
+        }
+      ]
+    },
+    "Rejection": {
+      "description": "An Endpoint that offers the Capability asked for, but was ruled out.",
+      "properties": {
+        "endpoint": {
+          "$ref": "#/$defs/EndpointId"
+        },
+        "reason": {
+          "$ref": "#/$defs/RejectionReason"
+        }
+      },
+      "required": [
+        "endpoint",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "RejectionReason": {
+      "description": "The filter that ruled an Endpoint out, with what it went by. An Endpoint\nthat several would rule out has the first of them, in this order.",
+      "oneOf": [
+        {
+          "description": "It takes no more Jobs since the day `on`.",
+          "properties": {
+            "filter": {
+              "const": "retired",
+              "type": "string"
+            },
+            "on": {
+              "$ref": "#/$defs/Date"
+            },
+            "replacement": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EndpointId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "filter",
+            "on"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The policy's allowed Providers don't include its own.",
+          "properties": {
+            "filter": {
+              "const": "provider_not_allowed",
+              "type": "string"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            }
+          },
+          "required": [
+            "filter",
+            "provider"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It isn't on this machine, and the policy's `reach` ends there.",
+          "properties": {
+            "filter": {
+              "const": "out_of_reach",
+              "type": "string"
+            },
+            "reach": {
+              "$ref": "#/$defs/Reach"
+            }
+          },
+          "required": [
+            "filter",
+            "reach"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The policy allows commercial rights only, and these aren't known to\nbe. Without `rights` or `terms`, nobody has checked them.",
+          "properties": {
+            "filter": {
+              "const": "not_commercial",
+              "type": "string"
+            },
+            "rights": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/OutputRights"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "terms": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/UsageTerms"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "filter"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What the Node asks for goes past one of its limits.",
+          "properties": {
+            "filter": {
+              "const": "limit_unmet",
+              "type": "string"
+            },
+            "unmet": {
+              "$ref": "#/$defs/LimitUnmet"
+            }
+          },
+          "required": [
+            "filter",
+            "unmet"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It runs on this machine, which has none of the devices it `needs`.",
+          "properties": {
+            "filter": {
+              "const": "no_device",
+              "type": "string"
+            },
+            "has": {
+              "items": {
+                "$ref": "#/$defs/ComputeDevice"
+              },
+              "type": "array"
+            },
+            "needs": {
+              "items": {
+                "$ref": "#/$defs/DeviceNeed"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "filter",
+            "needs",
+            "has"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its Job is estimated to cost more than the policy's per-Job cap.",
+          "properties": {
+            "cap": {
+              "$ref": "#/$defs/Usd"
+            },
+            "estimate": {
+              "$ref": "#/$defs/Estimate"
+            },
+            "filter": {
+              "const": "over_job_cap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "filter",
+            "estimate",
+            "cap"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Reply": {
       "description": "A successful request's result.",
@@ -4513,6 +4791,16 @@
                 "$ref": "#/$defs/EndpointDescriptor"
               },
               "type": "array"
+            },
+            "rejected": {
+              "description": "Those of them that are ruled out in the project asked about, each\nwith why, by id. The others are eligible. Absent if no project was\nasked about.",
+              "items": {
+                "$ref": "#/$defs/Rejection"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
             },
             "reply": {
               "const": "endpoints",
@@ -4988,6 +5276,35 @@
               "required": [
                 "project",
                 "script"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Replaces the project's Routing Policy as a whole. The next compile\ngoes by it. Existing Takes stay, and nothing becomes Stale.",
+          "properties": {
+            "method": {
+              "const": "set_routing_policy",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "policy": {
+                  "$ref": "#/$defs/RoutingPolicy"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "policy"
               ],
               "type": "object"
             }
@@ -6025,7 +6342,7 @@
           "type": "object"
         },
         {
-          "description": "Compiles a Shot's Node Graph into the Execution DAG a Run would\nexecute: each Node's routed Endpoint and cost, and the full cost. With\nit comes what is cached or in flight, and so what a Run would newly\ncost. Runs nothing.",
+          "description": "Compiles a Shot's Node Graph into the Execution DAG a Run would\nexecute: each Node's routed Endpoint and cost, the Endpoints that were\nruled out for it and why, and the full cost. With it comes what is\ncached or in flight, and so what a Run would newly cost. Runs nothing.",
           "properties": {
             "method": {
               "const": "compile",
@@ -6121,7 +6438,7 @@
           "type": "object"
         },
         {
-          "description": "Every registered Endpoint that serves `capability`, in registration\norder: the ones a Node asking for it may be pinned to. It is about the\nengine, not a project, so it takes no project and no revision.",
+          "description": "Every registered Endpoint that serves `capability`, in registration\norder: the ones a Node asking for it may be pinned to.\n\nGiven a `project`, it also says which of them the project's Routing\nPolicy rules out for a Node that asks for nothing beyond the primary\nFormat. What a Node asks for besides, such as a length, may rule out\nmore: `compile` says so. Without one it is about the engine alone, and\ntakes no revision.",
           "properties": {
             "method": {
               "const": "list_endpoints",
@@ -6131,6 +6448,16 @@
               "properties": {
                 "capability": {
                   "$ref": "#/$defs/Capability"
+                },
+                "project": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ProjectId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -6831,6 +7158,92 @@
         {
           "const": "full",
           "description": "Projects, Jobs and content exchange.",
+          "type": "string"
+        }
+      ]
+    },
+    "RoutingPolicy": {
+      "description": "A project's rules for Routing and for what a Run may cost. Changing them\naffects the next compile only: Takes stay as they are, and nothing\nbecomes Stale.",
+      "properties": {
+        "allowed_providers": {
+          "description": "The only Providers that may be used. Without it every one may,\nincluding those a later release adds.",
+          "items": {
+            "$ref": "#/$defs/ProviderId"
+          },
+          "type": [
+            "array",
+            "null"
+          ],
+          "uniqueItems": true
+        },
+        "budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The most the project may spend in all. Routing doesn't look at it."
+        },
+        "commercial_only": {
+          "description": "Whether to use only Endpoints whose output is known to be free for\npaid work: by the Model's licence and by its Provider's terms, without\nexceptions.",
+          "type": "boolean"
+        },
+        "confirm_threshold": {
+          "$ref": "#/$defs/Usd",
+          "description": "A Run whose new cost is above this asks first. Routing doesn't look\nat it."
+        },
+        "per_job_cap": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The most one Job may be estimated to cost."
+        },
+        "preset": {
+          "$ref": "#/$defs/RoutingPreset",
+          "description": "What to favour among the Endpoints the other rules leave."
+        },
+        "reach": {
+          "$ref": "#/$defs/Reach",
+          "description": "How far from this machine a Job may go."
+        }
+      },
+      "required": [
+        "preset",
+        "reach",
+        "commercial_only",
+        "confirm_threshold"
+      ],
+      "type": "object"
+    },
+    "RoutingPreset": {
+      "description": "What Routing favours.",
+      "oneOf": [
+        {
+          "const": "quality",
+          "description": "The best Model, whatever it costs. Cost and speed only decide between\nnear equals.",
+          "type": "string"
+        },
+        {
+          "const": "balanced",
+          "description": "A good Model for the money.",
+          "type": "string"
+        },
+        {
+          "const": "economy",
+          "description": "The cheapest. Quality and speed only decide between similar prices.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "Any Endpoint on this machine before every one that isn't, then as\n`balanced`.",
           "type": "string"
         }
       ]
