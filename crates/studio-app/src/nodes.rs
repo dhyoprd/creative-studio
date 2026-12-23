@@ -1,5 +1,5 @@
-//! The Node types the studio registers. Only the composition root registers Node
-//! types (ADR-0003, ADR-0018).
+//! The Node types the studio registers. Only the composition root registers
+//! Node types (ADR-0003, ADR-0018).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -35,8 +35,8 @@ pub const TEST_TINT: &str = "test_tint";
 /// The default length of a generated video, in seconds.
 const DEFAULT_DURATION_SECONDS: i64 = 4;
 
-/// Every Node type the studio registers. Test Tint comes with the test feature, so a
-/// release build has none of it.
+/// Every Node type the studio registers. Test Tint comes with the test
+/// feature, so a release build has none of it.
 pub fn node_types() -> NodeRegistry {
     let mut registry = NodeRegistry::default();
     let mut types: Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> = vec![

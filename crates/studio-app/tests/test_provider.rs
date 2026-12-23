@@ -1,21 +1,24 @@
 //! What the deterministic test Provider promises beyond the `Provider`
 //! contract: its output decodes to its generator's frames bit for bit, it
 //! reports exactly the configured progress steps over the configured
-//! latency, and every frame's stamp survives AV1 and VP9 compression.
+//! latency, and every frame's stamps survive AV1 and VP9 compression.
 
 mod common;
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::jobs::{Workspace, decode, finish, outputs, run};
+use common::jobs::{Workspace, decode, finish, media, outputs, run};
 use studio_core::{
-    CancelOutcome, EditRate, Format, JobOutput, JobPhase, JobRequest, JobStatus, MediaWriter,
-    PixelFormat, Provider, ProviderError, Rational, Value, VideoCodec, VideoEncoding,
+    CancelOutcome, EditRate, EndpointDescriptor, FailureKind, Format, JobOutput, JobPhase,
+    JobRequest, JobStatus, MediaSpec, MediaWriter, PixelFormat, Provider, ProviderError, Rational,
+    Value, VideoCodec, VideoEncoding,
 };
 use studio_media::Writer;
 use studio_ml::TestProviderConfig;
 use studio_ml::test_provider::{
-    ANALYSE_MARKER, Frames, LOSE_ANSWER_MARKER, PREVIEW_MARKER, Stamp, TestProvider, read_stamp,
+    ANALYSE_MARKER, Frames, InputStamp, LOSE_ANSWER_MARKER, PREVIEW_MARKER, Stamp, TestProvider,
+    read_input_stamp, read_stamp,
 };
 
 fn request(width: u32, height: u32, seed: u64) -> JobRequest {
@@ -23,6 +26,7 @@ fn request(width: u32, height: u32, seed: u64) -> JobRequest {
         prompt: "A lighthouse at dusk".to_owned(),
         duration: Rational::new(1, 2).unwrap(),
         frame_size: Format::new(width, height).unwrap(),
+        resolution: None,
         rate: EditRate::new(24, 1).unwrap(),
         seed,
     }
@@ -34,9 +38,43 @@ fn scripted(marker: &str) -> JobRequest {
         prompt: format!("A lighthouse {marker}"),
         duration: Rational::new(1, 2).unwrap(),
         frame_size: Format::new(128, 96).unwrap(),
+        resolution: None,
         rate: EditRate::new(24, 1).unwrap(),
         seed: 7,
     }
+}
+
+fn still_request() -> JobRequest {
+    JobRequest::TextToImage {
+        prompt: "A lighthouse at dusk".to_owned(),
+        frame_size: Format::new(128, 96).unwrap(),
+        resolution: None,
+        seed: 7,
+    }
+}
+
+/// A request to animate the image in `file`.
+fn animate(file: &Path, width: u32, height: u32) -> JobRequest {
+    JobRequest::ImageToVideo {
+        first_image: media(file),
+        prompt: "The lamp turns".to_owned(),
+        duration: Rational::new(1, 2).unwrap(),
+        frame_size: Format::new(width, height).unwrap(),
+        resolution: None,
+        rate: EditRate::new(24, 1).unwrap(),
+        seed: 7,
+    }
+}
+
+fn quadrants() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../studio-media/tests/fixtures/quadrants.png")
+}
+
+/// Its Endpoint for what `request` asks for.
+fn endpoint(provider: &TestProvider, request: &JobRequest) -> EndpointDescriptor {
+    let mut endpoints = provider.endpoints().into_iter();
+    let capability = request.capability();
+    endpoints.find(|e| e.offers(capability)).unwrap()
 }
 
 fn provider(latency: Duration, progress_steps: u32) -> TestProvider {
@@ -63,6 +101,86 @@ async fn its_output_decodes_to_the_generators_frames_bit_for_bit() {
     for (index, (decoded, generated)) in decoded.iter().zip(&generated).enumerate() {
         assert!(decoded.data == generated.data, "frame {index} differs");
     }
+}
+
+#[tokio::test]
+async fn a_still_it_makes_decodes_to_its_generators_frame_bit_for_bit() {
+    let provider = provider(Duration::ZERO, 0);
+    let workspace = Workspace::new();
+    let request = still_request();
+
+    let outputs = outputs(
+        &run(
+            &provider,
+            &endpoint(&provider, &request),
+            &request,
+            &workspace,
+        )
+        .await,
+    );
+
+    assert_eq!(outputs.len(), 1);
+    let (spec, decoded) = decode(&outputs[0], PixelFormat::Rgb8);
+    assert!(matches!(spec, MediaSpec::Image(_)), "{spec:?}");
+    assert_eq!(decoded.len(), 1);
+    assert!(decoded[0].data == Frames::new(&request).unwrap().frame(0).data);
+}
+
+#[tokio::test]
+async fn a_video_it_animates_shows_which_image_it_was_given() {
+    let provider = provider(Duration::ZERO, 0);
+    let still = quadrants();
+    let workspace = Workspace::with_inputs(&[&still]);
+    let request = animate(&still, 128, 96);
+
+    let outputs = outputs(
+        &run(
+            &provider,
+            &endpoint(&provider, &request),
+            &request,
+            &workspace,
+        )
+        .await,
+    );
+
+    let given = InputStamp::of(&media(&still).blob);
+    let (_, decoded) = decode(&outputs[0], PixelFormat::Nv12);
+    assert_eq!(decoded.len(), 12);
+    for (frame, index) in decoded.iter().zip(0..) {
+        assert_eq!(read_input_stamp(frame), Some(given));
+        assert_eq!(
+            read_stamp(frame),
+            Some(Stamp {
+                seed: 7,
+                frame: index
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn it_refuses_a_request_its_endpoint_or_workspace_does_not_fit() {
+    let provider = provider(Duration::ZERO, 0);
+    let workspace = Workspace::new();
+    let (still, video) = (still_request(), request(128, 96, 7));
+    let animated = animate(&quadrants(), 128, 96);
+    let submit = async |endpoint, request| {
+        let submitted = provider.submit(&endpoint, request, &workspace.workspace);
+        submitted.await.expect_err("it must refuse")
+    };
+
+    let elsewhere = submit(endpoint(&provider, &still), &video).await;
+    assert!(
+        matches!(&elsewhere, ProviderError::Unsupported { reason }
+            if reason == "test/text-to-image does not offer text_to_video"),
+        "{elsewhere:?}"
+    );
+    let without_its_image = submit(endpoint(&provider, &animated), &animated).await;
+    assert_eq!(
+        without_its_image.kind(),
+        Some(FailureKind::InvalidRequest),
+        "{without_its_image:?}"
+    );
 }
 
 #[tokio::test]
@@ -222,6 +340,25 @@ fn every_frames_stamp_reads_back_after_av1_and_vp9() {
                         }),
                         "{width}x{height} {codec:?} as {format:?}, frame {index}"
                     );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_frames_input_stamp_reads_back_after_av1_and_vp9() {
+    let still = quadrants();
+    let given = InputStamp::of(&media(&still).blob);
+    for (width, height) in [(128, 96), (1080, 1920)] {
+        let generated = Frames::new(&animate(&still, width, height)).unwrap();
+        for codec in [VideoCodec::Av1, VideoCodec::Vp9] {
+            for format in [PixelFormat::Nv12, PixelFormat::Rgba8] {
+                for (index, frame) in through(codec, &generated, format).iter().enumerate() {
+                    let at = format!("{width}x{height} {codec:?} as {format:?}, frame {index}");
+                    assert_eq!(read_input_stamp(frame), Some(given), "{at}");
+                    let stamp = read_stamp(frame).map(|stamp| stamp.frame);
+                    assert_eq!(stamp, Some(index as u32), "{at}");
                 }
             }
         }

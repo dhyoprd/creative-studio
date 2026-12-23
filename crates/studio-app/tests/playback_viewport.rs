@@ -303,3 +303,43 @@ fn space_on_the_last_frame_of_a_paused_take_plays_it_from_the_start() {
         "it plays on from {position:?}"
     );
 }
+
+#[test]
+fn selecting_a_shot_shows_its_image_take() {
+    let mut ui = UiHarness::open();
+    let (project, bundle) = create(&ui.root);
+    let shot = Shot::in_project(&ui.root, project);
+    // The Shot's one Output Node makes a still instead of the video.
+    let remove = Command::RemoveNode {
+        project,
+        shot: shot.shot,
+        node: shot.video,
+    };
+    ui.root.apply(remove).unwrap();
+    let still = ui.root.add_node(project, shot.shot, "text_to_image", []);
+    let (from, to) = ((shot.prompt, "text"), (still, "prompt"));
+    ui.root.connect(project, shot.shot, from, to);
+    ui.root.set_output(project, shot.shot, still);
+    let (_, events) = shot.run_to_end();
+    let take = yielded(&events);
+    let seed = seed_of(&ui.root, &bundle, project, shot.shot, take);
+    ui.root.apply_session(Command::CloseProject { project });
+    ui.dialogs.answer(&bundle);
+    ui.menu("File", "Open Project…");
+
+    ui.click("Lighthouse");
+
+    ui.wait_until("the still to show", |ui| {
+        let stream = ui.harness.state().playback_stream();
+        stream
+            .and_then(|stream| shown_stamp(ui, stream))
+            .is_some_and(|(_, stamp)| stamp == Stamp { seed, frame: 0 })
+    });
+    ui.harness.run_ok();
+    let [picture] = pictures(&ui).try_into().expect("one picture");
+    let aspect = picture.width() / picture.height();
+    assert!(
+        (aspect - WIDTH as f32 / HEIGHT as f32).abs() < 0.01,
+        "{picture:?} is not {WIDTH}:{HEIGHT}"
+    );
+}

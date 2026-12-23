@@ -5,8 +5,8 @@
 //! image carry a second stamp, in their colour, that says which image.
 
 use studio_core::{
-    BlobHash, ColorMeta, ColorRange, EditRate, Format, Frame, JobRequest, PixelFormat,
-    ProviderError, Rational, Resolution, VideoCodec, VideoEncoding, YuvMatrix,
+    BlobHash, ColorMeta, ColorRange, EditRate, Frame, JobRequest, PixelFormat, ProviderError,
+    Rational, VideoCodec, VideoEncoding, YuvMatrix,
 };
 
 /// The stamp's grid: 16 columns by 8 rows of cells, each one bit.
@@ -449,7 +449,7 @@ fn mix(mut z: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use studio_core::{ImageSpec, MediaRef, MediaSpec};
+    use studio_core::{Format, ImageSpec, MediaRef, MediaSpec, Resolution};
 
     use super::*;
 

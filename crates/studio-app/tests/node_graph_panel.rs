@@ -243,6 +243,58 @@ fn an_asset_source_naming_audio_cannot_be_wired_to_a_picture_input() {
     );
 }
 
+/// Drags a wire from an Asset source, naming the fixture `asset` if any, to
+/// the first image of an Image-to-video Node.
+fn wire_to_first_image<'a>(asset: Option<&str>) -> UiHarness<'a> {
+    let mut ui = UiHarness::open();
+    open_project(&mut ui, |root, project| {
+        let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+        let source = root.add_node(project, shot, "asset_source", []);
+        root.add_node(project, shot, "image_to_video", []);
+        if let Some(name) = asset {
+            let fixtures = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../studio-media/tests/fixtures"
+            );
+            let asset = root.import(project, std::path::Path::new(fixtures).join(name));
+            root.apply(Command::SetParam {
+                project,
+                shot,
+                node: source,
+                name: "asset".to_owned(),
+                value: Some(ParamValue::Asset(asset)),
+            })
+            .unwrap();
+        }
+    });
+    select_the_shot(&mut ui);
+    let (from, to) = (
+        output_pin(&ui, "media", 0),
+        input_pin(&ui, "first_image", 0),
+    );
+    ui.drag_between(from, to);
+    ui
+}
+
+#[test]
+fn an_asset_source_is_wired_to_an_image_input_unless_its_asset_is_a_video() {
+    for asset in [Some("quadrants.png"), None] {
+        let ui = wire_to_first_image(asset);
+
+        let [wire] = graph(&ui).1.try_into().expect("one connection");
+        assert_eq!(wire.from.port, "media");
+        assert_eq!(wire.to.port, "first_image");
+    }
+
+    let ui = wire_to_first_image(Some("counter-vp9.webm"));
+
+    assert!(graph(&ui).1.is_empty(), "nothing was connected");
+    assert!(
+        ui.mentions("Can't connect video to image"),
+        "the reason is shown"
+    );
+}
+
 #[test]
 fn right_clicking_a_connected_input_disconnects_it() {
     let mut ui = UiHarness::open();
