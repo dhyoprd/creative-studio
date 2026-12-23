@@ -95,7 +95,10 @@ enum Work {
     /// Plans a client's Playback of a Shot's Take or an Asset as of the
     /// current revision.
     PlanPlayback(PlaybackRequest),
-    /// Adds a Job to the ledger before it is submitted.
+    /// Adds up what the ledger's Jobs cost.
+    ReadSpend,
+    /// Adds a Job to the ledger before it is submitted, if the project's
+    /// budget has room for it.
     RecordJob(Box<NewJob>),
     /// Writes what became of a Job into the ledger.
     ChangeJob(JobRecordId, JobChange),
@@ -110,6 +113,7 @@ enum Done {
     Take(TakeId),
     Compiled(Box<Compiled>),
     UnknownJobs(Vec<JobRecordId>),
+    Spend(Spend),
     /// An Export, ready to render.
     Export(Box<Export>),
     Recorded,
@@ -280,8 +284,17 @@ impl WriterClient {
         }
     }
 
-    /// Records `job` in the ledger as submitting. It is durable once this
-    /// returns, so the request may then be sent.
+    /// What the project has spent on Jobs so far.
+    pub(crate) fn spend(&self) -> Result<Spend, Error> {
+        match self.send(None, Work::ReadSpend)? {
+            Done::Spend(spend) => Ok(spend),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Records `job` in the ledger as submitting, or refuses it with
+    /// [`Error::OverBudget`]. It is durable once this returns, so the request
+    /// may then be sent.
     pub(crate) fn record_job(&self, job: NewJob) -> Result<JobRecordId, Error> {
         match self.send(None, Work::RecordJob(Box::new(job)))? {
             Done::Job(id) => Ok(id),
@@ -445,7 +458,13 @@ impl Writer {
                 Ok(Done::Recorded)
             }
             Work::PlanPlayback(request) => self.plan_playback(&request).map(Done::Playback),
+            Work::ReadSpend => self.spend().map(Done::Spend),
             Work::RecordJob(job) => {
+                // In one step with the entry, so that no two Jobs are let
+                // spend the same money.
+                if let Some(budget) = self.state.project.routing_policy.budget {
+                    self.spend()?.hold_to(budget, job.est_cost)?;
+                }
                 let job = self.bundle.record_job(&job, Timestamp::now())?;
                 let id = job.id;
                 self.publish_job(job);
@@ -460,6 +479,10 @@ impl Writer {
                 Ok(Done::JobRecord(Box::new(job)))
             }
         }
+    }
+
+    fn spend(&self) -> Result<Spend, Error> {
+        Ok(Spend::of(&self.bundle.jobs()?))
     }
 
     /// Writes `change` into the ledger and announces it, unless where the Job
@@ -573,6 +596,7 @@ impl Writer {
                 Ok(Reply::Jobs {
                     spend: Spend::of(&jobs),
                     jobs,
+                    budget: self.state.project.routing_policy.budget,
                 })
             }
             ProjectOp::CancelJob(job) => {
@@ -765,5 +789,113 @@ impl Direction {
             Direction::Undo => Mutation::Undo,
             Direction::Redo => Mutation::Redo,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blobs::BlobHash;
+    use crate::jobs::{JobFailure, JobRequest};
+    use crate::ledger::JobEnd;
+    use crate::model::{EditRate, Format, Project};
+    use crate::money::Usd;
+    use crate::pricing::Estimate;
+    use crate::providers::EndpointDescriptor;
+    use crate::services::NoMedia;
+    use crate::storyboard::Storyboard;
+    use crate::time::Rational;
+    use crate::timeline::Timeline;
+
+    /// The writer of a new project with `budget`.
+    fn writer_with(budget: Usd, dir: &std::path::Path) -> WriterHandle {
+        let project = Project {
+            name: "Pilot".to_owned(),
+            script: String::new(),
+            edit_rate: EditRate::new(24, 1).unwrap(),
+            primary_format: Format::new(2, 2).unwrap(),
+            storyboard: Storyboard::default(),
+            assets: Vec::new(),
+            timeline: Timeline::default(),
+            routing_policy: RoutingPolicy {
+                budget: Some(budget),
+                ..RoutingPolicy::default()
+            },
+        };
+        let bundle = Bundle::create(dir, &project).unwrap();
+        WriterHandle::spawn(
+            ProjectId(1),
+            bundle,
+            State::new(project),
+            Revision::INITIAL,
+            EventBus::default(),
+            Arc::new(NoMedia),
+        )
+        .unwrap()
+    }
+
+    /// The `number`th of Jobs that are each estimated to cost ten cents.
+    fn a_job(number: usize) -> NewJob {
+        NewJob {
+            shot: None,
+            node: None,
+            key: CacheKey(BlobHash::of(&number.to_le_bytes())),
+            endpoint: EndpointDescriptor::new("fake/video", "fake", "fake", "fake-1", &[]),
+            est_cost: Estimate::exactly(Usd::from_cents(10)),
+            request: JobRequest::TextToVideo {
+                prompt: "a lighthouse".to_owned(),
+                duration: Rational::whole(1),
+                frame_size: Format::new(2, 2).unwrap(),
+                resolution: None,
+                rate: EditRate::new(24, 1).unwrap(),
+                seed: 7,
+            },
+            ports: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn jobs_recorded_at_the_same_time_never_pass_the_budget_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = writer_with(Usd::from_cents(35), dir.path());
+        let together = std::sync::Barrier::new(8);
+
+        let recorded: Vec<_> = std::thread::scope(|scope| {
+            let record = |number| {
+                let (client, together) = (writer.client(), &together);
+                scope.spawn(move || {
+                    together.wait();
+                    client.record_job(a_job(number))
+                })
+            };
+            let threads: Vec<_> = (0..8).map(record).collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+
+        let (let_through, refused): (Vec<_>, Vec<_>) =
+            recorded.into_iter().partition(|recorded| recorded.is_ok());
+        assert_eq!((let_through.len(), refused.len()), (3, 5));
+        let spent = Spend {
+            estimated: Estimate::exactly(Usd::from_cents(30)),
+            ..Spend::default()
+        };
+        for refused in refused {
+            let expected = Error::OverBudget {
+                budget: Usd::from_cents(35),
+                spent,
+                new_cost: Estimate::exactly(Usd::from_cents(10)),
+            };
+            assert_eq!(refused, Err(expected));
+        }
+        assert_eq!(writer.client().spend(), Ok(spent));
+
+        // One that was never sent makes room for another, once.
+        let client = writer.client();
+        let end = JobEnd::Failed(JobFailure::other("refused"));
+        let unsent = *let_through[0].as_ref().unwrap();
+        client.change_job(unsent, JobChange::Ended(end)).unwrap();
+        assert!(client.record_job(a_job(8)).is_ok());
+        assert!(client.record_job(a_job(9)).is_err());
+        writer.close();
     }
 }

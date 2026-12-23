@@ -168,7 +168,7 @@ impl Film {
     fn jobs(&self, studio: &mut dyn Studio) -> (Vec<JobRecord>, Spend) {
         let project = self.project;
         match send(studio, Command::ListJobs { project }) {
-            Reply::Jobs { jobs, spend } => (jobs, spend),
+            Reply::Jobs { jobs, spend, .. } => (jobs, spend),
             other => panic!("expected Jobs, got {other:?}"),
         }
     }

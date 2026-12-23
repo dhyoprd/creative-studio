@@ -21,7 +21,8 @@ use studio_core::{
     JobStatus, JobWorkspace, MediaError, MediaReader, MediaSpec, NodeRegistry, NodeTypeDescriptor,
     NodeTypeId, NodeVersion, PortDecl, PortType, Price, PriceUnit, ProjectId, Provider,
     ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational, Reuse, Revision,
-    RunAcceptance, RunId, RunNeed, Services, ShotId, Spend, Take, Usd, Values, VideoSpec,
+    RoutingPolicy, RunAcceptance, RunId, RunNeed, Services, ShotId, Spend, Take, Usd, Values,
+    VideoSpec,
 };
 use tempfile::TempDir;
 
@@ -520,6 +521,27 @@ impl Film<'_> {
         }
     }
 
+    /// Starts a Run that has to be refused, and returns why.
+    fn refused(&self, acceptance: Option<RunAcceptance>) -> Error {
+        let command = Command::Run {
+            project: self.project,
+            shot: self.shot,
+            targets: None,
+            acceptance,
+        };
+        self.app.engine.request(Request::new(command)).unwrap_err()
+    }
+
+    fn set_budget(&self, budget: Option<Usd>) {
+        self.app.send(Command::SetRoutingPolicy {
+            project: self.project,
+            policy: RoutingPolicy {
+                budget,
+                ..RoutingPolicy::default()
+            },
+        });
+    }
+
     fn cancel(&self, run: RunId) {
         let project = self.project;
         let reply = self.app.send(Command::CancelRun { project, run });
@@ -570,7 +592,7 @@ impl Film<'_> {
     fn jobs(&self) -> (Vec<JobRecord>, Spend) {
         let project = self.project;
         match self.app.send(Command::ListJobs { project }) {
-            Reply::Jobs { jobs, spend } => (jobs, spend),
+            Reply::Jobs { jobs, spend, .. } => (jobs, spend),
             other => panic!("expected Jobs, got {other:?}"),
         }
     }
@@ -841,6 +863,119 @@ fn closing_just_as_a_job_ends_keeps_its_end_and_its_result() {
     let again = reopened.run();
     assert_eq!(app.outcome_of(again), RunOutcome::Succeeded);
     assert_eq!(cloud.submissions(), 1, "its result is cached");
+}
+
+/// The refusal of one more Job, where `budget` is set and `spent` is spent.
+fn no_room(budget: Usd, spent: Spend) -> Error {
+    Error::OverBudget {
+        budget,
+        spent,
+        new_cost: Estimate::exactly(EST_COST),
+    }
+}
+
+fn estimated(usd: Usd) -> Spend {
+    Spend {
+        estimated: Estimate::exactly(usd),
+        ..Spend::default()
+    }
+}
+
+#[test]
+fn a_resumed_job_counts_once_against_the_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let bundle = leave_a_job(&cloud, dir.path());
+    let app = App::new(&cloud);
+    let film = app.open(&bundle);
+    // Less than it is estimated to cost, but it was submitted already.
+    film.set_budget(Some(Usd::from_cents(20)));
+    cloud.now(Standing::Done);
+    app.hear_state(JobState::Succeeded);
+    assert_eq!(film.jobs().1, estimated(EST_COST));
+    film.reroll();
+
+    // A cent short of room for a second one, and then not.
+    let short = Usd::from_cents(99);
+    film.set_budget(Some(short));
+    assert_eq!(film.refused(None), no_room(short, estimated(EST_COST)));
+    film.set_budget(Some(Usd::from_cents(100)));
+    let run = film.run();
+
+    assert_eq!(app.outcome_of(run), RunOutcome::Succeeded);
+    assert_eq!(film.jobs().1, estimated(Usd::from_cents(100)));
+    assert_eq!(cloud.submissions(), 2);
+}
+
+#[test]
+fn a_job_of_unknown_fate_keeps_its_place_in_the_budget_once_dismissed() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    film.set_budget(Some(EST_COST));
+    cloud.now(Standing::Forgotten);
+    film.run();
+    app.run_outcome();
+    let lost = film.job();
+    assert_eq!(lost.state, JobState::Unknown);
+    let over = no_room(EST_COST, estimated(EST_COST));
+
+    // It is refused outright, before it asks whether to repeat the Job.
+    assert_eq!(film.refused(None), over);
+    let agreed = RunAcceptance {
+        max_cost_usd: Some(Usd::from_cents(100_000)),
+        ..RunAcceptance::default()
+    };
+    assert_eq!(film.refused(Some(agreed)), over);
+    film.dismiss_job(lost.id).unwrap();
+
+    assert_eq!(film.refused(None), over);
+    assert_eq!(film.jobs().1, estimated(EST_COST));
+    assert_eq!(cloud.submissions(), 1);
+}
+
+#[test]
+fn a_reported_cost_makes_the_room_that_the_estimate_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    // Room for one estimate and a half.
+    let budget = Usd::from_cents(75);
+    film.set_budget(Some(budget));
+    cloud.now(Standing::Done);
+    for charged in [0.10, 0.20] {
+        cloud.charge(&[charged]);
+        assert_eq!(app.outcome_of(film.run()), RunOutcome::Succeeded);
+        film.reroll();
+    }
+
+    let spent = Spend {
+        actual_usd: Usd::from_cents(30),
+        ..Spend::default()
+    };
+    assert_eq!(film.refused(None), no_room(budget, spent));
+    assert_eq!(cloud.submissions(), 2);
+}
+
+#[test]
+fn a_budget_below_what_is_spent_stops_all_but_what_is_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    cloud.now(Standing::Done);
+    assert_eq!(app.outcome_of(film.run()), RunOutcome::Succeeded);
+
+    let little = Usd::from_cents(1);
+    film.set_budget(Some(little));
+
+    // Its result is cached, so it costs nothing.
+    assert_eq!(app.outcome_of(film.run()), RunOutcome::Succeeded);
+    film.reroll();
+    assert_eq!(film.refused(None), no_room(little, estimated(EST_COST)));
+    assert_eq!(cloud.submissions(), 1);
 }
 
 /// Closes the project that submitted a Job while another project's Run waits
