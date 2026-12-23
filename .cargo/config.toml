@@ -3,3 +3,10 @@
 # downloads CI's build here, and third_party/ffmpeg/build.sh builds it here.
 # Set FFMPEG_DIR yourself to use another install.
 FFMPEG_DIR = { value = "third_party/ffmpeg/dist", relative = true }
+
+# Microsoft's ONNX Runtime, which third_party/onnxruntime/fetch.sh downloads
+# (ADR-0035). studio-ml's tests load it from here at run time; nothing links it.
+ONNXRUNTIME_LIB_DIR = { value = "third_party/onnxruntime/dist/lib", relative = true }
+# Microsoft's builds send telemetry unless this is set before they start, and
+# ADR-0035 allows none. studio-ml refuses to load ONNX Runtime without it.
+ORT_DISABLE_TELEMETRY = "1"

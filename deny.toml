@@ -64,6 +64,17 @@ allow = [
     "non-exhaustive-enums",
 ]
 
+# ADR-0035: ONNX Runtime comes only from Microsoft's packages, which
+# third_party/onnxruntime/fetch.sh pins by hash. These features download pyke's
+# builds and models, or link a library at build time.
+[[bans.features]]
+crate = "ort"
+deny = ["default", "download-binaries", "fetch-models", "copy-dylibs"]
+
+[[bans.features]]
+crate = "ort-sys"
+deny = ["download-binaries", "copy-dylibs", "pkg-config"]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
