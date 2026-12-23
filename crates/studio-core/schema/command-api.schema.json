@@ -33,6 +33,37 @@
       "minimum": 0,
       "type": "integer"
     },
+    "AudioSpec": {
+      "description": "Sound on its own, as it decodes. Cover art in the file doesn't count.",
+      "properties": {
+        "channels": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "codec": {
+          "description": "The codec's short name, such as `mp3` or `pcm_s16le`.",
+          "type": "string"
+        },
+        "duration": {
+          "$ref": "#/$defs/Rational",
+          "description": "How long it plays, in seconds, without any padding its encoder added."
+        },
+        "sample_rate": {
+          "description": "Samples per second in each channel.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "codec",
+        "sample_rate",
+        "channels",
+        "duration"
+      ],
+      "type": "object"
+    },
     "BlobHash": {
       "description": "The BLAKE3 hash of a blob's bytes, as 64 lowercase hex digits.",
       "pattern": "^[0-9a-f]{64}$",
@@ -1230,7 +1261,7 @@
           "type": "object"
         },
         {
-          "description": "`import_media` read the file, but it is not an image or video this\nengine decodes. Nothing was imported.",
+          "description": "`import_media` read the file, but it is not an image, video or audio\nfile this engine decodes. Nothing was imported.",
           "properties": {
             "error": {
               "const": "media_unsupported",
@@ -1459,6 +1490,44 @@
           "required": [
             "error",
             "asset"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Asset is audio, which can't be played or placed on the Timeline\nuntil audio Tracks and playback arrive.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "error": {
+              "const": "asset_is_audio",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "asset"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Take's media is all audio, which can't be played or placed on the\nTimeline until audio Tracks and playback arrive.",
+          "properties": {
+            "error": {
+              "const": "take_is_audio_only",
+              "type": "string"
+            },
+            "shot": {
+              "$ref": "#/$defs/ShotId"
+            },
+            "take": {
+              "$ref": "#/$defs/TakeId"
+            }
+          },
+          "required": [
+            "error",
+            "shot",
+            "take"
           ],
           "type": "object"
         },
@@ -2452,6 +2521,19 @@
             "kind"
           ],
           "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AudioSpec",
+          "properties": {
+            "kind": {
+              "const": "audio",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -3065,7 +3147,7 @@
         },
         {
           "const": "frames",
-          "description": "Video or Image. An input of it takes either, lifted Frame by Frame;\nan output of it, such as an Asset source's, feeds only such inputs.",
+          "description": "Video or Image. An input of it takes either, lifted Frame by Frame;\nan output of it, such as an Asset source's, feeds only such inputs. An\nAsset source whose Asset is audio outputs [`PortType::Audio`] instead.",
           "type": "string"
         }
       ]
@@ -3327,6 +3409,13 @@
         {
           "description": "`seed_timeline` was applied; the project is now at `revision`.",
           "properties": {
+            "audio_only": {
+              "description": "Those of `skipped` whose selected Take holds only audio, which\ncan't be placed yet.",
+              "items": {
+                "$ref": "#/$defs/ShotId"
+              },
+              "type": "array"
+            },
             "placed": {
               "description": "The Clips it placed, in Storyboard order.",
               "items": {
@@ -3342,7 +3431,7 @@
               "$ref": "#/$defs/Revision"
             },
             "skipped": {
-              "description": "The Shots it would have placed but that have no Take.",
+              "description": "The Shots it would have placed but couldn't, in Storyboard order:\nthey have no Take, or are in `audio_only`.",
               "items": {
                 "$ref": "#/$defs/ShotId"
               },
@@ -4507,7 +4596,7 @@
           "type": "object"
         },
         {
-          "description": "Imports the image or video file at `path`, a path on the engine's\nmachine, as an Asset. Its bytes are copied byte-exact into the\nbundle, and an Asset holding the same bytes as another shares its\nblob (ADR-0007, ADR-0015).",
+          "description": "Imports the image, video or audio file at `path`, a path on the engine's\nmachine, as an Asset. Its bytes are copied byte-exact into the\nbundle, and an Asset holding the same bytes as another shares its\nblob (ADR-0007, ADR-0015).",
           "properties": {
             "method": {
               "const": "import_media",
@@ -4598,7 +4687,7 @@
           "type": "object"
         },
         {
-          "description": "Places a Shot or an imported Asset on a Track as a Clip, showing it\nfrom `in_point` to `out_point` from `start` on the Timeline. Clips on\none Track can't overlap.",
+          "description": "Places a Shot or an imported Asset on a Track as a Clip, showing it\nfrom `in_point` to `out_point` from `start` on the Timeline. Clips on\none Track can't overlap. An audio Asset, or a Take that holds only\naudio, is refused for now.",
           "properties": {
             "method": {
               "const": "place_clip",
@@ -4752,7 +4841,7 @@
           "type": "object"
         },
         {
-          "description": "Pins a Shot's Clip to one of the Shot's Takes, or without a `take`\nlets it follow the selected Take again.",
+          "description": "Pins a Shot's Clip to one of the Shot's Takes, or without a `take`\nlets it follow the selected Take again. A Take that holds only audio\nis refused for now.",
           "properties": {
             "method": {
               "const": "pin_clip",
@@ -4791,7 +4880,7 @@
           "type": "object"
         },
         {
-          "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on the Timeline, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds. It is one mutation and\none undo step; with nothing to place it changes nothing, and the\nrevision stays.",
+          "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on the Timeline, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds, and one that holds only\naudio is skipped for now. It is one mutation and\none undo step; with nothing to place it changes nothing, and the\nrevision stays.",
           "properties": {
             "method": {
               "const": "seed_timeline",
@@ -5188,7 +5277,7 @@
           "type": "object"
         },
         {
-          "description": "Plays a Shot's Take or an Asset on a new stream. Frames follow as\n`playback_position` events, ending with `playback_stopped`. It bumps\nno revision.",
+          "description": "Plays a Shot's Take or an Asset on a new stream. Frames follow as\n`playback_position` events, ending with `playback_stopped`. It bumps\nno revision. A Take holding picture and sound plays its picture; only\naudio is refused for now.",
           "properties": {
             "method": {
               "const": "start_playback",

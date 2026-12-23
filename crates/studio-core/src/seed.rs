@@ -14,8 +14,11 @@ pub(crate) struct Seeding {
     pub(crate) track: Option<TrackId>,
     /// The Shots to place, in Storyboard order.
     pub(crate) clips: Vec<SeededClip>,
-    /// The Shots that would be placed but have no Take, in Storyboard order.
+    /// The Shots that would be placed but have no Take, or one that holds
+    /// only audio, in Storyboard order.
     pub(crate) skipped: Vec<ShotId>,
+    /// Those of `skipped` whose selected Take holds only audio.
+    pub(crate) audio_only: Vec<ShotId>,
 }
 
 /// One Clip to place: all of a Shot's selected Take.
@@ -27,8 +30,9 @@ pub(crate) struct SeededClip {
 
 impl Project {
     /// What seeding `onto`, or without it the first video Track, does: every
-    /// Shot in a Scene that has a selected Take and no Clip anywhere on the
-    /// Timeline, end to end after the Track's last Clip, in Storyboard order.
+    /// Shot in a Scene that has a selected Take with a picture and no Clip
+    /// anywhere on the Timeline, end to end after the Track's last Clip, in
+    /// Storyboard order.
     pub(crate) fn seeding(&self, onto: Option<TrackId>) -> Result<Seeding, Error> {
         let tracks = &self.timeline.tracks;
         let track = match onto {
@@ -51,6 +55,7 @@ impl Project {
             track: track.map(|t| t.id),
             clips: Vec::new(),
             skipped: Vec::new(),
+            audio_only: Vec::new(),
         };
         let shots = self.storyboard.scenes.iter().flat_map(|scene| &scene.shots);
         for shot in shots.filter(|shot| !self.timeline.places(shot.id)) {
@@ -58,8 +63,12 @@ impl Project {
                 shot: shot.id,
                 pinned_take: None,
             };
-            if self.source_media(&source).is_none() {
+            let picture = self.picture(&source);
+            if !matches!(picture, Ok(Some(_))) {
                 seeding.skipped.push(shot.id);
+                if picture.is_err() {
+                    seeding.audio_only.push(shot.id);
+                }
                 continue;
             }
             let out_point = self.whole_length(&source);
@@ -80,7 +89,7 @@ mod tests {
     use crate::edit::{Change, Edit, Report};
     use crate::model::State;
     use crate::storyboard::{Scene, SceneId, Shot};
-    use crate::timeline::tests::{project, r, still, take, video};
+    use crate::timeline::tests::{audio, project, r, still, take, take_of, video};
     use crate::timeline::{Clip, ClipId, Track};
 
     /// Adds a Scene of Shots, one for each entry of `takes`: with a selected
@@ -110,7 +119,9 @@ mod tests {
         let (edit, reply) = change.into_edit(state).unwrap();
         let inverse = edit.apply(&mut state.project).unwrap();
         match reply {
-            Some(Report::Seeded { placed, skipped }) => (placed, skipped, inverse),
+            Some(Report::Seeded {
+                placed, skipped, ..
+            }) => (placed, skipped, inverse),
             _ => panic!("seeding says what it placed"),
         }
     }
@@ -167,6 +178,31 @@ mod tests {
         assert_eq!(clips.len(), 1);
         assert_eq!(skipped, [shots[0], shots[2]]);
         assert_eq!(placed(&state, 0), [(2, r(0, 1), r(1, 1))]);
+    }
+
+    #[test]
+    fn a_shot_whose_take_is_only_audio_is_skipped_and_named_as_such() {
+        let mut project = project();
+        scene(&mut project, &[None, None, None]);
+        let mut shots = std::mem::take(&mut project.storyboard.scenes[0].shots);
+        take(&mut project, &mut shots[1], audio(r(1, 1)));
+        take_of(
+            &mut project,
+            &mut shots[2],
+            [audio(r(9, 1)), video(r(2, 1))],
+        );
+        project.storyboard.scenes[0].shots = shots;
+
+        let seeding = project.seeding(None).unwrap();
+
+        assert_eq!(seeding.skipped, [ShotId(1), ShotId(2)]);
+        assert_eq!(seeding.audio_only, [ShotId(2)], "Shot 1 has no Take");
+        let placed: Vec<_> = seeding
+            .clips
+            .iter()
+            .map(|clip| (clip.shot, clip.out_point))
+            .collect();
+        assert_eq!(placed, [(ShotId(3), r(2, 1))], "as long as its picture");
     }
 
     #[test]

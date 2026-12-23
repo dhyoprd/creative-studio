@@ -122,9 +122,12 @@ pub enum Error {
     #[error("cannot import {}: {reason}", path.display())]
     MediaUnreadable { path: PathBuf, reason: String },
 
-    /// `import_media` read the file, but it is not an image or video this
-    /// engine decodes. Nothing was imported.
-    #[error("cannot import {}: it is not a supported image or video: {reason}", path.display())]
+    /// `import_media` read the file, but it is not an image, video or audio
+    /// file this engine decodes. Nothing was imported.
+    #[error(
+        "cannot import {}: it is not a supported image, video or audio file: {reason}",
+        path.display()
+    )]
     MediaUnsupported { path: PathBuf, reason: String },
 
     /// The Shot has no Take with this id.
@@ -178,6 +181,19 @@ pub enum Error {
     #[error("Asset {asset} does not exist")]
     AssetNotFound { asset: AssetId },
 
+    /// The Asset is audio, which can't be played or placed on the Timeline
+    /// until audio Tracks and playback arrive.
+    #[error("Asset {asset} is audio, which can't be played or placed on the Timeline yet")]
+    AssetIsAudio { asset: AssetId },
+
+    /// The Take's media is all audio, which can't be played or placed on the
+    /// Timeline until audio Tracks and playback arrive.
+    #[error(
+        "Take {take} of Shot {shot} holds only audio, which can't be played or placed on the \
+         Timeline yet"
+    )]
+    TakeIsAudioOnly { shot: ShotId, take: TakeId },
+
     /// Reading or writing the bundle failed.
     #[error("storage error: {message}")]
     Storage { message: String },
@@ -223,6 +239,8 @@ impl Error {
             Error::ShotInUse { .. } => 2003,
             Error::AssetNotFound { .. } => 2004,
             Error::ClipHasNoMedia { .. } => 2005,
+            Error::AssetIsAudio { .. } => 2006,
+            Error::TakeIsAudioOnly { .. } => 2007,
             Error::ExportNotRunning { .. } => 2100,
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
@@ -431,6 +449,19 @@ mod tests {
                 Error::ClipHasNoMedia { clip: ClipId(1) },
                 2005,
                 "clip_has_no_media",
+            ),
+            (
+                Error::AssetIsAudio { asset: AssetId(1) },
+                2006,
+                "asset_is_audio",
+            ),
+            (
+                Error::TakeIsAudioOnly {
+                    shot: ShotId(1),
+                    take: TakeId(2),
+                },
+                2007,
+                "take_is_audio_only",
             ),
             (
                 Error::ExportNotRunning {

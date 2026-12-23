@@ -17,8 +17,8 @@ use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 use studio_core::api::NodeOutcome;
 use studio_core::{
-    EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodeTypeDescriptor, PortRef, PortType,
-    Shot, ShotId,
+    Asset, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodeTypeDescriptor, PortDecl,
+    PortRef, PortType, Shot, ShotId,
 };
 
 use super::{ERROR, Edit, Outcome, node_type_buttons, port_color, position_of, type_title};
@@ -45,24 +45,26 @@ struct Port {
 }
 
 impl Drawn {
-    fn of(node: &Node, types: &[NodeTypeDescriptor]) -> Drawn {
+    fn of(node: &Node, types: &[NodeTypeDescriptor], assets: &[Asset]) -> Drawn {
         let declared = types.iter().find(|t| t.id == node.node_type);
-        let ports = |ports: Option<&Vec<studio_core::PortDecl>>| {
-            ports
-                .into_iter()
-                .flatten()
-                .map(|port| Port {
-                    name: port.name.clone(),
-                    ty: port.ty,
-                })
+        let port = |port: &PortDecl, ty| Port {
+            name: port.name.clone(),
+            ty,
+        };
+        let inputs = |t: &NodeTypeDescriptor| t.inputs.iter().map(|p| port(p, p.ty)).collect();
+        // As compile types them, so a wire it would refuse can't be drawn.
+        let outputs = |t: &NodeTypeDescriptor| {
+            t.outputs
+                .iter()
+                .map(|p| port(p, t.output_of(node, &p.name, assets).unwrap_or(p.ty)))
                 .collect()
         };
         Drawn {
             node: node.id,
             title: format!("{} #{}", type_title(&node.node_type), node.id),
             known: declared.is_some(),
-            inputs: ports(declared.map(|t| &t.inputs)),
-            outputs: ports(declared.map(|t| &t.outputs)),
+            inputs: declared.map(inputs).unwrap_or_default(),
+            outputs: declared.map(outputs).unwrap_or_default(),
             comment: node.editor.comment.clone(),
         }
     }
@@ -121,6 +123,8 @@ pub(super) struct Surroundings<'a> {
     pub(super) selected: Option<NodeId>,
     /// Every registered Node type.
     pub(super) types: &'a [NodeTypeDescriptor],
+    /// The project's Assets, which say what an Asset source outputs.
+    pub(super) assets: &'a [Asset],
     /// What compile last said of this graph, drawn on the Nodes it is about.
     pub(super) compiled: Option<&'a Compiled>,
     /// How the latest Run of this Shot went, drawn on the Nodes it ran.
@@ -142,6 +146,7 @@ impl NodeGraphView {
         let Surroundings {
             selected,
             types,
+            assets,
             compiled,
             run,
             settled,
@@ -157,14 +162,14 @@ impl NodeGraphView {
                 shot: Some(shot.id),
                 ..NodeGraphView::default()
             };
-            self.sync(graph, types);
+            self.sync(graph, types, assets);
             ui.ctx().request_repaint();
         } else if !gesture && !self.awaiting && self.send_moves(graph, out) {
             // What the user did on the canvas is on its way. Until the
             // project has it, the canvas keeps showing it.
         } else if settled && !gesture {
             self.awaiting = false;
-            if self.sync(graph, types) {
+            if self.sync(graph, types, assets) {
                 // A new Node is drawn once the widget has measured it.
                 ui.ctx().request_repaint();
             }
@@ -227,7 +232,7 @@ impl NodeGraphView {
     /// Makes the widget's copy match the project's graph: its Nodes, where
     /// each is and whether it is open, and its wires.
     /// Says whether that changed what the widget has.
-    fn sync(&mut self, graph: &NodeGraph, types: &[NodeTypeDescriptor]) -> bool {
+    fn sync(&mut self, graph: &NodeGraph, types: &[NodeTypeDescriptor], assets: &[Asset]) -> bool {
         let before = (
             self.ids.clone(),
             self.snarl.wires().collect::<BTreeSet<_>>(),
@@ -250,7 +255,7 @@ impl NodeGraphView {
             .map(|node| (node.id, (node.editor.position, node.editor.collapsed)))
             .collect();
         for node in &graph.nodes {
-            let drawn = Drawn::of(node, types);
+            let drawn = Drawn::of(node, types, assets);
             let (at, open) = (position_of(node.editor.position), !node.editor.collapsed);
             match self.ids.get(&node.id) {
                 Some(id) => {

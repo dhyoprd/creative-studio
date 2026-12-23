@@ -68,9 +68,9 @@ pub use jobs::{
 };
 pub use ledger::{JobRecord, JobRecordId, JobState, Spend, Timestamp};
 pub use media::{
-    ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError, MediaKind,
-    MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, PlaybackStream, VideoCodec,
-    VideoEncoding, VideoSpec, YuvMatrix,
+    AudioSpec, ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError,
+    MediaKind, MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, PlaybackStream,
+    VideoCodec, VideoEncoding, VideoSpec, YuvMatrix,
 };
 pub use model::{EditRate, Format, Project, ProjectId, Revision};
 pub use node_types::{

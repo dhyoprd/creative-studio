@@ -484,10 +484,15 @@ impl Writer {
             Some(Report::Track(track)) => Reply::TrackAdded { revision, track },
             Some(Report::Clip(clip)) => Reply::ClipPlaced { revision, clip },
             Some(Report::Take(_)) => Reply::Applied { revision },
-            Some(Report::Seeded { placed, skipped }) => Reply::TimelineSeeded {
+            Some(Report::Seeded {
+                placed,
+                skipped,
+                audio_only,
+            }) => Reply::TimelineSeeded {
                 revision,
                 placed,
                 skipped,
+                audio_only,
             },
         })
     }
