@@ -75,10 +75,9 @@ pub struct Node {
     /// project's Routing Policy prefers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<NodePin>,
-    /// Whether another Model may stand in for the one Routing would keep to:
-    /// the pinned one if none of its Endpoints is eligible, or one whose
-    /// Endpoint fails during a Run. A Node pinned to one exact Endpoint keeps
-    /// to it all the same.
+    /// Whether another Model may stand in for the one it is pinned to, if none
+    /// of that Model's Endpoints is eligible. It counts for nothing while the
+    /// Node is pinned to an Endpoint.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_other_models: bool,
     /// The seed a generation Node asks its Endpoint for. It is part of the

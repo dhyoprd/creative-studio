@@ -103,7 +103,8 @@ impl ProviderKeys {
         if let Some(gap) = remembered() {
             return gap;
         }
-        self.status(provider);
+        // What it finds is remembered, a failure included.
+        let _ = self.identity(&provider.id);
         self.known_gaps().get(&provider.id).cloned().flatten()
     }
 
@@ -213,19 +214,9 @@ impl ProviderKeys {
         status
     }
 
-    /// How `provider` stands now, which compile then goes by too. Only called
-    /// holding `changing`.
+    /// How `provider` stands now. Only called holding `changing`.
     fn status(&self, provider: &KeyedProvider) -> ProviderStatus {
-        let identity = self.identity(&provider.id);
-        let gap = match &identity {
-            Ok(Some(_)) => None,
-            Ok(None) => Some(KeyGap::Missing),
-            Err(error) => Some(KeyGap::Unavailable {
-                reason: error.to_string(),
-            }),
-        };
-        self.known_gaps().insert(provider.id.clone(), gap);
-        let key = match identity {
+        let key = match self.identity(&provider.id) {
             Ok(Some(key)) => KeyStatus::Set {
                 last_check: self
                     .checks()
@@ -247,10 +238,19 @@ impl ProviderKeys {
         }
     }
 
-    /// Which key `provider` has now, if it has one.
+    /// Which key `provider` has now, if it has one. Compile then goes by what
+    /// the store said too. Only called holding `changing`.
     fn identity(&self, provider: &ProviderId) -> Result<Option<Identity>, SecretError> {
-        let source = self.store.has(provider)?;
-        Ok(source.map(|source| Identity {
+        let source = self.store.has(provider);
+        let gap = match &source {
+            Ok(Some(_)) => None,
+            Ok(None) => Some(KeyGap::Missing),
+            Err(error) => Some(KeyGap::Unavailable {
+                reason: error.to_string(),
+            }),
+        };
+        self.known_gaps().insert(provider.clone(), gap);
+        Ok(source?.map(|source| Identity {
             source,
             mark: self.store.mark(provider),
             changes: self.checks().changes.get(provider).copied().unwrap_or(0),

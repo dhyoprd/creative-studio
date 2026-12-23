@@ -215,9 +215,9 @@ pub enum Command {
     /// best, or without one unpins it. A Node has one pin, so this replaces a
     /// pin to an Endpoint too.
     ///
-    /// With `allow_other_models`, another Model's Endpoint may be chosen if
-    /// none of the pinned Model's is eligible, and a Run whose Endpoint fails
-    /// may go on with another Model's, also for a Node without a pin.
+    /// With `allow_other_models`, the best Endpoint of the other Models is
+    /// chosen if none of the pinned Model's is eligible, with a warning.
+    /// Without a `model` that changes nothing at compile.
     SetNodeRouting {
         project: ProjectId,
         shot: ShotId,
@@ -358,9 +358,9 @@ pub enum Command {
     /// Every registered Endpoint that serves `capability`, in registration
     /// order: the ones a Node asking for it may be pinned to.
     ///
-    /// Given a `project`, it also says which of them the project's Routing
-    /// Policy rules out for a Node that asks for nothing beyond the primary
-    /// Format. What a Node asks for besides, such as a length, may rule out
+    /// Given a `project`, it also says which of them are ruled out there, by
+    /// its Routing Policy or because they can't be used now, for an unpinned
+    /// Node that asks for nothing beyond the primary Format. What a Node asks for besides, such as a length, may rule out
     /// more: `compile` says so. Without one it is about the engine alone, and
     /// takes no revision.
     ListEndpoints {

@@ -4015,7 +4015,7 @@
       "description": "One operation in a Node Graph.",
       "properties": {
         "allow_other_models": {
-          "description": "Whether another Model may stand in for the one Routing would keep to:\nthe pinned one if none of its Endpoints is eligible, or one whose\nEndpoint fails during a Run. A Node pinned to one exact Endpoint keeps\nto it all the same.",
+          "description": "Whether another Model may stand in for the one it is pinned to, if none\nof that Model's Endpoints is eligible. It counts for nothing while the\nNode is pinned to an Endpoint.",
           "type": "boolean"
         },
         "editor": {
@@ -6496,7 +6496,7 @@
           "type": "object"
         },
         {
-          "description": "Pins a Node to a `model`, of whose Endpoints Routing then chooses the\nbest, or without one unpins it. A Node has one pin, so this replaces a\npin to an Endpoint too.\n\nWith `allow_other_models`, another Model's Endpoint may be chosen if\nnone of the pinned Model's is eligible, and a Run whose Endpoint fails\nmay go on with another Model's, also for a Node without a pin.",
+          "description": "Pins a Node to a `model`, of whose Endpoints Routing then chooses the\nbest, or without one unpins it. A Node has one pin, so this replaces a\npin to an Endpoint too.\n\nWith `allow_other_models`, the best Endpoint of the other Models is\nchosen if none of the pinned Model's is eligible, with a warning.\nWithout a `model` that changes nothing at compile.",
           "properties": {
             "method": {
               "const": "set_node_routing",
@@ -7102,7 +7102,7 @@
           "type": "object"
         },
         {
-          "description": "Every registered Endpoint that serves `capability`, in registration\norder: the ones a Node asking for it may be pinned to.\n\nGiven a `project`, it also says which of them the project's Routing\nPolicy rules out for a Node that asks for nothing beyond the primary\nFormat. What a Node asks for besides, such as a length, may rule out\nmore: `compile` says so. Without one it is about the engine alone, and\ntakes no revision.",
+          "description": "Every registered Endpoint that serves `capability`, in registration\norder: the ones a Node asking for it may be pinned to.\n\nGiven a `project`, it also says which of them are ruled out there, by\nits Routing Policy or because they can't be used now, for an unpinned\nNode that asks for nothing beyond the primary Format. What a Node asks for besides, such as a length, may rule out\nmore: `compile` says so. Without one it is about the engine alone, and\ntakes no revision.",
           "properties": {
             "method": {
               "const": "list_endpoints",

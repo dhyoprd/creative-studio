@@ -25,10 +25,10 @@ use crate::providers::{
 };
 
 /// How many days before an Endpoint retires a Node pinned to it is warned.
-/// It is how near its end an Endpoint is too near to enter the catalog, and
-/// leaves a creator time to finish what they are making or to try the
-/// replacement. Vendors often say so later than this, and then the warning
-/// starts at once.
+/// An Endpoint this near its end isn't taken into the catalog either. It
+/// leaves a creator time to finish what they are making, or to try the
+/// replacement. If the vendor gives shorter notice, the warning starts at
+/// once.
 const RETIRES_SOON_DAYS: u32 = 90;
 
 /// A project's rules for Routing and for what a Run may cost. Changing them
@@ -598,11 +598,10 @@ impl RoutingPreset {
 
 /// The candidates, best first.
 ///
-/// Those a pin had to carry past the fewest rules of the policy come first:
-/// without a pin, that is all of them. Then, with the *Local* preset, those
-/// on this machine. Next, those
-/// that make the shape asked for come before those that make a wider one
-/// (ADR-0032). Then the higher score, and last the lower id.
+/// Those that a pin carried past the fewest rules of the policy come first;
+/// without a pin, nothing was. Then, with the *Local* preset, those on this
+/// machine. Next, those that make the shape asked for come before those that
+/// make a wider one (ADR-0032). Then the higher score, and last the lower id.
 ///
 /// The score takes cost and latency as shares of the highest among the
 /// candidates, so it goes by how many times dearer or slower one is, and one

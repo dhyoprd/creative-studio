@@ -393,6 +393,15 @@ fn a_store_that_cannot_be_used_is_the_reason_not_a_missing_key() {
         reason,
     };
     assert_eq!(studio.ruled_out(), [unavailable]);
+
+    *studio.store.locked.lock().unwrap() = None;
+    studio.store.key.store(true, Ordering::SeqCst);
+    // This engine can't ask the Provider, but it looks for the key first.
+    let check = Command::CheckProviderKey {
+        provider: catalogue(),
+    };
+    assert!(studio.engine.request(Request::new(check)).is_err());
+    assert_eq!(studio.ruled_out(), [], "it was unlocked");
 }
 
 #[test]
