@@ -10,6 +10,7 @@ use crate::asset::AssetId;
 use crate::compile::CompileError;
 use crate::export::ExportId;
 use crate::graph::{NodeId, PortRef};
+use crate::ledger::{JobRecordId, JobState};
 use crate::model::{ProjectId, Revision};
 use crate::preview::FrameStreamId;
 use crate::providers::ProviderId;
@@ -140,6 +141,23 @@ pub enum Error {
     #[error("Run {run} is not in progress")]
     RunNotRunning { run: RunId },
 
+    /// The project's Job ledger has no Job with this id.
+    #[error("Job {job} does not exist")]
+    JobNotFound { job: JobRecordId },
+
+    /// The Job is over, as `state` says, so there is nothing to cancel.
+    #[error("Job {job} is over: {state}")]
+    JobIsOver { job: JobRecordId, state: JobState },
+
+    /// A Run, of this project or another one, is waiting for the Job.
+    /// Cancelling the last such Run cancels the Job.
+    #[error("Job {job} is needed by a Run in progress")]
+    JobInUse { job: JobRecordId },
+
+    /// Only an `unknown` Job can be dismissed, and this one is in `state`.
+    #[error("Job {job} is not unknown but {state}, so there is nothing to dismiss")]
+    JobNotUnknown { job: JobRecordId, state: JobState },
+
     /// The project has no Export with this id in progress: it finished, is
     /// past the point of being cancelled, or there never was one.
     #[error("Export {export} is not in progress")]
@@ -254,6 +272,10 @@ impl Error {
             Error::MediaUnsupported { .. } => 1601,
             Error::TakeNotFound { .. } => 1700,
             Error::RunNotRunning { .. } => 1800,
+            Error::JobNotFound { .. } => 1801,
+            Error::JobIsOver { .. } => 1802,
+            Error::JobInUse { .. } => 1803,
+            Error::JobNotUnknown { .. } => 1804,
             Error::Internal { .. } => 1900,
             Error::TrackNotFound { .. } => 2000,
             Error::ClipNotFound { .. } => 2001,
@@ -438,6 +460,36 @@ mod tests {
                 Error::RunNotRunning { run: RunId(1) },
                 1800,
                 "run_not_running",
+            ),
+            (
+                Error::JobNotFound {
+                    job: JobRecordId(1),
+                },
+                1801,
+                "job_not_found",
+            ),
+            (
+                Error::JobIsOver {
+                    job: JobRecordId(1),
+                    state: JobState::Succeeded,
+                },
+                1802,
+                "job_is_over",
+            ),
+            (
+                Error::JobInUse {
+                    job: JobRecordId(1),
+                },
+                1803,
+                "job_in_use",
+            ),
+            (
+                Error::JobNotUnknown {
+                    job: JobRecordId(1),
+                    state: JobState::Submitted,
+                },
+                1804,
+                "job_not_unknown",
             ),
             (
                 Error::Internal {
