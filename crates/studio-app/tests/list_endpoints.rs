@@ -17,9 +17,16 @@ fn walk(studio: &mut dyn Studio) {
         (Capability::ImageToVideo, "test/image-to-video"),
     ] {
         let reply = studio
-            .request(Request::new(Command::ListEndpoints { capability }))
+            .request(Request::new(Command::ListEndpoints {
+                capability,
+                project: None,
+            }))
             .unwrap_or_else(|error| panic!("refused: {error}"));
-        let Reply::Endpoints { endpoints } = reply else {
+        let Reply::Endpoints {
+            endpoints,
+            rejected: None,
+        } = reply
+        else {
             panic!("expected Endpoints, got {reply:?}");
         };
 
@@ -35,6 +42,7 @@ fn walk(studio: &mut dyn Studio) {
     let refused = studio.request(
         Request::new(Command::ListEndpoints {
             capability: Capability::TextToVideo,
+            project: None,
         })
         .expecting(Revision(1)),
     );

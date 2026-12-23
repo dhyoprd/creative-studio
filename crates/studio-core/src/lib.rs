@@ -20,6 +20,7 @@ mod graph;
 mod in_flight;
 mod job_layer;
 mod jobs;
+mod machine;
 mod map_frames;
 mod media;
 mod model;
@@ -70,6 +71,7 @@ pub use jobs::{
     CancelOutcome, CancelSignal, FailureKind, JobFailure, JobHandle, JobId, JobInput, JobOutput,
     JobPhase, JobRequest, JobStatus, JobWorkspace, PhaseSink,
 };
+pub use machine::{ComputeDevice, DeviceNeed, DeviceTier, Machine};
 pub use media::{
     AudioSpec, ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError,
     MediaKind, MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, PlaybackStream,
@@ -91,7 +93,7 @@ pub use providers::{
     ProviderFuture, ProviderId, ProviderRegistry, Quote, Retirement, UsageTerms,
 };
 pub use reuse::Reuse;
-pub use routing::{RoutingError, RoutingPolicy, route};
+pub use routing::{Circumstances, Reach, Rejection, RejectionReason, RoutingPolicy, RoutingPreset};
 pub use run::{NodeHarness, RunId, Workers};
 pub use services::Services;
 pub use storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};

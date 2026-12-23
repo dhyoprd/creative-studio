@@ -14,6 +14,7 @@ use crate::fitting::{Fitted, LimitUnmet, Limits, Wishes};
 use crate::jobs::{
     CancelOutcome, FailureKind, JobFailure, JobHandle, JobId, JobRequest, JobStatus, JobWorkspace,
 };
+use crate::machine::DeviceNeed;
 use crate::money::Usd;
 use crate::pricing::{Estimate, Extent, Price};
 
@@ -112,6 +113,10 @@ pub struct EndpointDescriptor {
     /// When it goes away, if its Provider has said so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retirement: Option<Retirement>,
+    /// For one that runs on this machine, the devices it can run on, any one
+    /// of which will do. Empty if it runs on any machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceNeed>,
 }
 
 /// What the output of a Model may be used for, by the Model's own licence
@@ -185,6 +190,7 @@ impl EndpointDescriptor {
             takes_seed: false,
             reproducible: false,
             retirement: None,
+            devices: Vec::new(),
         }
     }
 

@@ -1,0 +1,257 @@
+//! Ticket #112: the project's Routing Policy decides which Endpoint a Node
+//! gets, and compile says why not the others. Setting it is a mutation like
+//! any other, in process and over JSON-RPC against the real `studio-app
+//! --headless`; the presets choose between the test Provider's plain
+//! Endpoints and its metered ones, which are better and dearer.
+
+mod common;
+
+use std::path::Path;
+
+use common::TestRoot;
+use common::headless::Headless;
+use common::shot::{Shot, submitted, yielded};
+use common::studio::{InProcess, Studio};
+use studio_core::api::{Command, Event, Mutation, Reply, Request};
+use studio_core::{
+    Capability, CompileError, EditRate, EndpointId, Error, ExecutionDag, Format, NodeTypeId,
+    PortRef, Reach, Rejection, RejectionReason, Reuse, RoutingPolicy, RoutingPreset, Usd,
+};
+use studio_ml::test_provider;
+
+/// A project's policy is replaced whole, travels in the snapshot, is undone
+/// and redone, and a compile refused by it says which rule refused what.
+fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: &Path) {
+    let send = |studio: &mut dyn Studio, command| studio.request(Request::new(command));
+    let created = send(
+        studio,
+        Command::CreateProject {
+            path: bundles.to_owned(),
+            name: "Lighthouse".to_owned(),
+            script: String::new(),
+            edit_rate: EditRate::new(24, 1).unwrap(),
+            primary_format: Format::new(128, 96).unwrap(),
+        },
+    );
+    let Ok(Reply::Opened { project, .. }) = created else {
+        panic!("expected Opened, got {created:?}");
+    };
+    studio.watch(project);
+    let policy = |studio: &mut dyn Studio| match send(studio, Command::Snapshot { project }) {
+        Ok(Reply::Snapshot { snapshot }) => snapshot.project.routing_policy,
+        other => panic!("expected Snapshot, got {other:?}"),
+    };
+    let what = |studio: &mut dyn Studio| match studio.next_event() {
+        Event::Changed { what, .. } => what,
+        other => panic!("expected Changed, got {other:?}"),
+    };
+    let rejected = |studio: &mut dyn Studio| {
+        let listed = send(
+            studio,
+            Command::ListEndpoints {
+                capability: Capability::TextToImage,
+                project: Some(project),
+            },
+        );
+        match listed {
+            Ok(Reply::Endpoints {
+                endpoints,
+                rejected: Some(rejected),
+            }) => {
+                assert_eq!(endpoints.len(), 1, "a rejected one is listed too");
+                rejected
+            }
+            other => panic!("expected Endpoints of a project, got {other:?}"),
+        }
+    };
+
+    let given = policy(studio);
+    assert_eq!(given.confirm_threshold, Usd::from_cents(100));
+    assert_eq!(rejected(studio), []);
+
+    let strict = RoutingPolicy {
+        preset: RoutingPreset::Economy,
+        reach: Reach::Offline,
+        allowed_providers: None,
+        commercial_only: true,
+        per_job_cap: Some("0.005".parse().unwrap()),
+        budget: Some(Usd::from_cents(2_000)),
+        confirm_threshold: Usd::from_cents(250),
+    };
+    send(
+        studio,
+        Command::SetRoutingPolicy {
+            project,
+            policy: strict.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(what(studio), Mutation::SetRoutingPolicy);
+    assert_eq!(policy(studio), strict);
+
+    let created = send(
+        studio,
+        Command::CreateShot {
+            project,
+            name: "Lighthouse".to_owned(),
+            scene: None,
+            index: None,
+        },
+    );
+    let Ok(Reply::ShotCreated { shot, .. }) = created else {
+        panic!("expected ShotCreated, got {created:?}");
+    };
+    let [prompt, still] = ["prompt", "text_to_image"].map(|node_type| {
+        let added = send(
+            studio,
+            Command::AddNode {
+                project,
+                shot,
+                node_type: NodeTypeId::new(node_type),
+                params: Default::default(),
+            },
+        );
+        match added {
+            Ok(Reply::NodeAdded { node, .. }) => node,
+            other => panic!("expected NodeAdded, got {other:?}"),
+        }
+    });
+    send(
+        studio,
+        Command::Connect {
+            project,
+            shot,
+            from: PortRef::new(prompt, "text"),
+            to: PortRef::new(still, "prompt"),
+        },
+    )
+    .unwrap();
+
+    let refused = send(studio, Command::Compile { project, shot }).unwrap_err();
+
+    let over_cap = Rejection {
+        endpoint: EndpointId(test_provider::TEXT_TO_IMAGE_ENDPOINT.to_owned()),
+        reason: RejectionReason::OverJobCap {
+            estimate: studio_core::Estimate::exactly("0.01".parse().unwrap()),
+            cap: "0.005".parse().unwrap(),
+        },
+    };
+    assert_eq!(
+        refused,
+        Error::GraphInvalid {
+            shot,
+            errors: vec![CompileError::NoEligibleEndpoint {
+                node: still,
+                capability: Capability::TextToImage,
+                rejected: vec![over_cap.clone()],
+            }],
+        }
+    );
+    assert_eq!(rejected(studio), [over_cap]);
+
+    // The wire, two Nodes, the Shot, then the policy.
+    for _ in 0..5 {
+        send(studio, Command::Undo { project }).unwrap();
+    }
+    assert_eq!(policy(studio), given);
+    for _ in 0..5 {
+        send(studio, Command::Redo { project }).unwrap();
+    }
+    assert_eq!(policy(studio), strict);
+}
+
+#[test]
+fn a_policy_is_set_undone_and_explains_itself_in_process() {
+    let root = TestRoot::new();
+    let mut studio = InProcess::new(&root.engine);
+
+    a_policy_is_set_undone_and_explains_itself(&mut studio, root.bundles());
+}
+
+#[test]
+fn a_policy_is_set_undone_and_explains_itself_over_json_rpc() {
+    let engine = Headless::start();
+
+    a_policy_is_set_undone_and_explains_itself(&mut engine.client(), &engine.bundles());
+}
+
+fn compile(shot: &Shot<'_>) -> (ExecutionDag, Reuse) {
+    let compiled = shot.root.send(Command::Compile {
+        project: shot.project,
+        shot: shot.shot,
+    });
+    match compiled {
+        Ok(Reply::Compiled { dag, reuse }) => (dag, reuse),
+        other => panic!("expected Compiled, got {other:?}"),
+    }
+}
+
+/// The Endpoint the Shot's video is routed to.
+fn chosen(shot: &Shot<'_>) -> String {
+    let (dag, _) = compile(shot);
+    let video = dag.nodes.iter().find(|node| node.id == shot.video).unwrap();
+    video.endpoint.as_ref().unwrap().id.0.clone()
+}
+
+fn set_preset(shot: &Shot<'_>, preset: RoutingPreset) {
+    shot.root
+        .apply(Command::SetRoutingPolicy {
+            project: shot.project,
+            policy: RoutingPolicy {
+                preset,
+                ..RoutingPolicy::default()
+            },
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_preset_changes_the_choice_and_leaves_the_takes_and_undo_restores_it() {
+    let plain = test_provider::ENDPOINT;
+    let metered = test_provider::METERED_TEXT_TO_VIDEO_ENDPOINT;
+    let root = TestRoot::with_config(|config| config.providers.test_provider.metered = true);
+    let shot = Shot::new(&root);
+    set_preset(&shot, RoutingPreset::Economy);
+    assert_eq!(chosen(&shot), plain);
+    let (_, events) = shot.run_to_end();
+    let take = yielded(&events);
+    let before = shot.takes();
+
+    set_preset(&shot, RoutingPreset::Quality);
+
+    assert_eq!(chosen(&shot), metered);
+    let (dag, reuse) = compile(&shot);
+    assert_eq!(reuse.cached, [shot.prompt], "another Endpoint's result");
+    assert!(dag.nodes.iter().all(|node| node.rejected.is_empty()));
+    assert_eq!(shot.takes(), before, "the Take stays, and stays selected");
+    assert_eq!(before.1, Some(take));
+
+    root.undo(shot.project).unwrap();
+
+    assert_eq!(chosen(&shot), plain);
+    assert_eq!(compile(&shot).1.new_cost.usd, Usd::ZERO, "it is cached");
+    let (_, events) = shot.run_to_end();
+    assert_eq!(submitted(&events), []);
+    assert_eq!(yielded(&events), take);
+}
+
+#[test]
+fn a_policy_outlives_the_engine() {
+    let root = TestRoot::new();
+    let (project, bundle, _) = root.create("Pilot", "");
+    let policy = RoutingPolicy {
+        preset: RoutingPreset::Local,
+        per_job_cap: Some(Usd::from_cents(50)),
+        ..RoutingPolicy::default()
+    };
+    root.apply(Command::SetRoutingPolicy {
+        project,
+        policy: policy.clone(),
+    })
+    .unwrap();
+
+    let root = root.restart();
+    let (project, _) = root.open(&bundle).unwrap();
+
+    assert_eq!(root.snapshot(project).project.routing_policy, policy);
+}

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::export::{ExportControl, ExportError, ExportPlan, SessionHost};
 use crate::frames::{FrameError, FrameOptions, FramePublisher, FrameSubscriptionHost};
+use crate::machine::Machine;
 use crate::media::{
     Frame, FrameRequest, FrameStream, MediaError, MediaReader, MediaSink, MediaSpec, MediaWriter,
     VideoEncoding,
@@ -41,6 +42,8 @@ pub struct Services {
     pub frame_streams: Arc<dyn FrameSubscriptionHost>,
     /// How many threads execute Nodes, and wait on Jobs, in Runs.
     pub workers: Workers,
+    /// What local Endpoints can run on.
+    pub machine: Machine,
 }
 
 impl Services {
@@ -58,6 +61,7 @@ impl Services {
             previews: Arc::new(NoMedia),
             frame_streams: Arc::new(NoFrames),
             workers: Workers::default(),
+            machine: Machine::default(),
         }
     }
 }
@@ -69,6 +73,7 @@ impl fmt::Debug for Services {
             .field("node_types", &self.node_types)
             .field("providers", &self.providers)
             .field("workers", &self.workers)
+            .field("machine", &self.machine)
             .finish_non_exhaustive()
     }
 }

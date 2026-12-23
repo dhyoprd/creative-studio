@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::SystemTime;
 
 use crate::api::{Command, Event, OpenProject, Reply, Request};
 use crate::bundle::Bundle;
 use crate::compile::ExecutionDag;
+use crate::date::Date;
 use crate::edit::Change;
 use crate::error::Error;
 use crate::events::EventBus;
@@ -20,6 +22,7 @@ use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
 use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
 use crate::playbacks::Playbacks;
 use crate::preview::FrameStreamId;
+use crate::routing::{Circumstances, RoutingPolicy};
 use crate::run::{RunId, Runner, reuse};
 use crate::services::Services;
 use crate::storyboard::{ShotId, Slot, Storyboard};
@@ -140,6 +143,9 @@ impl Engine {
             Command::ListOpenProjects => self.session(expect, |inner| Ok(inner.list())),
             Command::SetScript { project, script } => {
                 self.change(project, expect, Change::SetScript(script))
+            }
+            Command::SetRoutingPolicy { project, policy } => {
+                self.change(project, expect, Change::SetRoutingPolicy(policy))
             }
             Command::CreateScene {
                 project,
@@ -305,7 +311,21 @@ impl Engine {
                     node_types: node_types.collect(),
                 })
             }
-            Command::ListEndpoints { capability } => {
+            Command::ListEndpoints {
+                capability,
+                project: Some(project),
+            } => {
+                let op = ProjectOp::ListEndpoints {
+                    capability,
+                    providers: self.inner.services.providers.clone(),
+                    circumstances: self.circumstances(),
+                };
+                self.to_writer(project, expect, op)
+            }
+            Command::ListEndpoints {
+                capability,
+                project: None,
+            } => {
                 expects_no_revision(expect, "list_endpoints")?;
                 let endpoints = self.inner.services.providers.endpoints().iter();
                 Ok(Reply::Endpoints {
@@ -313,6 +333,7 @@ impl Engine {
                         .filter(|e| e.offers(capability))
                         .cloned()
                         .collect(),
+                    rejected: None,
                 })
             }
             Command::ImportMedia { project, path } => {
@@ -467,7 +488,16 @@ impl Engine {
             shot,
             services.node_types.clone(),
             services.providers.clone(),
+            self.circumstances(),
         )
+    }
+
+    /// What Routing goes by at this moment.
+    fn circumstances(&self) -> Circumstances {
+        Circumstances {
+            today: Date::of(SystemTime::now()),
+            machine: self.inner.services.machine.clone(),
+        }
     }
 
     /// Compiles the Shot's Node Graph on its writer and starts a Run of it,
@@ -768,6 +798,7 @@ impl Inner {
             storyboard: Storyboard::default(),
             assets: Vec::new(),
             timeline: Timeline::default(),
+            routing_policy: RoutingPolicy::default(),
         };
         let bundle = Bundle::create(dir, &project)?;
         let identity = identity(bundle.path())?;

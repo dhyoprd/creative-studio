@@ -80,6 +80,7 @@ mod tests {
             endpoint: None,
             cost,
             warnings: Vec::new(),
+            rejected: Vec::new(),
             inputs: Vec::new(),
             output: false,
             key: CacheKey(BlobHash::of(key.as_bytes())),

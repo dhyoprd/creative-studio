@@ -15,11 +15,11 @@ use crate::exec::MediaRef;
 use crate::fitting::{Aspect, Fitted, LimitUnmet, ResolutionChoice, Wishes, seconds};
 use crate::graph::{Node, NodeGraph, NodeId, ParamKind, ParamValue, PortRef};
 use crate::media::MediaKind;
-use crate::model::{Project, Revision};
+use crate::model::{Format, Project, Revision};
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortType};
 use crate::pricing::{Estimate, Extent};
-use crate::providers::{Capability, EndpointDescriptor, EndpointId, Quote};
-use crate::routing::{RoutingError, RoutingPolicy, route};
+use crate::providers::{Capability, EndpointDescriptor, EndpointId};
+use crate::routing::{Circumstances, Rejection, Routed, Router, RoutingError};
 use crate::storyboard::ShotId;
 use crate::time::Rational;
 
@@ -150,6 +150,12 @@ pub struct DagNode {
     /// What the user should know before it runs. None of it stops a Run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<CompileWarning>,
+    /// The Endpoints that offer the Capability it asks for but were ruled
+    /// out, by id, each with the filter that did. Any that is neither here
+    /// nor its `endpoint` was eligible, and ranked lower. A pinned Node has
+    /// none: nothing else was considered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected: Vec<Rejection>,
     /// Each input with the output that feeds it.
     pub inputs: Vec<DagInput>,
     /// Whether this is an Output Node.
@@ -308,11 +314,16 @@ pub enum CompileError {
     #[error("Node {node} uses the unknown Asset {asset}")]
     UnknownAsset { node: NodeId, asset: AssetId },
 
-    /// No registered Endpoint offers the Capability the Node asks for.
-    #[error("no Endpoint offers {capability} for Node {node}")]
+    /// No Endpoint can fulfil the Capability the Node asks for: either none
+    /// offers it, or every one that does was ruled out.
+    #[error("{}", no_eligible_endpoint(*node, *capability, rejected))]
     NoEligibleEndpoint {
         node: NodeId,
         capability: Capability,
+        /// Every Endpoint that offers it, by id, each with the filter that
+        /// ruled it out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rejected: Vec<Rejection>,
     },
 
     /// The Node is pinned to an Endpoint that isn't registered, such as a retired one.
@@ -331,8 +342,9 @@ pub enum CompileError {
     #[error("Node {node} is pinned to {endpoint}, but it asks for no Capability")]
     PinWithoutCapability { node: NodeId, endpoint: EndpointId },
 
-    /// Several Endpoints offer the Capability and nothing ranks them yet:
-    /// pin the Node to one.
+    /// Several Endpoints offer the Capability and nothing ranks them. No
+    /// longer produced: Routing now ranks them. It stays for clients that
+    /// know it.
     #[error(
         "several Endpoints offer {capability} for Node {node}: pin it to one of {}",
         list(endpoints)
@@ -343,8 +355,8 @@ pub enum CompileError {
         endpoints: Vec<EndpointId>,
     },
 
-    /// What the Node asks for goes past a limit of the Endpoint it was
-    /// routed to.
+    /// What the Node asks for goes past a limit of the Endpoint it is
+    /// pinned to.
     #[error("Node {node} can't use {endpoint}: {unmet}")]
     LimitUnmet {
         node: NodeId,
@@ -383,6 +395,17 @@ impl CompileError {
     }
 }
 
+fn no_eligible_endpoint(node: NodeId, capability: Capability, rejected: &[Rejection]) -> String {
+    if rejected.is_empty() {
+        return format!("no Endpoint offers {capability} for Node {node}");
+    }
+    let reasons: Vec<String> = rejected.iter().map(ToString::to_string).collect();
+    format!(
+        "every Endpoint that offers {capability} is ruled out for Node {node}: {}",
+        reasons.join("; ")
+    )
+}
+
 fn list(items: &[impl fmt::Display]) -> String {
     items
         .iter()
@@ -391,16 +414,17 @@ fn list(items: &[impl fmt::Display]) -> String {
         .join(", ")
 }
 
-/// Compiles the Node Graph of `shot` in `project`, as of `revision`. Fails
-/// with [`Error::GraphInvalid`] listing every problem, or
-/// [`Error::ShotNotFound`]. Runs nothing.
+/// Compiles the Node Graph of `shot` in `project`, as of `revision`, routed
+/// by the project's Routing Policy under `circumstances`. Fails with
+/// [`Error::GraphInvalid`] listing every problem, or [`Error::ShotNotFound`].
+/// Runs nothing.
 pub fn compile(
     project: &Project,
     shot: ShotId,
     revision: Revision,
     node_types: &NodeRegistry,
     endpoints: &[EndpointDescriptor],
-    policy: &RoutingPolicy,
+    circumstances: &Circumstances,
 ) -> Result<ExecutionDag, Error> {
     let graph = &project
         .storyboard
@@ -416,8 +440,11 @@ pub fn compile(
         project,
         graph,
         node_types,
-        endpoints,
-        policy,
+        router: Router {
+            policy: &project.routing_policy,
+            endpoints,
+            circumstances,
+        },
         made: BTreeMap::new(),
         errors: Vec::new(),
     };
@@ -457,8 +484,7 @@ struct Compiler<'a> {
     project: &'a Project,
     graph: &'a NodeGraph,
     node_types: &'a NodeRegistry,
-    endpoints: &'a [EndpointDescriptor],
-    policy: &'a RoutingPolicy,
+    router: Router<'a>,
     /// How large and long what each Node so far makes is, where that is
     /// known: an Asset source's is its Asset's, and a generation Node's is
     /// what its Endpoint will be asked for. Any other Node may change what
@@ -485,18 +511,26 @@ impl Compiler<'_> {
         let mut params = self.params(node, node_type);
         let assets = self.assets(node.id, &params);
         let inputs = self.inputs(node, node_type);
-        let endpoint = self.endpoint(node, node_type);
         if let Some(source) = node_type.source_param().and_then(|p| assets.get(p)) {
             self.made.insert(node.id, Extent::of(&source.spec));
         }
-        let (mut cost, mut warnings) = (None, Vec::new());
-        if let (Some(capability), Some(endpoint)) = (node_type.capability, &endpoint)
-            && let Some(quote) = self.quote(node.id, capability, endpoint, &params, &inputs)
+        let (mut endpoint, mut cost) = (None, None);
+        let (mut warnings, mut rejected) = (Vec::new(), Vec::new());
+        if let Some(capability) = node_type.capability
+            && let Some(routed) = self.route(node, capability, &params, &inputs)
         {
-            self.made.insert(node.id, quote.made);
-            self.resolve(capability, &quote.fitted, &mut params);
-            cost = Some(quote.cost);
-            warnings = quote.fitted.warnings;
+            self.made.insert(node.id, routed.quote.made);
+            self.resolve(capability, &routed.quote.fitted, &mut params);
+            endpoint = Some(routed.endpoint);
+            cost = Some(routed.quote.cost);
+            warnings = routed.quote.fitted.warnings;
+            rejected = routed.rejected;
+        }
+        if let (None, Some(pin)) = (node_type.capability, &node.pin) {
+            self.errors.push(CompileError::PinWithoutCapability {
+                node: node.id,
+                endpoint: pin.clone(),
+            });
         }
         Some(DagNode {
             id: node.id,
@@ -508,6 +542,7 @@ impl Compiler<'_> {
             endpoint,
             cost,
             warnings,
+            rejected,
             inputs,
             output: node.output,
             // Set once every upstream key is known.
@@ -548,24 +583,20 @@ impl Compiler<'_> {
         params
     }
 
-    /// What `endpoint` would make for the Node `node`. A limit it can't meet
-    /// is recorded.
-    fn quote(
+    /// The Endpoint Routing chooses for `node`, which asks for `capability`.
+    /// Why there is none is recorded.
+    fn route(
         &mut self,
-        node: NodeId,
+        node: &Node,
         capability: Capability,
-        endpoint: &EndpointDescriptor,
         params: &BTreeMap<String, ParamValue>,
         inputs: &[DagInput],
-    ) -> Option<Quote> {
-        let quoted = endpoint.quote(&self.wishes(capability, params, inputs));
-        quoted
-            .map_err(|unmet| {
-                self.errors.push(CompileError::LimitUnmet {
-                    node,
-                    endpoint: endpoint.id.clone(),
-                    unmet,
-                });
+    ) -> Option<Routed> {
+        let wishes = self.wishes(capability, params, inputs);
+        let routed = self.router.route(capability, node.pin.as_ref(), &wishes);
+        routed
+            .map_err(|error| {
+                self.errors.push(routing_error(node.id, capability, error));
             })
             .ok()
     }
@@ -630,11 +661,7 @@ impl Compiler<'_> {
             duration: lengths.and_then(|lengths| lengths.into_iter().max()),
         };
         Wishes {
-            frame_size: match capability {
-                Capability::TextToVideo | Capability::TextToImage | Capability::ImageToVideo => {
-                    Some(self.project.primary_format)
-                }
-            },
+            frame_size: asked_size(self.project, capability),
             resolution: match params.get(RESOLUTION_PARAM) {
                 Some(ParamValue::Resolution(choice)) => *choice,
                 _ => ResolutionChoice::Auto,
@@ -702,30 +729,37 @@ impl Compiler<'_> {
         }
         inputs
     }
+}
 
-    /// The Endpoint Routing chooses for a Node that asks for a Capability.
-    fn endpoint(
-        &mut self,
-        node: &Node,
-        node_type: &NodeTypeDescriptor,
-    ) -> Option<EndpointDescriptor> {
-        let Some(capability) = node_type.capability else {
-            if let Some(pin) = &node.pin {
-                self.errors.push(CompileError::PinWithoutCapability {
-                    node: node.id,
-                    endpoint: pin.clone(),
-                });
-            }
-            return None;
-        };
-        match route(capability, node.pin.as_ref(), self.policy, self.endpoints) {
-            Ok(endpoint) => Some(endpoint.clone()),
-            Err(error) => {
-                self.errors.push(routing_error(node.id, capability, error));
-                None
-            }
+/// The size and shape a Node that asks for `capability` wants its picture
+/// in, if it makes one.
+fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
+    match capability {
+        Capability::TextToVideo | Capability::TextToImage | Capability::ImageToVideo => {
+            Some(project.primary_format)
         }
     }
+}
+
+/// Which of the `endpoints` that offer `capability` are ruled out in
+/// `project` for a Node that asks for nothing beyond the primary Format, by
+/// id.
+pub(crate) fn rejected(
+    project: &Project,
+    capability: Capability,
+    endpoints: &[EndpointDescriptor],
+    circumstances: &Circumstances,
+) -> Vec<Rejection> {
+    let router = Router {
+        policy: &project.routing_policy,
+        endpoints,
+        circumstances,
+    };
+    let wishes = Wishes {
+        frame_size: asked_size(project, capability),
+        ..Wishes::default()
+    };
+    router.rejected(capability, &wishes)
 }
 
 /// The kind of media an output of type `port` puts out, if that is known.
@@ -746,11 +780,15 @@ fn routing_error(node: NodeId, capability: Capability, error: RoutingError) -> C
             endpoint,
             capability,
         },
-        RoutingError::NoEligibleEndpoint => CompileError::NoEligibleEndpoint { node, capability },
-        RoutingError::Ambiguous(endpoints) => CompileError::AmbiguousRouting {
+        RoutingError::PinLimitUnmet(endpoint, unmet) => CompileError::LimitUnmet {
+            node,
+            endpoint,
+            unmet,
+        },
+        RoutingError::NoEligibleEndpoint(rejected) => CompileError::NoEligibleEndpoint {
             node,
             capability,
-            endpoints,
+            rejected,
         },
     }
 }
@@ -921,7 +959,8 @@ mod tests {
     use crate::money::Usd;
     use crate::node_types::{CostClass, PortDecl};
     use crate::pricing::{Price, PriceUnit};
-    use crate::routing::tests::endpoint;
+    use crate::routing::tests::{circumstances, endpoint};
+    use crate::routing::{Reach, RejectionReason, RoutingPolicy, RoutingPreset};
     use crate::storyboard::{Shot, Slot, Storyboard};
     use crate::time::Rational;
 
@@ -1125,6 +1164,7 @@ mod tests {
             storyboard,
             assets: Vec::new(),
             timeline: Default::default(),
+            routing_policy: RoutingPolicy::default(),
         }
     }
 
@@ -1135,7 +1175,7 @@ mod tests {
             Revision(3),
             &registry(),
             endpoints,
-            &RoutingPolicy::default(),
+            &circumstances(),
         )
     }
 
@@ -1260,6 +1300,7 @@ mod tests {
             endpoint: Some(endpoint("test/text-to-video", &[T2V])),
             cost: None,
             warnings: Vec::new(),
+            rejected: Vec::new(),
             inputs: vec![
                 input("prompt", NodeId(1), "text"),
                 input("style", NodeId(2), "text"),
@@ -1417,7 +1458,7 @@ mod tests {
             Revision(3),
             &registry(),
             &[],
-            &RoutingPolicy::default(),
+            &circumstances(),
         )
         .unwrap()
         .nodes[0]
@@ -1454,7 +1495,7 @@ mod tests {
             Revision(3),
             &registry(),
             &[],
-            &RoutingPolicy::default(),
+            &circumstances(),
         )
     }
 
@@ -1546,7 +1587,7 @@ mod tests {
             Revision(3),
             &registry(),
             &[],
-            &RoutingPolicy::default(),
+            &circumstances(),
         ) {
             Ok(_) => Vec::new(),
             refused => errors(refused),
@@ -1746,9 +1787,11 @@ mod tests {
     }
 
     #[test]
-    fn asking_for_more_than_the_endpoint_offers_does_not_compile() {
+    fn asking_for_more_than_the_pinned_endpoint_offers_does_not_compile() {
         let unmet = |params: &[(&str, ParamValue)]| {
-            let refused = errors(compile_with(sized_video(params), &[limited()]));
+            let mut graph = sized_video(params);
+            graph.pin(NodeId(2), "limited");
+            let refused = errors(compile_with(graph, &[limited()]));
             let [error] = &refused[..] else {
                 panic!("expected one error, got {refused:#?}");
             };
@@ -1807,7 +1850,7 @@ mod tests {
             Revision(3),
             &registry(),
             &[restyle, limited()],
-            &RoutingPolicy::default(),
+            &circumstances(),
         )
         .unwrap()
     }
@@ -1890,17 +1933,22 @@ mod tests {
             Revision(3),
             &registry(),
             &[images_only],
-            &RoutingPolicy::default(),
+            &circumstances(),
         ));
 
         assert_eq!(
             refused,
-            [CompileError::LimitUnmet {
+            [CompileError::NoEligibleEndpoint {
                 node: restyle,
-                endpoint: EndpointId("i2v".to_owned()),
-                unmet: LimitUnmet::Input {
-                    kind: MediaKind::Video
-                },
+                capability: Capability::ImageToVideo,
+                rejected: vec![Rejection {
+                    endpoint: EndpointId("i2v".to_owned()),
+                    reason: RejectionReason::LimitUnmet {
+                        unmet: LimitUnmet::Input {
+                            kind: MediaKind::Video
+                        },
+                    },
+                }],
             }]
         );
     }
@@ -1968,6 +2016,7 @@ mod tests {
             CompileError::NoEligibleEndpoint {
                 node: unrouted,
                 capability: T2V,
+                rejected: vec![],
             },
             CompileError::UnconnectedInput {
                 node: unfed,
@@ -2008,9 +2057,13 @@ mod tests {
     }
 
     #[test]
-    fn a_pin_routes_among_several_eligible_endpoints_and_without_one_compile_asks_for_it() {
-        let endpoints = [endpoint("a", &[T2V]), endpoint("b", &[T2V])];
-        let graph = |pin: Option<&str>| {
+    fn a_pin_routes_among_several_eligible_endpoints_and_without_one_the_best_is_chosen() {
+        let better = EndpointDescriptor {
+            quality: 0.9,
+            ..endpoint("better", &[T2V])
+        };
+        let endpoints = [endpoint("a", &[T2V]), better];
+        let routed = |pin: Option<&str>| {
             let mut graph = Graph::default();
             let prompt = graph.add("prompt");
             let video = graph.add("text_to_video");
@@ -2018,25 +2071,84 @@ mod tests {
             if let Some(pin) = pin {
                 graph.pin(video, pin);
             }
-            (graph, video)
+            let dag = compile_with(graph, &endpoints).unwrap();
+            dag.nodes[1].endpoint.clone().unwrap().id.0
         };
 
-        let (pinned, _) = graph(Some("b"));
-        let dag = compile_with(pinned, &endpoints).unwrap();
-        let (unpinned, video) = graph(None);
-        let errors = errors(compile_with(unpinned, &endpoints));
+        assert_eq!(routed(Some("a")), "a");
+        assert_eq!(routed(None), "better");
+    }
 
+    /// The policy reaches a result only through the Endpoint it chooses.
+    #[test]
+    fn a_policy_that_leaves_the_choice_leaves_the_cache_keys() {
+        let endpoints = [endpoint("test", &[T2V])];
+        let keys = |policy: RoutingPolicy| {
+            let mut project = project(sized_video(&[]));
+            project.routing_policy = policy;
+            let compiled = compile(
+                &project,
+                SHOT,
+                Revision(3),
+                &registry(),
+                &endpoints,
+                &circumstances(),
+            );
+            let nodes = compiled.unwrap().nodes.into_iter();
+            nodes.map(|node| node.key).collect::<Vec<_>>()
+        };
+        let other = RoutingPolicy {
+            preset: RoutingPreset::Local,
+            reach: Reach::Offline,
+            per_job_cap: Some(Usd::from_cents(25)),
+            budget: Some(Usd::ZERO),
+            confirm_threshold: Usd::ZERO,
+            ..RoutingPolicy::default()
+        };
+
+        assert_eq!(keys(other), keys(RoutingPolicy::default()));
+    }
+
+    #[test]
+    fn a_node_carries_the_endpoints_ruled_out_for_it_and_an_error_lists_every_one() {
+        let named = |params: &[(&str, ParamValue)], endpoints: &[EndpointDescriptor]| {
+            compile_with(sized_video(params), endpoints)
+        };
+        let offering = |id: &str, short_side: u32| {
+            let mut offering = endpoint(id, &[T2V]);
+            offering.limits.resolutions = vec![Resolution::new(short_side).unwrap()];
+            offering
+        };
+        let ruled_out = |id: &str, short_side: u32, asked: u32| Rejection {
+            endpoint: EndpointId(id.to_owned()),
+            reason: RejectionReason::LimitUnmet {
+                unmet: LimitUnmet::Resolution {
+                    asked: Resolution::new(asked).unwrap(),
+                    offered: vec![Resolution::new(short_side).unwrap()],
+                },
+            },
+        };
+        let endpoints = [offering("hd", 720), offering("fine", 1080)];
+
+        let dag = named(&[at(1080)], &endpoints).unwrap();
+        let refused = errors(named(&[at(2160)], &endpoints));
+
+        let video = &dag.nodes[1];
+        assert_eq!(video.endpoint.as_ref().unwrap().id.0, "fine");
+        assert_eq!(video.rejected, [ruled_out("hd", 720, 1080)]);
+        assert_eq!(dag.nodes[0].rejected, [], "a prompt asks for no Endpoint");
         assert_eq!(
-            dag.nodes[1].endpoint.as_ref().map(|e| &e.id),
-            Some(&EndpointId("b".into()))
+            refused,
+            [CompileError::NoEligibleEndpoint {
+                node: NodeId(2),
+                capability: T2V,
+                rejected: vec![ruled_out("fine", 1080, 2160), ruled_out("hd", 720, 2160)],
+            }]
         );
         assert_eq!(
-            errors,
-            [CompileError::AmbiguousRouting {
-                node: video,
-                capability: T2V,
-                endpoints: vec![EndpointId("a".into()), EndpointId("b".into())],
-            }]
+            refused[0].to_string(),
+            "every Endpoint that offers text_to_video is ruled out for Node 2: \
+             fine: it doesn't offer 2160p, only 1080p; hd: it doesn't offer 2160p, only 720p"
         );
     }
 
@@ -2071,7 +2183,7 @@ mod tests {
             Revision(3),
             &registry(),
             &[],
-            &RoutingPolicy::default(),
+            &circumstances(),
         );
 
         assert_eq!(

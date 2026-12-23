@@ -67,6 +67,9 @@ pub const EST_COST_USD: f32 = 0.01;
 const PRICED_ON: Date = Date::new(2026, 12, 23).expect("a day in December");
 /// A fixed quality.
 pub const QUALITY: f32 = 0.5;
+/// That of its metered Endpoints, which are better as well as dearer, so
+/// that Routing has something to weigh.
+pub const METERED_QUALITY: f32 = 0.9;
 /// A prompt containing this makes the Job end `Failed`, with no kind.
 pub const FAIL_MARKER: &str = "[test-provider:fail]";
 /// A prompt containing this makes the submission's answer get lost.
@@ -473,6 +476,7 @@ fn metered() -> [EndpointDescriptor; 3] {
                 durations: Durations::OneOf([1, 2, 4].map(Rational::whole).into()),
                 ..Limits::default()
             },
+            quality: METERED_QUALITY,
             ..endpoint(METERED_TEXT_TO_VIDEO_ENDPOINT, Capability::TextToVideo)
         },
         EndpointDescriptor {
@@ -482,6 +486,7 @@ fn metered() -> [EndpointDescriptor; 3] {
                 resolutions,
                 ..Limits::default()
             },
+            quality: METERED_QUALITY,
             ..endpoint(METERED_TEXT_TO_IMAGE_ENDPOINT, Capability::TextToImage)
         },
         EndpointDescriptor {
@@ -496,6 +501,7 @@ fn metered() -> [EndpointDescriptor; 3] {
                 inputs: vec![MediaKind::Image],
                 ..Limits::default()
             },
+            quality: METERED_QUALITY,
             ..endpoint(METERED_IMAGE_TO_VIDEO_ENDPOINT, Capability::ImageToVideo)
         },
     ]

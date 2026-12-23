@@ -22,6 +22,7 @@ use crate::playback::{PlaybackSource, PlaybackStopReason};
 use crate::preview::FrameStreamId;
 use crate::providers::{Capability, EndpointDescriptor, EndpointId};
 use crate::reuse::Reuse;
+use crate::routing::{Rejection, RoutingPolicy};
 use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
@@ -84,6 +85,12 @@ pub enum Command {
     SetScript {
         project: ProjectId,
         script: String,
+    },
+    /// Replaces the project's Routing Policy as a whole. The next compile
+    /// goes by it. Existing Takes stay, and nothing becomes Stale.
+    SetRoutingPolicy {
+        project: ProjectId,
+        policy: RoutingPolicy,
     },
     /// Creates an empty Scene at `index` among the Scenes, or after the last.
     CreateScene {
@@ -303,9 +310,9 @@ pub enum Command {
         project: ProjectId,
     },
     /// Compiles a Shot's Node Graph into the Execution DAG a Run would
-    /// execute: each Node's routed Endpoint and cost, and the full cost. With
-    /// it comes what is cached or in flight, and so what a Run would newly
-    /// cost. Runs nothing.
+    /// execute: each Node's routed Endpoint and cost, the Endpoints that were
+    /// ruled out for it and why, and the full cost. With it comes what is
+    /// cached or in flight, and so what a Run would newly cost. Runs nothing.
     Compile {
         project: ProjectId,
         shot: ShotId,
@@ -320,10 +327,17 @@ pub enum Command {
     /// the engine, not a project, so it takes no project and no revision.
     ListNodeTypes,
     /// Every registered Endpoint that serves `capability`, in registration
-    /// order: the ones a Node asking for it may be pinned to. It is about the
-    /// engine, not a project, so it takes no project and no revision.
+    /// order: the ones a Node asking for it may be pinned to.
+    ///
+    /// Given a `project`, it also says which of them the project's Routing
+    /// Policy rules out for a Node that asks for nothing beyond the primary
+    /// Format. What a Node asks for besides, such as a length, may rule out
+    /// more: `compile` says so. Without one it is about the engine alone, and
+    /// takes no revision.
     ListEndpoints {
         capability: Capability,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<ProjectId>,
     },
 
     // Work commands: they start async work and return its id.
@@ -520,6 +534,11 @@ pub enum Reply {
     /// The Endpoints that serve a Capability, in registration order.
     Endpoints {
         endpoints: Vec<EndpointDescriptor>,
+        /// Those of them that are ruled out in the project asked about, each
+        /// with why, by id. The others are eligible. Absent if no project was
+        /// asked about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rejected: Option<Vec<Rejection>>,
     },
     /// A Shot's Takes, oldest first.
     Takes {
@@ -798,6 +817,7 @@ pub enum ExportOutcome {
 #[serde(rename_all = "snake_case")]
 pub enum Mutation {
     SetScript,
+    SetRoutingPolicy,
     CreateScene,
     RenameScene,
     ReorderScene,

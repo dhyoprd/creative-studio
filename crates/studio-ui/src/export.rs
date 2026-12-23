@@ -578,6 +578,7 @@ mod tests {
                     }],
                 }],
             },
+            routing_policy: Default::default(),
         }
     }
 

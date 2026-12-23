@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::str::FromStr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,33 @@ impl Date {
             return None;
         }
         Some(Date { year, month, day })
+    }
+
+    /// The day `time` is in, in UTC. A time before 1970 is its first day.
+    pub fn of(time: SystemTime) -> Date {
+        let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+        // Counted from 1 March of the year 0, so that a leap day ends its
+        // year and every 400 years, an era, are the same 146,097 days long.
+        let days = since.as_secs() / (24 * 60 * 60) + 719_468;
+        let (era, day) = (days / 146_097, days % 146_097);
+        let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+        let day = day - (365 * year + year / 4 - year / 100);
+        // Months from March take 153 days for every five.
+        let month = (5 * day + 2) / 153;
+        let day = day - (153 * month + 2) / 5 + 1;
+        let (month, next) = match month {
+            0..=9 => (month + 3, 0),
+            _ => (month - 9, 1),
+        };
+        u16::try_from(400 * era + year + next)
+            .ok()
+            // Both are in their month's range.
+            .and_then(|year| Date::new(year, month as u8, day as u8))
+            .unwrap_or(Date {
+                year: 9999,
+                month: 12,
+                day: 31,
+            })
     }
 
     pub const fn year(self) -> u16 {
@@ -103,6 +131,8 @@ impl From<Date> for RawDate {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
@@ -120,6 +150,28 @@ mod tests {
             (checked.year(), checked.month(), checked.day()),
             (2026, 12, 23)
         );
+    }
+
+    #[test]
+    fn a_time_is_on_its_day_in_utc() {
+        let on = |secs: u64| Date::of(UNIX_EPOCH + Duration::from_secs(secs)).to_string();
+        // From `date -u -r <secs> +%F`.
+        for (secs, day) in [
+            (0, "1970-01-01"),
+            (86_399, "1970-01-01"),
+            (86_400, "1970-01-02"),
+            (951_782_400, "2000-02-29"),
+            (951_868_800, "2000-03-01"),
+            (1_798_761_599, "2026-12-31"),
+            (1_798_761_600, "2027-01-01"),
+            (1_835_395_200, "2028-02-29"),
+            (4_107_542_400, "2100-03-01"),
+        ] {
+            assert_eq!(on(secs), day);
+        }
+        assert_eq!(on(u64::from(u32::MAX) * 1_000), "9999-12-31");
+        let before = UNIX_EPOCH - Duration::from_secs(1);
+        assert_eq!(Date::of(before).to_string(), "1970-01-01");
     }
 
     #[test]
