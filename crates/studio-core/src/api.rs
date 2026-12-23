@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::acceptance::RunAcceptance;
 use crate::asset::AssetId;
 use crate::compile::ExecutionDag;
 use crate::error::Error;
@@ -354,6 +355,12 @@ pub enum Command {
     /// Compiles the Shot's Node Graph as of now and Runs it. Its events
     /// follow, from `run_started` to `run_finished`; a Run that completes
     /// the Output Nodes yields a Take, which becomes the selected Take.
+    ///
+    /// A Run that would spend above the project's confirm threshold, send the
+    /// user's media to an Endpoint for the first time or repeat a Job whose
+    /// fate is unknown is refused with `acceptance_required`, which lists all
+    /// it needs, and submits nothing. What is cached or already being made
+    /// needs nothing.
     Run {
         project: ProjectId,
         shot: ShotId,
@@ -362,6 +369,10 @@ pub enum Command {
         /// Output Node.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         targets: Option<Vec<NodeId>>,
+        /// What the user agreed to, for a Run that was refused or to state
+        /// the most it may cost without being asked first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acceptance: Option<RunAcceptance>,
     },
     /// Cancels a Run in progress, cooperatively: it starts nothing more and
     /// finishes as cancelled at once, without a Take. The Jobs it was waiting

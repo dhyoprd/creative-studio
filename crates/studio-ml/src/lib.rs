@@ -71,6 +71,9 @@ pub struct TestProviderConfig {
     /// Capability, which have prices and limits like a vendor's. Routing then
     /// finds two of each.
     pub metered: bool,
+    /// Whether its Endpoints say that they aren't on this machine, as a cloud
+    /// Provider's do. Nothing leaves it all the same.
+    pub cloud: bool,
 }
 
 /// What tells a good key of each of [`keyed_providers`] from a bad one.

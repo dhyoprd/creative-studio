@@ -580,6 +580,11 @@ impl Workspace {
                     );
                 format!("{what} was refused: Clip {clip} on the Timeline uses {name}.")
             }
+            // Until a dialog can ask, the user is told what it would ask.
+            Error::AcceptanceRequired { .. } => format!(
+                "{what} was not started and nothing was spent: {error}. \
+                 This window can't ask for that yet."
+            ),
             error => format!("{what} failed: {error}."),
         }
     }
@@ -674,6 +679,7 @@ impl Workspace {
             project,
             shot,
             targets,
+            acceptance: None,
         };
         self.client.send(Request::new(command));
     }

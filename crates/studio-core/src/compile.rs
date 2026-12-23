@@ -147,6 +147,16 @@ pub struct DagNode {
     /// What its Job costs, for a Node that asks for a Capability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<Estimate>,
+    /// Whether it works from the user's media: images, video or audio they
+    /// imported, or that was made from such. If its Endpoint isn't on this
+    /// machine, running it sends that there. Text isn't media, whatever it
+    /// was made from.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes_user_media: bool,
+    /// Whether what it makes derives from the user's media, over however many
+    /// Nodes and Takes, text between them included.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub makes_user_media: bool,
     /// What the user should know before it runs. None of it stops a Run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<CompileWarning>,
@@ -446,6 +456,7 @@ pub fn compile(
             circumstances,
         },
         made: BTreeMap::new(),
+        user_media: BTreeSet::new(),
         errors: Vec::new(),
     };
     let mut nodes: Vec<DagNode> = order
@@ -490,6 +501,8 @@ struct Compiler<'a> {
     /// what its Endpoint will be asked for. Any other Node may change what
     /// it is given, so nothing is known of what it makes.
     made: BTreeMap<NodeId, Extent>,
+    /// The Nodes so far whose outputs derive from the user's media.
+    user_media: BTreeSet<NodeId>,
     errors: Vec<CompileError>,
 }
 
@@ -513,6 +526,17 @@ impl Compiler<'_> {
         let inputs = self.inputs(node, node_type);
         if let Some(source) = node_type.source_param().and_then(|p| assets.get(p)) {
             self.made.insert(node.id, Extent::of(&source.spec));
+        }
+        let names_user_media = self.names_user_media(&params);
+        let derived = |input: &&DagInput| self.user_media.contains(&input.from.node);
+        let is_media = |input: &DagInput| {
+            let port = node_type.input(&input.port);
+            port.is_some_and(PortType::is_media)
+        };
+        let takes_user_media = names_user_media || inputs.iter().filter(derived).any(is_media);
+        let makes_user_media = names_user_media || inputs.iter().any(|input| derived(&input));
+        if makes_user_media {
+            self.user_media.insert(node.id);
         }
         let (mut endpoint, mut cost) = (None, None);
         let (mut warnings, mut rejected) = (Vec::new(), Vec::new());
@@ -541,6 +565,8 @@ impl Compiler<'_> {
             seed: node.seed,
             endpoint,
             cost,
+            takes_user_media,
+            makes_user_media,
             warnings,
             rejected,
             inputs,
@@ -673,6 +699,15 @@ impl Compiler<'_> {
             inputs: media.iter().filter_map(|(port, _)| kind(*port)).collect(),
             source,
         }
+    }
+
+    /// Whether an Asset param names an Asset that is the user's media.
+    fn names_user_media(&self, params: &BTreeMap<String, ParamValue>) -> bool {
+        let assets = &self.project.assets;
+        params.values().any(|value| {
+            matches!(value, ParamValue::Asset(named)
+                if assets.iter().any(|asset| asset.id == *named && asset.user_media))
+        })
     }
 
     /// The media of each Asset param.
@@ -1299,6 +1334,8 @@ mod tests {
             seed: 7,
             endpoint: Some(endpoint("test/text-to-video", &[T2V])),
             cost: None,
+            takes_user_media: false,
+            makes_user_media: false,
             warnings: Vec::new(),
             rejected: Vec::new(),
             inputs: vec![
@@ -1451,6 +1488,7 @@ mod tests {
                 height: 2,
                 codec: "png".to_owned(),
             }),
+            user_media: true,
         });
         compile(
             &project,
@@ -1474,6 +1512,104 @@ mod tests {
         assert_eq!(source_key(2, b"one"), key);
     }
 
+    /// Which Nodes take and which make the user's media, in a graph where an
+    /// Asset that is `imported`, or else came of prompts alone, is animated,
+    /// and what that makes is tinted beside a prompt's still.
+    fn users_media(imported: bool) -> Vec<(NodeId, bool, bool)> {
+        let mut graph = Graph::default();
+        let source = graph.add("source");
+        graph.set(source, "asset", ParamValue::Asset(AssetId(1)));
+        let animated = graph.add("animate");
+        graph.connect(source, "media", animated, "first_image");
+        let tinted = graph.add("tint");
+        graph.connect(animated, "video", tinted, "frames");
+        let restyled = graph.add("restyle");
+        graph.connect(tinted, "video", restyled, "video");
+        let prompt = graph.add("prompt");
+        let still = graph.add("text_to_image");
+        graph.connect(prompt, "text", still, "prompt");
+        let mut project = project(graph);
+        project.assets = a_still_and_a_video();
+        project.assets[0].user_media = imported;
+        let endpoints = [
+            endpoint("still", &[Capability::TextToImage]),
+            endpoint("restyle", &[Capability::ImageToVideo]),
+        ];
+        let dag = compile(
+            &project,
+            SHOT,
+            Revision(3),
+            &registry(),
+            &endpoints,
+            &circumstances(),
+        );
+        let nodes = dag.unwrap().nodes.into_iter();
+        nodes
+            .map(|node| (node.id, node.takes_user_media, node.makes_user_media))
+            .collect()
+    }
+
+    #[test]
+    fn what_derives_from_an_import_is_the_users_media_over_any_number_of_nodes() {
+        let [source, animated, tinted, restyled, prompt, still] = [1, 2, 3, 4, 5, 6].map(NodeId);
+
+        assert_eq!(
+            users_media(true),
+            [
+                (source, true, true),
+                (animated, true, true),
+                (tinted, true, true),
+                (restyled, true, true),
+                (prompt, false, false),
+                (still, false, false),
+            ]
+        );
+        let any = |(_, takes, makes): &(NodeId, bool, bool)| *takes || *makes;
+        assert!(!users_media(false).iter().any(any), "made from a prompt");
+    }
+
+    /// Text isn't media, so a Node that takes only text isn't sent any, but
+    /// what it makes still derives from the import the text describes.
+    #[test]
+    fn text_made_from_an_import_is_not_media_but_what_is_made_from_it_is_derived() {
+        let mut graph = Graph::default();
+        let source = graph.add("source");
+        graph.set(source, "asset", ParamValue::Asset(AssetId(1)));
+        let heard = graph.add("listen");
+        graph.connect(source, "media", heard, "sound");
+        let still = graph.add("text_to_image");
+        graph.connect(heard, "text", still, "prompt");
+        let animated = graph.add("animate");
+        graph.connect(still, "image", animated, "first_image");
+        let mut project = project(graph);
+        project.assets.push(Asset {
+            id: AssetId(1),
+            name: "song.opus".to_owned(),
+            blob: BlobHash::of(b"song"),
+            spec: MediaSpec::Audio(AudioSpec {
+                codec: "opus".to_owned(),
+                sample_rate: 48_000,
+                channels: 2,
+                duration: Rational::whole(1),
+            }),
+            user_media: true,
+        });
+        let dag = compile(
+            &project,
+            SHOT,
+            Revision(3),
+            &registry(),
+            &[endpoint("still", &[Capability::TextToImage])],
+            &circumstances(),
+        );
+
+        let node = |id| dag.as_ref().unwrap().nodes.iter().find(|n| n.id == id);
+        let of = |id| node(id).map(|n| (n.takes_user_media, n.makes_user_media));
+        assert_eq!(of(heard), Some((true, true)));
+        assert_eq!(of(still), Some((false, true)));
+        assert_eq!(of(animated), Some((true, true)));
+    }
+
     /// Compiles an Asset source naming an Asset of `spec`, feeding the input
     /// `input` of a Node of type `to`.
     fn compile_source(spec: MediaSpec, to: &str, input: &str) -> Result<ExecutionDag, Error> {
@@ -1488,6 +1624,7 @@ mod tests {
             name: "imported".to_owned(),
             blob: BlobHash::of(b"imported"),
             spec,
+            user_media: true,
         });
         compile(
             &project,
@@ -1565,6 +1702,7 @@ mod tests {
                 name: name.to_owned(),
                 blob: BlobHash::of(name.as_bytes()),
                 spec,
+                user_media: true,
             })
             .collect()
     }

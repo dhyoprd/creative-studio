@@ -193,6 +193,7 @@ pub fn use_with_keys(studio: &mut dyn Studio, vendors: &Loopback, bundles: &Path
             project,
             shot,
             targets: None,
+            acceptance: None,
         },
     ] {
         tell(studio, command).unwrap();

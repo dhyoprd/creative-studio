@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::acceptance::Clearance;
 use crate::api::{Event, NodeOutcome, RunOutcome};
 use crate::blobs::BlobStore;
 use crate::cache::{NodeCache, Tier};
@@ -39,7 +40,7 @@ use crate::preview::PreviewSink;
 use crate::reuse::{Reuse, Standing};
 use crate::services::Services;
 use crate::storyboard::ShotId;
-use crate::writer::WriterClient;
+use crate::writer::{ShotLedger, WriterClient};
 
 /// A Run's id, unique within the engine session.
 #[derive(
@@ -79,6 +80,8 @@ pub(crate) struct TakeMedia {
     pub(crate) node: NodeId,
     pub(crate) key: CacheKey,
     pub(crate) media: MediaRef,
+    /// Whether it derives from the user's media.
+    pub(crate) user_media: bool,
 }
 
 /// The engine's Run machinery: its worker pools and Job layer.
@@ -111,11 +114,13 @@ impl Runner {
     }
 
     /// Starts a Run of `plan`, a Shot of `project`, whose writer is `writer`.
-    /// The Run happens on other threads, from `run_started` on.
+    /// The Run happens on other threads, from `run_started` on, and submits
+    /// only what its `clearance` covers.
     pub(crate) fn start(
         self: &Arc<Self>,
         project: ProjectId,
         plan: RunPlan,
+        clearance: Clearance,
         writer: WriterClient,
         events: EventBus,
     ) -> std::io::Result<RunId> {
@@ -123,6 +128,10 @@ impl Runner {
         let RunPlan { dag, yields_take } = plan;
         let home = self.job_project(project, Some(dag.shot), &writer);
         let cache = home.cache.clone();
+        let ledger = ShotLedger {
+            writer: writer.clone(),
+            shot: dag.shot,
+        };
         let env = Arc::new(NodeEnv {
             jobs: self.jobs.clone(),
             home: JobHome {
@@ -132,6 +141,7 @@ impl Runner {
             reader: self.services.media_reader.clone(),
             writer: self.services.media_writer.clone(),
             previews: self.services.previews.clone(),
+            clearance: Some((clearance, ledger)),
         });
         let index = dag
             .nodes
@@ -342,16 +352,33 @@ pub(crate) struct NodeEnv {
     reader: Arc<dyn MediaReader>,
     writer: Arc<dyn MediaWriter>,
     previews: Arc<dyn PreviewSink>,
+    /// What the Run was let start on, and the ledger to hold it against. The
+    /// harness has neither, and submits whatever it is given.
+    clearance: Option<(Clearance, ShotLedger)>,
 }
 
 impl NodeEnv {
+    /// Whether the Run may submit a Job for `node` now, or why not.
+    fn may_submit(&self, node: &DagNode) -> Result<(), ExecError> {
+        let Some((clearance, ledger)) = &self.clearance else {
+            return Ok(());
+        };
+        clearance.check(node, ledger).map_err(|need| {
+            ExecError::failed(format!(
+                "its Job was not submitted, because this has changed since the Run started: \
+                 {need}. Run it again to agree to that"
+            ))
+        })
+    }
+
     /// Runs a Job for one Node, telling `supervisor` as it goes.
     pub(crate) fn run_job(
         &self,
         order: JobOrder<'_>,
         supervisor: &dyn Supervisor,
     ) -> Result<Values, ExecError> {
-        self.jobs.run(order, &self.home, supervisor)
+        let may_submit = |node: &DagNode| self.may_submit(node);
+        self.jobs.run(order, &self.home, may_submit, supervisor)
     }
 
     /// Maps the Frames of `input` into a new video, stopping once the
@@ -834,6 +861,7 @@ impl Coordinator {
                         node: node.id,
                         key: node.key,
                         media: m.clone(),
+                        user_media: node.makes_user_media,
                     }),
             );
         }
@@ -879,6 +907,7 @@ impl NodeHarness {
                 reader: services.media_reader.clone(),
                 writer: services.media_writer.clone(),
                 previews: services.previews.clone(),
+                clearance: None,
             },
         })
     }

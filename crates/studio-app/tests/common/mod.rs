@@ -95,8 +95,14 @@ impl TestRoot {
     /// Shuts the engine down and composes a new one over the same bundle and
     /// cache directories, as after an engine restart.
     pub fn restart(self) -> Self {
+        self.restart_with(|_| {})
+    }
+
+    /// [`TestRoot::restart`], with the new engine composed from the default
+    /// config as `configure` changes it.
+    pub fn restart_with(self, configure: impl FnOnce(&mut AppConfig)) -> Self {
         self.engine.shutdown();
-        Self::composed(self.bundles, self.cache, |_| {})
+        Self::composed(self.bundles, self.cache, configure)
     }
 
     /// The per-user cache directory this root composed `Services` with.
@@ -258,6 +264,7 @@ impl TestRoot {
             project,
             shot,
             targets,
+            acceptance: None,
         })? {
             Reply::RunStarted { run } => Ok(run),
             other => panic!("expected RunStarted, got {other:?}"),

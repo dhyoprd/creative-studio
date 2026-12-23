@@ -186,6 +186,9 @@ const MIGRATIONS: &[&str] = &[
     // 10: the project's RoutingPolicy in its serde form.
     r#"ALTER TABLE project ADD COLUMN routing_policy TEXT NOT NULL DEFAULT
         '{"preset":"balanced","reach":"any","commercial_only":false,"confirm_threshold":"1.00"}';"#,
+    // 11: whether each Asset is the user's media: imported, or made from what
+    // is. Nobody recorded that of a Take's Assets before, so all count as it.
+    "ALTER TABLE asset ADD COLUMN user_media INTEGER NOT NULL DEFAULT 1;",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -458,7 +461,7 @@ impl Bundle {
     fn load_assets(&self) -> Result<Vec<Asset>, Error> {
         let mut statement = self
             .conn
-            .prepare("SELECT id, name, blob, spec FROM asset ORDER BY id")
+            .prepare("SELECT id, name, blob, spec, user_media FROM asset ORDER BY id")
             .map_err(Error::storage)?;
         let rows = statement
             .query_map([], |row| {
@@ -467,12 +470,13 @@ impl Bundle {
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
+                    row.get::<_, bool>(4)?,
                 ))
             })
             .map_err(Error::storage)?;
         let mut assets = Vec::new();
         for row in rows {
-            let (id, name, blob, spec) =
+            let (id, name, blob, spec, user_media) =
                 row.map_err(|error| self.reading("damaged Asset rows", error))?;
             let blob = BlobHash::from_hex(&blob).ok_or_else(|| {
                 self.damaged(format!("Asset {id} names an invalid blob {blob:?}"))
@@ -488,6 +492,7 @@ impl Bundle {
                 name,
                 blob,
                 spec,
+                user_media,
             });
         }
         Ok(assets)
@@ -772,7 +777,7 @@ impl Bundle {
             .execute(
                 "UPDATE job SET state = ?2, handle = coalesce(?3, handle), submitted_at = ?4,
                                 finished_at = ?5, error = ?6, cancel_requested_at = ?7,
-                                dismissed = ?8
+                                dismissed = ?8, actual_cost = ?9
                  WHERE id = ?1",
                 params![
                     stored(id.0)?,
@@ -786,6 +791,10 @@ impl Bundle {
                         .map(|t| stored(t.0))
                         .transpose()?,
                     record.dismissed,
+                    record
+                        .actual_cost_usd
+                        .map(|usd| stored(usd.as_nanos()))
+                        .transpose()?,
                 ],
             )
             .map_err(Error::storage)?;
@@ -811,6 +820,41 @@ impl Bundle {
                 record,
             })
         })
+    }
+
+    /// The Jobs in the ledger that a Job for `node` of `shot`, making what
+    /// `key` names, would repeat without anybody knowing their fate, oldest
+    /// first: those `unknown` and not dismissed that made the same or were
+    /// for the same Node, whatever it asked for then. Once a later Job of the
+    /// same key or Node has succeeded, the user has gone past them.
+    pub(crate) fn unknown_jobs(
+        &self,
+        shot: ShotId,
+        node: NodeId,
+        key: &CacheKey,
+    ) -> Result<Vec<JobRecordId>, Error> {
+        let mut statement = self
+            .conn
+            .prepare_cached(
+                "SELECT id FROM job AS old
+                 WHERE state = ?4 AND dismissed = 0 AND (
+                    (cache_key = ?1 AND NOT EXISTS (
+                        SELECT 1 FROM job WHERE cache_key = ?1 AND id > old.id AND state = ?5))
+                    OR (shot = ?2 AND node = ?3 AND NOT EXISTS (
+                        SELECT 1 FROM job
+                        WHERE shot = ?2 AND node = ?3 AND id > old.id AND state = ?5)))
+                 ORDER BY id",
+            )
+            .map_err(Error::storage)?;
+        let of = params![
+            key.0.to_hex(),
+            stored(shot.0)?,
+            stored(node.0)?,
+            word(JobState::Unknown)?,
+            word(JobState::Succeeded)?,
+        ];
+        let jobs = statement.query_map(of, |row| unsigned(row, 0).map(JobRecordId));
+        jobs.and_then(Iterator::collect).map_err(Error::storage)
     }
 
     /// The Job `id`, or [`Error::JobNotFound`].
@@ -973,7 +1017,10 @@ impl Bundle {
         }
         {
             let mut asset_row = tx
-                .prepare("INSERT INTO asset (id, name, blob, spec) VALUES (?1, ?2, ?3, ?4)")
+                .prepare(
+                    "INSERT INTO asset (id, name, blob, spec, user_media)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )
                 .map_err(Error::storage)?;
             for asset in &project.assets {
                 let spec = serde_json::to_string(&asset.spec).map_err(|error| Error::Internal {
@@ -985,6 +1032,7 @@ impl Bundle {
                         asset.name,
                         asset.blob.to_hex(),
                         spec,
+                        asset.user_media,
                     ])
                     .map_err(Error::storage)?;
             }
@@ -1366,6 +1414,95 @@ mod tests {
             },
             ports: vec![PortDecl::new("video", PortType::Video)],
         }
+    }
+
+    /// Records a Job for Node `node` of Shot 1 that makes `makes`, and ends it
+    /// as `end`.
+    fn a_job(bundle: &mut Bundle, node: u64, makes: &str, end: JobEnd) -> JobRecordId {
+        let job = NewJob {
+            node: Some(NodeId(node)),
+            key: CacheKey(BlobHash::of(makes.as_bytes())),
+            ..a_new_job()
+        };
+        let id = bundle.record_job(&job, Timestamp(5)).unwrap().id;
+        let handle = JobHandle::new(JobId(format!("job-{id}")), ());
+        for change in [JobChange::Submitted(handle), JobChange::Ended(end)] {
+            bundle.change_job(id, &change, Timestamp(6)).unwrap();
+        }
+        id
+    }
+
+    #[test]
+    fn a_job_of_unknown_fate_is_repeated_by_its_node_and_by_the_same_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_6_bundle(&path);
+        let (mut bundle, _, _) = Bundle::open(&path).unwrap();
+        let unknown = || JobEnd::Unknown(JobFailure::other("lost"));
+        let failed = || JobEnd::Failed(JobFailure::other("no"));
+        let repeats = |bundle: &Bundle, shot, node, makes: &str| {
+            let key = CacheKey(BlobHash::of(makes.as_bytes()));
+            bundle
+                .unknown_jobs(ShotId(shot), NodeId(node), &key)
+                .unwrap()
+        };
+
+        a_job(&mut bundle, 2, "dusk", failed());
+        let lost = a_job(&mut bundle, 2, "dusk", unknown());
+
+        assert_eq!(repeats(&bundle, 1, 2, "dusk"), [lost]);
+        assert_eq!(repeats(&bundle, 1, 2, "dawn"), [lost], "the same Node");
+        assert_eq!(repeats(&bundle, 9, 9, "dusk"), [lost], "the same request");
+        assert_eq!(repeats(&bundle, 1, 9, "dawn"), []);
+        assert_eq!(repeats(&bundle, 9, 2, "dawn"), [], "another Shot's Node");
+
+        a_job(&mut bundle, 2, "dusk", failed());
+        assert_eq!(repeats(&bundle, 1, 2, "dusk"), [lost], "still nothing made");
+        a_job(&mut bundle, 2, "dawn", JobEnd::Succeeded);
+        assert_eq!(repeats(&bundle, 1, 2, "noon"), [], "the Node has moved on");
+        assert_eq!(repeats(&bundle, 1, 2, "dusk"), [lost], "this one never was");
+        a_job(&mut bundle, 2, "dusk", JobEnd::Succeeded);
+        assert_eq!(repeats(&bundle, 1, 2, "dusk"), []);
+
+        let again = a_job(&mut bundle, 2, "dusk", unknown());
+        assert_eq!(repeats(&bundle, 1, 2, "dusk"), [again]);
+        bundle
+            .conn
+            .execute(
+                "UPDATE job SET dismissed = 1 WHERE id = ?1",
+                [stored(again.0).unwrap()],
+            )
+            .unwrap();
+        assert_eq!(repeats(&bundle, 1, 2, "dusk"), [], "dismissed");
+    }
+
+    #[test]
+    fn an_asset_from_before_anybody_recorded_whose_it_is_counts_as_the_users() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_6_bundle(&path);
+        let blob = BlobHash::of(b"png");
+        let file = BlobStore::new(path.join(BLOBS)).path(&blob);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"png").unwrap();
+        let conn = Connection::open(path.join(DATABASE)).unwrap();
+        conn.execute(
+            r#"INSERT INTO asset (id, name, blob, spec)
+               VALUES (1, 'still.png', ?1,
+                       '{"kind":"image","width":1,"height":1,"codec":"png"}')"#,
+            [blob.to_hex()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let (mut bundle, mut state, revision) = Bundle::open(&path).unwrap();
+        assert!(state.project.assets[0].user_media);
+
+        state.project.assets[0].user_media = false;
+        bundle.save(&state, revision.next()).unwrap();
+        drop(bundle);
+        let (_, reopened, _) = Bundle::open(&path).unwrap();
+        assert!(!reopened.project.assets[0].user_media, "it is kept");
     }
 
     #[test]
