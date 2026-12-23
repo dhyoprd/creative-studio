@@ -423,6 +423,7 @@ impl Engine {
             Command::ListExports { project } => {
                 self.to_writer(project, expect, ProjectOp::ListExports)
             }
+            Command::ListJobs { project } => self.to_writer(project, expect, ProjectOp::ListJobs),
             Command::StartPlayback {
                 project,
                 source,
@@ -819,6 +820,17 @@ impl Inner {
         self.register(identity, bundle, state, revision)
     }
 
+    /// Stops what the project is doing, then its writer.
+    fn wind_up(&self, project: ProjectId, open: OpenBundle) {
+        self.playbacks
+            .stop_project(project, PlaybackStopReason::ProjectClosed);
+        let runner = lock(&self.runner).clone();
+        if let Some(runner) = runner {
+            runner.close_project(project);
+        }
+        open.writer.close();
+    }
+
     /// Returns once the writer has applied every earlier request and the
     /// bundle is closed on disk, so the bundle can be reopened at once.
     fn close(&self, project: ProjectId) -> Result<Reply, Error> {
@@ -826,9 +838,7 @@ impl Inner {
             .projects()
             .remove(&project)
             .ok_or(Error::ProjectNotOpen { project })?;
-        self.playbacks
-            .stop_project(project, PlaybackStopReason::ProjectClosed);
-        open.writer.close();
+        self.wind_up(project, open);
         Ok(Reply::Closed { project })
     }
 
@@ -855,11 +865,20 @@ impl Inner {
     ) -> Result<Reply, Error> {
         let id = ProjectId(self.next_project.fetch_add(1, Ordering::Relaxed));
         let path = bundle.path().to_owned();
+        let unfinished = bundle.unfinished_jobs()?;
         let media = self.services.media_reader.clone();
         let writer = WriterHandle::spawn(id, bundle, state, revision, self.events.clone(), media)
             .map_err(|error| Error::Internal {
             message: format!("cannot start the project's writer: {error}"),
         })?;
+        if !unfinished.is_empty() {
+            // Before the project is known, so that no Run misses a Job.
+            match self.runner() {
+                Ok(runner) => runner.resume(id, &writer.client(), unfinished),
+                // Without one nothing can Run either.
+                Err(error) => tracing::warn!(%error, "cannot pick up the project's Jobs"),
+            }
+        }
         self.projects().insert(
             id,
             OpenBundle {
@@ -878,9 +897,7 @@ impl Inner {
     fn close_all(&self) {
         let open = std::mem::take(&mut *self.projects());
         for (project, open) in open {
-            self.playbacks
-                .stop_project(project, PlaybackStopReason::ProjectClosed);
-            open.writer.close();
+            self.wind_up(project, open);
         }
     }
 }

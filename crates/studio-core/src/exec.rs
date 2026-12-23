@@ -4,6 +4,7 @@
 //! core's Job layer.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use schemars::JsonSchema;
@@ -12,8 +13,11 @@ use serde::{Deserialize, Serialize};
 use crate::blobs::BlobHash;
 use crate::compile::DagNode;
 use crate::graph::ParamValue;
+use crate::job_layer::JobOrder;
 use crate::jobs::{FailureKind, JobId, JobPhase, JobRequest};
+use crate::live_jobs::LiveJob;
 use crate::media::{Frame, FrameRequest, MediaKind, MediaSpec};
+use crate::node_types::{PortDecl, PortType};
 use crate::preview::FrameStreamId;
 use crate::run::{NodeEnv, RunId};
 use crate::time::Rational;
@@ -55,6 +59,18 @@ impl Value {
             Value::Media(media) => Some(media),
             Value::Text(_) => None,
         }
+    }
+
+    /// Whether this is what a port of type `ty` carries.
+    pub(crate) fn fits(&self, ty: PortType) -> bool {
+        let Value::Media(media) = self else {
+            return ty == PortType::Text;
+        };
+        ty.accepts(match media.spec.kind() {
+            MediaKind::Video => PortType::Video,
+            MediaKind::Image => PortType::Image,
+            MediaKind::Audio => PortType::Audio,
+        })
     }
 }
 
@@ -102,8 +118,8 @@ pub(crate) trait Supervisor: Sync {
     /// Whether nobody wants the result any more, so the executor should stop.
     fn is_cancelled(&self) -> bool;
 
-    /// Asked before a Job is submitted: `false` refuses it, as nobody would
-    /// want what it cost.
+    /// Asked before each attempt to submit a Job: `false` refuses it, as
+    /// nobody would want what it cost.
     fn commit_to_job(&self) -> bool {
         !self.is_cancelled()
     }
@@ -132,6 +148,11 @@ pub struct ExecCtx<'a> {
     pub run: RunId,
     /// The Node as compiled: its resolved params, seed, routed Endpoint and key.
     pub node: &'a DagNode,
+    /// The output ports of the Node's type.
+    pub(crate) outputs: &'a [PortDecl],
+    /// The Job that was already making the Node's outputs when its execution
+    /// began, such as one resumed after a restart.
+    pub(crate) live: Option<Arc<LiveJob>>,
     pub(crate) env: &'a NodeEnv,
     pub(crate) supervisor: &'a dyn Supervisor,
 }
@@ -171,16 +192,36 @@ impl ExecCtx<'_> {
     }
 
     /// Submits `request` to the Node's routed Endpoint and blocks this
-    /// worker until the Job is terminal (ADR-0019). Its media comes back
-    /// already ingested byte-exact into the project's bundle.
-    pub fn submit_job(&self, request: JobRequest) -> Result<Vec<Value>, ExecError> {
+    /// worker until the Job is over (ADR-0019). What the Job makes is the
+    /// Node's outputs, on the output ports named in `ports`, in order: it is
+    /// cached as that even if the engine stops before this returns and
+    /// another picks the Job up. Its media comes back already ingested
+    /// byte-exact into the project's bundle. If a Job is already making
+    /// these outputs, this waits for that one and submits nothing.
+    pub fn submit_job(&self, request: JobRequest, ports: &[String]) -> Result<Values, ExecError> {
         let endpoint = self.node.endpoint.as_ref().ok_or_else(|| {
             ExecError::failed(format!(
                 "Node {} has no routed Endpoint to submit a Job to",
                 self.node.id
             ))
         })?;
-        self.env.run_job(endpoint, request, self.supervisor)
+        let port = |name: &String| {
+            let declared = self.outputs.iter().find(|port| port.name == *name);
+            declared.cloned().ok_or_else(|| {
+                ExecError::failed(format!(
+                    "the Node type {} has no output port {name:?}",
+                    self.node.node_type
+                ))
+            })
+        };
+        let order = JobOrder {
+            node: self.node,
+            endpoint,
+            request,
+            ports: ports.iter().map(port).collect::<Result<_, _>>()?,
+            live: self.live.clone(),
+        };
+        self.env.run_job(order, self.supervisor)
     }
 }
 
@@ -212,14 +253,57 @@ where
 {
     fn execute(&self, ctx: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError> {
         let request = (self.request)(ctx, inputs)?;
-        let made = ctx.submit_job(request)?;
-        if made.len() < self.outputs.len() {
-            return Err(ExecError::failed(format!(
-                "the Job made {} outputs, but the Node has {} output ports",
-                made.len(),
-                self.outputs.len()
-            )));
-        }
-        Ok(self.outputs.iter().cloned().zip(made).collect())
+        ctx.submit_job(request, &self.outputs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::{AudioSpec, ImageSpec, VideoSpec};
+
+    /// What a Job made is known, so unlike an Asset source not yet set, it
+    /// fits only the ports that take its kind.
+    #[test]
+    fn a_value_fits_the_ports_that_take_its_kind() {
+        let still = MediaSpec::Image(ImageSpec {
+            width: 2,
+            height: 2,
+            codec: "png".to_owned(),
+        });
+        let video = MediaSpec::Video(VideoSpec {
+            width: 2,
+            height: 2,
+            codec: "ffv1".to_owned(),
+            frame_rate: Rational::whole(24),
+            frames: 24,
+            duration: Rational::whole(1),
+        });
+        let audio = MediaSpec::Audio(AudioSpec {
+            codec: "opus".to_owned(),
+            sample_rate: 48_000,
+            channels: 2,
+            duration: Rational::whole(1),
+        });
+        let media = |spec| {
+            let blob = BlobHash::of(b"made");
+            Value::Media(MediaRef { blob, spec })
+        };
+        let fitted = |value: Value| {
+            let ports = [
+                PortType::Text,
+                PortType::Image,
+                PortType::Video,
+                PortType::Audio,
+                PortType::Frames,
+            ];
+            ports.map(|port| value.fits(port))
+        };
+
+        let text = Value::Text("made".to_owned());
+        assert_eq!(fitted(text), [true, false, false, false, false]);
+        assert_eq!(fitted(media(still)), [false, true, false, false, true]);
+        assert_eq!(fitted(media(video)), [false, false, true, false, true]);
+        assert_eq!(fitted(media(audio)), [false, false, false, true, false]);
     }
 }

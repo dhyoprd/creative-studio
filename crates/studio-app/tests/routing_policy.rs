@@ -14,8 +14,9 @@ use common::shot::{Shot, submitted, yielded};
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Event, Mutation, Reply, Request};
 use studio_core::{
-    Capability, CompileError, EditRate, EndpointId, Error, ExecutionDag, Format, NodeTypeId,
-    PortRef, Reach, Rejection, RejectionReason, Reuse, RoutingPolicy, RoutingPreset, Usd,
+    Capability, CompileError, EditRate, EndpointId, Error, Estimate, ExecutionDag, Format,
+    LimitUnmet, NodeTypeId, ParamValue, PortRef, Rational, Reach, Rejection, RejectionReason,
+    Resolution, ResolutionChoice, Reuse, RoutingPolicy, RoutingPreset, Usd,
 };
 use studio_ml::test_provider;
 
@@ -132,7 +133,7 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
     let over_cap = Rejection {
         endpoint: EndpointId(test_provider::TEXT_TO_IMAGE_ENDPOINT.to_owned()),
         reason: RejectionReason::OverJobCap {
-            estimate: studio_core::Estimate::exactly("0.01".parse().unwrap()),
+            estimate: Estimate::exactly("0.01".parse().unwrap()),
             cap: "0.005".parse().unwrap(),
         },
     };
@@ -233,6 +234,99 @@ fn a_preset_changes_the_choice_and_leaves_the_takes_and_undo_restores_it() {
     let (_, events) = shot.run_to_end();
     assert_eq!(submitted(&events), []);
     assert_eq!(yielded(&events), take);
+}
+
+/// Filters and presets hold for a still and for the video made from it as
+/// they do for text to video.
+#[test]
+fn stills_and_animations_are_routed_by_the_policy_too() {
+    let root = TestRoot::with_config(|config| config.providers.test_provider.metered = true);
+    let (project, _, _) = root.create("Pilot", "");
+    let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+    let resolution = |short_side| Resolution::new(short_side).unwrap();
+    let named = |short| ParamValue::Resolution(ResolutionChoice::Named(resolution(short)));
+    let second = ParamValue::Rational(Rational::whole(1));
+    let prompt = root.add_node(project, shot, "prompt", []);
+    let still = root.add_node(project, shot, "text_to_image", [("resolution", named(192))]);
+    let video = root.add_node(project, shot, "image_to_video", [("duration", second)]);
+    root.connect(project, shot, (prompt, "text"), (still, "prompt"));
+    root.connect(project, shot, (prompt, "text"), (video, "prompt"));
+    root.connect(project, shot, (still, "image"), (video, "first_image"));
+    // The still's and the video's Endpoint, each with what was ruled out.
+    let routed = |policy: RoutingPolicy| {
+        root.apply(Command::SetRoutingPolicy { project, policy })
+            .unwrap();
+        let dag = match root.send(Command::Compile { project, shot }) {
+            Ok(Reply::Compiled { dag, .. }) => dag,
+            other => panic!("expected Compiled, got {other:?}"),
+        };
+        [still, video].map(|id| {
+            let node = dag.nodes.iter().find(|node| node.id == id).unwrap();
+            let endpoint = node.endpoint.as_ref().unwrap().id.0.clone();
+            (endpoint, node.rejected.clone())
+        })
+    };
+    let favouring = |preset| RoutingPolicy {
+        preset,
+        ..RoutingPolicy::default()
+    };
+    let plain = [
+        test_provider::TEXT_TO_IMAGE_ENDPOINT,
+        test_provider::IMAGE_TO_VIDEO_ENDPOINT,
+    ];
+    let metered = [
+        test_provider::METERED_TEXT_TO_IMAGE_ENDPOINT,
+        test_provider::METERED_IMAGE_TO_VIDEO_ENDPOINT,
+    ];
+    let unfiltered = |ids: [&str; 2]| ids.map(|id| (id.to_owned(), Vec::new()));
+    let rejection = |id: &str, reason| Rejection {
+        endpoint: EndpointId(id.to_owned()),
+        reason,
+    };
+
+    let quality = favouring(RoutingPreset::Quality);
+    assert_eq!(routed(quality.clone()), unfiltered(metered));
+    assert_eq!(routed(favouring(RoutingPreset::Economy)), unfiltered(plain));
+
+    let cap: Usd = "0.10".parse().unwrap();
+    let over = |id, estimate: &str| {
+        let estimate = Estimate::exactly(estimate.parse().unwrap());
+        vec![rejection(id, RejectionReason::OverJobCap { estimate, cap })]
+    };
+    let capped = routed(RoutingPolicy {
+        per_job_cap: Some(cap),
+        ..quality.clone()
+    });
+    // 192 by 341 pixels at $2.00 a million, and 1080 by 1920 for a second at
+    // $1.50 a million.
+    assert_eq!(
+        capped,
+        [
+            (plain[0].to_owned(), over(metered[0], "0.130944")),
+            (plain[1].to_owned(), over(metered[1], "3.1104")),
+        ]
+    );
+
+    root.apply(Command::SetParam {
+        project,
+        shot,
+        node: still,
+        name: "resolution".to_owned(),
+        value: Some(named(720)),
+    })
+    .unwrap();
+    let unmet = LimitUnmet::Resolution {
+        asked: resolution(720),
+        offered: vec![resolution(96), resolution(192)],
+    };
+    let ruled_out = rejection(metered[0], RejectionReason::LimitUnmet { unmet });
+    assert_eq!(
+        routed(quality),
+        [
+            (plain[0].to_owned(), vec![ruled_out]),
+            (metered[1].to_owned(), Vec::new()),
+        ]
+    );
 }
 
 #[test]
