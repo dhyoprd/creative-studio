@@ -1,13 +1,14 @@
-//! The Node types M1 registers. Only the composition root registers Node
-//! types (ADR-0003, ADR-0018).
+//! The Node types the studio registers. Only the composition root registers
+//! Node types (ADR-0003, ADR-0018).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use studio_core::{
-    AssetId, Capability, CostClass, EDIT_RATE_PARAM, ExecCtx, ExecError, Executor,
-    FRAME_SIZE_PARAM, FrameRequest, JobNode, JobRequest, NodeRegistry, NodeTypeDescriptor,
-    NodeTypeId, NodeVersion, ParamValue, PixelFormat, PortDecl, PortType, Rational, Value, Values,
+    AssetId, Capability, CostClass, EDIT_RATE_PARAM, EditRate, ExecCtx, ExecError, Executor,
+    FRAME_SIZE_PARAM, Format, FrameRequest, JobNode, JobRequest, MediaKind, MediaRef, NodeRegistry,
+    NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PixelFormat, PortDecl, PortType,
+    Rational, Value, Values,
 };
 
 /// A text source Node: its `text` param on its `text` output.
@@ -19,16 +20,23 @@ pub const ASSET_SOURCE: &str = "asset_source";
 /// `prompt` input, `duration` seconds long, at the frame size and Edit Rate
 /// compile resolves.
 pub const TEXT_TO_VIDEO: &str = "text_to_video";
+/// A generic Job Node for `Capability::TextToImage`: a still from its
+/// `prompt` input, on its `image` output, at the frame size compile resolves.
+pub const TEXT_TO_IMAGE: &str = "text_to_image";
+/// A generic Job Node for `Capability::ImageToVideo`: video that starts on
+/// its `first_image` input and goes on as its `prompt` input says,
+/// `duration` seconds long, at the frame size and Edit Rate compile resolves.
+pub const IMAGE_TO_VIDEO: &str = "image_to_video";
 
 /// A test build's per-frame Node: the media on its `frames` input with red
 /// kept and green and blue halved, on its `video` output.
 pub const TEST_TINT: &str = "test_tint";
 
-/// The default length of a Text-to-video Node's video, in seconds.
+/// The default length of a generated video, in seconds.
 const DEFAULT_DURATION_SECONDS: i64 = 4;
 
-/// Every Node type M1 registers. Test Tint comes with the test feature, so a
-/// release build has none of it.
+/// Every Node type the studio registers. Test Tint comes with the test
+/// feature, so a release build has none of it.
 pub fn node_types() -> NodeRegistry {
     let mut registry = NodeRegistry::default();
     let mut types: Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> = vec![
@@ -37,6 +45,14 @@ pub fn node_types() -> NodeRegistry {
         (
             text_to_video(),
             Arc::new(JobNode::new(text_to_video_request, &["video"])),
+        ),
+        (
+            text_to_image(),
+            Arc::new(JobNode::new(text_to_image_request, &["image"])),
+        ),
+        (
+            image_to_video(),
+            Arc::new(JobNode::new(image_to_video_request, &["video"])),
         ),
     ];
     if studio_ml::HAS_TEST_PROVIDER {
@@ -67,8 +83,7 @@ fn asset_source() -> NodeTypeDescriptor {
         id: NodeTypeId::new(ASSET_SOURCE),
         version: NodeVersion::Native(1),
         inputs: Vec::new(),
-        // An image or a video, as the Asset is. Compile types it as audio
-        // when the Asset is.
+        // Compile types it as the image, video or audio its Asset is.
         outputs: vec![PortDecl::new("media", PortType::Frames)],
         // Compile reports a Node whose Asset is still unset.
         params: BTreeMap::from([("asset".to_owned(), ParamValue::Asset(AssetId::UNSET))]),
@@ -83,13 +98,43 @@ fn text_to_video() -> NodeTypeDescriptor {
         version: NodeVersion::Native(1),
         inputs: vec![PortDecl::new("prompt", PortType::Text)],
         outputs: vec![PortDecl::new("video", PortType::Video)],
-        params: BTreeMap::from([(
-            "duration".to_owned(),
-            ParamValue::Rational(Rational::whole(DEFAULT_DURATION_SECONDS)),
-        )]),
+        params: BTreeMap::from([default_duration()]),
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToVideo),
     }
+}
+
+fn text_to_image() -> NodeTypeDescriptor {
+    NodeTypeDescriptor {
+        id: NodeTypeId::new(TEXT_TO_IMAGE),
+        version: NodeVersion::Native(1),
+        inputs: vec![PortDecl::new("prompt", PortType::Text)],
+        outputs: vec![PortDecl::new("image", PortType::Image)],
+        params: BTreeMap::new(),
+        cost: CostClass::Expensive,
+        capability: Some(Capability::TextToImage),
+    }
+}
+
+fn image_to_video() -> NodeTypeDescriptor {
+    NodeTypeDescriptor {
+        id: NodeTypeId::new(IMAGE_TO_VIDEO),
+        version: NodeVersion::Native(1),
+        inputs: vec![
+            PortDecl::new("first_image", PortType::Image),
+            PortDecl::new("prompt", PortType::Text),
+        ],
+        outputs: vec![PortDecl::new("video", PortType::Video)],
+        params: BTreeMap::from([default_duration()]),
+        cost: CostClass::Expensive,
+        capability: Some(Capability::ImageToVideo),
+    }
+}
+
+/// The `duration` param of a Node that generates video, with its default.
+fn default_duration() -> (String, ParamValue) {
+    let seconds = Rational::whole(DEFAULT_DURATION_SECONDS);
+    ("duration".to_owned(), ParamValue::Rational(seconds))
 }
 
 fn test_tint() -> NodeTypeDescriptor {
@@ -158,25 +203,90 @@ impl Executor for TestTint {
 /// The Text-to-video Node's Job: its prompt input, its duration, the frame
 /// size and Edit Rate compile resolved, and its seed.
 fn text_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
-    let missing = |what: &str| ExecError::failed(format!("the Text-to-video Node has no {what}"));
-    let prompt = inputs
-        .get("prompt")
-        .and_then(Value::as_text)
-        .ok_or_else(|| missing("prompt text"))?;
-    let Some(ParamValue::Rational(duration)) = ctx.param("duration") else {
-        return Err(missing("duration"));
-    };
-    let Some(ParamValue::FrameSize(frame_size)) = ctx.param(FRAME_SIZE_PARAM) else {
-        return Err(missing("frame size"));
-    };
-    let Some(ParamValue::EditRate(rate)) = ctx.param(EDIT_RATE_PARAM) else {
-        return Err(missing("Edit Rate"));
-    };
+    let node = Generation { ctx, inputs };
     Ok(JobRequest::TextToVideo {
-        prompt: prompt.to_owned(),
-        duration: *duration,
-        frame_size: *frame_size,
-        rate: *rate,
+        prompt: node.prompt()?,
+        duration: node.duration()?,
+        frame_size: node.frame_size()?,
+        resolution: None,
+        rate: node.rate()?,
         seed: ctx.node.seed,
     })
+}
+
+/// The Text-to-image Node's Job: its prompt input, the frame size compile
+/// resolved, and its seed.
+fn text_to_image_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
+    let node = Generation { ctx, inputs };
+    Ok(JobRequest::TextToImage {
+        prompt: node.prompt()?,
+        frame_size: node.frame_size()?,
+        resolution: None,
+        seed: ctx.node.seed,
+    })
+}
+
+/// The Image-to-video Node's Job: its image, by reference, and the rest as
+/// the Text-to-video Node's.
+fn image_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
+    let node = Generation { ctx, inputs };
+    Ok(JobRequest::ImageToVideo {
+        first_image: node.image("first_image")?,
+        prompt: node.prompt()?,
+        duration: node.duration()?,
+        frame_size: node.frame_size()?,
+        resolution: None,
+        rate: node.rate()?,
+        seed: ctx.node.seed,
+    })
+}
+
+/// A generation Node being executed, as its request is read from it.
+struct Generation<'a> {
+    ctx: &'a ExecCtx<'a>,
+    inputs: &'a Values,
+}
+
+impl Generation<'_> {
+    fn prompt(&self) -> Result<String, ExecError> {
+        let prompt = self.inputs.get("prompt").and_then(Value::as_text);
+        prompt
+            .map(str::to_owned)
+            .ok_or_else(|| self.missing("prompt text"))
+    }
+
+    /// The still on the input `port`.
+    fn image(&self, port: &str) -> Result<MediaRef, ExecError> {
+        let media = self.inputs.get(port).and_then(Value::as_media);
+        media
+            .filter(|media| media.kind() == MediaKind::Image)
+            .cloned()
+            .ok_or_else(|| self.missing(&format!("image on its {port} input")))
+    }
+
+    fn duration(&self) -> Result<Rational, ExecError> {
+        match self.ctx.param("duration") {
+            Some(ParamValue::Rational(duration)) => Ok(*duration),
+            _ => Err(self.missing("duration")),
+        }
+    }
+
+    fn frame_size(&self) -> Result<Format, ExecError> {
+        match self.ctx.param(FRAME_SIZE_PARAM) {
+            Some(ParamValue::FrameSize(frame_size)) => Ok(*frame_size),
+            _ => Err(self.missing("frame size")),
+        }
+    }
+
+    fn rate(&self) -> Result<EditRate, ExecError> {
+        match self.ctx.param(EDIT_RATE_PARAM) {
+            Some(ParamValue::EditRate(rate)) => Ok(*rate),
+            _ => Err(self.missing("Edit Rate")),
+        }
+    }
+
+    fn missing(&self, what: &str) -> ExecError {
+        let node_type = &self.ctx.node.node_type;
+        ExecError::failed(format!("the {node_type} Node has no {what}"))
+    }
 }

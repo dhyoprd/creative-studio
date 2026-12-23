@@ -11,22 +11,26 @@ use studio_core::api::{Command, Reply, Request};
 use studio_core::{Capability, Revision};
 
 fn walk(studio: &mut dyn Studio) {
-    let reply = studio
-        .request(Request::new(Command::ListEndpoints {
-            capability: Capability::TextToVideo,
-        }))
-        .unwrap_or_else(|error| panic!("refused: {error}"));
-    let Reply::Endpoints { endpoints } = reply else {
-        panic!("expected Endpoints, got {reply:?}");
-    };
+    for (capability, id) in [
+        (Capability::TextToVideo, "test/text-to-video"),
+        (Capability::TextToImage, "test/text-to-image"),
+        (Capability::ImageToVideo, "test/image-to-video"),
+    ] {
+        let reply = studio
+            .request(Request::new(Command::ListEndpoints { capability }))
+            .unwrap_or_else(|error| panic!("refused: {error}"));
+        let Reply::Endpoints { endpoints } = reply else {
+            panic!("expected Endpoints, got {reply:?}");
+        };
 
-    let [endpoint] = endpoints.as_slice() else {
-        panic!("the test Provider serves Text-to-video once: {endpoints:?}");
-    };
-    assert_eq!(endpoint.id.0, "test/text-to-video");
-    assert!(endpoint.offers(Capability::TextToVideo));
-    assert!(endpoint.local);
-    assert!(endpoint.est_cost_usd > 0.0);
+        let [endpoint] = endpoints.as_slice() else {
+            panic!("the test Provider serves {capability} once: {endpoints:?}");
+        };
+        assert_eq!(endpoint.id.0, id);
+        assert!(endpoint.offers(capability));
+        assert!(endpoint.local);
+        assert!(endpoint.est_cost_usd > 0.0);
+    }
 
     let refused = studio.request(
         Request::new(Command::ListEndpoints {

@@ -1,12 +1,12 @@
 //! The `MediaWriter` contract suite (ADR-0015): what every writer must do,
 //! checked through the core traits alone. Whatever a writer writes, the
-//! reader reads back: losslessly for FFV1, closely for AV1 and VP9.
+//! reader reads back: losslessly for FFV1 and stills, closely for AV1 and VP9.
 
 use std::path::{Path, PathBuf};
 
 use studio_core::{
-    ColorMeta, ColorRange, Frame, FrameRequest, MediaError, MediaReader, MediaSpec, MediaWriter,
-    PixelFormat, Rational, VideoCodec, VideoEncoding, YuvMatrix,
+    ColorMeta, ColorRange, Frame, FrameRequest, ImageSpec, MediaError, MediaReader, MediaSpec,
+    MediaWriter, PixelFormat, Rational, VideoCodec, VideoEncoding, YuvMatrix,
 };
 use studio_media::{Decoding, Reader, Writer};
 
@@ -323,5 +323,86 @@ fn ten_bit_p010_frames_are_unsupported_until_media_encodes_them() {
     assert!(matches!(
         Writer::new().create(&file, &p010),
         Err(MediaError::Unsupported { .. })
+    ));
+}
+
+#[test]
+fn a_still_round_trips_bit_for_bit_in_every_rgb_layout() {
+    for format in [PixelFormat::Rgb8, PixelFormat::Rgba8] {
+        let (_dir, file) = temp("still.png");
+        let written = frame(format, 0);
+
+        Writer::new()
+            .write_still(&file, &written)
+            .expect("write still");
+        let (spec, read) = read_all(&file, format);
+
+        assert_eq!(
+            spec,
+            MediaSpec::Image(ImageSpec {
+                width: WIDTH,
+                height: HEIGHT,
+                codec: "png".to_owned(),
+            })
+        );
+        let [read] = read.try_into().expect("one frame");
+        assert!(
+            read.data == written.data,
+            "{format:?} differs after the round trip"
+        );
+        assert_eq!(read.pts, Rational::ZERO);
+    }
+}
+
+/// Assets are kept by their content, so the same still must be one Asset.
+#[test]
+fn the_same_still_writes_byte_identical_files_whatever_was_there() {
+    let (dir, first) = temp("first.png");
+    let second = dir.path().join("second.png");
+    std::fs::write(&second, vec![7; 100_000]).unwrap();
+    // A still has no time, so when its Frame starts changes nothing.
+    let later = Frame {
+        pts: start(3),
+        ..frame(PixelFormat::Rgb8, 0)
+    };
+
+    Writer::new()
+        .write_still(&first, &frame(PixelFormat::Rgb8, 0))
+        .unwrap();
+    Writer::new().write_still(&second, &later).unwrap();
+
+    assert!(std::fs::read(&first).unwrap() == std::fs::read(&second).unwrap());
+}
+
+#[test]
+fn a_still_it_cannot_keep_exactly_is_refused_and_leaves_no_file() {
+    let (dir, file) = temp("refused.png");
+    let writer = Writer::new();
+    for yuv in [PixelFormat::Nv12, PixelFormat::P010] {
+        assert!(matches!(
+            writer.write_still(&file, &frame(yuv, 0)),
+            Err(MediaError::Unsupported { .. })
+        ));
+    }
+    let short = Frame {
+        data: vec![0; 10],
+        ..frame(PixelFormat::Rgb8, 0)
+    };
+    let empty = Frame {
+        width: 0,
+        data: Vec::new(),
+        ..frame(PixelFormat::Rgb8, 0)
+    };
+    for bad in [short, empty] {
+        assert!(matches!(
+            writer.write_still(&file, &bad),
+            Err(MediaError::InvalidRequest { .. })
+        ));
+    }
+    assert!(!file.exists());
+    let nowhere = dir.path().join("no such folder").join("still.png");
+    assert!(matches!(
+        writer.write_still(&nowhere, &frame(PixelFormat::Rgb8, 0)),
+        Err(MediaError::Encode { .. })
     ));
 }

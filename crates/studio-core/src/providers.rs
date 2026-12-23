@@ -21,12 +21,16 @@ use crate::jobs::{
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
     TextToVideo,
+    TextToImage,
+    ImageToVideo,
 }
 
 impl fmt::Display for Capability {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Capability::TextToVideo => "text_to_video",
+            Capability::TextToImage => "text_to_image",
+            Capability::ImageToVideo => "image_to_video",
         })
     }
 }

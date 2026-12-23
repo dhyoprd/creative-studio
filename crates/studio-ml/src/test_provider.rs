@@ -1,10 +1,13 @@
-//! The deterministic test Provider: a real local Provider whose one
-//! Endpoint renders procedural frames, so the whole path runs with no keys,
-//! network or GPU. Compiled only with the `test-provider` feature.
+//! The deterministic test Provider: a real local Provider whose Endpoints,
+//! one for each Capability, render procedural frames, so the whole path runs
+//! with no keys, network or GPU. Compiled only with the `test-provider`
+//! feature.
 //!
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
-//! any, as FFV1 in Matroska through the workspace's `MediaWriter`, so decoded
-//! frames match [`Frames::frame`] bit for bit. Its first
+//! any, through the workspace's `MediaWriter`: a video as FFV1 in Matroska
+//! and an image as a lossless still, so decoded frames match
+//! [`Frames::frame`] bit for bit. Those made from an image say which, as
+//! [`read_input_stamp`] reads it. Its first
 //! [`TestProviderConfig::progress_steps`] polls report progress; the next one
 //! finishes it. The polls share the configured latency between them.
 //!
@@ -27,19 +30,23 @@ use std::time::{Duration, Instant};
 use studio_core::{
     BlobHash, CancelOutcome, CancelSignal, Capability, EndpointDescriptor, EndpointId, FailureKind,
     FrameRequest, JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase, JobRequest,
-    JobStatus, JobWorkspace, MediaError, MediaReader, ModelId, PixelFormat, Provider,
+    JobStatus, JobWorkspace, MediaError, MediaReader, MediaRef, ModelId, PixelFormat, Provider,
     ProviderError, ProviderFuture, ProviderId, Value,
 };
 
-pub use frames::{Frames, MIN_SIDE, Stamp, read_stamp};
+pub use frames::{Frames, InputStamp, MIN_SIDE, Stamp, read_input_stamp, read_stamp};
 
 use crate::TestProviderConfig;
 
 /// The test Provider's id.
 pub const PROVIDER: &str = "test";
-/// Its one Endpoint, for `Capability::TextToVideo`.
+/// Its Endpoint for `Capability::TextToVideo`.
 pub const ENDPOINT: &str = "test/text-to-video";
-/// The procedural Model behind it.
+/// Its Endpoint for `Capability::TextToImage`.
+pub const TEXT_TO_IMAGE_ENDPOINT: &str = "test/text-to-image";
+/// Its Endpoint for `Capability::ImageToVideo`.
+pub const IMAGE_TO_VIDEO_ENDPOINT: &str = "test/image-to-video";
+/// The procedural Model behind them.
 pub const MODEL: &str = "test-procedural";
 /// The Model's fixed hash. Bump it whenever the frames for the same request change.
 pub const MODEL_HASH: &str = "test-procedural-1";
@@ -80,8 +87,11 @@ fn scripted(request: &JobRequest, marker: fn(FailureKind) -> String) -> Option<J
 }
 
 fn prompt(request: &JobRequest) -> &str {
-    let JobRequest::TextToVideo { prompt, .. } = request;
-    prompt
+    match request {
+        JobRequest::TextToVideo { prompt, .. }
+        | JobRequest::TextToImage { prompt, .. }
+        | JobRequest::ImageToVideo { prompt, .. } => prompt,
+    }
 }
 
 /// The test Provider. It keeps its Jobs in memory, and unless it is
@@ -163,14 +173,25 @@ impl TestProvider {
         request: &JobRequest,
         workspace: &JobWorkspace,
     ) -> Result<JobHandle, ProviderError> {
-        if endpoint.id.0 != ENDPOINT {
-            return Err(ProviderError::UnknownEndpoint {
-                endpoint: endpoint.id.clone(),
+        let ours = self.endpoints().into_iter().find(|e| e.id == endpoint.id);
+        let ours = ours.ok_or_else(|| ProviderError::UnknownEndpoint {
+            endpoint: endpoint.id.clone(),
+        })?;
+        if !ours.offers(request.capability()) {
+            return Err(ProviderError::Unsupported {
+                reason: format!("{} does not offer {}", ours.id, request.capability()),
             });
         }
         Frames::new(request)?;
         if let Some(refused) = scripted(request, refuse_marker) {
             return Err(ProviderError::Failed(refused));
+        }
+        let given = |media: &MediaRef| workspace.inputs.iter().any(|input| input.media == *media);
+        if let Some(missing) = request.inputs().into_iter().find(|media| !given(media)) {
+            return Err(ProviderError::Failed(JobFailure::new(
+                FailureKind::InvalidRequest,
+                format!("the workspace lacks the input {}", missing.blob),
+            )));
         }
         let mut digest = None;
         if !workspace.inputs.is_empty() {
@@ -230,7 +251,7 @@ impl TestProvider {
                 match job.scripted_failure() {
                     Some(failure) => progress.outcome = Some(JobStatus::Failed(failure)),
                     None => {
-                        let file = workspace.dir.join(format!("{}.mkv", handle.id));
+                        let file = workspace.dir.join(handle.id.to_string());
                         let (job, workspace) = (job.clone(), workspace.clone());
                         progress.writing = Some(tokio::task::spawn_blocking(move || {
                             write(&job, &workspace, file)
@@ -343,7 +364,8 @@ fn read(input: &JobInput, reader: &dyn MediaReader, digest: u64) -> Result<u64, 
     Ok(frames::fold(frames::fold(digest, &bytes), &frame.data))
 }
 
-/// Renders the Job into `file`, through the workspace's writer.
+/// Renders the Job into `file`, through the workspace's writer, with the
+/// extension of what it makes added.
 fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
     let (request, digest) = &job.work;
     let mut generated = match Frames::new(request) {
@@ -358,7 +380,18 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
         workspace.previews.push(stream, &generated.frame(0));
     }
     workspace.phases.enter(JobPhase::Saving);
+    let file = file.with_extension(if generated.is_still() { "png" } else { "mkv" });
     let written: Result<bool, MediaError> = (|| {
+        if generated.is_still() {
+            if job.is_cancelled(workspace) {
+                return Ok(false);
+            }
+            let still = generated.frame(0);
+            return workspace
+                .media_writer
+                .write_still(&file, &still)
+                .map(|()| true);
+        }
         let mut sink = workspace
             .media_writer
             .create(&file, &generated.encoding())?;
@@ -394,16 +427,22 @@ impl Provider for TestProvider {
     }
 
     fn endpoints(&self) -> Vec<EndpointDescriptor> {
-        vec![EndpointDescriptor {
-            id: EndpointId(ENDPOINT.to_owned()),
+        [
+            (ENDPOINT, Capability::TextToVideo),
+            (TEXT_TO_IMAGE_ENDPOINT, Capability::TextToImage),
+            (IMAGE_TO_VIDEO_ENDPOINT, Capability::ImageToVideo),
+        ]
+        .map(|(id, capability)| EndpointDescriptor {
+            id: EndpointId(id.to_owned()),
             provider: self.id(),
             model: ModelId(MODEL.to_owned()),
             model_hash: MODEL_HASH.to_owned(),
-            capabilities: vec![Capability::TextToVideo],
+            capabilities: vec![capability],
             local: true,
             est_cost_usd: EST_COST_USD,
             quality: QUALITY,
-        }]
+        })
+        .into()
     }
 
     fn can_resume(&self) -> bool {
