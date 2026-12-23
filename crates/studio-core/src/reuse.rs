@@ -58,15 +58,12 @@ impl Reuse {
         reuse
     }
 
-    /// The Nodes of `dag`, which this was made of, that a Run has to make:
-    /// the first with each key, in the DAG's order.
+    /// The Nodes of `dag`, which this was made of, whose result a Run has to
+    /// make, in the DAG's order. Any of those that share a key may be the one
+    /// that makes it.
     pub(crate) fn missing<'a>(&self, dag: &'a ExecutionDag) -> Vec<&'a DagNode> {
-        let mut seen = BTreeSet::new();
-        dag.nodes
-            .iter()
-            .filter(|node| !self.cached.contains(&node.id) && !self.in_flight.contains(&node.id))
-            .filter(|node| seen.insert(node.key))
-            .collect()
+        let there = |id| self.cached.contains(id) || self.in_flight.contains(id);
+        dag.nodes.iter().filter(|node| !there(&node.id)).collect()
     }
 }
 

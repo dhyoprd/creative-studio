@@ -428,25 +428,17 @@ fn unfilled_port<'a>(descriptor: &'a NodeTypeDescriptor, outputs: &Values) -> Op
 }
 
 /// One Node's outputs, and how it finished: from the cache if its key is
-/// there, else from its executor, whose outputs are then cached. A cached
-/// result that can't be read fails the Node rather than being made again,
-/// and what a stopped executor returns is never cached: it may be partial.
-/// Before a Node submits a Job of its own, `may_submit` says whether its Run
-/// may, or why not.
+/// there, else from its executor, which `run_it` runs, whose outputs are then
+/// cached. A cached result that can't be read fails the Node rather than being
+/// made again, and what a stopped executor returns is never cached: it may be
+/// partial.
 fn cached_or_execute(
     node_types: &NodeRegistry,
     cache: &NodeCache,
-    env: &NodeEnv,
-    run: RunId,
     node: &DagNode,
-    inputs: &Values,
-    may_submit: impl Fn() -> Result<(), ExecError>,
+    run_it: impl FnOnce() -> Result<Values, ExecError>,
     supervisor: &dyn Supervisor,
 ) -> NodeResult {
-    // Before the cache: a Job leaves only once its result is there.
-    let live = env.jobs.making(&node.key);
-    let joins = live.is_some();
-    let run_it = || execute(node_types, env, run, node, live, inputs, supervisor);
     // An unregistered type has nothing to look up; executing it says so.
     let Some(descriptor) = node_types.get(&node.node_type) else {
         return Ok((NodeOutcome::Executed, run_it()?));
@@ -464,9 +456,6 @@ fn cached_or_execute(
             };
             return Ok((outcome, outputs));
         }
-    }
-    if node.endpoint.is_some() && !joins && !supervisor.is_cancelled() {
-        may_submit()?;
     }
     let outputs = run_it()?;
     if !supervisor.is_cancelled() {
@@ -810,16 +799,19 @@ impl Coordinator {
                 })
             };
             let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                cached_or_execute(
-                    &runner.services.node_types,
-                    &cache,
-                    &env,
-                    run,
-                    &node,
-                    &inputs,
-                    may_submit,
-                    &*execution,
-                )
+                let node_types = &runner.services.node_types;
+                let supervisor = &*execution;
+                // Before the cache: a Job leaves only once its result is there.
+                let live = env.jobs.making(&node.key);
+                let run_it = || {
+                    // Else it submits none, or joins the one that is live.
+                    let submits = node.endpoint.is_some() && live.is_none();
+                    if submits && !supervisor.is_cancelled() {
+                        may_submit()?;
+                    }
+                    execute(node_types, &env, run, &node, live, &inputs, supervisor)
+                };
+                cached_or_execute(node_types, &cache, &node, run_it, supervisor)
             }))
             .unwrap_or_else(|_| Err(ExecError::failed("the executor panicked")));
             runner

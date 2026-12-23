@@ -6626,7 +6626,7 @@
       "description": "One thing a Run needs its user to agree to. More kinds may join; a client\nthat meets one it doesn't know can't agree to it for its user.\n\nTwo needs are the same if they are equal, so one that names another\nEndpoint or another Job has not been agreed to.",
       "oneOf": [
         {
-          "description": "Its new cost is more than `above`: the most the acceptance allows, or\nthe project's confirm threshold if it names no amount. It is agreed to\nwith [`RunAcceptance::max_cost_usd`], and not as an item.",
+          "description": "Its new cost is more than `above`: the accepted maximum if it is more\nthan that, and else the project's confirm threshold. It is agreed to\nwith [`RunAcceptance::max_cost_usd`], and not as an item.",
           "properties": {
             "above": {
               "$ref": "#/$defs/Usd"

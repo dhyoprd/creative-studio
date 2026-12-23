@@ -31,8 +31,8 @@ use crate::reuse::Reuse;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "need", rename_all = "snake_case")]
 pub enum RunNeed {
-    /// Its new cost is more than `above`: the most the acceptance allows, or
-    /// the project's confirm threshold if it names no amount. It is agreed to
+    /// Its new cost is more than `above`: the accepted maximum if it is more
+    /// than that, and else the project's confirm threshold. It is agreed to
     /// with [`RunAcceptance::max_cost_usd`], and not as an item.
     Cost { above: Usd },
     /// What the Job of `node` will cost isn't known, only that it is no less
@@ -180,13 +180,9 @@ impl Terms {
                 need(RunNeed::MediaConsent { endpoint });
             }
         }
-        // Two Nodes may name the same Job, and only one of them repeats it.
-        let mut named = BTreeSet::new();
         for node in nodes.iter().filter(|node| node.endpoint.is_some()) {
             for job in unknown.of(node)? {
-                if named.insert(job) {
-                    need(RunNeed::RepeatUnknownJob { node: node.id, job });
-                }
+                need(RunNeed::RepeatUnknownJob { node: node.id, job });
             }
         }
         Ok(needs)
@@ -432,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn a_job_of_unknown_fate_is_named_once_and_a_newer_one_is_not_covered() {
+    fn a_job_of_unknown_fate_is_named_by_its_node_and_a_newer_one_is_not_covered() {
         let nodes = [node(1, KLING, exactly(1)), node(2, KLING, exactly(1))];
         let job = |node, job| (NodeId(node), JobRecordId(job));
         let repeat = |node, job| RunNeed::RepeatUnknownJob {
@@ -444,9 +440,6 @@ mod tests {
             refused.err().map(|(_, needs)| needs).unwrap_or_default()
         };
 
-        let shared = [job(1, 7), job(2, 7)];
-        assert_eq!(asked(&shared, RunAcceptance::default()), [repeat(1, 7)]);
-        assert_eq!(asked(&shared, agreeing_to(&[repeat(1, 7)])), []);
         let another = [job(1, 7), job(1, 9)];
         assert_eq!(
             asked(&another, agreeing_to(&[repeat(1, 7)])),
@@ -477,6 +470,29 @@ mod tests {
         let lost = Ledger(vec![(NodeId(1), JobRecordId(7))]);
         let repeated = start().check(&nodes[0], &lost).unwrap_err();
         assert!(repeated.contains("Job 7"), "{repeated}");
+    }
+
+    /// One Node was given another request since, and one now makes the same
+    /// as it did; or two make the same, and either may come first.
+    #[test]
+    fn whatever_was_listed_and_accepted_holds_for_every_node_that_needs_it() {
+        let twin = |id| DagNode {
+            key: CacheKey(BlobHash::of(b"the same")),
+            ..node(id, KLING, at_least(1))
+        };
+        let lost = |id| (NodeId(id), JobRecordId(7));
+        let ledger = Ledger(vec![lost(1), lost(2)]);
+        let apart = [node(1, KLING, exactly(1)), node(2, KLING, exactly(1))];
+        for nodes in [apart, [twin(1), twin(2)]] {
+            let refused = admitted(&nodes, &[], &ledger, RunAcceptance::default());
+            let (_, needs) = refused.unwrap_err();
+
+            let run = admitted(&nodes, &[], &ledger, agreeing_to(&needs)).unwrap();
+
+            for node in nodes.iter().rev() {
+                assert_eq!(run.check(node, &ledger), Ok(()), "{:?}", node.id);
+            }
+        }
     }
 
     #[test]
