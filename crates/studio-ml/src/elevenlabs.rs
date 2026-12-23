@@ -41,11 +41,15 @@ struct Detail {
 }
 
 /// The documentation gives 401 to a bad key and 403 to a key without the
-/// permission, or from an address it isn't allowed from. In practice a good
-/// key gets 401 too, with the status `missing_permissions` or
-/// `detected_unusual_activity` (<https://github.com/n8n-io/n8n/issues/17252>
-/// quotes one). So a 401 that names another reason than the key doesn't
-/// reject it.
+/// permission. In practice a good key gets 401 too, with the status
+/// `missing_permissions` or `detected_unusual_activity`
+/// (<https://github.com/n8n-io/n8n/issues/17252> quotes one). So a 401 that
+/// names another reason than the key doesn't reject it.
+///
+/// Only a refusal that names the permission is put down to it. A 403 alone
+/// isn't enough: a key used from an address it isn't allowed from gets one
+/// too
+/// (<https://elevenlabs.io/docs/overview/administration/workspaces/api-keys#ip-allowlisting>).
 fn read_refusal(refusal: &Refusal) -> Option<KeyCheck> {
     #[derive(Deserialize)]
     struct Body {
@@ -54,29 +58,44 @@ fn read_refusal(refusal: &Refusal) -> Option<KeyCheck> {
     let detail = serde_json::from_str::<Body>(&refusal.body)
         .map(|body| body.detail)
         .unwrap_or_default();
-    let reason = detail.code.or(detail.status);
-    let about_the_key = match reason.as_deref() {
+    let kind = detail.r#type.as_deref();
+    let code = detail.code.or(detail.status);
+    let about_the_key = match code.as_deref() {
         Some(
             "invalid_api_key"
             | "missing_api_key"
             | "invalid_authorization_header"
             | "unauthorized"
             | "sign_in_required",
-        )
-        | None => true,
+        ) => true,
         Some("missing_permissions" | "insufficient_permissions") => false,
-        Some(_) => detail.r#type.as_deref() == Some("authentication_error"),
+        Some(_) => kind == Some("authentication_error"),
+        None => kind != Some("authorization_error"),
     };
-    match refusal.status {
-        401 if about_the_key => Some(KeyCheck::Rejected),
-        401 | 403 => Some(KeyCheck::Restricted {
-            reason: "ElevenLabs knows this key but didn't allow it to be checked. It may \
-                     still generate; to check it, give it the User (read) permission at \
-                     elevenlabs.io/app/developers/api-keys"
-                .to_owned(),
-        }),
-        _ => None,
-    }
+    let reason = match (refusal.status, code.as_deref()) {
+        (401, _) if about_the_key => return Some(KeyCheck::Rejected),
+        (401 | 403, Some("missing_permissions" | "insufficient_permissions")) => {
+            "ElevenLabs knows this key but didn't allow it to be checked. It may still \
+             generate; to check it, give it the User (read) permission at \
+             elevenlabs.io/app/developers/api-keys"
+                .to_owned()
+        }
+        (401 | 403, Some(code)) if is_plain(code) => format!(
+            "ElevenLabs refused the check for another reason than a bad key: {code}. The key \
+             may still generate"
+        ),
+        (401 | 403, _) => "ElevenLabs refused the check without a reason this app knows. The \
+                           key may still generate"
+            .to_owned(),
+        _ => return None,
+    };
+    Some(KeyCheck::Restricted { reason })
+}
+
+/// Whether `code` is a short identifier like the documented ones, and so fit
+/// to show. Those have no digits, and a key has some.
+fn is_plain(code: &str) -> bool {
+    (1..=40).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
 }
 
 #[cfg(test)]
@@ -103,15 +122,83 @@ mod tests {
         ] {
             assert_eq!(read(401, bad_key), Some(KeyCheck::Rejected), "{bad_key}");
         }
-        for good_key in [
-            r#"{"detail":{"status":"missing_permissions","message":"user_read"}}"#,
-            r#"{"detail":{"type":"authorization_error","code":"insufficient_permissions"}}"#,
-            r#"{"detail":{"status":"detected_unusual_activity","message":""}}"#,
+    }
+
+    /// Why the check was refused, if that doesn't reject the key.
+    fn restricted(status: u16, body: &str) -> String {
+        match read(status, body) {
+            Some(KeyCheck::Restricted { reason }) => reason,
+            other => panic!("expected Restricted for {status} {body}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_missing_permission_is_what_the_user_is_told_to_add() {
+        for (status, body) in [
+            (
+                401,
+                r#"{"detail":{"status":"missing_permissions","message":"user_read"}}"#,
+            ),
+            (
+                403,
+                r#"{"detail":{"type":"authorization_error","code":"insufficient_permissions"}}"#,
+            ),
         ] {
+            let reason = restricted(status, body);
             assert!(
-                matches!(read(401, good_key), Some(KeyCheck::Restricted { .. })),
-                "{good_key}"
+                reason.contains("give it the User (read) permission"),
+                "{reason}"
             );
+        }
+    }
+
+    #[test]
+    fn another_reason_is_named_by_its_code_and_blames_no_permission() {
+        for (status, code, body) in [
+            (
+                401,
+                "detected_unusual_activity",
+                r#"{"detail":{"status":"detected_unusual_activity","message":"Free text."}}"#,
+            ),
+            (
+                403,
+                "forbidden",
+                r#"{"detail":{"type":"authorization_error","code":"forbidden","message":"Free text."}}"#,
+            ),
+        ] {
+            let reason = restricted(status, body);
+            assert!(reason.contains(code), "{reason}");
+            assert!(!reason.contains("permission"), "{reason}");
+            assert!(!reason.contains("Free text"), "{reason}");
+        }
+    }
+
+    /// An address the key isn't allowed from gets a 403 as well.
+    #[test]
+    fn a_403_that_names_no_reason_blames_no_permission() {
+        for body in [
+            "",
+            r#"{"detail":"Free text."}"#,
+            r#"{"detail":{"type":"authorization_error"}}"#,
+        ] {
+            let reason = restricted(403, body);
+            assert!(reason.contains("without a reason"), "{reason}");
+            assert!(!reason.contains("permission"), "{reason}");
+            assert!(!reason.contains("Free text"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_code_that_is_no_plain_identifier_is_not_passed_on() {
+        for code in [
+            "Your address is not allowed",
+            "not-a-real-key-4f1c9b",
+            "sk_0f1e2d3c",
+            "a_code_that_goes_on_for_longer_than_any_does",
+        ] {
+            let body = format!(r#"{{"detail":{{"code":"{code}"}}}}"#);
+            let reason = restricted(403, &body);
+            assert!(!reason.contains(code), "{reason}");
         }
     }
 }

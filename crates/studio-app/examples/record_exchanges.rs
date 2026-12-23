@@ -69,7 +69,8 @@ const SCENARIOS: &[Scenario] = &[
         recording: "elevenlabs/key_restricted",
         provider: "elevenlabs",
         key: Key::Variable("ELEVENLABS_RESTRICTED_KEY"),
-        shows: |found| matches!(found, KeyCheck::Restricted { .. }),
+        // Not a refusal for another reason, such as this machine's address.
+        shows: |found| matches!(found, KeyCheck::Restricted { reason } if reason.contains("permission")),
     },
 ];
 
