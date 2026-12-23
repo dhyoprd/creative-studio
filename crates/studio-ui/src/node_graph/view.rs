@@ -508,62 +508,64 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
         snarl: &mut Snarl<Drawn>,
     ) {
         let drawn = &snarl[node];
-        if !drawn.known {
-            ui.weak("This Node type is not registered");
-        }
-        if let Some(compiled) = self.compiled {
+        // The widget lays a body out as a row, in which text never wraps.
+        ui.vertical(|ui| {
             // A long reason wraps instead of widening the Node.
-            ui.set_max_width(220.0);
-            if let Some(endpoint) = compiled.endpoint_of(drawn.node) {
-                ui.label(&endpoint.id.0);
+            ui.set_max_width(BODY_WIDTH);
+            if !drawn.known {
+                ui.weak("This Node type is not registered");
             }
-            if let Some(cost) = compiled.cost_of(drawn.node) {
-                ui.label(RichText::new(estimated(cost)).text_style(egui::TextStyle::Monospace));
+            if let Some(compiled) = self.compiled {
+                if let Some(endpoint) = compiled.endpoint_of(drawn.node) {
+                    ui.label(&endpoint.id.0);
+                }
+                if let Some(cost) = compiled.cost_of(drawn.node) {
+                    ui.label(RichText::new(estimated(cost)).text_style(egui::TextStyle::Monospace));
+                }
+                for error in compiled.errors_of(drawn.node) {
+                    ui.colored_label(ERROR, error.to_string());
+                }
             }
-            for error in compiled.errors_of(drawn.node) {
-                ui.colored_label(ERROR, error.to_string());
+            if let Some(state) = self.run.and_then(|run| run.node(drawn.node)) {
+                run_state(ui, state);
             }
-        }
-        if let Some(state) = self.run.and_then(|run| run.node(drawn.node)) {
-            ui.set_max_width(220.0);
-            run_state(ui, state);
-        }
-        if let Some(commenting) = self
-            .commenting
-            .as_mut()
-            .filter(|commenting| commenting.node == drawn.node)
-        {
-            let response = ui.add(
-                TextEdit::multiline(&mut commenting.text)
-                    .id_salt(("comment", drawn.node))
-                    .hint_text("Comment")
-                    .desired_rows(2)
-                    .desired_width(160.0),
-            );
-            let name = format!("Comment on {}", drawn.title);
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, name.clone())
-            });
-            if commenting.fresh {
-                response.request_focus();
-                commenting.fresh = false;
-            }
-            let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
-            if (response.lost_focus() || cancelled)
-                && let Some(done) = self.commenting.take()
-                && !cancelled
+            if let Some(commenting) = self
+                .commenting
+                .as_mut()
+                .filter(|commenting| commenting.node == drawn.node)
             {
-                let editor = NodeEditor {
-                    comment: Some(done.text),
-                    ..self.core_editor(done.node)
-                };
-                self.out
-                    .edits
-                    .push(Edit::SetEditor(vec![(done.node, editor)]));
+                let response = ui.add(
+                    TextEdit::multiline(&mut commenting.text)
+                        .id_salt(("comment", drawn.node))
+                        .hint_text("Comment")
+                        .desired_rows(2)
+                        .desired_width(BODY_WIDTH),
+                );
+                let name = format!("Comment on {}", drawn.title);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, name.clone())
+                });
+                if commenting.fresh {
+                    response.request_focus();
+                    commenting.fresh = false;
+                }
+                let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
+                if (response.lost_focus() || cancelled)
+                    && let Some(done) = self.commenting.take()
+                    && !cancelled
+                {
+                    let editor = NodeEditor {
+                        comment: Some(done.text),
+                        ..self.core_editor(done.node)
+                    };
+                    self.out
+                        .edits
+                        .push(Edit::SetEditor(vec![(done.node, editor)]));
+                }
+            } else if let Some(comment) = &drawn.comment {
+                ui.label(RichText::new(comment).italics());
             }
-        } else if let Some(comment) = &drawn.comment {
-            ui.label(RichText::new(comment).italics());
-        }
+        });
     }
 
     fn has_graph_menu(&mut self, _pos: egui::Pos2, _snarl: &mut Snarl<Drawn>) -> bool {
@@ -696,6 +698,11 @@ fn run_state(ui: &mut Ui, state: &NodeState) {
         }
     }
 }
+
+/// How wide a Node's body may be, in canvas units: with the longest port names
+/// on either side of it, the Node stays clear of the one the engine puts
+/// beside it.
+const BODY_WIDTH: f32 = 120.0;
 
 /// The colour of a Node that ran, and of one whose outputs were reused.
 const EXECUTED: egui::Color32 = egui::Color32::from_rgb(0x5B, 0xBE, 0x6B);

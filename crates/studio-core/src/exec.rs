@@ -256,3 +256,54 @@ where
         ctx.submit_job(request, &self.outputs)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::{AudioSpec, ImageSpec, VideoSpec};
+
+    /// What a Job made is known, so unlike an Asset source not yet set, it
+    /// fits only the ports that take its kind.
+    #[test]
+    fn a_value_fits_the_ports_that_take_its_kind() {
+        let still = MediaSpec::Image(ImageSpec {
+            width: 2,
+            height: 2,
+            codec: "png".to_owned(),
+        });
+        let video = MediaSpec::Video(VideoSpec {
+            width: 2,
+            height: 2,
+            codec: "ffv1".to_owned(),
+            frame_rate: Rational::whole(24),
+            frames: 24,
+            duration: Rational::whole(1),
+        });
+        let audio = MediaSpec::Audio(AudioSpec {
+            codec: "opus".to_owned(),
+            sample_rate: 48_000,
+            channels: 2,
+            duration: Rational::whole(1),
+        });
+        let media = |spec| {
+            let blob = BlobHash::of(b"made");
+            Value::Media(MediaRef { blob, spec })
+        };
+        let fitted = |value: Value| {
+            let ports = [
+                PortType::Text,
+                PortType::Image,
+                PortType::Video,
+                PortType::Audio,
+                PortType::Frames,
+            ];
+            ports.map(|port| value.fits(port))
+        };
+
+        let text = Value::Text("made".to_owned());
+        assert_eq!(fitted(text), [true, false, false, false, false]);
+        assert_eq!(fitted(media(still)), [false, true, false, false, true]);
+        assert_eq!(fitted(media(video)), [false, false, true, false, true]);
+        assert_eq!(fitted(media(audio)), [false, false, false, true, false]);
+    }
+}
