@@ -13,11 +13,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::exec::{MediaRef, Value};
 use crate::media::{MediaReader, MediaWriter};
-use crate::model::{EditRate, Format};
+use crate::model::{EditRate, Format, Resolution};
 use crate::preview::PreviewSink;
+use crate::providers::Capability;
 use crate::time::Rational;
 
 /// One serde variant per Capability. Adding a Capability adds a variant.
+///
+/// The frame size a request gives is the shape its picture must have. A
+/// `resolution`, where there is one, says how finely an Endpoint that offers
+/// several is to render that shape; without one the frame size says that too.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "capability", rename_all = "snake_case")]
 pub enum JobRequest {
@@ -30,17 +35,51 @@ pub enum JobRequest {
         /// Seconds.
         duration: Rational,
         frame_size: Format,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<Resolution>,
+        rate: EditRate,
+        seed: u64,
+    },
+    /// A still from a text prompt.
+    TextToImage {
+        prompt: String,
+        frame_size: Format,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<Resolution>,
+        seed: u64,
+    },
+    /// Video that starts on a still and goes on as a text prompt says.
+    ImageToVideo {
+        /// The still, by reference. The Provider reads it from the Job's
+        /// [`JobWorkspace::inputs`].
+        first_image: MediaRef,
+        prompt: String,
+        /// Seconds.
+        duration: Rational,
+        frame_size: Format,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution: Option<Resolution>,
         rate: EditRate,
         seed: u64,
     },
 }
 
 impl JobRequest {
+    /// The Capability this request asks for.
+    pub fn capability(&self) -> Capability {
+        match self {
+            JobRequest::TextToVideo { .. } => Capability::TextToVideo,
+            JobRequest::TextToImage { .. } => Capability::TextToImage,
+            JobRequest::ImageToVideo { .. } => Capability::ImageToVideo,
+        }
+    }
+
     /// The media this request works from, by reference. The Job layer puts
     /// each in the Job's [`JobWorkspace`] as a [`JobInput`].
     pub fn inputs(&self) -> Vec<&MediaRef> {
         match self {
-            JobRequest::TextToVideo { .. } => Vec::new(),
+            JobRequest::TextToVideo { .. } | JobRequest::TextToImage { .. } => Vec::new(),
+            JobRequest::ImageToVideo { first_image, .. } => vec![first_image],
         }
     }
 }
@@ -231,7 +270,8 @@ impl JobStatus {
 /// What came of asking a Provider to cancel a Job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelOutcome {
-    /// The Provider confirmed it: polls now report [`JobStatus::Cancelled`].
+    /// The Provider confirmed that it stopped: polls now report
+    /// [`JobStatus::Cancelled`].
     Honoured,
     /// It did not confirm it: it can't cancel, was too late, or only took
     /// note. The Job may still finish and be billed, and polls say how it
@@ -293,9 +333,11 @@ pub struct JobWorkspace {
     /// Where the Job says which phase it is in, from its submission on.
     pub phases: Arc<dyn PhaseSink>,
     /// Set once nobody wants the Job any more. A submission still under way
-    /// stops with [`ProviderError::Cancelled`], and a Job this process runs
-    /// stops at its next step. One that runs elsewhere needs
-    /// [`Provider::cancel`].
+    /// stops with [`ProviderError::Cancelled`] if the request was not sent
+    /// yet: that says there is no Job, so once it was sent the answer is
+    /// waited for. A Job this process runs stops at its next step. One that
+    /// runs elsewhere needs [`Provider::cancel`], and if it finishes anyway a
+    /// poll still fetches its output, whatever this says.
     ///
     /// [`Provider::cancel`]: crate::Provider::cancel
     /// [`ProviderError::Cancelled`]: crate::ProviderError::Cancelled
@@ -314,6 +356,8 @@ impl fmt::Debug for JobWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::blobs::BlobHash;
+    use crate::media::{ImageSpec, MediaSpec};
 
     #[test]
     fn a_text_to_video_request_carries_its_frame_size_and_rate() {
@@ -321,6 +365,7 @@ mod tests {
             prompt: "A lighthouse at dusk".into(),
             duration: Rational::whole(4),
             frame_size: Format::new(1080, 1920).unwrap(),
+            resolution: None,
             rate: EditRate::new(24, 1).unwrap(),
             seed: 7,
         };
@@ -338,6 +383,73 @@ mod tests {
                 "seed": 7
             })
         );
+        assert_eq!(serde_json::from_value::<JobRequest>(json).unwrap(), request);
+    }
+
+    #[test]
+    fn a_resolution_is_the_pixels_along_the_shorter_side() {
+        let request = JobRequest::TextToImage {
+            prompt: "A lighthouse at dusk".into(),
+            frame_size: Format::new(1080, 1920).unwrap(),
+            resolution: Resolution::new(720),
+            seed: 7,
+        };
+
+        let json = serde_json::to_value(&request).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "capability": "text_to_image",
+                "prompt": "A lighthouse at dusk",
+                "frame_size": { "width": 1080, "height": 1920 },
+                "resolution": 720,
+                "seed": 7
+            })
+        );
+        assert_eq!(serde_json::from_value::<JobRequest>(json).unwrap(), request);
+        assert_eq!(Resolution::new(720).unwrap().to_string(), "720p");
+        assert_eq!(Resolution::new(0), None);
+    }
+
+    #[test]
+    fn an_image_to_video_request_names_its_still_by_reference() {
+        let still = MediaRef {
+            blob: BlobHash::of(b"a still"),
+            spec: MediaSpec::Image(ImageSpec {
+                width: 2,
+                height: 2,
+                codec: "png".to_owned(),
+            }),
+        };
+        let request = JobRequest::ImageToVideo {
+            first_image: still.clone(),
+            prompt: "The lamp turns".into(),
+            duration: Rational::whole(4),
+            frame_size: Format::new(1080, 1920).unwrap(),
+            resolution: None,
+            rate: EditRate::new(24, 1).unwrap(),
+            seed: 7,
+        };
+
+        let json = serde_json::to_value(&request).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "capability": "image_to_video",
+                "first_image": {
+                    "blob": BlobHash::of(b"a still").to_hex(),
+                    "spec": { "kind": "image", "width": 2, "height": 2, "codec": "png" }
+                },
+                "prompt": "The lamp turns",
+                "duration": { "num": 4, "den": 1 },
+                "frame_size": { "width": 1080, "height": 1920 },
+                "rate": { "num": 24, "den": 1 },
+                "seed": 7
+            })
+        );
+        assert_eq!(request.inputs(), [&still]);
         assert_eq!(serde_json::from_value::<JobRequest>(json).unwrap(), request);
     }
 

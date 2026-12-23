@@ -16,7 +16,7 @@ use crate::export::{ExportCodec, ExportId, ExportRecord};
 use crate::frames::DEFAULT_JPEG_QUALITY;
 use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::{FailureKind, JobId, JobPhase};
-use crate::ledger::{JobRecord, Spend};
+use crate::ledger::{JobRecord, JobRecordId, Spend};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
 use crate::playback::{PlaybackSource, PlaybackStopReason};
@@ -347,11 +347,33 @@ pub enum Command {
         targets: Option<Vec<NodeId>>,
     },
     /// Cancels a Run in progress, cooperatively: it starts nothing more and
-    /// finishes as cancelled, without a Take. A Job it already submitted
-    /// carries on, and its result is cached when it arrives.
+    /// finishes as cancelled at once, without a Take. The Jobs it was waiting
+    /// for are cancelled as `cancel_job` does, except those another Run needs.
     CancelRun {
         project: ProjectId,
         run: RunId,
+    },
+    /// Gives up a Job that no Run is waiting for, such as one resumed after a
+    /// restart: one on this machine stops, and any other's Provider is asked
+    /// to cancel it. The reply comes at once, with the request in the ledger
+    /// as the Job's `cancel_requested_at`. `job_updated` events say what
+    /// follows. The Job is `cancelled` only once its Provider confirms it; if
+    /// it finishes anyway, its result is cached for the next Run, and if the
+    /// Provider can't be asked, the Job stays `submitted` with the reason and
+    /// it is asked again. Asking twice changes nothing. A Job that a Run needs
+    /// is refused with `job_in_use`, and one that is over with `job_is_over`.
+    /// It bumps no revision and can't be undone.
+    CancelJob {
+        project: ProjectId,
+        job: JobRecordId,
+    },
+    /// Dismisses an `unknown` Job, so that it asks for no more attention. It
+    /// stays `unknown` in the ledger, and its estimate in the spend. Any other
+    /// Job is refused with `job_not_unknown`; dismissing one twice changes
+    /// nothing. It bumps no revision and can't be undone.
+    DismissJob {
+        project: ProjectId,
+        job: JobRecordId,
     },
     /// Exports the Timeline, as it is now, to a WebM file at `path`, a path
     /// on the engine's machine outside the bundle, at the Edit Rate and the
@@ -566,6 +588,14 @@ pub enum Reply {
     /// The Run will finish as cancelled; its `run_finished` follows.
     CancelRequested {
         run: RunId,
+    },
+    /// The Job's Provider is asked to cancel it; `job_updated` events follow.
+    JobCancelRequested {
+        job: JobRecordId,
+    },
+    /// The Job is dismissed.
+    JobDismissed {
+        job: JobRecordId,
     },
     /// The Export started; its events follow.
     ExportStarted {

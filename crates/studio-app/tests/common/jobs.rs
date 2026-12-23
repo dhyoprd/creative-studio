@@ -35,6 +35,11 @@ impl MediaWriter for RecordingWriter {
         self.created.lock().unwrap().push(file.to_owned());
         Writer::new().create(file, encoding)
     }
+
+    fn write_still(&self, file: &Path, frame: &Frame) -> Result<(), MediaError> {
+        self.created.lock().unwrap().push(file.to_owned());
+        Writer::new().write_still(file, frame)
+    }
 }
 
 /// What a Job said of itself: the phases it entered, and the Frames it
@@ -120,13 +125,18 @@ impl Workspace {
 /// `file` as a Job's input.
 fn input(file: &Path) -> JobInput {
     JobInput {
-        media: MediaRef {
-            blob: BlobHash::of(&std::fs::read(file).expect("read the input")),
-            spec: Reader::new(Decoding::Software)
-                .probe(file)
-                .expect("probe the input"),
-        },
+        media: media(file),
         file: file.to_owned(),
+    }
+}
+
+/// The media `file` holds, as a request names it.
+pub fn media(file: &Path) -> MediaRef {
+    MediaRef {
+        blob: BlobHash::of(&std::fs::read(file).expect("read the input")),
+        spec: Reader::new(Decoding::Software)
+            .probe(file)
+            .expect("probe the input"),
     }
 }
 

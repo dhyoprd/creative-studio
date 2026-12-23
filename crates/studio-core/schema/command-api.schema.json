@@ -76,7 +76,9 @@
     "Capability": {
       "description": "A kind of generation or analysis a Node asks for, independent of which\nModel fulfils it. Adding one is an additive change to core (ADR-0019).",
       "enum": [
-        "text_to_video"
+        "text_to_video",
+        "text_to_image",
+        "image_to_video"
       ],
       "type": "string"
     },
@@ -818,7 +820,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ParamValue"
           },
-          "description": "Every param the Node runs with: those set on it, its type's defaults\nfor the rest, and for a generation Node the frame size and Edit Rate.",
+          "description": "Every param the Node runs with: those set on it, its type's defaults\nfor the rest, and for a generation Node the frame size and, if it\nmakes video, the Edit Rate.",
           "type": "object"
         },
         "seed": {
@@ -1389,6 +1391,82 @@
           "required": [
             "error",
             "run"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The project's Job ledger has no Job with this id.",
+          "properties": {
+            "error": {
+              "const": "job_not_found",
+              "type": "string"
+            },
+            "job": {
+              "$ref": "#/$defs/JobRecordId"
+            }
+          },
+          "required": [
+            "error",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Job is over, as `state` says, so there is nothing to cancel.",
+          "properties": {
+            "error": {
+              "const": "job_is_over",
+              "type": "string"
+            },
+            "job": {
+              "$ref": "#/$defs/JobRecordId"
+            },
+            "state": {
+              "$ref": "#/$defs/JobState"
+            }
+          },
+          "required": [
+            "error",
+            "job",
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Run, of this project or another one, is waiting for the Job.\nCancelling the last such Run cancels the Job.",
+          "properties": {
+            "error": {
+              "const": "job_in_use",
+              "type": "string"
+            },
+            "job": {
+              "$ref": "#/$defs/JobRecordId"
+            }
+          },
+          "required": [
+            "error",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Only an `unknown` Job can be dismissed, and this one is in `state`.",
+          "properties": {
+            "error": {
+              "const": "job_not_unknown",
+              "type": "string"
+            },
+            "job": {
+              "$ref": "#/$defs/JobRecordId"
+            },
+            "state": {
+              "$ref": "#/$defs/JobState"
+            }
+          },
+          "required": [
+            "error",
+            "job",
+            "state"
           ],
           "type": "object"
         },
@@ -2467,6 +2545,17 @@
             "null"
           ]
         },
+        "cancel_requested_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When it was given up, because its Runs or the Job itself were\ncancelled. Its Provider is asked to cancel it from then on, also after\na restart, and `state` says what came of that: a Job that is still\n`submitted` is being cancelled, and one that finished anyway\n`succeeded`."
+        },
         "created_at": {
           "$ref": "#/$defs/Timestamp",
           "description": "When it was recorded, just before its request was sent."
@@ -2488,7 +2577,7 @@
               "type": "null"
             }
           ],
-          "description": "Why it ended without a result or, for a `submitted` Job, why its\nProvider can't be asked about it for now: it waits, and carries on\nonce it can."
+          "description": "Why it ended without a result or, for a `submitted` Job, why its\nProvider can't be asked about it, or to cancel it, for now: it waits,\nand carries on once it can."
         },
         "est_cost_usd": {
           "description": "What it was estimated to cost when it was submitted, in US dollars.",
@@ -2592,7 +2681,7 @@
         },
         {
           "const": "submitted",
-          "description": "The Provider has the Job, and its handle is stored. After a restart\nthe Job is picked up again.",
+          "description": "The Provider has the Job, and its handle is stored. After a restart\nthe Job is picked up again. It stays so while the Provider is asked to\ncancel it, until the Provider says how it ended.",
           "type": "string"
         },
         {
@@ -3515,7 +3604,7 @@
         },
         {
           "const": "frames",
-          "description": "Video or Image. An input of it takes either, lifted Frame by Frame;\nan output of it, such as an Asset source's, feeds only such inputs. An\nAsset source whose Asset is audio outputs [`PortType::Audio`] instead.",
+          "description": "Video or Image. An input of it takes either, lifted Frame by Frame.\nAn output of it is media whose type isn't known yet: an Asset\nsource's, until its Asset is set\n([`NodeTypeDescriptor::output_of`]). It may be wired to any media\ninput, and compile checks the wire once the type is known.",
           "type": "string"
         }
       ]
@@ -4042,6 +4131,40 @@
           "required": [
             "reply",
             "run"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Job's Provider is asked to cancel it; `job_updated` events follow.",
+          "properties": {
+            "job": {
+              "$ref": "#/$defs/JobRecordId"
+            },
+            "reply": {
+              "const": "job_cancel_requested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Job is dismissed.",
+          "properties": {
+            "job": {
+              "$ref": "#/$defs/JobRecordId"
+            },
+            "reply": {
+              "const": "job_dismissed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "job"
           ],
           "type": "object"
         },
@@ -5583,7 +5706,7 @@
           "type": "object"
         },
         {
-          "description": "Cancels a Run in progress, cooperatively: it starts nothing more and\nfinishes as cancelled, without a Take. A Job it already submitted\ncarries on, and its result is cached when it arrives.",
+          "description": "Cancels a Run in progress, cooperatively: it starts nothing more and\nfinishes as cancelled at once, without a Take. The Jobs it was waiting\nfor are cancelled as `cancel_job` does, except those another Run needs.",
           "properties": {
             "method": {
               "const": "cancel_run",
@@ -5601,6 +5724,64 @@
               "required": [
                 "project",
                 "run"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Gives up a Job that no Run is waiting for, such as one resumed after a\nrestart: one on this machine stops, and any other's Provider is asked\nto cancel it. The reply comes at once, with the request in the ledger\nas the Job's `cancel_requested_at`. `job_updated` events say what\nfollows. The Job is `cancelled` only once its Provider confirms it; if\nit finishes anyway, its result is cached for the next Run, and if the\nProvider can't be asked, the Job stays `submitted` with the reason and\nit is asked again. Asking twice changes nothing. A Job that a Run needs\nis refused with `job_in_use`, and one that is over with `job_is_over`.\nIt bumps no revision and can't be undone.",
+          "properties": {
+            "method": {
+              "const": "cancel_job",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "job": {
+                  "$ref": "#/$defs/JobRecordId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "job"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Dismisses an `unknown` Job, so that it asks for no more attention. It\nstays `unknown` in the ledger, and its estimate in the spend. Any other\nJob is refused with `job_not_unknown`; dismissing one twice changes\nnothing. It bumps no revision and can't be undone.",
+          "properties": {
+            "method": {
+              "const": "dismiss_job",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "job": {
+                  "$ref": "#/$defs/JobRecordId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "job"
               ],
               "type": "object"
             }
@@ -6240,7 +6421,7 @@
           "type": "number"
         },
         "estimated_usd": {
-          "description": "The estimates of the other Jobs that were or may yet be billed: those\nin flight or `unknown`, and those whose Provider took them and\nreported no cost.",
+          "description": "The estimates of the other Jobs that were or may yet be billed: those\nin flight or `unknown`, and those whose Provider took them and\nreported no cost, even if they were cancelled since.",
           "format": "float",
           "type": "number"
         }

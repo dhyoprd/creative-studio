@@ -16,6 +16,7 @@ mod frame_subscriptions;
 mod frames;
 mod graph;
 mod in_flight;
+mod job_cancel;
 mod job_layer;
 mod job_watch;
 mod jobs;
@@ -74,7 +75,7 @@ pub use media::{
     MediaKind, MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, PlaybackStream,
     VideoCodec, VideoEncoding, VideoSpec, YuvMatrix,
 };
-pub use model::{EditRate, Format, Project, ProjectId, Revision};
+pub use model::{EditRate, Format, Project, ProjectId, Resolution, Revision};
 pub use node_types::{
     CostClass, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType,
 };

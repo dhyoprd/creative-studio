@@ -3,6 +3,9 @@
 //! `studio-app --headless`, killed without warning. What a crash leaves at
 //! each point of a submission is checked in `studio-core`'s own tests, with a
 //! Provider that can stop there.
+//!
+//! Ticket #110: cancelling a Run or a Job, and dismissing one, over the same
+//! two transports. The test Provider honours a cancel.
 
 mod common;
 
@@ -15,8 +18,8 @@ use common::headless::Headless;
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
 use studio_core::{
-    EditRate, Format, JobRecord, JobState, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId,
-    Rational, ShotId, Spend, Take,
+    Asset, EditRate, Error, Format, JobRecord, JobState, MediaKind, NodeId, NodeTypeId, ParamValue,
+    PortRef, ProjectId, Rational, RunId, ShotId, Spend, Take,
 };
 use studio_ml::test_provider::{ENDPOINT, EST_COST_USD, LOSE_ANSWER_MARKER};
 
@@ -28,16 +31,31 @@ fn send(studio: &mut dyn Studio, command: Command) -> Reply {
     studio.request(Request::new(command)).unwrap()
 }
 
-/// A project whose one Shot has a prompt feeding a Text-to-video Output Node.
+/// A project whose one Shot has a prompt feeding a generation Output Node.
 struct Film {
     project: ProjectId,
     bundle: PathBuf,
     shot: ShotId,
-    video: NodeId,
+    /// The Node with the Job.
+    made: NodeId,
 }
 
 impl Film {
+    /// A Film whose prompt feeds a half-second Text-to-video Node.
     fn new(studio: &mut dyn Studio, bundles: &Path, prompt: &str) -> Film {
+        let half_second = ParamValue::Rational(Rational::new(1, 2).unwrap());
+        let params = BTreeMap::from([("duration".to_owned(), half_second)]);
+        Film::making("text_to_video", params, studio, bundles, prompt)
+    }
+
+    /// A Film whose prompt feeds a Node of `node_type`.
+    fn making(
+        node_type: &str,
+        params: BTreeMap<String, ParamValue>,
+        studio: &mut dyn Studio,
+        bundles: &Path,
+        prompt: &str,
+    ) -> Film {
         let created = send(
             studio,
             Command::CreateProject {
@@ -67,14 +85,14 @@ impl Film {
         let Reply::ShotCreated { shot, .. } = created else {
             panic!("expected ShotCreated, got {created:?}");
         };
-        let mut add = |node_type: &str, name: &str, value| {
+        let mut add = |node_type: &str, params| {
             let added = send(
                 studio,
                 Command::AddNode {
                     project,
                     shot,
                     node_type: NodeTypeId::new(node_type),
-                    params: BTreeMap::from([(name.to_owned(), value)]),
+                    params,
                 },
             );
             let Reply::NodeAdded { node, .. } = added else {
@@ -82,16 +100,16 @@ impl Film {
             };
             node
         };
-        let half_second = ParamValue::Rational(Rational::new(1, 2).unwrap());
-        let prompt = add("prompt", "text", ParamValue::Text(prompt.to_owned()));
-        let video = add("text_to_video", "duration", half_second);
+        let text = ParamValue::Text(prompt.to_owned());
+        let prompt = add("prompt", BTreeMap::from([("text".to_owned(), text)]));
+        let made = add(node_type, params);
         send(
             studio,
             Command::Connect {
                 project,
                 shot,
                 from: PortRef::new(prompt, "text"),
-                to: PortRef::new(video, "prompt"),
+                to: PortRef::new(made, "prompt"),
             },
         );
         send(
@@ -99,7 +117,7 @@ impl Film {
             Command::SetOutputNode {
                 project,
                 shot,
-                node: video,
+                node: made,
                 output: true,
             },
         );
@@ -107,7 +125,7 @@ impl Film {
             project,
             bundle,
             shot,
-            video,
+            made,
         }
     }
 
@@ -126,8 +144,8 @@ impl Film {
         Film { project, ..self }
     }
 
-    fn run(&self, studio: &mut dyn Studio) {
-        send(
+    fn run(&self, studio: &mut dyn Studio) -> RunId {
+        let started = send(
             studio,
             Command::Run {
                 project: self.project,
@@ -135,6 +153,10 @@ impl Film {
                 targets: None,
             },
         );
+        match started {
+            Reply::RunStarted { run } => run,
+            other => panic!("expected RunStarted, got {other:?}"),
+        }
     }
 
     fn jobs(&self, studio: &mut dyn Studio) -> (Vec<JobRecord>, Spend) {
@@ -173,9 +195,20 @@ fn is_finished(event: &Event) -> bool {
     matches!(event, Event::RunFinished { .. })
 }
 
-/// Starts a Run whose Job stays queued.
+/// Starts a Run whose Job, for a video, stays queued.
 fn queue_a_job(studio: &mut dyn Studio, bundles: &Path) -> Film {
     let film = Film::new(studio, bundles, "A lighthouse at dusk");
+    queue_the_job_of(film, studio)
+}
+
+/// Starts a Run whose Job, for a still, stays queued.
+fn queue_a_still(studio: &mut dyn Studio, bundles: &Path) -> Film {
+    let prompt = "A lighthouse at dusk";
+    let film = Film::making("text_to_image", BTreeMap::new(), studio, bundles, prompt);
+    queue_the_job_of(film, studio)
+}
+
+fn queue_the_job_of(film: Film, studio: &mut dyn Studio) -> Film {
     film.run(studio);
     until(studio, |event| matches!(event, Event::JobSubmitted { .. }));
     assert_eq!(film.jobs(studio).0[0].state, JobState::Submitted);
@@ -183,7 +216,8 @@ fn queue_a_job(studio: &mut dyn Studio, bundles: &Path) -> Film {
 }
 
 /// Opens the project of `film` with an engine that has just started.
-fn the_job_is_picked_up_and_paid_for_once(studio: &mut dyn Studio, film: Film) {
+/// The Job's media is of `kind`.
+fn the_job_is_picked_up_and_paid_for_once(studio: &mut dyn Studio, film: Film, kind: MediaKind) {
     let film = film.reopen(studio);
 
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -211,10 +245,16 @@ fn the_job_is_picked_up_and_paid_for_once(studio: &mut dyn Studio, film: Film) {
 
     let from_cache = |event: &Event| {
         matches!(event, Event::NodeFinished { node, outcome: NodeOutcome::DiskHit, .. }
-            if *node == film.video)
+            if *node == film.made)
     };
     assert!(events.iter().any(from_cache), "{events:#?}");
     assert_eq!(film.takes(studio).len(), 1);
+    let project = film.project;
+    let Reply::Snapshot { snapshot } = send(studio, Command::Snapshot { project }) else {
+        panic!("expected Snapshot");
+    };
+    let kinds: Vec<_> = snapshot.project.assets.iter().map(Asset::kind).collect();
+    assert_eq!(kinds, [kind], "the Take's media");
     assert_eq!(film.jobs(studio).0, [job], "one submission in total");
 }
 
@@ -225,7 +265,22 @@ fn a_queued_job_survives_a_restart_in_process() {
 
     let root = root.restart();
 
-    the_job_is_picked_up_and_paid_for_once(&mut InProcess::new(&root.engine), film);
+    the_job_is_picked_up_and_paid_for_once(
+        &mut InProcess::new(&root.engine),
+        film,
+        MediaKind::Video,
+    );
+}
+
+#[test]
+fn a_queued_still_survives_a_restart() {
+    let root = TestRoot::with_config(|config| config.providers.test_provider.latency = FOREVER);
+    let film = queue_a_still(&mut InProcess::new(&root.engine), root.bundles());
+
+    let root = root.restart();
+
+    let studio = &mut InProcess::new(&root.engine);
+    the_job_is_picked_up_and_paid_for_once(studio, film, MediaKind::Image);
 }
 
 #[test]
@@ -239,7 +294,7 @@ fn a_queued_job_survives_the_engine_being_killed() {
 
     let engine = Headless::start_in(engine.stop());
 
-    the_job_is_picked_up_and_paid_for_once(&mut engine.client(), film);
+    the_job_is_picked_up_and_paid_for_once(&mut engine.client(), film, MediaKind::Video);
 }
 
 /// What the events said of the only Job, in order.
@@ -278,7 +333,7 @@ fn the_ledger_follows_a_job(studio: &mut dyn Studio, bundles: &Path) {
     let (jobs, _) = film.jobs(studio);
     let job = updates[2];
     assert_eq!(jobs, std::slice::from_ref(job));
-    assert_eq!((job.shot, job.node), (Some(film.shot), Some(film.video)));
+    assert_eq!((job.shot, job.node), (Some(film.shot), Some(film.made)));
     assert_eq!((&*job.endpoint.0, &*job.ran_on.0), (ENDPOINT, ENDPOINT));
     assert_eq!(job.est_cost_usd, EST_COST_USD);
     assert_eq!(job.actual_cost_usd, None);
@@ -304,6 +359,66 @@ fn a_lost_answer_leaves_an_unknown_job(studio: &mut dyn Studio, bundles: &Path) 
     let why = jobs[0].error.as_ref().expect("a reason");
     assert!(why.reason.contains(LOSE_ANSWER_MARKER), "{why}");
     assert_eq!(spend.estimated_usd, EST_COST_USD, "it may have been billed");
+
+    let (project, job) = (film.project, jobs[0].id);
+    let dismissed = send(studio, Command::DismissJob { project, job });
+
+    assert_eq!(dismissed, Reply::JobDismissed { job });
+    let (jobs, still) = film.jobs(studio);
+    assert_eq!(
+        (jobs[0].state, jobs[0].dismissed),
+        (JobState::Unknown, true)
+    );
+    assert_eq!(still, spend);
+    let cancel = Request::new(Command::CancelJob { project, job });
+    let over = Error::JobIsOver {
+        job,
+        state: JobState::Unknown,
+    };
+    assert_eq!(studio.request(cancel), Err(over));
+}
+
+/// Cancels a Run whose Job is queued for good. Only the Provider can end it.
+fn a_cancelled_run_cancels_its_job(studio: &mut dyn Studio, bundles: &Path) {
+    let film = Film::new(studio, bundles, "A lighthouse at dusk");
+    let project = film.project;
+    let run = film.run(studio);
+    until(studio, |event| matches!(event, Event::JobSubmitted { .. }));
+    let job = film.jobs(studio).0[0].id;
+    let in_use = studio.request(Request::new(Command::CancelJob { project, job }));
+    assert_eq!(in_use, Err(Error::JobInUse { job }));
+
+    send(studio, Command::CancelRun { project, run });
+
+    the_provider_confirms(studio);
+    assert_eq!(film.jobs(studio).0[0].state, JobState::Cancelled);
+    assert_eq!(film.takes(studio), []);
+}
+
+/// Hears of the only Job until its Provider confirmed that it is cancelled.
+fn the_provider_confirms(studio: &mut dyn Studio) {
+    let events = until(
+        studio,
+        |event| matches!(event, Event::JobUpdated { job, .. } if job.finished_at.is_some()),
+    );
+    let updates = updates(&events);
+    let [requested, ended] = &updates[..] else {
+        panic!("expected two updates, got {updates:#?}");
+    };
+    assert_eq!(requested.state, JobState::Submitted);
+    assert!(requested.cancel_requested_at.is_some());
+    assert_eq!(ended.state, JobState::Cancelled);
+}
+
+/// Cancels the Job of `film`, which an engine that stopped left queued.
+fn a_resumed_job_is_cancelled(studio: &mut dyn Studio, film: Film) {
+    let film = film.reopen(studio);
+    let (project, job) = (film.project, film.jobs(studio).0[0].id);
+
+    let requested = send(studio, Command::CancelJob { project, job });
+
+    assert_eq!(requested, Reply::JobCancelRequested { job });
+    the_provider_confirms(studio);
 }
 
 fn in_process(check: fn(&mut dyn Studio, &Path)) {
@@ -324,6 +439,31 @@ fn the_ledger_follows_a_job_in_process() {
 #[test]
 fn the_ledger_follows_a_job_over_json_rpc() {
     over_json_rpc(the_ledger_follows_a_job);
+}
+
+#[test]
+fn cancelling_reaches_the_provider_in_process() {
+    let root = TestRoot::with_config(|config| config.providers.test_provider.latency = FOREVER);
+    let mut studio = InProcess::new(&root.engine);
+    a_cancelled_run_cancels_its_job(&mut studio, root.bundles());
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let film = queue_a_job(&mut studio, elsewhere.path());
+    let root = root.restart();
+    a_resumed_job_is_cancelled(&mut InProcess::new(&root.engine), film);
+}
+
+#[test]
+fn cancelling_reaches_the_provider_over_json_rpc() {
+    let latency = FOREVER.as_millis().to_string();
+    let args = ["--test-provider-latency-ms", latency.as_str()];
+    let engine = Headless::start_with(tempfile::tempdir().unwrap(), &args);
+    a_cancelled_run_cancels_its_job(&mut engine.client(), &engine.bundles());
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let film = queue_a_job(&mut engine.client(), elsewhere.path());
+    let engine = Headless::start_with(engine.stop(), &args);
+    a_resumed_job_is_cancelled(&mut engine.client(), film);
 }
 
 #[test]

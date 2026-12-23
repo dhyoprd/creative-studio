@@ -4,8 +4,11 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
-use image::{ImageFormat, ImageReader};
-use studio_core::{Frame, FrameRequest, FrameStream, ImageSpec, MediaError, MediaSpec, Rational};
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder, ImageFormat, ImageReader};
+use studio_core::{
+    Frame, FrameRequest, FrameStream, ImageSpec, MediaError, MediaSpec, PixelFormat, Rational,
+};
 
 use crate::libav::Converter;
 
@@ -54,6 +57,47 @@ impl Still {
     pub(crate) fn spec(&self) -> &MediaSpec {
         &self.spec
     }
+}
+
+/// Writes `frame` to `file` as a PNG, which keeps every sample as it is.
+pub(crate) fn write(file: &Path, frame: &Frame) -> Result<(), MediaError> {
+    let color = match frame.format {
+        PixelFormat::Rgb8 => ExtendedColorType::Rgb8,
+        PixelFormat::Rgba8 => ExtendedColorType::Rgba8,
+        PixelFormat::Nv12 | PixelFormat::P010 => {
+            return Err(MediaError::Unsupported {
+                reason: format!(
+                    "a still keeps RGB samples, and a {:?} frame has none",
+                    frame.format
+                ),
+            });
+        }
+    };
+    let expected = frame.format.frame_len(frame.width, frame.height);
+    if expected == 0 || frame.data.len() != expected {
+        return Err(MediaError::InvalidRequest {
+            reason: format!(
+                "a {}x{} frame of {} bytes is not a still",
+                frame.width,
+                frame.height,
+                frame.data.len()
+            ),
+        });
+    }
+    // Encoded in full first, so a frame that can't be leaves no file.
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(&frame.data, frame.width, frame.height, color)
+        .map_err(|error| MediaError::Encode {
+            reason: error.to_string(),
+        })?;
+    std::fs::write(file, png).map_err(|error| {
+        // Whatever was written of it, if anything was.
+        let _ = std::fs::remove_file(file);
+        MediaError::Encode {
+            reason: error.to_string(),
+        }
+    })
 }
 
 /// A still's one frame, shown at every time.

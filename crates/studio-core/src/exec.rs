@@ -24,7 +24,7 @@ use crate::time::Rational;
 
 /// Media by reference (ADR-0015): bytes kept as a blob of the project's
 /// bundle, and what a probe of them found.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct MediaRef {
     pub blob: BlobHash,
     pub spec: MediaSpec,
@@ -118,10 +118,11 @@ pub(crate) trait Supervisor: Sync {
     /// Whether nobody wants the result any more, so the executor should stop.
     fn is_cancelled(&self) -> bool;
 
-    /// Asked before each attempt to submit a Job: `false` refuses it, as
-    /// nobody would want what it cost.
-    fn commit_to_job(&self) -> bool {
-        !self.is_cancelled()
+    /// Whether the Job a cancelled executor was waiting for is to be
+    /// cancelled too, unless somebody else waits for it. A project that
+    /// closes leaves its Jobs be.
+    fn gives_up_its_job(&self) -> bool {
+        self.is_cancelled()
     }
 
     /// The Provider accepted the Job as `job`.
@@ -169,9 +170,9 @@ impl ExecCtx<'_> {
     }
 
     /// Whether the executor should stop because nobody wants its result any
-    /// more. Executors check it between steps. In a Run it stays `false`
-    /// once the Node has submitted a Job, so what was paid for is cached; a
-    /// [`NodeHarness`](crate::NodeHarness), which has no cache, stops at once.
+    /// more. Executors check it between steps. A Job the Node submitted is
+    /// not theirs to stop: [`ExecCtx::submit_job`] returns once this is
+    /// `true`, and the Job layer sees to the Job.
     pub fn is_cancelled(&self) -> bool {
         self.supervisor.is_cancelled()
     }
@@ -197,7 +198,10 @@ impl ExecCtx<'_> {
     /// cached as that even if the engine stops before this returns and
     /// another picks the Job up. Its media comes back already ingested
     /// byte-exact into the project's bundle. If a Job is already making
-    /// these outputs, this waits for that one and submits nothing.
+    /// these outputs, this waits for that one and submits nothing. Once the
+    /// Node is cancelled it returns [`ExecError::Cancelled`] at once, and the
+    /// Job is cancelled at its Provider unless another Run needs it. A result
+    /// that arrives anyway is still cached.
     pub fn submit_job(&self, request: JobRequest, ports: &[String]) -> Result<Values, ExecError> {
         let endpoint = self.node.endpoint.as_ref().ok_or_else(|| {
             ExecError::failed(format!(
@@ -254,5 +258,56 @@ where
     fn execute(&self, ctx: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError> {
         let request = (self.request)(ctx, inputs)?;
         ctx.submit_job(request, &self.outputs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::{AudioSpec, ImageSpec, VideoSpec};
+
+    /// What a Job made is known, so unlike an Asset source not yet set, it
+    /// fits only the ports that take its kind.
+    #[test]
+    fn a_value_fits_the_ports_that_take_its_kind() {
+        let still = MediaSpec::Image(ImageSpec {
+            width: 2,
+            height: 2,
+            codec: "png".to_owned(),
+        });
+        let video = MediaSpec::Video(VideoSpec {
+            width: 2,
+            height: 2,
+            codec: "ffv1".to_owned(),
+            frame_rate: Rational::whole(24),
+            frames: 24,
+            duration: Rational::whole(1),
+        });
+        let audio = MediaSpec::Audio(AudioSpec {
+            codec: "opus".to_owned(),
+            sample_rate: 48_000,
+            channels: 2,
+            duration: Rational::whole(1),
+        });
+        let media = |spec| {
+            let blob = BlobHash::of(b"made");
+            Value::Media(MediaRef { blob, spec })
+        };
+        let fitted = |value: Value| {
+            let ports = [
+                PortType::Text,
+                PortType::Image,
+                PortType::Video,
+                PortType::Audio,
+                PortType::Frames,
+            ];
+            ports.map(|port| value.fits(port))
+        };
+
+        let text = Value::Text("made".to_owned());
+        assert_eq!(fitted(text), [true, false, false, false, false]);
+        assert_eq!(fitted(media(still)), [false, true, false, false, true]);
+        assert_eq!(fitted(media(video)), [false, false, true, false, true]);
+        assert_eq!(fitted(media(audio)), [false, false, false, true, false]);
     }
 }

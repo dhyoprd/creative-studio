@@ -53,7 +53,8 @@ pub enum JobState {
     /// Written before the request is sent. After a restart it is `unknown`.
     Submitting,
     /// The Provider has the Job, and its handle is stored. After a restart
-    /// the Job is picked up again.
+    /// the Job is picked up again. It stays so while the Provider is asked to
+    /// cancel it, until the Provider says how it ended.
     Submitted,
     /// Its outputs are ingested and cached.
     Succeeded,
@@ -69,6 +70,11 @@ pub enum JobState {
 }
 
 impl JobState {
+    /// Whether the Job may still come to stand elsewhere.
+    pub(crate) fn is_going(self) -> bool {
+        matches!(self, JobState::Submitting | JobState::Submitted)
+    }
+
     /// Whether a Job that stands here may come to stand at `next`. Only a Job
     /// that is still going moves.
     pub(crate) fn leads_to(self, next: JobState) -> bool {
@@ -84,6 +90,20 @@ impl JobState {
             | JobState::Expired
             | JobState::Unknown => false,
         }
+    }
+}
+
+impl fmt::Display for JobState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            JobState::Submitting => "submitting",
+            JobState::Submitted => "submitted",
+            JobState::Succeeded => "succeeded",
+            JobState::Failed => "failed",
+            JobState::Cancelled => "cancelled",
+            JobState::Expired => "expired",
+            JobState::Unknown => "unknown",
+        })
     }
 }
 
@@ -119,12 +139,19 @@ pub struct JobRecord {
     /// When the Provider's handle was stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submitted_at: Option<Timestamp>,
+    /// When it was given up, because its Runs or the Job itself were
+    /// cancelled. Its Provider is asked to cancel it from then on, also after
+    /// a restart, and `state` says what came of that: a Job that is still
+    /// `submitted` is being cancelled, and one that finished anyway
+    /// `succeeded`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_requested_at: Option<Timestamp>,
     /// When its last state was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<Timestamp>,
     /// Why it ended without a result or, for a `submitted` Job, why its
-    /// Provider can't be asked about it for now: it waits, and carries on
-    /// once it can.
+    /// Provider can't be asked about it, or to cancel it, for now: it waits,
+    /// and carries on once it can.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<JobFailure>,
     /// Whether the user dismissed it: an `unknown` Job that asks for no more
@@ -135,6 +162,12 @@ pub struct JobRecord {
 
 impl JobRecord {
     /// Whether the Provider may have billed it, as far as anybody knows.
+    ///
+    /// A Job that was cancelled or failed after the Provider took it is
+    /// assumed to be billed, and in full: Providers may charge for what ran
+    /// until then, and none says what it charged. So the spend can be too high
+    /// for such a Job, and never too low. One the Provider says it never took
+    /// cost nothing.
     fn may_be_billed(&self) -> bool {
         match self.state {
             // Unless the Provider took it, there was no Job to bill.
@@ -161,6 +194,18 @@ impl JobRecord {
                 }
                 self.error = reason.clone();
             }
+            JobChange::CancelRequested => {
+                if !self.state.is_going() || self.cancel_requested_at.is_some() {
+                    return false;
+                }
+                self.cancel_requested_at = Some(at);
+            }
+            JobChange::Dismissed => {
+                if self.state != JobState::Unknown || self.dismissed {
+                    return false;
+                }
+                self.dismissed = true;
+            }
             JobChange::Ended(end) => {
                 if !self.state.leads_to(end.state()) {
                     return false;
@@ -181,7 +226,7 @@ pub struct Spend {
     pub actual_usd: f32,
     /// The estimates of the other Jobs that were or may yet be billed: those
     /// in flight or `unknown`, and those whose Provider took them and
-    /// reported no cost.
+    /// reported no cost, even if they were cancelled since.
     pub estimated_usd: f32,
 }
 
@@ -251,9 +296,13 @@ impl JobEnd {
 pub(crate) enum JobChange {
     /// The Provider took it, and this handle finds it again.
     Submitted(JobHandle),
-    /// Its Provider can't be asked about it for this reason or, with none,
-    /// can be again.
+    /// Its Provider can't be asked about it, or to cancel it, for this reason
+    /// or, with none, can be again.
     Waiting(Option<JobFailure>),
+    /// It was given up, so its Provider is asked to cancel it.
+    CancelRequested,
+    /// The user dismissed it. Only an `unknown` Job can be.
+    Dismissed,
     /// It is over.
     Ended(JobEnd),
 }
@@ -337,6 +386,7 @@ mod tests {
             actual_cost_usd: None,
             created_at: Timestamp(1),
             submitted_at: None,
+            cancel_requested_at: None,
             finished_at: None,
             error: None,
             dismissed: false,
@@ -425,6 +475,47 @@ mod tests {
         job.apply(&JobChange::Waiting(Some(why())), Timestamp(5));
         assert!(job.apply(&JobChange::Waiting(None), Timestamp(6)));
         assert_eq!(job, record(JobState::Submitted), "it carries on as before");
+    }
+
+    #[test]
+    fn a_cancel_request_is_noted_once_and_ends_nothing() {
+        for state in STATES {
+            let mut job = record(state);
+            let is_going = state.is_going();
+
+            let noted = job.apply(&JobChange::CancelRequested, Timestamp(5));
+
+            assert_eq!(noted, is_going, "{state:?}");
+            assert_eq!(job.state, state);
+            assert_eq!(job.cancel_requested_at, is_going.then_some(Timestamp(5)));
+            assert!(!job.apply(&JobChange::CancelRequested, Timestamp(6)));
+            assert_eq!(job.cancel_requested_at, is_going.then_some(Timestamp(5)));
+        }
+        let mut finished_anyway = record(JobState::Submitted);
+        finished_anyway.apply(&JobChange::CancelRequested, Timestamp(5));
+        assert!(finished_anyway.apply(&JobChange::Ended(JobEnd::Succeeded), Timestamp(6)));
+        assert_eq!(finished_anyway.state, JobState::Succeeded);
+        assert_eq!(finished_anyway.cancel_requested_at, Some(Timestamp(5)));
+    }
+
+    #[test]
+    fn only_an_unknown_job_is_dismissed_and_it_may_still_have_cost() {
+        for state in STATES {
+            let mut job = record(state);
+
+            let dismissed = job.apply(&JobChange::Dismissed, Timestamp(5));
+
+            assert_eq!(dismissed, state == JobState::Unknown, "{state:?}");
+            let expected = JobRecord {
+                dismissed,
+                ..record(state)
+            };
+            assert_eq!(job, expected);
+            assert_eq!(
+                Spend::of(std::slice::from_ref(&job)),
+                Spend::of(&[record(state)])
+            );
+        }
     }
 
     fn left(state: JobState, local: bool) -> Unfinished {
