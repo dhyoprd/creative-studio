@@ -7,23 +7,25 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
+use crate::acceptance::UnknownJobs;
 use crate::api::{Event, Mutation, Reply, Snapshot};
 use crate::asset;
 use crate::blobs::BlobStore;
 use crate::bundle::Bundle;
 use crate::cache::MemoryCache;
-use crate::compile::{ExecutionDag, compile, rejected};
+use crate::compile::{CacheKey, DagNode, ExecutionDag, compile, rejected};
 use crate::edit::{Change, Edit, Report};
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::export::{Export, ExportPlan, ExportRecord, ExportSettings, destination};
+use crate::graph::NodeId;
 use crate::ledger::{JobChange, JobRecord, JobRecordId, JobState, NewJob, Spend, Timestamp};
 use crate::media::MediaReader;
 use crate::model::{ProjectId, Revision, State};
 use crate::node_types::NodeRegistry;
 use crate::playback::{PlaybackPlan, PlaybackRequest};
 use crate::providers::{Capability, ProviderRegistry};
-use crate::routing::Circumstances;
+use crate::routing::{Circumstances, RoutingPolicy};
 use crate::run::TakeMedia;
 use crate::storyboard::ShotId;
 use crate::take::TakeId;
@@ -79,6 +81,13 @@ enum Work {
         providers: Arc<ProviderRegistry>,
         circumstances: Circumstances,
     },
+    /// Finds the Jobs of unknown fate that a new one for this Node, making
+    /// what this key names, would repeat.
+    UnknownJobs {
+        shot: ShotId,
+        node: NodeId,
+        key: CacheKey,
+    },
     /// Plans a client's Export of the Timeline as of the current revision.
     PlanExport(ExportSettings),
     /// Adds a finished Export to the history.
@@ -99,7 +108,8 @@ enum Done {
     Reply(Reply),
     /// The Take holding a Run's result.
     Take(TakeId),
-    Compiled(ExecutionDag),
+    Compiled(Box<Compiled>),
+    UnknownJobs(Vec<JobRecordId>),
     /// An Export, ready to render.
     Export(Box<Export>),
     Recorded,
@@ -109,6 +119,13 @@ enum Done {
     Job(JobRecordId),
     /// A Job's record.
     JobRecord(Box<JobRecord>),
+}
+
+/// A Shot's Execution DAG, with what the project's Routing Policy was when it
+/// was compiled, so that both are of one revision.
+pub(crate) struct Compiled {
+    pub(crate) dag: ExecutionDag,
+    pub(crate) policy: RoutingPolicy,
 }
 
 struct Message {
@@ -218,7 +235,7 @@ impl WriterClient {
         node_types: Arc<NodeRegistry>,
         providers: Arc<ProviderRegistry>,
         circumstances: Circumstances,
-    ) -> Result<ExecutionDag, Error> {
+    ) -> Result<Compiled, Error> {
         let work = Work::Compile {
             shot,
             node_types,
@@ -226,7 +243,7 @@ impl WriterClient {
             circumstances,
         };
         match self.send(expect_revision, work)? {
-            Done::Compiled(dag) => Ok(dag),
+            Done::Compiled(compiled) => Ok(*compiled),
             _ => Err(unexpected()),
         }
     }
@@ -277,6 +294,19 @@ impl WriterClient {
     pub(crate) fn change_job(&self, id: JobRecordId, change: JobChange) -> Result<(), Error> {
         match self.send(None, Work::ChangeJob(id, change))? {
             Done::Recorded => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// The Jobs of unknown fate that a Job for `node` of `shot` would repeat.
+    fn unknown_jobs(&self, shot: ShotId, node: &DagNode) -> Result<Vec<JobRecordId>, Error> {
+        let work = Work::UnknownJobs {
+            shot,
+            node: node.id,
+            key: node.key,
+        };
+        match self.send(None, work)? {
+            Done::UnknownJobs(jobs) => Ok(jobs),
             _ => Err(unexpected()),
         }
     }
@@ -334,6 +364,18 @@ impl WriterClient {
     }
 }
 
+/// The ledger as the Runs of one Shot ask it.
+pub(crate) struct ShotLedger {
+    pub(crate) writer: WriterClient,
+    pub(crate) shot: ShotId,
+}
+
+impl UnknownJobs for ShotLedger {
+    fn of(&self, node: &DagNode) -> Result<Vec<JobRecordId>, Error> {
+        self.writer.unknown_jobs(self.shot, node)
+    }
+}
+
 struct Writer {
     id: ProjectId,
     bundle: Bundle,
@@ -378,15 +420,24 @@ impl Writer {
                 node_types,
                 providers,
                 circumstances,
-            } => compile(
-                &self.state.project,
-                shot,
-                self.revision,
-                &node_types,
-                providers.endpoints(),
-                &circumstances,
-            )
-            .map(Done::Compiled),
+            } => {
+                let project = &self.state.project;
+                let mut dag = compile(
+                    project,
+                    shot,
+                    self.revision,
+                    &node_types,
+                    providers.endpoints(),
+                    &circumstances,
+                )?;
+                dag.warn_of_reroutes(&self.bundle.last_endpoints(shot)?);
+                let policy = project.routing_policy.clone();
+                Ok(Done::Compiled(Box::new(Compiled { dag, policy })))
+            }
+            Work::UnknownJobs { shot, node, key } => {
+                let jobs = self.bundle.unknown_jobs(shot, node, &key)?;
+                Ok(Done::UnknownJobs(jobs))
+            }
             Work::PlanExport(settings) => {
                 self.plan_export(settings).map(Box::new).map(Done::Export)
             }

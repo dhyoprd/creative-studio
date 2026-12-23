@@ -6,7 +6,7 @@
 //! routed the same way until one of them changes.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use schemars::JsonSchema;
@@ -15,12 +15,21 @@ use serde::{Deserialize, Serialize};
 use crate::compile::CompileWarning;
 use crate::date::Date;
 use crate::fitting::{LimitUnmet, Wishes};
+use crate::graph::NodePin;
 use crate::machine::{ComputeDevice, DeviceNeed, Machine};
 use crate::money::Usd;
 use crate::pricing::Estimate;
 use crate::providers::{
-    Capability, EndpointDescriptor, EndpointId, OutputRights, ProviderId, Quote, UsageTerms,
+    Capability, EndpointDescriptor, EndpointId, ModelId, OutputRights, ProviderId, Quote,
+    UsageTerms,
 };
+
+/// How many days before an Endpoint retires a Node pinned to it is warned.
+/// An Endpoint this near its end isn't taken into the catalog either. It
+/// leaves a creator time to finish what they are making, or to try the
+/// replacement. If the vendor gives shorter notice, the warning starts at
+/// once.
+const RETIRES_SOON_DAYS: u32 = 90;
 
 /// A project's rules for Routing and for what a Run may cost. Changing them
 /// affects the next compile only: Takes stay as they are, and nothing
@@ -102,6 +111,17 @@ pub struct Circumstances {
     pub today: Date,
     /// What local Endpoints can run on.
     pub machine: Machine,
+    /// The Providers that take a Provider Key and have none to use.
+    pub without_key: BTreeMap<ProviderId, KeyGap>,
+}
+
+/// Why a Provider that takes a Provider Key has none to use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyGap {
+    /// None is set.
+    Missing,
+    /// The store that would have it can't be used, for `reason`.
+    Unavailable { reason: String },
 }
 
 /// An Endpoint that offers the Capability asked for, but was ruled out.
@@ -153,6 +173,16 @@ pub enum RejectionReason {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         terms: Option<UsageTerms>,
     },
+    /// Its Provider takes a Provider Key, and none is set.
+    #[error("the Provider {} has no key", provider.0)]
+    KeyMissing { provider: ProviderId },
+    /// Its Provider takes a Provider Key, and the store that would have it
+    /// can't be used, for `reason`.
+    #[error("the key of the Provider {} can't be used: {reason}", provider.0)]
+    KeyUnavailable {
+        provider: ProviderId,
+        reason: String,
+    },
     /// What the Node asks for goes past one of its limits.
     #[error("{unmet}")]
     LimitUnmet { unmet: LimitUnmet },
@@ -163,12 +193,26 @@ pub enum RejectionReason {
         has: Vec<ComputeDevice>,
     },
     /// Its Job is estimated to cost more than the policy's per-Job cap.
-    #[error(
-        "its Job would cost {}${}, above the cap of ${cap}",
-        if estimate.minimum { "at least " } else { "" },
-        estimate.usd
-    )]
+    #[error("its Job would cost {estimate}, above the cap of ${cap}")]
     OverJobCap { estimate: Estimate, cap: Usd },
+}
+
+impl RejectionReason {
+    /// Whether a pin wins over it: it says what the project would rather
+    /// have, not what is possible.
+    fn yields_to_a_pin(&self) -> bool {
+        match self {
+            RejectionReason::ProviderNotAllowed { .. }
+            | RejectionReason::NotCommercial { .. }
+            | RejectionReason::OverJobCap { .. } => true,
+            RejectionReason::OutOfReach { reach } => *reach != Reach::Offline,
+            RejectionReason::Retired { .. }
+            | RejectionReason::KeyMissing { .. }
+            | RejectionReason::KeyUnavailable { .. }
+            | RejectionReason::LimitUnmet { .. }
+            | RejectionReason::NoDevice { .. } => false,
+        }
+    }
 }
 
 fn not_commercial(rights: Option<OutputRights>, terms: Option<&UsageTerms>) -> String {
@@ -213,8 +257,11 @@ pub(crate) enum RoutingError {
     UnknownEndpoint(EndpointId),
     /// The pinned Endpoint doesn't offer the Capability.
     PinLacksCapability(EndpointId),
-    /// What was asked for goes past a limit of the pinned Endpoint.
-    PinLimitUnmet(EndpointId, LimitUnmet),
+    /// The pinned Endpoint can't be used, for a reason no pin wins over.
+    PinRuledOut(EndpointId, RejectionReason),
+    /// Every Endpoint of the pinned Model that offers the Capability was
+    /// ruled out, or there is none, and no other Model is allowed.
+    PinnedModelRuledOut(ModelId, Vec<Rejection>),
     /// Every Endpoint that offers the Capability was ruled out, or there is
     /// none.
     NoEligibleEndpoint(Vec<Rejection>),
@@ -226,7 +273,11 @@ pub(crate) struct Routed {
     pub(crate) endpoint: EndpointDescriptor,
     /// What it will be asked for, and what that costs.
     pub(crate) quote: Quote,
-    /// The Endpoints ruled out, by id. Nothing is ruled out for a pin.
+    /// What its author should know of the choice, other than how the request
+    /// was fitted.
+    pub(crate) warnings: Vec<CompileWarning>,
+    /// The Endpoints ruled out, by id. A pin that was kept leaves only those
+    /// it covers.
     pub(crate) rejected: Vec<Rejection>,
 }
 
@@ -234,6 +285,8 @@ pub(crate) struct Routed {
 struct Candidate<'a> {
     endpoint: &'a EndpointDescriptor,
     quote: Quote,
+    /// The filters that would have, had the Node's pin not won over them.
+    overridden: Vec<RejectionReason>,
 }
 
 /// Chooses among `endpoints` by one project's policy.
@@ -245,32 +298,56 @@ pub(crate) struct Router<'a> {
 }
 
 impl<'a> Router<'a> {
-    /// The Endpoint that fulfils `capability` as `wishes` ask: the pinned one
-    /// if there is a pin, otherwise the best of those no filter rules out.
+    /// The Endpoint that fulfils `capability` as `wishes` ask: the best of
+    /// those no filter rules out, among those `pin` covers if there is one.
+    /// If it covers a Model none of whose Endpoints is eligible, and
+    /// `allow_other_models` says so, the best of the others.
     pub(crate) fn route(
         &self,
         capability: Capability,
-        pin: Option<&EndpointId>,
+        pin: Option<&NodePin>,
+        allow_other_models: bool,
         wishes: &Wishes,
     ) -> Result<Routed, RoutingError> {
-        if let Some(pin) = pin {
-            return self.pinned(capability, pin, wishes);
+        let model = match pin {
+            Some(NodePin::Endpoint(pin)) => return self.pinned(capability, pin, wishes),
+            Some(NodePin::Model { model }) => Some(model),
+            None => None,
+        };
+        let covered = |endpoint: &EndpointDescriptor| model == Some(&endpoint.model);
+        let (eligible, mut rejected) = self.sort_out(capability, wishes, covered);
+        let (own, others): (Vec<_>, Vec<_>) = eligible
+            .into_iter()
+            .partition(|candidate| covered(candidate.endpoint));
+        if let Some(best) = self.best(own) {
+            rejected.retain(|r| self.endpoint(&r.endpoint).is_some_and(covered));
+            return Ok(self.keep_pin(best, rejected, capability, wishes));
         }
-        let (eligible, rejected) = self.sort_out(capability, wishes);
-        match ranked(self.policy.preset, eligible).into_iter().next() {
-            Some(Candidate { endpoint, quote }) => Ok(Routed {
-                endpoint: endpoint.clone(),
-                quote,
-                rejected,
-            }),
-            None => Err(RoutingError::NoEligibleEndpoint(rejected)),
+        if let (Some(model), false) = (model, allow_other_models) {
+            rejected.retain(|r| self.endpoint(&r.endpoint).is_some_and(covered));
+            return Err(RoutingError::PinnedModelRuledOut(model.clone(), rejected));
         }
+        let Some(Candidate {
+            endpoint, quote, ..
+        }) = self.best(others)
+        else {
+            return Err(RoutingError::NoEligibleEndpoint(rejected));
+        };
+        let stands_in = model.map(|model| CompileWarning::OtherModel {
+            pinned: model.clone(),
+        });
+        Ok(Routed {
+            endpoint: endpoint.clone(),
+            quote,
+            warnings: stands_in.into_iter().collect(),
+            rejected,
+        })
     }
 
     /// The Endpoints that offer `capability` but are ruled out for `wishes`,
     /// by id.
     pub(crate) fn rejected(&self, capability: Capability, wishes: &Wishes) -> Vec<Rejection> {
-        self.sort_out(capability, wishes).1
+        self.sort_out(capability, wishes, |_| false).1
     }
 
     fn pinned(
@@ -280,34 +357,80 @@ impl<'a> Router<'a> {
         wishes: &Wishes,
     ) -> Result<Routed, RoutingError> {
         let endpoint = self
-            .endpoints
-            .iter()
-            .find(|endpoint| endpoint.id == *pin)
+            .endpoint(pin)
             .ok_or_else(|| RoutingError::UnknownEndpoint(pin.clone()))?;
         if !endpoint.offers(capability) {
             return Err(RoutingError::PinLacksCapability(pin.clone()));
         }
-        let quote = endpoint
-            .quote(wishes)
-            .map_err(|unmet| RoutingError::PinLimitUnmet(pin.clone(), unmet))?;
-        Ok(Routed {
+        let candidate = self
+            .judge(endpoint, wishes, true)
+            .map_err(|reason| RoutingError::PinRuledOut(pin.clone(), reason))?;
+        Ok(self.keep_pin(candidate, Vec::new(), capability, wishes))
+    }
+
+    /// The choice of `candidate`, which a pin covers, with a warning for each
+    /// rule of the policy it goes against and for its coming end.
+    fn keep_pin(
+        &self,
+        candidate: Candidate<'_>,
+        rejected: Vec<Rejection>,
+        capability: Capability,
+        wishes: &Wishes,
+    ) -> Routed {
+        let Candidate {
+            endpoint,
+            quote,
+            overridden,
+        } = candidate;
+        let mut warnings: Vec<CompileWarning> = overridden
+            .into_iter()
+            .map(|rule| CompileWarning::PinAgainstPolicy { rule })
+            .collect();
+        let without_pin = self.best(self.sort_out(capability, wishes, |_| false).0);
+        if let Some(better) = without_pin
+            && better.endpoint.id != endpoint.id
+        {
+            warnings.push(CompileWarning::PinAgainstScore {
+                best: better.endpoint.id.clone(),
+                cost: better.quote.cost,
+            });
+        }
+        if let Some(retirement) = &endpoint.retirement
+            && self.circumstances.today.days_until(retirement.on) <= RETIRES_SOON_DAYS
+        {
+            warnings.push(CompileWarning::PinRetiresSoon {
+                on: retirement.on,
+                replacement: retirement.replacement.clone(),
+            });
+        }
+        Routed {
             endpoint: endpoint.clone(),
             quote,
-            rejected: Vec::new(),
-        })
+            warnings,
+            rejected,
+        }
+    }
+
+    fn endpoint(&self, id: &EndpointId) -> Option<&'a EndpointDescriptor> {
+        self.endpoints.iter().find(|endpoint| endpoint.id == *id)
+    }
+
+    fn best<'c>(&self, candidates: Vec<Candidate<'c>>) -> Option<Candidate<'c>> {
+        ranked(self.policy.preset, candidates).into_iter().next()
     }
 
     /// The Endpoints that offer `capability`: those that can take it, and
-    /// those that can't, by id.
+    /// those that can't, by id. A pin covers those that are `covered`.
     fn sort_out(
         &self,
         capability: Capability,
         wishes: &Wishes,
+        covered: impl Fn(&EndpointDescriptor) -> bool,
     ) -> (Vec<Candidate<'a>>, Vec<Rejection>) {
         let (mut eligible, mut rejected) = (Vec::new(), Vec::new());
         for endpoint in self.endpoints.iter().filter(|e| e.offers(capability)) {
-            match self.judge(endpoint, wishes) {
-                Ok(quote) => eligible.push(Candidate { endpoint, quote }),
+            match self.judge(endpoint, wishes, covered(endpoint)) {
+                Ok(candidate) => eligible.push(candidate),
                 Err(reason) => rejected.push(Rejection {
                     endpoint: endpoint.id.clone(),
                     reason,
@@ -321,21 +444,37 @@ impl<'a> Router<'a> {
     /// Asks each hard filter in turn. A new one is a variant of
     /// [`RejectionReason`], a function below and a line here, in the same
     /// order. What it needs to know of the moment goes in [`Circumstances`].
-    fn judge(
+    /// If a pin covers `endpoint`, those that yield to one rule nothing out,
+    /// and the candidate says which they were.
+    fn judge<'e>(
         &self,
-        endpoint: &EndpointDescriptor,
+        endpoint: &'e EndpointDescriptor,
         wishes: &Wishes,
-    ) -> Result<Quote, RejectionReason> {
-        self.not_retired(endpoint)?;
-        self.provider_allowed(endpoint)?;
-        self.within_reach(endpoint)?;
-        self.rights_allowed(endpoint)?;
+        pinned: bool,
+    ) -> Result<Candidate<'e>, RejectionReason> {
+        let mut overridden = Vec::new();
+        let mut ask = |answer: Result<(), RejectionReason>| match answer {
+            Err(rule) if pinned && rule.yields_to_a_pin() => {
+                overridden.push(rule);
+                Ok(())
+            }
+            answer => answer,
+        };
+        ask(self.not_retired(endpoint))?;
+        ask(self.provider_allowed(endpoint))?;
+        ask(self.within_reach(endpoint))?;
+        ask(self.rights_allowed(endpoint))?;
+        ask(self.has_key(endpoint))?;
         let quote = endpoint
             .quote(wishes)
             .map_err(|unmet| RejectionReason::LimitUnmet { unmet })?;
-        self.fits_machine(endpoint)?;
-        self.within_job_cap(quote.cost)?;
-        Ok(quote)
+        ask(self.fits_machine(endpoint))?;
+        ask(self.within_job_cap(quote.cost))?;
+        Ok(Candidate {
+            endpoint,
+            quote,
+            overridden,
+        })
     }
 
     fn not_retired(&self, endpoint: &EndpointDescriptor) -> Result<(), RejectionReason> {
@@ -384,6 +523,23 @@ impl<'a> Router<'a> {
             rights: endpoint.output_rights,
             terms: endpoint.usage_terms.clone(),
         })
+    }
+
+    /// An Endpoint on this machine needs no key, whoever's Model it runs.
+    fn has_key(&self, endpoint: &EndpointDescriptor) -> Result<(), RejectionReason> {
+        let provider = endpoint.provider.clone();
+        match self.circumstances.without_key.get(&provider) {
+            Some(KeyGap::Missing) if !endpoint.local => {
+                Err(RejectionReason::KeyMissing { provider })
+            }
+            Some(KeyGap::Unavailable { reason }) if !endpoint.local => {
+                Err(RejectionReason::KeyUnavailable {
+                    provider,
+                    reason: reason.clone(),
+                })
+            }
+            _ => Ok(()),
+        }
     }
 
     fn fits_machine(&self, endpoint: &EndpointDescriptor) -> Result<(), RejectionReason> {
@@ -442,9 +598,10 @@ impl RoutingPreset {
 
 /// The candidates, best first.
 ///
-/// With the *Local* preset, those on this machine come first. Next, those
-/// that make the shape asked for come before those that make a wider one
-/// (ADR-0032). Then the higher score, and last the lower id.
+/// Those that a pin carried past the fewest rules of the policy come first;
+/// without a pin, nothing was. Then, with the *Local* preset, those on this
+/// machine. Next, those that make the shape asked for come before those that
+/// make a wider one (ADR-0032). Then the higher score, and last the lower id.
 ///
 /// The score takes cost and latency as shares of the highest among the
 /// candidates, so it goes by how many times dearer or slower one is, and one
@@ -468,6 +625,7 @@ fn ranked(preset: RoutingPreset, mut candidates: Vec<Candidate<'_>>) -> Vec<Cand
     };
     candidates.sort_by_cached_key(|candidate| {
         (
+            candidate.overridden.len(),
             preset == RoutingPreset::Local && !candidate.endpoint.local,
             candidate.makes_a_wider_shape(),
             Reverse(score(candidate)),
@@ -548,6 +706,7 @@ pub(crate) mod tests {
         Circumstances {
             today: TODAY,
             machine: Machine::default(),
+            without_key: BTreeMap::new(),
         }
     }
 
@@ -605,7 +764,29 @@ pub(crate) mod tests {
             endpoints,
             circumstances: &circumstances,
         };
-        router.route(T2V, pin.map(id).as_ref(), &wishes())
+        let pin = pin.map(|pin| NodePin::Endpoint(id(pin)));
+        router.route(T2V, pin.as_ref(), false, &wishes())
+    }
+
+    /// Routes a Node pinned to the Model `pin`.
+    fn route_model(
+        pin: &str,
+        allow_other_models: bool,
+        policy: &RoutingPolicy,
+        endpoints: &[EndpointDescriptor],
+    ) -> Result<Routed, RoutingError> {
+        let circumstances = circumstances();
+        let router = Router {
+            policy,
+            endpoints,
+            circumstances: &circumstances,
+        };
+        let pin = NodePin::Model { model: model(pin) };
+        router.route(T2V, Some(&pin), allow_other_models, &wishes())
+    }
+
+    fn model(id: &str) -> ModelId {
+        ModelId(id.to_owned())
     }
 
     /// The ids of `endpoints` in the order `policy` ranks them.
@@ -615,6 +796,7 @@ pub(crate) mod tests {
             .map(|endpoint| Candidate {
                 endpoint,
                 quote: endpoint.quote(&wishes()).unwrap(),
+                overridden: Vec::new(),
             })
             .collect();
         let ranked = ranked(policy, candidates).into_iter();
@@ -1026,7 +1208,7 @@ pub(crate) mod tests {
             ..wishes()
         };
 
-        let routed = router.route(T2V, None, &of_unknown_length).unwrap();
+        let routed = router.route(T2V, None, false, &of_unknown_length).unwrap();
 
         assert_eq!(routed.endpoint.id, id("b"));
     }
@@ -1099,33 +1281,271 @@ pub(crate) mod tests {
         assert_eq!(unserved, Err(RoutingError::NoEligibleEndpoint(Vec::new())));
     }
 
+    fn retiring(endpoint: EndpointDescriptor, on: Date) -> EndpointDescriptor {
+        EndpointDescriptor {
+            retirement: Some(Retirement {
+                on,
+                replacement: Some(id("next")),
+            }),
+            ..endpoint
+        }
+    }
+
+    /// The policy each rule a pin wins over comes from, and that rule as it
+    /// rules out an Endpoint of `fal`'s whose Job costs $0.80.
+    fn preferences() -> [(RoutingPolicy, RejectionReason); 4] {
+        let policy = RoutingPolicy::default;
+        let reach = Reach::LocalOnly;
+        let cap = usd("0.50");
+        [
+            (
+                RoutingPolicy {
+                    allowed_providers: Some(BTreeSet::new()),
+                    ..policy()
+                },
+                RejectionReason::ProviderNotAllowed {
+                    provider: ProviderId("fal".to_owned()),
+                },
+            ),
+            (
+                RoutingPolicy { reach, ..policy() },
+                RejectionReason::OutOfReach { reach },
+            ),
+            (
+                RoutingPolicy {
+                    commercial_only: true,
+                    ..policy()
+                },
+                RejectionReason::NotCommercial {
+                    rights: None,
+                    terms: None,
+                },
+            ),
+            (
+                RoutingPolicy {
+                    per_job_cap: Some(cap),
+                    ..policy()
+                },
+                RejectionReason::OverJobCap {
+                    estimate: Estimate::exactly(usd("0.80")),
+                    cap,
+                },
+            ),
+        ]
+    }
+
     #[test]
-    fn a_pin_wins_over_the_policy_and_every_better_endpoint() {
-        let endpoints = [
-            cloud("pinned", 0.1, 500, 600.0),
-            on_this_machine(cloud("a", 0.9, 0, 1.0)),
-        ];
+    fn a_pin_wins_over_each_preference_of_the_policy_with_a_warning() {
+        let endpoints = [cloud("pinned", 0.1, 80, 600.0)];
+        for (policy, rule) in preferences() {
+            assert_eq!(
+                route(None, &policy, &endpoints),
+                Err(RoutingError::NoEligibleEndpoint(vec![Rejection {
+                    endpoint: id("pinned"),
+                    reason: rule.clone(),
+                }])),
+                "without a pin"
+            );
+            let warned = [CompileWarning::PinAgainstPolicy { rule }];
+
+            for routed in [
+                route(Some("pinned"), &policy, &endpoints).unwrap(),
+                route_model("pinned", false, &policy, &endpoints).unwrap(),
+            ] {
+                assert_eq!(routed.endpoint.id, id("pinned"));
+                assert_eq!(routed.warnings, warned);
+                assert_eq!(routed.rejected, []);
+            }
+        }
+    }
+
+    #[test]
+    fn a_pin_that_goes_against_several_rules_is_warned_of_each() {
         let strict = RoutingPolicy {
             preset: RoutingPreset::Local,
             reach: Reach::LocalOnly,
             allowed_providers: Some(BTreeSet::new()),
             commercial_only: true,
-            per_job_cap: Some(Usd::ZERO),
+            per_job_cap: Some(usd("0.50")),
             ..RoutingPolicy::default()
         };
 
-        let routed = route(Some("pinned"), &strict, &endpoints).unwrap();
+        let routed = route(Some("pinned"), &strict, &[cloud("pinned", 0.1, 80, 600.0)]).unwrap();
 
-        assert_eq!(routed.endpoint.id, id("pinned"));
-        assert_eq!(routed.rejected, []);
+        let rules = preferences().map(|(_, rule)| CompileWarning::PinAgainstPolicy { rule });
+        assert_eq!(routed.warnings, rules);
+        assert_eq!(
+            routed.warnings[3].to_string(),
+            "the pin goes against the Routing Policy: \
+             its Job would cost $0.80, above the cap of $0.50"
+        );
     }
 
     #[test]
-    fn a_pin_that_cannot_be_kept_is_an_error_even_if_another_is_eligible() {
-        let mut short = cloud("short", 0.5, 10, 30.0);
+    fn a_pin_wins_over_the_score_and_says_what_would_be_chosen_without_it() {
+        let endpoints = [cloud("a", 0.1, 500, 600.0), cloud("b", 0.9, 40, 1.0)];
+        let policy = RoutingPolicy::default();
+
+        let against = route(Some("a"), &policy, &endpoints).unwrap();
+        let with = route(Some("b"), &policy, &endpoints).unwrap();
+        let model = route_model("a", false, &policy, &endpoints).unwrap();
+
+        let warning = CompileWarning::PinAgainstScore {
+            best: id("b"),
+            cost: Estimate::exactly(usd("0.40")),
+        };
+        assert_eq!(against.endpoint.id, id("a"));
+        assert_eq!(against.warnings, [warning]);
+        assert_eq!(model.warnings, against.warnings);
+        assert_eq!(with.warnings, [], "it is Routing's choice too");
+    }
+
+    /// Why the pinned Endpoint `pinned` can't be used, although another is
+    /// eligible, by either kind of pin.
+    fn refused(
+        pinned: EndpointDescriptor,
+        policy: &RoutingPolicy,
+        circumstances: &Circumstances,
+    ) -> RejectionReason {
+        let other = EndpointDescriptor {
+            provider: ProviderId("keyless".to_owned()),
+            ..on_this_machine(cloud("other", 0.9, 0, 1.0))
+        };
+        let router = Router {
+            policy,
+            endpoints: &[pinned.clone(), other],
+            circumstances,
+        };
+        let route = |pin| router.route(T2V, Some(&pin), false, &wishes());
+        let (exact, model) = (
+            route(NodePin::Endpoint(pinned.id.clone())),
+            route(NodePin::Model {
+                model: pinned.model.clone(),
+            }),
+        );
+        let Err(RoutingError::PinRuledOut(endpoint, reason)) = exact else {
+            panic!("expected PinRuledOut, got {exact:?}");
+        };
+        assert_eq!(endpoint, pinned.id);
+        let rejection = Rejection {
+            endpoint: pinned.id,
+            reason: reason.clone(),
+        };
+        let ruled_out = RoutingError::PinnedModelRuledOut(pinned.model, vec![rejection]);
+        assert_eq!(model, Err(ruled_out));
+        reason
+    }
+
+    #[test]
+    fn a_pin_does_not_get_past_what_is_impossible() {
+        let any = RoutingPolicy::default();
+        let offline = RoutingPolicy {
+            reach: Reach::Offline,
+            // A preference that comes first hides nothing.
+            allowed_providers: Some(BTreeSet::new()),
+            ..RoutingPolicy::default()
+        };
+        let now = circumstances();
+        let fal = || cloud("pinned", 0.5, 10, 30.0);
+        let provider = || ProviderId("fal".to_owned());
+
+        let retired = RejectionReason::Retired {
+            on: TODAY,
+            replacement: Some(id("next")),
+        };
+        assert_eq!(refused(retiring(fal(), TODAY), &any, &now), retired);
+
+        let reach = Reach::Offline;
+        let out_of_reach = RejectionReason::OutOfReach { reach };
+        assert_eq!(refused(fal(), &offline, &now), out_of_reach);
+
+        let without = |gap| Circumstances {
+            without_key: [(provider(), gap)].into(),
+            ..circumstances()
+        };
+        let missing = RejectionReason::KeyMissing {
+            provider: provider(),
+        };
+        assert_eq!(refused(fal(), &any, &without(KeyGap::Missing)), missing);
+        let reason = "unlock it".to_owned();
+        let locked = KeyGap::Unavailable {
+            reason: reason.clone(),
+        };
+        assert_eq!(
+            refused(fal(), &any, &without(locked)),
+            RejectionReason::KeyUnavailable {
+                provider: provider(),
+                reason,
+            }
+        );
+
+        let mut short = fal();
         short.limits.durations = crate::fitting::Durations::OneOf(vec![Rational::whole(5)]);
-        let endpoints = [endpoint("other", &[]), endpoint("t2v", &[T2V]), short];
-        let refused = |pin| route(Some(pin), &RoutingPolicy::default(), &endpoints).unwrap_err();
+        let unmet = LimitUnmet::Duration {
+            asked: Rational::whole(8),
+            longest: Rational::whole(5),
+        };
+        assert_eq!(
+            refused(short, &any, &now),
+            RejectionReason::LimitUnmet { unmet }
+        );
+
+        let needs = vec![DeviceNeed {
+            tier: DeviceTier::Cuda,
+            vram_bytes: None,
+        }];
+        let gpu_only = EndpointDescriptor {
+            devices: needs.clone(),
+            ..on_this_machine(fal())
+        };
+        let has = Machine::default().devices;
+        assert_eq!(
+            refused(gpu_only, &any, &now),
+            RejectionReason::NoDevice { needs, has }
+        );
+    }
+
+    #[test]
+    fn an_endpoint_whose_provider_has_no_key_is_ruled_out_unless_it_is_local() {
+        let without = |gap| Circumstances {
+            without_key: [(ProviderId("fal".to_owned()), gap)].into(),
+            ..circumstances()
+        };
+        let far = cloud("far", 0.9, 10, 30.0);
+        let near = EndpointDescriptor {
+            local: true,
+            ..cloud("near", 0.5, 10, 30.0)
+        };
+        let elsewhere = EndpointDescriptor {
+            provider: ProviderId("elsewhere".to_owned()),
+            ..cloud("other", 0.5, 10, 30.0)
+        };
+        let policy = RoutingPolicy::default();
+        let said = |gap| {
+            let circumstances = without(gap);
+            let router = Router {
+                policy: &policy,
+                endpoints: &[far.clone(), near.clone(), elsewhere.clone()],
+                circumstances: &circumstances,
+            };
+            let rejected = router.rejected(T2V, &wishes());
+            let said: Vec<_> = rejected.iter().map(ToString::to_string).collect();
+            said
+        };
+
+        assert_eq!(said(KeyGap::Missing), ["far: the Provider fal has no key"]);
+        let reason = "unlock it".to_owned();
+        assert_eq!(
+            said(KeyGap::Unavailable { reason }),
+            ["far: the key of the Provider fal can't be used: unlock it"]
+        );
+    }
+
+    #[test]
+    fn a_pin_that_names_nothing_that_can_do_it_is_an_error() {
+        let endpoints = [endpoint("other", &[]), endpoint("t2v", &[T2V])];
+        let policy = RoutingPolicy::default();
+        let refused = |pin| route(Some(pin), &policy, &endpoints).unwrap_err();
 
         assert_eq!(
             refused("missing"),
@@ -1135,14 +1555,147 @@ pub(crate) mod tests {
             refused("other"),
             RoutingError::PinLacksCapability(id("other"))
         );
-        let unmet = LimitUnmet::Duration {
-            asked: Rational::whole(8),
-            longest: Rational::whole(5),
-        };
         assert_eq!(
-            refused("short"),
-            RoutingError::PinLimitUnmet(id("short"), unmet)
+            route_model("missing", false, &policy, &endpoints),
+            Err(RoutingError::PinnedModelRuledOut(
+                model("missing"),
+                Vec::new()
+            ))
         );
+    }
+
+    #[test]
+    fn a_pin_to_an_endpoint_that_retires_soon_is_warned_of_the_date() {
+        let policy = RoutingPolicy::default();
+        let warned = |on: Date| {
+            let endpoints = [retiring(cloud("old", 0.5, 10, 30.0), on)];
+            let by_endpoint = route(Some("old"), &policy, &endpoints).unwrap().warnings;
+            let by_model = route_model("old", false, &policy, &endpoints).unwrap();
+            assert_eq!(by_model.warnings, by_endpoint);
+            assert_eq!(
+                route(None, &policy, &endpoints).unwrap().warnings,
+                [],
+                "Routing moves on by itself"
+            );
+            by_endpoint
+        };
+        let soon = |on| CompileWarning::PinRetiresSoon {
+            on,
+            replacement: Some(id("next")),
+        };
+        // 90 and 91 days from today.
+        let [last, first] = [(3, 23), (3, 24)].map(|(m, d)| Date::new(2027, m, d).unwrap());
+        assert_eq!(TODAY.days_until(last), RETIRES_SOON_DAYS);
+
+        assert_eq!(warned(first), []);
+        assert_eq!(warned(last), [soon(last)]);
+        let tomorrow = Date::new(2026, 12, 24).unwrap();
+        assert_eq!(warned(tomorrow), [soon(tomorrow)]);
+        assert_eq!(
+            soon(tomorrow).to_string(),
+            "the pinned Endpoint retires on 2026-12-24, replaced by next"
+        );
+    }
+
+    /// `endpoint` as another Endpoint of the Model `of`.
+    fn of_model(of: &str, endpoint: EndpointDescriptor) -> EndpointDescriptor {
+        EndpointDescriptor {
+            model: model(of),
+            ..endpoint
+        }
+    }
+
+    #[test]
+    fn a_pin_to_a_model_takes_the_best_of_its_endpoints() {
+        let endpoints = [
+            of_model("wan", cloud("dear", 0.5, 80, 30.0)),
+            cloud("better", 0.99, 1, 1.0),
+            of_model("wan", cloud("cheap", 0.5, 20, 30.0)),
+        ];
+
+        let routed = route_model("wan", true, &RoutingPolicy::default(), &endpoints).unwrap();
+
+        assert_eq!(routed.endpoint.id, id("cheap"));
+    }
+
+    #[test]
+    fn a_pin_to_a_model_goes_against_as_few_rules_as_it_can() {
+        let endpoints = [
+            of_model("wan", cloud("a-dear", 0.9, 80, 30.0)),
+            of_model("wan", cloud("fair", 0.1, 40, 90.0)),
+            of_model("wan", on_this_machine(cloud("near", 0.1, 60, 900.0))),
+        ];
+        let chosen = |policy: RoutingPolicy| {
+            let routed = route_model("wan", false, &policy, &endpoints).unwrap();
+            let rules = routed.warnings.iter();
+            let broken = rules.filter(|w| matches!(w, CompileWarning::PinAgainstPolicy { .. }));
+            (routed.endpoint.id.0.clone(), broken.count())
+        };
+        let quality = || preset(RoutingPreset::Quality);
+        let capped = |cap| RoutingPolicy {
+            per_job_cap: Some(usd(cap)),
+            ..quality()
+        };
+
+        assert_eq!(chosen(quality()), ("a-dear".to_owned(), 0));
+        assert_eq!(chosen(capped("0.50")), ("fair".to_owned(), 0));
+        let near_and_cheap = RoutingPolicy {
+            reach: Reach::LocalOnly,
+            ..capped("0.50")
+        };
+        assert_eq!(chosen(near_and_cheap.clone()).1, 1, "two break one each");
+        let nearer = RoutingPolicy {
+            per_job_cap: Some(usd("0.30")),
+            ..near_and_cheap
+        };
+        assert_eq!(chosen(nearer), ("near".to_owned(), 1));
+    }
+
+    #[test]
+    fn another_model_stands_in_only_if_allowed_and_only_once_none_of_the_pinned_is_eligible() {
+        let gone = |name: &str| of_model("wan", retiring(cloud(name, 0.9, 1, 1.0), TODAY));
+        let others = [cloud("capped", 0.95, 80, 1.0), cloud("fair", 0.5, 40, 30.0)];
+        let [capped, fair] = others.clone();
+        let policy = RoutingPolicy {
+            per_job_cap: Some(usd("0.50")),
+            ..RoutingPolicy::default()
+        };
+        let none_left = [gone("wan-1"), capped.clone(), fair.clone(), gone("wan-2")];
+        let named = |rejected: &[Rejection]| {
+            let ids = rejected.iter().map(|r| r.endpoint.0.clone());
+            ids.collect::<Vec<_>>()
+        };
+
+        let stood_in = route_model("wan", true, &policy, &none_left).unwrap();
+        assert_eq!(stood_in.endpoint.id, id("fair"), "the policy holds for it");
+        let pinned = model("wan");
+        assert_eq!(stood_in.warnings, [CompileWarning::OtherModel { pinned }]);
+        assert_eq!(named(&stood_in.rejected), ["capped", "wan-1", "wan-2"]);
+
+        match route_model("wan", false, &policy, &none_left) {
+            Err(RoutingError::PinnedModelRuledOut(pinned, rejected)) => {
+                assert_eq!(pinned, model("wan"));
+                assert_eq!(named(&rejected), ["wan-1", "wan-2"]);
+            }
+            other => panic!("expected PinnedModelRuledOut, got {other:?}"),
+        }
+
+        let one_left = [
+            gone("wan-1"),
+            capped.clone(),
+            fair,
+            of_model("wan", cloud("wan-2", 0.1, 80, 900.0)),
+        ];
+        let kept = route_model("wan", true, &policy, &one_left).unwrap();
+        assert_eq!(kept.endpoint.id, id("wan-2"), "even against the policy");
+        assert_eq!(named(&kept.rejected), ["wan-1"], "of the pinned Model");
+
+        match route_model("wan", true, &policy, &[gone("wan-1"), capped]) {
+            Err(RoutingError::NoEligibleEndpoint(rejected)) => {
+                assert_eq!(named(&rejected), ["capped", "wan-1"]);
+            }
+            other => panic!("expected NoEligibleEndpoint, got {other:?}"),
+        }
     }
 
     #[test]

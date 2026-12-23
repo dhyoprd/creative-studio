@@ -161,6 +161,7 @@ impl<'a> Bench<'a> {
             project: self.project,
             shot: self.shot,
             targets: None,
+            acceptance: None,
         });
         let mut seen = Vec::new();
         while !matches!(seen.last(), Some(Event::RunFinished { .. })) {
@@ -295,8 +296,10 @@ fn a_node_is_costed_for_what_its_endpoint_makes_and_makes_it() {
             compiled.warnings[..],
             [
                 CompileWarning::WiderAspect { .. },
-                CompileWarning::LongerDuration { .. }
-            ]
+                CompileWarning::LongerDuration { .. },
+                // The pin passes over the plain Endpoint, which scores higher.
+                CompileWarning::PinAgainstScore { ref best, cost },
+            ] if best.0 == test_provider::ENDPOINT && cost == dollars("0.01")
         ),
         "{:?}",
         compiled.warnings

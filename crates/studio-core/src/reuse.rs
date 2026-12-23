@@ -57,6 +57,14 @@ impl Reuse {
         }
         reuse
     }
+
+    /// The Nodes of `dag`, which this was made of, whose result a Run has to
+    /// make, in the DAG's order. Any of those that share a key may be the one
+    /// that makes it.
+    pub(crate) fn missing<'a>(&self, dag: &'a ExecutionDag) -> Vec<&'a DagNode> {
+        let there = |id| self.cached.contains(id) || self.in_flight.contains(id);
+        dag.nodes.iter().filter(|node| !there(&node.id)).collect()
+    }
 }
 
 #[cfg(test)]
@@ -79,6 +87,8 @@ mod tests {
             seed: 0,
             endpoint: None,
             cost,
+            takes_user_media: false,
+            makes_user_media: false,
             warnings: Vec::new(),
             rejected: Vec::new(),
             inputs: Vec::new(),

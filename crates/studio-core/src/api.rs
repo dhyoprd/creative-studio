@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::acceptance::RunAcceptance;
 use crate::asset::AssetId;
 use crate::compile::ExecutionDag;
 use crate::error::Error;
@@ -21,7 +22,7 @@ use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
 use crate::playback::{PlaybackSource, PlaybackStopReason};
 use crate::preview::FrameStreamId;
-use crate::providers::{Capability, EndpointDescriptor, EndpointId, ProviderId};
+use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId, ProviderId};
 use crate::reuse::Reuse;
 use crate::routing::{Rejection, RoutingPolicy};
 use crate::run::RunId;
@@ -200,13 +201,32 @@ pub enum Command {
         output: bool,
     },
     /// Pins a Node to an Endpoint, which Routing then always chooses, or
-    /// without an `endpoint` unpins it.
+    /// without an `endpoint` unpins it. A Node has one pin, so this replaces
+    /// a pin to a Model too. Whether other Models are allowed stays as
+    /// `set_node_routing` left it, and counts for nothing while the Node is
+    /// pinned to an Endpoint.
     PinEndpoint {
         project: ProjectId,
         shot: ShotId,
         node: NodeId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         endpoint: Option<EndpointId>,
+    },
+    /// Pins a Node to a `model`, of whose Endpoints Routing then chooses the
+    /// best, or without one unpins it. A Node has one pin, so this replaces a
+    /// pin to an Endpoint too.
+    ///
+    /// With `allow_other_models`, the best Endpoint of the other Models is
+    /// chosen if none of the pinned Model's is eligible, with a warning.
+    /// Without a `model` that changes nothing at compile.
+    SetNodeRouting {
+        project: ProjectId,
+        shot: ShotId,
+        node: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<ModelId>,
+        #[serde(default)]
+        allow_other_models: bool,
     },
     /// Gives a Node a new seed, so it and everything it feeds runs again on
     /// the next Run, and Jobs are paid for again. It is the only way to get
@@ -339,9 +359,9 @@ pub enum Command {
     /// Every registered Endpoint that serves `capability`, in registration
     /// order: the ones a Node asking for it may be pinned to.
     ///
-    /// Given a `project`, it also says which of them the project's Routing
-    /// Policy rules out for a Node that asks for nothing beyond the primary
-    /// Format. What a Node asks for besides, such as a length, may rule out
+    /// Given a `project`, it also says which of them are ruled out there, by
+    /// its Routing Policy or because they can't be used now, for an unpinned
+    /// Node that asks for nothing beyond the primary Format. What a Node asks for besides, such as a length, may rule out
     /// more: `compile` says so. Without one it is about the engine alone, and
     /// takes no revision.
     ListEndpoints {
@@ -354,6 +374,12 @@ pub enum Command {
     /// Compiles the Shot's Node Graph as of now and Runs it. Its events
     /// follow, from `run_started` to `run_finished`; a Run that completes
     /// the Output Nodes yields a Take, which becomes the selected Take.
+    ///
+    /// A Run that would spend above the project's confirm threshold, send the
+    /// user's media to an Endpoint for the first time or repeat a Job whose
+    /// fate is unknown is refused with `acceptance_required`, which lists all
+    /// it needs, and submits nothing. What is cached or already being made
+    /// needs nothing.
     Run {
         project: ProjectId,
         shot: ShotId,
@@ -362,6 +388,10 @@ pub enum Command {
         /// Output Node.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         targets: Option<Vec<NodeId>>,
+        /// What the user agreed to, for a Run that was refused or to state
+        /// the most it may cost without being asked first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acceptance: Option<RunAcceptance>,
     },
     /// Cancels a Run in progress, cooperatively: it starts nothing more and
     /// finishes as cancelled at once, without a Take. The Jobs it was waiting
@@ -989,6 +1019,7 @@ pub enum Mutation {
     SetParam,
     SetOutputNode,
     PinEndpoint,
+    SetNodeRouting,
     Reroll,
     SetNodeEditor,
     ImportMedia,

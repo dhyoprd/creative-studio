@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 use crate::api::Mutation;
 use crate::asset::{Asset, AssetId, Ingested};
 use crate::error::Error;
-use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, ParamValue};
+use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
 use crate::model::{Project, Revision, State};
 use crate::node_types::NodeTypeId;
-use crate::providers::EndpointId;
+use crate::providers::{EndpointId, ModelId};
 use crate::routing::RoutingPolicy;
 use crate::run::TakeMedia;
 use crate::seed::{SeededClip, Seeding};
@@ -81,10 +81,20 @@ pub(crate) enum Change {
         node: NodeId,
         output: bool,
     },
+    /// Pins a Node to an Endpoint, or unpins it, and leaves whether other
+    /// Models are allowed.
     PinEndpoint {
         shot: ShotId,
         node: NodeId,
         endpoint: Option<EndpointId>,
+    },
+    /// Pins a Node to a Model, or unpins it, and sets whether other Models
+    /// are allowed.
+    SetNodeRouting {
+        shot: ShotId,
+        node: NodeId,
+        model: Option<ModelId>,
+        allow_other_models: bool,
     },
     /// Gives a Node a seed it hasn't got.
     Reroll {
@@ -182,6 +192,7 @@ impl Change {
             Change::SetParam { .. } => Mutation::SetParam,
             Change::SetOutputNode { .. } => Mutation::SetOutputNode,
             Change::PinEndpoint { .. } => Mutation::PinEndpoint,
+            Change::SetNodeRouting { .. } => Mutation::SetNodeRouting,
             Change::Reroll { .. } => Mutation::Reroll,
             Change::SetNodeEditor { .. } => Mutation::SetNodeEditor,
             Change::AddTrack { .. } => Mutation::AddTrack,
@@ -274,11 +285,31 @@ impl Change {
                 shot,
                 node,
                 endpoint,
-            } => (
-                Edit::PinEndpoint {
+            } => {
+                let graph = state.project.storyboard.graph_mut(shot)?;
+                let allow_other_models = graph
+                    .node(node)
+                    .ok_or(Error::NodeNotFound { node })?
+                    .allow_other_models;
+                let edit = Edit::SetNodeRouting {
                     shot,
                     node,
-                    endpoint,
+                    pin: endpoint.map(NodePin::Endpoint),
+                    allow_other_models,
+                };
+                (edit, None)
+            }
+            Change::SetNodeRouting {
+                shot,
+                node,
+                model,
+                allow_other_models,
+            } => (
+                Edit::SetNodeRouting {
+                    shot,
+                    node,
+                    pin: model.map(|model| NodePin::Model { model }),
+                    allow_other_models,
                 },
                 None,
             ),
@@ -428,6 +459,7 @@ impl Change {
                     name,
                     blob,
                     spec,
+                    user_media: true,
                 };
                 (Edit::InsertAsset { asset }, Some(Report::Asset(id)))
             }
@@ -446,13 +478,20 @@ impl Change {
                 let id = state.next_ids.take();
                 let mut assets = Vec::new();
                 let mut outputs = Vec::new();
-                for TakeMedia { node, key, media } in media {
+                for made in media {
+                    let TakeMedia {
+                        node,
+                        key,
+                        media,
+                        user_media,
+                    } = made;
                     let asset = state.next_ids.asset();
                     assets.push(Asset {
                         id: asset,
                         name: format!("Shot {shot} Take {id} Node {node}"),
                         blob: media.blob,
                         spec: media.spec,
+                        user_media,
                     });
                     outputs.push(TakeOutput { node, key, asset });
                 }
@@ -563,10 +602,13 @@ pub(crate) enum Edit {
         node: NodeId,
         output: bool,
     },
-    PinEndpoint {
+    /// Sets a Node's pin and whether other Models are allowed, together, so
+    /// that either command's inverse brings back the pin it replaced.
+    SetNodeRouting {
         shot: ShotId,
         node: NodeId,
-        endpoint: Option<EndpointId>,
+        pin: Option<NodePin>,
+        allow_other_models: bool,
     },
     SetSeed {
         shot: ShotId,
@@ -755,15 +797,21 @@ impl Edit {
                 node,
                 output: storyboard.graph_mut(shot)?.set_output(node, output)?,
             },
-            Edit::PinEndpoint {
+            Edit::SetNodeRouting {
                 shot,
                 node,
-                endpoint,
-            } => Edit::PinEndpoint {
-                shot,
-                node,
-                endpoint: storyboard.graph_mut(shot)?.pin(node, endpoint)?,
-            },
+                pin,
+                allow_other_models,
+            } => {
+                let graph = storyboard.graph_mut(shot)?;
+                let (pin, allow_other_models) = graph.set_routing(node, pin, allow_other_models)?;
+                Edit::SetNodeRouting {
+                    shot,
+                    node,
+                    pin,
+                    allow_other_models,
+                }
+            }
             Edit::SetSeed { shot, node, seed } => Edit::SetSeed {
                 shot,
                 node,

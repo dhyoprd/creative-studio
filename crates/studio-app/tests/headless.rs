@@ -364,6 +364,7 @@ fn a_subscriber_follows_a_run_to_its_take() {
         project,
         shot,
         targets: None,
+        acceptance: None,
     })) else {
         panic!("expected RunStarted");
     };

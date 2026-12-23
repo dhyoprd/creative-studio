@@ -156,6 +156,7 @@ impl Film {
                 project: self.project,
                 shot: self.shot,
                 targets: None,
+                acceptance: None,
             },
         );
         match started {

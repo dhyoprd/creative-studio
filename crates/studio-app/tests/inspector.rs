@@ -10,7 +10,7 @@ use egui::{Key, Pos2};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::Command;
 use studio_core::{
-    AssetId, EndpointId, Node, NodeId, ParamValue, ProjectId, Rational, ShotId, Storyboard,
+    AssetId, EndpointId, Node, NodeId, NodePin, ParamValue, ProjectId, Rational, ShotId, Storyboard,
 };
 
 /// Opens a project in the workspace after `setup` has built it through the
@@ -192,7 +192,9 @@ fn an_endpoint_is_pinned_from_the_ones_that_serve_the_capability_and_unpinned() 
     ui.click("Pin test/text-to-video");
     assert_eq!(
         node(&ui, video).pin,
-        Some(EndpointId("test/text-to-video".to_owned()))
+        Some(NodePin::Endpoint(EndpointId(
+            "test/text-to-video".to_owned()
+        )))
     );
 
     ui.click("Pinned Endpoint");

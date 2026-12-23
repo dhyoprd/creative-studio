@@ -140,6 +140,12 @@ impl LiveJob {
             }
     }
 
+    /// How many wait for the Job.
+    #[cfg(test)]
+    pub(crate) fn listeners(&self) -> usize {
+        self.audience().listeners.len()
+    }
+
     /// Sends `to` what is news from now on, starting with where the Job is.
     /// `None` if the Job was given up, unless it has a result all the same:
     /// what it makes has to come from another one.

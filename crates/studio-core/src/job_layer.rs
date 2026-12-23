@@ -119,10 +119,13 @@ impl JobLayer {
     /// is cancelled this returns [`ExecError::Cancelled`] at once. The Job is
     /// then given up if `supervisor` says so and nobody else waits for it: it
     /// is cancelled at its Provider, and what it makes anyway is cached.
+    ///
+    /// Only a Job that is submitted has to pass `may_submit`, just before.
     pub(crate) fn run(
         &self,
         order: JobOrder<'_>,
         home: &JobHome,
+        may_submit: impl Fn(&DagNode) -> Result<(), ExecError>,
         supervisor: &dyn Supervisor,
     ) -> Result<Values, ExecError> {
         let est_cost = order.est_cost();
@@ -164,6 +167,7 @@ impl JobLayer {
         if supervisor.is_cancelled() {
             return Err(ExecError::Cancelled);
         }
+        may_submit(order.node)?;
         if !self.live.admit(&live) {
             return Err(ExecError::failed("the project was closed"));
         }
@@ -604,39 +608,54 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_cancelled_submission_is_waited_for_only_so_long_and_a_late_job_is_cancelled() {
-        let slow = Arc::new(Slow {
-            sent: Semaphore::new(0),
-            answers: Semaphore::new(0),
-            cancelled: Semaphore::new(0),
-        });
-        let dir = tempfile::tempdir().unwrap();
+    impl Slow {
+        fn new() -> Arc<Slow> {
+            Arc::new(Slow {
+                sent: Semaphore::new(0),
+                answers: Semaphore::new(0),
+                cancelled: Semaphore::new(0),
+            })
+        }
+    }
+
+    /// A Job layer over `slow`, with its files in `dir`.
+    fn layer(slow: &Arc<Slow>, dir: &std::path::Path) -> (JobLayer, JobHome) {
         let services = Services {
             providers: Arc::new(ProviderRegistry::new(vec![slow.clone()])),
-            ..Services::bare(dir.path().to_owned())
+            ..Services::bare(dir.to_owned())
         };
-        let mut layer = JobLayer::new(&services).unwrap();
-        layer.answer_patience = Duration::from_millis(50);
-        let endpoint = slow.endpoints().remove(0);
-        let node = DagNode {
+        let home = JobHome {
+            blobs: BlobStore::new(dir.to_owned()),
+            project: None,
+        };
+        (JobLayer::new(&services).unwrap(), home)
+    }
+
+    /// A Node that `slow` makes.
+    fn film(slow: &Slow) -> DagNode {
+        DagNode {
             id: NodeId(1),
             node_type: NodeTypeId::new("film"),
             version: NodeVersion::Native(1),
             params: BTreeMap::new(),
             assets: BTreeMap::new(),
             seed: 7,
-            endpoint: Some(endpoint.clone()),
+            endpoint: Some(slow.endpoints().remove(0)),
             cost: None,
+            takes_user_media: false,
+            makes_user_media: false,
             warnings: Vec::new(),
             rejected: Vec::new(),
             inputs: Vec::new(),
             output: true,
             key: CacheKey(BlobHash::of(b"a Node")),
-        };
-        let order = JobOrder {
-            node: &node,
-            endpoint: &endpoint,
+        }
+    }
+
+    fn order(node: &DagNode) -> JobOrder<'_> {
+        JobOrder {
+            node,
+            endpoint: node.endpoint.as_ref().unwrap(),
             request: JobRequest::TextToVideo {
                 prompt: "a lighthouse".to_owned(),
                 duration: Rational::whole(1),
@@ -647,14 +666,18 @@ mod tests {
             },
             ports: Vec::new(),
             live: None,
-        };
-        let home = JobHome {
-            blobs: BlobStore::new(dir.path().to_owned()),
-            project: None,
-        };
+        }
+    }
+
+    #[test]
+    fn a_cancelled_submission_is_waited_for_only_so_long_and_a_late_job_is_cancelled() {
+        let (slow, dir) = (Slow::new(), tempfile::tempdir().unwrap());
+        let (mut layer, home) = layer(&slow, dir.path());
+        layer.answer_patience = Duration::from_millis(50);
+        let node = film(&slow);
         let cancelled = AtomicBool::new(false);
         let result = std::thread::scope(|scope| {
-            let run = scope.spawn(|| layer.run(order, &home, &cancelled));
+            let run = scope.spawn(|| layer.run(order(&node), &home, |_| Ok(()), &cancelled));
             until("sent", || slow.sent.available_permits() == 1);
             cancelled.store(true, Ordering::SeqCst);
             run.join().unwrap()
@@ -666,6 +689,51 @@ mod tests {
         slow.answers.add_permits(1);
 
         until("cancelled", || slow.cancelled.available_permits() == 1);
+    }
+
+    /// A Run may count on a Job in flight. If that was given up by the time
+    /// the Run gets to it, only another can make the result, and nobody has
+    /// agreed to that one yet.
+    #[test]
+    fn a_job_that_is_joined_needs_no_leave_and_one_after_a_given_up_job_does() {
+        let (slow, dir) = (Slow::new(), tempfile::tempdir().unwrap());
+        let (layer, home) = layer(&slow, dir.path());
+        let node = film(&slow);
+        let asked = Semaphore::new(0);
+        let refuse = |_: &DagNode| {
+            asked.add_permits(1);
+            Err(ExecError::failed("not agreed to"))
+        };
+        let (first, second) = (AtomicBool::new(false), AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            let submitting = scope.spawn(|| layer.run(order(&node), &home, |_| Ok(()), &first));
+            until("sent", || slow.sent.available_permits() == 1);
+            let joining = scope.spawn(|| layer.run(order(&node), &home, refuse, &second));
+            let making = layer.making(&node.key).unwrap();
+            until("joined", || making.listeners() == 2);
+            // Once the first has left, only the second keeps the Job.
+            first.store(true, Ordering::SeqCst);
+            assert_eq!(submitting.join().unwrap(), Err(ExecError::Cancelled));
+            let kept = layer
+                .making(&node.key)
+                .is_some_and(|job| !job.is_cancelled());
+            assert!(kept, "the second joined it");
+            second.store(true, Ordering::SeqCst);
+            assert_eq!(joining.join().unwrap(), Err(ExecError::Cancelled));
+        });
+        assert_eq!(asked.available_permits(), 0);
+        let live = layer.making(&node.key);
+        assert!(live.as_ref().is_some_and(|job| job.is_cancelled()));
+
+        let after = JobOrder {
+            live,
+            ..order(&node)
+        };
+        let result = layer.run(after, &home, refuse, &AtomicBool::new(false));
+
+        assert_eq!(result, Err(ExecError::failed("not agreed to")));
+        assert_eq!(asked.available_permits(), 1);
+        assert_eq!(slow.sent.available_permits(), 1, "no other Job was sent");
     }
 
     fn image(blob: BlobHash) -> MediaRef {

@@ -85,6 +85,7 @@ pub fn build_services_with_playback_clock(
     let providers = studio_ml::providers(&config.providers, secrets.keys, weights.clone());
     Ok(Services {
         cache_dir: config.cache_dir.clone(),
+        consents_file: config.consents_file.clone(),
         node_types: Arc::new(nodes::node_types()),
         providers: Arc::new(ProviderRegistry::new(providers).with_keyed(keyed)),
         media_reader,

@@ -1,11 +1,13 @@
 //! Kernel: ids, rational time, project model, Node Graph, Execution DAG, Command/Event API and the core traits. Depends on no workspace crate (ADR-0001).
 
+mod acceptance;
 pub mod api;
 mod asset;
 mod blobs;
 mod bundle;
 mod cache;
 mod compile;
+mod consents;
 mod date;
 mod edit;
 mod engine;
@@ -52,6 +54,7 @@ mod timeline;
 mod weights;
 mod writer;
 
+pub use acceptance::{RunAcceptance, RunNeed};
 pub use asset::{Asset, AssetId};
 pub use blobs::BlobHash;
 pub use compile::{
@@ -73,7 +76,8 @@ pub use frames::{
     decode_frame_message, encode_frame_message, frame_channel,
 };
 pub use graph::{
-    Connection, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, ParamKind, ParamValue, PortRef,
+    Connection, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodePin, ParamKind,
+    ParamValue, PortRef,
 };
 pub use jobs::{
     CancelOutcome, CancelSignal, FailureKind, JobFailure, JobHandle, JobId, JobInput, JobOutput,
@@ -102,7 +106,9 @@ pub use providers::{
     ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Quote, Retirement, UsageTerms,
 };
 pub use reuse::Reuse;
-pub use routing::{Circumstances, Reach, Rejection, RejectionReason, RoutingPolicy, RoutingPreset};
+pub use routing::{
+    Circumstances, KeyGap, Reach, Rejection, RejectionReason, RoutingPolicy, RoutingPreset,
+};
 pub use run::{NodeHarness, RunId, Workers};
 pub use secrets::{
     InvalidProviderKey, KeyCheck, KeyChecker, KeyMark, KeyReader, KeySource, KeyStatus,

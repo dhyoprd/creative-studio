@@ -22,6 +22,11 @@
         "spec": {
           "$ref": "#/$defs/MediaSpec",
           "description": "What the probe found, including the media kind."
+        },
+        "user_media": {
+          "default": true,
+          "description": "Whether it is the user's media: imported, or made by a Run from media\nthat is. Only what Runs made from prompts alone isn't. Before a cloud\nEndpoint is first sent the user's media, they are asked. An Asset\nnobody recorded this of counts as theirs.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -456,7 +461,39 @@
           "type": "object"
         },
         {
-          "description": "The Node is pinned to an Endpoint that isn't registered, such as a retired one.",
+          "description": "The Node is pinned to a Model and allows no other, and none of that\nModel's Endpoints can fulfil the Capability it asks for: either none\noffers it, or every one that does was ruled out.",
+          "properties": {
+            "capability": {
+              "$ref": "#/$defs/Capability"
+            },
+            "model": {
+              "$ref": "#/$defs/ModelId"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "pinned_model_ruled_out",
+              "type": "string"
+            },
+            "rejected": {
+              "description": "The Model's Endpoints that offer it, by id, each with the filter\nthat ruled it out.",
+              "items": {
+                "$ref": "#/$defs/Rejection"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "model",
+            "capability"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Node is pinned to an Endpoint that isn't registered, such as one\nthat retired long ago.",
           "properties": {
             "endpoint": {
               "$ref": "#/$defs/EndpointId"
@@ -502,6 +539,31 @@
           "type": "object"
         },
         {
+          "description": "The Node is pinned to an Endpoint that can't be used, for a reason no\npin wins over. A limit has its own problem, `limit_unmet`.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "pin_ruled_out",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/RejectionReason"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "endpoint",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Node is pinned, but its type asks for no Capability.",
           "properties": {
             "endpoint": {
@@ -519,6 +581,27 @@
             "problem",
             "node",
             "endpoint"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Node is pinned to a Model, but its type asks for no Capability.",
+          "properties": {
+            "model": {
+              "$ref": "#/$defs/ModelId"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "model_pin_without_capability",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "model"
           ],
           "type": "object"
         },
@@ -619,6 +702,109 @@
             "warning",
             "asked",
             "made"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Node's pin goes against this `rule` of the project's Routing\nPolicy, which would have ruled its Endpoint out, and wins.",
+          "properties": {
+            "rule": {
+              "$ref": "#/$defs/RejectionReason"
+            },
+            "warning": {
+              "const": "pin_against_policy",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "rule"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Without its pin, the Node would go to `best`, whose Job costs `cost`.",
+          "properties": {
+            "best": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "cost": {
+              "$ref": "#/$defs/Estimate"
+            },
+            "warning": {
+              "const": "pin_against_score",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "best",
+            "cost"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Endpoint its pin keeps the Node to takes no more Jobs from the day\n`on`, which is soon. From then on a pin to it doesn't compile.",
+          "properties": {
+            "on": {
+              "$ref": "#/$defs/Date"
+            },
+            "replacement": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EndpointId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "warning": {
+              "const": "pin_retires_soon",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "on"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "None of the pinned Model's Endpoints is eligible, for the reasons in\nthe Node's `rejected`. The Node allows other Models, so it goes to one\nof another.",
+          "properties": {
+            "pinned": {
+              "$ref": "#/$defs/ModelId"
+            },
+            "warning": {
+              "const": "other_model",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "pinned"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The last Job of the Node that made something ran on the Endpoint\n`last`, not on the one chosen now, whose Job costs `cost`. So a new\nresult may look different.",
+          "properties": {
+            "cost": {
+              "$ref": "#/$defs/Estimate"
+            },
+            "last": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "warning": {
+              "const": "rerouted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "last",
+            "cost"
           ],
           "type": "object"
         }
@@ -950,6 +1136,10 @@
           "$ref": "#/$defs/CacheKey",
           "description": "Its outputs' content address."
         },
+        "makes_user_media": {
+          "description": "Whether what it makes derives from the user's media, over however many\nNodes and Takes, text between them included.",
+          "type": "boolean"
+        },
         "node_type": {
           "$ref": "#/$defs/NodeTypeId"
         },
@@ -965,7 +1155,7 @@
           "type": "object"
         },
         "rejected": {
-          "description": "The Endpoints that offer the Capability it asks for but were ruled\nout, by id, each with the filter that did. Any that is neither here\nnor its `endpoint` was eligible, and ranked lower. A pinned Node has\nnone: nothing else was considered.",
+          "description": "The Endpoints that offer the Capability it asks for but were ruled\nout, by id, each with the filter that did. Any that is neither here\nnor its `endpoint` was eligible, and ranked lower. A pin narrows that\nto what it covers: of a Node pinned to a Model they are that Model's,\nunless it goes to another, and one pinned to an Endpoint has none.",
           "items": {
             "$ref": "#/$defs/Rejection"
           },
@@ -976,6 +1166,10 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "takes_user_media": {
+          "description": "Whether it works from the user's media: images, video or audio they\nimported, or that was made from such. If its Endpoint isn't on this\nmachine, running it sends that there. Text isn't media, whatever it\nwas made from.",
+          "type": "boolean"
         },
         "version": {
           "$ref": "#/$defs/NodeVersion",
@@ -1810,6 +2004,32 @@
             "error",
             "job",
             "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Run needs its user to agree to something first. Nothing was\nsubmitted. Send it again with a `RunAcceptance` of what they agree to.",
+          "properties": {
+            "error": {
+              "const": "acceptance_required",
+              "type": "string"
+            },
+            "needs": {
+              "description": "Everything it needs, including what the refused acceptance\nalready covered.",
+              "items": {
+                "$ref": "#/$defs/RunNeed"
+              },
+              "type": "array"
+            },
+            "new_cost": {
+              "$ref": "#/$defs/Estimate",
+              "description": "What the Run would add to what is already paid for, whether or\nnot that is among its `needs`."
+            }
+          },
+          "required": [
+            "error",
+            "new_cost",
+            "needs"
           ],
           "type": "object"
         },
@@ -3816,6 +4036,7 @@
             "set_param",
             "set_output_node",
             "pin_endpoint",
+            "set_node_routing",
             "reroll",
             "set_node_editor",
             "import_media",
@@ -3846,6 +4067,10 @@
     "Node": {
       "description": "One operation in a Node Graph.",
       "properties": {
+        "allow_other_models": {
+          "description": "Whether another Model may stand in for the one it is pinned to, if none\nof that Model's Endpoints is eligible. It counts for nothing while the\nNode is pinned to an Endpoint.",
+          "type": "boolean"
+        },
         "editor": {
           "$ref": "#/$defs/NodeEditor",
           "description": "How a Node editor shows this Node. It is kept with the Node but is\nnever an input of compile, so it can never change a cache key, the\nExecution DAG or what a Run costs (ADR-0006)."
@@ -3871,13 +4096,13 @@
         "pin": {
           "anyOf": [
             {
-              "$ref": "#/$defs/EndpointId"
+              "$ref": "#/$defs/NodePin"
             },
             {
               "type": "null"
             }
           ],
-          "description": "The Endpoint this Node is pinned to, which Routing then always chooses."
+          "description": "What this Node is pinned to, which Routing then keeps to whatever the\nproject's Routing Policy prefers."
         },
         "seed": {
           "description": "The seed a generation Node asks its Endpoint for. It is part of the\ncache key, so only changing it gets a new result (ADR-0006).",
@@ -4045,6 +4270,27 @@
           "type": "object"
         }
       ]
+    },
+    "NodePin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EndpointId",
+          "description": "This Endpoint and no other."
+        },
+        {
+          "description": "The best of this Model's Endpoints.",
+          "properties": {
+            "model": {
+              "$ref": "#/$defs/ModelId"
+            }
+          },
+          "required": [
+            "model"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "What a Node is pinned to, so that a look the user likes stays: one of the\ntwo, never both. In JSON an Endpoint is its id alone, and a Model is\n`{\"model\": \"wan-2.2\"}`."
     },
     "NodeTypeDescriptor": {
       "description": "A Node type as the compiler sees it, and as a client lists it.",
@@ -4740,6 +4986,44 @@
           },
           "required": [
             "filter"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its Provider takes a Provider Key, and none is set.",
+          "properties": {
+            "filter": {
+              "const": "key_missing",
+              "type": "string"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            }
+          },
+          "required": [
+            "filter",
+            "provider"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its Provider takes a Provider Key, and the store that would have it\ncan't be used, for `reason`.",
+          "properties": {
+            "filter": {
+              "const": "key_unavailable",
+              "type": "string"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "filter",
+            "provider",
+            "reason"
           ],
           "type": "object"
         },
@@ -6222,7 +6506,7 @@
           "type": "object"
         },
         {
-          "description": "Pins a Node to an Endpoint, which Routing then always chooses, or\nwithout an `endpoint` unpins it.",
+          "description": "Pins a Node to an Endpoint, which Routing then always chooses, or\nwithout an `endpoint` unpins it. A Node has one pin, so this replaces\na pin to a Model too. Whether other Models are allowed stays as\n`set_node_routing` left it, and counts for nothing while the Node is\npinned to an Endpoint.",
           "properties": {
             "method": {
               "const": "pin_endpoint",
@@ -6234,6 +6518,53 @@
                   "anyOf": [
                     {
                       "$ref": "#/$defs/EndpointId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "node": {
+                  "$ref": "#/$defs/NodeId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "node"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Pins a Node to a `model`, of whose Endpoints Routing then chooses the\nbest, or without one unpins it. A Node has one pin, so this replaces a\npin to an Endpoint too.\n\nWith `allow_other_models`, the best Endpoint of the other Models is\nchosen if none of the pinned Model's is eligible, with a warning.\nWithout a `model` that changes nothing at compile.",
+          "properties": {
+            "method": {
+              "const": "set_node_routing",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "allow_other_models": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "model": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ModelId"
                     },
                     {
                       "type": "null"
@@ -6824,7 +7155,7 @@
           "type": "object"
         },
         {
-          "description": "Every registered Endpoint that serves `capability`, in registration\norder: the ones a Node asking for it may be pinned to.\n\nGiven a `project`, it also says which of them the project's Routing\nPolicy rules out for a Node that asks for nothing beyond the primary\nFormat. What a Node asks for besides, such as a length, may rule out\nmore: `compile` says so. Without one it is about the engine alone, and\ntakes no revision.",
+          "description": "Every registered Endpoint that serves `capability`, in registration\norder: the ones a Node asking for it may be pinned to.\n\nGiven a `project`, it also says which of them are ruled out there, by\nits Routing Policy or because they can't be used now, for an unpinned\nNode that asks for nothing beyond the primary Format. What a Node asks for besides, such as a length, may rule out\nmore: `compile` says so. Without one it is about the engine alone, and\ntakes no revision.",
           "properties": {
             "method": {
               "const": "list_endpoints",
@@ -6859,7 +7190,7 @@
           "type": "object"
         },
         {
-          "description": "Compiles the Shot's Node Graph as of now and Runs it. Its events\nfollow, from `run_started` to `run_finished`; a Run that completes\nthe Output Nodes yields a Take, which becomes the selected Take.",
+          "description": "Compiles the Shot's Node Graph as of now and Runs it. Its events\nfollow, from `run_started` to `run_finished`; a Run that completes\nthe Output Nodes yields a Take, which becomes the selected Take.\n\nA Run that would spend above the project's confirm threshold, send the\nuser's media to an Endpoint for the first time or repeat a Job whose\nfate is unknown is refused with `acceptance_required`, which lists all\nit needs, and submits nothing. What is cached or already being made\nneeds nothing.",
           "properties": {
             "method": {
               "const": "run",
@@ -6867,6 +7198,17 @@
             },
             "params": {
               "properties": {
+                "acceptance": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/RunAcceptance"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "What the user agreed to, for a Run that was refused or to state\nthe most it may cost without being asked first."
+                },
                 "project": {
                   "$ref": "#/$defs/ProjectId"
                 },
@@ -7752,11 +8094,112 @@
         }
       ]
     },
+    "RunAcceptance": {
+      "description": "What the user agreed to for one Run. It covers exactly what it says: a\nRun that has come to need anything else is refused again.",
+      "properties": {
+        "items": {
+          "description": "The other needs agreed to, as the refusal listed them. One that the\nRun doesn't have changes nothing, nor does a `cost` one.",
+          "items": {
+            "$ref": "#/$defs/RunNeed"
+          },
+          "type": "array"
+        },
+        "max_cost_usd": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The most the Run may newly cost, in US dollars, for this Run only. It\ntakes the place of the project's confirm threshold, also if it is\nlower. Without it the threshold stands."
+        }
+      },
+      "type": "object"
+    },
     "RunId": {
       "description": "A Run's id, unique within the engine session.",
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "RunNeed": {
+      "description": "One thing a Run needs its user to agree to. More kinds may join; a client\nthat meets one it doesn't know can't agree to it for its user.\n\nTwo needs are the same if they are equal, so one that names another\nEndpoint or another Job has not been agreed to.",
+      "oneOf": [
+        {
+          "description": "Its new cost is more than `above`: the accepted maximum if it is more\nthan that, and else the project's confirm threshold. It is agreed to\nwith [`RunAcceptance::max_cost_usd`], and not as an item.",
+          "properties": {
+            "above": {
+              "$ref": "#/$defs/Usd"
+            },
+            "need": {
+              "const": "cost",
+              "type": "string"
+            }
+          },
+          "required": [
+            "need",
+            "above"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What the Job of `node` will cost isn't known, only that it is no less\nthan its estimate: it goes by the length or size of something not yet\nmade. So no amount can be promised to cover it, whatever the threshold\nor the accepted maximum.",
+          "properties": {
+            "need": {
+              "const": "open_cost",
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            }
+          },
+          "required": [
+            "need",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`endpoint`, which isn't on this machine, would be sent the user's\nmedia for the first time: images, video or audio that they imported,\nor that was made from such. Agreeing is remembered for this user, in\nevery project.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "need": {
+              "const": "media_consent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "need",
+            "endpoint"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`node` was given to a Provider before as `job`, whose fate is unknown:\nit may have been billed, and a Run submits another. One that was\ndismissed asks nothing.",
+          "properties": {
+            "job": {
+              "$ref": "#/$defs/JobRecordId"
+            },
+            "need": {
+              "const": "repeat_unknown_job",
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            }
+          },
+          "required": [
+            "need",
+            "node",
+            "job"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "RunOutcome": {
       "description": "How a Run ended.",

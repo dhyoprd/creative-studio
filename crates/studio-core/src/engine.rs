@@ -7,9 +7,11 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
+use crate::acceptance::{RunAcceptance, Terms};
 use crate::api::{Command, EngineEvent, Event, OpenProject, Reply, Request};
 use crate::bundle::Bundle;
 use crate::compile::ExecutionDag;
+use crate::consents::Consents;
 use crate::date::Date;
 use crate::edit::Change;
 use crate::error::Error;
@@ -25,13 +27,14 @@ use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
 use crate::playbacks::Playbacks;
 use crate::preview::FrameStreamId;
 use crate::provider_keys::ProviderKeys;
+use crate::reuse::Reuse;
 use crate::routing::{Circumstances, RoutingPolicy};
 use crate::run::{RunId, Runner, reuse};
 use crate::services::Services;
 use crate::storyboard::{ShotId, Slot, Storyboard};
 use crate::time::Rational;
 use crate::timeline::Timeline;
-use crate::writer::{ProjectOp, WriterClient, WriterHandle};
+use crate::writer::{Compiled, ProjectOp, ShotLedger, WriterClient, WriterHandle};
 
 /// The studio engine: the open projects of one session and their writers.
 /// The in-process client of the Command/Event API; clones share one engine.
@@ -51,6 +54,8 @@ struct Inner {
     session: Mutex<()>,
     projects: Mutex<BTreeMap<ProjectId, OpenBundle>>,
     next_project: AtomicU64,
+    /// What the user agreed to for good.
+    consents: Consents,
     /// The Run machinery, made by the first Run.
     runner: Mutex<Option<Arc<Runner>>>,
     /// The Exports that can be cancelled, even once their project is closed.
@@ -85,6 +90,7 @@ impl Engine {
         let models = Models::new(services.weights.clone(), engine_events.clone());
         Engine {
             inner: Arc::new(Inner {
+                consents: Consents::new(services.consents_file.clone()),
                 services,
                 events,
                 engine_events,
@@ -314,12 +320,26 @@ impl Engine {
                     endpoint,
                 },
             ),
+            Command::SetNodeRouting {
+                project,
+                shot,
+                node,
+                model,
+                allow_other_models,
+            } => self.change(
+                project,
+                expect,
+                Change::SetNodeRouting {
+                    shot,
+                    node,
+                    model,
+                    allow_other_models,
+                },
+            ),
             Command::Compile { project, shot } => {
                 let writer = self.writer(project)?;
-                let dag = self.compile(&writer, expect, shot)?;
-                let runner = lock(&self.inner.runner).clone();
-                let services = &self.inner.services;
-                let reuse = reuse(&dag, services, &writer, runner.as_deref());
+                let Compiled { dag, .. } = self.compile(&writer, expect, shot)?;
+                let reuse = self.reuse(&dag, &writer);
                 Ok(Reply::Compiled { dag, reuse })
             }
             Command::Reroll {
@@ -440,7 +460,11 @@ impl Engine {
                 project,
                 shot,
                 targets,
-            } => self.run(project, expect, shot, targets.as_deref()),
+                acceptance,
+            } => {
+                let acceptance = acceptance.unwrap_or_default();
+                self.run(project, expect, shot, targets.as_deref(), acceptance)
+            }
             Command::CancelRun { project, run } => self.cancel_run(project, expect, run),
             Command::CancelJob { project, job } => self.cancel_job(project, expect, job),
             Command::DismissJob { project, job } => {
@@ -572,7 +596,7 @@ impl Engine {
         writer: &WriterClient,
         expect: Option<Revision>,
         shot: ShotId,
-    ) -> Result<ExecutionDag, Error> {
+    ) -> Result<Compiled, Error> {
         let services = &self.inner.services;
         writer.compile(
             expect,
@@ -583,32 +607,56 @@ impl Engine {
         )
     }
 
+    /// What a Run of `dag`, a Shot of `writer`'s project, needn't make again,
+    /// and what it would newly cost: what compile replies with, and what a
+    /// Run is held to.
+    fn reuse(&self, dag: &ExecutionDag, writer: &WriterClient) -> Reuse {
+        let runner = lock(&self.inner.runner).clone();
+        reuse(dag, &self.inner.services, writer, runner.as_deref())
+    }
+
     /// What Routing goes by at this moment.
     fn circumstances(&self) -> Circumstances {
         Circumstances {
             today: Date::of(SystemTime::now()),
             machine: self.inner.services.machine.clone(),
+            without_key: self.inner.provider_keys.gaps(),
         }
     }
 
     /// Compiles the Shot's Node Graph on its writer and starts a Run of it,
-    /// or with `targets` of them and what feeds them.
+    /// or with `targets` of them and what feeds them, unless it needs more
+    /// than its `acceptance` covers.
     fn run(
         &self,
         project: ProjectId,
         expect: Option<Revision>,
         shot: ShotId,
         targets: Option<&[NodeId]>,
+        acceptance: RunAcceptance,
     ) -> Result<Reply, Error> {
         let writer = self.writer(project)?;
-        let plan = self.compile(&writer, expect, shot)?.plan(targets)?;
+        self.inner.provider_keys.ask_again();
+        let Compiled { dag, policy } = self.compile(&writer, expect, shot)?;
+        let plan = dag.plan(targets)?;
+        let reuse = self.reuse(&plan.dag, &writer);
+        let ledger = ShotLedger {
+            writer: writer.clone(),
+            shot,
+        };
+        let consented = self.inner.consents.media();
+        let terms = Terms::new(policy.confirm_threshold, acceptance, consented);
+        let clearance = terms.admit(&plan.dag, &reuse, &ledger)?;
+        let new_consents = clearance.new_consents().to_vec();
         let cannot_run = |error: std::io::Error| Error::Internal {
             message: format!("cannot start the Run: {error}"),
         };
         let runner = self.inner.runner().map_err(cannot_run)?;
         let run = runner
-            .start(project, plan, writer, self.inner.events.clone())
+            .start(project, plan, clearance, writer, self.inner.events.clone())
             .map_err(cannot_run)?;
+        // Only now: a Run that never started was no use of the consent.
+        self.inner.consents.add_media(&new_consents);
         Ok(Reply::RunStarted { run })
     }
 

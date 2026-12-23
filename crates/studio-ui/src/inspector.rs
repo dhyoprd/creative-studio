@@ -13,7 +13,7 @@ use egui::{Id, RichText, Role, TextEdit, Ui, WidgetInfo};
 use studio_core::api::Command;
 use studio_core::{
     Asset, AssetId, Capability, EditRate, EndpointDescriptor, EndpointId, Format, Node, NodeId,
-    NodeTypeDescriptor, ParamKind, ParamValue, Project, ProjectId, Rational, Resolution,
+    NodePin, NodeTypeDescriptor, ParamKind, ParamValue, Project, ProjectId, Rational, Resolution,
     ResolutionChoice, Shot, ShotId, TakeId, Usd,
 };
 
@@ -248,10 +248,15 @@ impl InspectorPanel {
     fn pin(&mut self, ui: &mut Ui, node: &Node, serving: &[EndpointDescriptor], out: &mut Outcome) {
         ui.horizontal(|ui| {
             ui.label("Endpoint");
-            let shown = node
-                .pin
-                .as_ref()
-                .map_or("Routed automatically".to_owned(), |pin| pin.0.clone());
+            let shown = match &node.pin {
+                None => "Routed automatically".to_owned(),
+                Some(NodePin::Endpoint(endpoint)) => endpoint.0.clone(),
+                Some(NodePin::Model { model }) => format!("Best of {}", model.0),
+            };
+            let pinned = match &node.pin {
+                Some(NodePin::Endpoint(endpoint)) => Some(endpoint),
+                Some(NodePin::Model { .. }) | None => None,
+            };
             let menu = egui::ComboBox::from_id_salt(("pin", node.id))
                 .selected_text(shown)
                 .show_ui(ui, |ui| {
@@ -263,7 +268,7 @@ impl InspectorPanel {
                         });
                     }
                     for endpoint in serving {
-                        let chosen = node.pin.as_ref() == Some(&endpoint.id);
+                        let chosen = pinned == Some(&endpoint.id);
                         let text = format!(
                             "{} · {} · {}",
                             endpoint.id,

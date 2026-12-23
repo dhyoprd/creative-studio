@@ -348,6 +348,7 @@ impl<'a> Walk<'a> {
             project: self.project,
             shot,
             targets,
+            acceptance: None,
         }) {
             Reply::RunStarted { run } => run,
             other => panic!("expected RunStarted, got {other:?}"),
