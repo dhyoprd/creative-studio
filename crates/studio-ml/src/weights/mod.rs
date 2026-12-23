@@ -45,6 +45,7 @@ pub use disk::Disk;
 
 use crate::ProvidersConfig;
 use crate::http::Http;
+use crate::local;
 use disk::ThisDisk;
 use download::Download;
 use format::Flaw;
@@ -58,11 +59,11 @@ use pulse::{Pulse, TICK};
 pub fn catalog() -> Vec<WeightManifest> {
     #[cfg(feature = "test-provider")]
     {
-        fixtures::manifests()
+        [local::manifests(), fixtures::manifests()].concat()
     }
     #[cfg(not(feature = "test-provider"))]
     {
-        Vec::new()
+        local::manifests()
     }
 }
 

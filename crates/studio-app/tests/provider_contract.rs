@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use common::jobs::{Workspace, decode, failure, finish, media, outputs, run, submit_and_finish};
+use common::local::{Local, depth_fixture};
 use studio_core::{
     CancelOutcome, EditRate, EndpointDescriptor, EndpointId, FailureKind, Format, JobHandle, JobId,
     JobPhase, JobRequest, JobStatus, MediaReader, MediaSpec, PixelFormat, Provider, ProviderError,
@@ -33,6 +34,8 @@ pub struct Subject {
     /// Requests that fail, at submission or as a Job, each with the kind of
     /// failure it must be: every kind this Provider can meet.
     pub failing: Vec<(JobRequest, Option<FailureKind>)>,
+    /// What the Provider needs on disk for as long as it runs, if anything.
+    pub kept: Option<tempfile::TempDir>,
 }
 
 impl Subject {
@@ -117,7 +120,11 @@ async fn outputs_media_written_through_the_media_writer(subject: Subject) {
 /// and length.
 fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
     let (frame_size, time) = match request {
-        JobRequest::TextToImage { frame_size, .. } => (frame_size, None),
+        JobRequest::TextToImage { frame_size, .. } => (*frame_size, None),
+        JobRequest::DepthEstimation { media } => {
+            let (width, height) = media.spec.size().expect("a picture");
+            (Format::new(width, height).unwrap(), None)
+        }
         JobRequest::TextToVideo {
             duration,
             frame_size,
@@ -129,7 +136,7 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
             frame_size,
             rate,
             ..
-        } => (frame_size, Some((duration, rate))),
+        } => (*frame_size, Some((duration, rate))),
     };
     assert_eq!(made.size(), Some((frame_size.width(), frame_size.height())));
     match (made, time) {
@@ -513,6 +520,7 @@ fn test_provider(forgetful: bool, request: fn(&str, u64) -> JobRequest) -> Subje
         ],
         files: Vec::new(),
         failing: typed.chain([(fails(FAIL_MARKER), None)]).collect(),
+        kept: None,
     }
 }
 
@@ -525,6 +533,27 @@ fn animating(forgetful: bool) -> Subject {
     subject.others.push(another);
     subject.files = ["quadrants.png", "quadrants.jpg"].map(fixture).into();
     subject
+}
+
+/// The local Provider by its Endpoint for the depth of an image, on fixture
+/// weights that were downloaded and checked as real ones are.
+fn mapping_depth() -> Subject {
+    let local = Local::with_depth();
+    let provider = local.provider();
+    let id = studio_ml::weights::fixtures::DEPTH;
+    let depth = |file: &Path| JobRequest::DepthEstimation { media: media(file) };
+    let (image, other) = (depth_fixture("image.png"), fixture("quadrants.jpg"));
+    let video = fixture("counter-vp9.webm");
+    Subject {
+        fresh: local.provider(),
+        endpoint: common::local::endpoint(&*provider, id),
+        provider,
+        request: depth(&image),
+        others: vec![depth(&other)],
+        failing: vec![(depth(&video), Some(FailureKind::InvalidRequest))],
+        files: vec![image, other, video],
+        kept: Some(local.dir),
+    }
 }
 
 fn fixture(name: &str) -> PathBuf {
@@ -545,3 +574,5 @@ contract_suite!(
 contract_suite!(the_test_provider_animating, animating(false));
 input_suite!(the_test_provider_given_an_image, animating(false));
 input_suite!(the_forgetful_test_provider_given_an_image, animating(true));
+contract_suite!(the_local_provider_mapping_depth, mapping_depth());
+input_suite!(the_local_provider_given_an_image, mapping_depth());

@@ -79,7 +79,8 @@ fn listed(studio: &mut dyn Studio, endpoint: &str) -> ModelStatus {
         Ok(Reply::Models { models }) => models,
         other => panic!("expected Models, got {other:?}"),
     };
-    assert_eq!(models.len(), 2);
+    // The fixtures and the Models users get.
+    assert_eq!(models.len(), catalog().len());
     let mut models = models.into_iter();
     models
         .find(|status| status.manifest.endpoint == id(endpoint))
