@@ -1,16 +1,21 @@
 //! The `studio-app` binary: composes the engine through the library target,
 //! then opens the desktop workspace, or with `--headless` serves it over
-//! JSON-RPC 2.0 on WebSocket until interrupted.
+//! JSON-RPC 2.0 on WebSocket until interrupted. `studio-app models` manages
+//! the weights of local Models instead, and composes no engine.
 
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use studio_app::headless::Server;
-use studio_app::{Launch, Mode, ServerConfig, desktop};
+use studio_app::{Launch, Mode, ServerConfig, desktop, models_cli};
 use studio_render::TextureRegistry;
 
 fn main() -> ExitCode {
-    let launch = match Launch::from_args(std::env::args_os().skip(1)) {
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|first| first == "models").is_some() {
+        return models_cli::run(args);
+    }
+    let launch = match Launch::from_args(args) {
         Ok(launch) => launch,
         Err(error) => {
             eprintln!("studio-app: {error}");

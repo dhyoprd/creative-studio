@@ -50,6 +50,10 @@ impl Headless {
             .arg(dir.path().join("engine.token"))
             .arg("--cache-dir")
             .arg(dir.path().join("cache"))
+            .arg("--models-dir")
+            .arg(dir.path().join("models"))
+            .arg("--licenses-file")
+            .arg(dir.path().join("accepted-licences.json"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());

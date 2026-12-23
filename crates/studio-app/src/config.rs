@@ -6,12 +6,16 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use studio_ml::ProvidersConfig;
+use studio_ml::weights::StoreConfig;
 
 /// What the composition root is configured with, from flags or by a test.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     /// The per-user Node output cache directory.
     pub cache_dir: PathBuf,
+    /// Where the weights of local Models are kept, for every project of this
+    /// user. Unlike the cache, nothing evicts them.
+    pub models: StoreConfig,
     /// Where the user's Provider Keys are kept.
     pub keys: KeyStorage,
     /// How `studio-ml`'s Providers are set up.
@@ -20,10 +24,15 @@ pub struct AppConfig {
 
 impl AppConfig {
     /// Caching in `cache_dir`, with every Provider set up by default. Keys
-    /// are kept in memory, so a test or demo never touches the user's own;
-    /// [`Launch::from_args`] picks where the app keeps them.
+    /// are kept in memory and weights beside the cache, so a test or demo
+    /// never touches the user's own; [`Launch::from_args`] picks where the app
+    /// keeps them.
     pub fn new(cache_dir: PathBuf) -> AppConfig {
         AppConfig {
+            models: StoreConfig {
+                dir: cache_dir.with_file_name("models"),
+                licences_file: cache_dir.with_file_name(LICENCES_FILE),
+            },
             cache_dir,
             keys: KeyStorage::Memory,
             providers: ProvidersConfig::default(),
@@ -56,6 +65,9 @@ pub struct ServerConfig {
 /// The port a headless engine listens on unless `--port` says otherwise.
 pub const DEFAULT_PORT: u16 = 47810;
 
+/// The name of the file that remembers which licences the user accepted.
+const LICENCES_FILE: &str = "accepted-licences.json";
+
 /// What one run of `studio-app` serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
@@ -74,8 +86,8 @@ pub struct Launch {
 
 impl Launch {
     /// Reads `[--headless [--port <n>] [--token-file <path>]
-    /// [--keys-file <path>]] [--cache-dir <path>]`, and in a build with the
-    /// test Provider, `[--test-provider-latency-ms <n>]
+    /// [--keys-file <path>]] [--cache-dir <path>] [--models-dir <path>]
+    /// [--licenses-file <path>]`, and in a build with the test Provider, `[--test-provider-latency-ms <n>]
     /// [--test-provider-progress-steps <n>] [--test-loopback-port <n>]`, the
     /// last to send what is for a cloud Provider to this machine. Without `--headless` it is the
     /// desktop workspace, which takes no server flags. The keys file is kept
@@ -84,6 +96,7 @@ impl Launch {
         let mut headless = false;
         let (mut cache_dir, mut port) = (None, None);
         let (mut token_file, mut keys_file) = (None, None);
+        let (mut models_dir, mut licences_file) = (None, None);
         let mut providers = ProvidersConfig::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -91,6 +104,10 @@ impl Launch {
             match arg.to_str() {
                 Some("--headless") => headless = true,
                 Some(flag @ "--cache-dir") => cache_dir = Some(PathBuf::from(value(flag)?)),
+                Some(flag @ "--models-dir") => models_dir = Some(PathBuf::from(value(flag)?)),
+                Some(flag @ "--licenses-file") => {
+                    licences_file = Some(PathBuf::from(value(flag)?));
+                }
                 Some(flag @ "--token-file") => token_file = Some(PathBuf::from(value(flag)?)),
                 Some(flag @ "--keys-file") => keys_file = Some(PathBuf::from(value(flag)?)),
                 Some(flag @ "--port") => port = Some(number(flag, value(flag)?, "a port number")?),
@@ -107,15 +124,10 @@ impl Launch {
                     providers.loopback_port = Some(port);
                 }
                 Some(
-                    "--test-provider-latency-ms"
+                    flag @ ("--test-provider-latency-ms"
                     | "--test-provider-progress-steps"
-                    | "--test-loopback-port",
-                ) => {
-                    return Err(format!(
-                        "{} needs a build with the test Provider (--features test-provider)",
-                        arg.to_string_lossy()
-                    ));
-                }
+                    | "--test-loopback-port"),
+                ) => require_test_build(flag)?,
                 _ => return Err(format!("unknown argument {}", arg.to_string_lossy())),
             }
         }
@@ -127,6 +139,7 @@ impl Launch {
             None => user_dir(UserDir::Cache)
                 .ok_or("no platform cache directory could be found; pass --cache-dir <path>")?,
         };
+        let models = weight_store(models_dir, licences_file)?;
         let (mode, keys) = if headless {
             let token_file = match token_file {
                 Some(file) => file,
@@ -152,6 +165,7 @@ impl Launch {
         Ok(Launch {
             app: AppConfig {
                 cache_dir,
+                models,
                 keys,
                 providers,
             },
@@ -160,8 +174,45 @@ impl Launch {
     }
 }
 
+/// Where the weights of local Models are kept, unless flags say otherwise.
+pub(crate) fn weight_store(
+    models_dir: Option<PathBuf>,
+    licences_file: Option<PathBuf>,
+) -> Result<StoreConfig, String> {
+    Ok(StoreConfig {
+        dir: match models_dir {
+            Some(dir) => dir,
+            None => user_dir(UserDir::Data)
+                .map(|dir| dir.join("models"))
+                .ok_or("no platform data directory could be found; pass --models-dir <path>")?,
+        },
+        licences_file: match licences_file {
+            Some(file) => file,
+            None => user_dir(UserDir::Config)
+                .map(|dir| dir.join(LICENCES_FILE))
+                .ok_or(
+                    "no platform config directory could be found; pass --licenses-file <path>",
+                )?,
+        },
+    })
+}
+
+/// Refuses `flag` in a build without the test Provider.
+pub(crate) fn require_test_build(flag: &str) -> Result<(), String> {
+    if studio_ml::HAS_TEST_PROVIDER {
+        return Ok(());
+    }
+    Err(format!(
+        "{flag} needs a build with the test Provider (--features test-provider)"
+    ))
+}
+
 /// Parses `flag`'s `raw` value as a number, or says it needs `what`.
-fn number<T: std::str::FromStr>(flag: &str, raw: OsString, what: &str) -> Result<T, String> {
+pub(crate) fn number<T: std::str::FromStr>(
+    flag: &str,
+    raw: OsString,
+    what: &str,
+) -> Result<T, String> {
     raw.to_str()
         .and_then(|raw| raw.parse().ok())
         .ok_or_else(|| format!("{flag} needs {what}, got {}", raw.to_string_lossy()))
@@ -170,30 +221,35 @@ fn number<T: std::str::FromStr>(flag: &str, raw: OsString, what: &str) -> Result
 enum UserDir {
     Cache,
     Config,
+    /// What is large and no cache.
+    Data,
 }
 
-/// `<platform dir>/creative-studio`, for this user only. On Windows both
-/// kinds share Local AppData, so each gets a subfolder.
+/// `<platform dir>/creative-studio`, for this user only. On Windows all
+/// kinds share Local AppData, so each gets a subfolder. On macOS there is one
+/// place for both configuration and data.
 fn user_dir(kind: UserDir) -> Option<PathBuf> {
     let env = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     let home = |sub: &str| env("HOME").map(|home| PathBuf::from(home).join(sub));
     let base = if cfg!(target_os = "windows") {
-        // Both live under Local AppData, so each needs its own folder:
+        // All live under Local AppData, so each needs its own folder:
         // clearing the cache must not take the token with it.
         let sub = match kind {
             UserDir::Cache => "cache",
             UserDir::Config => "config",
+            UserDir::Data => "data",
         };
         return env("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("creative-studio").join(sub));
     } else if cfg!(target_os = "macos") {
         match kind {
             UserDir::Cache => home("Library/Caches"),
-            UserDir::Config => home("Library/Application Support"),
+            UserDir::Config | UserDir::Data => home("Library/Application Support"),
         }
     } else {
         let (var, fallback) = match kind {
             UserDir::Cache => ("XDG_CACHE_HOME", ".cache"),
             UserDir::Config => ("XDG_CONFIG_HOME", ".config"),
+            UserDir::Data => ("XDG_DATA_HOME", ".local/share"),
         };
         env(var)
             .map(PathBuf::from)
@@ -223,10 +279,19 @@ mod tests {
             "/tmp/k",
             "--port",
             "0",
+            "--models-dir",
+            "/tmp/m",
+            "--licenses-file",
+            "/tmp/l",
         ])
         .unwrap();
 
         assert_eq!(launch.app.cache_dir, PathBuf::from("/tmp/c"));
+        let models = StoreConfig {
+            dir: PathBuf::from("/tmp/m"),
+            licences_file: PathBuf::from("/tmp/l"),
+        };
+        assert_eq!(launch.app.models, models);
         let server = ServerConfig {
             port: 0,
             token_file: PathBuf::from("/tmp/t"),
@@ -254,6 +319,20 @@ mod tests {
             launch.app.keys,
             KeyStorage::EnvironmentThenFile(PathBuf::from("/tmp/private/provider-keys.json"))
         );
+    }
+
+    /// Whatever empties the cache must not take gigabytes of weights with it.
+    #[test]
+    fn weights_are_kept_apart_from_the_cache_for_the_desktop_too() {
+        let launch = launch(&[]).unwrap();
+
+        let (models, cache) = (&launch.app.models.dir, &launch.app.cache_dir);
+        assert!(models.ends_with("models"), "{}", models.display());
+        assert!(!models.starts_with(cache), "{}", models.display());
+        assert!(!cache.starts_with(models), "{}", cache.display());
+        let licences = &launch.app.models.licences_file;
+        assert!(!licences.starts_with(cache), "{}", licences.display());
+        assert!(!licences.starts_with(models), "{}", licences.display());
     }
 
     /// This crate's tests build `studio-ml` with the test Provider.

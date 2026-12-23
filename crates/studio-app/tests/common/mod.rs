@@ -103,6 +103,11 @@ impl TestRoot {
         self.cache.path().join("cache")
     }
 
+    /// The folder this root's weights and cache are in.
+    pub fn dir(&self) -> &Path {
+        self.cache.path()
+    }
+
     pub fn bundles(&self) -> &Path {
         self.bundles.path()
     }
