@@ -694,6 +694,29 @@ fn an_onnx_file_may_use_only_the_operators_onnx_runtime_brings() {
     }
 }
 
+/// ONNX Runtime's `EPContext` can name a file that holds a Model compiled for
+/// one device. One that holds it itself is no weights either.
+#[test]
+fn an_onnx_file_that_wraps_a_compiled_model_is_refused() {
+    let microsoft = field(7, b"com.microsoft");
+    let compiled = field(1, &join(&[&field(4, b"EPContext"), &microsoft]));
+    let other = field(1, &join(&[&field(4, b"QLinearA"), &microsoft]));
+    assert_eq!(onnx_outcome(model(&other, "com.microsoft")), Ok(()));
+    let nested = field(1, &field(5, &field(6, &compiled)));
+    let function = field(25, &field(7, &field(4, b"EPContext")));
+    for (place, bytes) in [
+        ("the graph", model(&compiled, "com.microsoft")),
+        ("a graph in a graph", model(&nested, "com.microsoft")),
+        (
+            "a function",
+            join(&[&model(b"", "com.microsoft"), &function]),
+        ),
+    ] {
+        let refused = onnx_outcome(bytes).unwrap_err();
+        assert!(refused.contains("EPContext"), "{place}: {refused}");
+    }
+}
+
 #[test]
 fn a_malformed_onnx_file_is_refused() {
     let mut deep = Vec::new();
@@ -1110,6 +1133,54 @@ fn a_file_two_models_share_is_downloaded_once_and_goes_with_the_last() {
     assert_eq!(store.status(&two).state, ModelState::NotDownloaded);
     store.delete(&one).unwrap();
     assert_eq!(store.status(&two).disk_use, 0);
+}
+
+/// Until a Model is complete, deleting another takes the files they share, even
+/// while the rest of it is on its way.
+#[test]
+fn a_shared_file_deleted_during_a_download_is_downloaded_again() {
+    let (shared, own) = (fixtures::safetensors(5000), fixtures::gguf());
+    let mut one = manifest("shared.safetensors", WeightFormat::Safetensors, &shared);
+    let mut two = one.clone();
+    let more = manifest("own.gguf", WeightFormat::Gguf, &own);
+    one.endpoint = EndpointId("test/one".to_owned());
+    two.endpoint = EndpointId("test/two".to_owned());
+    two.files.extend(more.files);
+    // What was deleted frees nothing on the second disk.
+    for (free, fits) in [(u64::MAX, true), (two.size(), false)] {
+        let place = Place::serving(
+            vec![one.clone(), two.clone()],
+            vec![shared.clone(), shared.clone(), own.clone()],
+        );
+        let store = place.store().on_disk(Arc::new(SmallDisk::with(free)));
+        store.download(&one, &mut on).unwrap();
+        let pause = Fault::Pause(10, Duration::from_millis(300));
+        place.host.script("own.gguf", [pause]);
+        let mut calls = 0;
+
+        let outcome = store.download(&two, &mut |_| {
+            calls += 1;
+            if calls == 2 {
+                assert!(place.partial() < own.len() as u64, "between the two files");
+                place.store().delete(&one).unwrap();
+            }
+            ControlFlow::Continue(())
+        });
+
+        let requests = place.host.requests();
+        if fits {
+            assert_eq!(outcome, Ok(()));
+            assert_eq!(store.status(&two).state, ModelState::Downloaded);
+            assert_eq!(requests.len(), 3, "the shared file twice");
+        } else {
+            let no_space = WeightFailure::NoSpace {
+                needed: one.size(),
+                available: 0,
+            };
+            assert_eq!(failure(outcome), no_space);
+            assert_eq!(requests.len(), 2);
+        }
+    }
 }
 
 #[test]

@@ -424,18 +424,24 @@ impl WeightStore for Store {
         for folder in ["files", "partial"] {
             std::fs::create_dir_all(self.dir.join(folder)).map_err(store)?;
         }
-        self.require_space(manifest)?;
         let mut pulse = Pulse::new(watch, manifest.size());
-        for file in &manifest.files {
-            let mut others = 0;
-            for other in manifest.files.iter().filter(|other| other != &file) {
-                others += self.held(other).map_err(store)?;
+        loop {
+            self.require_space(manifest)?;
+            for file in &manifest.files {
+                let mut others = 0;
+                for other in manifest.files.iter().filter(|other| other != &file) {
+                    others += self.held(other).map_err(store)?;
+                }
+                pulse.count_from(others);
+                pulse.beat(self.held(file).map_err(store)?)?;
+                self.fetch(file, &mut pulse)?;
             }
-            pulse.count_from(others);
-            pulse.beat(self.held(file).map_err(store)?)?;
-            self.fetch(file, &mut pulse)?;
+            // While later files came, an earlier one can have been deleted with
+            // another Model that shares it.
+            if self.has_all(manifest).map_err(store)? {
+                return Ok(());
+            }
         }
-        Ok(())
     }
 
     fn verify(

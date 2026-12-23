@@ -99,7 +99,7 @@ impl<'a> Partial<'a> {
     }
 
     /// What `error` from writing to it is to a client.
-    fn failure(&self, error: io::Error) -> WeightError {
+    pub fn failure(&self, error: io::Error) -> WeightError {
         let full = matches!(
             error.kind(),
             io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded

@@ -125,9 +125,8 @@ impl Download<'_> {
                 answer.status
             )));
         }
-        partial
-            .remember_version(etag(&answer.headers))
-            .map_err(store)?;
+        let remembered = partial.remember_version(etag(&answer.headers));
+        remembered.map_err(|error| partial.failure(error))?;
         let ended = self.receive(&mut answer, partial, pulse).await?;
         if answer.status == StatusCode::PARTIAL_CONTENT.as_u16() && partial.len() < self.file.size {
             // A part may be shorter than what was asked for.

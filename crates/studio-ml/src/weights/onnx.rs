@@ -1,8 +1,9 @@
 //! Whether an ONNX file keeps to itself. ONNX lets a tensor's data be in
 //! another file, at a path the model names, and lets a model use operators
-//! that only a library of their maker's brings. Neither is ever needed here:
-//! a model with either is refused, so ONNX Runtime opens nothing but the file
-//! it is given.
+//! that only a library of their maker's brings. ONNX Runtime adds an operator
+//! that wraps a Model compiled for one device, which can be in another file
+//! too. None of them is ever needed here: a model with any is refused, so ONNX
+//! Runtime opens nothing but the file it is given.
 //!
 //! An ONNX file is a Protocol Buffers message. This walks through it without
 //! keeping any of it, so a file of gigabytes costs no memory. The field
@@ -16,6 +17,11 @@ use super::format::Flaw;
 /// The operator sets every ONNX Runtime has: ONNX's own, under both of its
 /// names, ONNX-ML's, and Microsoft's additions, which quantized models use.
 const DOMAINS: [&str; 4] = ["", "ai.onnx", "ai.onnx.ml", "com.microsoft"];
+/// The operator whose `ep_cache_context` is a compiled Model, or with
+/// `embed_mode` 0 the path of its file. It is the only one in ONNX Runtime's
+/// own set that names a file:
+/// <https://github.com/microsoft/onnxruntime/blob/v1.32.0/onnxruntime/core/graph/contrib_ops/contrib_defs.cc#L4234>.
+const COMPILED: &str = "EPContext";
 /// The longest name of a domain worth reading.
 const LONGEST_DOMAIN: u64 = 256;
 /// How deep graphs may nest. Each level takes a few messages.
@@ -40,6 +46,8 @@ enum Field {
     Message(Message),
     /// The name of an operator set.
     Domain,
+    /// The name of an operator.
+    Operator,
     /// A piece of where a tensor's data is outside this file.
     ExternalData,
     /// Whether a tensor's data is outside this file.
@@ -58,6 +66,7 @@ impl Message {
             (Graph, 5) | (Attribute, 5 | 10) | (SparseTensor, 1 | 2) => Tensor,
             (Graph, 15) | (Attribute, 22 | 23) => SparseTensor,
             (Node, 5) | (Function, 11) => Attribute,
+            (Node, 4) => return Some(Field::Operator),
             (Node, 7) | (OperatorSet, 1) => return Some(Field::Domain),
             (Tensor, 13) => return Some(Field::ExternalData),
             (Tensor, 14) => return Some(Field::DataLocation),
@@ -109,6 +118,7 @@ impl<R: Read + Seek> Walk<R> {
                     self.message(inner, inner_end, depth + 1)?;
                 }
                 (Some(Field::Domain), 2) => self.domain(end)?,
+                (Some(Field::Operator), 2) => self.operator(end)?,
                 (Some(Field::DataLocation), 0) => {
                     if self.number(end)? != 0 {
                         return external_data();
@@ -133,13 +143,11 @@ impl<R: Read + Seek> Walk<R> {
 
     /// Reads the name of an operator set, which must be a known one.
     fn domain(&mut self, end: u64) -> Result<(), Flaw> {
-        let length = self.length(end)? - self.at;
-        if length > LONGEST_DOMAIN {
+        let to = self.length(end)?;
+        if to - self.at > LONGEST_DOMAIN {
             return malformed();
         }
-        let mut name = vec![0; length as usize];
-        self.reader.read_exact(&mut name)?;
-        self.at += length;
+        let name = self.read_to(to)?;
         let name = String::from_utf8_lossy(&name);
         if !DOMAINS.contains(&&*name) {
             return Flaw::refused(format!(
@@ -147,6 +155,29 @@ impl<R: Read + Seek> Walk<R> {
             ));
         }
         Ok(())
+    }
+
+    /// Reads the name of an operator, which must not be [`COMPILED`].
+    fn operator(&mut self, end: u64) -> Result<(), Flaw> {
+        let to = self.length(end)?;
+        if to - self.at != COMPILED.len() as u64 {
+            return self.skip_to(to, end);
+        }
+        if self.read_to(to)? == COMPILED.as_bytes() {
+            return Flaw::refused(format!(
+                "it wraps a Model compiled for one device ({COMPILED}), which can be in another \
+                 file"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Reads up to `to`, which the caller knows to be near.
+    fn read_to(&mut self, to: u64) -> Result<Vec<u8>, Flaw> {
+        let mut bytes = vec![0; (to - self.at) as usize];
+        self.reader.read_exact(&mut bytes)?;
+        self.at = to;
+        Ok(bytes)
     }
 
     /// Reads a length, and returns where what is that long ends.
