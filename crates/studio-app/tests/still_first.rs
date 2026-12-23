@@ -168,7 +168,7 @@ impl<'a> Bench<'a> {
             shot: self.shot,
         }));
         match compiled {
-            Ok(Reply::Compiled { dag }) => Ok(dag),
+            Ok(Reply::Compiled { dag, .. }) => Ok(dag),
             Err(Error::GraphInvalid { errors, .. }) => Err(errors),
             other => panic!("expected Compiled or GraphInvalid, got {other:?}"),
         }

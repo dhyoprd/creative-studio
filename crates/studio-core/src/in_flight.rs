@@ -173,7 +173,7 @@ impl InFlight {
     }
 
     /// Whether a Run still wants what `key` names from an execution in
-    /// flight.
+    /// flight, which another Run would then join.
     pub(crate) fn is_wanted(&self, key: &CacheKey) -> bool {
         let executions = self.executions();
         executions
@@ -301,8 +301,23 @@ mod tests {
 
         run_stopped.set(Stopped::Cancelled).unwrap();
 
+        assert!(!in_flight.is_wanted(&key()), "nobody would join it");
         assert!(execution.is_cancelled());
         assert!(execution.gives_up_its_job());
+    }
+
+    #[test]
+    fn an_execution_is_wanted_until_it_lands() {
+        let in_flight = InFlight::default();
+        assert!(!in_flight.is_wanted(&key()));
+        let (_, _heard, started) = join(&in_flight);
+        assert!(in_flight.is_wanted(&key()));
+
+        let blobs = BlobStore::new(std::path::PathBuf::new());
+        let result = Err(ExecError::failed("no"));
+        in_flight.land(key(), &started.unwrap(), result, &blobs);
+
+        assert!(!in_flight.is_wanted(&key()));
     }
 
     #[test]

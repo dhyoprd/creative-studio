@@ -18,14 +18,19 @@ use common::headless::Headless;
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
 use studio_core::{
-    Asset, EditRate, Error, Format, JobRecord, JobState, MediaKind, NodeId, NodeTypeId, ParamValue,
-    PortRef, ProjectId, Rational, RunId, ShotId, Spend, Take,
+    Asset, EditRate, Error, Estimate, Format, JobRecord, JobState, MediaKind, NodeId, NodeTypeId,
+    ParamValue, PortRef, ProjectId, Rational, RunId, ShotId, Spend, Take, Usd,
 };
 use studio_ml::test_provider::{ENDPOINT, EST_COST_USD, LOSE_ANSWER_MARKER};
 
 /// Longer than any test waits, so a Job is still queued when its engine
 /// stops.
 const FOREVER: Duration = Duration::from_secs(600);
+
+/// What compile estimates each Job to cost.
+fn est_cost() -> Estimate {
+    Estimate::exactly(Usd::from_f32(EST_COST_USD))
+}
 
 fn send(studio: &mut dyn Studio, command: Command) -> Reply {
     studio.request(Request::new(command)).unwrap()
@@ -227,8 +232,8 @@ fn the_job_is_picked_up_and_paid_for_once(studio: &mut dyn Studio, film: Film, k
             panic!("expected one Job, got {jobs:#?}");
         };
         assert_eq!(
-            (spend.actual_usd, spend.estimated_usd),
-            (0.0, EST_COST_USD),
+            (spend.actual_usd, spend.estimated),
+            (Usd::ZERO, est_cost()),
             "the test Provider reports no cost, so the estimate stands"
         );
         if job.state != JobState::Submitted {
@@ -335,7 +340,7 @@ fn the_ledger_follows_a_job(studio: &mut dyn Studio, bundles: &Path) {
     assert_eq!(jobs, std::slice::from_ref(job));
     assert_eq!((job.shot, job.node), (Some(film.shot), Some(film.made)));
     assert_eq!((&*job.endpoint.0, &*job.ran_on.0), (ENDPOINT, ENDPOINT));
-    assert_eq!(job.est_cost_usd, EST_COST_USD);
+    assert_eq!(job.est_cost, est_cost());
     assert_eq!(job.actual_cost_usd, None);
     assert!(job.job.is_some());
     assert!(Some(job.created_at) <= job.submitted_at && job.submitted_at <= job.finished_at);
@@ -358,7 +363,7 @@ fn a_lost_answer_leaves_an_unknown_job(studio: &mut dyn Studio, bundles: &Path) 
     assert_eq!(jobs.len(), 1, "it is not sent again by itself");
     let why = jobs[0].error.as_ref().expect("a reason");
     assert!(why.reason.contains(LOSE_ANSWER_MARKER), "{why}");
-    assert_eq!(spend.estimated_usd, EST_COST_USD, "it may have been billed");
+    assert_eq!(spend.estimated, est_cost(), "it may have been billed");
 
     let (project, job) = (film.project, jobs[0].id);
     let dismissed = send(studio, Command::DismissJob { project, job });

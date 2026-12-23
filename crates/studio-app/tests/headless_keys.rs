@@ -133,6 +133,25 @@ fn keys_outlive_the_engine_that_wrote_them() {
     assert_eq!(files, 1, "only the key file is left");
 }
 
+/// By its mark, the engine tells that a key it checked was changed in the
+/// file since.
+#[test]
+fn a_key_changed_in_the_file_has_another_mark() {
+    let place = Place::new();
+    let store = place.store(&[]);
+    assert_eq!(store.mark(&fal()), None);
+    store.set(&fal(), &key("not-a-real-key")).unwrap();
+    let before = store.mark(&fal());
+    assert!(before.is_some());
+    assert_eq!(store.mark(&fal()), before);
+
+    write_private(&place, r#"{"fal": "nor-is-this-one"}"#);
+    assert_ne!(store.mark(&fal()), before);
+
+    write_private(&place, r#"{"fal": "not-a-real-key"}"#);
+    assert_eq!(store.mark(&fal()), before);
+}
+
 #[test]
 fn providers_whose_keys_are_set_together_all_keep_theirs() {
     let place = Place::new();

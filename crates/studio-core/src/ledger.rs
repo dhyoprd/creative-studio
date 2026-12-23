@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::compile::CacheKey;
 use crate::graph::NodeId;
 use crate::jobs::{JobFailure, JobHandle, JobId, JobRequest};
+use crate::money::Usd;
 use crate::node_types::PortDecl;
+use crate::pricing::Estimate;
 use crate::providers::{EndpointDescriptor, EndpointId, ProviderId};
 use crate::storyboard::ShotId;
 
@@ -128,12 +130,12 @@ pub struct JobRecord {
     /// The Provider's own id for the Job, once it has taken it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<JobId>,
-    /// What it was estimated to cost when it was submitted, in US dollars.
-    pub est_cost_usd: f32,
+    /// What compile estimated it to cost, as of when it was submitted.
+    pub est_cost: Estimate,
     /// What the Provider reported it cost, in US dollars. Without it the
     /// estimate stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub actual_cost_usd: Option<f32>,
+    pub actual_cost_usd: Option<Usd>,
     /// When it was recorded, just before its request was sent.
     pub created_at: Timestamp,
     /// When the Provider's handle was stored.
@@ -219,32 +221,30 @@ impl JobRecord {
     }
 }
 
-/// What a project has spent on Jobs, in US dollars.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// What a project has spent on Jobs, to the exact amount.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Spend {
-    /// What Providers reported that Jobs cost.
-    pub actual_usd: f32,
+    /// What Providers reported that Jobs cost, in US dollars.
+    pub actual_usd: Usd,
     /// The estimates of the other Jobs that were or may yet be billed: those
     /// in flight or `unknown`, and those whose Provider took them and
-    /// reported no cost, even if they were cancelled since.
-    pub estimated_usd: f32,
+    /// reported no cost, even if they were cancelled since. It is a minimum if
+    /// any of theirs is.
+    pub estimated: Estimate,
 }
 
 impl Spend {
     /// What `jobs` cost together.
     pub(crate) fn of(jobs: &[JobRecord]) -> Spend {
-        let (mut actual, mut estimated) = (0.0_f64, 0.0_f64);
+        let mut spend = Spend::default();
         for job in jobs {
             match job.actual_cost_usd {
-                Some(cost) => actual += f64::from(cost),
-                None if job.may_be_billed() => estimated += f64::from(job.est_cost_usd),
+                Some(cost) => spend.actual_usd = spend.actual_usd + cost,
+                None if job.may_be_billed() => spend.estimated = spend.estimated + job.est_cost,
                 None => {}
             }
         }
-        Spend {
-            actual_usd: actual as f32,
-            estimated_usd: estimated as f32,
-        }
+        spend
     }
 }
 
@@ -256,6 +256,7 @@ pub(crate) struct NewJob {
     pub(crate) key: CacheKey,
     /// The Endpoint compiled, which is also where the Job goes.
     pub(crate) endpoint: EndpointDescriptor,
+    pub(crate) est_cost: Estimate,
     pub(crate) request: JobRequest,
     /// Where its Node puts its outputs, in order, so that they can be cached
     /// as the Node's without its executor.
@@ -382,7 +383,7 @@ mod tests {
             ran_on: EndpointId("fake/video".to_owned()),
             state,
             job: None,
-            est_cost_usd: 0.5,
+            est_cost: Estimate::exactly(Usd::from_cents(10)),
             actual_cost_usd: None,
             created_at: Timestamp(1),
             submitted_at: None,
@@ -575,7 +576,7 @@ mod tests {
             ..record(state)
         };
         let reported = JobRecord {
-            actual_cost_usd: Some(0.25),
+            actual_cost_usd: Some(Usd::from_cents(25)),
             ..billed(JobState::Succeeded)
         };
         let jobs = [
@@ -584,7 +585,13 @@ mod tests {
             billed(JobState::Submitted),
             billed(JobState::Succeeded),
             billed(JobState::Cancelled),
-            record(JobState::Unknown),
+            JobRecord {
+                est_cost: Estimate {
+                    minimum: true,
+                    ..record(JobState::Unknown).est_cost
+                },
+                ..record(JobState::Unknown)
+            },
             // The Provider never took these two.
             record(JobState::Failed),
             record(JobState::Cancelled),
@@ -592,8 +599,13 @@ mod tests {
 
         let spend = Spend::of(&jobs);
 
-        assert_eq!(spend.actual_usd, 0.25);
-        assert_eq!(spend.estimated_usd, 2.5);
+        assert_eq!(spend.actual_usd, Usd::from_cents(25));
+        let estimated = Estimate {
+            usd: Usd::from_cents(50),
+            minimum: true,
+        };
+        assert_eq!(spend.estimated, estimated, "of five Jobs, one a minimum");
+        assert!(!Spend::of(&jobs[..5]).estimated.minimum);
         assert_eq!(Spend::of(&[]), Spend::default());
     }
 }

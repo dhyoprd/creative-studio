@@ -15,18 +15,19 @@ use std::time::{Duration, Instant};
 
 use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
 use studio_core::{
-    CancelOutcome, CancelSignal, Capability, CostClass, EditRate, EndpointDescriptor, EndpointId,
-    Engine, Error, ExecCtx, FailureKind, Format, FrameRequest, FrameStream, JobFailure, JobHandle,
-    JobId, JobNode, JobOutput, JobRecord, JobRecordId, JobRequest, JobState, JobStatus,
-    JobWorkspace, MediaError, MediaReader, MediaSpec, ModelId, NodeRegistry, NodeTypeDescriptor,
-    NodeTypeId, NodeVersion, PortDecl, PortType, ProjectId, Provider, ProviderError,
-    ProviderFuture, ProviderId, ProviderRegistry, Rational, Revision, RunId, Services, ShotId,
-    Spend, Take, Values, VideoSpec,
+    CancelOutcome, CancelSignal, Capability, CostClass, Date, EditRate, EndpointDescriptor,
+    EndpointId, Engine, Error, Estimate, ExecCtx, FailureKind, Format, FrameRequest, FrameStream,
+    JobFailure, JobHandle, JobId, JobNode, JobOutput, JobRecord, JobRecordId, JobRequest, JobState,
+    JobStatus, JobWorkspace, MediaError, MediaReader, MediaSpec, NodeRegistry, NodeTypeDescriptor,
+    NodeTypeId, NodeVersion, PortDecl, PortType, Price, PriceUnit, ProjectId, Provider,
+    ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational, Reuse, Revision, RunId,
+    Services, ShotId, Spend, Take, Usd, Values, VideoSpec,
 };
 use tempfile::TempDir;
 
 const ENDPOINT: &str = "cloud/text-to-video";
-const EST_COST_USD: f32 = 0.5;
+/// What compile estimates each Job to cost.
+const EST_COST: Usd = Usd::from_cents(50);
 
 /// How the cloud answers a submission.
 enum Answer {
@@ -155,14 +156,22 @@ impl Provider for Adapter {
 
     fn endpoints(&self) -> Vec<EndpointDescriptor> {
         vec![EndpointDescriptor {
-            id: EndpointId(ENDPOINT.to_owned()),
-            provider: self.id(),
-            model: ModelId("cloud".to_owned()),
-            model_hash: "cloud-1".to_owned(),
-            capabilities: vec![Capability::TextToVideo],
             local: self.0.local,
-            est_cost_usd: EST_COST_USD,
+            // What a listing says, and not what its Jobs cost.
+            est_cost_usd: 9.0,
+            price: Some(Price::new(
+                EST_COST,
+                PriceUnit::Job,
+                Date::new(2026, 12, 23).unwrap(),
+            )),
             quality: 0.5,
+            ..EndpointDescriptor::new(
+                ENDPOINT,
+                "cloud",
+                "cloud",
+                "cloud-1",
+                &[Capability::TextToVideo],
+            )
         }]
     }
 
@@ -536,6 +545,14 @@ impl Film<'_> {
         });
     }
 
+    fn reuse(&self) -> Reuse {
+        let (project, shot) = (self.project, self.shot);
+        match self.app.send(Command::Compile { project, shot }) {
+            Reply::Compiled { reuse, .. } => reuse,
+            other => panic!("expected Compiled, got {other:?}"),
+        }
+    }
+
     fn jobs(&self) -> (Vec<JobRecord>, Spend) {
         let project = self.project;
         match self.app.send(Command::ListJobs { project }) {
@@ -663,7 +680,8 @@ fn a_crash_between_sending_and_the_answer_leaves_the_job_unknown() {
     assert_eq!((job.job, job.submitted_at), (None, None));
     assert!(job.finished_at.is_some());
     let spend = reopened.jobs().1;
-    assert_eq!((spend.actual_usd, spend.estimated_usd), (0.0, EST_COST_USD));
+    let estimated = Estimate::exactly(EST_COST);
+    assert_eq!((spend.actual_usd, spend.estimated), (Usd::ZERO, estimated));
     assert_eq!(cloud.submissions(), 1, "nothing is sent again by itself");
     // Only the user's own Run pays again, and the old Job stays unknown.
     cloud.now(Standing::Done);
@@ -819,6 +837,9 @@ fn a_run_joins_the_resumed_job_that_makes_what_it_needs() {
     let bundle = leave_a_job(&cloud, dir.path());
     let app = App::new(&cloud);
     let film = app.open(&bundle);
+    let reuse = film.reuse();
+    let free = Estimate::exactly(Usd::ZERO);
+    assert_eq!((reuse.in_flight.len(), reuse.new_cost), (1, free));
 
     film.run();
     app.hear("progress", |e| matches!(e, Event::NodeProgress { .. }));
@@ -1217,7 +1238,7 @@ fn cancelling_a_run_cancels_its_job_at_the_provider() {
     assert!(job.cancel_requested_at.is_some() && job.cancel_requested_at <= job.finished_at);
     assert!(!cloud.is_told_to_stop(), "it runs elsewhere");
     // Nobody says what the Provider charged for what ran until then.
-    assert_eq!(film.jobs().1.estimated_usd, EST_COST_USD);
+    assert_eq!(film.jobs().1.estimated, Estimate::exactly(EST_COST));
     // What was cancelled is made anew.
     cloud.now(Standing::Done);
     film.run();
@@ -1312,6 +1333,10 @@ fn a_run_never_waits_for_a_job_that_is_being_cancelled() {
     film.cancel(run);
     until("asked", || cloud.cancelled() == ["job-1"]);
 
+    let reuse = film.reuse();
+    let price = Estimate::exactly(EST_COST);
+    assert_eq!((reuse.in_flight, reuse.new_cost), (vec![], price));
+
     // The cancel isn't honoured, and the first Job goes on.
     let next = app.run_until_submitted(&film);
     let second = JobId("job-2".to_owned());
@@ -1398,24 +1423,24 @@ fn a_run_cancelled_as_its_job_is_sent_cancels_the_job_once_it_has_a_handle() {
     let job = app.hear_state(JobState::Cancelled);
     assert_eq!(job.job, Some(JobId("job-1".to_owned())));
     assert_eq!(cloud.cancelled(), ["job-1"]);
-    assert_eq!(film.jobs().1.estimated_usd, EST_COST_USD);
+    assert_eq!(film.jobs().1.estimated, Estimate::exactly(EST_COST));
 }
 
 #[test]
 fn a_submission_cancelled_under_way_ends_as_its_answer_says() {
     let cases = [
-        (Answer::NotSent, JobState::Cancelled, 0.0),
-        (Answer::Lost, JobState::Unknown, EST_COST_USD),
+        (Answer::NotSent, JobState::Cancelled, Usd::ZERO),
+        (Answer::Lost, JobState::Unknown, EST_COST),
         (
             Answer::Fails(FailureKind::RefusedContent),
             JobState::Failed,
-            0.0,
+            Usd::ZERO,
         ),
         // There is no second attempt.
         (
             Answer::Fails(FailureKind::Unavailable),
             JobState::Cancelled,
-            0.0,
+            Usd::ZERO,
         ),
     ];
     for (answer, state, spent) in cases {
@@ -1434,7 +1459,7 @@ fn a_submission_cancelled_under_way_ends_as_its_answer_says() {
 
         let job = app.hear_state(state);
         assert!(job.cancel_requested_at.is_some());
-        assert_eq!(film.jobs().1.estimated_usd, spent, "{state}");
+        assert_eq!(film.jobs().1.estimated, Estimate::exactly(spent), "{state}");
         assert_eq!((cloud.submissions(), cloud.cancelled().len()), (1, 0));
     }
 }

@@ -491,6 +491,7 @@ fn test_provider(forgetful: bool, request: fn(&str, u64) -> JobRequest) -> Subje
             latency: std::time::Duration::from_millis(20),
             progress_steps: 3,
             forgetful,
+            metered: false,
         }))
     };
     let provider = instance();

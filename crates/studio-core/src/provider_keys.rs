@@ -1,35 +1,68 @@
-//! Setting, clearing and reporting Provider Keys (ADR-0034). They are per
-//! user, so no project is involved, and each change is published to the
-//! engine-level subscribers.
+//! Setting, clearing, checking and reporting Provider Keys (ADR-0034). They
+//! are per user, so no project is involved, and each change is published to
+//! the engine-level subscribers.
 
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::api::EngineEvent;
 use crate::error::Error;
 use crate::events::EventBus;
+use crate::job_layer::JobLayer;
 use crate::providers::{KeyedProvider, ProviderId, ProviderRegistry};
-use crate::secrets::{KeyStatus, ProviderKey, ProviderStatus, SecretError, SecretStore};
+use crate::secrets::{
+    KeyCheck, KeyChecker, KeyMark, KeySource, KeyStatus, ProviderKey, ProviderStatus, SecretError,
+    SecretStore,
+};
 
 pub(crate) struct ProviderKeys {
     providers: Arc<ProviderRegistry>,
     store: Arc<dyn SecretStore>,
+    checker: Arc<dyn KeyChecker>,
     events: EventBus<EngineEvent>,
     /// Held over a change and its event, so the last event a subscriber sees
-    /// is the state the store is in.
+    /// is the state the store is in. Never held while a Provider is asked.
     changing: Mutex<()>,
+    checks: Mutex<Checks>,
+}
+
+/// What checks found, and what ties each to the key it was about.
+#[derive(Default)]
+struct Checks {
+    last: BTreeMap<ProviderId, Checked>,
+    /// How often each Provider's key was set or cleared.
+    changes: BTreeMap<ProviderId, u64>,
+}
+
+/// A finished check, and the key it asked about.
+struct Checked {
+    key: Identity,
+    found: KeyCheck,
+}
+
+/// Which key a Provider has, as far as the engine can tell without reading
+/// it. Any change through the engine gives it another identity.
+#[derive(PartialEq)]
+struct Identity {
+    source: KeySource,
+    mark: Option<KeyMark>,
+    changes: u64,
 }
 
 impl ProviderKeys {
     pub(crate) fn new(
         providers: Arc<ProviderRegistry>,
         store: Arc<dyn SecretStore>,
+        checker: Arc<dyn KeyChecker>,
         events: EventBus<EngineEvent>,
     ) -> ProviderKeys {
         ProviderKeys {
             providers,
             store,
+            checker,
             events,
             changing: Mutex::new(()),
+            checks: Mutex::default(),
         }
     }
 
@@ -45,6 +78,48 @@ impl ProviderKeys {
     /// Forgets `provider`'s key and publishes its new status.
     pub(crate) fn clear(&self, provider: &ProviderId) -> Result<ProviderStatus, Error> {
         self.change(provider, |store| store.clear(provider))
+    }
+
+    /// Asks `provider` whether it accepts its key, through `jobs`, and
+    /// publishes its status with what the check found. If the key changed
+    /// meanwhile, that is dropped, and the status is as the change left it.
+    pub(crate) fn check(
+        &self,
+        provider: &ProviderId,
+        jobs: &JobLayer,
+    ) -> Result<ProviderStatus, Error> {
+        let keyed = self.keyed(provider)?;
+        // Taken between changes, so the checker can only read this key or,
+        // after a later change, one with another identity.
+        let asked = {
+            let _changing = self.changing();
+            self.identity(provider)
+        };
+        let missing = || Error::ProviderKeyMissing {
+            provider: provider.clone(),
+        };
+        let asked = asked
+            .map_err(|error| refused(provider, error))?
+            .ok_or_else(missing)?;
+        let (checker, id) = (self.checker.clone(), provider.clone());
+        let found = jobs
+            .call(async move { checker.check(&id).await })
+            .ok_or_else(|| Error::Internal {
+                message: "the check of a Provider Key stopped without a result".to_owned(),
+            })?
+            .map_err(|error| refused(provider, error))?
+            .ok_or_else(missing)?;
+
+        let _changing = self.changing();
+        if !self
+            .identity(provider)
+            .is_ok_and(|now| now.as_ref() == Some(&asked))
+        {
+            return Ok(self.status(keyed));
+        }
+        let checked = Checked { key: asked, found };
+        self.checks().last.insert(provider.clone(), checked);
+        Ok(self.publish(keyed))
     }
 
     /// Every Provider: those that take a key, then the others.
@@ -73,33 +148,40 @@ impl ProviderKeys {
         provider: &ProviderId,
         change: impl FnOnce(&dyn SecretStore) -> Result<(), SecretError>,
     ) -> Result<ProviderStatus, Error> {
-        let keyed = self
-            .providers
-            .keyed()
-            .iter()
-            .find(|keyed| keyed.id == *provider)
-            .ok_or_else(|| Error::ProviderTakesNoKey {
-                provider: provider.clone(),
-            })?;
-        // The lock guards no data, so a panic can't leave any half-changed.
-        let _changing = self.changing.lock().unwrap_or_else(|e| e.into_inner());
-        change(&*self.store).map_err(|error| match error {
-            SecretError::Unavailable { reason } => Error::SecretStoreUnavailable { reason },
-            SecretError::Overridden { variable } => Error::ProviderKeyOverridden {
-                provider: provider.clone(),
-                variable,
-            },
-        })?;
-        let status = self.status(keyed);
+        let keyed = self.keyed(provider)?;
+        let _changing = self.changing();
+        // Gone before the key is, so nobody sees it beside another key.
+        let checked = self.checks().last.remove(provider);
+        if let Err(error) = change(&*self.store) {
+            if let Some(checked) = checked {
+                self.checks().last.insert(provider.clone(), checked);
+            }
+            return Err(refused(provider, error));
+        }
+        *self.checks().changes.entry(provider.clone()).or_default() += 1;
+        Ok(self.publish(keyed))
+    }
+
+    /// Publishes how `provider` stands now.
+    fn publish(&self, provider: &KeyedProvider) -> ProviderStatus {
+        let status = self.status(provider);
         self.events.publish(&EngineEvent::ProviderUpdated {
             status: status.clone(),
         });
-        Ok(status)
+        status
     }
 
     fn status(&self, provider: &KeyedProvider) -> ProviderStatus {
-        let key = match self.store.has(&provider.id) {
-            Ok(Some(source)) => KeyStatus::Set { source },
+        let key = match self.identity(&provider.id) {
+            Ok(Some(key)) => KeyStatus::Set {
+                last_check: self
+                    .checks()
+                    .last
+                    .get(&provider.id)
+                    .filter(|checked| checked.key == key)
+                    .map(|checked| checked.found.clone()),
+                source: key.source,
+            },
             Ok(None) => KeyStatus::Missing,
             Err(error) => KeyStatus::Unavailable {
                 reason: error.to_string(),
@@ -110,5 +192,47 @@ impl ProviderKeys {
             name: provider.name.clone(),
             key,
         }
+    }
+
+    /// Which key `provider` has now, if it has one.
+    fn identity(&self, provider: &ProviderId) -> Result<Option<Identity>, SecretError> {
+        let source = self.store.has(provider)?;
+        Ok(source.map(|source| Identity {
+            source,
+            mark: self.store.mark(provider),
+            changes: self.checks().changes.get(provider).copied().unwrap_or(0),
+        }))
+    }
+
+    /// `provider`, if it takes a key.
+    fn keyed(&self, provider: &ProviderId) -> Result<&KeyedProvider, Error> {
+        self.providers
+            .keyed()
+            .iter()
+            .find(|keyed| keyed.id == *provider)
+            .ok_or_else(|| Error::ProviderTakesNoKey {
+                provider: provider.clone(),
+            })
+    }
+
+    fn changing(&self) -> MutexGuard<'_, ()> {
+        // The lock guards no data, so a panic can't leave any half-changed.
+        self.changing.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn checks(&self) -> MutexGuard<'_, Checks> {
+        // Every update is a single insert, remove or addition.
+        self.checks.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Why the store of `provider`'s key did not do as asked.
+fn refused(provider: &ProviderId, error: SecretError) -> Error {
+    match error {
+        SecretError::Unavailable { reason } => Error::SecretStoreUnavailable { reason },
+        SecretError::Overridden { variable } => Error::ProviderKeyOverridden {
+            provider: provider.clone(),
+            variable,
+        },
     }
 }

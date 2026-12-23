@@ -77,6 +77,26 @@ impl NodeCache {
         Ok(stored.map(|outputs| (Tier::Disk, outputs)))
     }
 
+    /// The outputs [`NodeCache::get`] would find under `key` if nothing of
+    /// them is damaged. It copies nothing and checks no bytes, so it is cheap
+    /// enough to ask on every edit.
+    pub(crate) fn peek(&self, key: &CacheKey, cost: CostClass) -> Option<Values> {
+        let kept = |hash: &BlobHash| self.blobs.path(hash).is_file();
+        let remembered = self.memory.entries().get(key).cloned();
+        if let Some(outputs) = remembered
+            && media(&outputs).all(kept)
+        {
+            return Some(outputs);
+        }
+        if cost == CostClass::Cheap {
+            return None;
+        }
+        let stored = self.disk.outputs(key).ok().flatten()?;
+        let cached = self.disk.blobs();
+        let whole = media(&stored).all(|hash| kept(hash) || cached.path(hash).is_file());
+        whole.then_some(stored)
+    }
+
     /// Takes `outputs` made under `key` by an execution that kept their media
     /// in `from`, which may be another project's bundle: copies what this
     /// project lacks and caches them for it.
@@ -156,13 +176,17 @@ impl DiskCache {
         BlobStore::new(self.root.join("blobs"))
     }
 
+    /// The outputs stored under `key`, whether or not their media is still
+    /// there. `None` if there are none, or the entry is damaged.
+    fn outputs(&self, key: &CacheKey) -> io::Result<Option<Values>> {
+        let entry = found(std::fs::read(self.entry(key)))?;
+        Ok(entry.and_then(|entry| serde_json::from_slice(&entry).ok()))
+    }
+
     /// The outputs stored under `key`, with their media in `into`. Anything
     /// missing or damaged makes this a miss; any other failure is an error.
     fn load(&self, key: &CacheKey, into: &BlobStore) -> io::Result<Option<Values>> {
-        let Some(entry) = found(std::fs::read(self.entry(key)))? else {
-            return Ok(None);
-        };
-        let Ok(outputs) = serde_json::from_slice::<Values>(&entry) else {
+        let Some(outputs) = self.outputs(key)? else {
             return Ok(None);
         };
         let cached = self.blobs();

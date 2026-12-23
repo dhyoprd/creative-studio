@@ -76,7 +76,8 @@ impl Launch {
     /// Reads `[--headless [--port <n>] [--token-file <path>]
     /// [--keys-file <path>]] [--cache-dir <path>]`, and in a build with the
     /// test Provider, `[--test-provider-latency-ms <n>]
-    /// [--test-provider-progress-steps <n>]`. Without `--headless` it is the
+    /// [--test-provider-progress-steps <n>] [--test-loopback-port <n>]`, the
+    /// last to send what is for a cloud Provider to this machine. Without `--headless` it is the
     /// desktop workspace, which takes no server flags. The keys file is kept
     /// beside the token file by default.
     pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
@@ -101,7 +102,15 @@ impl Launch {
                     providers.test_provider.progress_steps =
                         number(flag, value(flag)?, "a whole number of steps")?;
                 }
-                Some("--test-provider-latency-ms" | "--test-provider-progress-steps") => {
+                Some(flag @ "--test-loopback-port") if studio_ml::HAS_TEST_PROVIDER => {
+                    let port = number(flag, value(flag)?, "a port number")?;
+                    providers.loopback_port = Some(port);
+                }
+                Some(
+                    "--test-provider-latency-ms"
+                    | "--test-provider-progress-steps"
+                    | "--test-loopback-port",
+                ) => {
                     return Err(format!(
                         "{} needs a build with the test Provider (--features test-provider)",
                         arg.to_string_lossy()
@@ -249,7 +258,7 @@ mod tests {
 
     /// This crate's tests build `studio-ml` with the test Provider.
     #[test]
-    fn the_test_providers_latency_and_progress_steps_come_from_flags() {
+    fn a_test_builds_own_settings_come_from_flags() {
         let launch = launch(&[
             "--headless",
             "--cache-dir",
@@ -258,8 +267,12 @@ mod tests {
             "250",
             "--test-provider-progress-steps",
             "5",
+            "--test-loopback-port",
+            "4000",
         ])
         .unwrap();
+
+        assert_eq!(launch.app.providers.loopback_port, Some(4000));
 
         let test_provider = launch.app.providers.test_provider;
         assert_eq!(test_provider.latency, Duration::from_millis(250));
@@ -285,5 +298,6 @@ mod tests {
         assert!(launch(&["--keys-file", "/tmp/k"]).is_err());
         assert!(launch(&["--headless", "--test-provider-latency-ms", "-1"]).is_err());
         assert!(launch(&["--headless", "--test-provider-progress-steps", "x"]).is_err());
+        assert!(launch(&["--headless", "--test-loopback-port", "70000"]).is_err());
     }
 }

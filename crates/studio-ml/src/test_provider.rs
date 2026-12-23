@@ -1,7 +1,8 @@
 //! The deterministic test Provider: a real local Provider whose Endpoints,
 //! one for each Capability, render procedural frames, so the whole path runs
 //! with no keys, network or GPU. Compiled only with the `test-provider`
-//! feature.
+//! feature. With [`TestProviderConfig::metered`] it serves three more, with
+//! limits, and prices of every other unit.
 //!
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
 //! any, through the workspace's `MediaWriter`: a video as FFV1 in Matroska
@@ -28,10 +29,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use studio_core::{
-    BlobHash, CancelOutcome, CancelSignal, Capability, EndpointDescriptor, EndpointId, FailureKind,
-    FrameRequest, JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase, JobRequest,
-    JobStatus, JobWorkspace, MediaError, MediaReader, MediaRef, ModelId, PixelFormat, Provider,
-    ProviderError, ProviderFuture, ProviderId, Value,
+    Aspect, BlobHash, CancelOutcome, CancelSignal, Capability, Date, Durations, EndpointDescriptor,
+    FailureKind, FrameRequest, JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase,
+    JobRequest, JobStatus, JobWorkspace, Limits, MediaError, MediaKind, MediaReader, MediaRef,
+    OutputRights, PixelFormat, Price, PriceUnit, Provider, ProviderError, ProviderFuture,
+    ProviderId, Rational, Resolution, ResolutionPrice, UsageTerms, Usd, Value,
 };
 
 pub use frames::{Frames, InputStamp, MIN_SIDE, Stamp, read_input_stamp, read_stamp};
@@ -46,12 +48,23 @@ pub const ENDPOINT: &str = "test/text-to-video";
 pub const TEXT_TO_IMAGE_ENDPOINT: &str = "test/text-to-image";
 /// Its Endpoint for `Capability::ImageToVideo`.
 pub const IMAGE_TO_VIDEO_ENDPOINT: &str = "test/image-to-video";
+/// A metered Endpoint for `Capability::TextToVideo`: 9:16, 1:1 or 16:9, in
+/// 1, 2 or 4 seconds, for $0.10 a second at 96p and $0.25 at 192p.
+pub const METERED_TEXT_TO_VIDEO_ENDPOINT: &str = "test/metered-text-to-video";
+/// A metered Endpoint for `Capability::TextToImage`: any shape at 96p or
+/// 192p, for $2.00 a megapixel.
+pub const METERED_TEXT_TO_IMAGE_ENDPOINT: &str = "test/metered-text-to-image";
+/// A metered Endpoint for `Capability::ImageToVideo`: any shape and size, in
+/// half seconds from 1 to 3, for $1.50 a megapixel for each second.
+pub const METERED_IMAGE_TO_VIDEO_ENDPOINT: &str = "test/metered-image-to-video";
 /// The procedural Model behind them.
 pub const MODEL: &str = "test-procedural";
 /// The Model's fixed hash. Bump it whenever the frames for the same request change.
 pub const MODEL_HASH: &str = "test-procedural-1";
 /// A nominal, non-zero cost per Job, so cost estimates are visible.
 pub const EST_COST_USD: f32 = 0.01;
+/// The day its prices were made up.
+const PRICED_ON: Date = Date::new(2026, 12, 23).expect("a day in December");
 /// A fixed quality.
 pub const QUALITY: f32 = 0.5;
 /// A prompt containing this makes the Job end `Failed`, with no kind.
@@ -421,28 +434,88 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
     }
 }
 
+/// An Endpoint that makes whatever it is asked for, for the nominal cost.
+fn endpoint(id: &str, capability: Capability) -> EndpointDescriptor {
+    let cost = Usd::from_f32(EST_COST_USD);
+    EndpointDescriptor {
+        local: true,
+        est_cost_usd: EST_COST_USD,
+        quality: QUALITY,
+        price: Some(Price::new(cost, PriceUnit::Job, PRICED_ON)),
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Commercial),
+        takes_seed: true,
+        reproducible: true,
+        ..EndpointDescriptor::new(id, PROVIDER, MODEL, MODEL_HASH, &[capability])
+    }
+}
+
+/// The metered Endpoints. Their sizes and lengths are small, so that their
+/// Jobs are quick to render.
+fn metered() -> [EndpointDescriptor; 3] {
+    let price = |cents, per| Price::new(Usd::from_cents(cents), per, PRICED_ON);
+    let resolution = |short_side| Resolution::new(short_side).expect("not 0");
+    let aspect = |(width, height)| Aspect::new(width, height).expect("neither is 0");
+    let resolutions = vec![resolution(96), resolution(192)];
+    [
+        EndpointDescriptor {
+            est_cost_usd: 0.2,
+            price: Some(Price {
+                by_resolution: vec![ResolutionPrice {
+                    resolution: resolution(192),
+                    amount: Usd::from_cents(25),
+                }],
+                ..price(10, PriceUnit::OutputSecond)
+            }),
+            limits: Limits {
+                aspects: [(9, 16), (1, 1), (16, 9)].map(aspect).into(),
+                resolutions: resolutions.clone(),
+                durations: Durations::OneOf([1, 2, 4].map(Rational::whole).into()),
+                ..Limits::default()
+            },
+            ..endpoint(METERED_TEXT_TO_VIDEO_ENDPOINT, Capability::TextToVideo)
+        },
+        EndpointDescriptor {
+            est_cost_usd: 0.03,
+            price: Some(price(200, PriceUnit::Megapixel)),
+            limits: Limits {
+                resolutions,
+                ..Limits::default()
+            },
+            ..endpoint(METERED_TEXT_TO_IMAGE_ENDPOINT, Capability::TextToImage)
+        },
+        EndpointDescriptor {
+            est_cost_usd: 0.05,
+            price: Some(price(150, PriceUnit::SecondMegapixel)),
+            limits: Limits {
+                durations: Durations::Between {
+                    min: Rational::whole(1),
+                    max: Rational::whole(3),
+                    step: Rational::whole(2).recip(),
+                },
+                inputs: vec![MediaKind::Image],
+                ..Limits::default()
+            },
+            ..endpoint(METERED_IMAGE_TO_VIDEO_ENDPOINT, Capability::ImageToVideo)
+        },
+    ]
+}
+
 impl Provider for TestProvider {
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER.to_owned())
     }
 
     fn endpoints(&self) -> Vec<EndpointDescriptor> {
-        [
-            (ENDPOINT, Capability::TextToVideo),
-            (TEXT_TO_IMAGE_ENDPOINT, Capability::TextToImage),
-            (IMAGE_TO_VIDEO_ENDPOINT, Capability::ImageToVideo),
-        ]
-        .map(|(id, capability)| EndpointDescriptor {
-            id: EndpointId(id.to_owned()),
-            provider: self.id(),
-            model: ModelId(MODEL.to_owned()),
-            model_hash: MODEL_HASH.to_owned(),
-            capabilities: vec![capability],
-            local: true,
-            est_cost_usd: EST_COST_USD,
-            quality: QUALITY,
-        })
-        .into()
+        let mut endpoints = vec![
+            endpoint(ENDPOINT, Capability::TextToVideo),
+            endpoint(TEXT_TO_IMAGE_ENDPOINT, Capability::TextToImage),
+            endpoint(IMAGE_TO_VIDEO_ENDPOINT, Capability::ImageToVideo),
+        ];
+        if self.config.metered {
+            endpoints.extend(metered());
+        }
+        endpoints
     }
 
     fn can_resume(&self) -> bool {

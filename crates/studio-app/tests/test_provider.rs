@@ -81,7 +81,7 @@ fn provider(latency: Duration, progress_steps: u32) -> TestProvider {
     TestProvider::new(TestProviderConfig {
         latency,
         progress_steps,
-        forgetful: false,
+        ..TestProviderConfig::default()
     })
 }
 

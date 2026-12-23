@@ -8,12 +8,11 @@ use std::time::Duration;
 
 use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
 use studio_core::{
-    BlobHash, CancelOutcome, Capability, CostClass, EditRate, EndpointDescriptor, EndpointId,
-    Engine, ExecCtx, ExecError, Executor, FailureKind, Format, ImageSpec, JobFailure, JobHandle,
-    JobId, JobNode, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, MediaRef, MediaSpec,
-    ModelId, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType,
-    Provider, ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational, Services,
-    Value, Values,
+    BlobHash, CancelOutcome, Capability, CostClass, EditRate, EndpointDescriptor, Engine, ExecCtx,
+    ExecError, Executor, FailureKind, Format, ImageSpec, JobFailure, JobHandle, JobId, JobNode,
+    JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, MediaRef, MediaSpec, NodeRegistry,
+    NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType, Provider, ProviderError,
+    ProviderFuture, ProviderId, ProviderRegistry, Rational, Services, Value, Values,
 };
 
 type Poll = fn(&JobWorkspace) -> Result<JobStatus, ProviderError>;
@@ -32,14 +31,16 @@ impl Provider for Scripted {
 
     fn endpoints(&self) -> Vec<EndpointDescriptor> {
         vec![EndpointDescriptor {
-            id: EndpointId("scripted/text-to-video".to_owned()),
-            provider: self.id(),
-            model: ModelId("scripted".to_owned()),
-            model_hash: "scripted-1".to_owned(),
-            capabilities: vec![Capability::TextToVideo],
             local: true,
             est_cost_usd: 0.5,
             quality: 0.5,
+            ..EndpointDescriptor::new(
+                "scripted/text-to-video",
+                "scripted",
+                "scripted",
+                "scripted-1",
+                &[Capability::TextToVideo],
+            )
         }]
     }
 

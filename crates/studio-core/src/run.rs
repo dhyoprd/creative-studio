@@ -36,6 +36,7 @@ use crate::model::ProjectId;
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, PortDecl};
 use crate::pool::WorkerPool;
 use crate::preview::PreviewSink;
+use crate::reuse::{Reuse, Standing};
 use crate::services::Services;
 use crate::storyboard::ShotId;
 use crate::writer::WriterClient;
@@ -102,6 +103,11 @@ impl Runner {
             services: services.clone(),
             next_run: AtomicU64::new(1),
         })
+    }
+
+    /// The Job layer, whose runtime every call to a Provider runs on.
+    pub(crate) fn jobs(&self) -> &JobLayer {
+        &self.jobs
     }
 
     /// Starts a Run of `plan`, a Shot of `project`, whose writer is `writer`.
@@ -196,6 +202,14 @@ impl Runner {
             .leave(project, |key| self.in_flight.is_wanted(key));
     }
 
+    /// Whether a new Run would join what already makes what `key` names: an
+    /// execution of another Run, or a Job that no Run listens to, such as one
+    /// picked up again after a restart. A Job that was given up is not joined.
+    fn is_making(&self, key: &CacheKey) -> bool {
+        let making = self.jobs.making(key);
+        self.in_flight.is_wanted(key) || making.is_some_and(|job| !job.is_cancelled())
+    }
+
     /// Where the Jobs for `shot` of `project` belong.
     fn job_project(
         &self,
@@ -207,13 +221,46 @@ impl Runner {
             id: project,
             shot,
             writer: writer.clone(),
-            cache: Arc::new(NodeCache::new(
-                writer.memory().clone(),
-                self.services.cache_dir.clone(),
-                writer.blobs().clone(),
-            )),
+            cache: Arc::new(node_cache(&self.services, writer)),
         }
     }
+}
+
+/// The cache as the Runs of `writer`'s project see it.
+fn node_cache(services: &Services, writer: &WriterClient) -> NodeCache {
+    NodeCache::new(
+        writer.memory().clone(),
+        services.cache_dir.clone(),
+        writer.blobs().clone(),
+    )
+}
+
+/// Which results of `dag`, a Shot of `writer`'s project, a Run started now
+/// would find cached or join. Without a `runner` there is nothing to join.
+pub(crate) fn reuse(
+    dag: &ExecutionDag,
+    services: &Services,
+    writer: &WriterClient,
+    runner: Option<&Runner>,
+) -> Reuse {
+    let cache = node_cache(services, writer);
+    let is_cached = |node: &DagNode| {
+        let Some(descriptor) = services.node_types.get(&node.node_type) else {
+            return false;
+        };
+        let outputs = cache.peek(&node.key, descriptor.cost);
+        outputs.is_some_and(|outputs| unfilled_port(descriptor, &outputs).is_none())
+    };
+    Reuse::of(dag, |node| {
+        // In this order: a result is cached before it stops being in flight.
+        if runner.is_some_and(|runner| runner.is_making(&node.key)) {
+            Standing::InFlight
+        } else if is_cached(node) {
+            Standing::Cached
+        } else {
+            Standing::Missing
+        }
+    })
 }
 
 /// What a Run's coordinator is told.

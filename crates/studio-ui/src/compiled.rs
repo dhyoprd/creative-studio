@@ -5,7 +5,10 @@
 
 use std::collections::BTreeSet;
 
-use studio_core::{CompileError, EndpointDescriptor, ExecutionDag, NodeGraph, NodeId, ShotId};
+use studio_core::{
+    CompileError, DagNode, EndpointDescriptor, Estimate, ExecutionDag, NodeGraph, NodeId, ShotId,
+    Usd,
+};
 
 /// The compile query's answer for one Shot.
 #[derive(Debug, Clone)]
@@ -44,21 +47,26 @@ impl Compiled {
 
     /// The Endpoint Routing chose for `node`, if it asks for a Capability.
     pub(crate) fn endpoint_of(&self, node: NodeId) -> Option<&EndpointDescriptor> {
+        self.node(node)?.endpoint.as_ref()
+    }
+
+    /// What the Job of `node` would cost, if it has one.
+    pub(crate) fn cost_of(&self, node: NodeId) -> Option<Estimate> {
+        self.node(node)?.cost
+    }
+
+    fn node(&self, node: NodeId) -> Option<&DagNode> {
         match &self.outcome {
-            Outcome::Routed(dag) => dag
-                .nodes
-                .iter()
-                .find(|n| n.id == node)
-                .and_then(|n| n.endpoint.as_ref()),
+            Outcome::Routed(dag) => dag.nodes.iter().find(|n| n.id == node),
             Outcome::Invalid(_) => None,
         }
     }
 
-    /// What a Run of the whole graph would cost, in US dollars, if nothing
-    /// were cached. Unknown while the graph doesn't compile.
-    pub(crate) fn estimated_cost_usd(&self) -> Option<f32> {
+    /// What a Run of the whole graph would cost if nothing were cached.
+    /// Unknown while the graph doesn't compile.
+    pub(crate) fn full_cost(&self) -> Option<Estimate> {
         match &self.outcome {
-            Outcome::Routed(dag) => Some(dag.est_cost_usd),
+            Outcome::Routed(dag) => Some(dag.cost),
             Outcome::Invalid(_) => None,
         }
     }
@@ -89,9 +97,26 @@ impl Compiled {
     }
 }
 
-/// An amount of money as the panels show it.
-pub(crate) fn dollars(usd: f32) -> String {
-    format!("${usd:.2}")
+/// An amount of money as the panels show it: to the nearest cent, but never
+/// as nothing if it is something.
+pub(crate) fn dollars(usd: Usd) -> String {
+    const CENT: u64 = Usd::from_cents(1).as_nanos();
+    // Halves up, without passing the largest amount.
+    let cents = usd.as_nanos() / CENT + u64::from(usd.as_nanos() % CENT >= CENT / 2);
+    if cents == 0 && usd > Usd::ZERO {
+        return "<$0.01".to_owned();
+    }
+    format!("${}.{:02}", cents / 100, cents % 100)
+}
+
+/// An estimate as the panels show it.
+pub(crate) fn estimated(cost: Estimate) -> String {
+    let usd = dollars(cost.usd);
+    if cost.minimum {
+        format!("at least {usd}")
+    } else {
+        usd
+    }
 }
 
 #[cfg(test)]
@@ -167,8 +192,22 @@ mod tests {
 
     #[test]
     fn money_is_shown_in_dollars_and_cents() {
-        assert_eq!(dollars(0.01), "$0.01");
-        assert_eq!(dollars(0.0), "$0.00");
-        assert_eq!(dollars(12.345), "$12.35");
+        let shown = |usd: &str| dollars(usd.parse().unwrap());
+
+        assert_eq!(shown("0.01"), "$0.01");
+        assert_eq!(shown("0"), "$0.00");
+        assert_eq!(shown("12.345"), "$12.35");
+        assert_eq!(shown("0.0049"), "<$0.01", "not free");
+    }
+
+    #[test]
+    fn a_minimum_says_so() {
+        let cost = |minimum| Estimate {
+            usd: Usd::from_cents(50),
+            minimum,
+        };
+
+        assert_eq!(estimated(cost(false)), "$0.50");
+        assert_eq!(estimated(cost(true)), "at least $0.50");
     }
 }

@@ -12,7 +12,7 @@ use crate::asset;
 use crate::blobs::BlobStore;
 use crate::bundle::Bundle;
 use crate::cache::MemoryCache;
-use crate::compile::compile;
+use crate::compile::{ExecutionDag, compile};
 use crate::edit::{Change, Edit, Report};
 use crate::error::Error;
 use crate::events::EventBus;
@@ -38,13 +38,6 @@ pub(crate) enum ProjectOp {
     Undo,
     Redo,
     Snapshot,
-    /// Compiles a Shot's Node Graph as of the current revision, against the
-    /// registries current when the request was made.
-    Compile {
-        shot: ShotId,
-        node_types: Arc<NodeRegistry>,
-        providers: Arc<ProviderRegistry>,
-    },
     /// Lists a Shot's Takes.
     ListTakes(ShotId),
     /// Lists the Export history.
@@ -71,6 +64,13 @@ enum Work {
         compiled_at: Revision,
         media: Vec<TakeMedia>,
     },
+    /// Compiles a Shot's Node Graph as of the current revision, against the
+    /// registries current when the request was made.
+    Compile {
+        shot: ShotId,
+        node_types: Arc<NodeRegistry>,
+        providers: Arc<ProviderRegistry>,
+    },
     /// Plans a client's Export of the Timeline as of the current revision.
     PlanExport(ExportSettings),
     /// Adds a finished Export to the history.
@@ -91,6 +91,7 @@ enum Done {
     Reply(Reply),
     /// The Take holding a Run's result.
     Take(TakeId),
+    Compiled(ExecutionDag),
     /// An Export, ready to render.
     Export(Box<Export>),
     Recorded,
@@ -197,6 +198,25 @@ impl WriterClient {
     ) -> Result<Reply, Error> {
         match self.send(expect_revision, Work::Client(op))? {
             Done::Reply(reply) => Ok(reply),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Compiles the Node Graph of `shot` as of the current revision.
+    pub(crate) fn compile(
+        &self,
+        expect_revision: Option<Revision>,
+        shot: ShotId,
+        node_types: Arc<NodeRegistry>,
+        providers: Arc<ProviderRegistry>,
+    ) -> Result<ExecutionDag, Error> {
+        let work = Work::Compile {
+            shot,
+            node_types,
+            providers,
+        };
+        match self.send(expect_revision, work)? {
+            Done::Compiled(dag) => Ok(dag),
             _ => Err(unexpected()),
         }
     }
@@ -343,6 +363,19 @@ impl Writer {
                 compiled_at,
                 media,
             } => self.keep_take(shot, compiled_at, media).map(Done::Take),
+            Work::Compile {
+                shot,
+                node_types,
+                providers,
+            } => compile(
+                &self.state.project,
+                shot,
+                self.revision,
+                &node_types,
+                providers.endpoints(),
+                &RoutingPolicy::default(),
+            )
+            .map(Done::Compiled),
             Work::PlanExport(settings) => {
                 self.plan_export(settings).map(Box::new).map(Done::Export)
             }
@@ -447,20 +480,6 @@ impl Writer {
                     revision: self.revision,
                     project: self.state.project.clone(),
                 },
-            }),
-            ProjectOp::Compile {
-                shot,
-                node_types,
-                providers,
-            } => Ok(Reply::Compiled {
-                dag: compile(
-                    &self.state.project,
-                    shot,
-                    self.revision,
-                    &node_types,
-                    providers.endpoints(),
-                    &RoutingPolicy::default(),
-                )?,
             }),
             ProjectOp::Change(change) => self.change(change),
             ProjectOp::ImportMedia(path) => {

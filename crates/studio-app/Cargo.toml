@@ -51,6 +51,11 @@ keyring-core = "1.1.0"
 # builds leave it out.
 test-provider = ["studio-ml/test-provider"]
 
+# Its own tests run it against a stand-in for the Providers.
+[[example]]
+name = "record_exchanges"
+test = true
+
 [dev-dependencies]
 egui.workspace = true
 egui_kittest.workspace = true

@@ -4,8 +4,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use studio_core::{KeyReader, KeyedProvider, Provider, ProviderId};
+use studio_core::{KeyChecker, KeyReader, KeyedProvider, Provider, ProviderId};
 
+use crate::key_check::{KeyChecks, KeyQuestion};
+
+mod elevenlabs;
+mod fal;
+pub mod http;
+mod key_check;
+#[cfg(feature = "test-provider")]
+pub mod loopback;
 pub mod onnx_runtime;
 #[cfg(feature = "test-provider")]
 pub mod test_provider;
@@ -39,6 +47,11 @@ pub fn keyed_providers() -> Vec<KeyedProvider> {
 pub struct ProvidersConfig {
     /// Used only if the build has the test Provider ([`HAS_TEST_PROVIDER`]).
     pub test_provider: TestProviderConfig,
+    /// The port on this machine that stands in for every host the cloud
+    /// adapters talk to, over plain HTTP: a loopback server's. Without
+    /// the test Provider's feature nothing reads it, and every request goes
+    /// to its own host over HTTPS.
+    pub loopback_port: Option<u16>,
 }
 
 /// How the test Provider's Jobs behave over time.
@@ -52,6 +65,23 @@ pub struct TestProviderConfig {
     /// them in this process are. Otherwise another instance can carry on
     /// with a Job from its handle.
     pub forgetful: bool,
+    /// Whether it also serves its metered Endpoints, one more for each
+    /// Capability, which have prices and limits like a vendor's. Routing then
+    /// finds two of each.
+    pub metered: bool,
+}
+
+/// What tells a good key of each of [`keyed_providers`] from a bad one.
+const KEY_QUESTIONS: &[KeyQuestion] = &[fal::KEY_QUESTION, elevenlabs::KEY_QUESTION];
+
+/// Checks the keys of [`keyed_providers`], which it reads from `keys` when it
+/// makes the call.
+pub fn key_checker(config: &ProvidersConfig, keys: Arc<dyn KeyReader>) -> Arc<dyn KeyChecker> {
+    Arc::new(KeyChecks {
+        http: http::Http::new(config),
+        keys,
+        questions: KEY_QUESTIONS,
+    })
 }
 
 /// Every Provider this build offers, set up as `config` says. The test
@@ -114,6 +144,14 @@ mod tests {
             text_to_video_endpoints(),
             "its Endpoint is fixed"
         );
+    }
+
+    #[test]
+    fn every_provider_that_takes_a_key_can_have_it_checked() {
+        let keyed: Vec<_> = keyed_providers().into_iter().map(|p| p.id.0).collect();
+        let asked: Vec<_> = KEY_QUESTIONS.iter().map(|q| q.provider).collect();
+
+        assert_eq!(asked, keyed);
     }
 
     /// Run alone (`cargo test -p studio-ml`), nothing turns the feature on,

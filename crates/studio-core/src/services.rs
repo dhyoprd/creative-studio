@@ -13,9 +13,9 @@ use crate::media::{
 use crate::node_types::NodeRegistry;
 use crate::playback::{PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession};
 use crate::preview::{FrameStreamId, PreviewSink};
-use crate::providers::{ProviderId, ProviderRegistry};
+use crate::providers::{ProviderFuture, ProviderId, ProviderRegistry};
 use crate::run::Workers;
-use crate::secrets::{KeySource, ProviderKey, SecretError, SecretStore};
+use crate::secrets::{KeyCheck, KeyChecker, KeySource, ProviderKey, SecretError, SecretStore};
 
 /// The engine's injected dependencies, built only by `studio-app`, whose
 /// binary and test composition root share one builder. Later M1 tickets add
@@ -43,6 +43,8 @@ pub struct Services {
     /// Keeps the user's Provider Keys: `studio-app`'s, one for each platform
     /// (ADR-0034). The engine can't read a key through it.
     pub secrets: Arc<dyn SecretStore>,
+    /// Asks Providers whether they accept the user's keys: `studio-ml`'s.
+    pub key_checker: Arc<dyn KeyChecker>,
     /// How many threads execute Nodes, and wait on Jobs, in Runs.
     pub workers: Workers,
 }
@@ -62,6 +64,7 @@ impl Services {
             previews: Arc::new(NoMedia),
             frame_streams: Arc::new(NoFrames),
             secrets: Arc::new(NoSecrets),
+            key_checker: Arc::new(NoSecrets),
             workers: Workers::default(),
         }
     }
@@ -151,7 +154,8 @@ impl FrameSubscriptionHost for NoFrames {
     }
 }
 
-/// The secret store of [`Services::bare`]: it can't be used.
+/// The secret store and key checker of [`Services::bare`]: neither can be
+/// used.
 struct NoSecrets;
 
 impl NoSecrets {
@@ -173,5 +177,14 @@ impl SecretStore for NoSecrets {
 
     fn has(&self, _: &ProviderId) -> Result<Option<KeySource>, SecretError> {
         Self::unavailable()
+    }
+}
+
+impl KeyChecker for NoSecrets {
+    fn check<'a>(
+        &'a self,
+        _: &'a ProviderId,
+    ) -> ProviderFuture<'a, Result<Option<KeyCheck>, SecretError>> {
+        Box::pin(async { Self::unavailable() })
     }
 }

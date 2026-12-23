@@ -21,7 +21,9 @@ use crate::jobs::{FailureKind, JobFailure, JobHandle, JobInput, JobRequest};
 use crate::ledger::{AfterRestart, JobChange, JobEnd, JobRecord, NewJob, Unfinished};
 use crate::live_jobs::{ListenerId, LiveJob, LiveJobs, Update};
 use crate::model::ProjectId;
+use crate::money::Usd;
 use crate::node_types::PortDecl;
+use crate::pricing::Estimate;
 use crate::providers::{EndpointDescriptor, Provider, ProviderError, ProviderId, ProviderRegistry};
 use crate::services::Services;
 
@@ -60,6 +62,15 @@ pub(crate) struct JobOrder<'a> {
     pub(crate) live: Option<Arc<LiveJob>>,
 }
 
+impl JobOrder<'_> {
+    /// What compile estimated the Job to cost.
+    fn est_cost(&self) -> Estimate {
+        // Compile costs every Node it routes. One made by hand may lack it.
+        let typical = || Estimate::exactly(Usd::from_f32(self.endpoint.est_cost_usd));
+        self.node.cost.unwrap_or_else(typical)
+    }
+}
+
 /// One submission, as often as it is attempted, and then the Job it made.
 struct Submission {
     provider: Arc<dyn Provider>,
@@ -80,6 +91,7 @@ impl JobLayer {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("studio-jobs")
+            .enable_io()
             .enable_time()
             .build()?;
         Ok(JobLayer {
@@ -113,6 +125,7 @@ impl JobLayer {
         home: &JobHome,
         supervisor: &dyn Supervisor,
     ) -> Result<Values, ExecError> {
+        let est_cost = order.est_cost();
         let making = [order.live, self.making(&order.node.key)];
         for live in making.into_iter().flatten() {
             let (updates, news) = mpsc::channel();
@@ -160,6 +173,7 @@ impl JobLayer {
                 node: Some(order.node.id),
                 key: order.node.key,
                 endpoint: order.endpoint.clone(),
+                est_cost,
                 request: order.request.clone(),
                 ports: order.ports.clone(),
             };
@@ -302,6 +316,20 @@ impl JobLayer {
     /// Run go on.
     pub(crate) fn leave(&self, project: ProjectId, wanted: impl Fn(&CacheKey) -> bool) {
         self.live.leave(project, CLOSING_PATIENCE, wanted);
+    }
+
+    /// Runs `call`, a call to a Provider outside any Job, on the runtime and
+    /// blocks until it is done. `None` if the call panicked.
+    pub(crate) fn call<T: Send + 'static>(
+        &self,
+        call: impl Future<Output = T> + Send + 'static,
+    ) -> Option<T> {
+        let (done, waiting) = mpsc::channel();
+        self.runtime().spawn(async move {
+            // Whoever asked is still waiting below.
+            let _ = done.send(call.await);
+        });
+        waiting.recv().ok()
     }
 
     fn provider(&self, id: &ProviderId) -> Option<Arc<dyn Provider>> {
@@ -505,7 +533,7 @@ mod tests {
     use crate::media::{ImageSpec, MediaSpec};
     use crate::model::{EditRate, Format};
     use crate::node_types::{NodeTypeId, NodeVersion};
-    use crate::providers::{Capability, EndpointId, ModelId, ProviderFuture};
+    use crate::providers::{Capability, ProviderFuture};
     use crate::time::Rational;
 
     /// A Provider that answers a submission only when it is let to.
@@ -522,14 +550,15 @@ mod tests {
 
         fn endpoints(&self) -> Vec<EndpointDescriptor> {
             vec![EndpointDescriptor {
-                id: EndpointId("slow/text-to-video".to_owned()),
-                provider: self.id(),
-                model: ModelId("slow".to_owned()),
-                model_hash: "slow-1".to_owned(),
-                capabilities: vec![Capability::TextToVideo],
-                local: false,
                 est_cost_usd: 0.5,
                 quality: 0.5,
+                ..EndpointDescriptor::new(
+                    "slow/text-to-video",
+                    "slow",
+                    "slow",
+                    "slow-1",
+                    &[Capability::TextToVideo],
+                )
             }]
         }
 
@@ -598,6 +627,8 @@ mod tests {
             assets: BTreeMap::new(),
             seed: 7,
             endpoint: Some(endpoint.clone()),
+            cost: None,
+            warnings: Vec::new(),
             inputs: Vec::new(),
             output: true,
             key: CacheKey(BlobHash::of(b"a Node")),

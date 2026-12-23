@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
-    CancelOutcome, Capability, EndpointDescriptor, EndpointId, Engine, Error, JobHandle,
-    JobRequest, JobStatus, JobWorkspace, ModelId, Provider, ProviderError, ProviderFuture,
-    ProviderId, ProviderRegistry, Revision, Services,
+    CancelOutcome, Capability, EndpointDescriptor, Engine, Error, JobHandle, JobRequest, JobStatus,
+    JobWorkspace, Provider, ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Revision,
+    Services,
 };
 
 /// A Provider that only describes its Endpoints; it never takes a Job.
@@ -59,14 +59,16 @@ impl Provider for Catalogue {
 
 fn endpoint(id: &str, capabilities: &[Capability]) -> EndpointDescriptor {
     EndpointDescriptor {
-        id: EndpointId(id.to_owned()),
-        provider: ProviderId("catalogue".to_owned()),
-        model: ModelId("model".to_owned()),
-        model_hash: format!("{id}-hash"),
-        capabilities: capabilities.to_vec(),
         local: true,
         est_cost_usd: 0.25,
         quality: 0.5,
+        ..EndpointDescriptor::new(
+            id,
+            "catalogue",
+            "model",
+            &format!("{id}-hash"),
+            capabilities,
+        )
     }
 }
 

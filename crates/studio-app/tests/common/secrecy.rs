@@ -8,6 +8,7 @@ use studio_core::api::{Command, Event, Reply, Request};
 use studio_core::{
     EditRate, Format, NodeTypeId, ParamValue, PortRef, ProviderId, ProviderKey, Rational,
 };
+use studio_ml::loopback::{Body, Fault, Loopback, Recording, Reply as Answer};
 
 use super::files_under;
 use super::studio::Studio;
@@ -33,6 +34,18 @@ pub fn clear(provider: &str) -> Command {
     }
 }
 
+pub fn check(provider: &str) -> Command {
+    Command::CheckProviderKey {
+        provider: id(provider),
+    }
+}
+
+/// Stands in for both cloud Providers, and accepts any key unless told
+/// otherwise.
+pub fn vendors() -> Loopback {
+    Loopback::replay(["fal/key_works", "elevenlabs/key_works"].map(Recording::load))
+}
+
 /// The test key found in `bytes`, if there is one.
 pub fn leaks(bytes: &[u8]) -> Option<&'static str> {
     [KEY, NEW_KEY].into_iter().find(|key| {
@@ -53,10 +66,33 @@ pub fn assert_no_file_leaks(dir: &Path, except: Option<&Path>) {
     }
 }
 
-/// Uses the engine while keys are set, replaced, cleared and refused, with a
-/// project open meanwhile that runs one Job. Returns every reply, error and
-/// event.
-pub fn use_with_keys(studio: &mut dyn Studio, bundles: &Path) -> String {
+/// Ways for a Provider to answer a check of `key` that repeat it, or lose
+/// it on the way.
+fn indiscretions(key: &str) -> Vec<Vec<Fault>> {
+    let quoting = |status| {
+        Fault::Answer(Answer {
+            status,
+            headers: BTreeMap::from([("x-you-sent".to_owned(), key.to_owned())]),
+            body: Some(Body::Text(format!("no such key: {key}"))),
+        })
+    };
+    let elsewhere = format!("https://elsewhere.example/?key={key}");
+    vec![
+        vec![],
+        vec![quoting(401)],
+        vec![quoting(403)],
+        vec![quoting(418)],
+        vec![quoting(503); 3],
+        vec![Fault::redirect(&elsewhere)],
+        vec![Fault::Drop; 3],
+        vec![Fault::Truncate(5); 3],
+    ]
+}
+
+/// Uses the engine while keys are set, checked, replaced, cleared and
+/// refused, with a project open meanwhile that runs one Job. The engine takes
+/// `vendors` for the Providers' hosts. Returns every reply, error and event.
+pub fn use_with_keys(studio: &mut dyn Studio, vendors: &Loopback, bundles: &Path) -> String {
     let mut heard = String::new();
     let mut tell = |studio: &mut dyn Studio, command: Command| {
         let reply = studio.request(Request::new(command));
@@ -70,6 +106,14 @@ pub fn use_with_keys(studio: &mut dyn Studio, bundles: &Path) -> String {
     studio.watch_engine();
     tell(studio, set("fal", KEY)).unwrap();
     tell(studio, set("elevenlabs", NEW_KEY)).unwrap();
+    let mut checks = 0;
+    for (provider, key) in [("fal", KEY), ("elevenlabs", NEW_KEY)] {
+        for faults in indiscretions(key) {
+            vendors.script("", faults);
+            tell(studio, check(provider)).unwrap();
+            checks += 1;
+        }
+    }
     let created = tell(
         studio,
         Command::CreateProject {
@@ -99,6 +143,8 @@ pub fn use_with_keys(studio: &mut dyn Studio, bundles: &Path) -> String {
     ] {
         tell(studio, command).unwrap();
     }
+    tell(studio, check("fal")).unwrap();
+    checks += 1;
     tell(studio, set("test", KEY)).unwrap_err();
     let created = tell(
         studio,
@@ -166,7 +212,7 @@ pub fn use_with_keys(studio: &mut dyn Studio, bundles: &Path) -> String {
         "{events:?}"
     );
     heard.push_str(&format!("{events:?}\n"));
-    for _ in 0..5 {
+    for _ in 0..5 + checks {
         heard.push_str(&format!("{:?}\n", studio.next_engine_event()));
     }
     heard

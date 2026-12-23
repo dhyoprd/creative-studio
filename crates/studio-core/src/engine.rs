@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::api::{Command, EngineEvent, Event, OpenProject, Reply, Request};
 use crate::bundle::Bundle;
+use crate::compile::ExecutionDag;
 use crate::edit::Change;
 use crate::error::Error;
 use crate::events::EventBus;
@@ -21,7 +22,7 @@ use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
 use crate::playbacks::Playbacks;
 use crate::preview::FrameStreamId;
 use crate::provider_keys::ProviderKeys;
-use crate::run::{RunId, Runner};
+use crate::run::{RunId, Runner, reuse};
 use crate::services::Services;
 use crate::storyboard::{ShotId, Slot, Storyboard};
 use crate::time::Rational;
@@ -73,6 +74,7 @@ impl Engine {
         let provider_keys = ProviderKeys::new(
             services.providers.clone(),
             services.secrets.clone(),
+            services.key_checker.clone(),
             engine_events.clone(),
         );
         Engine {
@@ -303,13 +305,12 @@ impl Engine {
                 },
             ),
             Command::Compile { project, shot } => {
+                let writer = self.writer(project)?;
+                let dag = self.compile(&writer, expect, shot)?;
+                let runner = lock(&self.inner.runner).clone();
                 let services = &self.inner.services;
-                let op = ProjectOp::Compile {
-                    shot,
-                    node_types: services.node_types.clone(),
-                    providers: services.providers.clone(),
-                };
-                self.to_writer(project, expect, op)
+                let reuse = reuse(&dag, services, &writer, runner.as_deref());
+                Ok(Reply::Compiled { dag, reuse })
             }
             Command::Reroll {
                 project,
@@ -501,7 +502,31 @@ impl Engine {
                 let status = self.inner.provider_keys.clear(&provider)?;
                 Ok(Reply::ProviderUpdated { status })
             }
+            Command::CheckProviderKey { provider } => {
+                expects_no_revision(expect, "check_provider_key")?;
+                let runner = self.inner.runner().map_err(|error| Error::Internal {
+                    message: format!("cannot start the check: {error}"),
+                })?;
+                let status = self.inner.provider_keys.check(&provider, runner.jobs())?;
+                Ok(Reply::ProviderUpdated { status })
+            }
         }
+    }
+
+    /// Compiles the Node Graph of `shot` on its project's `writer`.
+    fn compile(
+        &self,
+        writer: &WriterClient,
+        expect: Option<Revision>,
+        shot: ShotId,
+    ) -> Result<ExecutionDag, Error> {
+        let services = &self.inner.services;
+        writer.compile(
+            expect,
+            shot,
+            services.node_types.clone(),
+            services.providers.clone(),
+        )
     }
 
     /// Compiles the Shot's Node Graph on its writer and starts a Run of it,
@@ -514,21 +539,7 @@ impl Engine {
         targets: Option<&[NodeId]>,
     ) -> Result<Reply, Error> {
         let writer = self.writer(project)?;
-        let services = &self.inner.services;
-        let compiled = writer.request(
-            expect,
-            ProjectOp::Compile {
-                shot,
-                node_types: services.node_types.clone(),
-                providers: services.providers.clone(),
-            },
-        )?;
-        let Reply::Compiled { dag } = compiled else {
-            return Err(Error::Internal {
-                message: "compiling replied with something else".to_owned(),
-            });
-        };
-        let plan = dag.plan(targets)?;
+        let plan = self.compile(&writer, expect, shot)?.plan(targets)?;
         let cannot_run = |error: std::io::Error| Error::Internal {
             message: format!("cannot start the Run: {error}"),
         };

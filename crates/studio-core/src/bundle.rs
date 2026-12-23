@@ -20,6 +20,8 @@ use crate::jobs::JobHandle;
 use crate::ledger::{JobChange, JobRecord, JobRecordId, JobState, NewJob, Timestamp, Unfinished};
 use crate::media::MediaSpec;
 use crate::model::{EditRate, Format, NextIds, Project, Revision, State};
+use crate::money::Usd;
+use crate::pricing::Estimate;
 use crate::providers::{EndpointId, ProviderId};
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 use crate::take::{Take, TakeId, TakeOutput};
@@ -169,12 +171,24 @@ const MIGRATIONS: &[&str] = &[
     // 8: when a Job was given up, so that the next engine to open the project
     // still asks its Provider to cancel it.
     "ALTER TABLE job ADD COLUMN cancel_requested_at INTEGER;",
+    // 9: exact costs in the Job ledger, in billionths of a US dollar, and
+    // whether an estimate is a minimum. Before, each was the nearest `f32`,
+    // which is right to six decimal places for any Job below sixteen dollars.
+    "ALTER TABLE job ADD COLUMN est_cost INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE job ADD COLUMN est_cost_is_minimum INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE job ADD COLUMN actual_cost INTEGER;
+     UPDATE job SET
+        est_cost = CAST(round(round(est_cost_usd, 6) * 1e9) AS INTEGER),
+        actual_cost = CAST(round(round(actual_cost_usd, 6) * 1e9) AS INTEGER);
+     ALTER TABLE job DROP COLUMN est_cost_usd;
+     ALTER TABLE job DROP COLUMN actual_cost_usd;",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
 const JOB_RECORD: &str = "id, shot, node, cache_key, endpoint, ran_on, state, handle, \
-                          est_cost_usd, actual_cost_usd, created_at, submitted_at, \
-                          finished_at, error, dismissed, cancel_requested_at";
+                          est_cost, actual_cost, created_at, submitted_at, \
+                          finished_at, error, dismissed, cancel_requested_at, \
+                          est_cost_is_minimum";
 
 /// An open bundle. It holds SQLite's exclusive lock until dropped, so no
 /// other engine process can write the project meanwhile.
@@ -704,8 +718,9 @@ impl Bundle {
         self.conn
             .execute(
                 "INSERT INTO job (shot, node, cache_key, endpoint, ran_on, provider, local,
-                                  request, ports, state, est_cost_usd, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                                  request, ports, state, est_cost, est_cost_is_minimum,
+                                  created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     job.shot.map(|s| stored(s.0)).transpose()?,
                     job.node.map(|n| stored(n.0)).transpose()?,
@@ -716,7 +731,8 @@ impl Bundle {
                     json(&job.request)?,
                     json(&job.ports)?,
                     word(JobState::Submitting)?,
-                    job.endpoint.est_cost_usd,
+                    stored(job.est_cost.usd.as_nanos())?,
+                    job.est_cost.minimum,
                     stored(at.0)?,
                 ],
             )
@@ -779,9 +795,9 @@ impl Bundle {
         self.job_rows("WHERE state IN (?1, ?2) ORDER BY id", going, |row| {
             let record = self.job_record(row)?;
             Ok(Unfinished {
-                provider: ProviderId(self.job_column(row, 16)?),
-                local: self.job_column(row, 17)?,
-                ports: self.job_json(row, 18)?,
+                provider: ProviderId(self.job_column(row, 17)?),
+                local: self.job_column(row, 18)?,
+                ports: self.job_json(row, 19)?,
                 handle: self.optional_job_json(row, 7)?,
                 record,
             })
@@ -841,8 +857,11 @@ impl Bundle {
                 |error| self.damaged(format!("the state of Job {id} is damaged: {error}")),
             )?,
             job: handle.map(|handle| handle.id),
-            est_cost_usd: self.job_column(row, 8)?,
-            actual_cost_usd: self.job_column(row, 9)?,
+            est_cost: Estimate {
+                usd: Usd::from_nanos(number(8)?),
+                minimum: self.job_column(row, 16)?,
+            },
+            actual_cost_usd: optional(9)?.map(Usd::from_nanos),
             created_at: Timestamp(number(10)?),
             submitted_at: optional(11)?.map(Timestamp),
             finished_at: optional(12)?.map(Timestamp),
@@ -1170,7 +1189,7 @@ mod tests {
     use crate::jobs::{FailureKind, JobFailure, JobId, JobRequest};
     use crate::ledger::JobEnd;
     use crate::node_types::{PortDecl, PortType};
-    use crate::providers::{Capability, EndpointDescriptor, ModelId};
+    use crate::providers::{Capability, EndpointDescriptor};
 
     const V1: &str = "CREATE TABLE note (body TEXT NOT NULL);";
     const V2: &str = "ALTER TABLE note ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;";
@@ -1306,14 +1325,19 @@ mod tests {
             node: Some(NodeId(2)),
             key: CacheKey(BlobHash::of(b"a Node")),
             endpoint: EndpointDescriptor {
-                id: EndpointId("fake/video".to_owned()),
-                provider: ProviderId("fake".to_owned()),
-                model: ModelId("fake".to_owned()),
-                model_hash: "fake-1".to_owned(),
-                capabilities: vec![Capability::TextToVideo],
-                local: false,
                 est_cost_usd: 0.5,
                 quality: 0.5,
+                ..EndpointDescriptor::new(
+                    "fake/video",
+                    "fake",
+                    "fake",
+                    "fake-1",
+                    &[Capability::TextToVideo],
+                )
+            },
+            est_cost: Estimate {
+                usd: "0.070000001".parse().unwrap(),
+                minimum: true,
             },
             request: JobRequest::TextToVideo {
                 prompt: "A lighthouse".to_owned(),
@@ -1325,6 +1349,45 @@ mod tests {
             },
             ports: vec![PortDecl::new("video", PortType::Video)],
         }
+    }
+
+    #[test]
+    fn a_ledger_of_inexact_costs_becomes_exact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_6_bundle(&path);
+        let mut conn = Connection::open(path.join(DATABASE)).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..8], &path).unwrap();
+        let costs: [(f32, Option<f32>); 3] = [(0.3, None), (0.0, Some(1.12)), (0.045, Some(0.01))];
+        for (estimated, actual) in costs {
+            conn.execute(
+                r#"INSERT INTO job (cache_key, endpoint, ran_on, provider, local, request, ports,
+                                    state, est_cost_usd, actual_cost_usd, created_at)
+                   VALUES (?1, 'fake/video', 'fake/video', 'fake', 0, '{}', '[]', 'succeeded',
+                           ?2, ?3, 1)"#,
+                params![BlobHash::of(b"a Node").to_hex(), estimated, actual],
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        let (mut bundle, _, _) = Bundle::open(&path).unwrap();
+
+        let usd = |written: &str| written.parse::<Usd>().unwrap();
+        let read = |job: &JobRecord| (job.est_cost, job.actual_cost_usd);
+        let kept: Vec<_> = bundle.jobs().unwrap().iter().map(read).collect();
+        let exactly = |written| Estimate::exactly(usd(written));
+        assert_eq!(
+            kept,
+            [
+                (exactly("0.30"), None),
+                (exactly("0"), Some(usd("1.12"))),
+                (exactly("0.045"), Some(usd("0.01"))),
+            ]
+        );
+        let new = a_new_job();
+        let recorded = bundle.record_job(&new, Timestamp(3)).unwrap();
+        assert_eq!(recorded.est_cost, new.est_cost, "to the last billionth");
     }
 
     #[test]
@@ -1384,6 +1447,8 @@ mod tests {
         assert_eq!(left.record.submitted_at, Some(Timestamp(4)));
         assert_eq!(left.record.error, Some(waiting));
         assert_eq!(left.record.cancel_requested_at, Some(Timestamp(6)));
+        assert_eq!(left.record.est_cost, new.est_cost, "still a minimum");
+        assert_eq!(left.record.actual_cost_usd, None);
         assert_eq!(left.handle, Some(handle));
         assert_eq!((left.provider.0.as_str(), left.local), ("fake", false));
         assert_eq!(left.ports, new.ports);
