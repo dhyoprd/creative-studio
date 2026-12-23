@@ -76,7 +76,9 @@
     "Capability": {
       "description": "A kind of generation or analysis a Node asks for, independent of which\nModel fulfils it. Adding one is an additive change to core (ADR-0019).",
       "enum": [
-        "text_to_video"
+        "text_to_video",
+        "text_to_image",
+        "image_to_video"
       ],
       "type": "string"
     },
@@ -767,7 +769,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ParamValue"
           },
-          "description": "Every param the Node runs with: those set on it, its type's defaults\nfor the rest, and for a generation Node the frame size and Edit Rate.",
+          "description": "Every param the Node runs with: those set on it, its type's defaults\nfor the rest, and for a generation Node the frame size and, if it\nmakes video, the Edit Rate.",
           "type": "object"
         },
         "seed": {
@@ -3234,7 +3236,7 @@
         },
         {
           "const": "frames",
-          "description": "Video or Image. An input of it takes either, lifted Frame by Frame;\nan output of it, such as an Asset source's, feeds only such inputs. An\nAsset source whose Asset is audio outputs [`PortType::Audio`] instead.",
+          "description": "Video or Image. An input of it takes either, lifted Frame by Frame.\nAn output of it is media whose type isn't known yet: an Asset\nsource's, until its Asset is set\n([`NodeTypeDescriptor::output_of`]). It may be wired to any media\ninput, and compile checks the wire once the type is known.",
           "type": "string"
         }
       ]

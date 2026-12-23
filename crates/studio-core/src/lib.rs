@@ -73,7 +73,7 @@ pub use media::{
     MediaKind, MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, PlaybackStream,
     VideoCodec, VideoEncoding, VideoSpec, YuvMatrix,
 };
-pub use model::{EditRate, Format, Project, ProjectId, Revision};
+pub use model::{EditRate, Format, Project, ProjectId, Resolution, Revision};
 pub use node_types::{
     CostClass, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType,
 };

@@ -18,8 +18,8 @@ use common::headless::Headless;
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
 use studio_core::{
-    EditRate, Error, Format, JobRecord, JobState, NodeId, NodeTypeId, ParamValue, PortRef,
-    ProjectId, Rational, RunId, ShotId, Spend, Take,
+    Asset, EditRate, Error, Format, JobRecord, JobState, MediaKind, NodeId, NodeTypeId, ParamValue,
+    PortRef, ProjectId, Rational, RunId, ShotId, Spend, Take,
 };
 use studio_ml::test_provider::{ENDPOINT, EST_COST_USD, LOSE_ANSWER_MARKER};
 
@@ -31,16 +31,31 @@ fn send(studio: &mut dyn Studio, command: Command) -> Reply {
     studio.request(Request::new(command)).unwrap()
 }
 
-/// A project whose one Shot has a prompt feeding a Text-to-video Output Node.
+/// A project whose one Shot has a prompt feeding a generation Output Node.
 struct Film {
     project: ProjectId,
     bundle: PathBuf,
     shot: ShotId,
-    video: NodeId,
+    /// The Node with the Job.
+    made: NodeId,
 }
 
 impl Film {
+    /// A Film whose prompt feeds a half-second Text-to-video Node.
     fn new(studio: &mut dyn Studio, bundles: &Path, prompt: &str) -> Film {
+        let half_second = ParamValue::Rational(Rational::new(1, 2).unwrap());
+        let params = BTreeMap::from([("duration".to_owned(), half_second)]);
+        Film::making("text_to_video", params, studio, bundles, prompt)
+    }
+
+    /// A Film whose prompt feeds a Node of `node_type`.
+    fn making(
+        node_type: &str,
+        params: BTreeMap<String, ParamValue>,
+        studio: &mut dyn Studio,
+        bundles: &Path,
+        prompt: &str,
+    ) -> Film {
         let created = send(
             studio,
             Command::CreateProject {
@@ -70,14 +85,14 @@ impl Film {
         let Reply::ShotCreated { shot, .. } = created else {
             panic!("expected ShotCreated, got {created:?}");
         };
-        let mut add = |node_type: &str, name: &str, value| {
+        let mut add = |node_type: &str, params| {
             let added = send(
                 studio,
                 Command::AddNode {
                     project,
                     shot,
                     node_type: NodeTypeId::new(node_type),
-                    params: BTreeMap::from([(name.to_owned(), value)]),
+                    params,
                 },
             );
             let Reply::NodeAdded { node, .. } = added else {
@@ -85,16 +100,16 @@ impl Film {
             };
             node
         };
-        let half_second = ParamValue::Rational(Rational::new(1, 2).unwrap());
-        let prompt = add("prompt", "text", ParamValue::Text(prompt.to_owned()));
-        let video = add("text_to_video", "duration", half_second);
+        let text = ParamValue::Text(prompt.to_owned());
+        let prompt = add("prompt", BTreeMap::from([("text".to_owned(), text)]));
+        let made = add(node_type, params);
         send(
             studio,
             Command::Connect {
                 project,
                 shot,
                 from: PortRef::new(prompt, "text"),
-                to: PortRef::new(video, "prompt"),
+                to: PortRef::new(made, "prompt"),
             },
         );
         send(
@@ -102,7 +117,7 @@ impl Film {
             Command::SetOutputNode {
                 project,
                 shot,
-                node: video,
+                node: made,
                 output: true,
             },
         );
@@ -110,7 +125,7 @@ impl Film {
             project,
             bundle,
             shot,
-            video,
+            made,
         }
     }
 
@@ -180,9 +195,20 @@ fn is_finished(event: &Event) -> bool {
     matches!(event, Event::RunFinished { .. })
 }
 
-/// Starts a Run whose Job stays queued.
+/// Starts a Run whose Job, for a video, stays queued.
 fn queue_a_job(studio: &mut dyn Studio, bundles: &Path) -> Film {
     let film = Film::new(studio, bundles, "A lighthouse at dusk");
+    queue_the_job_of(film, studio)
+}
+
+/// Starts a Run whose Job, for a still, stays queued.
+fn queue_a_still(studio: &mut dyn Studio, bundles: &Path) -> Film {
+    let prompt = "A lighthouse at dusk";
+    let film = Film::making("text_to_image", BTreeMap::new(), studio, bundles, prompt);
+    queue_the_job_of(film, studio)
+}
+
+fn queue_the_job_of(film: Film, studio: &mut dyn Studio) -> Film {
     film.run(studio);
     until(studio, |event| matches!(event, Event::JobSubmitted { .. }));
     assert_eq!(film.jobs(studio).0[0].state, JobState::Submitted);
@@ -190,7 +216,8 @@ fn queue_a_job(studio: &mut dyn Studio, bundles: &Path) -> Film {
 }
 
 /// Opens the project of `film` with an engine that has just started.
-fn the_job_is_picked_up_and_paid_for_once(studio: &mut dyn Studio, film: Film) {
+/// The Job's media is of `kind`.
+fn the_job_is_picked_up_and_paid_for_once(studio: &mut dyn Studio, film: Film, kind: MediaKind) {
     let film = film.reopen(studio);
 
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -218,10 +245,16 @@ fn the_job_is_picked_up_and_paid_for_once(studio: &mut dyn Studio, film: Film) {
 
     let from_cache = |event: &Event| {
         matches!(event, Event::NodeFinished { node, outcome: NodeOutcome::DiskHit, .. }
-            if *node == film.video)
+            if *node == film.made)
     };
     assert!(events.iter().any(from_cache), "{events:#?}");
     assert_eq!(film.takes(studio).len(), 1);
+    let project = film.project;
+    let Reply::Snapshot { snapshot } = send(studio, Command::Snapshot { project }) else {
+        panic!("expected Snapshot");
+    };
+    let kinds: Vec<_> = snapshot.project.assets.iter().map(Asset::kind).collect();
+    assert_eq!(kinds, [kind], "the Take's media");
     assert_eq!(film.jobs(studio).0, [job], "one submission in total");
 }
 
@@ -232,7 +265,22 @@ fn a_queued_job_survives_a_restart_in_process() {
 
     let root = root.restart();
 
-    the_job_is_picked_up_and_paid_for_once(&mut InProcess::new(&root.engine), film);
+    the_job_is_picked_up_and_paid_for_once(
+        &mut InProcess::new(&root.engine),
+        film,
+        MediaKind::Video,
+    );
+}
+
+#[test]
+fn a_queued_still_survives_a_restart() {
+    let root = TestRoot::with_config(|config| config.providers.test_provider.latency = FOREVER);
+    let film = queue_a_still(&mut InProcess::new(&root.engine), root.bundles());
+
+    let root = root.restart();
+
+    let studio = &mut InProcess::new(&root.engine);
+    the_job_is_picked_up_and_paid_for_once(studio, film, MediaKind::Image);
 }
 
 #[test]
@@ -246,7 +294,7 @@ fn a_queued_job_survives_the_engine_being_killed() {
 
     let engine = Headless::start_in(engine.stop());
 
-    the_job_is_picked_up_and_paid_for_once(&mut engine.client(), film);
+    the_job_is_picked_up_and_paid_for_once(&mut engine.client(), film, MediaKind::Video);
 }
 
 /// What the events said of the only Job, in order.
@@ -285,7 +333,7 @@ fn the_ledger_follows_a_job(studio: &mut dyn Studio, bundles: &Path) {
     let (jobs, _) = film.jobs(studio);
     let job = updates[2];
     assert_eq!(jobs, std::slice::from_ref(job));
-    assert_eq!((job.shot, job.node), (Some(film.shot), Some(film.video)));
+    assert_eq!((job.shot, job.node), (Some(film.shot), Some(film.made)));
     assert_eq!((&*job.endpoint.0, &*job.ran_on.0), (ENDPOINT, ENDPOINT));
     assert_eq!(job.est_cost_usd, EST_COST_USD);
     assert_eq!(job.actual_cost_usd, None);

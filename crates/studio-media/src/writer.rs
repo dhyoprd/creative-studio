@@ -1,6 +1,6 @@
 //! `studio-media`'s [`MediaWriter`]: video through libav, FFV1 in Matroska
 //! for lossless intermediates and AV1 or VP9 in WebM for Export (ADR-0013,
-//! ADR-0015).
+//! ADR-0015), and lossless stills as PNG.
 
 use std::path::Path;
 
@@ -9,8 +9,9 @@ use studio_core::{
 };
 
 use crate::libav::{self, Encoder};
+use crate::still;
 
-/// Encodes video files.
+/// Encodes video files and stills.
 #[derive(Debug, Clone)]
 pub struct Writer;
 
@@ -60,6 +61,10 @@ impl MediaWriter for Writer {
             written: 0,
             encoder: Encoder::create(file, encoding)?,
         }))
+    }
+
+    fn write_still(&self, file: &Path, frame: &Frame) -> Result<(), MediaError> {
+        still::write(file, frame)
     }
 }
 
