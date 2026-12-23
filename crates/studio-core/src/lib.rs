@@ -18,6 +18,7 @@ mod frame_subscriptions;
 mod frames;
 mod graph;
 mod in_flight;
+mod job_cancel;
 mod job_layer;
 mod job_watch;
 mod jobs;

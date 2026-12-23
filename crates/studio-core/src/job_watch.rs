@@ -14,9 +14,10 @@ use crate::blobs::BlobStore;
 use crate::cache::NodeCache;
 use crate::error::Error;
 use crate::exec::{ExecError, MediaRef, Value, Values};
+use crate::job_cancel::{CLOSING_PATIENCE, Cancelling};
 use crate::jobs::{
-    CancelSignal, FailureKind, JobFailure, JobHandle, JobInput, JobOutput, JobPhase, JobStatus,
-    JobWorkspace, PhaseSink,
+    FailureKind, JobFailure, JobHandle, JobInput, JobOutput, JobPhase, JobStatus, JobWorkspace,
+    PhaseSink,
 };
 use crate::ledger::{JobChange, JobEnd, JobRecordId};
 use crate::live_jobs::{LiveJob, LiveJobs};
@@ -32,9 +33,9 @@ use crate::writer::WriterClient;
 /// while the Job reports no new progress, up to the longest.
 const FIRST_POLL_WAIT: Duration = Duration::from_millis(10);
 const LONGEST_POLL_WAIT: Duration = Duration::from_millis(500);
-/// The same between polls that fail.
-const FIRST_TROUBLE_WAIT: Duration = Duration::from_millis(250);
-const LONGEST_TROUBLE_WAIT: Duration = Duration::from_secs(60);
+/// The same between polls that fail, and between cancels that do.
+pub(crate) const FIRST_TROUBLE_WAIT: Duration = Duration::from_millis(250);
+pub(crate) const LONGEST_TROUBLE_WAIT: Duration = Duration::from_secs(60);
 
 /// Where a Job's result goes, and where the Job is recorded.
 #[derive(Clone)]
@@ -110,7 +111,7 @@ impl Workspace {
             media_writer: desk.media_writer.clone(),
             previews: reports.clone(),
             phases: reports,
-            cancel: CancelSignal::default(),
+            cancel: live.signal.clone(),
         };
         Ok(Workspace { _dir: dir, given })
     }
@@ -193,18 +194,33 @@ impl Watch {
     /// The ledger has its last state before any listener is told.
     pub(crate) async fn see_through(self, jobs: Arc<LiveJobs>) {
         let (live, entry) = (self.live.clone(), self.entry.clone());
+        let cancelling = Cancelling {
+            provider: self.provider.clone(),
+            handle: self.handle.clone(),
+            live: live.clone(),
+            entry: entry.clone(),
+        };
+        let mut cancelling = tokio::spawn(cancelling.run(jobs.clone()));
         let result = match tokio::spawn(self.run()).await {
             Ok(result) => result,
             Err(_) => {
                 // The adapter panicked, which says nothing about the Job.
                 let reason = "the Job stopped without a result";
                 let end = JobEnd::Unknown(JobFailure::other(reason));
-                if let Some(entry) = entry {
+                if let Some(entry) = entry.clone() {
                     blocking(move || entry.write(JobChange::Ended(end))).await;
                 }
                 Err(ExecError::failed(reason))
             }
         };
+        if live.is_left() {
+            // There are no more polls to say how a cancelled Job ended.
+            let confirmed = tokio::time::timeout(CLOSING_PATIENCE, &mut cancelling).await;
+            if let (Ok(Ok(true)), Some(entry)) = (confirmed, entry) {
+                blocking(move || entry.write(JobChange::Ended(JobEnd::Cancelled))).await;
+            }
+        }
+        cancelling.abort();
         jobs.end(&live, result);
     }
 
@@ -215,12 +231,12 @@ impl Watch {
         loop {
             let polled = tokio::select! {
                 biased;
-                () = live.left() => return Err(self.leave()),
+                () = live.left() => return Err(self.leave().await),
                 polled = self.poll() => polled,
             };
             let (trouble, hopeless) = match polled {
                 Polled::Running(progress) => {
-                    self.wait_for(None).await;
+                    self.wait_for(live.cancel_trouble()).await;
                     trouble_wait = FIRST_TROUBLE_WAIT;
                     wait = if live.progress(progress.clamp(0.0, 1.0)) {
                         FIRST_POLL_WAIT
@@ -229,6 +245,7 @@ impl Watch {
                     };
                     tokio::select! {
                         () = live.left() => {}
+                        () = live.nudged() => {}
                         () = tokio::time::sleep(wait) => {}
                     }
                     continue;
@@ -268,7 +285,7 @@ impl Watch {
             tokio::select! {
                 () = live.left() => {}
                 // Whoever needs it now shouldn't wait out the last failure.
-                () = live.joined() => {}
+                () = live.nudged() => {}
                 () = tokio::time::sleep(trouble_wait) => {}
             }
             trouble_wait = (trouble_wait * 2).min(LONGEST_TROUBLE_WAIT);
@@ -289,8 +306,9 @@ impl Watch {
         read(self.provider.poll(&self.handle, &workspace.given).await)
     }
 
-    /// Records that the Provider can't be asked because of `trouble` or,
-    /// without any, that it can be. The same news twice is written once.
+    /// Records that the Provider can't be asked about the Job, or to cancel
+    /// it, because of `trouble` or, without any, that it can be. The same news
+    /// twice is written once.
     async fn wait_for(&mut self, trouble: Option<JobFailure>) {
         if self.trouble != trouble {
             self.trouble = trouble.clone();
@@ -352,7 +370,12 @@ impl Watch {
 
     /// Stops waiting because the project closed. A Job this process runs and
     /// nobody can pick up again stops too.
-    fn leave(&self) -> ExecError {
+    async fn leave(&mut self) -> ExecError {
+        if !self.stored {
+            // The last chance to store the handle. Without it the next engine
+            // can't tell what became of the Job.
+            self.write(JobChange::Waiting(self.trouble.clone())).await;
+        }
         if let Some(workspace) = &self.workspace
             && self.local
             && !self.provider.can_resume()
@@ -365,7 +388,9 @@ impl Watch {
 
 /// Runs `work`, which blocks, off the runtime's own threads. `None` if it
 /// panicked.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
     tokio::task::spawn_blocking(work).await.ok()
 }
 
@@ -397,8 +422,8 @@ fn read(answer: Result<JobStatus, ProviderError>) -> Polled {
         }
         Ok(JobStatus::Cancelled) => Polled::Ended(
             JobEnd::Cancelled,
-            // The engine asked for no cancel, so the Node did not get its
-            // result.
+            // Nobody is listening if the engine asked for it, so this is for
+            // a Run whose Job was cancelled from elsewhere.
             ExecError::failed("the Job was cancelled at the Provider"),
         ),
         // It says itself that the Job finished.

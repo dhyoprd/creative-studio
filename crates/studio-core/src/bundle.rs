@@ -169,10 +169,12 @@ const MIGRATIONS: &[&str] = &[
      );
      CREATE INDEX job_by_key ON job (cache_key);
      CREATE INDEX job_by_node ON job (shot, node);",
-    // 8: exact costs in the Job ledger, in billionths of a US dollar, and
-    // whether an estimate is a minimum. Version 7 kept each as the nearest
-    // `f32`, which is right to six decimal places for any Job below
-    // sixteen dollars.
+    // 8: when a Job was given up, so that the next engine to open the project
+    // still asks its Provider to cancel it.
+    "ALTER TABLE job ADD COLUMN cancel_requested_at INTEGER;",
+    // 9: exact costs in the Job ledger, in billionths of a US dollar, and
+    // whether an estimate is a minimum. Before, each was the nearest `f32`,
+    // which is right to six decimal places for any Job below sixteen dollars.
     "ALTER TABLE job ADD COLUMN est_cost INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE job ADD COLUMN est_cost_is_minimum INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE job ADD COLUMN actual_cost INTEGER;
@@ -181,7 +183,7 @@ const MIGRATIONS: &[&str] = &[
         actual_cost = CAST(round(round(actual_cost_usd, 6) * 1e9) AS INTEGER);
      ALTER TABLE job DROP COLUMN est_cost_usd;
      ALTER TABLE job DROP COLUMN actual_cost_usd;",
-    // 9: the project's RoutingPolicy in its serde form.
+    // 10: the project's RoutingPolicy in its serde form.
     r#"ALTER TABLE project ADD COLUMN routing_policy TEXT NOT NULL DEFAULT
         '{"preset":"balanced","reach":"any","commercial_only":false,"confirm_threshold":"1.00"}';"#,
 ];
@@ -189,7 +191,8 @@ const MIGRATIONS: &[&str] = &[
 /// The columns [`Bundle::job_record`] reads, in its order.
 const JOB_RECORD: &str = "id, shot, node, cache_key, endpoint, ran_on, state, handle, \
                           est_cost, actual_cost, created_at, submitted_at, \
-                          finished_at, error, dismissed, est_cost_is_minimum";
+                          finished_at, error, dismissed, cancel_requested_at, \
+                          est_cost_is_minimum";
 
 /// An open bundle. It holds SQLite's exclusive lock until dropped, so no
 /// other engine process can write the project meanwhile.
@@ -750,7 +753,7 @@ impl Bundle {
 
     /// Durably applies `change` to the Job `id`, at no new revision, and
     /// returns its record. `None` means that where the Job stands allows no
-    /// such change, and nothing was written.
+    /// such change, or it is made already, and nothing was written.
     pub(crate) fn change_job(
         &mut self,
         id: JobRecordId,
@@ -763,12 +766,13 @@ impl Bundle {
         }
         let handle = match change {
             JobChange::Submitted(handle) => Some(json(handle)?),
-            JobChange::Waiting(_) | JobChange::Ended(_) => None,
+            _ => None,
         };
         self.conn
             .execute(
                 "UPDATE job SET state = ?2, handle = coalesce(?3, handle), submitted_at = ?4,
-                                finished_at = ?5, error = ?6
+                                finished_at = ?5, error = ?6, cancel_requested_at = ?7,
+                                dismissed = ?8
                  WHERE id = ?1",
                 params![
                     stored(id.0)?,
@@ -777,6 +781,11 @@ impl Bundle {
                     record.submitted_at.map(|t| stored(t.0)).transpose()?,
                     record.finished_at.map(|t| stored(t.0)).transpose()?,
                     record.error.as_ref().map(json).transpose()?,
+                    record
+                        .cancel_requested_at
+                        .map(|t| stored(t.0))
+                        .transpose()?,
+                    record.dismissed,
                 ],
             )
             .map_err(Error::storage)?;
@@ -795,22 +804,24 @@ impl Bundle {
         self.job_rows("WHERE state IN (?1, ?2) ORDER BY id", going, |row| {
             let record = self.job_record(row)?;
             Ok(Unfinished {
-                provider: ProviderId(self.job_column(row, 16)?),
-                local: self.job_column(row, 17)?,
-                ports: self.job_json(row, 18)?,
+                provider: ProviderId(self.job_column(row, 17)?),
+                local: self.job_column(row, 18)?,
+                ports: self.job_json(row, 19)?,
                 handle: self.optional_job_json(row, 7)?,
                 record,
             })
         })
     }
 
-    fn job(&self, id: JobRecordId) -> Result<JobRecord, Error> {
+    /// The Job `id`, or [`Error::JobNotFound`].
+    pub(crate) fn job(&self, id: JobRecordId) -> Result<JobRecord, Error> {
         let found = self.job_rows("WHERE id = ?1", params![stored(id.0)?], |row| {
             self.job_record(row)
         })?;
-        found.into_iter().next().ok_or_else(|| Error::Internal {
-            message: format!("the ledger has no Job {id}"),
-        })
+        found
+            .into_iter()
+            .next()
+            .ok_or(Error::JobNotFound { job: id })
     }
 
     /// What `read` makes of each Job row that `which` selects.
@@ -857,7 +868,7 @@ impl Bundle {
             job: handle.map(|handle| handle.id),
             est_cost: Estimate {
                 usd: Usd::from_nanos(number(8)?),
-                minimum: self.job_column(row, 15)?,
+                minimum: self.job_column(row, 16)?,
             },
             actual_cost_usd: optional(9)?.map(Usd::from_nanos),
             created_at: Timestamp(number(10)?),
@@ -865,6 +876,7 @@ impl Bundle {
             finished_at: optional(12)?.map(Timestamp),
             error: self.optional_job_json(row, 13)?,
             dismissed: self.job_column(row, 14)?,
+            cancel_requested_at: optional(15)?.map(Timestamp),
         })
     }
 
@@ -1362,7 +1374,7 @@ mod tests {
         let path = dir.path().join("Pilot.studio");
         version_6_bundle(&path);
         let mut conn = Connection::open(path.join(DATABASE)).unwrap();
-        migrate(&mut conn, &MIGRATIONS[..7], &path).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..8], &path).unwrap();
         let costs: [(f32, Option<f32>); 3] = [(0.3, None), (0.0, Some(1.12)), (0.045, Some(0.01))];
         for (estimated, actual) in costs {
             conn.execute(
@@ -1477,7 +1489,9 @@ mod tests {
         bundle.change_job(done, &ended, Timestamp(5)).unwrap();
         let waiting = JobFailure::new(FailureKind::BadKey, "no key is set");
         let waits = JobChange::Waiting(Some(waiting.clone()));
-        let expected = bundle.change_job(going, &waits, Timestamp(6)).unwrap();
+        bundle.change_job(going, &waits, Timestamp(6)).unwrap();
+        let given_up = JobChange::CancelRequested;
+        let expected = bundle.change_job(going, &given_up, Timestamp(6)).unwrap();
         let again = bundle.change_job(done, &submitted, Timestamp(7)).unwrap();
         drop(bundle);
 
@@ -1492,6 +1506,9 @@ mod tests {
         assert_eq!(left.record.state, JobState::Submitted);
         assert_eq!(left.record.submitted_at, Some(Timestamp(4)));
         assert_eq!(left.record.error, Some(waiting));
+        assert_eq!(left.record.cancel_requested_at, Some(Timestamp(6)));
+        assert_eq!(left.record.est_cost, new.est_cost, "still a minimum");
+        assert_eq!(left.record.actual_cost_usd, None);
         assert_eq!(left.handle, Some(handle));
         assert_eq!((left.provider.0.as_str(), left.local), ("fake", false));
         assert_eq!(left.ports, new.ports);
