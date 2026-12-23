@@ -184,10 +184,12 @@ mod tests {
             (1_798_761_600, "2027-01-01"),
             (1_835_395_200, "2028-02-29"),
             (4_107_542_400, "2100-03-01"),
+            (253_402_300_799, "9999-12-31"),
+            // The year 10000. A `SystemTime` on Windows ends in the year 30828.
+            (253_402_300_800, "9999-12-31"),
         ] {
             assert_eq!(on(secs), day);
         }
-        assert_eq!(on(u64::from(u32::MAX) * 1_000), "9999-12-31");
         let before = UNIX_EPOCH - Duration::from_secs(1);
         assert_eq!(Date::of(before).to_string(), "1970-01-01");
     }
