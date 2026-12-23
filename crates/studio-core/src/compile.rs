@@ -10,16 +10,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
 use crate::blobs::BlobHash;
+use crate::date::Date;
 use crate::error::Error;
 use crate::exec::MediaRef;
 use crate::fitting::{Aspect, Fitted, LimitUnmet, ResolutionChoice, Wishes, seconds};
-use crate::graph::{Node, NodeGraph, NodeId, ParamKind, ParamValue, PortRef};
+use crate::graph::{Node, NodeGraph, NodeId, NodePin, ParamKind, ParamValue, PortRef};
 use crate::media::MediaKind;
 use crate::model::{Format, Project, Revision};
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortType};
 use crate::pricing::{Estimate, Extent};
-use crate::providers::{Capability, EndpointDescriptor, EndpointId};
-use crate::routing::{Circumstances, Rejection, Routed, Router, RoutingError};
+use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId};
+use crate::routing::{Circumstances, Rejection, RejectionReason, Routed, Router, RoutingError};
 use crate::storyboard::ShotId;
 use crate::time::Rational;
 
@@ -57,6 +58,22 @@ pub struct ExecutionDag {
 }
 
 impl ExecutionDag {
+    /// Warns on each Node whose Endpoint isn't the one in `last`: where the
+    /// Job ran that made its last result.
+    pub(crate) fn warn_of_reroutes(&mut self, last: &BTreeMap<NodeId, EndpointId>) {
+        for node in &mut self.nodes {
+            if let (Some(endpoint), Some(cost), Some(last)) =
+                (&node.endpoint, node.cost, last.get(&node.id))
+                && endpoint.id != *last
+            {
+                node.warnings.push(CompileWarning::Rerouted {
+                    last: last.clone(),
+                    cost,
+                });
+            }
+        }
+    }
+
     /// What a Run of `targets` executes: them and every Node that feeds
     /// them, or without `targets` the whole DAG. Fails with
     /// [`Error::NodeNotFound`] for a target the DAG doesn't have.
@@ -162,8 +179,9 @@ pub struct DagNode {
     pub warnings: Vec<CompileWarning>,
     /// The Endpoints that offer the Capability it asks for but were ruled
     /// out, by id, each with the filter that did. Any that is neither here
-    /// nor its `endpoint` was eligible, and ranked lower. A pinned Node has
-    /// none: nothing else was considered.
+    /// nor its `endpoint` was eligible, and ranked lower. A pin narrows that
+    /// to what it covers: of a Node pinned to a Model they are that Model's,
+    /// unless it goes to another, and one pinned to an Endpoint has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rejected: Vec<Rejection>,
     /// Each input with the output that feeds it.
@@ -247,6 +265,26 @@ pub enum CompileWarning {
     /// The Endpoint can't make a length as short as asked, in seconds. The
     /// Take is as long as `made`, and so is what is billed.
     LongerDuration { asked: Rational, made: Rational },
+    /// The Node's pin goes against this `rule` of the project's Routing
+    /// Policy, which would have ruled its Endpoint out, and wins.
+    PinAgainstPolicy { rule: RejectionReason },
+    /// Without its pin, the Node would go to `best`, whose Job costs `cost`.
+    PinAgainstScore { best: EndpointId, cost: Estimate },
+    /// The Endpoint its pin keeps the Node to takes no more Jobs from the day
+    /// `on`, which is soon. From then on a pin to it doesn't compile.
+    PinRetiresSoon {
+        on: Date,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replacement: Option<EndpointId>,
+    },
+    /// None of the pinned Model's Endpoints is eligible, for the reasons in
+    /// the Node's `rejected`. The Node allows other Models, so it goes to one
+    /// of another.
+    OtherModel { pinned: ModelId },
+    /// The last Job of the Node that made something ran on the Endpoint
+    /// `last`, not on the one chosen now, whose Job costs `cost`. So a new
+    /// result may look different.
+    Rerouted { last: EndpointId, cost: Estimate },
 }
 
 impl fmt::Display for CompileWarning {
@@ -261,6 +299,29 @@ impl fmt::Display for CompileWarning {
                 "the Endpoint makes {}, not {}: the Take will be longer",
                 seconds(*made),
                 seconds(*asked)
+            ),
+            CompileWarning::PinAgainstPolicy { rule } => {
+                write!(f, "the pin goes against the Routing Policy: {rule}")
+            }
+            CompileWarning::PinAgainstScore { best, cost } => {
+                write!(f, "without the pin, {best} would be chosen, for {cost}")
+            }
+            CompileWarning::PinRetiresSoon { on, replacement } => {
+                write!(f, "the pinned Endpoint retires on {on}")?;
+                match replacement {
+                    Some(replacement) => write!(f, ", replaced by {replacement}"),
+                    None => Ok(()),
+                }
+            }
+            CompileWarning::OtherModel { pinned } => write!(
+                f,
+                "no Endpoint of the pinned Model {} is eligible: another Model is used",
+                pinned.0
+            ),
+            CompileWarning::Rerouted { last, cost } => write!(
+                f,
+                "its last result came from {last}, not from the Endpoint chosen now, \
+                 whose Job costs {cost}"
             ),
         }
     }
@@ -336,7 +397,22 @@ pub enum CompileError {
         rejected: Vec<Rejection>,
     },
 
-    /// The Node is pinned to an Endpoint that isn't registered, such as a retired one.
+    /// The Node is pinned to a Model and allows no other, and none of that
+    /// Model's Endpoints can fulfil the Capability it asks for: either none
+    /// offers it, or every one that does was ruled out.
+    #[error("{}", pinned_model_ruled_out(*node, model, *capability, rejected))]
+    PinnedModelRuledOut {
+        node: NodeId,
+        model: ModelId,
+        capability: Capability,
+        /// The Model's Endpoints that offer it, by id, each with the filter
+        /// that ruled it out.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rejected: Vec<Rejection>,
+    },
+
+    /// The Node is pinned to an Endpoint that isn't registered, such as one
+    /// that retired long ago.
     #[error("Node {node} is pinned to the unknown Endpoint {endpoint}")]
     UnknownEndpoint { node: NodeId, endpoint: EndpointId },
 
@@ -348,9 +424,22 @@ pub enum CompileError {
         capability: Capability,
     },
 
+    /// The Node is pinned to an Endpoint that can't be used, for a reason no
+    /// pin wins over. A limit has its own problem, `limit_unmet`.
+    #[error("Node {node} is pinned to {endpoint}, which can't be used: {reason}")]
+    PinRuledOut {
+        node: NodeId,
+        endpoint: EndpointId,
+        reason: RejectionReason,
+    },
+
     /// The Node is pinned, but its type asks for no Capability.
     #[error("Node {node} is pinned to {endpoint}, but it asks for no Capability")]
     PinWithoutCapability { node: NodeId, endpoint: EndpointId },
+
+    /// The Node is pinned to a Model, but its type asks for no Capability.
+    #[error("Node {node} is pinned to the Model {}, but it asks for no Capability", model.0)]
+    ModelPinWithoutCapability { node: NodeId, model: ModelId },
 
     /// Several Endpoints offer the Capability and nothing ranks them. No
     /// longer produced: Routing now ranks them. It stays for clients that
@@ -395,7 +484,10 @@ impl CompileError {
             | CompileError::NoEligibleEndpoint { node, .. }
             | CompileError::UnknownEndpoint { node, .. }
             | CompileError::PinLacksCapability { node, .. }
+            | CompileError::PinnedModelRuledOut { node, .. }
+            | CompileError::PinRuledOut { node, .. }
             | CompileError::PinWithoutCapability { node, .. }
+            | CompileError::ModelPinWithoutCapability { node, .. }
             | CompileError::AmbiguousRouting { node, .. }
             | CompileError::LimitUnmet { node, .. } => vec![*node],
         };
@@ -409,11 +501,33 @@ fn no_eligible_endpoint(node: NodeId, capability: Capability, rejected: &[Reject
     if rejected.is_empty() {
         return format!("no Endpoint offers {capability} for Node {node}");
     }
-    let reasons: Vec<String> = rejected.iter().map(ToString::to_string).collect();
     format!(
         "every Endpoint that offers {capability} is ruled out for Node {node}: {}",
-        reasons.join("; ")
+        reasons(rejected)
     )
+}
+
+fn pinned_model_ruled_out(
+    node: NodeId,
+    model: &ModelId,
+    capability: Capability,
+    rejected: &[Rejection],
+) -> String {
+    let model = &model.0;
+    if rejected.is_empty() {
+        return format!(
+            "Node {node} is pinned to the Model {model}, of which no Endpoint offers {capability}"
+        );
+    }
+    format!(
+        "Node {node} is pinned to the Model {model}, whose Endpoints are all ruled out: {}",
+        reasons(rejected)
+    )
+}
+
+fn reasons(rejected: &[Rejection]) -> String {
+    let reasons: Vec<String> = rejected.iter().map(ToString::to_string).collect();
+    reasons.join("; ")
 }
 
 fn list(items: &[impl fmt::Display]) -> String {
@@ -548,12 +662,16 @@ impl Compiler<'_> {
             endpoint = Some(routed.endpoint);
             cost = Some(routed.quote.cost);
             warnings = routed.quote.fitted.warnings;
+            warnings.extend(routed.warnings);
             rejected = routed.rejected;
         }
         if let (None, Some(pin)) = (node_type.capability, &node.pin) {
-            self.errors.push(CompileError::PinWithoutCapability {
-                node: node.id,
-                endpoint: pin.clone(),
+            let (node, pin) = (node.id, pin.clone());
+            self.errors.push(match pin {
+                NodePin::Endpoint(endpoint) => {
+                    CompileError::PinWithoutCapability { node, endpoint }
+                }
+                NodePin::Model { model } => CompileError::ModelPinWithoutCapability { node, model },
             });
         }
         Some(DagNode {
@@ -619,7 +737,8 @@ impl Compiler<'_> {
         inputs: &[DagInput],
     ) -> Option<Routed> {
         let wishes = self.wishes(capability, params, inputs);
-        let routed = self.router.route(capability, node.pin.as_ref(), &wishes);
+        let (pin, others) = (node.pin.as_ref(), node.allow_other_models);
+        let routed = self.router.route(capability, pin, others, &wishes);
         routed
             .map_err(|error| {
                 self.errors.push(routing_error(node.id, capability, error));
@@ -815,10 +934,23 @@ fn routing_error(node: NodeId, capability: Capability, error: RoutingError) -> C
             endpoint,
             capability,
         },
-        RoutingError::PinLimitUnmet(endpoint, unmet) => CompileError::LimitUnmet {
+        RoutingError::PinRuledOut(endpoint, RejectionReason::LimitUnmet { unmet }) => {
+            CompileError::LimitUnmet {
+                node,
+                endpoint,
+                unmet,
+            }
+        }
+        RoutingError::PinRuledOut(endpoint, reason) => CompileError::PinRuledOut {
             node,
             endpoint,
-            unmet,
+            reason,
+        },
+        RoutingError::PinnedModelRuledOut(model, rejected) => CompileError::PinnedModelRuledOut {
+            node,
+            model,
+            capability,
+            rejected,
         },
         RoutingError::NoEligibleEndpoint(rejected) => CompileError::NoEligibleEndpoint {
             node,
@@ -1176,7 +1308,11 @@ mod tests {
 
         fn pin(&mut self, node: NodeId, endpoint: &str) {
             self.0
-                .pin(node, Some(EndpointId(endpoint.to_owned())))
+                .set_routing(
+                    node,
+                    Some(NodePin::Endpoint(EndpointId(endpoint.to_owned()))),
+                    false,
+                )
                 .unwrap();
         }
     }
@@ -2218,6 +2354,171 @@ mod tests {
     }
 
     /// The policy reaches a result only through the Endpoint it chooses.
+    /// A prompt feeding a Text-to-video Node with this pin.
+    fn routed_video(pin: Option<NodePin>, allow_other_models: bool) -> Graph {
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        let video = graph.add("text_to_video");
+        graph.connect(prompt, "text", video, "prompt");
+        let set = graph.0.set_routing(video, pin, allow_other_models);
+        set.unwrap();
+        graph
+    }
+
+    fn model(id: &str) -> ModelId {
+        ModelId(id.to_owned())
+    }
+
+    fn model_pin(id: &str) -> Option<NodePin> {
+        Some(NodePin::Model { model: model(id) })
+    }
+
+    fn of_model(id: &str, name: &str) -> EndpointDescriptor {
+        EndpointDescriptor {
+            model: model(name),
+            ..endpoint(id, &[T2V])
+        }
+    }
+
+    #[test]
+    fn a_pin_to_the_endpoint_routing_would_choose_leaves_the_key() {
+        let endpoints = [of_model("a", "wan"), of_model("b", "veo")];
+        let key = |pin, others| {
+            let dag = compile_with(routed_video(pin, others), &endpoints).unwrap();
+            dag.nodes[1].key
+        };
+        let key_unpinned = key(None, false);
+
+        let exact = NodePin::Endpoint(EndpointId("a".to_owned()));
+        assert_eq!(key(None, true), key_unpinned);
+        assert_eq!(key(Some(exact), false), key_unpinned);
+        assert_eq!(key(model_pin("wan"), true), key_unpinned);
+        assert_ne!(key(model_pin("veo"), false), key_unpinned);
+    }
+
+    #[test]
+    fn what_a_pin_goes_against_is_on_the_node_after_how_it_was_fitted() {
+        let mut graph = sized_video(&[duration(6)]);
+        graph.pin(NodeId(2), "limited");
+        let mut project = project(graph);
+        project.routing_policy.per_job_cap = Some(Usd::from_cents(50));
+        let dag = compile(
+            &project,
+            SHOT,
+            Revision(3),
+            &registry(),
+            &[limited()],
+            &circumstances(),
+        );
+
+        let node = &dag.unwrap().nodes[1];
+
+        let rule = RejectionReason::OverJobCap {
+            estimate: dollars("1.00"),
+            cap: Usd::from_cents(50),
+        };
+        assert!(matches!(
+            node.warnings[..],
+            [
+                CompileWarning::LongerDuration { .. },
+                CompileWarning::PinAgainstPolicy { rule: ref against },
+            ] if *against == rule
+        ));
+        assert_eq!(node.cost, Some(dollars("1.00")));
+    }
+
+    #[test]
+    fn a_pin_to_a_retired_endpoint_does_not_compile_and_names_its_replacement() {
+        let retired = EndpointDescriptor {
+            retirement: Some(crate::providers::Retirement {
+                on: Date::new(2026, 12, 1).unwrap(),
+                replacement: Some(EndpointId("wan-3".to_owned())),
+            }),
+            ..of_model("wan-2", "wan")
+        };
+        let said = |pin| {
+            let refused = compile_with(
+                routed_video(Some(pin), false),
+                std::slice::from_ref(&retired),
+            );
+            let [error] = &errors(refused)[..] else {
+                panic!("expected one problem");
+            };
+            assert_eq!(error.nodes(), [NodeId(2)]);
+            error.to_string()
+        };
+
+        assert_eq!(
+            said(NodePin::Endpoint(EndpointId("wan-2".to_owned()))),
+            "Node 2 is pinned to wan-2, which can't be used: \
+             it retired on 2026-12-01, replaced by wan-3"
+        );
+        assert_eq!(
+            said(model_pin("wan").unwrap()),
+            "Node 2 is pinned to the Model wan, whose Endpoints are all ruled out: \
+             wan-2: it retired on 2026-12-01, replaced by wan-3"
+        );
+    }
+
+    #[test]
+    fn a_pin_to_a_model_that_can_not_do_it_or_of_a_node_that_asks_for_nothing_is_an_error() {
+        let mut graph = routed_video(model_pin("wna"), false);
+        let pinned = graph.0.set_routing(NodeId(1), model_pin("wan"), false);
+        pinned.unwrap();
+
+        let refused = errors(compile_with(graph, &[of_model("a", "wan")]));
+
+        assert_eq!(
+            refused,
+            [
+                CompileError::ModelPinWithoutCapability {
+                    node: NodeId(1),
+                    model: model("wan"),
+                },
+                CompileError::PinnedModelRuledOut {
+                    node: NodeId(2),
+                    model: model("wna"),
+                    capability: T2V,
+                    rejected: Vec::new(),
+                },
+            ]
+        );
+        assert_eq!(
+            refused[1].to_string(),
+            "Node 2 is pinned to the Model wna, of which no Endpoint offers text_to_video"
+        );
+    }
+
+    #[test]
+    fn a_node_is_told_when_its_last_result_came_from_another_endpoint() {
+        let warned = |last: &[(u64, &str)]| {
+            let mut dag = compile_with(routed_video(None, false), &[of_model("a", "wan")]).unwrap();
+            let before = dag.clone();
+            let last = last
+                .iter()
+                .map(|(node, id)| (NodeId(*node), EndpointId((*id).to_owned())));
+            dag.warn_of_reroutes(&last.collect());
+            let warnings = std::mem::take(&mut dag.nodes[1].warnings);
+            assert_eq!(dag, before, "nothing else changes");
+            warnings
+        };
+
+        assert_eq!(warned(&[]), [], "it never ran");
+        assert_eq!(warned(&[(2, "a"), (9, "b")]), []);
+        let rerouted = warned(&[(1, "b"), (2, "b")]);
+        assert_eq!(
+            rerouted,
+            [CompileWarning::Rerouted {
+                last: EndpointId("b".to_owned()),
+                cost: dollars("0.25"),
+            }]
+        );
+        assert_eq!(
+            rerouted[0].to_string(),
+            "its last result came from b, not from the Endpoint chosen now, whose Job costs $0.25"
+        );
+    }
+
     #[test]
     fn a_policy_that_leaves_the_choice_leaves_the_cache_keys() {
         let endpoints = [endpoint("test", &[T2V])];

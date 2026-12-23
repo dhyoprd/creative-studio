@@ -22,15 +22,15 @@ use common::{TestRoot, files_under};
 use studio_app::AppConfig;
 use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
 use studio_core::{
-    Asset, AssetId, Capability, CostClass, EditRate, EndpointId, Error, Estimate, ExecCtx,
-    ExecError, Executor, Format, JobRecord, JobRecordId, JobState, NodeId, NodeRegistry,
-    NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PortDecl, PortRef, PortType,
-    ProjectId, Rational, RoutingPolicy, RunAcceptance, RunNeed, ShotId, Spend, TakeId, Usd, Value,
-    Values,
+    Asset, AssetId, Capability, CompileWarning, CostClass, EditRate, EndpointId, Error, Estimate,
+    ExecCtx, ExecError, Executor, Format, JobRecord, JobRecordId, JobState, ModelId, NodeId,
+    NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PortDecl, PortRef,
+    PortType, ProjectId, Rational, Reach, RejectionReason, RoutingPolicy, RunAcceptance, RunNeed,
+    ShotId, Spend, TakeId, Usd, Value, Values,
 };
 use studio_ml::test_provider::{
-    EST_COST_USD, IMAGE_TO_VIDEO_ENDPOINT, LOSE_ANSWER_MARKER, METERED_TEXT_TO_VIDEO_ENDPOINT,
-    charge_marker,
+    EST_COST_USD, IMAGE_TO_VIDEO_ENDPOINT, LOSE_ANSWER_MARKER, METERED_IMAGE_TO_VIDEO_ENDPOINT,
+    METERED_TEXT_TO_VIDEO_ENDPOINT, MODEL, charge_marker,
 };
 
 /// What each Job of the test Provider is estimated to cost.
@@ -264,6 +264,18 @@ impl<'a> Bench<'a> {
         seen
     }
 
+    /// What compile says of `node` that its author should know.
+    fn warnings(&mut self, node: NodeId) -> Vec<CompileWarning> {
+        let (project, shot) = (self.project, self.shot);
+        match self.send(Command::Compile { project, shot }) {
+            Reply::Compiled { dag, .. } => {
+                let node = dag.nodes.into_iter().find(|n| n.id == node);
+                node.expect("the Node is compiled").warnings
+            }
+            other => panic!("expected Compiled, got {other:?}"),
+        }
+    }
+
     fn jobs(&mut self) -> Vec<JobRecord> {
         let project = self.project;
         match self.send(Command::ListJobs { project }) {
@@ -376,6 +388,106 @@ fn one_refusal_lists_everything_in_process() {
 #[test]
 fn one_refusal_lists_everything_over_json_rpc() {
     over_json_rpc(one_refusal_lists_everything);
+}
+
+/// A pin wins over what the project prefers, but it agrees to nothing.
+fn a_pin_past_the_policy_still_needs_acceptance(studio: &mut dyn Studio, bundles: &Path) {
+    let mut bench = Bench::new(studio, bundles, "Lighthouse");
+    let (project, shot) = (bench.project, bench.shot);
+    let reach = Reach::LocalOnly;
+    bench.send(Command::SetRoutingPolicy {
+        project,
+        policy: RoutingPolicy {
+            reach,
+            confirm_threshold: half_a_cent(),
+            ..RoutingPolicy::default()
+        },
+    });
+    let picture = bench.import_a_picture();
+    let image = bench.source(picture);
+    let video = bench.animate(image);
+    let unpinned = bench.start(None).unwrap_err();
+    assert!(
+        matches!(unpinned, Error::GraphInvalid { .. }),
+        "no Endpoint is local: {unpinned:?}"
+    );
+
+    bench.send(Command::SetNodeRouting {
+        project,
+        shot,
+        node: video,
+        model: Some(ModelId(MODEL.to_owned())),
+        allow_other_models: false,
+    });
+
+    let rule = RejectionReason::OutOfReach { reach };
+    let against = CompileWarning::PinAgainstPolicy { rule };
+    let warnings = bench.warnings(video);
+    assert!(warnings.contains(&against), "{warnings:?}");
+    let above = half_a_cent();
+    let needs = vec![RunNeed::Cost { above }, media_consent()];
+    assert_eq!(bench.refused(None), (one_job(), needs));
+    assert_eq!(bench.jobs(), [], "a refused Run submits nothing");
+
+    let events = bench.run(Some(RunAcceptance {
+        items: vec![media_consent()],
+        ..at_most(one_job().usd)
+    }));
+
+    yielded(&events);
+    assert_eq!(submitted(&events), [video]);
+    let [job] = &bench.jobs()[..] else {
+        panic!("expected one Job");
+    };
+    assert_eq!(job.ran_on.0, IMAGE_TO_VIDEO_ENDPOINT);
+}
+
+#[test]
+fn a_pin_past_the_policy_still_needs_acceptance_in_process() {
+    in_process(a_pin_past_the_policy_still_needs_acceptance);
+}
+
+#[test]
+fn a_pin_past_the_policy_still_needs_acceptance_over_json_rpc() {
+    over_json_rpc(a_pin_past_the_policy_still_needs_acceptance);
+}
+
+/// A changed pin does it here; a key that was set meanwhile does the same.
+#[test]
+fn what_was_agreed_for_one_endpoint_does_not_cover_the_one_a_later_run_goes_to() {
+    let root = TestRoot::with_config(|config| {
+        cloud(config);
+        config.providers.test_provider.metered = true;
+    });
+    let mut studio = InProcess::new(&root.engine);
+    let mut bench = Bench::sized(&mut studio, root.bundles(), "Lighthouse", (96, 96));
+    let picture = bench.import_a_picture();
+    let image = bench.source(picture);
+    let video = bench.animate(image);
+    let mut pin = |endpoint: &str| {
+        bench.send(Command::PinEndpoint {
+            project: bench.project,
+            shot: bench.shot,
+            node: video,
+            endpoint: Some(EndpointId(endpoint.to_owned())),
+        });
+        let agreed = Some(agreeing_to(&[media_consent()]));
+        let (none, agreed) = (bench.refused(None).1, bench.start(agreed));
+        (none, agreed)
+    };
+
+    let (needs, agreed) = pin(METERED_IMAGE_TO_VIDEO_ENDPOINT);
+    let endpoint = EndpointId(METERED_IMAGE_TO_VIDEO_ENDPOINT.to_owned());
+    let other = vec![RunNeed::MediaConsent { endpoint }];
+    assert_eq!(needs, other);
+    assert!(
+        matches!(&agreed, Err(Error::AcceptanceRequired { needs, .. }) if *needs == other),
+        "{agreed:?}"
+    );
+
+    let (needs, agreed) = pin(IMAGE_TO_VIDEO_ENDPOINT);
+    assert_eq!(needs, [media_consent()]);
+    assert_eq!(agreed, Ok(()));
 }
 
 fn a_job_of_unknown_fate_asks(studio: &mut dyn Studio, bundles: &Path) {
@@ -823,6 +935,40 @@ fn nothing_passes_the_budget_in_process() {
 #[test]
 fn nothing_passes_the_budget_over_json_rpc() {
     over_json_rpc(nothing_passes_the_budget);
+}
+
+/// A pin passes the policy's reach and its cap on one Job, but not the budget.
+#[test]
+fn a_pinned_node_over_the_budget_is_refused() {
+    let root = TestRoot::with_config(cloud);
+    let mut studio = InProcess::new(&root.engine);
+    let mut bench = Bench::new(&mut studio, root.bundles(), "Lighthouse");
+    let (_, video) = bench.film("A lighthouse at dusk");
+    bench.send(Command::SetNodeRouting {
+        project: bench.project,
+        shot: bench.shot,
+        node: video,
+        model: Some(ModelId(MODEL.to_owned())),
+        allow_other_models: false,
+    });
+    let within = |budget| RoutingPolicy {
+        reach: Reach::LocalOnly,
+        per_job_cap: Some(half_a_cent()),
+        budget: Some(budget),
+        ..RoutingPolicy::default()
+    };
+
+    bench.set_policy(within(half_a_cent()));
+    let refused = Error::OverBudget {
+        budget: half_a_cent(),
+        spent: Spend::default(),
+        new_cost: one_job(),
+    };
+    assert_eq!(bench.start(Some(at_most(one_job().usd))), Err(refused));
+    assert_eq!(bench.jobs(), []);
+
+    bench.set_policy(within(one_job().usd));
+    assert_eq!(submitted(&bench.run(None)), [video]);
 }
 
 #[test]

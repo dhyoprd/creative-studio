@@ -320,6 +320,22 @@ impl Engine {
                     endpoint,
                 },
             ),
+            Command::SetNodeRouting {
+                project,
+                shot,
+                node,
+                model,
+                allow_other_models,
+            } => self.change(
+                project,
+                expect,
+                Change::SetNodeRouting {
+                    shot,
+                    node,
+                    model,
+                    allow_other_models,
+                },
+            ),
             Command::Compile { project, shot } => {
                 let writer = self.writer(project)?;
                 let Compiled { dag, .. } = self.compile(&writer, expect, shot)?;
@@ -604,6 +620,7 @@ impl Engine {
         Circumstances {
             today: Date::of(SystemTime::now()),
             machine: self.inner.services.machine.clone(),
+            without_key: self.inner.provider_keys.gaps(),
         }
     }
 
@@ -619,6 +636,7 @@ impl Engine {
         acceptance: RunAcceptance,
     ) -> Result<Reply, Error> {
         let writer = self.writer(project)?;
+        self.inner.provider_keys.ask_again();
         let Compiled { dag, policy } = self.compile(&writer, expect, shot)?;
         let plan = dag.plan(targets)?;
         // Read first: a Job submitted in between is then left out, and not

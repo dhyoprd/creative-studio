@@ -1,6 +1,7 @@
 //! Prices: what an Endpoint charges, by what it makes, and what one Job on
 //! it is estimated to cost.
 
+use std::fmt;
 use std::iter::Sum;
 use std::ops::Add;
 
@@ -131,6 +132,13 @@ pub struct Estimate {
     /// works from isn't known yet, and not about `usd`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub minimum: bool,
+}
+
+impl fmt::Display for Estimate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let at_least = if self.minimum { "at least " } else { "" };
+        write!(f, "{at_least}${}", self.usd)
+    }
 }
 
 impl Estimate {

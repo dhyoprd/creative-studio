@@ -435,7 +435,7 @@ impl Writer {
                 circumstances,
             } => {
                 let project = &self.state.project;
-                let dag = compile(
+                let mut dag = compile(
                     project,
                     shot,
                     self.revision,
@@ -443,6 +443,7 @@ impl Writer {
                     providers.endpoints(),
                     &circumstances,
                 )?;
+                dag.warn_of_reroutes(&self.bundle.last_endpoints(shot)?);
                 let policy = project.routing_policy.clone();
                 Ok(Done::Compiled(Box::new(Compiled { dag, policy })))
             }
