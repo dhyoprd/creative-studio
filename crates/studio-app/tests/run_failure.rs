@@ -33,7 +33,7 @@ fn a_failed_node_skips_its_descendants_while_independent_branches_run_and_cache(
 
     let outcome = outcomes(&events);
     assert!(
-        matches!(&outcome[&shot.video], NodeOutcome::Failed { reason } if reason.contains(FAIL_MARKER)),
+        matches!(&outcome[&shot.video], NodeOutcome::Failed { reason, .. } if reason.contains(FAIL_MARKER)),
         "{outcome:?}"
     );
     assert_eq!(outcome[&name], SKIPPED);

@@ -348,7 +348,7 @@ fn a_cached_result_that_cannot_be_ingested_fails_the_node_rather_than_paying_aga
     assert_eq!(submitted(&events), []);
     let failed = &outcomes(&events)[&shot.video];
     assert!(
-        matches!(failed, NodeOutcome::Failed { reason } if reason.contains("cached result")),
+        matches!(failed, NodeOutcome::Failed { reason, .. } if reason.contains("cached result")),
         "{failed:?}"
     );
 }

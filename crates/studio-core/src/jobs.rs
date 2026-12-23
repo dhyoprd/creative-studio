@@ -5,12 +5,16 @@
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::media::MediaWriter;
+use crate::exec::{MediaRef, Value};
+use crate::media::{MediaReader, MediaWriter};
 use crate::model::{EditRate, Format};
+use crate::preview::PreviewSink;
 use crate::time::Rational;
 
 /// One serde variant per Capability. Adding a Capability adds a variant.
@@ -31,6 +35,16 @@ pub enum JobRequest {
     },
 }
 
+impl JobRequest {
+    /// The media this request works from, by reference. The Job layer puts
+    /// each in the Job's [`JobWorkspace`] as a [`JobInput`].
+    pub fn inputs(&self) -> Vec<&MediaRef> {
+        match self {
+            JobRequest::TextToVideo { .. } => Vec::new(),
+        }
+    }
+}
+
 /// A Job's id, as the Provider that runs it assigned it.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
@@ -44,16 +58,165 @@ impl fmt::Display for JobId {
     }
 }
 
+/// What a Provider answers a submission with, and all it needs to poll or
+/// cancel the Job later, even in another engine session. It is plain data to
+/// be stored, so it never holds a Provider Key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobHandle {
+    /// The Job's id, which clients see.
+    pub id: JobId,
+    /// What else the Provider needs to find the Job again. Only the Provider
+    /// that made it reads it.
+    state: serde_json::Value,
+}
+
+impl JobHandle {
+    /// The handle of the Job `id`, with the Provider's own `state`: plain
+    /// data, such as the URLs to poll. Panics if it can't be written as JSON.
+    pub fn new(id: JobId, state: impl Serialize) -> JobHandle {
+        JobHandle {
+            id,
+            state: serde_json::to_value(state).expect("a handle's state is plain data"),
+        }
+    }
+
+    /// The Provider's `state`, if it is a `T`.
+    pub fn state<T: DeserializeOwned>(&self) -> Option<T> {
+        T::deserialize(&self.state).ok()
+    }
+}
+
+/// What a Job is doing. Not every Job goes through every phase, and only
+/// [`JobPhase::Saving`] has a fixed place: it is the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JobPhase {
+    /// Waiting for one of the Jobs its Provider runs at once to finish.
+    WaitingForSlot,
+    /// Waiting for this machine's GPU.
+    WaitingForDevice,
+    /// Downloading the Model's weights.
+    DownloadingWeights,
+    /// Sending its inputs to the Provider.
+    Uploading,
+    /// In the Provider's own queue.
+    Queued,
+    /// The Model is at work.
+    Running,
+    /// Fetching or writing its outputs.
+    Saving,
+}
+
+/// What a Job's failure says about where else, or whether at all, the same
+/// request could work. A failure that fits none of these has no kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    /// The Endpoint is down, gone or can't be reached.
+    Unavailable,
+    /// The Provider has too much to do and said "not now".
+    Overloaded,
+    /// The Provider won't make this content.
+    RefusedContent,
+    /// The request, or one of its inputs, isn't one the Endpoint takes.
+    InvalidRequest,
+    /// The Provider Key is missing or was rejected.
+    BadKey,
+    /// The Provider account can't pay for the Job.
+    NoCredit,
+    /// The Job finished, but the Provider no longer has its output.
+    Expired,
+    /// The Model doesn't fit in the device's memory.
+    OutOfMemory,
+}
+
+impl FailureKind {
+    /// Every kind.
+    pub const ALL: [FailureKind; 8] = [
+        FailureKind::Unavailable,
+        FailureKind::Overloaded,
+        FailureKind::RefusedContent,
+        FailureKind::InvalidRequest,
+        FailureKind::BadKey,
+        FailureKind::NoCredit,
+        FailureKind::Expired,
+        FailureKind::OutOfMemory,
+    ];
+}
+
+impl fmt::Display for FailureKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            FailureKind::Unavailable => "the Endpoint is unavailable",
+            FailureKind::Overloaded => "the Provider is overloaded",
+            FailureKind::RefusedContent => "the Provider refused the content",
+            FailureKind::InvalidRequest => "the request is invalid",
+            FailureKind::BadKey => "the Provider Key was not accepted",
+            FailureKind::NoCredit => "the Provider account has no credit",
+            FailureKind::Expired => "the output has expired",
+            FailureKind::OutOfMemory => "the device ran out of memory",
+        })
+    }
+}
+
+/// Why a Job has no result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobFailure {
+    /// What went wrong, for the engine to act on. `None` if no kind fits.
+    pub kind: Option<FailureKind>,
+    /// What the Provider said, for people to read. It never holds a key.
+    pub reason: String,
+}
+
+impl JobFailure {
+    /// A failure of `kind`, for `reason`.
+    pub fn new(kind: FailureKind, reason: impl Into<String>) -> JobFailure {
+        JobFailure {
+            kind: Some(kind),
+            reason: reason.into(),
+        }
+    }
+
+    /// A failure no [`FailureKind`] fits, for `reason`.
+    pub fn other(reason: impl Into<String>) -> JobFailure {
+        JobFailure {
+            kind: None,
+            reason: reason.into(),
+        }
+    }
+}
+
+impl fmt::Display for JobFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(kind) = self.kind {
+            write!(f, "{kind}: ")?;
+        }
+        f.write_str(&self.reason)
+    }
+}
+
+/// One thing a Job made.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JobOutput {
+    /// Media: a file in the Job's [`JobWorkspace`], for the Job layer to
+    /// ingest byte-exact as an Asset (ADR-0015).
+    File(PathBuf),
+    /// What an analysis found, by value. Never [`Value::Media`]: media is a
+    /// file.
+    Value(Value),
+}
+
 /// Where a Job is at, as its Provider reports it on a poll.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JobStatus {
     /// Still running, `progress` of the way through, from 0 to 1.
     Running { progress: f32 },
-    /// Finished. Its outputs are files in the Job's [`JobWorkspace`], for the
-    /// Job layer to ingest byte-exact as Assets (ADR-0015).
-    Succeeded { outputs: Vec<PathBuf> },
-    /// Finished without a result, for `reason`.
-    Failed { reason: String },
+    /// Finished, with these outputs in the order its Capability gives them.
+    Succeeded { outputs: Vec<JobOutput> },
+    /// Finished without a result.
+    Failed(JobFailure),
+    /// Stopped before it had a result, because it was cancelled.
+    Cancelled,
 }
 
 impl JobStatus {
@@ -64,20 +227,84 @@ impl JobStatus {
     }
 }
 
-/// What the Job layer gives a Provider for one Job: a folder of its own to
-/// put the Job's output files in, and the writer to encode media with.
+/// What came of asking a Provider to cancel a Job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelOutcome {
+    /// The Provider confirmed it: polls now report [`JobStatus::Cancelled`].
+    Honoured,
+    /// It did not confirm it: it can't cancel, was too late, or only took
+    /// note. The Job may still finish and be billed, and polls say how it
+    /// ends.
+    NotHonoured,
+}
+
+/// Whether anybody still wants a Job. Its clones all share one signal, which
+/// is set once and for good.
+#[derive(Debug, Clone, Default)]
+pub struct CancelSignal(Arc<AtomicBool>);
+
+impl CancelSignal {
+    /// Says that nobody wants the Job any more.
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether nobody wants the Job any more.
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Where a Job says which phase it is in.
+pub trait PhaseSink: Send + Sync {
+    /// The Job is in `phase` from now on. Entering the same one again says
+    /// nothing new.
+    fn enter(&self, phase: JobPhase);
+}
+
+/// Media a Job works from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobInput {
+    /// What it is, as the request names it: its content hash and its spec.
+    pub media: MediaRef,
+    /// Its bytes, to read and never to write: often the project's own copy.
+    /// The name says nothing of the format, which the spec gives.
+    pub file: PathBuf,
+}
+
+/// What the Job layer gives a Provider for one Job: the media it works
+/// from, a folder of its own to put output files in, and the engine's
+/// services an adapter may use.
 #[derive(Clone)]
 pub struct JobWorkspace {
     /// An existing folder that only this Job writes to.
     pub dir: PathBuf,
-    /// `studio-media`'s writer, from [`Services`](crate::Services).
+    /// The media the request refers to, as [`JobRequest::inputs`] lists it.
+    pub inputs: Vec<JobInput>,
+    /// `studio-media`'s reader, to decode an input with.
+    pub media_reader: Arc<dyn MediaReader>,
+    /// `studio-media`'s writer, to encode an output with.
     pub media_writer: Arc<dyn MediaWriter>,
+    /// Where the Job shows Frames of work in progress. Each one pushed is
+    /// announced as its Node's Preview.
+    pub previews: Arc<dyn PreviewSink>,
+    /// Where the Job says which phase it is in, from its submission on.
+    pub phases: Arc<dyn PhaseSink>,
+    /// Set once nobody wants the Job any more. A submission still under way
+    /// stops with [`ProviderError::Cancelled`], and a Job this process runs
+    /// stops at its next step. One that runs elsewhere needs
+    /// [`Provider::cancel`].
+    ///
+    /// [`Provider::cancel`]: crate::Provider::cancel
+    /// [`ProviderError::Cancelled`]: crate::ProviderError::Cancelled
+    pub cancel: CancelSignal,
 }
 
 impl fmt::Debug for JobWorkspace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JobWorkspace")
             .field("dir", &self.dir)
+            .field("inputs", &self.inputs)
             .finish_non_exhaustive()
     }
 }
@@ -110,5 +337,17 @@ mod tests {
             })
         );
         assert_eq!(serde_json::from_value::<JobRequest>(json).unwrap(), request);
+    }
+
+    #[test]
+    fn a_stored_handle_gives_its_provider_the_same_state_back() {
+        let handle = JobHandle::new(JobId("job-1".into()), ("queue/7", 3_u32));
+
+        let stored = serde_json::to_string(&handle).unwrap();
+        let read: JobHandle = serde_json::from_str(&stored).unwrap();
+
+        assert_eq!(read, handle);
+        assert_eq!(read.state(), Some(("queue/7".to_owned(), 3_u32)));
+        assert_eq!(read.state::<u32>(), None, "another Provider's state");
     }
 }

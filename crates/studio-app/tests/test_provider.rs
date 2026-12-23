@@ -7,14 +7,16 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::jobs::{Workspace, decode, outputs, run};
+use common::jobs::{Workspace, decode, finish, outputs, run};
 use studio_core::{
-    EditRate, Format, JobRequest, JobStatus, MediaWriter, PixelFormat, Provider, Rational,
-    VideoCodec, VideoEncoding,
+    CancelOutcome, EditRate, Format, JobOutput, JobPhase, JobRequest, JobStatus, MediaWriter,
+    PixelFormat, Provider, ProviderError, Rational, Value, VideoCodec, VideoEncoding,
 };
 use studio_media::Writer;
 use studio_ml::TestProviderConfig;
-use studio_ml::test_provider::{Frames, Stamp, TestProvider, read_stamp};
+use studio_ml::test_provider::{
+    ANALYSE_MARKER, Frames, LOSE_ANSWER_MARKER, PREVIEW_MARKER, Stamp, TestProvider, read_stamp,
+};
 
 fn request(width: u32, height: u32, seed: u64) -> JobRequest {
     JobRequest::TextToVideo {
@@ -26,10 +28,22 @@ fn request(width: u32, height: u32, seed: u64) -> JobRequest {
     }
 }
 
+/// A small request whose prompt holds `marker`.
+fn scripted(marker: &str) -> JobRequest {
+    JobRequest::TextToVideo {
+        prompt: format!("A lighthouse {marker}"),
+        duration: Rational::new(1, 2).unwrap(),
+        frame_size: Format::new(128, 96).unwrap(),
+        rate: EditRate::new(24, 1).unwrap(),
+        seed: 7,
+    }
+}
+
 fn provider(latency: Duration, progress_steps: u32) -> TestProvider {
     TestProvider::new(TestProviderConfig {
         latency,
         progress_steps,
+        forgetful: false,
     })
 }
 
@@ -83,6 +97,92 @@ async fn a_job_takes_the_configured_latency() {
         started.elapsed() >= Duration::from_millis(299),
         "{:?}",
         started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn it_is_queued_then_running_then_saving_and_uploads_only_inputs() {
+    let provider = provider(Duration::ZERO, 2);
+    let endpoint = provider.endpoints().remove(0);
+    let without = Workspace::new();
+    let still = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../studio-media/tests/fixtures/quadrants.png"
+    );
+    let with = Workspace::with_inputs(&[still.as_ref()]);
+
+    for workspace in [&without, &with] {
+        run(&provider, &endpoint, &request(128, 96, 7), workspace).await;
+    }
+
+    let mut phases = vec![
+        JobPhase::Queued,
+        JobPhase::Running,
+        JobPhase::Running,
+        JobPhase::Saving,
+    ];
+    assert_eq!(without.reported.phases(), phases);
+    phases.insert(0, JobPhase::Uploading);
+    assert_eq!(with.reported.phases(), phases);
+}
+
+#[tokio::test]
+async fn it_honours_a_cancel_without_waiting_out_its_latency() {
+    let provider = provider(Duration::from_secs(60), 0);
+    let endpoint = provider.endpoints().remove(0);
+    let (one, other) = (Workspace::new(), Workspace::new());
+    let request = request(128, 96, 7);
+    let started = Instant::now();
+
+    let job = provider.submit(&endpoint, &request, &one.workspace).await;
+    let job = job.unwrap();
+    let (cancelled, statuses) = tokio::join!(provider.cancel(&job), finish(&provider, &job, &one));
+    assert_eq!(cancelled, Ok(CancelOutcome::Honoured));
+    assert_eq!(statuses, [JobStatus::Cancelled]);
+
+    // As a Job this process runs, it also stops when its workspace says so.
+    let job = provider.submit(&endpoint, &request, &other.workspace).await;
+    let job = job.unwrap();
+    other.workspace.cancel.cancel();
+    assert_eq!(
+        finish(&provider, &job, &other).await,
+        [JobStatus::Cancelled]
+    );
+
+    assert!(one.is_empty() && other.is_empty());
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[tokio::test]
+async fn markers_script_a_preview_an_analysis_and_a_lost_answer() {
+    let provider = provider(Duration::ZERO, 0);
+    let endpoint = provider.endpoints().remove(0);
+    let workspace = Workspace::new();
+
+    let previewed = scripted(PREVIEW_MARKER);
+    run(&provider, &endpoint, &previewed, &workspace).await;
+    assert!(workspace.reported.previews() == [Frames::new(&previewed).unwrap().frame(0)]);
+
+    let analysed = run(&provider, &endpoint, &scripted(ANALYSE_MARKER), &workspace).await;
+    let Some(JobStatus::Succeeded { outputs }) = analysed.last() else {
+        panic!("expected success, got {analysed:?}");
+    };
+    assert!(matches!(outputs[0], JobOutput::File(_)));
+    assert_eq!(
+        outputs[1..],
+        [JobOutput::Value(Value::Text("12 frames".to_owned()))]
+    );
+
+    let lost = provider
+        .submit(
+            &endpoint,
+            &scripted(LOSE_ANSWER_MARKER),
+            &workspace.workspace,
+        )
+        .await;
+    assert!(
+        matches!(&lost, Err(error @ ProviderError::Unanswered { .. }) if error.kind().is_none()),
+        "{lost:?}"
     );
 }
 

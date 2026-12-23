@@ -515,7 +515,7 @@ impl<'a> Walk<'a> {
         let outcomes = outcomes(&events);
         assert_eq!(outcomes[&self.prompt], NodeOutcome::Executed);
         assert!(
-            matches!(&outcomes[&self.video], NodeOutcome::Failed { reason } if reason.contains(FAIL_MARKER)),
+            matches!(&outcomes[&self.video], NodeOutcome::Failed { reason, .. } if reason.contains(FAIL_MARKER)),
             "{outcomes:?}"
         );
         assert_eq!(outcomes[&self.tint], NodeOutcome::Skipped);

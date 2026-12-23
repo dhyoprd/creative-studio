@@ -15,7 +15,7 @@ use crate::error::Error;
 use crate::export::{ExportCodec, ExportId, ExportRecord};
 use crate::frames::DEFAULT_JPEG_QUALITY;
 use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
-use crate::jobs::JobId;
+use crate::jobs::{FailureKind, JobId, JobPhase};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
 use crate::playback::{PlaybackSource, PlaybackStopReason};
@@ -619,12 +619,16 @@ pub enum Event {
         endpoint: EndpointId,
         job: JobId,
     },
-    /// A Node is `progress` of the way through, from 0 to 1.
+    /// A Node is `progress` of the way through, from 0 to 1. `phase` is what
+    /// its Job is doing, if its Provider has said so. Some phases come before
+    /// the Job is submitted.
     NodeProgress {
         project: ProjectId,
         run: RunId,
         node: NodeId,
         progress: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        phase: Option<JobPhase>,
     },
     /// A Node is done, one way or another.
     NodeFinished {
@@ -633,7 +637,7 @@ pub enum Event {
         node: NodeId,
         outcome: NodeOutcome,
     },
-    /// A Node previewed the first Frame it made (ADR-0018). `stream` names
+    /// A Node previewed a Frame it made (ADR-0018). `stream` names
     /// where the engine that owns the pixels shows them; the event carries
     /// none (ADR-0011).
     Preview {
@@ -733,8 +737,13 @@ pub enum NodeOutcome {
     MemoryHit,
     /// Its outputs were already in the per-user disk cache, so it didn't run.
     DiskHit,
-    /// Its executor failed for `reason`.
-    Failed { reason: String },
+    /// Its executor failed for `reason`. `failure` is what went wrong with
+    /// its Job, if that is why and a kind fits.
+    Failed {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failure: Option<FailureKind>,
+    },
     /// A Node it depends on failed, so it never ran.
     Skipped,
 }
@@ -745,8 +754,13 @@ pub enum NodeOutcome {
 pub enum RunOutcome {
     /// Every Node executed or hit the cache.
     Succeeded,
-    /// Something failed, for `reason`; the Run yielded no Take.
-    Failed { reason: String },
+    /// Something failed, for `reason`; the Run yielded no Take. `failure` is
+    /// that of the first Node that failed.
+    Failed {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failure: Option<FailureKind>,
+    },
     /// The Run was cancelled; it yielded no Take.
     Cancelled,
 }

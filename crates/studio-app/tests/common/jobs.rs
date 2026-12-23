@@ -1,14 +1,15 @@
-//! Driving a Provider's Jobs directly, as core's Job layer will: a
-//! workspace per Job with the real `studio-media` writer, polled until the
-//! Job is terminal.
+//! Driving a Provider's Jobs directly, as core's Job layer does: a
+//! workspace per Job with the real `studio-media` reader and writer, polled
+//! until the Job is terminal.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use studio_core::{
-    EndpointDescriptor, Frame, FrameRequest, JobId, JobRequest, JobStatus, JobWorkspace,
-    MediaError, MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, Provider,
-    VideoEncoding,
+    BlobHash, CancelSignal, EndpointDescriptor, Frame, FrameRequest, FrameStreamId, JobFailure,
+    JobHandle, JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, MediaError,
+    MediaReader, MediaRef, MediaSink, MediaSpec, MediaWriter, PhaseSink, PixelFormat, PreviewSink,
+    Provider, ProviderError, VideoEncoding,
 };
 use studio_media::{Decoding, Reader, Writer};
 use tempfile::TempDir;
@@ -36,30 +37,96 @@ impl MediaWriter for RecordingWriter {
     }
 }
 
-/// A Job's own folder and writer, kept for as long as the test needs them.
+/// What a Job said of itself: the phases it entered, and the Frames it
+/// showed.
+#[derive(Default)]
+pub struct Reported {
+    phases: Mutex<Vec<JobPhase>>,
+    previews: Mutex<Vec<Frame>>,
+}
+
+impl Reported {
+    pub fn phases(&self) -> Vec<JobPhase> {
+        self.phases.lock().unwrap().clone()
+    }
+
+    pub fn previews(&self) -> Vec<Frame> {
+        self.previews.lock().unwrap().clone()
+    }
+}
+
+impl PhaseSink for Reported {
+    fn enter(&self, phase: JobPhase) {
+        self.phases.lock().unwrap().push(phase);
+    }
+}
+
+impl PreviewSink for Reported {
+    fn open_stream(&self) -> FrameStreamId {
+        FrameStreamId(1)
+    }
+
+    fn push(&self, _: FrameStreamId, frame: &Frame) {
+        self.previews.lock().unwrap().push(frame.clone());
+    }
+}
+
+/// A Job's own folder, its writer and what it reports, kept for as long as
+/// the test needs them.
 pub struct Workspace {
     _dir: TempDir,
     pub writer: Arc<RecordingWriter>,
+    pub reported: Arc<Reported>,
     pub workspace: JobWorkspace,
 }
 
 impl Workspace {
     pub fn new() -> Workspace {
+        Workspace::with_inputs(&[])
+    }
+
+    /// A workspace for a Job that works from the media `files`.
+    pub fn with_inputs(files: &[&Path]) -> Workspace {
         let dir = tempfile::tempdir().expect("temporary Job folder");
         let writer = Arc::new(RecordingWriter::default());
+        let reported = Arc::new(Reported::default());
         let workspace = JobWorkspace {
             dir: dir.path().to_owned(),
+            inputs: files.iter().map(|file| input(file)).collect(),
+            media_reader: Arc::new(Reader::new(Decoding::Software)),
             media_writer: writer.clone(),
+            previews: reported.clone(),
+            phases: reported.clone(),
+            cancel: CancelSignal::default(),
         };
         Workspace {
             _dir: dir,
             writer,
+            reported,
             workspace,
         }
     }
 
     pub fn dir(&self) -> &Path {
         &self.workspace.dir
+    }
+
+    /// Whether the Job left nothing in its folder.
+    pub fn is_empty(&self) -> bool {
+        std::fs::read_dir(self.dir()).unwrap().next().is_none()
+    }
+}
+
+/// `file` as a Job's input.
+fn input(file: &Path) -> JobInput {
+    JobInput {
+        media: MediaRef {
+            blob: BlobHash::of(&std::fs::read(file).expect("read the input")),
+            spec: Reader::new(Decoding::Software)
+                .probe(file)
+                .expect("probe the input"),
+        },
+        file: file.to_owned(),
     }
 }
 
@@ -76,33 +143,70 @@ pub async fn run(
         .1
 }
 
-/// [`run`], also returning the Job's id.
+/// [`run`], also returning the Job's handle.
 pub async fn submit_and_finish(
     provider: &dyn Provider,
     endpoint: &EndpointDescriptor,
     request: &JobRequest,
     workspace: &Workspace,
-) -> (JobId, Vec<JobStatus>) {
+) -> (JobHandle, Vec<JobStatus>) {
     let job = provider
         .submit(endpoint, request, &workspace.workspace)
         .await
         .expect("submit");
+    let statuses = finish(provider, &job, workspace).await;
+    (job, statuses)
+}
+
+/// Polls `job` until it is terminal. Returns every status in order.
+pub async fn finish(
+    provider: &dyn Provider,
+    job: &JobHandle,
+    workspace: &Workspace,
+) -> Vec<JobStatus> {
     let mut statuses = Vec::new();
     for _ in 0..10_000 {
-        let status = provider.poll(&job).await.expect("poll");
+        let status = provider.poll(job, &workspace.workspace).await;
+        let status = status.expect("poll");
         let terminal = status.is_terminal();
         statuses.push(status);
         if terminal {
-            return (job, statuses);
+            return statuses;
         }
     }
     panic!("the Job never finished: {statuses:?}");
 }
 
-/// The outputs of a Job that must have succeeded.
+/// Why `request` fails, whether at its submission or as a Job.
+pub async fn failure(
+    provider: &dyn Provider,
+    endpoint: &EndpointDescriptor,
+    request: &JobRequest,
+    workspace: &Workspace,
+) -> JobFailure {
+    let submitted = provider
+        .submit(endpoint, request, &workspace.workspace)
+        .await;
+    match submitted {
+        Err(ProviderError::Failed(failure)) => failure,
+        Err(other) => panic!("expected a failure, got {other:?}"),
+        Ok(job) => match finish(provider, &job, workspace).await.pop() {
+            Some(JobStatus::Failed(failure)) => failure,
+            other => panic!("expected a failure, got {other:?}"),
+        },
+    }
+}
+
+/// The output files of a Job that must have succeeded.
 pub fn outputs(statuses: &[JobStatus]) -> Vec<PathBuf> {
     match statuses.last() {
-        Some(JobStatus::Succeeded { outputs }) => outputs.clone(),
+        Some(JobStatus::Succeeded { outputs }) => outputs
+            .iter()
+            .filter_map(|output| match output {
+                JobOutput::File(file) => Some(file.clone()),
+                JobOutput::Value(_) => None,
+            })
+            .collect(),
         other => panic!("expected success, got {other:?}"),
     }
 }
