@@ -76,6 +76,17 @@ pub struct EndpointDescriptor {
     pub quality: f32,
 }
 
+/// What the output of a Model may be used for, by the Model's own licence
+/// (ADR-0023).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputRights {
+    /// Anything, paid work included.
+    Commercial,
+    /// Nothing that earns money.
+    NonCommercial,
+}
+
 impl EndpointDescriptor {
     /// Whether this Endpoint fulfils `capability`.
     pub fn offers(&self, capability: Capability) -> bool {

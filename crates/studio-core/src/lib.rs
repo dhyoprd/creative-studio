@@ -21,6 +21,7 @@ mod jobs;
 mod map_frames;
 mod media;
 mod model;
+mod models;
 mod node_types;
 mod playback;
 mod playbacks;
@@ -38,6 +39,7 @@ mod take;
 mod tensor;
 mod time;
 mod timeline;
+mod weights;
 mod writer;
 
 pub use asset::{Asset, AssetId};
@@ -80,8 +82,8 @@ pub use playback::{
 };
 pub use preview::{FrameStreamId, PreviewSink};
 pub use providers::{
-    Capability, EndpointDescriptor, EndpointId, KeyedProvider, ModelId, Provider, ProviderError,
-    ProviderFuture, ProviderId, ProviderRegistry,
+    Capability, EndpointDescriptor, EndpointId, KeyedProvider, ModelId, OutputRights, Provider,
+    ProviderError, ProviderFuture, ProviderId, ProviderRegistry,
 };
 pub use routing::{RoutingError, RoutingPolicy, route};
 pub use run::{NodeHarness, RunId, Workers};
@@ -95,3 +97,7 @@ pub use take::{Take, TakeId, TakeOutput};
 pub use tensor::{DType, Device, HostStager, StageError, SyncToken, TensorHandle};
 pub use time::{Rational, TimeRange};
 pub use timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind};
+pub use weights::{
+    ConvertedFrom, Licence, ModelState, ModelStatus, WeightError, WeightFailure, WeightFile,
+    WeightFormat, WeightHash, WeightManifest, WeightProgress, WeightStore, WeightWatch,
+};

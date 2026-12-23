@@ -16,6 +16,7 @@ use crate::frame_subscriptions::FrameSubscriptions;
 use crate::frames::{FrameOptions, FrameSubscription};
 use crate::graph::{Connection, NodeId};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
+use crate::models::Models;
 use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
 use crate::playbacks::Playbacks;
 use crate::preview::FrameStreamId;
@@ -54,6 +55,7 @@ struct Inner {
     /// The frame subscriptions in progress, which end with their playback.
     frames: Arc<FrameSubscriptions>,
     provider_keys: ProviderKeys,
+    models: Models,
 }
 
 struct OpenBundle {
@@ -75,6 +77,7 @@ impl Engine {
             services.key_checker.clone(),
             engine_events.clone(),
         );
+        let models = Models::new(services.weights.clone(), engine_events.clone());
         Engine {
             inner: Arc::new(Inner {
                 services,
@@ -88,6 +91,7 @@ impl Engine {
                 playbacks,
                 frames,
                 provider_keys,
+                models,
             }),
         }
     }
@@ -503,6 +507,34 @@ impl Engine {
                 let status = self.inner.provider_keys.check(&provider, runner.jobs())?;
                 Ok(Reply::ProviderUpdated { status })
             }
+            Command::ListModels => {
+                expects_no_revision(expect, "list_models")?;
+                let models = self.inner.models.list();
+                Ok(Reply::Models { models })
+            }
+            Command::DownloadModel {
+                endpoint,
+                accept_licences,
+            } => {
+                expects_no_revision(expect, "download_model")?;
+                let status = self.inner.models.download(&endpoint, accept_licences)?;
+                Ok(Reply::ModelUpdated { status })
+            }
+            Command::CancelModelDownload { endpoint } => {
+                expects_no_revision(expect, "cancel_model_download")?;
+                self.inner.models.cancel_download(&endpoint)?;
+                Ok(Reply::ModelDownloadCancelRequested { endpoint })
+            }
+            Command::VerifyModel { endpoint } => {
+                expects_no_revision(expect, "verify_model")?;
+                let status = self.inner.models.verify(&endpoint)?;
+                Ok(Reply::ModelUpdated { status })
+            }
+            Command::DeleteModel { endpoint } => {
+                expects_no_revision(expect, "delete_model")?;
+                let status = self.inner.models.delete(&endpoint)?;
+                Ok(Reply::ModelUpdated { status })
+            }
         }
     }
 
@@ -747,8 +779,10 @@ impl Engine {
             .ok_or(Error::ProjectNotOpen { project })
     }
 
-    /// Closes every open project, applying the requests already sent to each.
+    /// Closes every open project, applying the requests already sent to each,
+    /// and stops the downloads of weights, which keep what they have.
     pub fn shutdown(&self) {
+        self.inner.models.stop();
         let _session = lock(&self.inner.session);
         self.inner.close_all();
     }

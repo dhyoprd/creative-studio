@@ -16,6 +16,7 @@ use crate::preview::{FrameStreamId, PreviewSink};
 use crate::providers::{ProviderFuture, ProviderId, ProviderRegistry};
 use crate::run::Workers;
 use crate::secrets::{KeyCheck, KeyChecker, KeySource, ProviderKey, SecretError, SecretStore};
+use crate::weights::{ModelStatus, WeightError, WeightManifest, WeightStore, WeightWatch};
 
 /// The engine's injected dependencies, built only by `studio-app`, whose
 /// binary and test composition root share one builder. Later M1 tickets add
@@ -45,14 +46,17 @@ pub struct Services {
     pub secrets: Arc<dyn SecretStore>,
     /// Asks Providers whether they accept the user's keys: `studio-ml`'s.
     pub key_checker: Arc<dyn KeyChecker>,
+    /// Downloads and keeps the weights of local Models: `studio-ml`'s
+    /// (ADR-0023).
+    pub weights: Arc<dyn WeightStore>,
     /// How many threads execute Nodes, and wait on Jobs, in Runs.
     pub workers: Workers,
 }
 
 impl Services {
     /// Services with no Node types, no Providers, a reader and writer that
-    /// support no media, a host that renders nothing and a store that keeps
-    /// no key, for tests of the engine's own rules.
+    /// support no media, a host that renders nothing, a store that keeps no
+    /// key and no local Model, for tests of the engine's own rules.
     pub fn bare(cache_dir: PathBuf) -> Services {
         Services {
             cache_dir,
@@ -65,6 +69,7 @@ impl Services {
             frame_streams: Arc::new(NoFrames),
             secrets: Arc::new(NoSecrets),
             key_checker: Arc::new(NoSecrets),
+            weights: Arc::new(NoWeights),
             workers: Workers::default(),
         }
     }
@@ -180,5 +185,51 @@ impl KeyChecker for NoSecrets {
         _: &'a ProviderId,
     ) -> ProviderFuture<'a, Result<Option<KeyCheck>, SecretError>> {
         Box::pin(async { Self::unavailable() })
+    }
+}
+
+/// The weight store of [`Services::bare`]: its catalog is empty, so nobody
+/// has a manifest to ask it about.
+struct NoWeights;
+
+impl NoWeights {
+    fn not_downloaded(manifest: &WeightManifest) -> Result<(), WeightError> {
+        Err(WeightError::NotDownloaded {
+            endpoint: manifest.endpoint.clone(),
+        })
+    }
+}
+
+impl WeightStore for NoWeights {
+    fn manifests(&self) -> &[WeightManifest] {
+        &[]
+    }
+
+    fn status(&self, manifest: &WeightManifest) -> ModelStatus {
+        unreachable!("no catalog lists {}", manifest.endpoint)
+    }
+
+    fn accept_licences(&self, manifest: &WeightManifest) -> Result<(), WeightError> {
+        Self::not_downloaded(manifest)
+    }
+
+    fn download(
+        &self,
+        manifest: &WeightManifest,
+        _: &mut WeightWatch<'_>,
+    ) -> Result<(), WeightError> {
+        Self::not_downloaded(manifest)
+    }
+
+    fn verify(
+        &self,
+        manifest: &WeightManifest,
+        _: &mut WeightWatch<'_>,
+    ) -> Result<(), WeightError> {
+        Self::not_downloaded(manifest)
+    }
+
+    fn delete(&self, manifest: &WeightManifest) -> Result<(), WeightError> {
+        Self::not_downloaded(manifest)
     }
 }

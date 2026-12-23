@@ -739,6 +739,22 @@
         }
       ]
     },
+    "ConvertedFrom": {
+      "description": "What a file the project converted itself was made from.",
+      "properties": {
+        "sha256": {
+          "$ref": "#/$defs/WeightHash"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "sha256"
+      ],
+      "type": "object"
+    },
     "CostClass": {
       "description": "Where a Node's outputs are cached (ADR-0006).",
       "oneOf": [
@@ -947,6 +963,23 @@
             },
             "status": {
               "$ref": "#/$defs/ProviderStatus"
+            }
+          },
+          "required": [
+            "event",
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A local Model's weights are being downloaded or verified, or that ended\none way or another, or they were deleted. Progress comes a few times a\nsecond at most.",
+          "properties": {
+            "event": {
+              "const": "model_updated",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/ModelStatus"
             }
           },
           "required": [
@@ -1673,6 +1706,136 @@
           "required": [
             "error",
             "provider"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The catalog has no local Endpoint with this id.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "error": {
+              "const": "model_not_found",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "endpoint"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Model's weights come under licences that the user must accept\nfirst. Nothing was downloaded.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "error": {
+              "const": "licence_not_accepted",
+              "type": "string"
+            },
+            "licences": {
+              "items": {
+                "$ref": "#/$defs/Licence"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "error",
+            "endpoint",
+            "licences"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Model's weights, or some of them, aren't on this machine.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "error": {
+              "const": "model_not_downloaded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "endpoint"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Something on this machine, such as a Job, is using the Model's files.\nNothing was changed.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "error": {
+              "const": "model_in_use",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "endpoint"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Model is being downloaded or verified. Nothing was changed.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "error": {
+              "const": "model_busy",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "endpoint"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "This engine isn't downloading the Model: it is done, or never began.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "error": {
+              "const": "model_download_not_running",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "endpoint"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Model's weights could not be downloaded, verified or deleted.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "error": {
+              "const": "weights_failed",
+              "type": "string"
+            },
+            "failure": {
+              "$ref": "#/$defs/WeightFailure"
+            }
+          },
+          "required": [
+            "error",
+            "endpoint",
+            "failure"
           ],
           "type": "object"
         },
@@ -2634,6 +2797,34 @@
         }
       ]
     },
+    "Licence": {
+      "description": "The licence a weight file comes under.",
+      "properties": {
+        "id": {
+          "description": "Its SPDX id, or one of our own for a licence that has none.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name, to show.",
+          "type": "string"
+        },
+        "permissive": {
+          "description": "Whether anyone may use the file for anything. If not, the user must\naccept the licence before the file is downloaded.",
+          "type": "boolean"
+        },
+        "url": {
+          "description": "Where to read it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "url",
+        "permissive"
+      ],
+      "type": "object"
+    },
     "MediaRef": {
       "description": "Media by reference (ADR-0015): bytes kept as a blob of the project's\nbundle, and what a probe of them found.",
       "properties": {
@@ -2697,6 +2888,133 @@
     "ModelId": {
       "description": "A Model's id, such as `wan-2.2`.",
       "type": "string"
+    },
+    "ModelState": {
+      "description": "Where a local Model's weights are at.",
+      "oneOf": [
+        {
+          "description": "Some of the files are missing. Part of them may be there already, as\n`disk_use` says; a download carries on from that.",
+          "properties": {
+            "status": {
+              "const": "not_downloaded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "This engine, or another one on this machine, is downloading them, and\nhas `received` of `total` bytes.",
+          "properties": {
+            "received": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "const": "downloading",
+              "type": "string"
+            },
+            "total": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "status",
+            "received",
+            "total"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "This engine is comparing the files with their hashes, and has read\n`checked` of `total` bytes.",
+          "properties": {
+            "checked": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "const": "verifying",
+              "type": "string"
+            },
+            "total": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "status",
+            "checked",
+            "total"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Every file is there.",
+          "properties": {
+            "status": {
+              "const": "downloaded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ModelStatus": {
+      "description": "A local Model's weights as clients see them: one build of a Model, which\nis one Endpoint.",
+      "properties": {
+        "disk_use": {
+          "description": "The bytes its files take on this disk now, unfinished ones included.\nA file it shares with another Model counts for both.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "in_use": {
+          "description": "Whether something on this machine is using a file that deleting the\nModel would remove, so that it can't be deleted now.",
+          "type": "boolean"
+        },
+        "last_failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WeightFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the last download or verification since the engine started failed.\nIt goes when the next one starts, or when the Model is deleted."
+        },
+        "licences_to_accept": {
+          "description": "The licences the user must accept before it can be downloaded.",
+          "items": {
+            "$ref": "#/$defs/Licence"
+          },
+          "type": "array"
+        },
+        "manifest": {
+          "$ref": "#/$defs/WeightManifest"
+        },
+        "state": {
+          "$ref": "#/$defs/ModelState"
+        }
+      },
+      "required": [
+        "manifest",
+        "state",
+        "disk_use",
+        "in_use"
+      ],
+      "type": "object"
     },
     "Mutation": {
       "description": "The project mutation behind a `changed` event, named as its command's method.",
@@ -3049,6 +3367,21 @@
         "bundle"
       ],
       "type": "object"
+    },
+    "OutputRights": {
+      "description": "What the output of a Model may be used for, by the Model's own licence\n(ADR-0023).",
+      "oneOf": [
+        {
+          "const": "commercial",
+          "description": "Anything, paid work included.",
+          "type": "string"
+        },
+        {
+          "const": "non_commercial",
+          "description": "Nothing that earns money.",
+          "type": "string"
+        }
+      ]
     },
     "ParamKind": {
       "description": "The type of a [`ParamValue`].",
@@ -4021,6 +4354,60 @@
           "required": [
             "reply",
             "status"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Every local Model, in the catalog's order.",
+          "properties": {
+            "models": {
+              "items": {
+                "$ref": "#/$defs/ModelStatus"
+              },
+              "type": "array"
+            },
+            "reply": {
+              "const": "models",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "models"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Model's download or verification is under way, or it was deleted.\nThis is how it stands now.",
+          "properties": {
+            "reply": {
+              "const": "model_updated",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/ModelStatus"
+            }
+          },
+          "required": [
+            "reply",
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The download will stop, unless it is just done. A `model_updated`\nengine event follows either way.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "reply": {
+              "const": "model_download_cancel_requested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "endpoint"
           ],
           "type": "object"
         }
@@ -5785,6 +6172,124 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "description": "Lists every local Model: its files with their source, size, licence\nand output rights, where they are at, and the disk they use.",
+          "properties": {
+            "method": {
+              "const": "list_models",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Starts downloading a Model's weights, carrying on from what an earlier\ndownload left. It is refused if they don't fit on the disk, or if a\nlicence that needs it hasn't been accepted. It replies once the\ndownload is under way; progress, and any failure, follow as engine\nevents. For a Model already downloaded, or downloading, it changes\nnothing.",
+          "properties": {
+            "method": {
+              "const": "download_model",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "accept_licences": {
+                  "default": false,
+                  "description": "The user accepts the licences in the Model's `licences_to_accept`,\nhaving been shown them. It is remembered for this user.",
+                  "type": "boolean"
+                },
+                "endpoint": {
+                  "$ref": "#/$defs/EndpointId"
+                }
+              },
+              "required": [
+                "endpoint"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Cancels this engine's download of a Model. What it has is kept, and the\nnext download carries on from there. Another engine that is waiting\nfor the same files takes over.",
+          "properties": {
+            "method": {
+              "const": "cancel_model_download",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "endpoint": {
+                  "$ref": "#/$defs/EndpointId"
+                }
+              },
+              "required": [
+                "endpoint"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Starts comparing a Model's files with their hashes, and deletes those\nthat don't match. It replies once that is under way; progress and what\nit finds follow as engine events. A Model in use is refused.",
+          "properties": {
+            "method": {
+              "const": "verify_model",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "endpoint": {
+                  "$ref": "#/$defs/EndpointId"
+                }
+              },
+              "required": [
+                "endpoint"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Deletes a Model's files from this machine, except those another\ndownloaded Model needs too. A Model in use is refused.",
+          "properties": {
+            "method": {
+              "const": "delete_model",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "endpoint": {
+                  "$ref": "#/$defs/EndpointId"
+                }
+              },
+              "required": [
+                "endpoint"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -6160,6 +6665,253 @@
         "frame_rate",
         "frames",
         "duration"
+      ],
+      "type": "object"
+    },
+    "WeightFailure": {
+      "description": "What went wrong with a Model's weights. None of them quotes a URL, which\nmay be signed.",
+      "oneOf": [
+        {
+          "description": "The file isn't the one the manifest pins. It was deleted.",
+          "properties": {
+            "actual": {
+              "$ref": "#/$defs/WeightHash"
+            },
+            "expected": {
+              "$ref": "#/$defs/WeightHash"
+            },
+            "failure": {
+              "const": "hash_mismatch",
+              "type": "string"
+            },
+            "file": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "failure",
+            "file",
+            "expected",
+            "actual"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What the source sends is longer or shorter than the manifest says. It\nwas not kept. `actual` is how long, if that is known.",
+          "properties": {
+            "actual": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "expected": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "failure": {
+              "const": "wrong_size",
+              "type": "string"
+            },
+            "file": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "failure",
+            "file",
+            "expected"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The file isn't in the format the manifest gives, or is an ONNX file\nthat wants code or data from outside itself. It was not kept.",
+          "properties": {
+            "failure": {
+              "const": "wrong_format",
+              "type": "string"
+            },
+            "file": {
+              "type": "string"
+            },
+            "format": {
+              "$ref": "#/$defs/WeightFormat"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "failure",
+            "file",
+            "format",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The disk has too little space. What was downloaded is kept.",
+          "properties": {
+            "available": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "failure": {
+              "const": "no_space",
+              "type": "string"
+            },
+            "needed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "failure",
+            "needed",
+            "available"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The source couldn't be reached, broke off or said no, for `reason`.\nWhat was downloaded is kept.",
+          "properties": {
+            "failure": {
+              "const": "source",
+              "type": "string"
+            },
+            "file": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "failure",
+            "file",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The store itself can't be read or written, for `reason`.",
+          "properties": {
+            "failure": {
+              "const": "store",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "failure",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WeightFile": {
+      "description": "One file of a Model's weights, as the catalog pins it.",
+      "properties": {
+        "converted_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConvertedFrom"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Given for a conversion of ours, what it was made from."
+        },
+        "format": {
+          "$ref": "#/$defs/WeightFormat"
+        },
+        "licence": {
+          "$ref": "#/$defs/Licence"
+        },
+        "name": {
+          "description": "What its Model knows it by, such as `model.safetensors`. It ends in\nits format's extension, and no two files of a Model share one.",
+          "type": "string"
+        },
+        "output_rights": {
+          "$ref": "#/$defs/OutputRights",
+          "description": "What may be done with what the Model makes from it."
+        },
+        "sha256": {
+          "$ref": "#/$defs/WeightHash"
+        },
+        "size": {
+          "description": "Its size in bytes, which a download may not exceed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "description": "The `https` URL it is downloaded from.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "source",
+        "size",
+        "sha256",
+        "format",
+        "licence",
+        "output_rights"
+      ],
+      "type": "object"
+    },
+    "WeightFormat": {
+      "description": "The formats a weight file may have. None of them can hold code, which is\nwhy there is no other: a pickle runs what it holds when it is loaded.",
+      "oneOf": [
+        {
+          "enum": [
+            "safetensors",
+            "gguf"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "onnx",
+          "description": "One file with all of its tensors inside, using only the operators\nONNX Runtime brings.",
+          "type": "string"
+        }
+      ]
+    },
+    "WeightHash": {
+      "description": "The SHA-256 of a weight file, as 64 lowercase hex digits.",
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "WeightManifest": {
+      "description": "The weights of one local Endpoint: one build of a Model (ADR-0023).",
+      "properties": {
+        "endpoint": {
+          "$ref": "#/$defs/EndpointId"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/WeightFile"
+          },
+          "type": "array"
+        },
+        "model": {
+          "$ref": "#/$defs/ModelId"
+        }
+      },
+      "required": [
+        "endpoint",
+        "model",
+        "files"
       ],
       "type": "object"
     }

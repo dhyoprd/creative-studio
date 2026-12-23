@@ -12,11 +12,12 @@ use crate::export::ExportId;
 use crate::graph::{NodeId, PortRef};
 use crate::model::{ProjectId, Revision};
 use crate::preview::FrameStreamId;
-use crate::providers::ProviderId;
+use crate::providers::{EndpointId, ProviderId};
 use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::TakeId;
 use crate::timeline::{ClipId, TrackId};
+use crate::weights::{Licence, WeightFailure};
 
 /// Every way a request can fail. The variant name (the `error` tag on the
 /// wire) and [`Error::code`] are stable within a protocol major version:
@@ -220,6 +221,49 @@ pub enum Error {
     #[error("no Provider Key is set for {}, so there is nothing to check", provider.0)]
     ProviderKeyMissing { provider: ProviderId },
 
+    /// The catalog has no local Endpoint with this id.
+    #[error("there is no local Model {endpoint}")]
+    ModelNotFound { endpoint: EndpointId },
+
+    /// The Model's weights come under licences that the user must accept
+    /// first. Nothing was downloaded.
+    #[error(
+        "{endpoint} can be downloaded once you accept its licence: {}",
+        licences
+            .iter()
+            .map(|licence| format!("{} ({})", licence.name, licence.url))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )]
+    LicenceNotAccepted {
+        endpoint: EndpointId,
+        licences: Vec<Licence>,
+    },
+
+    /// The Model's weights, or some of them, aren't on this machine.
+    #[error("the weights of {endpoint} are not downloaded")]
+    ModelNotDownloaded { endpoint: EndpointId },
+
+    /// Something on this machine, such as a Job, is using the Model's files.
+    /// Nothing was changed.
+    #[error("{endpoint} is in use; try again when it is not")]
+    ModelInUse { endpoint: EndpointId },
+
+    /// The Model is being downloaded or verified. Nothing was changed.
+    #[error("{endpoint} is being downloaded or verified")]
+    ModelBusy { endpoint: EndpointId },
+
+    /// This engine isn't downloading the Model: it is done, or never began.
+    #[error("{endpoint} is not being downloaded by this engine")]
+    ModelDownloadNotRunning { endpoint: EndpointId },
+
+    /// The Model's weights could not be downloaded, verified or deleted.
+    #[error("{failure}")]
+    WeightsFailed {
+        endpoint: EndpointId,
+        failure: WeightFailure,
+    },
+
     /// Reading or writing the bundle failed.
     #[error("storage error: {message}")]
     Storage { message: String },
@@ -275,6 +319,13 @@ impl Error {
             Error::ProviderKeyOverridden { .. } => 2401,
             Error::SecretStoreUnavailable { .. } => 2402,
             Error::ProviderKeyMissing { .. } => 2403,
+            Error::ModelNotFound { .. } => 2500,
+            Error::LicenceNotAccepted { .. } => 2501,
+            Error::ModelNotDownloaded { .. } => 2502,
+            Error::ModelInUse { .. } => 2503,
+            Error::ModelBusy { .. } => 2504,
+            Error::ModelDownloadNotRunning { .. } => 2505,
+            Error::WeightsFailed { .. } => 2506,
         }
     }
 
@@ -293,6 +344,7 @@ mod tests {
     #[test]
     fn codes_and_tags_are_stable() {
         let path = PathBuf::from("p.studio");
+        let endpoint = EndpointId("test/weights".to_owned());
         let cases = [
             (
                 Error::InvalidRequest {
@@ -549,6 +601,60 @@ mod tests {
                 },
                 2403,
                 "provider_key_missing",
+            ),
+            (
+                Error::ModelNotFound {
+                    endpoint: endpoint.clone(),
+                },
+                2500,
+                "model_not_found",
+            ),
+            (
+                Error::LicenceNotAccepted {
+                    endpoint: endpoint.clone(),
+                    licences: Vec::new(),
+                },
+                2501,
+                "licence_not_accepted",
+            ),
+            (
+                Error::ModelNotDownloaded {
+                    endpoint: endpoint.clone(),
+                },
+                2502,
+                "model_not_downloaded",
+            ),
+            (
+                Error::ModelInUse {
+                    endpoint: endpoint.clone(),
+                },
+                2503,
+                "model_in_use",
+            ),
+            (
+                Error::ModelBusy {
+                    endpoint: endpoint.clone(),
+                },
+                2504,
+                "model_busy",
+            ),
+            (
+                Error::ModelDownloadNotRunning {
+                    endpoint: endpoint.clone(),
+                },
+                2505,
+                "model_download_not_running",
+            ),
+            (
+                Error::WeightsFailed {
+                    endpoint,
+                    failure: WeightFailure::NoSpace {
+                        needed: 2,
+                        available: 1,
+                    },
+                },
+                2506,
+                "weights_failed",
             ),
         ];
         for (error, code, tag) in cases {

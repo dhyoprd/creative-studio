@@ -27,6 +27,7 @@ use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
 use crate::time::{Rational, TimeRange};
 use crate::timeline::{ClipId, ClipSource, TrackId, TrackKind};
+use crate::weights::ModelStatus;
 
 /// One request: a command plus, optionally, the revision its client expects
 /// the target project to be at. A mismatch is refused with
@@ -456,6 +457,44 @@ pub enum Command {
     CheckProviderKey {
         provider: ProviderId,
     },
+
+    // Model commands: the weights of local Models are per user and shared by
+    // all projects (ADR-0023), so these target no project and bump no
+    // revision. A Model is named by its Endpoint, as each build of its
+    // weights is one. Each change is a `model_updated` engine event.
+    /// Lists every local Model: its files with their source, size, licence
+    /// and output rights, where they are at, and the disk they use.
+    ListModels,
+    /// Starts downloading a Model's weights, carrying on from what an earlier
+    /// download left. It is refused if they don't fit on the disk, or if a
+    /// licence that needs it hasn't been accepted. It replies once the
+    /// download is under way; progress, and any failure, follow as engine
+    /// events. For a Model already downloaded, or downloading, it changes
+    /// nothing.
+    DownloadModel {
+        endpoint: EndpointId,
+        /// The user accepts the licences in the Model's `licences_to_accept`,
+        /// having been shown them. It is remembered for this user.
+        #[serde(default)]
+        accept_licences: bool,
+    },
+    /// Cancels this engine's download of a Model. What it has is kept, and the
+    /// next download carries on from there. Another engine that is waiting
+    /// for the same files takes over.
+    CancelModelDownload {
+        endpoint: EndpointId,
+    },
+    /// Starts comparing a Model's files with their hashes, and deletes those
+    /// that don't match. It replies once that is under way; progress and what
+    /// it finds follow as engine events. A Model in use is refused.
+    VerifyModel {
+        endpoint: EndpointId,
+    },
+    /// Deletes a Model's files from this machine, except those another
+    /// downloaded Model needs too. A Model in use is refused.
+    DeleteModel {
+        endpoint: EndpointId,
+    },
 }
 
 fn default_jpeg_quality() -> u8 {
@@ -604,6 +643,20 @@ pub enum Reply {
     /// now.
     ProviderUpdated {
         status: ProviderStatus,
+    },
+    /// Every local Model, in the catalog's order.
+    Models {
+        models: Vec<ModelStatus>,
+    },
+    /// A Model's download or verification is under way, or it was deleted.
+    /// This is how it stands now.
+    ModelUpdated {
+        status: ModelStatus,
+    },
+    /// The download will stop, unless it is just done. A `model_updated`
+    /// engine event follows either way.
+    ModelDownloadCancelRequested {
+        endpoint: EndpointId,
     },
 }
 
@@ -781,6 +834,10 @@ impl Event {
 pub enum EngineEvent {
     /// A Provider's key was set, cleared or checked.
     ProviderUpdated { status: ProviderStatus },
+    /// A local Model's weights are being downloaded or verified, or that ended
+    /// one way or another, or they were deleted. Progress comes a few times a
+    /// second at most.
+    ModelUpdated { status: ModelStatus },
 }
 
 /// How one Node of a Run ended.
