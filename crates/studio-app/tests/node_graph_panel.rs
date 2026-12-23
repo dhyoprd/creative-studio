@@ -22,7 +22,8 @@ use studio_core::{
     PortType, ProjectId, ProviderRegistry, Resolution, ResolutionChoice, Revision, ShotId,
     Storyboard, Values,
 };
-use studio_ml::test_provider::METERED_TEXT_TO_VIDEO_ENDPOINT;
+use studio_ml::TestProviderConfig;
+use studio_ml::test_provider::{METERED_TEXT_TO_VIDEO_ENDPOINT, TestProvider};
 use studio_ui::Selection;
 
 /// Where a pin is from the text of its port, in canvas units: the canvas is
@@ -341,9 +342,11 @@ fn a_node_with_compile_errors_stays_clear_of_the_node_beside_it() {
 /// generates video of a length only its Endpoint will know.
 fn metered() -> TestRoot {
     TestRoot::with_services(|services| {
-        let mut providers = studio_ml::ProvidersConfig::default();
-        providers.test_provider.metered = true;
-        services.providers = Arc::new(ProviderRegistry::new(studio_ml::providers(&providers)));
+        let provider = TestProvider::new(TestProviderConfig {
+            metered: true,
+            ..TestProviderConfig::default()
+        });
+        services.providers = Arc::new(ProviderRegistry::new(vec![Arc::new(provider)]));
         let mut node_types = studio_app::nodes::node_types();
         let never_run = |_: &ExecCtx<'_>, _: &Values| -> Result<JobRequest, ExecError> {
             unreachable!("nothing Runs it")

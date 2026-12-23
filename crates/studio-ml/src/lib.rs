@@ -4,8 +4,16 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use studio_core::Provider;
+use studio_core::{KeyChecker, KeyReader, KeyedProvider, Provider, ProviderId};
 
+use crate::key_check::{KeyChecks, KeyQuestion};
+
+mod elevenlabs;
+mod fal;
+pub mod http;
+mod key_check;
+#[cfg(feature = "test-provider")]
+pub mod loopback;
 pub mod onnx_runtime;
 #[cfg(feature = "test-provider")]
 pub mod test_provider;
@@ -13,12 +21,37 @@ pub mod test_provider;
 /// Whether this build has the test Provider: the `test-provider` feature.
 pub const HAS_TEST_PROVIDER: bool = cfg!(feature = "test-provider");
 
+/// fal's Provider id, which its adapter answers to.
+pub const FAL: &str = "fal";
+/// ElevenLabs' Provider id, which its adapter answers to.
+pub const ELEVENLABS: &str = "elevenlabs";
+
+/// The Providers that take a Provider Key (ADR-0034), in the order clients
+/// list them. A user can set a key for one here before its adapter is among
+/// [`providers`].
+pub fn keyed_providers() -> Vec<KeyedProvider> {
+    let keyed = |id: &str, name: &str, key_variable: &str| KeyedProvider {
+        id: ProviderId(id.to_owned()),
+        name: name.to_owned(),
+        key_variable: key_variable.to_owned(),
+    };
+    vec![
+        keyed(FAL, "fal", "FAL_KEY"),
+        keyed(ELEVENLABS, "ElevenLabs", "ELEVENLABS_API_KEY"),
+    ]
+}
+
 /// How the Providers this crate offers are set up. The composition root
 /// fills it from flags or a test.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProvidersConfig {
     /// Used only if the build has the test Provider ([`HAS_TEST_PROVIDER`]).
     pub test_provider: TestProviderConfig,
+    /// The port on this machine that stands in for every host the cloud
+    /// adapters talk to, over plain HTTP: a loopback server's. Without
+    /// the test Provider's feature nothing reads it, and every request goes
+    /// to its own host over HTTPS.
+    pub loopback_port: Option<u16>,
 }
 
 /// How the test Provider's Jobs behave over time.
@@ -38,9 +71,24 @@ pub struct TestProviderConfig {
     pub metered: bool,
 }
 
+/// What tells a good key of each of [`keyed_providers`] from a bad one.
+const KEY_QUESTIONS: &[KeyQuestion] = &[fal::KEY_QUESTION, elevenlabs::KEY_QUESTION];
+
+/// Checks the keys of [`keyed_providers`], which it reads from `keys` when it
+/// makes the call.
+pub fn key_checker(config: &ProvidersConfig, keys: Arc<dyn KeyReader>) -> Arc<dyn KeyChecker> {
+    Arc::new(KeyChecks {
+        http: http::Http::new(config),
+        keys,
+        questions: KEY_QUESTIONS,
+    })
+}
+
 /// Every Provider this build offers, set up as `config` says. The test
-/// Provider is among them only with the `test-provider` feature.
-pub fn providers(config: &ProvidersConfig) -> Vec<Arc<dyn Provider>> {
+/// Provider is among them only with the `test-provider` feature. `keys` is
+/// for the adapters of [`keyed_providers`], and no adapter here is one yet.
+pub fn providers(config: &ProvidersConfig, keys: Arc<dyn KeyReader>) -> Vec<Arc<dyn Provider>> {
+    let _ = keys;
     #[cfg(feature = "test-provider")]
     {
         vec![Arc::new(test_provider::TestProvider::new(
@@ -56,12 +104,25 @@ pub fn providers(config: &ProvidersConfig) -> Vec<Arc<dyn Provider>> {
 
 #[cfg(test)]
 mod tests {
-    use studio_core::Capability;
+    use studio_core::{Capability, ProviderKey, SecretError};
 
     use super::*;
 
+    /// A user with no Provider Key.
+    struct NoKeys;
+
+    impl KeyReader for NoKeys {
+        fn read(&self, _: &ProviderId) -> Result<Option<ProviderKey>, SecretError> {
+            Ok(None)
+        }
+    }
+
+    fn default_providers() -> Vec<Arc<dyn Provider>> {
+        providers(&ProvidersConfig::default(), Arc::new(NoKeys))
+    }
+
     fn text_to_video_endpoints() -> Vec<studio_core::EndpointDescriptor> {
-        providers(&ProvidersConfig::default())
+        default_providers()
             .iter()
             .flat_map(|p| p.endpoints())
             .filter(|e| e.offers(Capability::TextToVideo))
@@ -85,12 +146,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn every_provider_that_takes_a_key_can_have_it_checked() {
+        let keyed: Vec<_> = keyed_providers().into_iter().map(|p| p.id.0).collect();
+        let asked: Vec<_> = KEY_QUESTIONS.iter().map(|q| q.provider).collect();
+
+        assert_eq!(asked, keyed);
+    }
+
     /// Run alone (`cargo test -p studio-ml`), nothing turns the feature on,
     /// as in a release build of `studio-app`.
     #[cfg(not(feature = "test-provider"))]
     #[test]
     fn without_the_feature_there_is_no_test_provider() {
         assert_eq!(text_to_video_endpoints(), []);
-        assert!(providers(&ProvidersConfig::default()).is_empty());
+        assert!(default_providers().is_empty());
     }
 }

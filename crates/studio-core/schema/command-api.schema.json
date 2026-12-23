@@ -701,6 +701,32 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "description": "Sends the engine's own events from now on to this connection, as\n[`ENGINE_EVENT_NOTIFICATION`] notifications.",
+          "properties": {
+            "method": {
+              "const": "subscribe_engine",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Stops sending the engine's own events to this connection.",
+          "properties": {
+            "method": {
+              "const": "unsubscribe_engine",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -762,6 +788,31 @@
           "required": [
             "reply",
             "project"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Every later [`EngineEvent`] follows as a notification.",
+          "properties": {
+            "reply": {
+              "const": "engine_subscribed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reply": {
+              "const": "engine_unsubscribed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply"
           ],
           "type": "object"
         }
@@ -1113,6 +1164,28 @@
     "EndpointId": {
       "description": "An Endpoint's id: one Model on one Provider, such as `test/text-to-video`.",
       "type": "string"
+    },
+    "EngineEvent": {
+      "description": "A notification about the engine itself rather than any project: to\nconnections that sent `subscribe_engine`, and in process to\n[`Engine::subscribe_engine`](crate::Engine::subscribe_engine). Each event\nholds the whole new state of its subject, so a client that missed one only\nasks for the list again.",
+      "oneOf": [
+        {
+          "description": "A Provider's key was set, cleared or checked.",
+          "properties": {
+            "event": {
+              "const": "provider_updated",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/ProviderStatus"
+            }
+          },
+          "required": [
+            "event",
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Error": {
       "description": "Every way a request can fail. The variant name (the `error` tag on the\nwire) and [`Error::code`] are stable within a protocol major version:\nclients match on them, never on the message.",
@@ -1834,6 +1907,78 @@
             "error",
             "shot",
             "take"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No Provider with this id takes a Provider Key.",
+          "properties": {
+            "error": {
+              "const": "provider_takes_no_key",
+              "type": "string"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            }
+          },
+          "required": [
+            "error",
+            "provider"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The engine reads this Provider's key from an environment variable,\nwhich wins over a stored one. Nothing was changed.",
+          "properties": {
+            "error": {
+              "const": "provider_key_overridden",
+              "type": "string"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            },
+            "variable": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "provider",
+            "variable"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The store that keeps Provider Keys can't be used; `reason` says what\nto do about it. Nothing was changed.",
+          "properties": {
+            "error": {
+              "const": "secret_store_unavailable",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "There is no Provider Key to check.",
+          "properties": {
+            "error": {
+              "const": "provider_key_missing",
+              "type": "string"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            }
+          },
+          "required": [
+            "error",
+            "provider"
           ],
           "type": "object"
         },
@@ -2818,6 +2963,229 @@
         }
       ]
     },
+    "KeyCheck": {
+      "description": "What a check of a Provider Key found: how the Provider answered a call\nthat costs nothing. Only [`KeyCheck::Rejected`] says that the key is bad.",
+      "oneOf": [
+        {
+          "description": "The Provider accepts the key. That says nothing of the account's\ncredit, or of which Models the key may use.",
+          "properties": {
+            "result": {
+              "const": "works",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Provider doesn't accept the key: it is mistyped, revoked or\nexpired.",
+          "properties": {
+            "result": {
+              "const": "rejected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Provider knows the key but refused it this call, for `reason`. A\nkey limited to some uses can fail the check and still generate.",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "result": {
+              "const": "restricted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Provider could not be reached, for `reason`. That says nothing\nabout the key.",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "result": {
+              "const": "no_connection",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Provider was reached, but its answer says nothing about the key,\nfor `reason`: it is too busy, say.",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "result": {
+              "const": "undecided",
+              "type": "string"
+            }
+          },
+          "required": [
+            "result",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "KeySource": {
+      "description": "Where the engine finds a Provider Key it has.",
+      "oneOf": [
+        {
+          "description": "The operating system's credential store, for this user.",
+          "properties": {
+            "from": {
+              "const": "credential_store",
+              "type": "string"
+            }
+          },
+          "required": [
+            "from"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An environment variable of the engine's process. A client can't\nchange it.",
+          "properties": {
+            "from": {
+              "const": "environment",
+              "type": "string"
+            },
+            "variable": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "variable"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A file on the engine's machine that only its user can read.",
+          "properties": {
+            "from": {
+              "const": "file",
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "from",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The engine's memory, until it stops: only in tests and demos.",
+          "properties": {
+            "from": {
+              "const": "memory",
+              "type": "string"
+            }
+          },
+          "required": [
+            "from"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "KeyStatus": {
+      "description": "Whether the engine has a Provider's key.",
+      "oneOf": [
+        {
+          "description": "The Provider takes no key.",
+          "properties": {
+            "status": {
+              "const": "not_needed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Provider takes a key and none is set.",
+          "properties": {
+            "status": {
+              "const": "missing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A key is set.",
+          "properties": {
+            "last_check": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/KeyCheck"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What the last check of this key found, if it was checked since the\nengine started. It goes when the key changes. A key changed behind\nthe engine's back is only noticed if its store can tell: a\nheadless engine's file can, an operating system's store can't."
+            },
+            "source": {
+              "$ref": "#/$defs/KeySource"
+            },
+            "status": {
+              "const": "set",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The store can't say, for `reason`.",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "status": {
+              "const": "unavailable",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "LimitUnmet": {
       "description": "The limit of an Endpoint that a request goes past.",
       "oneOf": [
@@ -3785,6 +4153,34 @@
       "description": "A Provider's id, such as `test` or `fal`.",
       "type": "string"
     },
+    "ProviderKey": {
+      "description": "A user's secret credential for their own account with a Provider. It is only ever sent to the engine, which never sends one back.",
+      "maxLength": 1024,
+      "minLength": 1,
+      "type": "string",
+      "writeOnly": true
+    },
+    "ProviderStatus": {
+      "description": "A Provider as clients see it: which one, and whether its key is set.",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/KeyStatus"
+        },
+        "name": {
+          "description": "The Provider's name, to show.",
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/ProviderId"
+        }
+      },
+      "required": [
+        "provider",
+        "name",
+        "key"
+      ],
+      "type": "object"
+    },
     "Rational": {
       "description": "An exact fraction, kept in lowest terms with a positive denominator, such\nas a time of 1001/30000 seconds or a frame rate of 30000/1001 per second.",
       "properties": {
@@ -4425,6 +4821,43 @@
           "required": [
             "reply",
             "stream"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Every Provider: those that take a key, then the others.",
+          "properties": {
+            "providers": {
+              "items": {
+                "$ref": "#/$defs/ProviderStatus"
+              },
+              "type": "array"
+            },
+            "reply": {
+              "const": "providers",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "providers"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Provider's key was set, cleared or checked. This is how it stands\nnow.",
+          "properties": {
+            "reply": {
+              "const": "provider_updated",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/ProviderStatus"
+            }
+          },
+          "required": [
+            "reply",
+            "status"
           ],
           "type": "object"
         }
@@ -6169,6 +6602,100 @@
               },
               "required": [
                 "stream"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Lists every Provider, whether its Provider Key is set and from where,\nand what the last check of it found. No reply ever holds a key.",
+          "properties": {
+            "method": {
+              "const": "list_providers",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Keeps `key` as the user's key for `provider`, in place of any earlier\none. It takes effect at once.",
+          "properties": {
+            "method": {
+              "const": "set_provider_key",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "key": {
+                  "$ref": "#/$defs/ProviderKey",
+                  "description": "It is left out when the command is serialized.",
+                  "writeOnly": true
+                },
+                "provider": {
+                  "$ref": "#/$defs/ProviderId"
+                }
+              },
+              "required": [
+                "provider",
+                "key"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Forgets the user's key for `provider`, if there is one.",
+          "properties": {
+            "method": {
+              "const": "clear_provider_key",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "provider": {
+                  "$ref": "#/$defs/ProviderId"
+                }
+              },
+              "required": [
+                "provider"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Asks `provider` whether it accepts the user's key, with a call that\ncosts nothing. It replies once the Provider has answered, or within\nhalf a minute. A key changed meanwhile is not the one that was asked\nabout, so what the check found is then dropped.",
+          "properties": {
+            "method": {
+              "const": "check_provider_key",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "provider": {
+                  "$ref": "#/$defs/ProviderId"
+                }
+              },
+              "required": [
+                "provider"
               ],
               "type": "object"
             }

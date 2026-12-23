@@ -9,7 +9,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use studio_core::Error;
 use studio_core::api::{
-    ConnectionCommand, ConnectionReply, Event, ProtocolVersion, Reply, Request,
+    Command, ConnectionCommand, ConnectionReply, ENGINE_EVENT_NOTIFICATION, EVENT_NOTIFICATION,
+    EngineEvent, Event, ProtocolVersion, Reply, Request,
 };
 use studio_core::{EncodedFrame, FrameStreamId, decode_frame_message};
 use tungstenite::client::IntoClientRequest;
@@ -87,6 +88,8 @@ pub struct Client {
     /// Binary frames that arrived while waiting for a reply or event,
     /// grouped by stream so another stream's frame never breaks the wait.
     frames: BTreeMap<FrameStreamId, VecDeque<EncodedFrame>>,
+    /// Every text message received, one a line.
+    transcript: String,
 }
 
 impl Client {
@@ -96,6 +99,7 @@ impl Client {
             next_id: 1,
             notifications: VecDeque::new(),
             frames: BTreeMap::new(),
+            transcript: String::new(),
         }
     }
 
@@ -120,9 +124,13 @@ impl Client {
         }
     }
 
-    /// The same request the in-process client sends, over the wire.
+    /// The same request the in-process client sends, over the wire. A
+    /// Provider Key serializes with nothing, so its text is added by hand.
     pub fn request(&mut self, request: Request) -> Result<Reply, Error> {
-        let body = serde_json::to_value(&request).unwrap();
+        let mut body = serde_json::to_value(&request).unwrap();
+        if let Command::SetProviderKey { key, .. } = &request.command {
+            body["params"]["key"] = json!(key.expose());
+        }
         self.call(body)
             .map(|result| serde_json::from_value(result).expect("a Reply"))
             .map_err(|error| error.typed())
@@ -153,7 +161,7 @@ impl Client {
                 }
                 Message::Text(text) => {
                     let notification: Value = serde_json::from_str(text.as_str()).expect("JSON");
-                    assert_eq!(notification["method"], "event", "{notification}");
+                    assert!(notification.get("id").is_none(), "{notification}");
                     self.notifications.push_back(notification);
                 }
                 other => panic!("expected a binary frame or an event, got {other:?}"),
@@ -163,14 +171,45 @@ impl Client {
 
     /// The next event notification, waiting for it if none is queued.
     pub fn next_event(&mut self) -> Event {
-        let notification = match self.notifications.pop_front() {
-            Some(notification) => notification,
-            None => self.receive_notification(),
-        };
-        assert_eq!(notification["jsonrpc"], "2.0", "{notification}");
-        assert_eq!(notification["method"], "event", "{notification}");
-        assert!(notification.get("id").is_none(), "{notification}");
-        serde_json::from_value(notification["params"].clone()).expect("an Event")
+        serde_json::from_value(self.next_notification(EVENT_NOTIFICATION)).expect("an Event")
+    }
+
+    /// The next notification of an event of the engine itself, waiting for
+    /// it if none is queued.
+    pub fn next_engine_event(&mut self) -> EngineEvent {
+        serde_json::from_value(self.next_notification(ENGINE_EVENT_NOTIFICATION))
+            .expect("an EngineEvent")
+    }
+
+    /// The params of the next notification with `method`. Any of the other
+    /// kind that arrives first is queued.
+    fn next_notification(&mut self, method: &str) -> Value {
+        let queued = self
+            .notifications
+            .iter()
+            .position(|n| n["method"] == method);
+        if let Some(mut notification) = queued.and_then(|at| self.notifications.remove(at)) {
+            return notification["params"].take();
+        }
+        loop {
+            let mut notification = self.receive_notification();
+            assert_eq!(notification["jsonrpc"], "2.0", "{notification}");
+            assert!(notification.get("id").is_none(), "{notification}");
+            if notification["method"] == method {
+                return notification["params"].take();
+            }
+            let other = [EVENT_NOTIFICATION, ENGINE_EVENT_NOTIFICATION];
+            assert!(
+                other.iter().any(|known| notification["method"] == *known),
+                "{notification}"
+            );
+            self.notifications.push_back(notification);
+        }
+    }
+
+    /// Every text message received so far, one a line.
+    pub fn transcript(&self) -> &str {
+        &self.transcript
     }
 
     /// Notifications that arrived before the last response.
@@ -226,7 +265,13 @@ impl Client {
         loop {
             match self.socket.read().expect("read") {
                 Message::Ping(_) | Message::Pong(_) => continue,
-                message => return message,
+                message => {
+                    if let Message::Text(text) = &message {
+                        self.transcript.push_str(text.as_str());
+                        self.transcript.push('\n');
+                    }
+                    return message;
+                }
             }
         }
     }

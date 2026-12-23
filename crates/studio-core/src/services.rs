@@ -13,8 +13,9 @@ use crate::media::{
 use crate::node_types::NodeRegistry;
 use crate::playback::{PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession};
 use crate::preview::{FrameStreamId, PreviewSink};
-use crate::providers::ProviderRegistry;
+use crate::providers::{ProviderFuture, ProviderId, ProviderRegistry};
 use crate::run::Workers;
+use crate::secrets::{KeyCheck, KeyChecker, KeySource, ProviderKey, SecretError, SecretStore};
 
 /// The engine's injected dependencies, built only by `studio-app`, whose
 /// binary and test composition root share one builder. Later M1 tickets add
@@ -39,14 +40,19 @@ pub struct Services {
     /// Starts encoding newly presented preview Frames into subscriptions:
     /// `studio-app`'s (ADR-0011).
     pub frame_streams: Arc<dyn FrameSubscriptionHost>,
+    /// Keeps the user's Provider Keys: `studio-app`'s, one for each platform
+    /// (ADR-0034). The engine can't read a key through it.
+    pub secrets: Arc<dyn SecretStore>,
+    /// Asks Providers whether they accept the user's keys: `studio-ml`'s.
+    pub key_checker: Arc<dyn KeyChecker>,
     /// How many threads execute Nodes, and wait on Jobs, in Runs.
     pub workers: Workers,
 }
 
 impl Services {
     /// Services with no Node types, no Providers, a reader and writer that
-    /// support no media and a host that renders nothing, for tests of the
-    /// engine's own rules.
+    /// support no media, a host that renders nothing and a store that keeps
+    /// no key, for tests of the engine's own rules.
     pub fn bare(cache_dir: PathBuf) -> Services {
         Services {
             cache_dir,
@@ -57,6 +63,8 @@ impl Services {
             session_host: Arc::new(NoMedia),
             previews: Arc::new(NoMedia),
             frame_streams: Arc::new(NoFrames),
+            secrets: Arc::new(NoSecrets),
+            key_checker: Arc::new(NoSecrets),
             workers: Workers::default(),
         }
     }
@@ -143,5 +151,40 @@ impl FrameSubscriptionHost for NoFrames {
         Err(FrameError::Failed {
             reason: "this engine was built without frame subscriptions".to_owned(),
         })
+    }
+}
+
+/// The secret store and key checker of [`Services::bare`]: neither can be
+/// used.
+struct NoSecrets;
+
+impl NoSecrets {
+    fn unavailable<T>() -> Result<T, SecretError> {
+        Err(SecretError::Unavailable {
+            reason: "this engine was built without a secret store".to_owned(),
+        })
+    }
+}
+
+impl SecretStore for NoSecrets {
+    fn set(&self, _: &ProviderId, _: &ProviderKey) -> Result<(), SecretError> {
+        Self::unavailable()
+    }
+
+    fn clear(&self, _: &ProviderId) -> Result<(), SecretError> {
+        Self::unavailable()
+    }
+
+    fn has(&self, _: &ProviderId) -> Result<Option<KeySource>, SecretError> {
+        Self::unavailable()
+    }
+}
+
+impl KeyChecker for NoSecrets {
+    fn check<'a>(
+        &'a self,
+        _: &'a ProviderId,
+    ) -> ProviderFuture<'a, Result<Option<KeyCheck>, SecretError>> {
+        Box::pin(async { Self::unavailable() })
     }
 }
