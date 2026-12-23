@@ -25,6 +25,10 @@ pub struct Services {
     /// The per-user Node output cache, shared across projects and safe to
     /// delete at any time (ADR-0007).
     pub cache_dir: PathBuf,
+    /// The file that remembers which Endpoints the user lets receive their
+    /// media, in every project. It need not exist. Without it, or with one
+    /// that can't be read, they are asked again.
+    pub consents_file: PathBuf,
     /// Every registered Node type. Compile reads this immutable snapshot.
     pub node_types: Arc<NodeRegistry>,
     /// Every Provider and its Endpoints, for Routing and Jobs (ADR-0004).
@@ -52,6 +56,7 @@ impl Services {
     /// engine's own rules.
     pub fn bare(cache_dir: PathBuf) -> Services {
         Services {
+            consents_file: cache_dir.join("consents.json"),
             cache_dir,
             node_types: Arc::default(),
             providers: Arc::default(),
@@ -70,6 +75,7 @@ impl fmt::Debug for Services {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Services")
             .field("cache_dir", &self.cache_dir)
+            .field("consents_file", &self.consents_file)
             .field("node_types", &self.node_types)
             .field("providers", &self.providers)
             .field("workers", &self.workers)

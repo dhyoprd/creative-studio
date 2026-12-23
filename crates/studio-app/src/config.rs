@@ -7,19 +7,28 @@ use std::time::Duration;
 
 use studio_ml::ProvidersConfig;
 
+/// The name of the file consents are kept in, wherever it is.
+const CONSENTS_FILE: &str = "consents.json";
+
 /// What the composition root is configured with, from flags or by a test.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppConfig {
     /// The per-user Node output cache directory.
     pub cache_dir: PathBuf,
+    /// The per-user file that remembers which Endpoints may be sent the
+    /// user's media.
+    pub consents_file: PathBuf,
     /// How `studio-ml`'s Providers are set up.
     pub providers: ProvidersConfig,
 }
 
 impl AppConfig {
     /// Caching in `cache_dir`, with every Provider set up by default.
+    /// Consents are kept in there too, so a test or demo never touches the
+    /// user's own; [`Launch::from_args`] picks where the app keeps them.
     pub fn new(cache_dir: PathBuf) -> AppConfig {
         AppConfig {
+            consents_file: cache_dir.join(CONSENTS_FILE),
             cache_dir,
             providers: ProvidersConfig::default(),
         }
@@ -56,13 +65,17 @@ pub struct Launch {
 }
 
 impl Launch {
-    /// Reads `[--headless [--port <n>] [--token-file <path>]] [--cache-dir <path>]`,
-    /// and in a build with the test Provider, `[--test-provider-latency-ms <n>]
-    /// [--test-provider-progress-steps <n>]`. Without `--headless` it is the
+    /// Reads `[--headless [--port <n>] [--token-file <path>]] [--cache-dir <path>]
+    /// [--consents-file <path>]`, and in a build with the test Provider,
+    /// `[--test-provider-latency-ms <n>] [--test-provider-progress-steps <n>]
+    /// [--test-provider-cloud]`. Without `--headless` it is the
     /// desktop workspace, which takes no server flags.
+    /// Consents are kept beside the token file by default, which is the
+    /// user's config directory unless told otherwise.
     pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
         let mut headless = false;
         let (mut cache_dir, mut token_file, mut port) = (None, None, None);
+        let mut consents_file = None;
         let mut providers = ProvidersConfig::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -70,6 +83,9 @@ impl Launch {
             match arg.to_str() {
                 Some("--headless") => headless = true,
                 Some(flag @ "--cache-dir") => cache_dir = Some(PathBuf::from(value(flag)?)),
+                Some(flag @ "--consents-file") => {
+                    consents_file = Some(PathBuf::from(value(flag)?));
+                }
                 Some(flag @ "--token-file") => token_file = Some(PathBuf::from(value(flag)?)),
                 Some(flag @ "--port") => port = Some(number(flag, value(flag)?, "a port number")?),
                 Some(flag @ "--test-provider-latency-ms") if studio_ml::HAS_TEST_PROVIDER => {
@@ -80,7 +96,14 @@ impl Launch {
                     providers.test_provider.progress_steps =
                         number(flag, value(flag)?, "a whole number of steps")?;
                 }
-                Some("--test-provider-latency-ms" | "--test-provider-progress-steps") => {
+                Some("--test-provider-cloud") if studio_ml::HAS_TEST_PROVIDER => {
+                    providers.test_provider.cloud = true;
+                }
+                Some(
+                    "--test-provider-latency-ms"
+                    | "--test-provider-progress-steps"
+                    | "--test-provider-cloud",
+                ) => {
                     return Err(format!(
                         "{} needs a build with the test Provider (--features test-provider)",
                         arg.to_string_lossy()
@@ -97,14 +120,21 @@ impl Launch {
             None => user_dir(UserDir::Cache)
                 .ok_or("no platform cache directory could be found; pass --cache-dir <path>")?,
         };
+        let config_dir = || user_dir(UserDir::Config);
+        let consents_file = consents_file
+            .or_else(|| {
+                let beside_token = token_file
+                    .as_ref()
+                    .map(|token: &PathBuf| token.with_file_name(CONSENTS_FILE));
+                beside_token.or_else(|| Some(config_dir()?.join(CONSENTS_FILE)))
+            })
+            .ok_or("no platform config directory could be found; pass --consents-file <path>")?;
         let mode = if headless {
             let token_file = match token_file {
                 Some(file) => file,
-                None => user_dir(UserDir::Config)
-                    .map(|dir| dir.join("engine.token"))
-                    .ok_or(
-                        "no platform config directory could be found; pass --token-file <path>",
-                    )?,
+                None => config_dir().map(|dir| dir.join("engine.token")).ok_or(
+                    "no platform config directory could be found; pass --token-file <path>",
+                )?,
             };
             Mode::Headless(ServerConfig {
                 port: port.unwrap_or(DEFAULT_PORT),
@@ -116,6 +146,7 @@ impl Launch {
         Ok(Launch {
             app: AppConfig {
                 cache_dir,
+                consents_file,
                 providers,
             },
             mode,
@@ -182,6 +213,8 @@ mod tests {
             "/tmp/c",
             "--token-file",
             "/tmp/t",
+            "--consents-file",
+            "/tmp/consents",
             "--port",
             "0",
         ])
@@ -193,7 +226,33 @@ mod tests {
             token_file: PathBuf::from("/tmp/t"),
         };
         assert_eq!(launch.mode, Mode::Headless(server));
+        assert_eq!(launch.app.consents_file, PathBuf::from("/tmp/consents"));
         assert_eq!(launch.app.providers, ProvidersConfig::default());
+    }
+
+    #[test]
+    fn consents_are_kept_beside_the_token_and_the_same_for_both_modes() {
+        let headless = launch(&["--headless", "--cache-dir", "/tmp/c"]).unwrap();
+        let desktop = launch(&["--cache-dir", "/tmp/c"]).unwrap();
+        let elsewhere = launch(&[
+            "--headless",
+            "--cache-dir",
+            "/tmp/c",
+            "--token-file",
+            "/tmp/private/engine.token",
+        ])
+        .unwrap();
+
+        let Mode::Headless(server) = &headless.mode else {
+            panic!("expected Headless, got {:?}", headless.mode);
+        };
+        let beside = |token: &PathBuf| token.with_file_name("consents.json");
+        assert_eq!(headless.app.consents_file, beside(&server.token_file));
+        assert_eq!(desktop.app.consents_file, headless.app.consents_file);
+        assert_eq!(
+            elsewhere.app.consents_file,
+            PathBuf::from("/tmp/private/consents.json")
+        );
     }
 
     /// This crate's tests build `studio-ml` with the test Provider.
@@ -207,12 +266,14 @@ mod tests {
             "250",
             "--test-provider-progress-steps",
             "5",
+            "--test-provider-cloud",
         ])
         .unwrap();
 
         let test_provider = launch.app.providers.test_provider;
         assert_eq!(test_provider.latency, Duration::from_millis(250));
         assert_eq!(test_provider.progress_steps, 5);
+        assert!(test_provider.cloud);
     }
 
     #[test]

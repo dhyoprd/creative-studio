@@ -398,6 +398,7 @@ mod tests {
                     height: 1,
                     codec: "png".into(),
                 }),
+                user_media: true,
             }],
             timeline: Timeline {
                 tracks: vec![Track {

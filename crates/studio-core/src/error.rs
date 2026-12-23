@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::acceptance::{RunNeed, in_words};
 use crate::api::ProtocolVersion;
 use crate::asset::AssetId;
 use crate::compile::CompileError;
@@ -12,6 +13,7 @@ use crate::export::ExportId;
 use crate::graph::{NodeId, PortRef};
 use crate::model::{ProjectId, Revision};
 use crate::preview::FrameStreamId;
+use crate::pricing::Estimate;
 use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::TakeId;
@@ -139,6 +141,18 @@ pub enum Error {
     #[error("Run {run} is not in progress")]
     RunNotRunning { run: RunId },
 
+    /// The Run needs its user to agree to something first. Nothing was
+    /// submitted. Send it again with a `RunAcceptance` of what they agree to.
+    #[error("the Run needs your agreement: {}", in_words(*new_cost, needs))]
+    AcceptanceRequired {
+        /// What the Run would add to what is already paid for, whether or
+        /// not that is among its `needs`.
+        new_cost: Estimate,
+        /// Everything it needs, including what the refused acceptance
+        /// already covered.
+        needs: Vec<RunNeed>,
+    },
+
     /// The project has no Export with this id in progress: it finished, is
     /// past the point of being cancelled, or there never was one.
     #[error("Export {export} is not in progress")]
@@ -232,6 +246,7 @@ impl Error {
             Error::MediaUnsupported { .. } => 1601,
             Error::TakeNotFound { .. } => 1700,
             Error::RunNotRunning { .. } => 1800,
+            Error::AcceptanceRequired { .. } => 1805,
             Error::Internal { .. } => 1900,
             Error::TrackNotFound { .. } => 2000,
             Error::ClipNotFound { .. } => 2001,
@@ -413,6 +428,14 @@ mod tests {
                 Error::RunNotRunning { run: RunId(1) },
                 1800,
                 "run_not_running",
+            ),
+            (
+                Error::AcceptanceRequired {
+                    new_cost: Estimate::default(),
+                    needs: Vec::new(),
+                },
+                1805,
+                "acceptance_required",
             ),
             (
                 Error::Internal {

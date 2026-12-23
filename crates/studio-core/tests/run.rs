@@ -314,6 +314,7 @@ fn a_slow_job_does_not_block_cpu_executors() {
             project,
             shot,
             targets: None,
+            acceptance: None,
         },
     ) else {
         panic!("expected RunStarted");
@@ -376,6 +377,7 @@ fn run_ids_are_distinct_within_a_session() {
                     project,
                     shot,
                     targets: None,
+                    acceptance: None,
                 },
             ) {
                 Reply::RunStarted { run } => {
@@ -416,6 +418,7 @@ fn closing_a_project_does_not_wait_for_its_runs_and_a_late_take_is_refused() {
             project,
             shot,
             targets: None,
+            acceptance: None,
         },
     ) else {
         panic!("expected RunStarted");
@@ -453,6 +456,7 @@ fn start(engine: &Engine, project: ProjectId, shot: ShotId) -> RunId {
             project,
             shot,
             targets: None,
+            acceptance: None,
         },
     ) {
         Reply::RunStarted { run } => run,
@@ -712,6 +716,7 @@ fn a_job_in_flight_is_left_out_of_the_new_cost() {
             project,
             shot,
             targets,
+            acceptance: None,
         },
     );
     wait_for(&events, Duration::from_secs(10), |event| {

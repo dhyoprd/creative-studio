@@ -2,7 +2,8 @@
 //! one for each Capability, render procedural frames, so the whole path runs
 //! with no keys, network or GPU. Compiled only with the `test-provider`
 //! feature. With [`TestProviderConfig::metered`] it serves three more, with
-//! limits, and prices of every other unit.
+//! limits, and prices of every other unit. With
+//! [`TestProviderConfig::cloud`] they all pass for cloud ones.
 //!
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
 //! any, through the workspace's `MediaWriter`: a video as FFV1 in Matroska
@@ -520,6 +521,9 @@ impl Provider for TestProvider {
         ];
         if self.config.metered {
             endpoints.extend(metered());
+        }
+        for endpoint in &mut endpoints {
+            endpoint.local = !self.config.cloud;
         }
         endpoints
     }

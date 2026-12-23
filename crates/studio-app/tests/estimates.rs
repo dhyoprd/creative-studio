@@ -161,6 +161,7 @@ impl<'a> Bench<'a> {
             project: self.project,
             shot: self.shot,
             targets: None,
+            acceptance: None,
         });
         let mut seen = Vec::new();
         while !matches!(seen.last(), Some(Event::RunFinished { .. })) {

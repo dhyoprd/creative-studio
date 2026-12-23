@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::acceptance::Clearance;
 use crate::api::{Event, NodeOutcome, RunOutcome};
 use crate::blobs::BlobStore;
 use crate::cache::{NodeCache, Tier};
@@ -39,7 +40,7 @@ use crate::preview::PreviewSink;
 use crate::reuse::{Reuse, Standing};
 use crate::services::Services;
 use crate::storyboard::ShotId;
-use crate::writer::WriterClient;
+use crate::writer::{ShotLedger, WriterClient};
 
 /// A Run's id, unique within the engine session.
 #[derive(
@@ -79,6 +80,8 @@ pub(crate) struct TakeMedia {
     pub(crate) node: NodeId,
     pub(crate) key: CacheKey,
     pub(crate) media: MediaRef,
+    /// Whether it derives from the user's media.
+    pub(crate) user_media: bool,
 }
 
 /// The engine's Run machinery: its worker pools and Job layer.
@@ -106,11 +109,13 @@ impl Runner {
     }
 
     /// Starts a Run of `plan`, a Shot of `project`, whose writer is `writer`.
-    /// The Run happens on other threads, from `run_started` on.
+    /// The Run happens on other threads, from `run_started` on, and submits
+    /// only what its `clearance` covers.
     pub(crate) fn start(
         self: &Arc<Self>,
         project: ProjectId,
         plan: RunPlan,
+        clearance: Arc<Clearance>,
         writer: WriterClient,
         events: EventBus,
     ) -> std::io::Result<RunId> {
@@ -144,6 +149,7 @@ impl Runner {
             index,
             dag,
             yields_take,
+            clearance,
             env,
             events,
             cache,
@@ -425,6 +431,8 @@ fn unfilled_port<'a>(descriptor: &'a NodeTypeDescriptor, outputs: &Values) -> Op
 /// there, else from its executor, whose outputs are then cached. A cached
 /// result that can't be read fails the Node rather than being made again,
 /// and what a stopped executor returns is never cached: it may be partial.
+/// Before a Node submits a Job of its own, `may_submit` says whether its Run
+/// may, or why not.
 fn cached_or_execute(
     node_types: &NodeRegistry,
     cache: &NodeCache,
@@ -432,10 +440,12 @@ fn cached_or_execute(
     run: RunId,
     node: &DagNode,
     inputs: &Values,
+    may_submit: impl Fn() -> Result<(), ExecError>,
     supervisor: &dyn Supervisor,
 ) -> NodeResult {
     // Before the cache: a Job leaves only once its result is there.
     let live = env.jobs.making(&node.key);
+    let joins = live.is_some();
     let run_it = || execute(node_types, env, run, node, live, inputs, supervisor);
     // An unregistered type has nothing to look up; executing it says so.
     let Some(descriptor) = node_types.get(&node.node_type) else {
@@ -454,6 +464,9 @@ fn cached_or_execute(
             };
             return Ok((outcome, outputs));
         }
+    }
+    if node.endpoint.is_some() && !joins && !supervisor.is_cancelled() {
+        may_submit()?;
     }
     let outputs = run_it()?;
     if !supervisor.is_cancelled() {
@@ -565,6 +578,8 @@ struct Coordinator {
     dag: ExecutionDag,
     /// Whether a Run of this DAG completes the Shot's Output Nodes.
     yields_take: bool,
+    /// What it was let start on.
+    clearance: Arc<Clearance>,
     env: Arc<NodeEnv>,
     events: EventBus,
     cache: Arc<NodeCache>,
@@ -779,7 +794,21 @@ impl Coordinator {
         };
         let (runner, env, cache) = (self.runner.clone(), self.env.clone(), self.cache.clone());
         let run = self.run;
+        let (clearance, writer) = (self.clearance.clone(), self.writer.clone());
+        let shot = self.dag.shot;
         let work = move || {
+            let may_submit = || {
+                let ledger = ShotLedger {
+                    writer: &writer,
+                    shot,
+                };
+                clearance.check(&node, &ledger).map_err(|need| {
+                    ExecError::failed(format!(
+                        "its Job was not submitted, because this has changed since the Run \
+                         started: {need}. Run it again to agree to that"
+                    ))
+                })
+            };
             let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                 cached_or_execute(
                     &runner.services.node_types,
@@ -788,6 +817,7 @@ impl Coordinator {
                     run,
                     &node,
                     &inputs,
+                    may_submit,
                     &*execution,
                 )
             }))
@@ -827,6 +857,7 @@ impl Coordinator {
                         node: node.id,
                         key: node.key,
                         media: m.clone(),
+                        user_media: node.makes_user_media,
                     }),
             );
         }

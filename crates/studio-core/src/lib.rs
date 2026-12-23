@@ -1,11 +1,13 @@
 //! Kernel: ids, rational time, project model, Node Graph, Execution DAG, Command/Event API and the core traits. Depends on no workspace crate (ADR-0001).
 
+mod acceptance;
 pub mod api;
 mod asset;
 mod blobs;
 mod bundle;
 mod cache;
 mod compile;
+mod consents;
 mod date;
 mod edit;
 mod engine;
@@ -47,6 +49,7 @@ mod time;
 mod timeline;
 mod writer;
 
+pub use acceptance::{RunAcceptance, RunNeed};
 pub use asset::{Asset, AssetId};
 pub use blobs::BlobHash;
 pub use compile::{

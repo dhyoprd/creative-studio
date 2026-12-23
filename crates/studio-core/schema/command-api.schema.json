@@ -22,6 +22,11 @@
         "spec": {
           "$ref": "#/$defs/MediaSpec",
           "description": "What the probe found, including the media kind."
+        },
+        "user_media": {
+          "default": true,
+          "description": "Whether it is the user's media: imported, or made by a Run from media\nthat is. Only what Runs made from prompts alone isn't. Before a cloud\nEndpoint is first sent the user's media, they are asked. An Asset\nnobody recorded this of counts as theirs.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -874,6 +879,10 @@
           "$ref": "#/$defs/CacheKey",
           "description": "Its outputs' content address."
         },
+        "makes_user_media": {
+          "description": "Whether what it makes derives from the user's media, over however many\nNodes and Takes, text between them included.",
+          "type": "boolean"
+        },
         "node_type": {
           "$ref": "#/$defs/NodeTypeId"
         },
@@ -900,6 +909,10 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "takes_user_media": {
+          "description": "Whether it works from the user's media: images, video or audio they\nimported, or that was made from such. If its Endpoint isn't on this\nmachine, running it sends that there. Text isn't media, whatever it\nwas made from.",
+          "type": "boolean"
         },
         "version": {
           "$ref": "#/$defs/NodeVersion",
@@ -1619,6 +1632,32 @@
           "required": [
             "error",
             "run"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Run needs its user to agree to something first. Nothing was\nsubmitted. Send it again with a `RunAcceptance` of what they agree to.",
+          "properties": {
+            "error": {
+              "const": "acceptance_required",
+              "type": "string"
+            },
+            "needs": {
+              "description": "Everything it needs, including what the refused acceptance\nalready covered.",
+              "items": {
+                "$ref": "#/$defs/RunNeed"
+              },
+              "type": "array"
+            },
+            "new_cost": {
+              "$ref": "#/$defs/Estimate",
+              "description": "What the Run would add to what is already paid for, whether or\nnot that is among its `needs`."
+            }
+          },
+          "required": [
+            "error",
+            "new_cost",
+            "needs"
           ],
           "type": "object"
         },
@@ -5919,7 +5958,7 @@
           "type": "object"
         },
         {
-          "description": "Compiles the Shot's Node Graph as of now and Runs it. Its events\nfollow, from `run_started` to `run_finished`; a Run that completes\nthe Output Nodes yields a Take, which becomes the selected Take.",
+          "description": "Compiles the Shot's Node Graph as of now and Runs it. Its events\nfollow, from `run_started` to `run_finished`; a Run that completes\nthe Output Nodes yields a Take, which becomes the selected Take.\n\nA Run that would spend above the project's confirm threshold, send the\nuser's media to an Endpoint for the first time or repeat a Job whose\nfate is unknown is refused with `acceptance_required`, which lists all\nit needs, and submits nothing. What is cached or already being made\nneeds nothing.",
           "properties": {
             "method": {
               "const": "run",
@@ -5927,6 +5966,17 @@
             },
             "params": {
               "properties": {
+                "acceptance": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/RunAcceptance"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "What the user agreed to, for a Run that was refused or to state\nthe most it may cost without being asked first."
+                },
                 "project": {
                   "$ref": "#/$defs/ProjectId"
                 },
@@ -6542,11 +6592,112 @@
         }
       ]
     },
+    "RunAcceptance": {
+      "description": "What the user agreed to for one Run. It covers exactly what it says: a\nRun that has come to need anything else is refused again.",
+      "properties": {
+        "items": {
+          "description": "The other needs agreed to, as the refusal listed them. One that the\nRun doesn't have changes nothing, nor does a `cost` one.",
+          "items": {
+            "$ref": "#/$defs/RunNeed"
+          },
+          "type": "array"
+        },
+        "max_cost_usd": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The most the Run may newly cost, in US dollars, for this Run only. It\ntakes the place of the project's confirm threshold, also if it is\nlower. Without it the threshold stands."
+        }
+      },
+      "type": "object"
+    },
     "RunId": {
       "description": "A Run's id, unique within the engine session.",
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "RunNeed": {
+      "description": "One thing a Run needs its user to agree to. More kinds may join; a client\nthat meets one it doesn't know can't agree to it for its user.\n\nTwo needs are the same if they are equal, so one that names another\nEndpoint or another Job has not been agreed to.",
+      "oneOf": [
+        {
+          "description": "Its new cost is more than `above`: the most the acceptance allows, or\nthe project's confirm threshold if it names no amount. It is agreed to\nwith [`RunAcceptance::max_cost_usd`], and not as an item.",
+          "properties": {
+            "above": {
+              "$ref": "#/$defs/Usd"
+            },
+            "need": {
+              "const": "cost",
+              "type": "string"
+            }
+          },
+          "required": [
+            "need",
+            "above"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What the Job of `node` will cost isn't known, only that it is no less\nthan its estimate: it goes by the length or size of something not yet\nmade. So no amount can be promised to cover it, whatever the threshold\nor the accepted maximum.",
+          "properties": {
+            "need": {
+              "const": "open_cost",
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            }
+          },
+          "required": [
+            "need",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`endpoint`, which isn't on this machine, would be sent the user's\nmedia for the first time: images, video or audio that they imported,\nor that was made from such. Agreeing is remembered for this user, in\nevery project.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "need": {
+              "const": "media_consent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "need",
+            "endpoint"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`node` was given to a Provider before as `job`, whose fate is unknown:\nit may have been billed, and a Run submits another. One that was\ndismissed asks nothing.",
+          "properties": {
+            "job": {
+              "$ref": "#/$defs/JobRecordId"
+            },
+            "need": {
+              "const": "repeat_unknown_job",
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            }
+          },
+          "required": [
+            "need",
+            "node",
+            "job"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "RunOutcome": {
       "description": "How a Run ended.",
