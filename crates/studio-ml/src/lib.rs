@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use studio_core::Provider;
 
+pub mod onnx_runtime;
 #[cfg(feature = "test-provider")]
 pub mod test_provider;
 

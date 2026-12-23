@@ -12,11 +12,23 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# ADR-0035: loads Microsoft's official ONNX Runtime at run time and links
+# nothing. Pinned exactly until 2.0 is stable. Never enable `download-binaries`
+# or `fetch-models`, which download from pyke's servers; cargo-deny rejects them.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["api-31", "coreml", "load-dynamic", "tracing"] }
 studio-core.workspace = true
+thiserror = "2.0.21"
 # The test Provider's Jobs sleep and write on the Job layer's runtime.
 tokio = { version = "1.54.1", features = ["rt", "sync", "time"], optional = true }
 
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+tempfile = "3.27.0"
+
 [features]
+# Runs local Models on NVIDIA GPUs, with the CUDA 13 and cuDNN 9 already on the
+# machine. Off by default until M13 fetches them for users.
+cuda = ["ort/cuda"]
 # The deterministic test Provider (#46, #47). CI and dev builds turn it on;
 # release builds of `studio-app` leave it off, so users never see it.
 test-provider = ["dep:tokio"]
