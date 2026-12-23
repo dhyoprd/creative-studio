@@ -821,6 +821,28 @@ fn closing_a_project_stops_waiting_without_cancelling() {
     assert_eq!(cloud.submissions(), 1);
 }
 
+#[test]
+fn closing_just_as_a_job_ends_keeps_its_end_and_its_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    cloud.charge(&[0.07]);
+    cloud.now(Standing::Done);
+    film.run();
+    // The ledger has it now, and whoever waits for the Job is yet to be told.
+    let ended = app.hear_state(JobState::Succeeded);
+
+    film.close();
+
+    let reopened = app.open(&film.bundle);
+    assert_eq!(reopened.job(), ended);
+    assert_eq!(ended.actual_cost_usd, Some(Usd::from_cents(7)));
+    let again = reopened.run();
+    assert_eq!(app.outcome_of(again), RunOutcome::Succeeded);
+    assert_eq!(cloud.submissions(), 1, "its result is cached");
+}
+
 /// Closes the project that submitted a Job while another project's Run waits
 /// for it, then goes on with that other project.
 fn outlast_its_project(then: fn(&App, &Cloud, &Film<'_>)) {
