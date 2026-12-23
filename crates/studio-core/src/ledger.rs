@@ -202,6 +202,12 @@ impl JobRecord {
                 }
                 self.cancel_requested_at = Some(at);
             }
+            JobChange::Charged(usd) => {
+                if !self.state.is_going() || self.actual_cost_usd == Some(*usd) {
+                    return false;
+                }
+                self.actual_cost_usd = Some(*usd);
+            }
             JobChange::Dismissed => {
                 if self.state != JobState::Unknown || self.dismissed {
                     return false;
@@ -302,6 +308,9 @@ pub(crate) enum JobChange {
     Waiting(Option<JobFailure>),
     /// It was given up, so its Provider is asked to cancel it.
     CancelRequested,
+    /// Its Provider reported that it cost this much, all told. Written just
+    /// before its end.
+    Charged(Usd),
     /// The user dismissed it. Only an `unknown` Job can be.
     Dismissed,
     /// It is over.

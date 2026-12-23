@@ -22,6 +22,7 @@ use crate::exec::{ExecError, Values};
 use crate::jobs::{CancelSignal, JobFailure, JobId, JobPhase};
 use crate::ledger::{JobRecord, JobRecordId, JobState};
 use crate::model::ProjectId;
+use crate::money::Usd;
 use crate::preview::FrameStreamId;
 use crate::time::Rational;
 
@@ -61,6 +62,8 @@ struct Audience {
     project_closed: bool,
     /// Why the Provider could not be asked to cancel the Job.
     cancel_trouble: Option<JobFailure>,
+    /// What the Provider reported that the Job cost.
+    charged: Option<Usd>,
 }
 
 impl Audience {
@@ -238,6 +241,16 @@ impl LiveJob {
     pub(crate) async fn cancelled(&self) {
         // As in `left`.
         let _ = self.cancelled.subscribe().wait_for(|&is| is).await;
+    }
+
+    /// The Provider reported that the Job cost `usd`.
+    pub(crate) fn charge(&self, usd: Usd) {
+        self.audience().charged = Some(usd);
+    }
+
+    /// What the Provider last reported that the Job cost, if it has.
+    pub(crate) fn charged(&self) -> Option<Usd> {
+        self.audience().charged
     }
 
     /// Why the Provider could not be asked to cancel the Job, if it couldn't.

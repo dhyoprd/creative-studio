@@ -14,6 +14,9 @@ use crate::error::Error;
 const NANOS: u64 = 1_000_000_000;
 /// The decimal places a [`Usd`] holds.
 const PLACES: usize = 9;
+/// The most dollars a Provider is believed to charge for one Job. More is a
+/// mistake, such as an amount in another unit, and would use up any budget.
+const DEAREST_JOB: f64 = 10_000.0;
 
 /// An amount of US dollars, as a whole number of billionths.
 ///
@@ -71,6 +74,15 @@ impl Usd {
         Usd {
             nanos: (written * NANOS as f64).round() as u64,
         }
+    }
+
+    /// The amount a Provider reported that it charged for one Job, to the
+    /// nearest billionth. `None` if it is no such amount: negative, not a
+    /// number, or more than any Job costs.
+    pub(crate) fn charged(usd: f64) -> Option<Usd> {
+        (0.0..=DEAREST_JOB).contains(&usd).then(|| Usd {
+            nanos: (usd * NANOS as f64).round() as u64,
+        })
     }
 
     /// In billionths of a dollar.
@@ -174,6 +186,26 @@ mod tests {
 
     fn usd(written: &str) -> Usd {
         written.parse().unwrap()
+    }
+
+    #[test]
+    fn a_charge_is_exact_and_what_cannot_be_one_is_none() {
+        let usd = |written: &str| written.parse::<Usd>().ok();
+        assert_eq!(Usd::charged(0.07), usd("0.07"));
+        assert_eq!(Usd::charged(3.0 * 0.07), usd("0.21"), "units by price");
+        assert_eq!(Usd::charged(0.0), Some(Usd::ZERO));
+        assert_eq!(Usd::charged(-0.0), Some(Usd::ZERO));
+        assert_eq!(Usd::charged(10_000.0), usd("10000"));
+        for unusable in [
+            -0.01,
+            10_000.01,
+            f64::MAX,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert_eq!(Usd::charged(unusable), None, "{unusable}");
+        }
     }
 
     #[test]
