@@ -64,9 +64,9 @@ pub use jobs::{
     JobPhase, JobRequest, JobStatus, JobWorkspace, PhaseSink,
 };
 pub use media::{
-    ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError, MediaKind,
-    MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, PlaybackStream, VideoCodec,
-    VideoEncoding, VideoSpec, YuvMatrix,
+    AudioSpec, ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError,
+    MediaKind, MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, PlaybackStream,
+    VideoCodec, VideoEncoding, VideoSpec, YuvMatrix,
 };
 pub use model::{EditRate, Format, Project, ProjectId, Revision};
 pub use node_types::{

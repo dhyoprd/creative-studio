@@ -1,4 +1,4 @@
-//! Decoding a video stream's packets into frames.
+//! Decoding a stream's packets into frames.
 
 use std::ptr;
 
@@ -9,7 +9,7 @@ use super::demux::{Input, Packet};
 use super::error_text;
 use crate::Decoding;
 
-/// A video decoder for one stream.
+/// A decoder for one video or audio stream.
 pub(crate) struct Decoder {
     ctx: *mut sys::AVCodecContext,
 }
@@ -28,7 +28,7 @@ pub(crate) enum Received {
 }
 
 impl Decoder {
-    /// Opens a decoder for `input`'s video stream. Only software decoding
+    /// Opens a decoder for `input`'s stream. Only software decoding
     /// exists in M1; hardware decoding is another [`Decoding`] variant.
     pub(crate) fn open(input: &Input, decoding: Decoding) -> Result<Decoder, MediaError> {
         let stream = input.av_stream();
@@ -114,6 +114,15 @@ impl Drop for Decoder {
     }
 }
 
+/// How much sound a decoded audio frame holds, and in what layout.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sound {
+    /// Samples in each channel, without any padding the encoder added.
+    pub(crate) samples: u32,
+    pub(crate) sample_rate: u32,
+    pub(crate) channels: u32,
+}
+
 /// A decoded frame in libav's own layout.
 pub(crate) struct RawFrame(pub(super) *mut sys::AVFrame);
 
@@ -140,6 +149,17 @@ impl RawFrame {
         [frame.best_effort_timestamp, frame.pts]
             .into_iter()
             .find(|&t| t != sys::AV_NOPTS_VALUE)
+    }
+
+    /// What it holds of an audio stream.
+    pub(crate) fn sound(&self) -> Sound {
+        let frame = self.get();
+        let count = |value: libc::c_int| u32::try_from(value).unwrap_or(0);
+        Sound {
+            samples: count(frame.nb_samples),
+            sample_rate: count(frame.sample_rate),
+            channels: count(frame.ch_layout.nb_channels),
+        }
     }
 }
 

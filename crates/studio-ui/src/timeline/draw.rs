@@ -94,7 +94,8 @@ fn tick_frames(pixels_per_second: f32, rate: EditRate) -> u64 {
 pub(super) struct Caption {
     /// The name of its Shot or Asset.
     pub(super) name: String,
-    /// Which Take it shows, and whether it is pinned.
+    /// Which Take it shows, whether it is pinned, and whether that Take is
+    /// only audio, which shows nothing.
     pub(super) detail: String,
     /// Where it stops showing, if that is short of its end.
     pub(super) short_at: Option<Rational>,
@@ -126,7 +127,13 @@ pub(super) fn caption(project: &Project, clip: &Clip) -> Caption {
             } else {
                 ""
             };
-            format!("{take}{pinned}")
+            // It can only come to follow one: placing one is refused.
+            let audio = if project.picture(&clip.source).is_err() {
+                " · Only audio"
+            } else {
+                ""
+            };
+            format!("{take}{pinned}{audio}")
         }
         ClipSource::Asset { .. } => "Asset".to_owned(),
     };
@@ -143,7 +150,10 @@ pub(super) fn label(clip: &Clip, caption: &Caption, rate: EditRate) -> String {
         "Clip {}: {}, {}",
         clip.id,
         caption.name,
-        caption.detail.replace(" · Pinned", ", pinned")
+        caption
+            .detail
+            .replace(" · Pinned", ", pinned")
+            .replace(" · Only audio", ", only audio")
     );
     if let Some(at) = caption.short_at {
         label.push_str(&format!(", gap from {}", timecode::format(at, rate)));

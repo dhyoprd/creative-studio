@@ -178,6 +178,7 @@ impl NodeGraphPanel {
         let surroundings = Surroundings {
             selected: selection.node(),
             types,
+            assets: &project.assets,
             compiled,
             run,
             settled,

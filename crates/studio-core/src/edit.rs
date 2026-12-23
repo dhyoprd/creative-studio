@@ -150,10 +150,12 @@ pub(crate) enum Report {
     Take(TakeId),
     Track(TrackId),
     Clip(ClipId),
-    /// What seeding the Timeline placed, and which Shots it skipped.
+    /// What seeding the Timeline placed, which Shots it skipped, and which of
+    /// those hold only audio.
     Seeded {
         placed: Vec<ClipId>,
         skipped: Vec<ShotId>,
+        audio_only: Vec<ShotId>,
     },
 }
 
@@ -324,6 +326,7 @@ impl Change {
                 in_point,
                 out_point,
             } => {
+                state.project.picture(&source)?;
                 let id = state.next_ids.clip();
                 let clip = Clip {
                     id,
@@ -362,6 +365,7 @@ impl Change {
                     });
                 };
                 *pinned_take = take;
+                state.project.picture(&clip.source)?;
                 (Edit::ReplaceClip { track, clip }, None)
             }
             Change::SeedTimeline { track } => {
@@ -369,6 +373,7 @@ impl Change {
                     track,
                     clips,
                     skipped,
+                    audio_only,
                 } = state.project.seeding(track)?;
                 let mut edits = Vec::new();
                 let mut placed = Vec::new();
@@ -405,7 +410,12 @@ impl Change {
                         placed.push(id);
                     }
                 }
-                (Edit::All(edits), Some(Report::Seeded { placed, skipped }))
+                let report = Report::Seeded {
+                    placed,
+                    skipped,
+                    audio_only,
+                };
+                (Edit::All(edits), Some(report))
             }
             Change::ImportMedia(Ingested { name, blob, spec }) => {
                 let id = state.next_ids.asset();

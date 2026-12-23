@@ -8,7 +8,7 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::asset::AssetId;
+use crate::asset::{Asset, AssetId};
 use crate::blobs::BlobHash;
 use crate::error::Error;
 use crate::exec::MediaRef;
@@ -361,7 +361,7 @@ pub fn compile(
         .map(|node| (node.id, node))
         .collect();
     let mut errors = compiler.errors;
-    errors.extend(connection_errors(graph, node_types));
+    errors.extend(connection_errors(graph, node_types, &project.assets));
     let order = match topological_order(graph) {
         Ok(order) => order,
         Err(cycles) => {
@@ -587,12 +587,19 @@ fn routing_error(node: NodeId, capability: Capability, error: RoutingError) -> C
 
 /// Every connection to or from a port its Node's type lacks, or between
 /// ports of types that don't fit. Nodes of unknown type are reported once, elsewhere.
-fn connection_errors(graph: &NodeGraph, node_types: &NodeRegistry) -> Vec<CompileError> {
-    let type_of = |node: NodeId| graph.node(node).and_then(|n| node_types.get(&n.node_type));
+fn connection_errors(
+    graph: &NodeGraph,
+    node_types: &NodeRegistry,
+    assets: &[Asset],
+) -> Vec<CompileError> {
+    let typed = |node: NodeId| {
+        let node = graph.node(node)?;
+        Some((node, node_types.get(&node.node_type)?))
+    };
     let mut errors = Vec::new();
     for c in &graph.connections {
-        let from_type = type_of(c.from.node).and_then(|t| {
-            let port = t.output(&c.from.port);
+        let from_type = typed(c.from.node).and_then(|(node, t)| {
+            let port = t.output_of(node, &c.from.port, assets);
             if port.is_none() {
                 errors.push(CompileError::UnknownOutput {
                     node: c.from.node,
@@ -601,7 +608,7 @@ fn connection_errors(graph: &NodeGraph, node_types: &NodeRegistry) -> Vec<Compil
             }
             port
         });
-        let to_type = type_of(c.to.node).and_then(|t| {
+        let to_type = typed(c.to.node).and_then(|(_, t)| {
             let port = t.input(&c.to.port);
             if port.is_none() {
                 errors.push(CompileError::UnknownInput {
@@ -736,9 +743,8 @@ fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::asset::Asset;
     use crate::graph::Connection;
-    use crate::media::{ImageSpec, MediaSpec};
+    use crate::media::{AudioSpec, ImageSpec, MediaSpec};
     use crate::model::{EditRate, Format};
     use crate::node_types::{CostClass, PortDecl};
     use crate::routing::tests::endpoint;
@@ -840,6 +846,13 @@ mod tests {
                 "tint",
                 &[("frames", PortType::Frames)],
                 &[("video", PortType::Video)],
+                &[],
+                None,
+            ),
+            node_type(
+                "listen",
+                &[("sound", PortType::Audio)],
+                &[("text", PortType::Text)],
                 &[],
                 None,
             ),
@@ -1203,6 +1216,74 @@ mod tests {
 
         assert_ne!(source_key(1, b"two"), key);
         assert_eq!(source_key(2, b"one"), key);
+    }
+
+    /// Compiles an Asset source naming an Asset of `spec`, feeding the input
+    /// `input` of a Node of type `to`.
+    fn compile_source(spec: MediaSpec, to: &str, input: &str) -> Result<ExecutionDag, Error> {
+        let mut graph = Graph::default();
+        let source = graph.add("source");
+        graph.set(source, "asset", ParamValue::Asset(AssetId(1)));
+        let fed = graph.add(to);
+        graph.connect(source, "media", fed, input);
+        let mut project = project(graph);
+        project.assets.push(Asset {
+            id: AssetId(1),
+            name: "imported".to_owned(),
+            blob: BlobHash::of(b"imported"),
+            spec,
+        });
+        compile(
+            &project,
+            SHOT,
+            Revision(3),
+            &registry(),
+            &[],
+            &RoutingPolicy::default(),
+        )
+    }
+
+    #[test]
+    fn an_asset_source_naming_audio_feeds_an_audio_input_and_no_picture_input() {
+        let audio = || {
+            MediaSpec::Audio(AudioSpec {
+                codec: "mp3".to_owned(),
+                sample_rate: 44_100,
+                channels: 2,
+                duration: Rational::whole(1),
+            })
+        };
+        let still = MediaSpec::Image(ImageSpec {
+            width: 2,
+            height: 2,
+            codec: "png".to_owned(),
+        });
+
+        let refused = errors(compile_source(audio(), "tint", "frames"));
+
+        let [error] = &refused[..] else {
+            panic!("expected one error, got {refused:#?}");
+        };
+        assert_eq!(
+            *error,
+            CompileError::MistypedConnection {
+                from: PortRef::new(NodeId(1), "media"),
+                from_type: PortType::Audio,
+                to: PortRef::new(NodeId(2), "frames"),
+                to_type: PortType::Frames,
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "Node 1's port \"media\" (audio) can't feed Node 2's port \"frames\" (frames)"
+        );
+        assert!(compile_source(audio(), "listen", "sound").is_ok());
+        assert!(compile_source(still.clone(), "tint", "frames").is_ok());
+        assert_eq!(
+            errors(compile_source(still, "listen", "sound")).len(),
+            1,
+            "a picture is not sound"
+        );
     }
 
     #[test]
