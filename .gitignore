@@ -4,3 +4,4 @@
 .scratch/
 /third_party/ffmpeg/dist/
 /third_party/ffmpeg/.build/
+/third_party/onnxruntime/dist/
