@@ -18,7 +18,7 @@ use studio_core::{
 };
 
 use self::deadlines::Deadlines;
-use self::readers::Readers;
+use self::readers::{Cut, Readers};
 
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
@@ -874,17 +874,13 @@ impl Worker {
     fn look_ahead(&mut self) {
         // Cuts whose times can't be told are met when playback gets there.
         let cuts = self.upcoming_cuts().unwrap_or_default();
-        let cuts: Vec<_> = cuts
-            .into_iter()
-            .map(|(index, at)| (&self.plan.clips[index], at))
-            .collect();
-        self.readers.look_ahead(&cuts, self.target());
+        self.readers.look_ahead(cuts, self.target());
     }
 
-    /// The next few cuts within [`LOOK_AHEAD`] seconds: the Clip each goes to and the
-    /// time in its media it starts at, soonest first. A loop starting over is
-    /// a cut, and one that carries on through the same media isn't.
-    fn upcoming_cuts(&self) -> Result<Vec<(usize, Rational)>, PlaybackError> {
+    /// The next few cuts within [`LOOK_AHEAD`] seconds, soonest first. A loop
+    /// starting over is a cut, and one that carries on through the same media
+    /// isn't.
+    fn upcoming_cuts(&self) -> Result<Vec<Cut>, PlaybackError> {
         let grid = &self.grid;
         let steps = ceil_rational(rat_mul(Rational::whole(LOOK_AHEAD), grid.frame_rate)?)?;
         let until = self.next_k.saturating_add(steps);
@@ -919,7 +915,8 @@ impl Worker {
             {
                 continue;
             }
-            cuts.push((clip, at));
+            let clip = self.plan.clips[clip].clone();
+            cuts.push(Cut { clip, at });
         }
         Ok(cuts)
     }

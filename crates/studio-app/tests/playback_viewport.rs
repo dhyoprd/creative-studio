@@ -226,12 +226,20 @@ fn selecting_a_shot_plays_its_take_and_the_keyboard_pauses_seeks_and_steps() {
     );
 }
 
-#[test]
-fn a_take_that_played_to_its_end_stays_on_screen_and_space_plays_it_again_from_the_start() {
+/// A workspace whose selected Shot's Take, two seconds long, is playing.
+fn play_short_take<'a>() -> UiHarness<'a> {
     let mut ui = UiHarness::open();
     let (project, bundle) = create(&ui.root);
-    // Half a second long.
     let shot = Shot::in_project(&ui.root, project);
+    ui.root
+        .apply(Command::SetParam {
+            project,
+            shot: shot.shot,
+            node: shot.video,
+            name: "duration".to_owned(),
+            value: Some(ParamValue::Rational(Rational::whole(2))),
+        })
+        .expect("a two second Take");
     shot.run_to_end();
     ui.root.apply_session(Command::CloseProject { project });
     ui.dialogs.answer(&bundle);
@@ -240,21 +248,58 @@ fn a_take_that_played_to_its_end_stays_on_screen_and_space_plays_it_again_from_t
     ui.wait_until("the Take to play", |ui| {
         ui.harness.state().playback_stream().is_some()
     });
+    ui
+}
+
+/// The first position that playback reports, from now on, once `Space` is
+/// pressed.
+fn position_after_space(ui: &mut UiHarness) -> Rational {
+    let events = ui.root.engine.subscribe();
+    ui.harness.key_press(Key::Space);
+    let mut first = None;
+    ui.wait_until("playback to say where it is", |_| {
+        first = first.or_else(|| {
+            std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+                Event::PlaybackPosition { pts, .. } => Some(pts),
+                _ => None,
+            })
+        });
+        first.is_some()
+    });
+    first.expect("a position")
+}
+
+#[test]
+fn a_take_that_played_to_its_end_stays_on_screen_and_space_plays_it_again_from_the_start() {
+    let mut ui = play_short_take();
     ui.wait_until("the Take to end", |ui| {
         ui.harness.state().playback_stream().is_none()
     });
     assert_eq!(pictures(&ui).len(), 1, "its last frame stays on screen");
 
-    let events = ui.root.engine.subscribe();
-    ui.harness.key_press(Key::Space);
-    ui.settle();
-    ui.wait_until("the Take to play again", |ui| {
-        ui.harness.state().playback_stream().is_some()
-    });
+    assert_eq!(position_after_space(&mut ui), Rational::ZERO);
+}
 
-    let first = events.iter().find_map(|event| match event {
-        Event::PlaybackPosition { pts, .. } => Some(pts),
-        _ => None,
+#[test]
+fn space_on_the_last_frame_of_a_paused_take_plays_it_from_the_start() {
+    let mut ui = play_short_take();
+    ui.wait_until("the Take to end", |ui| {
+        ui.harness.state().playback_stream().is_none()
     });
-    assert_eq!(first, Some(Rational::ZERO));
+    ui.harness.key_press(Key::End);
+    ui.wait_until("the last frame to show, paused", |ui| {
+        ui.harness
+            .state()
+            .playback_stream()
+            .and_then(|stream| shown_stamp(ui, stream))
+            .is_some_and(|(pts, _)| pts == Rational::new(47, FPS).unwrap())
+    });
+    ui.settle();
+
+    // Positions are reported a few times a second, so not from exactly 0.
+    let position = position_after_space(&mut ui);
+    assert!(
+        position < Rational::whole(1),
+        "it plays on from {position:?}"
+    );
 }

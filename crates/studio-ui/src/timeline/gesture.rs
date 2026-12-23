@@ -24,9 +24,6 @@ pub(super) struct Drag {
     pub(super) grip: Grip,
     /// The Timeline time, in seconds, under the pointer when it took hold.
     pub(super) grabbed: f64,
-    /// Where the playhead was then. Taking hold of a Clip can start playback,
-    /// and a drag must not catch on a playhead that runs on under it.
-    pub(super) playhead: Rational,
 }
 
 /// The Clip as letting go would leave it.
@@ -44,6 +41,7 @@ pub(super) struct Pointer {
     pub(super) at: f64,
     /// The Track whose lane it is over.
     pub(super) lane: Option<TrackId>,
+    /// Where the playhead was when the pointer was pressed.
     pub(super) playhead: Rational,
     /// How near, in seconds, the playhead and Clip edges catch.
     pub(super) reach: f64,

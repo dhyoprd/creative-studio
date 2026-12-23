@@ -1,6 +1,8 @@
 //! M2's real-time playback target (ADR-0015), measured from decoding to the
 //! composited display texture: 1 × 4K Track or 3 × 1080p Tracks at 24 fps on
-//! reference hardware. It is not a CI gate, which has only software adapters.
+//! reference hardware. Playback shows only the topmost Clip as yet, so the
+//! Tracks below it cost no decoding here. It is not a CI gate, which has only
+//! software adapters.
 //!
 //! Run in release on the machine to measure:
 //! `cargo test --release -p studio-app --test playback_benchmark -- --ignored --nocapture`
@@ -75,7 +77,7 @@ impl PlaybackObserver for Ended {
 }
 
 /// Plays `CLIPS` Clips end to end, each on the next of `tracks` Tracks, and
-/// says how many frames were dropped, before and after there are Proxies.
+/// says how many frames were dropped, the first time and when played again.
 fn measure(label: &str, tracks: i64, size: (u32, u32)) {
     let dir = tempfile::tempdir().unwrap();
     let previews = Arc::new(TextureRegistry::new());
@@ -109,7 +111,7 @@ fn measure(label: &str, tracks: i64, size: (u32, u32)) {
         paused: true,
         source_end: frame(CLIPS * CLIP),
     };
-    for pass in ["originals", "again"] {
+    for pass in ["first", "again"] {
         let (ended, end) = mpsc::channel();
         let session = services
             .session_host

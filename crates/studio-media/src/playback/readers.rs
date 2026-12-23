@@ -17,6 +17,8 @@ use studio_core::{
 const KEPT: usize = 3;
 /// How many cuts ahead are made ready.
 pub(super) const AHEAD: usize = 3;
+/// The most streams opened ahead at once, those no longer wanted included.
+const OPENING: usize = 2 * AHEAD;
 
 /// An open stream of some media.
 struct Open {
@@ -46,20 +48,33 @@ impl Open {
     }
 }
 
-/// A stream being opened, and decoded to its Frame at `at`, on a thread.
-struct Ahead {
-    blob: BlobHash,
-    at: Rational,
-    /// Gives `None` if it can't be opened. Whoever needs it then opens it
-    /// again, and reports why it can't.
-    opening: JoinHandle<Option<Open>>,
+/// Where playback goes on to other media, or to another time in the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Cut {
+    /// The Clip that shows from here.
+    pub(super) clip: PlaybackClip,
+    /// The time in its media that it shows first.
+    pub(super) at: Rational,
 }
+
+/// A stream being opened for a cut, and decoded to its first Frame, on a
+/// thread.
+struct Ahead {
+    cut: Cut,
+    opening: Opening,
+}
+
+/// Gives `None` if the media can't be opened. Whoever needs it then opens it
+/// again, and reports why it can't.
+type Opening = JoinHandle<Option<Open>>;
 
 pub(super) struct Readers {
     reader: Arc<dyn MediaReader>,
     /// The streams used, the latest first.
     kept: VecDeque<Open>,
     ahead: Vec<Ahead>,
+    /// What was opening for cuts that are no longer coming.
+    unwanted: Vec<Opening>,
 }
 
 impl Readers {
@@ -68,6 +83,7 @@ impl Readers {
             reader,
             kept: VecDeque::new(),
             ahead: Vec::new(),
+            unwanted: Vec::new(),
         }
     }
 
@@ -79,7 +95,7 @@ impl Readers {
         at: Rational,
         target: (u32, u32),
     ) -> Result<Option<Frame>, MediaError> {
-        let mut open = match self.take(&clip.blob, at) {
+        let mut open = match self.take(clip, at) {
             Some(open) => open,
             None => Open::new(&*self.reader, clip, at, target)?,
         };
@@ -96,20 +112,24 @@ impl Readers {
         frame
     }
 
-    /// Makes ready the Frame that each of `cuts` starts with, a Clip and a
-    /// time in its media, and forgets any made ready that is not among them.
-    pub(super) fn look_ahead(&mut self, cuts: &[(&PlaybackClip, Rational)], target: (u32, u32)) {
-        self.ahead.retain(|ahead| {
-            cuts.iter()
-                .any(|(clip, at)| clip.blob == ahead.blob && *at == ahead.at)
-        });
-        for &(clip, at) in cuts {
-            let ready = |ahead: &Ahead| ahead.blob == clip.blob && ahead.at == at;
-            if self.ahead.iter().any(ready) {
+    /// Makes the first Frame of each of `cuts` ready, and forgets any made
+    /// ready for a cut that is not among them.
+    pub(super) fn look_ahead(&mut self, cuts: Vec<Cut>, target: (u32, u32)) {
+        let (wanted, unwanted): (Vec<_>, Vec<_>) =
+            (self.ahead.drain(..)).partition(|ahead: &Ahead| cuts.contains(&ahead.cut));
+        self.ahead = wanted;
+        self.unwanted
+            .extend(unwanted.into_iter().map(|ahead| ahead.opening));
+        self.unwanted.retain(|opening| !opening.is_finished());
+        for cut in cuts {
+            if self.ahead.iter().any(|ahead| ahead.cut == cut) {
                 continue;
             }
-            let (reader, clip) = (self.reader.clone(), clip.clone());
-            let blob = clip.blob;
+            // Seeking about in slow media mustn't start one on another.
+            if self.ahead.len() + self.unwanted.len() >= OPENING {
+                break;
+            }
+            let (reader, Cut { clip, at }) = (self.reader.clone(), cut.clone());
             let opening = std::thread::Builder::new()
                 .name("studio-playback-ahead".to_owned())
                 .spawn(move || {
@@ -121,34 +141,36 @@ impl Readers {
                 });
             // Without a thread, the cut opens its media when it comes.
             if let Ok(opening) = opening {
-                self.ahead.push(Ahead { blob, at, opening });
+                self.ahead.push(Ahead { cut, opening });
             }
         }
     }
 
-    /// The open stream of `blob` with the least to decode to reach `at`: the
-    /// one nearest behind it, or else any.
-    fn take(&mut self, blob: &BlobHash, at: Rational) -> Option<Open> {
-        let behind = |from: Rational| from <= at;
-        let kept = (self.kept.iter().enumerate())
-            .filter(|(_, open)| open.blob == *blob && behind(open.at))
+    /// The open stream of `clip`'s media with the least to decode to reach
+    /// `at`: the one nearest behind it, or else any. One still opening is
+    /// waited for only when there is no other.
+    fn take(&mut self, clip: &PlaybackClip, at: Rational) -> Option<Open> {
+        let same_media = |open: &Open| open.blob == clip.blob;
+        let behind = (self.kept.iter().enumerate())
+            .filter(|(_, open)| same_media(open) && open.at <= at)
             .map(|(index, open)| (index, open.at))
             // The first of equals: the one used last.
             .reduce(|best, next| if next.1 > best.1 { next } else { best });
-        let ahead = (self.ahead.iter().enumerate())
-            .filter(|(_, ahead)| ahead.blob == *blob && behind(ahead.at))
-            .map(|(index, ahead)| (index, ahead.at))
-            .max_by_key(|&(_, at)| at);
-        if let Some((index, from)) = ahead
-            && kept.is_none_or(|(_, kept)| from > kept)
+        let nearest = behind
+            .map(|(index, _)| index)
+            .or_else(|| self.kept.iter().position(same_media));
+
+        let ready = self.ahead.iter().position(|ahead| {
+            ahead.cut.clip == *clip
+                && ahead.cut.at <= at
+                && behind.is_none_or(|(_, from)| ahead.cut.at > from)
+                && (nearest.is_none() || ahead.opening.is_finished())
+        });
+        if let Some(index) = ready
             && let Ok(Some(open)) = self.ahead.swap_remove(index).opening.join()
         {
             return Some(open);
         }
-        let index = match kept {
-            Some((index, _)) => index,
-            None => self.kept.iter().position(|open| open.blob == *blob)?,
-        };
-        self.kept.remove(index)
+        self.kept.remove(nearest?)
     }
 }

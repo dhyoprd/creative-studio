@@ -60,8 +60,9 @@ struct Stream {
     canvas: wgpu::TextureView,
     /// Held while drawing, so one stream's Frames show in order.
     shown: Mutex<Option<Shown>>,
-    /// When it was last drawn on, in the registry's count of draws.
-    drawn: AtomicU64,
+    /// When it was last drawn on or taken to be drawn, in the registry's
+    /// count of uses.
+    used: AtomicU64,
 }
 
 #[derive(Clone, Copy)]
@@ -83,7 +84,7 @@ struct ToShow<'a> {
 /// Every stream's ring of display textures.
 pub struct TextureRegistry {
     next: AtomicU64,
-    draws: AtomicU64,
+    uses: AtomicU64,
     streams: Mutex<BTreeMap<FrameStreamId, Arc<Stream>>>,
     repaint: Mutex<Option<Repaint>>,
     watchers: Mutex<BTreeMap<u64, (FrameStreamId, Watcher)>>,
@@ -93,14 +94,14 @@ pub struct TextureRegistry {
 
 impl TextureRegistry {
     /// The most streams the registry keeps; opening a ring beyond it lets
-    /// the longest idle stream go, so previews don't pile up on the GPU and
-    /// one still being shown on stays.
+    /// the longest unused stream go, so previews don't pile up on the GPU and
+    /// one still being shown on, or on screen, stays.
     pub const MAX_STREAMS: usize = 32;
 
     pub fn new() -> TextureRegistry {
         TextureRegistry {
             next: AtomicU64::new(0),
-            draws: AtomicU64::new(0),
+            uses: AtomicU64::new(0),
             streams: Mutex::default(),
             repaint: Mutex::default(),
             watchers: Mutex::default(),
@@ -128,10 +129,18 @@ impl TextureRegistry {
         lock(&self.watchers).remove(&id);
     }
 
-    /// `stream`'s ring, once a Frame has been shown on it and for as long as
-    /// the registry keeps it.
+    /// `stream`'s ring to draw from, once a Frame has been shown on it and
+    /// for as long as the registry keeps it. Taking it counts as a use of the
+    /// stream, so one that is on screen is kept.
     pub fn ring(&self, stream: FrameStreamId) -> Option<Ring> {
-        self.stream(stream).map(|stream| stream.ring.clone())
+        let stream = self.stream(stream)?;
+        stream.used.store(self.next_use(), Ordering::Relaxed);
+        Some(stream.ring.clone())
+    }
+
+    /// Whether the registry keeps a ring for `stream`.
+    pub fn holds(&self, stream: FrameStreamId) -> bool {
+        self.stream(stream).is_some()
     }
 
     /// Shows `frame` as the latest of `stream`. Its size, which a first Frame
@@ -232,6 +241,10 @@ impl TextureRegistry {
         })
     }
 
+    fn next_use(&self) -> u64 {
+        self.uses.fetch_add(1, Ordering::Relaxed)
+    }
+
     fn next_stream(&self) -> FrameStreamId {
         FrameStreamId(self.next.fetch_add(1, Ordering::Relaxed))
     }
@@ -293,9 +306,9 @@ impl TextureRegistry {
         size: (u32, u32),
     ) -> Result<Arc<Stream>, RenderError> {
         let mut streams = lock(&self.streams);
-        let draw = self.draws.fetch_add(1, Ordering::Relaxed);
+        let order = self.next_use();
         if let Some(stream) = streams.get(&id) {
-            stream.drawn.store(draw, Ordering::Relaxed);
+            stream.used.store(order, Ordering::Relaxed);
             return Ok(stream.clone());
         }
         let (width, height) = size;
@@ -307,13 +320,13 @@ impl TextureRegistry {
             },
             canvas: canvas_texture(gpu, width, height),
             shown: Mutex::new(None),
-            drawn: AtomicU64::new(draw),
+            used: AtomicU64::new(order),
         });
         streams.insert(id, stream.clone());
         while streams.len() > Self::MAX_STREAMS {
             let idle = streams
                 .iter()
-                .min_by_key(|(_, stream)| stream.drawn.load(Ordering::Relaxed))
+                .min_by_key(|(_, stream)| stream.used.load(Ordering::Relaxed))
                 .map(|(&id, _)| id);
             let Some(idle) = idle else { break };
             streams.remove(&idle);

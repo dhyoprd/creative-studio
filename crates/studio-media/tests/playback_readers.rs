@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use studio_core::{
 use studio_media::{Decoding, ManualClock, Reader, start_playback};
 
 const FPS: u32 = 24;
-const TIMEOUT: Duration = Duration::from_secs(30);
+const TIMEOUT: Duration = Duration::from_secs(10);
 
 fn frame(index: i64) -> Rational {
     Rational::new(index, FPS).unwrap()
@@ -36,6 +36,8 @@ type Log = Arc<Mutex<BTreeMap<PathBuf, Uses>>>;
 struct LoggingReader {
     inner: Reader,
     log: Log,
+    /// While set, media opened before takes until it is cleared to open again.
+    slow: Arc<AtomicBool>,
 }
 
 struct LoggedStream {
@@ -85,6 +87,12 @@ impl MediaReader for LoggingReader {
         target: (u32, u32),
     ) -> Result<PlaybackStream, MediaError> {
         let opened = self.inner.open_for_playback(file, blob, request, target)?;
+        let before = lock(&self.log)
+            .get(file)
+            .is_some_and(|uses| uses.opened > 0);
+        while before && self.slow.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let mut log = lock(&self.log);
         let uses = log.entry(file.to_owned()).or_default();
         uses.opened += 1;
@@ -146,8 +154,16 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 struct Rig {
     dir: tempfile::TempDir,
     log: Log,
+    slow: Arc<AtomicBool>,
     sink: Arc<Sink>,
     clock: Arc<ManualClock>,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        // Lets go of any thread still opening media.
+        self.slow.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Rig {
@@ -155,6 +171,7 @@ impl Rig {
         Rig {
             dir: tempfile::tempdir().unwrap(),
             log: Log::default(),
+            slow: Arc::default(),
             sink: Arc::default(),
             clock: Arc::new(ManualClock::new()),
         }
@@ -205,6 +222,7 @@ impl Rig {
         let reader = LoggingReader {
             inner: Reader::new(Decoding::Software),
             log: self.log.clone(),
+            slow: self.slow.clone(),
         };
         let session = start_playback(
             plan,
@@ -220,10 +238,16 @@ impl Rig {
 
     /// Moves the clock to when frame `index` is due, and waits until it shows.
     fn play_to(&self, index: i64) {
+        self.play_until(index, index);
+    }
+
+    /// Moves the clock to when the frame `index` after the start is due, and
+    /// waits until frame `shown` of the plan shows.
+    fn play_until(&self, index: i64, shown: i64) {
         let nanos = index as u64 * 1_000_000_000 / u64::from(FPS) + 1;
         self.clock.set(Duration::from_nanos(nanos));
         wait_until("a frame to show", || {
-            *lock(&self.sink.shown) == Some(frame(index))
+            *lock(&self.sink.shown) == Some(frame(shown))
         });
     }
 
@@ -299,4 +323,29 @@ fn a_loop_opens_its_start_again_before_it_gets_there() {
     wait_until("the start to be opened for the next pass", || {
         rig.uses("a").opened == 2
     });
+}
+
+#[test]
+fn media_that_opens_slowly_never_holds_up_a_loop_that_has_it_open() {
+    let rig = Rig::new();
+    rig.slow.store(true, Ordering::SeqCst);
+    let _session = rig.play(rig.plan(&[("a", 24)], true));
+
+    for index in 1..60 {
+        rig.play_until(index, index % 24);
+    }
+}
+
+/// The second Clip starts at a frame the first one also plays.
+#[test]
+fn a_clip_does_not_wait_for_what_is_being_opened_for_the_next_of_the_same_media() {
+    let rig = Rig::new();
+    rig.slow.store(true, Ordering::SeqCst);
+    let mut plan = rig.plan(&[("a", 12), ("a", 12)], false);
+    plan.clips[1].in_point = frame(6);
+    let _session = rig.play(plan);
+
+    for index in 1..24 {
+        rig.play_to(index);
+    }
 }

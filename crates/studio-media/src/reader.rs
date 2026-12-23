@@ -230,13 +230,13 @@ struct Builds {
 
 impl Builds {
     /// Queues a build of `blob`'s proxy, unless it is queued already. Whether
-    /// a thread must be started to work through the queue.
+    /// a thread must be started to work through the queue, as it must when
+    /// the last one died with builds waiting.
     fn queue(&mut self, file: &Path, blob: BlobHash) -> bool {
         let queued = self.waiting.iter().any(|(_, waiting)| *waiting == blob);
-        if queued || self.building == Some(blob) {
-            return false;
+        if !queued && self.building != Some(blob) {
+            self.waiting.push_back((file.to_owned(), blob));
         }
-        self.waiting.push_back((file.to_owned(), blob));
         !std::mem::replace(&mut self.running, true)
     }
 }
@@ -257,7 +257,8 @@ impl Builder {
 }
 
 impl Drop for Builder {
-    /// After a build that panicked, leaves the rest to the next thread.
+    /// After a build that panicked, leaves the rest to the thread that the
+    /// next missed deadline starts.
     fn drop(&mut self) {
         if std::thread::panicking() {
             let mut builds = lock(&self.0.builds);

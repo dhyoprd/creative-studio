@@ -288,6 +288,21 @@ fn a_stream_still_shown_on_outlasts_the_newer_ones_left_idle() {
     assert!(registry.ring(idle).is_none());
 }
 
+/// A paused playback shows one Frame, and stays in the Preview Viewport.
+#[test]
+fn a_stream_still_on_screen_outlasts_the_newer_ones_left_idle() {
+    let registry = TextureRegistry::new();
+    let paused = registry.open_stream();
+    registry.push(paused, &flat_rgb(4, 4, [1, 1, 1]));
+    for _ in 0..TextureRegistry::MAX_STREAMS {
+        assert!(registry.ring(paused).is_some(), "it was let go of");
+        let newer = registry.open_stream();
+        registry.push(newer, &flat_rgb(4, 4, [2, 2, 2]));
+    }
+
+    assert!(registry.ring(paused).is_some());
+}
+
 #[test]
 fn the_streams_longest_idle_are_let_go_so_previews_do_not_pile_up() {
     let registry = TextureRegistry::new();

@@ -507,6 +507,33 @@ fn a_shot_dropped_from_the_storyboard_is_placed_where_it_lands() {
     );
 }
 
+/// As when the Timeline plays while the Shot is held.
+#[test]
+fn a_shot_does_not_catch_on_a_playhead_that_moved_while_it_was_held() {
+    let mut ui = two_clips();
+    ui.click("Storyboard");
+    let card = ui.rect("Lighthouse").center();
+    let to = at(&ui, "Video 1", 25.0 / 24.0);
+
+    ui.harness.hover_at(card);
+    ui.harness.run_ok();
+    ui.harness.drag_at(card);
+    ui.harness.run_ok();
+    ui.harness.hover_at(to);
+    ui.harness.run_ok();
+    // One frame short of where it is held.
+    for _ in 0..24 {
+        ui.harness.key_press(egui::Key::ArrowRight);
+        ui.settle();
+    }
+    ui.wait_until("the playhead to move", |ui| ui.has("Playhead 00:00:01:00"));
+    ui.harness.drop_at(to);
+    ui.harness.run_ok();
+    ui.settle();
+
+    assert_eq!(clip(&ui, 3).start, r(25, 24));
+}
+
 #[test]
 fn an_asset_dropped_from_the_assets_panel_is_placed_where_it_lands() {
     let fixture =
