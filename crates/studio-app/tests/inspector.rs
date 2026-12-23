@@ -10,7 +10,7 @@ use egui::{Key, Pos2};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::Command;
 use studio_core::{
-    AssetId, EndpointId, Node, NodeId, ParamValue, ProjectId, Rational, ShotId, Storyboard,
+    AssetId, EndpointId, Node, NodeId, NodePin, ParamValue, ProjectId, Rational, ShotId, Storyboard,
 };
 
 /// Opens a project in the workspace after `setup` has built it through the

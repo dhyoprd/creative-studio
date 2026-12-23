@@ -457,6 +457,34 @@ impl Node {
 mod tests {
     use super::*;
 
+    /// A project from before Nodes could be pinned to a Model holds the id.
+    #[test]
+    fn a_pin_to_an_endpoint_is_stored_as_its_id_and_one_to_a_model_names_it() {
+        let mut node = Node::new(NodeId(1), NodeTypeId::new("text_to_video"));
+        let plain = r#"{"id":1,"node_type":"text_to_video"}"#;
+        assert_eq!(serde_json::to_string(&node).unwrap(), plain);
+
+        for (pin, others, stored) in [
+            (
+                NodePin::Endpoint(EndpointId("fal/wan".to_owned())),
+                false,
+                r#"{"id":1,"node_type":"text_to_video","pin":"fal/wan"}"#,
+            ),
+            (
+                NodePin::Model {
+                    model: ModelId("wan-2.2".to_owned()),
+                },
+                true,
+                r#"{"id":1,"node_type":"text_to_video","pin":{"model":"wan-2.2"},"allow_other_models":true}"#,
+            ),
+        ] {
+            node.pin = Some(pin);
+            node.allow_other_models = others;
+            assert_eq!(serde_json::to_string(&node).unwrap(), stored);
+            assert_eq!(serde_json::from_str::<Node>(stored).unwrap(), node);
+        }
+    }
+
     #[test]
     fn an_empty_graph_is_stored_as_an_empty_document_and_ids_are_never_reused() {
         let mut graph: NodeGraph = serde_json::from_str("{}").unwrap();

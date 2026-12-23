@@ -1392,6 +1392,59 @@ mod tests {
     }
 
     #[test]
+    fn a_nodes_last_endpoint_is_where_the_last_job_that_made_something_ran() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_6_bundle(&path);
+        let (mut bundle, _, _) = Bundle::open(&path).unwrap();
+        let mut record = |(shot, node): (Option<u64>, Option<u64>), on: &str, end| {
+            let job = NewJob {
+                shot: shot.map(ShotId),
+                node: node.map(NodeId),
+                endpoint: EndpointDescriptor {
+                    id: EndpointId(on.to_owned()),
+                    ..a_new_job().endpoint
+                },
+                ..a_new_job()
+            };
+            let id = bundle.record_job(&job, Timestamp(5)).unwrap().id;
+            let handle = JobHandle::new(JobId(format!("job-{id}")), ());
+            let submitted = JobChange::Submitted(handle);
+            bundle.change_job(id, &submitted, Timestamp(6)).unwrap();
+            if let Some(end) = end {
+                let ended = JobChange::Ended(end);
+                bundle.change_job(id, &ended, Timestamp(7)).unwrap();
+            }
+            id
+        };
+        let why = || JobFailure::other("no");
+        let (made, node) = (|| Some(JobEnd::Succeeded), (Some(1), Some(2)));
+
+        record(node, "first", made());
+        let fell_back = record(node, "second", made());
+        record(node, "failed", Some(JobEnd::Failed(why())));
+        record(node, "cancelled", Some(JobEnd::Cancelled));
+        record(node, "expired", Some(JobEnd::Expired(why())));
+        record(node, "unknown", Some(JobEnd::Unknown(why())));
+        record(node, "going", None);
+        record((Some(1), Some(3)), "its own", made());
+        record((Some(1), Some(4)), "failed", Some(JobEnd::Failed(why())));
+        record((Some(2), Some(2)), "another Shot's", made());
+        record((None, None), "outside any Run", made());
+
+        let last = |bundle: &Bundle| {
+            let last = bundle.last_endpoints(ShotId(1)).unwrap().into_iter();
+            last.map(|(node, on)| (node.0, on.0)).collect::<Vec<_>>()
+        };
+        let own = (3, "its own".to_owned());
+        assert_eq!(last(&bundle), [(2, "second".to_owned()), own.clone()]);
+        let went_elsewhere = "UPDATE job SET ran_on = 'stand-in' WHERE id = ?1";
+        let id = stored(fell_back.0).unwrap();
+        bundle.conn.execute(went_elsewhere, [id]).unwrap();
+        assert_eq!(last(&bundle), [(2, "stand-in".to_owned()), own]);
+    }
+
+    #[test]
     fn a_ledger_of_inexact_costs_becomes_exact() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Pilot.studio");

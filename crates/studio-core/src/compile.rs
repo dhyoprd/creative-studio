@@ -2216,6 +2216,168 @@ mod tests {
     }
 
     /// The policy reaches a result only through the Endpoint it chooses.
+    /// A prompt feeding a Text-to-video Node with this pin.
+    fn routed_video(pin: Option<NodePin>, allow_other_models: bool) -> Graph {
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        let video = graph.add("text_to_video");
+        graph.connect(prompt, "text", video, "prompt");
+        let set = graph.0.set_routing(video, pin, allow_other_models);
+        set.unwrap();
+        graph
+    }
+
+    fn model(id: &str) -> ModelId {
+        ModelId(id.to_owned())
+    }
+
+    fn model_pin(id: &str) -> Option<NodePin> {
+        Some(NodePin::Model { model: model(id) })
+    }
+
+    fn of_model(id: &str, name: &str) -> EndpointDescriptor {
+        EndpointDescriptor {
+            model: model(name),
+            ..endpoint(id, &[T2V])
+        }
+    }
+
+    #[test]
+    fn a_pin_to_the_endpoint_routing_would_choose_leaves_the_key() {
+        let endpoints = [of_model("a", "wan"), of_model("b", "veo")];
+        let key = |pin, others| {
+            let dag = compile_with(routed_video(pin, others), &endpoints).unwrap();
+            dag.nodes[1].key
+        };
+        let key_unpinned = key(None, false);
+
+        let exact = NodePin::Endpoint(EndpointId("a".to_owned()));
+        assert_eq!(key(None, true), key_unpinned);
+        assert_eq!(key(Some(exact), false), key_unpinned);
+        assert_eq!(key(model_pin("wan"), true), key_unpinned);
+        assert_ne!(key(model_pin("veo"), false), key_unpinned);
+    }
+
+    #[test]
+    fn what_a_pin_goes_against_is_on_the_node_after_how_it_was_fitted() {
+        let mut graph = sized_video(&[duration(6)]);
+        graph.pin(NodeId(2), "limited");
+        let mut project = project(graph);
+        project.routing_policy.per_job_cap = Some(Usd::from_cents(50));
+        let dag = compile(
+            &project,
+            SHOT,
+            Revision(3),
+            &registry(),
+            &[limited()],
+            &circumstances(),
+        );
+
+        let node = &dag.unwrap().nodes[1];
+
+        let rule = RejectionReason::OverJobCap {
+            estimate: dollars("1.00"),
+            cap: Usd::from_cents(50),
+        };
+        assert!(matches!(
+            node.warnings[..],
+            [
+                CompileWarning::LongerDuration { .. },
+                CompileWarning::PinAgainstPolicy { rule: ref against },
+            ] if *against == rule
+        ));
+        assert_eq!(node.cost, Some(dollars("1.00")));
+    }
+
+    #[test]
+    fn a_pin_to_a_retired_endpoint_does_not_compile_and_names_its_replacement() {
+        let retired = EndpointDescriptor {
+            retirement: Some(crate::providers::Retirement {
+                on: Date::new(2026, 12, 1).unwrap(),
+                replacement: Some(EndpointId("wan-3".to_owned())),
+            }),
+            ..of_model("wan-2", "wan")
+        };
+        let said = |pin| {
+            let refused = compile_with(routed_video(Some(pin), false), &[retired.clone()]);
+            let [error] = &errors(refused)[..] else {
+                panic!("expected one problem");
+            };
+            assert_eq!(error.nodes(), [NodeId(2)]);
+            error.to_string()
+        };
+
+        assert_eq!(
+            said(NodePin::Endpoint(EndpointId("wan-2".to_owned()))),
+            "Node 2 is pinned to wan-2, which can't be used: \
+             it retired on 2026-12-01, replaced by wan-3"
+        );
+        assert_eq!(
+            said(model_pin("wan").unwrap()),
+            "Node 2 is pinned to the Model wan, whose Endpoints are all ruled out: \
+             wan-2: it retired on 2026-12-01, replaced by wan-3"
+        );
+    }
+
+    #[test]
+    fn a_pin_to_a_model_that_can_not_do_it_or_of_a_node_that_asks_for_nothing_is_an_error() {
+        let mut graph = routed_video(model_pin("wna"), false);
+        let pinned = graph.0.set_routing(NodeId(1), model_pin("wan"), false);
+        pinned.unwrap();
+
+        let refused = errors(compile_with(graph, &[of_model("a", "wan")]));
+
+        assert_eq!(
+            refused,
+            [
+                CompileError::ModelPinWithoutCapability {
+                    node: NodeId(1),
+                    model: model("wan"),
+                },
+                CompileError::PinnedModelRuledOut {
+                    node: NodeId(2),
+                    model: model("wna"),
+                    capability: T2V,
+                    rejected: Vec::new(),
+                },
+            ]
+        );
+        assert_eq!(
+            refused[1].to_string(),
+            "Node 2 is pinned to the Model wna, of which no Endpoint offers text_to_video"
+        );
+    }
+
+    #[test]
+    fn a_node_is_told_when_its_last_result_came_from_another_endpoint() {
+        let warned = |last: &[(u64, &str)]| {
+            let mut dag = compile_with(routed_video(None, false), &[of_model("a", "wan")]).unwrap();
+            let before = dag.clone();
+            let last = last
+                .iter()
+                .map(|(node, id)| (NodeId(*node), EndpointId((*id).to_owned())));
+            dag.warn_of_reroutes(&last.collect());
+            let warnings = std::mem::take(&mut dag.nodes[1].warnings);
+            assert_eq!(dag, before, "nothing else changes");
+            warnings
+        };
+
+        assert_eq!(warned(&[]), [], "it never ran");
+        assert_eq!(warned(&[(2, "a"), (9, "b")]), []);
+        let rerouted = warned(&[(1, "b"), (2, "b")]);
+        assert_eq!(
+            rerouted,
+            [CompileWarning::Rerouted {
+                last: EndpointId("b".to_owned()),
+                cost: dollars("0.25"),
+            }]
+        );
+        assert_eq!(
+            rerouted[0].to_string(),
+            "its last result came from b, not from the Endpoint chosen now, whose Job costs $0.25"
+        );
+    }
+
     #[test]
     fn a_policy_that_leaves_the_choice_leaves_the_cache_keys() {
         let endpoints = [endpoint("test", &[T2V])];

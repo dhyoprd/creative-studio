@@ -1,14 +1,16 @@
 //! The Endpoint query, through the engine's public API with a small fake
 //! Provider injected as the composition root would inject real ones.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
     Aspect, CancelOutcome, Capability, Date, EditRate, EndpointDescriptor, Engine, Error, Format,
-    JobHandle, JobRequest, JobStatus, JobWorkspace, LimitUnmet, Provider, ProviderError,
-    ProviderFuture, ProviderId, ProviderRegistry, Reach, RejectionReason, Retirement, Revision,
-    RoutingPolicy, Services,
+    JobHandle, JobRequest, JobStatus, JobWorkspace, KeySource, KeyedProvider, LimitUnmet,
+    ProjectId, Provider, ProviderError, ProviderFuture, ProviderId, ProviderKey, ProviderRegistry,
+    Reach, RejectionReason, Retirement, Revision, RoutingPolicy, SecretError, SecretStore,
+    Services,
 };
 
 /// A Provider that only describes its Endpoints; it never takes a Job.
@@ -212,4 +214,192 @@ fn a_projects_policy_says_which_endpoints_are_ruled_out_and_why() {
         matches!(outdated, Err(Error::StaleRevision { .. })),
         "of a project, it can expect a revision: {outdated:?}"
     );
+}
+
+/// A store that counts how often it is asked for a key.
+#[derive(Default)]
+struct CountingStore {
+    key: AtomicBool,
+    locked: Mutex<Option<String>>,
+    asked: AtomicUsize,
+    quick: bool,
+}
+
+impl CountingStore {
+    /// How often it was asked since this was last called.
+    fn asked(&self) -> usize {
+        self.asked.swap(0, Ordering::SeqCst)
+    }
+}
+
+impl SecretStore for CountingStore {
+    fn set(&self, _: &ProviderId, _: &ProviderKey) -> Result<(), SecretError> {
+        self.key.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn clear(&self, _: &ProviderId) -> Result<(), SecretError> {
+        self.key.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn has(&self, _: &ProviderId) -> Result<Option<KeySource>, SecretError> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if let Some(reason) = self.locked.lock().unwrap().clone() {
+            return Err(SecretError::Unavailable { reason });
+        }
+        let key = self.key.load(Ordering::SeqCst);
+        Ok(key.then_some(KeySource::Memory))
+    }
+
+    fn answers_at_once(&self) -> bool {
+        self.quick
+    }
+}
+
+/// A project whose engine has `endpoints` of a Provider that takes a key.
+struct Keyed {
+    engine: Engine,
+    store: Arc<CountingStore>,
+    project: ProjectId,
+    _dirs: [tempfile::TempDir; 2],
+}
+
+impl Keyed {
+    fn new(store: CountingStore, endpoints: Vec<EndpointDescriptor>) -> Keyed {
+        let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let store = Arc::new(store);
+        let keyed = vec![KeyedProvider {
+            id: catalogue(),
+            name: "Catalogue".to_owned(),
+            key_variable: "CATALOGUE_KEY".to_owned(),
+        }];
+        let providers = ProviderRegistry::new(vec![Arc::new(Catalogue(endpoints))]);
+        let engine = Engine::new(Services {
+            providers: Arc::new(providers.with_keyed(keyed)),
+            secrets: store.clone(),
+            ..Services::bare(dirs[0].path().to_owned())
+        });
+        let created = engine.request(Request::new(Command::CreateProject {
+            path: dirs[1].path().to_owned(),
+            name: "Pilot".to_owned(),
+            script: String::new(),
+            edit_rate: EditRate::new(24, 1).unwrap(),
+            primary_format: Format::new(1080, 1920).unwrap(),
+        }));
+        let Ok(Reply::Opened { project, .. }) = created else {
+            panic!("expected Opened, got {created:?}");
+        };
+        Keyed {
+            engine,
+            store,
+            project,
+            _dirs: dirs,
+        }
+    }
+
+    fn send(&self, command: Command) -> Reply {
+        self.engine.request(Request::new(command)).unwrap()
+    }
+
+    /// Why the project's Endpoints are ruled out.
+    fn ruled_out(&self) -> Vec<RejectionReason> {
+        let listed = self.send(Command::ListEndpoints {
+            capability: Capability::TextToVideo,
+            project: Some(self.project),
+        });
+        match listed {
+            Reply::Endpoints {
+                rejected: Some(rejected),
+                ..
+            } => rejected.into_iter().map(|r| r.reason).collect(),
+            other => panic!("expected Endpoints of a project, got {other:?}"),
+        }
+    }
+}
+
+fn catalogue() -> ProviderId {
+    ProviderId("catalogue".to_owned())
+}
+
+fn cloud_endpoint() -> EndpointDescriptor {
+    EndpointDescriptor {
+        local: false,
+        ..endpoint("cloud", &[Capability::TextToVideo])
+    }
+}
+
+fn no_key() -> RejectionReason {
+    RejectionReason::KeyMissing {
+        provider: catalogue(),
+    }
+}
+
+/// An operating system's store may ask the user to unlock it.
+#[test]
+fn a_store_that_may_ask_the_user_is_asked_once_and_every_change_of_the_key_is_known() {
+    let studio = Keyed::new(CountingStore::default(), vec![cloud_endpoint()]);
+    assert_eq!(studio.store.asked(), 0, "nobody needs it yet");
+
+    assert_eq!(studio.ruled_out(), [no_key()]);
+    assert_eq!(studio.ruled_out(), [no_key()]);
+    assert_eq!(studio.store.asked(), 1);
+
+    studio.send(Command::SetProviderKey {
+        provider: catalogue(),
+        key: ProviderKey::parse("not-a-real-key").unwrap(),
+    });
+    studio.store.asked();
+    assert_eq!(studio.ruled_out(), []);
+    studio.send(Command::ClearProviderKey {
+        provider: catalogue(),
+    });
+    studio.store.asked();
+    assert_eq!(studio.ruled_out(), [no_key()]);
+    assert_eq!(studio.store.asked(), 0, "it is remembered");
+
+    // Behind the engine's back, until somebody looks.
+    studio.store.key.store(true, Ordering::SeqCst);
+    assert_eq!(studio.ruled_out(), [no_key()]);
+    studio.send(Command::ListProviders);
+    assert_eq!(studio.ruled_out(), []);
+}
+
+#[test]
+fn a_store_that_answers_at_once_is_asked_every_time() {
+    let store = CountingStore {
+        quick: true,
+        ..CountingStore::default()
+    };
+    let studio = Keyed::new(store, vec![cloud_endpoint()]);
+    assert_eq!(studio.ruled_out(), [no_key()]);
+
+    studio.store.key.store(true, Ordering::SeqCst);
+
+    assert_eq!(studio.ruled_out(), [], "an operator edited the file");
+}
+
+#[test]
+fn a_store_that_cannot_be_used_is_the_reason_not_a_missing_key() {
+    let reason = "unlock your login keychain".to_owned();
+    let store = CountingStore {
+        locked: Mutex::new(Some(reason.clone())),
+        ..CountingStore::default()
+    };
+    let studio = Keyed::new(store, vec![cloud_endpoint()]);
+
+    let unavailable = RejectionReason::KeyUnavailable {
+        provider: catalogue(),
+        reason,
+    };
+    assert_eq!(studio.ruled_out(), [unavailable]);
+}
+
+#[test]
+fn no_store_is_asked_for_a_key_that_only_local_endpoints_would_need() {
+    let local = endpoint("local", &[Capability::TextToVideo]);
+    let studio = Keyed::new(CountingStore::default(), vec![local]);
+
+    assert_eq!(studio.ruled_out(), []);
+    assert_eq!(studio.store.asked(), 0);
 }
