@@ -13,7 +13,7 @@
 //! (<https://fal.ai/docs/documentation/model-apis/pricing>).
 
 use reqwest::Method;
-use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use studio_core::{
@@ -45,7 +45,9 @@ pub(super) struct Queue<'a> {
 /// them, and not taken from fal's answer: a handle comes back from a file,
 /// and the Provider Key goes wherever these lead.
 pub(super) struct Queued {
-    /// The Model's owner and app, without the rest of its path.
+    /// The Model's id at fal.
+    pub model: String,
+    /// Its owner and app, without the rest of its path.
     app: String,
     id: String,
 }
@@ -68,10 +70,17 @@ pub(super) enum Standing {
     Over(Option<Said>),
 }
 
-/// What came of a request that is over.
+/// The answer about a request that is over.
+pub(super) struct Outcome {
+    pub ended: Ended,
+    /// The answer's, which may say what was billed.
+    pub headers: HeaderMap,
+}
+
+/// What came of a request.
 pub(super) enum Ended {
-    /// The Model's output.
-    Made(Answer),
+    /// The Model's output, as JSON.
+    Made(Vec<u8>),
     /// It isn't over after all.
     NotYet,
     Failed(JobFailure),
@@ -106,6 +115,7 @@ impl Queued {
         let app = parts.next().filter(named)?;
         let id = Some(id).filter(named).filter(|id| id.len() <= 128)?;
         Some(Queued {
+            model: model.to_owned(),
             app: format!("{owner}/{app}"),
             id: id.to_owned(),
         })
@@ -188,18 +198,26 @@ impl Queue<'_> {
         &self,
         queued: &Queued,
         error: Option<Said>,
-    ) -> Result<Ended, ProviderError> {
+    ) -> Result<Outcome, ProviderError> {
         let refused = match self.ask(Method::GET, &queued.url("")).await {
-            Ok(answer) => return Ok(Ended::Made(answer)),
+            Ok(Answer { headers, body, .. }) => {
+                return Ok(Outcome {
+                    ended: Ended::Made(body),
+                    headers,
+                });
+            }
             Err(HttpError::Refused(refusal)) => refusal,
             Err(error @ (HttpError::TooLong { .. } | HttpError::Redirected { .. })) => {
-                return Ok(Ended::Failed(JobFailure::other(error.to_string())));
+                return Ok(Outcome {
+                    ended: Ended::Failed(JobFailure::other(error.to_string())),
+                    headers: HeaderMap::new(),
+                });
             }
             Err(error) => return Err(trouble(error)),
         };
         let failed = error.is_some();
         let said = Said::of(&refused).or(error.unwrap_or_default());
-        Ok(match refused.status {
+        let ended = match refused.status {
             499 => Ended::Cancelled,
             _ if said.is_a_cancel() => Ended::Cancelled,
             400 if !failed && said.kind.is_none() => Ended::NotYet,
@@ -215,6 +233,10 @@ impl Queue<'_> {
                 return Err(trouble(HttpError::Refused(refused)));
             }
             status => Ended::Failed(failure(&said, status)),
+        };
+        Ok(Outcome {
+            ended,
+            headers: refused.headers,
         })
     }
 
@@ -532,6 +554,7 @@ mod tests {
             host: "queue.fal.run".to_owned(),
             status,
             retry_after: None,
+            headers: HeaderMap::new(),
             body: body.to_string(),
         }
     }

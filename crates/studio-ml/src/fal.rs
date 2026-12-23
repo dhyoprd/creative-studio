@@ -19,9 +19,9 @@ use studio_core::{
 
 use crate::FAL;
 use crate::fetch::{FetchError, fetch};
-use crate::http::{Answer, Http, KeyHeader, Refusal};
+use crate::http::{Http, KeyHeader, Refusal};
 use crate::key_check::{KeyQuestion, read_key};
-use queue::{Ended, Queue, Queued, Standing};
+use queue::{Ended, Outcome, Queue, Queued, Standing};
 
 /// How fal takes a key.
 /// <https://fal.ai/docs/api-reference/platform-apis/authentication>
@@ -124,22 +124,27 @@ impl Fal {
             Standing::Running => return running(JobPhase::Running),
             Standing::Over(error) => error,
         };
-        match queue.result(&queued, error).await? {
+        let Outcome { ended, headers } = queue.result(&queued, error).await?;
+        let price = models::model(&queued.model).and_then(|model| (model.endpoint)().price);
+        if let Some(usd) = price.and_then(|price| billed(&headers, &price)) {
+            workspace.phases.charged(usd);
+        }
+        match ended {
             Ended::NotYet => running(JobPhase::Running),
             Ended::Failed(failure) => Ok(JobStatus::Failed(failure)),
             Ended::Cancelled => Ok(JobStatus::Cancelled),
-            Ended::Made(answer) => self.save(handle, &answer, workspace).await,
+            Ended::Made(output) => self.save(handle, &output, workspace).await,
         }
     }
 
-    /// Fetches the file `answer` names into `workspace`.
+    /// Fetches the file that `made`, a Model's output, names into `workspace`.
     async fn save(
         &self,
         handle: &JobHandle,
-        answer: &Answer,
+        made: &[u8],
         workspace: &JobWorkspace,
     ) -> Result<JobStatus, ProviderError> {
-        let url = match output(&answer.body) {
+        let url = match output(made) {
             Ok(url) => url,
             Err(failure) => return Ok(JobStatus::Failed(failure)),
         };
@@ -239,15 +244,10 @@ fn output(body: &[u8]) -> Result<String, JobFailure> {
 /// Model's price. Not every Model reports them.
 /// <https://fal.ai/docs/documentation/model-apis/common-parameters>, read
 /// 2026-12-23.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "a workspace takes no cost before #115")
-)]
 fn billed(headers: &HeaderMap, price: &Price) -> Option<f64> {
     let units = headers.get("x-fal-billable-units")?.to_str().ok()?;
     let units: f64 = units.trim().parse().ok()?;
-    let usable = units.is_finite() && units >= 0.0;
-    usable.then(|| units * (price.amount.as_nanos() as f64 / 1e9))
+    Some(units * (price.amount.as_nanos() as f64 / 1e9))
 }
 
 #[cfg(test)]
@@ -271,7 +271,8 @@ mod tests {
         assert_eq!(cost(Some("0")), Some(0.0));
         let part = cost(Some("0.065536")).unwrap();
         assert!((part - 0.000_327_68).abs() < 1e-12, "{part}");
-        for nothing in [None, Some(""), Some("two"), Some("-1"), Some("NaN")] {
+        assert_eq!(cost(Some("-1")), Some(-0.005), "core judges it");
+        for nothing in [None, Some(""), Some("two")] {
             assert_eq!(cost(nothing), None, "{nothing:?}");
         }
     }

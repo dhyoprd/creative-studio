@@ -11,7 +11,9 @@ use crate::FAL;
 
 /// One Model on fal.
 pub(super) struct Model {
-    /// Its Endpoint. The id is fal's own, which is also where to submit.
+    /// Its Endpoint. The id is fal's own, which is also where to submit. The
+    /// price is for the unit fal bills in, as fal reports what a Job cost in
+    /// that unit.
     pub endpoint: fn() -> EndpointDescriptor,
     /// The input that asks for `request`, or why the Model can't take it.
     pub input: fn(&JobRequest) -> Result<Value, ProviderError>,

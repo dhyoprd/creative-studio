@@ -20,7 +20,7 @@ use studio_core::api::{Command, Event, Reply, Request, RunOutcome};
 use studio_core::{
     BlobHash, CancelOutcome, EditRate, EndpointDescriptor, EndpointId, Error, FailureKind, Format,
     JobHandle, JobId, JobPhase, JobRecord, JobState, JobStatus, MediaKind, NodeId, NodeTypeId,
-    ParamValue, PortRef, ProjectId, Provider, ProviderError, ShotId, Usd,
+    ParamValue, PortRef, ProjectId, Provider, ProviderError, RunNeed, ShotId, Usd,
 };
 use studio_ml::loopback::Reply as Answer;
 use studio_ml::loopback::{Asked, Body, Exchange, Fault, Loopback, Received, Recording, Source};
@@ -42,6 +42,15 @@ fn the_still() -> Vec<u8> {
         .find(|exchange| exchange.request.url.contains(FILES))
         .and_then(|exchange| exchange.response.body.as_ref());
     file.expect("the still was fetched").bytes()
+}
+
+/// What fal says it billed for the still of the recording `name`, in
+/// megapixels, if it says so.
+fn units_billed(name: &str) -> Option<f64> {
+    let exchanges = Recording::load(name).exchanges;
+    let mut headers = exchanges.iter().flat_map(|e| &e.response.headers);
+    let units = headers.find(|(name, _)| name.eq_ignore_ascii_case("x-fal-billable-units"))?;
+    Some(units.1.parse().unwrap())
 }
 
 fn submissions(vendor: &Loopback) -> usize {
@@ -136,6 +145,7 @@ impl<'a> Film<'a> {
             project: self.project,
             shot: self.shot,
             targets: None,
+            acceptance: None,
         });
         loop {
             if let Event::RunFinished { outcome, .. } = self.studio.next_event() {
@@ -214,8 +224,12 @@ fn a_still_becomes_a_take_and_is_paid_for_once(
     };
     assert_eq!(job.state, JobState::Succeeded);
     assert_eq!(job.ran_on.0, ENDPOINT);
-    // 256 by 256 pixels, at $0.005 for a million.
+    // 256 by 256 pixels, at $0.005 for a million, and what fal says it
+    // billed, at the same price.
     assert_eq!(job.est_cost.usd, "0.00032768".parse::<Usd>().unwrap());
+    let billed = units_billed("fal/still_made");
+    let billed = billed.map(|units| Usd::from_nanos((units * 5e6).round() as u64));
+    assert_eq!(job.actual_cost_usd, billed);
     let seen = vendor.requests();
     assert_eq!(submissions(vendor), 1);
     for request in &seen {
@@ -291,6 +305,18 @@ fn a_dropped_answer_to_a_submission_never_causes_a_second() {
                 panic!("expected one Job");
             };
             assert_eq!(job.state, JobState::Unknown);
+            let again = film.studio.request(Request::new(Command::Run {
+                project: film.project,
+                shot: film.shot,
+                targets: None,
+                acceptance: None,
+            }));
+            let Err(Error::AcceptanceRequired { needs, .. }) = again else {
+                panic!("expected to be asked, got {again:?}");
+            };
+            assert!(
+                matches!(needs[..], [RunNeed::RepeatUnknownJob { job: id, .. }] if id == job.id)
+            );
             assert_eq!(vendor.requests().len(), 1);
         });
     }
@@ -533,6 +559,33 @@ async fn it_asks_where_fal_says_to_ask() {
     // The Job is for this Model at its price, and no other.
     let no_fallback = requests[0].header("x-app-fal-disable-fallback");
     assert_eq!(no_fallback, Some("true"));
+}
+
+/// What fal billed for is reported however the Job ended, and by an instance
+/// that never submitted it; what fal doesn't say isn't made up.
+#[tokio::test]
+async fn what_fal_billed_is_reported_and_nothing_else() {
+    let over = || answered("GET", "/status", 200, json!({ "status": "COMPLETED" }));
+    let refused = json!({ "detail": [{ "loc": ["body"], "msg": "No.", "type": "value_error" }] });
+    let cancelled = json!({ "detail": "Stopped.", "error_type": "client_cancelled" });
+    for (status, body) in [(422, refused), (499, cancelled)] {
+        for (units, charges) in [
+            (Some("2"), vec![0.01]),
+            (Some("0"), vec![0.0]),
+            (None, vec![]),
+        ] {
+            let mut result = answered("GET", "", status, body.clone());
+            let header = units.map(|units| ("x-fal-billable-units".to_owned(), units.to_owned()));
+            result.response.headers.extend(header);
+            let (vendor, job) = having(vec![over(), result]);
+            let workspace = Workspace::new();
+
+            let ended = fal(vendor.port()).poll(&job, &workspace.workspace).await;
+
+            assert!(ended.unwrap().is_terminal());
+            assert_eq!(workspace.reported.charges(), charges, "{status}, {units:?}");
+        }
+    }
 }
 
 /// None of these says anything about the Job, which may still be running.
