@@ -206,7 +206,7 @@ fn the_fixtures_are_downloaded_once_and_kept_read_only_under_their_hash() {
         loopback_port: Some(host.port()),
         ..ProvidersConfig::default()
     };
-    let store = Store::new(config, studio_ml::weights::catalog(), &providers);
+    let store = Store::new(config, fixtures::manifests(), &providers);
 
     for manifest in store.manifests() {
         assert!(manifest.endpoint.0.starts_with("test/"));
@@ -226,7 +226,7 @@ fn the_fixtures_are_downloaded_once_and_kept_read_only_under_their_hash() {
         }
     }
     let requests = host.requests();
-    assert_eq!(requests.len(), 3, "one for each file");
+    assert_eq!(requests.len(), 4, "one for each file");
     assert!(
         requests
             .iter()

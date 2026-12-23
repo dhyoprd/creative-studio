@@ -283,6 +283,7 @@ impl Task {
 
     /// Waits until no other Job's Model is at work.
     fn wait_for_slot(&self) -> Result<MutexGuard<'_, ()>, NoResult> {
+        let mut waiting = false;
         loop {
             self.go_on()?;
             match self.slot.try_lock() {
@@ -290,7 +291,10 @@ impl Task {
                 // The Job that panicked is over too.
                 Err(TryLockError::Poisoned(slot)) => return Ok(slot.into_inner()),
                 Err(TryLockError::WouldBlock) => {
-                    self.workspace.phases.enter(JobPhase::WaitingForSlot);
+                    if !waiting {
+                        self.workspace.phases.enter(JobPhase::WaitingForSlot);
+                    }
+                    waiting = true;
                     std::thread::sleep(TICK);
                 }
             }

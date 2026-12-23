@@ -99,14 +99,7 @@ async fn a_map_is_an_opaque_png_as_large_as_its_image_whatever_its_shape() {
     let local = Local::with_depth();
     let file = local.dir.path().join("image.png");
 
-    for (width, height) in [
-        (1, 1),
-        (3, 2),
-        (480, 270),
-        (2, 1500),
-        (3000, 4),
-        (301, 97),
-    ] {
+    for (width, height) in [(1, 1), (3, 2), (480, 270), (2, 1500), (3000, 4), (301, 97)] {
         write(&file, PixelFormat::Rgb8, width, height);
 
         let (spec, map) = map(&local, &file).await;
