@@ -21,13 +21,17 @@ pub struct AppConfig {
     /// The per-user file that remembers which Endpoints may be sent the
     /// user's media.
     pub consents_file: PathBuf,
+    /// The per-user file that remembers how many Jobs each Provider runs at
+    /// once.
+    pub job_limits_file: PathBuf,
     /// How `studio-ml`'s Providers are set up.
     pub providers: ProvidersConfig,
 }
 
 impl AppConfig {
     /// Caching in `cache_dir`, with every Provider set up by default. Keys
-    /// are kept in memory, and weights and consents beside the cache, so a
+    /// are kept in memory, and weights, consents and
+    /// Job limits beside the cache, so a
     /// test or demo never touches the user's own; [`Launch::from_args`] picks
     /// where the app keeps them.
     pub fn new(cache_dir: PathBuf) -> AppConfig {
@@ -37,6 +41,7 @@ impl AppConfig {
                 licences_file: cache_dir.with_file_name(LICENCES_FILE),
             },
             consents_file: cache_dir.with_file_name(CONSENTS_FILE),
+            job_limits_file: cache_dir.with_file_name(JOB_LIMITS_FILE),
             cache_dir,
             keys: KeyStorage::Memory,
             providers: ProvidersConfig::default(),
@@ -76,6 +81,10 @@ const LICENCES_FILE: &str = "accepted-licences.json";
 /// media.
 const CONSENTS_FILE: &str = "consents.json";
 
+/// The name of the file that remembers how many Jobs each Provider runs at
+/// once.
+const JOB_LIMITS_FILE: &str = "job-limits.json";
+
 /// What one run of `studio-app` serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
@@ -95,7 +104,8 @@ pub struct Launch {
 impl Launch {
     /// Reads `[--headless [--port <n>] [--token-file <path>]
     /// [--keys-file <path>]] [--cache-dir <path>] [--models-dir <path>]
-    /// [--licenses-file <path>] [--consents-file <path>]`, and in a build with the test Provider, `[--test-provider-latency-ms <n>]
+    /// [--licenses-file <path>] [--consents-file <path>]
+    /// [--job-limits-file <path>]`, and in a build with the test Provider, `[--test-provider-latency-ms <n>]
     /// [--test-provider-progress-steps <n>] [--test-loopback-port <n>]
     /// [--test-provider-cloud]`, `--test-loopback-port` to send what is for a
     /// cloud Provider to this machine. Without `--headless` it is the
@@ -106,7 +116,7 @@ impl Launch {
         let (mut cache_dir, mut port) = (None, None);
         let (mut token_file, mut keys_file) = (None, None);
         let (mut models_dir, mut licences_file) = (None, None);
-        let mut consents_file = None;
+        let (mut consents_file, mut job_limits_file) = (None, None);
         let mut providers = ProvidersConfig::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -116,6 +126,9 @@ impl Launch {
                 Some(flag @ "--cache-dir") => cache_dir = Some(PathBuf::from(value(flag)?)),
                 Some(flag @ "--consents-file") => {
                     consents_file = Some(PathBuf::from(value(flag)?));
+                }
+                Some(flag @ "--job-limits-file") => {
+                    job_limits_file = Some(PathBuf::from(value(flag)?));
                 }
                 Some(flag @ "--models-dir") => models_dir = Some(PathBuf::from(value(flag)?)),
                 Some(flag @ "--licenses-file") => {
@@ -161,6 +174,10 @@ impl Launch {
             Some(file) => file,
             None => config_file(CONSENTS_FILE, "--consents-file")?,
         };
+        let job_limits_file = match job_limits_file {
+            Some(file) => file,
+            None => config_file(JOB_LIMITS_FILE, "--job-limits-file")?,
+        };
         let (mode, keys) = if headless {
             let token_file = match token_file {
                 Some(file) => file,
@@ -185,6 +202,7 @@ impl Launch {
                 models,
                 keys,
                 consents_file,
+                job_limits_file,
                 providers,
             },
             mode,
@@ -301,6 +319,8 @@ mod tests {
             "/tmp/k",
             "--consents-file",
             "/tmp/consents",
+            "--job-limits-file",
+            "/tmp/limits",
             "--port",
             "0",
             "--models-dir",
@@ -326,6 +346,7 @@ mod tests {
             KeyStorage::EnvironmentThenFile(PathBuf::from("/tmp/k"))
         );
         assert_eq!(launch.app.consents_file, PathBuf::from("/tmp/consents"));
+        assert_eq!(launch.app.job_limits_file, PathBuf::from("/tmp/limits"));
         assert_eq!(launch.app.providers, ProvidersConfig::default());
     }
 
@@ -349,7 +370,7 @@ mod tests {
     /// They are the user's, whichever mode the engine runs in, and wherever a
     /// headless one is told to keep its token.
     #[test]
-    fn licences_and_consents_are_kept_together_in_the_users_config_folder() {
+    fn what_the_user_chose_is_kept_together_in_their_config_folder() {
         let desktop = launch(&[]).unwrap().app;
         let headless = launch(&["--headless", "--token-file", "/tmp/private/engine.token"]);
         let default = launch(&["--headless"]).unwrap();
@@ -363,6 +384,7 @@ mod tests {
         assert_eq!(default.app.consents_file, consents);
         let licences = desktop.models.licences_file;
         assert_eq!(licences.parent(), consents.parent());
+        assert_eq!(desktop.job_limits_file.parent(), consents.parent());
     }
 
     /// Whatever empties the cache must not take gigabytes of weights with it.

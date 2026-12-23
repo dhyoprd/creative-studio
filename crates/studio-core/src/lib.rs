@@ -22,6 +22,7 @@ mod graph;
 mod in_flight;
 mod job_cancel;
 mod job_layer;
+mod job_slots;
 mod job_watch;
 mod jobs;
 mod ledger;
@@ -78,6 +79,7 @@ pub use frames::{
 pub use graph::{
     Connection, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, ParamKind, ParamValue, PortRef,
 };
+pub use job_slots::JobLimit;
 pub use jobs::{
     CancelOutcome, CancelSignal, FailureKind, JobFailure, JobHandle, JobId, JobInput, JobOutput,
     JobPhase, JobRequest, JobStatus, JobWorkspace, PhaseSink,

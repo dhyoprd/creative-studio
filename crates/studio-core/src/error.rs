@@ -296,7 +296,7 @@ pub enum Error {
         failure: WeightFailure,
     },
 
-    /// Reading or writing the bundle failed.
+    /// Reading or writing the bundle, or a file of the user's settings, failed.
     #[error("storage error: {message}")]
     Storage { message: String },
 

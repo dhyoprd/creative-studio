@@ -15,6 +15,7 @@ use crate::cache::NodeCache;
 use crate::error::Error;
 use crate::exec::{ExecError, MediaRef, Value, Values};
 use crate::job_cancel::{CLOSING_PATIENCE, Cancelling};
+use crate::job_slots::{LONGEST_PAUSE, Slot};
 use crate::jobs::{
     FailureKind, JobFailure, JobHandle, JobInput, JobOutput, JobPhase, JobStatus, JobWorkspace,
     PhaseSink,
@@ -158,6 +159,12 @@ impl PhaseSink for Reports {
             None => tracing::warn!(usd, "a Provider reported an unusable cost for a Job"),
         }
     }
+
+    fn asked_to_wait(&self, wait: Duration) {
+        if let Some(job) = self.job.upgrade() {
+            job.ask_to_wait(wait);
+        }
+    }
 }
 
 impl PreviewSink for Reports {
@@ -191,6 +198,8 @@ pub(crate) struct Watch {
     pub(crate) workspace: Option<Workspace>,
     /// Why the Provider can't be asked for now, as the ledger has it.
     pub(crate) trouble: Option<JobFailure>,
+    /// Its place among the Jobs its Provider runs at once.
+    pub(crate) slot: Slot,
 }
 
 /// What a poll comes to.
@@ -311,11 +320,16 @@ impl Watch {
                     failure: trouble.kind,
                 });
             }
+            let asked = live.take_asked_to_wait();
+            if trouble.kind == Some(FailureKind::Overloaded) {
+                self.slot.turned_away(asked);
+            }
+            let wait = trouble_wait.max(asked.unwrap_or_default().min(LONGEST_PAUSE));
             tokio::select! {
                 () = live.left() => {}
                 // Whoever needs it now shouldn't wait out the last failure.
                 () = live.nudged() => {}
-                () = tokio::time::sleep(trouble_wait) => {}
+                () = tokio::time::sleep(wait) => {}
             }
             trouble_wait = (trouble_wait * 2).min(LONGEST_TROUBLE_WAIT);
         }

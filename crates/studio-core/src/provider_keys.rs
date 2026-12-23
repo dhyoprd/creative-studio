@@ -1,6 +1,6 @@
-//! Setting, clearing, checking and reporting Provider Keys (ADR-0034). They
-//! are per user, so no project is involved, and each change is published to
-//! the engine-level subscribers.
+//! Setting, clearing, checking and reporting Provider Keys (ADR-0034), and how
+//! many Jobs each Provider is given at once. Both are per user, so no project
+//! is involved, and each change is published to the engine-level subscribers.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -9,6 +9,7 @@ use crate::api::EngineEvent;
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::job_layer::JobLayer;
+use crate::job_slots::{JobSlots, MOST_JOBS};
 use crate::providers::{KeyedProvider, ProviderId, ProviderRegistry};
 use crate::secrets::{
     KeyCheck, KeyChecker, KeyMark, KeySource, KeyStatus, ProviderKey, ProviderStatus, SecretError,
@@ -19,6 +20,7 @@ pub(crate) struct ProviderKeys {
     providers: Arc<ProviderRegistry>,
     store: Arc<dyn SecretStore>,
     checker: Arc<dyn KeyChecker>,
+    slots: Arc<JobSlots>,
     events: EventBus<EngineEvent>,
     /// Held over a change and its event, so the last event a subscriber sees
     /// is the state the store is in. Never held while a Provider is asked.
@@ -54,12 +56,14 @@ impl ProviderKeys {
         providers: Arc<ProviderRegistry>,
         store: Arc<dyn SecretStore>,
         checker: Arc<dyn KeyChecker>,
+        slots: Arc<JobSlots>,
         events: EventBus<EngineEvent>,
     ) -> ProviderKeys {
         ProviderKeys {
             providers,
             store,
             checker,
+            slots,
             events,
             changing: Mutex::new(()),
             checks: Mutex::default(),
@@ -119,7 +123,7 @@ impl ProviderKeys {
         }
         let checked = Checked { key: asked, found };
         self.checks().last.insert(provider.clone(), checked);
-        Ok(self.publish(keyed))
+        Ok(self.publish(self.status(keyed)))
     }
 
     /// Every Provider: those that take a key, then the others.
@@ -131,16 +135,42 @@ impl ProviderKeys {
             .iter()
             .map(|provider| provider.id())
             .filter(|id| !keyed.iter().any(|provider| provider.id == *id))
-            .map(|id| ProviderStatus {
-                name: id.0.clone(),
-                provider: id,
-                key: KeyStatus::NotNeeded,
-            });
+            .map(|id| self.keyless(id));
         keyed
             .iter()
             .map(|provider| self.status(provider))
             .chain(keyless)
             .collect()
+    }
+
+    /// Lets `provider` run `max` Jobs at once, or as many as it allows its
+    /// smallest account, and publishes its new status.
+    pub(crate) fn limit_jobs(
+        &self,
+        provider: &ProviderId,
+        max: Option<u32>,
+    ) -> Result<ProviderStatus, Error> {
+        if let Some(max) = max.filter(|max| !(1..=MOST_JOBS).contains(max)) {
+            return Err(Error::InvalidArgument {
+                reason: format!("a Provider runs from 1 to {MOST_JOBS} Jobs at once, not {max}"),
+            });
+        }
+        let _changing = self.changing();
+        let known = self.list();
+        if !known.iter().any(|status| status.provider == *provider) {
+            return Err(Error::InvalidArgument {
+                reason: format!("there is no Provider {}", provider.0),
+            });
+        }
+        self.slots
+            .choose(provider, max)
+            .map_err(|error| Error::Storage {
+                message: format!("cannot remember the Job limit: {error}"),
+            })?;
+        Ok(match self.keyed(provider) {
+            Ok(keyed) => self.publish(self.status(keyed)),
+            Err(_) => self.publish(self.keyless(provider.clone())),
+        })
     }
 
     fn change(
@@ -159,16 +189,25 @@ impl ProviderKeys {
             return Err(refused(provider, error));
         }
         *self.checks().changes.entry(provider.clone()).or_default() += 1;
-        Ok(self.publish(keyed))
+        Ok(self.publish(self.status(keyed)))
     }
 
-    /// Publishes how `provider` stands now.
-    fn publish(&self, provider: &KeyedProvider) -> ProviderStatus {
-        let status = self.status(provider);
+    /// Publishes `status`, which is how its Provider stands now.
+    fn publish(&self, status: ProviderStatus) -> ProviderStatus {
         self.events.publish(&EngineEvent::ProviderUpdated {
             status: status.clone(),
         });
         status
+    }
+
+    /// How `id`, a Provider that takes no key, stands.
+    fn keyless(&self, id: ProviderId) -> ProviderStatus {
+        ProviderStatus {
+            name: id.0.clone(),
+            key: KeyStatus::NotNeeded,
+            job_limit: self.slots.limit(&id),
+            provider: id,
+        }
     }
 
     fn status(&self, provider: &KeyedProvider) -> ProviderStatus {
@@ -191,6 +230,7 @@ impl ProviderKeys {
             provider: provider.id.clone(),
             name: provider.name.clone(),
             key,
+            job_limit: self.slots.limit(&provider.id),
         }
     }
 

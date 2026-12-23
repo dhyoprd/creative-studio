@@ -275,6 +275,12 @@ pub trait Provider: Send + Sync {
     /// in this process can't: there, its handles name an
     /// [`ProviderError::UnknownJob`].
     fn can_resume(&self) -> bool;
+    /// How many Jobs it runs at once for an account of its smallest kind that
+    /// can pay, which the engine keeps to unless the user says otherwise.
+    /// `None` if it has no such limit.
+    fn jobs_at_once(&self) -> Option<u32> {
+        None
+    }
     /// Starts a Job for `request` on `endpoint`, one of this Provider's,
     /// working from the inputs in `workspace`.
     fn submit<'a>(

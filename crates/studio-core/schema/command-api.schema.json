@@ -1271,7 +1271,7 @@
       "description": "A notification about the engine itself rather than any project: to\nconnections that sent `subscribe_engine`, and in process to\n[`Engine::subscribe_engine`](crate::Engine::subscribe_engine). Each event\nholds the whole new state of its subject, so a client that missed one only\nasks for the list again.",
       "oneOf": [
         {
-          "description": "A Provider's key was set, cleared or checked.",
+          "description": "A Provider's key was set, cleared or checked, or its Job limit changed.",
           "properties": {
             "event": {
               "const": "provider_updated",
@@ -2258,7 +2258,7 @@
           "type": "object"
         },
         {
-          "description": "Reading or writing the bundle failed.",
+          "description": "Reading or writing the bundle, or a file of the user's settings, failed.",
           "properties": {
             "error": {
               "const": "storage",
@@ -3019,6 +3019,25 @@
       "description": "A Job's id, as the Provider that runs it assigned it.",
       "type": "string"
     },
+    "JobLimit": {
+      "description": "How many of a Provider's Jobs run at once.",
+      "properties": {
+        "chosen": {
+          "description": "Whether the user chose it. Otherwise it is what the Provider allows its\nsmallest account.",
+          "type": "boolean"
+        },
+        "max": {
+          "description": "The most at once. The engine goes below it for a while after the\nProvider said that it has too much to do.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max"
+      ],
+      "type": "object"
+    },
     "JobPhase": {
       "description": "What a Job is doing. Not every Job goes through every phase, and only\n[`JobPhase::Saving`] has a fixed place: it is the last.",
       "oneOf": [
@@ -3105,7 +3124,7 @@
               "type": "null"
             }
           ],
-          "description": "Why it ended without a result or, for a `submitted` Job, why its\nProvider can't be asked about it, or to cancel it, for now: it waits,\nand carries on once it can."
+          "description": "Why it ended without a result or, for a `submitted` Job, why its\nProvider can't be asked about it, or to cancel it, for now: it waits,\nand carries on once it can. For a `submitting` one it is why the\nProvider didn't take it, until it is sent again."
         },
         "est_cost": {
           "$ref": "#/$defs/Estimate",
@@ -4596,8 +4615,19 @@
       "writeOnly": true
     },
     "ProviderStatus": {
-      "description": "A Provider as clients see it: which one, and whether its key is set.",
+      "description": "A Provider as clients see it: which one, whether its key is set, and how\nmany Jobs it is given at once.",
       "properties": {
+        "job_limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How many of its Jobs run at once. Without it there is no limit."
+        },
         "key": {
           "$ref": "#/$defs/KeyStatus"
         },
@@ -5490,7 +5520,7 @@
           "type": "object"
         },
         {
-          "description": "A Provider's key was set, cleared or checked. This is how it stands\nnow.",
+          "description": "A Provider's key was set, cleared or checked, or its Job limit changed.\nThis is how it stands now.",
           "properties": {
             "reply": {
               "const": "provider_updated",
@@ -7362,7 +7392,7 @@
           "type": "object"
         },
         {
-          "description": "Lists every Provider, whether its Provider Key is set and from where,\nand what the last check of it found. No reply ever holds a key.",
+          "description": "Lists every Provider, whether its Provider Key is set and from where,\nwhat the last check of it found, and how many Jobs it runs at once. No\nreply ever holds a key.",
           "properties": {
             "method": {
               "const": "list_providers",
@@ -7439,6 +7469,39 @@
             },
             "params": {
               "properties": {
+                "provider": {
+                  "$ref": "#/$defs/ProviderId"
+                }
+              },
+              "required": [
+                "provider"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Lets `provider` run `max` Jobs of this user at once, from 1 to 64, or\nwithout it as many as the Provider allows its smallest account. It\ntakes effect at once, but stops no Job. The others wait in the phase\n`waiting_for_slot`. It is remembered for this user, in every project;\nanother engine of theirs that is running hears of it at its next start.",
+          "properties": {
+            "method": {
+              "const": "set_provider_job_limit",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "max": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
                 "provider": {
                   "$ref": "#/$defs/ProviderId"
                 }

@@ -493,7 +493,8 @@ pub enum Command {
     // Provider Key commands: keys are per user, so these target no project
     // and bump no revision. Each change is a `provider_updated` engine event.
     /// Lists every Provider, whether its Provider Key is set and from where,
-    /// and what the last check of it found. No reply ever holds a key.
+    /// what the last check of it found, and how many Jobs it runs at once. No
+    /// reply ever holds a key.
     ListProviders,
     /// Keeps `key` as the user's key for `provider`, in place of any earlier
     /// one. It takes effect at once.
@@ -513,6 +514,16 @@ pub enum Command {
     /// about, so what the check found is then dropped.
     CheckProviderKey {
         provider: ProviderId,
+    },
+    /// Lets `provider` run `max` Jobs of this user at once, from 1 to 64, or
+    /// without it as many as the Provider allows its smallest account. It
+    /// takes effect at once, but stops no Job. The others wait in the phase
+    /// `waiting_for_slot`. It is remembered for this user, in every project;
+    /// another engine of theirs that is running hears of it at its next start.
+    SetProviderJobLimit {
+        provider: ProviderId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<u32>,
     },
 
     // Model commands: the weights of local Models are per user and shared by
@@ -719,8 +730,8 @@ pub enum Reply {
     Providers {
         providers: Vec<ProviderStatus>,
     },
-    /// A Provider's key was set, cleared or checked. This is how it stands
-    /// now.
+    /// A Provider's key was set, cleared or checked, or its Job limit changed.
+    /// This is how it stands now.
     ProviderUpdated {
         status: ProviderStatus,
     },
@@ -920,7 +931,7 @@ impl Event {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum EngineEvent {
-    /// A Provider's key was set, cleared or checked.
+    /// A Provider's key was set, cleared or checked, or its Job limit changed.
     ProviderUpdated { status: ProviderStatus },
     /// A local Model's weights are being downloaded or verified, or that ended
     /// one way or another, or they were deleted. Progress comes a few times a

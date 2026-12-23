@@ -82,6 +82,7 @@ pub fn build_services_with_playback_clock(
     Ok(Services {
         cache_dir: config.cache_dir.clone(),
         consents_file: config.consents_file.clone(),
+        job_limits_file: config.job_limits_file.clone(),
         node_types: Arc::new(nodes::node_types()),
         providers: Arc::new(ProviderRegistry::new(providers).with_keyed(keyed)),
         media_reader,

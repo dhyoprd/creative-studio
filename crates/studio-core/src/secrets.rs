@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::job_slots::JobLimit;
 use crate::providers::{ProviderFuture, ProviderId};
 
 /// A user's secret credential for their own account with a Provider.
@@ -153,13 +154,17 @@ pub enum KeyCheck {
     Undecided { reason: String },
 }
 
-/// A Provider as clients see it: which one, and whether its key is set.
+/// A Provider as clients see it: which one, whether its key is set, and how
+/// many Jobs it is given at once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProviderStatus {
     pub provider: ProviderId,
     /// The Provider's name, to show.
     pub name: String,
     pub key: KeyStatus,
+    /// How many of its Jobs run at once. Without it there is no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_limit: Option<JobLimit>,
 }
 
 /// Why a store could not do as asked. No reason ever holds a key.
