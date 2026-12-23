@@ -231,7 +231,8 @@ impl JobStatus {
 /// What came of asking a Provider to cancel a Job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelOutcome {
-    /// The Provider confirmed it: polls now report [`JobStatus::Cancelled`].
+    /// The Provider confirmed that it stopped: polls now report
+    /// [`JobStatus::Cancelled`].
     Honoured,
     /// It did not confirm it: it can't cancel, was too late, or only took
     /// note. The Job may still finish and be billed, and polls say how it
@@ -293,9 +294,11 @@ pub struct JobWorkspace {
     /// Where the Job says which phase it is in, from its submission on.
     pub phases: Arc<dyn PhaseSink>,
     /// Set once nobody wants the Job any more. A submission still under way
-    /// stops with [`ProviderError::Cancelled`], and a Job this process runs
-    /// stops at its next step. One that runs elsewhere needs
-    /// [`Provider::cancel`].
+    /// stops with [`ProviderError::Cancelled`] if the request was not sent
+    /// yet: that says there is no Job, so once it was sent the answer is
+    /// waited for. A Job this process runs stops at its next step. One that
+    /// runs elsewhere needs [`Provider::cancel`], and if it finishes anyway a
+    /// poll still fetches its output, whatever this says.
     ///
     /// [`Provider::cancel`]: crate::Provider::cancel
     /// [`ProviderError::Cancelled`]: crate::ProviderError::Cancelled

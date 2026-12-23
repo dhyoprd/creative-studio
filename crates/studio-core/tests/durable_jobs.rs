@@ -2,6 +2,9 @@
 //! Provider keeps its Jobs on the test's side, as a real one keeps them on
 //! its servers, while engines over one project come and go. A crash is a copy
 //! of the project's folder taken at that moment, opened by another engine.
+//!
+//! Ticket #110: cancelling a Run or a Job reaches that Provider, and what the
+//! Provider says of it is what the ledger says.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -12,12 +15,13 @@ use std::time::{Duration, Instant};
 
 use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
 use studio_core::{
-    CancelOutcome, Capability, CostClass, EditRate, EndpointDescriptor, EndpointId, Engine,
-    ExecCtx, FailureKind, Format, FrameRequest, FrameStream, JobFailure, JobHandle, JobId, JobNode,
-    JobOutput, JobRecord, JobRequest, JobState, JobStatus, JobWorkspace, MediaError, MediaReader,
-    MediaSpec, ModelId, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl,
-    PortType, ProjectId, Provider, ProviderError, ProviderFuture, ProviderId, ProviderRegistry,
-    Rational, Revision, RunId, Services, ShotId, Spend, Take, Values, VideoSpec,
+    CancelOutcome, CancelSignal, Capability, CostClass, EditRate, EndpointDescriptor, EndpointId,
+    Engine, Error, ExecCtx, FailureKind, Format, FrameRequest, FrameStream, JobFailure, JobHandle,
+    JobId, JobNode, JobOutput, JobRecord, JobRecordId, JobRequest, JobState, JobStatus,
+    JobWorkspace, MediaError, MediaReader, MediaSpec, ModelId, NodeRegistry, NodeTypeDescriptor,
+    NodeTypeId, NodeVersion, PortDecl, PortType, ProjectId, Provider, ProviderError,
+    ProviderFuture, ProviderId, ProviderRegistry, Rational, Revision, RunId, Services, ShotId,
+    Spend, Take, Values, VideoSpec,
 };
 use tempfile::TempDir;
 
@@ -31,6 +35,16 @@ enum Answer {
     Lost,
     /// No answer comes for as long as the test runs.
     Hangs,
+    /// The Job was given up before the request went out.
+    NotSent,
+}
+
+/// How the cloud answers a cancel.
+enum CancelAnswer {
+    /// It stops the Job.
+    Honours,
+    /// The cancel itself fails.
+    Fails(FailureKind),
 }
 
 /// How the cloud answers every poll.
@@ -42,6 +56,8 @@ enum Standing {
     Unreachable(JobFailure),
     /// The Job failed.
     Failed(JobFailure),
+    /// The Job was stopped.
+    Cancelled,
     /// The cloud has never heard of the Job.
     Forgotten,
 }
@@ -58,6 +74,14 @@ struct Cloud {
     /// How the next submissions are answered. The rest are taken.
     answers: Mutex<VecDeque<Answer>>,
     standing: Mutex<Standing>,
+    /// Where single Jobs stand, whatever `standing` says.
+    own: Mutex<BTreeMap<JobId, Standing>>,
+    /// How the next cancels are answered. The rest are not honoured.
+    cancel_answers: Mutex<VecDeque<CancelAnswer>>,
+    /// The Jobs it was asked to cancel.
+    cancelled: Mutex<Vec<JobId>>,
+    /// What each submission was given to know that nobody wants its Job.
+    signals: Mutex<Vec<CancelSignal>>,
     /// Called once a request has arrived and before it is answered.
     received: Mutex<Option<Hook>>,
 }
@@ -76,6 +100,10 @@ impl Cloud {
             cancels: AtomicUsize::new(0),
             answers: Mutex::default(),
             standing: Mutex::new(Standing::Running),
+            own: Mutex::default(),
+            cancel_answers: Mutex::default(),
+            cancelled: Mutex::default(),
+            signals: Mutex::default(),
             received: Mutex::default(),
         })
     }
@@ -86,6 +114,31 @@ impl Cloud {
 
     fn answer(&self, answers: impl IntoIterator<Item = Answer>) {
         self.answers.lock().unwrap().extend(answers);
+    }
+
+    fn answer_cancels(&self, answers: impl IntoIterator<Item = CancelAnswer>) {
+        self.cancel_answers.lock().unwrap().extend(answers);
+    }
+
+    fn cancelled(&self) -> Vec<String> {
+        let cancelled = self.cancelled.lock().unwrap();
+        cancelled.iter().map(|job| job.0.clone()).collect()
+    }
+
+    /// Whether the first submission was told that nobody wants its Job.
+    fn is_told_to_stop(&self) -> bool {
+        self.signals.lock().unwrap()[0].is_cancelled()
+    }
+
+    /// Holds the next submission after its request arrived, until the sender
+    /// is used.
+    fn hold_a_submission(&self) -> mpsc::Sender<()> {
+        let (release, held) = mpsc::channel();
+        let hook: Hook = Box::new(move || {
+            let _ = held.recv_timeout(Duration::from_secs(20));
+        });
+        *self.received.lock().unwrap() = Some(hook);
+        release
     }
 
     fn submissions(&self) -> usize {
@@ -121,9 +174,11 @@ impl Provider for Adapter {
         &'a self,
         _: &'a EndpointDescriptor,
         _: &'a JobRequest,
-        _: &'a JobWorkspace,
+        workspace: &'a JobWorkspace,
     ) -> ProviderFuture<'a, Result<JobHandle, ProviderError>> {
         Box::pin(async move {
+            let signal = workspace.cancel.clone();
+            self.0.signals.lock().unwrap().push(signal);
             let nth = self.0.submissions.fetch_add(1, Ordering::SeqCst) + 1;
             if let Some(received) = self.0.received.lock().unwrap().take() {
                 received();
@@ -137,6 +192,7 @@ impl Provider for Adapter {
                 Some(Answer::Lost) => Err(ProviderError::Unanswered {
                     reason: "the connection broke".to_owned(),
                 }),
+                Some(Answer::NotSent) => Err(ProviderError::Cancelled),
                 Some(Answer::Hangs) => std::future::pending().await,
             }
         })
@@ -149,7 +205,8 @@ impl Provider for Adapter {
     ) -> ProviderFuture<'a, Result<JobStatus, ProviderError>> {
         Box::pin(async move {
             let polls = self.0.polls.fetch_add(1, Ordering::SeqCst);
-            let standing = self.0.standing.lock().unwrap().clone();
+            let own = self.0.own.lock().unwrap().get(&job.id).cloned();
+            let standing = own.unwrap_or_else(|| self.0.standing.lock().unwrap().clone());
             match standing {
                 // Always news, so that whoever starts to listen hears it.
                 Standing::Running => Ok(JobStatus::Running {
@@ -164,6 +221,7 @@ impl Provider for Adapter {
                 }
                 Standing::Unreachable(failure) => Err(ProviderError::Failed(failure)),
                 Standing::Failed(failure) => Ok(JobStatus::Failed(failure)),
+                Standing::Cancelled => Ok(JobStatus::Cancelled),
                 Standing::Forgotten => Err(ProviderError::UnknownJob {
                     job: job.id.clone(),
                 }),
@@ -173,10 +231,23 @@ impl Provider for Adapter {
 
     fn cancel<'a>(
         &'a self,
-        _: &'a JobHandle,
+        job: &'a JobHandle,
     ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
         self.0.cancels.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Ok(CancelOutcome::NotHonoured) })
+        self.0.cancelled.lock().unwrap().push(job.id.clone());
+        let answer = self.0.cancel_answers.lock().unwrap().pop_front();
+        let answer = match answer {
+            None => Ok(CancelOutcome::NotHonoured),
+            Some(CancelAnswer::Honours) => {
+                let mut own = self.0.own.lock().unwrap();
+                own.insert(job.id.clone(), Standing::Cancelled);
+                Ok(CancelOutcome::Honoured)
+            }
+            Some(CancelAnswer::Fails(kind)) => {
+                Err(ProviderError::Failed(JobFailure::new(kind, "not asked")))
+            }
+        };
+        Box::pin(async { answer })
     }
 }
 
@@ -349,9 +420,12 @@ impl App {
 
     /// Every event up to the first that is `wanted`.
     fn hear(&self, what: &str, wanted: impl Fn(&Event) -> bool) -> Vec<Event> {
+        // For all of them: a Job that goes on is never out of news.
+        let deadline = Instant::now() + Duration::from_secs(20);
         let mut seen = Vec::new();
         while !seen.last().is_some_and(&wanted) {
-            let event = self.events.recv_timeout(Duration::from_secs(20));
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = self.events.recv_timeout(left);
             seen.push(event.unwrap_or_else(|_| panic!("never {what}; saw {seen:#?}")));
         }
         seen
@@ -371,6 +445,25 @@ impl App {
 
     fn hear_state(&self, state: JobState) -> JobRecord {
         self.hear_of_job(&format!("{state:?}"), |job| job.state == state)
+    }
+
+    /// Starts a Run of `film` whose Job its Provider has taken.
+    fn run_until_submitted(&self, film: &Film<'_>) -> RunId {
+        let run = film.run();
+        self.hear("submitted", |e| matches!(e, Event::JobSubmitted { .. }));
+        run
+    }
+
+    /// The outcome of `run`, among those of other Runs.
+    fn outcome_of(&self, wanted: RunId) -> RunOutcome {
+        let events = self.hear(
+            "finished",
+            |e| matches!(e, Event::RunFinished { run, .. } if *run == wanted),
+        );
+        match events.last() {
+            Some(Event::RunFinished { outcome, .. }) => outcome.clone(),
+            other => unreachable!("{other:?}"),
+        }
     }
 
     fn run_outcome(&self) -> (Vec<Event>, RunOutcome) {
@@ -401,6 +494,39 @@ impl Film<'_> {
             Reply::RunStarted { run } => run,
             other => panic!("expected RunStarted, got {other:?}"),
         }
+    }
+
+    fn cancel(&self, run: RunId) {
+        let project = self.project;
+        let reply = self.app.send(Command::CancelRun { project, run });
+        assert_eq!(reply, Reply::CancelRequested { run });
+    }
+
+    fn cancel_job(&self, job: JobRecordId) -> Result<Reply, Error> {
+        let project = self.project;
+        let command = Command::CancelJob { project, job };
+        self.app.engine.request(Request::new(command))
+    }
+
+    fn dismiss_job(&self, job: JobRecordId) -> Result<Reply, Error> {
+        let project = self.project;
+        let command = Command::DismissJob { project, job };
+        self.app.engine.request(Request::new(command))
+    }
+
+    /// Gives the Shot's Node a new seed, so its next Run needs a new result.
+    fn reroll(&self) {
+        let (project, shot) = (self.project, self.shot);
+        let reply = self.app.send(Command::Snapshot { project });
+        let Reply::Snapshot { snapshot } = reply else {
+            panic!("expected Snapshot, got {reply:?}");
+        };
+        let node = snapshot.project.storyboard.unplaced[0].graph.nodes[0].id;
+        self.app.send(Command::Reroll {
+            project,
+            shot,
+            node,
+        });
     }
 
     fn close(&self) {
@@ -1070,4 +1196,499 @@ fn a_resumed_result_the_disk_cache_cannot_take_is_fetched_again_too() {
     assert_eq!(film.takes(), []);
 
     is_fetched_again(&cloud, &app, &film);
+}
+
+#[test]
+fn cancelling_a_run_cancels_its_job_at_the_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    let run = app.run_until_submitted(&film);
+    cloud.answer_cancels([CancelAnswer::Honours]);
+
+    film.cancel(run);
+
+    let job = app.hear_state(JobState::Cancelled);
+    assert_eq!(cloud.cancelled(), ["job-1"]);
+    assert_eq!(film.job(), job);
+    assert!(job.submitted_at <= job.cancel_requested_at);
+    assert!(job.cancel_requested_at.is_some() && job.cancel_requested_at <= job.finished_at);
+    assert!(!cloud.is_told_to_stop(), "it runs elsewhere");
+    // Nobody says what the Provider charged for what ran until then.
+    assert_eq!(film.jobs().1.estimated_usd, EST_COST_USD);
+    // What was cancelled is made anew.
+    cloud.now(Standing::Done);
+    film.run();
+    assert_eq!(app.run_outcome().1, RunOutcome::Succeeded);
+    assert_eq!(cloud.submissions(), 2);
+}
+
+#[test]
+fn a_job_that_finishes_despite_the_cancel_makes_the_next_run_a_hit() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    let run = app.run_until_submitted(&film);
+
+    film.cancel(run);
+
+    // The Run is over at once. The Job isn't.
+    assert_eq!(app.outcome_of(run), RunOutcome::Cancelled);
+    until("asked", || cloud.cancelled() == ["job-1"]);
+    let job = film.job();
+    assert_eq!((job.state, job.finished_at), (JobState::Submitted, None));
+    assert!(job.cancel_requested_at.is_some());
+    cloud.now(Standing::Done);
+    let job = app.hear_state(JobState::Succeeded);
+    assert!(job.cancel_requested_at.is_some());
+    assert_eq!(film.takes(), []);
+    film.run();
+    let (events, outcome) = app.run_outcome();
+    assert_eq!(outcome, RunOutcome::Succeeded);
+    assert!(is_disk_hit(&events), "{events:#?}");
+    assert_eq!(film.takes().len(), 1);
+    assert_eq!((cloud.submissions(), cloud.cancelled().len()), (1, 1));
+}
+
+#[test]
+fn a_job_another_run_needs_is_cancelled_only_with_the_last_of_them() {
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let owner = app.create(first.path(), "film");
+    let other = app.create(second.path(), "film");
+    let submitter = app.run_until_submitted(&owner);
+    let same = owner.run();
+    let elsewhere = other.run();
+    let joined = other.project;
+    app.hear(
+        "joined",
+        |e| matches!(e, Event::NodeProgress { project, .. } if *project == joined),
+    );
+
+    for (film, run) in [(&owner, submitter), (&owner, same)] {
+        film.cancel(run);
+        assert_eq!(app.outcome_of(run), RunOutcome::Cancelled);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(cloud.cancelled(), [] as [&str; 0]);
+        assert_eq!(owner.job().cancel_requested_at, None);
+    }
+    cloud.answer_cancels([CancelAnswer::Honours]);
+    other.cancel(elsewhere);
+
+    let job = app.hear_state(JobState::Cancelled);
+    assert_eq!(owner.job(), job);
+    assert_eq!((cloud.submissions(), cloud.cancelled().len()), (1, 1));
+}
+
+#[test]
+fn the_run_left_with_a_shared_job_gets_its_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    let first = app.run_until_submitted(&film);
+    let second = film.run();
+
+    film.cancel(first);
+    assert_eq!(app.outcome_of(first), RunOutcome::Cancelled);
+    cloud.now(Standing::Done);
+
+    assert_eq!(app.outcome_of(second), RunOutcome::Succeeded);
+    assert_eq!(film.takes().len(), 1);
+    assert_eq!((cloud.submissions(), cloud.cancelled().len()), (1, 0));
+}
+
+#[test]
+fn a_run_never_waits_for_a_job_that_is_being_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    let run = app.run_until_submitted(&film);
+    film.cancel(run);
+    until("asked", || cloud.cancelled() == ["job-1"]);
+
+    // The cancel isn't honoured, and the first Job goes on.
+    let next = app.run_until_submitted(&film);
+    let second = JobId("job-2".to_owned());
+    cloud.own.lock().unwrap().insert(second, Standing::Done);
+
+    assert_eq!(app.outcome_of(next), RunOutcome::Succeeded);
+    let states: Vec<_> = film.jobs().0.iter().map(|job| job.state).collect();
+    assert_eq!(states, [JobState::Submitted, JobState::Succeeded]);
+}
+
+/// Whichever comes first, the second Run gets a result: from the first Run's
+/// Job, which then isn't cancelled, or from one of its own.
+#[test]
+fn a_run_that_starts_as_the_last_one_is_cancelled_gets_its_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    for round in 0..20 {
+        cloud.now(Standing::Running);
+        cloud.answer_cancels([CancelAnswer::Honours]);
+        let first = app.run_until_submitted(&film);
+        film.cancel(first);
+        // A worker sees the cancel within 20 ms.
+        std::thread::sleep(Duration::from_millis(round * 3 / 2));
+        let second = film.run();
+        // Long enough for a Job it should not have joined to be cancelled.
+        std::thread::sleep(Duration::from_millis(50));
+        cloud.now(Standing::Done);
+
+        assert_eq!(app.outcome_of(second), RunOutcome::Succeeded, "{round}");
+
+        cloud.cancel_answers.lock().unwrap().clear();
+        film.reroll();
+    }
+}
+
+#[test]
+fn a_cancel_that_does_not_get_through_loses_nothing_and_is_repeated() {
+    use FailureKind::{BadKey, Unavailable};
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    let run = app.run_until_submitted(&film);
+    cloud.answer_cancels([
+        CancelAnswer::Fails(BadKey),
+        CancelAnswer::Fails(Unavailable),
+        CancelAnswer::Honours,
+    ]);
+
+    film.cancel(run);
+
+    for kind in [BadKey, Unavailable] {
+        let waiting = app.hear_of_job("waiting", |job| job.error.is_some());
+        assert_eq!(waiting.state, JobState::Submitted);
+        let why = waiting.error.unwrap();
+        assert_eq!(why.kind, Some(kind));
+        assert!(why.reason.contains("asked to cancel"), "{why}");
+    }
+    let job = app.hear_state(JobState::Cancelled);
+    assert_eq!(job.error, None);
+    assert_eq!(cloud.cancelled(), ["job-1"; 3]);
+}
+
+#[test]
+fn a_run_cancelled_as_its_job_is_sent_cancels_the_job_once_it_has_a_handle() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    let release = cloud.hold_a_submission();
+    cloud.answer_cancels([CancelAnswer::Honours]);
+    let run = film.run();
+    until("sent", || cloud.submissions() == 1);
+
+    film.cancel(run);
+
+    assert_eq!(app.outcome_of(run), RunOutcome::Cancelled);
+    until("noted", || film.job().cancel_requested_at.is_some());
+    assert_eq!(film.job().state, JobState::Submitting, "nobody can tell");
+    assert!(cloud.is_told_to_stop());
+    release.send(()).unwrap();
+    let job = app.hear_state(JobState::Cancelled);
+    assert_eq!(job.job, Some(JobId("job-1".to_owned())));
+    assert_eq!(cloud.cancelled(), ["job-1"]);
+    assert_eq!(film.jobs().1.estimated_usd, EST_COST_USD);
+}
+
+#[test]
+fn a_submission_cancelled_under_way_ends_as_its_answer_says() {
+    let cases = [
+        (Answer::NotSent, JobState::Cancelled, 0.0),
+        (Answer::Lost, JobState::Unknown, EST_COST_USD),
+        (
+            Answer::Fails(FailureKind::RefusedContent),
+            JobState::Failed,
+            0.0,
+        ),
+        // There is no second attempt.
+        (
+            Answer::Fails(FailureKind::Unavailable),
+            JobState::Cancelled,
+            0.0,
+        ),
+    ];
+    for (answer, state, spent) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let cloud = Cloud::new();
+        cloud.answer([answer]);
+        let release = cloud.hold_a_submission();
+        let app = App::new(&cloud);
+        let film = app.create(dir.path(), "film");
+        let run = film.run();
+        until("sent", || cloud.submissions() == 1);
+        film.cancel(run);
+        until("told", || cloud.is_told_to_stop());
+
+        release.send(()).unwrap();
+
+        let job = app.hear_state(state);
+        assert!(job.cancel_requested_at.is_some());
+        assert_eq!(film.jobs().1.estimated_usd, spent, "{state}");
+        assert_eq!((cloud.submissions(), cloud.cancelled().len()), (1, 0));
+    }
+}
+
+#[test]
+fn a_job_whose_handle_could_not_be_stored_is_cancelled_all_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let bundle = an_idle_project(&cloud, dir.path());
+    sabotage(&bundle, REFUSE_THE_FIRST_HANDLE);
+    let app = App::new(&cloud);
+    let film = app.open(&bundle);
+    let run = film.run();
+    app.hear("progress", |e| matches!(e, Event::NodeProgress { .. }));
+    assert_eq!(film.job().state, JobState::Submitting);
+    cloud.answer_cancels([CancelAnswer::Honours]);
+
+    film.cancel(run);
+
+    let job = app.hear_state(JobState::Cancelled);
+    assert_eq!(cloud.cancelled(), ["job-1"]);
+    assert_eq!(job.job, Some(JobId("job-1".to_owned())));
+}
+
+#[test]
+fn a_cancel_that_got_no_answer_is_asked_again_after_a_restart() {
+    let (dir, crashed) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cloud = Cloud::new();
+    let before = App::new(&cloud);
+    let film = before.create(dir.path(), "film");
+    let run = before.run_until_submitted(&film);
+    cloud.answer_cancels([CancelAnswer::Fails(FailureKind::Unavailable)]);
+    film.cancel(run);
+    before.hear_of_job("waiting", |job| job.error.is_some());
+    let copy = crashed.path().join("Pilot.studio");
+    copy_folder(&film.bundle, &copy);
+    before.engine.shutdown();
+    cloud.cancelled.lock().unwrap().clear();
+    cloud.answer_cancels([CancelAnswer::Honours]);
+
+    let after = App::new(&cloud);
+    let reopened = after.open(&copy);
+
+    let job = after.hear_state(JobState::Cancelled);
+    assert_eq!(job, reopened.job());
+    assert_eq!(cloud.cancelled(), ["job-1"]);
+    assert_eq!(cloud.submissions(), 1);
+}
+
+#[test]
+fn a_run_cancelled_just_before_its_project_closes_still_cancels_its_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    let run = app.run_until_submitted(&film);
+    cloud.answer_cancels([CancelAnswer::Honours]);
+
+    film.cancel(run);
+    film.close();
+
+    assert_eq!(cloud.cancelled(), ["job-1"]);
+    let job = app.open(&film.bundle).job();
+    assert_eq!(job.state, JobState::Cancelled);
+}
+
+#[test]
+fn a_job_whose_own_project_closed_is_let_go_and_not_cancelled() {
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let owner = app.create(first.path(), "film");
+    let other = app.create(second.path(), "film");
+    app.run_until_submitted(&owner);
+    let run = other.run();
+    let joined = other.project;
+    app.hear(
+        "joined",
+        |e| matches!(e, Event::NodeProgress { project, .. } if *project == joined),
+    );
+    owner.close();
+
+    other.cancel(run);
+
+    assert_eq!(app.outcome_of(run), RunOutcome::Cancelled);
+    std::thread::sleep(Duration::from_millis(100));
+    cloud.now(Standing::Done);
+    let reopened = app.open(&owner.bundle);
+    app.hear_state(JobState::Succeeded);
+    assert_eq!(reopened.job().cancel_requested_at, None);
+    assert_eq!((cloud.submissions(), cloud.cancelled().len()), (1, 0));
+}
+
+#[test]
+fn a_local_job_is_told_to_stop_once_no_run_needs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::of_kind(true, false);
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    let first = app.run_until_submitted(&film);
+    let second = film.run();
+    cloud.answer_cancels([CancelAnswer::Honours]);
+
+    film.cancel(first);
+    assert_eq!(app.outcome_of(first), RunOutcome::Cancelled);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!cloud.is_told_to_stop());
+    film.cancel(second);
+
+    app.hear_state(JobState::Cancelled);
+    assert!(cloud.is_told_to_stop());
+}
+
+#[test]
+fn a_resumed_job_is_cancelled_by_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let bundle = leave_a_job(&cloud, dir.path());
+    let app = App::new(&cloud);
+    let film = app.open(&bundle);
+    let (job, revision) = (film.job().id, film.revision());
+
+    // The Provider takes note, and a second request changes nothing.
+    for _ in 0..2 {
+        let requested = Reply::JobCancelRequested { job };
+        assert_eq!(film.cancel_job(job), Ok(requested));
+        let record = film.job();
+        assert_eq!(record.state, JobState::Submitted);
+        assert!(record.cancel_requested_at.is_some());
+    }
+    until("asked", || cloud.cancelled() == ["job-1"]);
+    cloud.now(Standing::Cancelled);
+
+    let ended = app.hear_state(JobState::Cancelled);
+    assert_eq!(film.job(), ended);
+    assert_eq!(film.revision(), revision);
+    let over = Error::JobIsOver {
+        job,
+        state: JobState::Cancelled,
+    };
+    assert_eq!(film.cancel_job(job), Err(over));
+    assert_eq!((cloud.submissions(), cloud.cancelled().len()), (1, 1));
+}
+
+#[test]
+fn a_job_that_a_run_needs_is_not_cancelled_by_itself() {
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cloud = Cloud::new();
+    let bundle = leave_a_job(&cloud, first.path());
+    let app = App::new(&cloud);
+    let owner = app.open(&bundle);
+    let other = app.create(second.path(), "film");
+    let job = owner.job().id;
+    let run = other.run();
+    app.hear("joined", |e| matches!(e, Event::NodeProgress { .. }));
+
+    let refused = owner.cancel_job(job);
+
+    assert_eq!(refused, Err(Error::JobInUse { job }));
+    assert_eq!(owner.job().cancel_requested_at, None);
+    cloud.now(Standing::Done);
+    assert_eq!(app.outcome_of(run), RunOutcome::Succeeded);
+    assert_eq!(cloud.cancelled(), [] as [&str; 0]);
+}
+
+#[test]
+fn a_job_whose_provider_is_missing_is_cancelled_by_the_engine_that_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let bundle = leave_a_job(&cloud, dir.path());
+    let without = Engine::new(Services::bare(dir.path().join("cache")));
+    let opened = without.request(Request::new(Command::OpenProject {
+        path: bundle.clone(),
+    }));
+    let Ok(Reply::Opened { project, .. }) = opened else {
+        panic!("expected Opened, got {opened:?}");
+    };
+    let job = JobRecordId(1);
+
+    let cancel = Request::new(Command::CancelJob { project, job });
+
+    let requested = Reply::JobCancelRequested { job };
+    assert_eq!(without.request(cancel), Ok(requested));
+    without.shutdown();
+    cloud.answer_cancels([CancelAnswer::Honours]);
+    let app = App::new(&cloud);
+    app.open(&bundle);
+    app.hear_state(JobState::Cancelled);
+    assert_eq!(cloud.cancelled(), ["job-1"]);
+}
+
+#[test]
+fn only_an_unknown_job_is_dismissed_and_it_stays_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    cloud.answer([Answer::Lost]);
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    film.run();
+    app.run_outcome();
+    let (job, revision) = (film.job(), film.revision());
+    let spend = film.jobs().1;
+    assert_eq!((job.state, job.dismissed), (JobState::Unknown, false));
+
+    let id = job.id;
+    assert_eq!(film.dismiss_job(id), Ok(Reply::JobDismissed { job: id }));
+
+    let heard = app.hear_of_job("dismissed", |job| job.dismissed);
+    let expected = JobRecord {
+        dismissed: true,
+        ..job
+    };
+    assert_eq!(heard, expected);
+    assert_eq!(film.jobs(), (vec![expected], spend));
+    assert_eq!(film.dismiss_job(id), Ok(Reply::JobDismissed { job: id }));
+    assert_eq!(app.events.try_iter().count(), 0, "it is dismissed already");
+    assert_eq!(film.revision(), revision);
+    let over = Error::JobIsOver {
+        job: id,
+        state: JobState::Unknown,
+    };
+    assert_eq!(film.cancel_job(id), Err(over));
+    // One that is going has nothing to dismiss.
+    app.run_until_submitted(&film);
+    let going = film.jobs().0[1].id;
+    let refused = Error::JobNotUnknown {
+        job: going,
+        state: JobState::Submitted,
+    };
+    assert_eq!(film.dismiss_job(going), Err(refused));
+}
+
+#[test]
+fn a_job_command_names_a_job_of_an_open_project_and_expects_no_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    let (project, job) = (film.project, JobRecordId(7));
+    let nowhere = ProjectId(99);
+    let commands: [fn(ProjectId, JobRecordId) -> Command; 2] = [
+        |project, job| Command::CancelJob { project, job },
+        |project, job| Command::DismissJob { project, job },
+    ];
+    for command in commands {
+        let send = |project| app.engine.request(Request::new(command(project, job)));
+
+        assert_eq!(send(project), Err(Error::JobNotFound { job }));
+        let not_open = Error::ProjectNotOpen { project: nowhere };
+        assert_eq!(send(nowhere), Err(not_open));
+        let expecting = Request::new(command(project, job)).expecting(film.revision());
+        let refused = app.engine.request(expecting);
+        assert!(
+            matches!(refused, Err(Error::InvalidRequest { .. })),
+            "{refused:?}"
+        );
+    }
 }

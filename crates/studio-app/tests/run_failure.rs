@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use common::shot::{
     Shot, VIDEO_NAME, outcomes, root_with_video_name, submitted, until_finished, yielded,
 };
-use common::{TestRoot, blob, files_under};
+use common::{TestRoot, blob};
 use studio_core::api::{Command, Event, NodeOutcome, Reply, RunOutcome};
-use studio_core::{Error, RunId, TakeId};
+use studio_core::{Error, JobRecord, JobState, RunId, TakeId};
 use studio_ml::test_provider::FAIL_MARKER;
 
 const EXECUTED: NodeOutcome = NodeOutcome::Executed;
@@ -88,17 +88,11 @@ fn until_submitted(events: &Receiver<Event>) -> Vec<Event> {
     seen
 }
 
-/// Waits until the disk cache holds an entry: the only sign that a result
-/// nobody is waiting for has arrived.
-fn until_cached(root: &TestRoot) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let entries = root.cache_dir().join("nodes");
-    while !files_under(&entries)
-        .iter()
-        .any(|file| file.extension().is_some_and(|e| e == "json"))
-    {
-        assert!(Instant::now() < deadline, "the result was never cached");
-        std::thread::sleep(Duration::from_millis(20));
+fn jobs(shot: &Shot<'_>) -> Vec<JobRecord> {
+    let project = shot.project;
+    match shot.root.send(Command::ListJobs { project }) {
+        Ok(Reply::Jobs { jobs, .. }) => jobs,
+        other => panic!("expected Jobs, got {other:?}"),
     }
 }
 
@@ -110,7 +104,7 @@ fn cancel(shot: &Shot<'_>, run: RunId) -> Result<Reply, Error> {
 }
 
 #[test]
-fn a_cancelled_run_finishes_as_cancelled_and_its_late_job_result_is_cached() {
+fn a_cancelled_run_finishes_as_cancelled_and_so_does_its_job() {
     let root = root_with_slow_jobs();
     let shot = Shot::new(&root);
     let events = root.engine.subscribe();
@@ -138,11 +132,15 @@ fn a_cancelled_run_finishes_as_cancelled_and_its_late_job_result_is_cached() {
     );
     assert_eq!(shot.takes().0, []);
 
-    until_cached(&root);
+    let deadline = Instant::now() + JOB_LATENCY;
+    while jobs(&shot)[0].state != JobState::Cancelled {
+        assert!(Instant::now() < deadline, "{:#?}", jobs(&shot));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The test Provider stopped it, so there is no result to hit.
     let (_, next) = shot.run_to_end();
-
-    assert_eq!(submitted(&next), []);
-    assert_eq!(outcomes(&next)[&shot.video], DISK_HIT);
+    assert_eq!(submitted(&next), [shot.video]);
+    assert_eq!(outcomes(&next)[&shot.video], EXECUTED);
     yielded(&next);
 }
 

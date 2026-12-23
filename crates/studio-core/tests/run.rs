@@ -536,12 +536,17 @@ fn cancelling_a_run_submits_no_job_that_was_still_waiting_its_turn() {
     cancel(&engine, project, run).unwrap();
     assert_eq!(outcome(&to_end(&events, run)), RunOutcome::Cancelled);
 
-    probe.gate.store(true, Ordering::SeqCst);
     let next = start(&engine, project, shot);
+    wait_for(
+        &events,
+        Duration::from_secs(10),
+        |event| matches!(event, Event::JobSubmitted { run, .. } if *run == next),
+    );
+    probe.gate.store(true, Ordering::SeqCst);
     assert_eq!(outcome(&to_end(&events, next)), RunOutcome::Succeeded);
-    // One each: the first Job's late result was used, and the second was
-    // submitted only by the Run that wanted it.
-    assert_eq!(probe.jobs.load(Ordering::SeqCst), 2);
+    // The cancelled Run submitted only its first Job. That one was given up,
+    // so the next Run submitted both of its own.
+    assert_eq!(probe.jobs.load(Ordering::SeqCst), 3);
 }
 
 #[test]

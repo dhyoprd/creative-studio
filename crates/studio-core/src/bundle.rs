@@ -166,12 +166,15 @@ const MIGRATIONS: &[&str] = &[
      );
      CREATE INDEX job_by_key ON job (cache_key);
      CREATE INDEX job_by_node ON job (shot, node);",
+    // 8: when a Job was given up, so that the next engine to open the project
+    // still asks its Provider to cancel it.
+    "ALTER TABLE job ADD COLUMN cancel_requested_at INTEGER;",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
 const JOB_RECORD: &str = "id, shot, node, cache_key, endpoint, ran_on, state, handle, \
                           est_cost_usd, actual_cost_usd, created_at, submitted_at, \
-                          finished_at, error, dismissed";
+                          finished_at, error, dismissed, cancel_requested_at";
 
 /// An open bundle. It holds SQLite's exclusive lock until dropped, so no
 /// other engine process can write the project meanwhile.
@@ -725,7 +728,7 @@ impl Bundle {
 
     /// Durably applies `change` to the Job `id`, at no new revision, and
     /// returns its record. `None` means that where the Job stands allows no
-    /// such change, and nothing was written.
+    /// such change, or it is made already, and nothing was written.
     pub(crate) fn change_job(
         &mut self,
         id: JobRecordId,
@@ -738,12 +741,13 @@ impl Bundle {
         }
         let handle = match change {
             JobChange::Submitted(handle) => Some(json(handle)?),
-            JobChange::Waiting(_) | JobChange::Ended(_) => None,
+            _ => None,
         };
         self.conn
             .execute(
                 "UPDATE job SET state = ?2, handle = coalesce(?3, handle), submitted_at = ?4,
-                                finished_at = ?5, error = ?6
+                                finished_at = ?5, error = ?6, cancel_requested_at = ?7,
+                                dismissed = ?8
                  WHERE id = ?1",
                 params![
                     stored(id.0)?,
@@ -752,6 +756,11 @@ impl Bundle {
                     record.submitted_at.map(|t| stored(t.0)).transpose()?,
                     record.finished_at.map(|t| stored(t.0)).transpose()?,
                     record.error.as_ref().map(json).transpose()?,
+                    record
+                        .cancel_requested_at
+                        .map(|t| stored(t.0))
+                        .transpose()?,
+                    record.dismissed,
                 ],
             )
             .map_err(Error::storage)?;
@@ -770,22 +779,24 @@ impl Bundle {
         self.job_rows("WHERE state IN (?1, ?2) ORDER BY id", going, |row| {
             let record = self.job_record(row)?;
             Ok(Unfinished {
-                provider: ProviderId(self.job_column(row, 15)?),
-                local: self.job_column(row, 16)?,
-                ports: self.job_json(row, 17)?,
+                provider: ProviderId(self.job_column(row, 16)?),
+                local: self.job_column(row, 17)?,
+                ports: self.job_json(row, 18)?,
                 handle: self.optional_job_json(row, 7)?,
                 record,
             })
         })
     }
 
-    fn job(&self, id: JobRecordId) -> Result<JobRecord, Error> {
+    /// The Job `id`, or [`Error::JobNotFound`].
+    pub(crate) fn job(&self, id: JobRecordId) -> Result<JobRecord, Error> {
         let found = self.job_rows("WHERE id = ?1", params![stored(id.0)?], |row| {
             self.job_record(row)
         })?;
-        found.into_iter().next().ok_or_else(|| Error::Internal {
-            message: format!("the ledger has no Job {id}"),
-        })
+        found
+            .into_iter()
+            .next()
+            .ok_or(Error::JobNotFound { job: id })
     }
 
     /// What `read` makes of each Job row that `which` selects.
@@ -837,6 +848,7 @@ impl Bundle {
             finished_at: optional(12)?.map(Timestamp),
             error: self.optional_job_json(row, 13)?,
             dismissed: self.job_column(row, 14)?,
+            cancel_requested_at: optional(15)?.map(Timestamp),
         })
     }
 
@@ -1353,7 +1365,9 @@ mod tests {
         bundle.change_job(done, &ended, Timestamp(5)).unwrap();
         let waiting = JobFailure::new(FailureKind::BadKey, "no key is set");
         let waits = JobChange::Waiting(Some(waiting.clone()));
-        let expected = bundle.change_job(going, &waits, Timestamp(6)).unwrap();
+        bundle.change_job(going, &waits, Timestamp(6)).unwrap();
+        let given_up = JobChange::CancelRequested;
+        let expected = bundle.change_job(going, &given_up, Timestamp(6)).unwrap();
         let again = bundle.change_job(done, &submitted, Timestamp(7)).unwrap();
         drop(bundle);
 
@@ -1368,6 +1382,7 @@ mod tests {
         assert_eq!(left.record.state, JobState::Submitted);
         assert_eq!(left.record.submitted_at, Some(Timestamp(4)));
         assert_eq!(left.record.error, Some(waiting));
+        assert_eq!(left.record.cancel_requested_at, Some(Timestamp(6)));
         assert_eq!(left.handle, Some(handle));
         assert_eq!((left.provider.0.as_str(), left.local), ("fake", false));
         assert_eq!(left.ports, new.ports);

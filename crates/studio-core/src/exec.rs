@@ -118,10 +118,11 @@ pub(crate) trait Supervisor: Sync {
     /// Whether nobody wants the result any more, so the executor should stop.
     fn is_cancelled(&self) -> bool;
 
-    /// Asked before each attempt to submit a Job: `false` refuses it, as
-    /// nobody would want what it cost.
-    fn commit_to_job(&self) -> bool {
-        !self.is_cancelled()
+    /// Whether the Job a cancelled executor was waiting for is to be
+    /// cancelled too, unless somebody else waits for it. A project that
+    /// closes leaves its Jobs be.
+    fn gives_up_its_job(&self) -> bool {
+        self.is_cancelled()
     }
 
     /// The Provider accepted the Job as `job`.
@@ -169,9 +170,9 @@ impl ExecCtx<'_> {
     }
 
     /// Whether the executor should stop because nobody wants its result any
-    /// more. Executors check it between steps. In a Run it stays `false`
-    /// once the Node has submitted a Job, so what was paid for is cached; a
-    /// [`NodeHarness`](crate::NodeHarness), which has no cache, stops at once.
+    /// more. Executors check it between steps. A Job the Node submitted is
+    /// not theirs to stop: [`ExecCtx::submit_job`] returns once this is
+    /// `true`, and the Job layer sees to the Job.
     pub fn is_cancelled(&self) -> bool {
         self.supervisor.is_cancelled()
     }
@@ -197,7 +198,10 @@ impl ExecCtx<'_> {
     /// cached as that even if the engine stops before this returns and
     /// another picks the Job up. Its media comes back already ingested
     /// byte-exact into the project's bundle. If a Job is already making
-    /// these outputs, this waits for that one and submits nothing.
+    /// these outputs, this waits for that one and submits nothing. Once the
+    /// Node is cancelled it returns [`ExecError::Cancelled`] at once, and the
+    /// Job is cancelled at its Provider unless another Run needs it. A result
+    /// that arrives anyway is still cached.
     pub fn submit_job(&self, request: JobRequest, ports: &[String]) -> Result<Values, ExecError> {
         let endpoint = self.node.endpoint.as_ref().ok_or_else(|| {
             ExecError::failed(format!(
