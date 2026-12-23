@@ -595,6 +595,10 @@ fn remove_read_only(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     if let Ok(found) = std::fs::metadata(path) {
         let mut permissions = found.permissions();
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "it is about Unix, where this makes a file writable for all"
+        )]
         permissions.set_readonly(false);
         std::fs::set_permissions(path, permissions)?;
     }
