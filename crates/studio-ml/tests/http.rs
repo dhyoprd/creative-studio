@@ -335,6 +335,99 @@ fn a_download_without_a_key_follows_a_few_redirects_over_https() {
     assert_eq!(vendor.requests().len(), before + 6);
 }
 
+/// Opens `call` and reads its body, as much as comes of it.
+fn open(vendor: &Loopback, call: &Call) -> (Vec<u8>, Result<u16, HttpError>) {
+    let config = ProvidersConfig {
+        loopback_port: Some(vendor.port()),
+        ..ProvidersConfig::default()
+    };
+    let mut body = Vec::new();
+    let read = async {
+        let mut opened = Http::new(&config).open(call).await?;
+        while let Some(chunk) = opened.chunk().await? {
+            body.extend_from_slice(&chunk);
+        }
+        Ok(opened.status)
+    };
+    let read = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(read);
+    (body, read)
+}
+
+const FILE: &str = "https://files.example/large";
+
+/// A server with a file larger than an answer may be, which serves parts.
+fn file_host() -> (Loopback, Vec<u8>) {
+    let file: Vec<u8> = (0..5_u32 << 20).map(|at| (at >> 7) as u8).collect();
+    let mut whole = exchange("GET", FILE, false);
+    whole.response.headers = [("accept-ranges", "bytes"), ("etag", "\"one\"")]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .into();
+    whole.response.body = Body::of(&file);
+    (serving(vec![whole]), file)
+}
+
+#[test]
+fn an_opened_answer_may_be_longer_than_one_held_in_memory() {
+    let (host, file) = file_host();
+    let call = Call::get(FILE).unwrap();
+    assert!(matches!(send(&host, &call), Err(HttpError::TooLong { .. })));
+
+    let (body, read) = open(&host, &call);
+
+    assert_eq!(read, Ok(200));
+    assert!(body == file, "the whole file came");
+}
+
+#[test]
+fn an_answer_is_opened_again_until_it_begins_and_then_it_is_the_callers() {
+    let (host, _) = file_host();
+    let call = Call::get(FILE).unwrap();
+    host.script("", [Fault::busy(0), Fault::Drop, Fault::Truncate(1000)]);
+
+    let (body, read) = open(&host, &call);
+
+    assert_eq!(body.len(), 1000);
+    assert!(
+        matches!(read, Err(HttpError::Unanswered { .. })),
+        "{read:?}"
+    );
+    assert_eq!(host.requests().len(), 3);
+
+    host.script("", [refused_with(404)]);
+    let (_, read) = open(&host, &call);
+    assert!(matches!(read, Err(HttpError::Refused(_))), "{read:?}");
+}
+
+/// What the stand-in for a file host does, which downloads rely on.
+#[test]
+fn a_part_of_a_file_is_served_unless_the_file_is_another_by_now() {
+    let (host, file) = file_host();
+    let part = |range: &str, etag: &str| {
+        Call::get(FILE)
+            .unwrap()
+            .header(reqwest::header::RANGE, range.parse().unwrap())
+            .header(reqwest::header::IF_RANGE, etag.parse().unwrap())
+    };
+
+    let (body, read) = open(&host, &part("bytes=5000000-", "\"one\""));
+    assert_eq!(read, Ok(206));
+    assert!(body == file[5_000_000..]);
+
+    let (body, read) = open(&host, &part("bytes=5000000-", "\"another\""));
+    assert_eq!(read, Ok(200));
+    assert_eq!(body.len(), file.len());
+
+    let (_, read) = open(&host, &part("bytes=9000000-", "\"one\""));
+    let Err(HttpError::Refused(refusal)) = read else {
+        panic!("expected Refused, got {read:?}");
+    };
+    assert_eq!(refusal.status, 416);
+}
+
 #[test]
 fn no_error_repeats_the_key_or_a_signed_url() {
     let signed = format!("https://vendor.example/v1/things?sig={KEY}");

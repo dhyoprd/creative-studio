@@ -68,7 +68,12 @@ pub(super) enum Reaction {
         /// How much of the body to send before closing the connection. The
         /// headers promise all of it either way.
         sent: usize,
+        /// How much of the body to send before a pause, and how long that is.
+        pause: Option<(usize, Duration)>,
     },
+    /// Sends the body over and over without saying how long it is, until the
+    /// client hangs up.
+    Endless { status: u16, body: Vec<u8> },
     /// Closes the connection without a word.
     Drop,
 }
@@ -131,14 +136,24 @@ fn serve(connection: TcpStream, handler: &Handler) -> std::io::Result<()> {
     let Some(received) = read_request(&mut reader)? else {
         return Ok(());
     };
-    let Reaction::Answer {
-        status,
-        headers,
-        body,
-        sent,
-    } = handler(received)
-    else {
-        return Ok(());
+    let (status, headers, body, sent, pause) = match handler(received) {
+        Reaction::Answer {
+            status,
+            headers,
+            body,
+            sent,
+            pause,
+        } => (status, headers, body, sent, pause),
+        Reaction::Endless { status, body } => {
+            let mut writer = &connection;
+            writer.write_all(
+                format!("HTTP/1.1 {status} Scripted\r\nconnection: close\r\n\r\n").as_bytes(),
+            )?;
+            loop {
+                writer.write_all(&body)?;
+            }
+        }
+        Reaction::Drop => return Ok(()),
     };
     let mut head = format!("HTTP/1.1 {status} Scripted\r\n");
     for (name, value) in &headers {
@@ -150,7 +165,14 @@ fn serve(connection: TcpStream, handler: &Handler) -> std::io::Result<()> {
     ));
     let mut writer = &connection;
     writer.write_all(head.as_bytes())?;
-    writer.write_all(&body[..sent.min(body.len())])?;
+    let body = &body[..sent.min(body.len())];
+    let (before, after) = body.split_at(pause.map_or(0, |(at, _)| at.min(body.len())));
+    writer.write_all(before)?;
+    if let Some((_, pause)) = pause {
+        writer.flush()?;
+        std::thread::sleep(pause);
+    }
+    writer.write_all(after)?;
     writer.flush()?;
     connection.shutdown(std::net::Shutdown::Write)?;
     // Waits for the client to close too. Closing first with something of its
