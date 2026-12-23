@@ -120,11 +120,24 @@ jobs:
         shell: bash
         run: echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
 
+      # ADR-0035: Microsoft's ONNX Runtime, which studio-ml loads at run time.
+      # Downloaded from nuget.org only when third_party/onnxruntime changes.
+      - id: onnxruntime
+        uses: actions/cache@v6
+        with:
+          path: third_party/onnxruntime/dist
+          key: onnxruntime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('third_party/onnxruntime/versions.env', 'third_party/onnxruntime/fetch.sh') }}
+
+      - name: Fetch ONNX Runtime
+        if: steps.onnxruntime.outputs.cache-hit != 'true'
+        shell: bash
+        run: third_party/onnxruntime/fetch.sh
+
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny@0.22.3
 
-      # The only step that touches the network: crates and the RustSec
+      # The last step that touches the network: crates and the RustSec
       # advisory database. Everything after it runs with --frozen, so the
       # gates, build and tests need no network, no Provider Keys and no
       # hardware GPU.
@@ -154,6 +167,21 @@ jobs:
       # binary (crates/studio-app/tests/m1_acceptance.rs).
       - name: Test
         run: cargo test --workspace --frozen
+
+      # Prints what YuNet finds, to compare between OSes. The tests hold each to
+      # the same expected face (crates/studio-ml/tests/onnx_runtime.rs).
+      - name: YuNet on ONNX Runtime
+        shell: bash
+        run: |
+          cargo run -p studio-ml --example yunet --frozen -- cpu
+          if [ "$RUNNER_OS" = macOS ]; then
+            cargo run -p studio-ml --example yunet --frozen -- coreml
+          fi
+
+      # No runner has an NVIDIA GPU, so the feature is only compiled.
+      - name: The cuda feature compiles
+        if: runner.os == 'Linux'
+        run: cargo clippy -p studio-ml --all-targets --features cuda --frozen -- -D warnings
 
       # The scripted demo client: one command, a fresh headless engine, a WebM.
       - name: M1 demo
