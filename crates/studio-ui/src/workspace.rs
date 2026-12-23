@@ -1110,6 +1110,7 @@ fn action_name(command: &Command) -> &'static str {
         Command::SetParam { .. } => "Setting the param",
         Command::SetOutputNode { .. } => "Marking the Output Node",
         Command::PinEndpoint { .. } => "Pinning the Endpoint",
+        Command::SetNodeRouting { .. } => "Setting the Node's Routing",
         Command::Reroll { .. } => "Re-rolling the Node",
         Command::SetNodeEditor { .. } => "Saving the Node layout",
         Command::ListNodeTypes => "Listing the Node types",

@@ -447,7 +447,39 @@
           "type": "object"
         },
         {
-          "description": "The Node is pinned to an Endpoint that isn't registered, such as a retired one.",
+          "description": "The Node is pinned to a Model and allows no other, and none of that\nModel's Endpoints can fulfil the Capability it asks for: either none\noffers it, or every one that does was ruled out.",
+          "properties": {
+            "capability": {
+              "$ref": "#/$defs/Capability"
+            },
+            "model": {
+              "$ref": "#/$defs/ModelId"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "pinned_model_ruled_out",
+              "type": "string"
+            },
+            "rejected": {
+              "description": "The Model's Endpoints that offer it, by id, each with the filter\nthat ruled it out.",
+              "items": {
+                "$ref": "#/$defs/Rejection"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "model",
+            "capability"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Node is pinned to an Endpoint that isn't registered, such as one\nthat retired long ago.",
           "properties": {
             "endpoint": {
               "$ref": "#/$defs/EndpointId"
@@ -493,6 +525,31 @@
           "type": "object"
         },
         {
+          "description": "The Node is pinned to an Endpoint that can't be used, for a reason no\npin wins over. A limit has its own problem, `limit_unmet`.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "pin_ruled_out",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/RejectionReason"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "endpoint",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Node is pinned, but its type asks for no Capability.",
           "properties": {
             "endpoint": {
@@ -510,6 +567,27 @@
             "problem",
             "node",
             "endpoint"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Node is pinned to a Model, but its type asks for no Capability.",
+          "properties": {
+            "model": {
+              "$ref": "#/$defs/ModelId"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "model_pin_without_capability",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "model"
           ],
           "type": "object"
         },
@@ -610,6 +688,109 @@
             "warning",
             "asked",
             "made"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Node's pin goes against this `rule` of the project's Routing\nPolicy, which would have ruled its Endpoint out, and wins.",
+          "properties": {
+            "rule": {
+              "$ref": "#/$defs/RejectionReason"
+            },
+            "warning": {
+              "const": "pin_against_policy",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "rule"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Without its pin, the Node would go to `best`, whose Job costs `cost`.",
+          "properties": {
+            "best": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "cost": {
+              "$ref": "#/$defs/Estimate"
+            },
+            "warning": {
+              "const": "pin_against_score",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "best",
+            "cost"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Endpoint its pin keeps the Node to takes no more Jobs from the day\n`on`, which is soon. From then on a pin to it doesn't compile.",
+          "properties": {
+            "on": {
+              "$ref": "#/$defs/Date"
+            },
+            "replacement": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EndpointId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "warning": {
+              "const": "pin_retires_soon",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "on"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "None of the pinned Model's Endpoints is eligible, for the reasons in\nthe Node's `rejected`. The Node allows other Models, so it goes to one\nof another.",
+          "properties": {
+            "pinned": {
+              "$ref": "#/$defs/ModelId"
+            },
+            "warning": {
+              "const": "other_model",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "pinned"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The last Job of the Node that made something ran on the Endpoint\n`last`, not on the one chosen now, whose Job costs `cost`. So a new\nresult may look different.",
+          "properties": {
+            "cost": {
+              "$ref": "#/$defs/Estimate"
+            },
+            "last": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "warning": {
+              "const": "rerouted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "last",
+            "cost"
           ],
           "type": "object"
         }
@@ -956,7 +1137,7 @@
           "type": "object"
         },
         "rejected": {
-          "description": "The Endpoints that offer the Capability it asks for but were ruled\nout, by id, each with the filter that did. Any that is neither here\nnor its `endpoint` was eligible, and ranked lower. A pinned Node has\nnone: nothing else was considered.",
+          "description": "The Endpoints that offer the Capability it asks for but were ruled\nout, by id, each with the filter that did. Any that is neither here\nnor its `endpoint` was eligible, and ranked lower. A pin narrows that\nto what it covers: of a Node pinned to a Model they are that Model's,\nunless it goes to another, and one pinned to an Endpoint has none.",
           "items": {
             "$ref": "#/$defs/Rejection"
           },
@@ -3802,6 +3983,7 @@
             "set_param",
             "set_output_node",
             "pin_endpoint",
+            "set_node_routing",
             "reroll",
             "set_node_editor",
             "import_media",
@@ -3832,6 +4014,10 @@
     "Node": {
       "description": "One operation in a Node Graph.",
       "properties": {
+        "allow_other_models": {
+          "description": "Whether another Model may stand in for the one Routing would keep to:\nthe pinned one if none of its Endpoints is eligible, or one whose\nEndpoint fails during a Run. A Node pinned to one exact Endpoint keeps\nto it all the same.",
+          "type": "boolean"
+        },
         "editor": {
           "$ref": "#/$defs/NodeEditor",
           "description": "How a Node editor shows this Node. It is kept with the Node but is\nnever an input of compile, so it can never change a cache key, the\nExecution DAG or what a Run costs (ADR-0006)."
@@ -3857,13 +4043,13 @@
         "pin": {
           "anyOf": [
             {
-              "$ref": "#/$defs/EndpointId"
+              "$ref": "#/$defs/NodePin"
             },
             {
               "type": "null"
             }
           ],
-          "description": "The Endpoint this Node is pinned to, which Routing then always chooses."
+          "description": "What this Node is pinned to, which Routing then keeps to whatever the\nproject's Routing Policy prefers."
         },
         "seed": {
           "description": "The seed a generation Node asks its Endpoint for. It is part of the\ncache key, so only changing it gets a new result (ADR-0006).",
@@ -4031,6 +4217,27 @@
           "type": "object"
         }
       ]
+    },
+    "NodePin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EndpointId",
+          "description": "This Endpoint and no other."
+        },
+        {
+          "description": "The best of this Model's Endpoints.",
+          "properties": {
+            "model": {
+              "$ref": "#/$defs/ModelId"
+            }
+          },
+          "required": [
+            "model"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "What a Node is pinned to, so that a look the user likes stays: one of the\ntwo, never both. In JSON an Endpoint is its id alone, and a Model is\n`{\"model\": \"wan-2.2\"}`."
     },
     "NodeTypeDescriptor": {
       "description": "A Node type as the compiler sees it, and as a client lists it.",
@@ -4726,6 +4933,44 @@
           },
           "required": [
             "filter"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its Provider takes a Provider Key, and none is set.",
+          "properties": {
+            "filter": {
+              "const": "key_missing",
+              "type": "string"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            }
+          },
+          "required": [
+            "filter",
+            "provider"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its Provider takes a Provider Key, and the store that would have it\ncan't be used, for `reason`.",
+          "properties": {
+            "filter": {
+              "const": "key_unavailable",
+              "type": "string"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "filter",
+            "provider",
+            "reason"
           ],
           "type": "object"
         },
@@ -6208,7 +6453,7 @@
           "type": "object"
         },
         {
-          "description": "Pins a Node to an Endpoint, which Routing then always chooses, or\nwithout an `endpoint` unpins it.",
+          "description": "Pins a Node to an Endpoint, which Routing then always chooses, or\nwithout an `endpoint` unpins it. A Node has one pin, so this replaces\na pin to a Model too. Whether other Models are allowed stays as\n`set_node_routing` left it, and counts for nothing while the Node is\npinned to an Endpoint.",
           "properties": {
             "method": {
               "const": "pin_endpoint",
@@ -6220,6 +6465,53 @@
                   "anyOf": [
                     {
                       "$ref": "#/$defs/EndpointId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "node": {
+                  "$ref": "#/$defs/NodeId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "node"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Pins a Node to a `model`, of whose Endpoints Routing then chooses the\nbest, or without one unpins it. A Node has one pin, so this replaces a\npin to an Endpoint too.\n\nWith `allow_other_models`, another Model's Endpoint may be chosen if\nnone of the pinned Model's is eligible, and a Run whose Endpoint fails\nmay go on with another Model's, also for a Node without a pin.",
+          "properties": {
+            "method": {
+              "const": "set_node_routing",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "allow_other_models": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "model": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ModelId"
                     },
                     {
                       "type": "null"

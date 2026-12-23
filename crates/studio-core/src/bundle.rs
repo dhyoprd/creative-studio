@@ -824,6 +824,29 @@ impl Bundle {
             .ok_or(Error::JobNotFound { job: id })
     }
 
+    /// Where the last Job of each Node of `shot` that made something ran. One
+    /// that failed or was cancelled left the Node's last result as it was,
+    /// and one still going has made nothing yet.
+    pub(crate) fn last_endpoints(
+        &self,
+        shot: ShotId,
+    ) -> Result<BTreeMap<NodeId, EndpointId>, Error> {
+        let mut statement = self
+            .conn
+            .prepare_cached(
+                "SELECT node, ran_on FROM job WHERE id IN (
+                    SELECT MAX(id) FROM job
+                    WHERE shot = ?1 AND node IS NOT NULL AND state = ?2
+                    GROUP BY node)",
+            )
+            .map_err(Error::storage)?;
+        let of = params![stored(shot.0)?, word(JobState::Succeeded)?];
+        let last = statement.query_map(of, |row| {
+            Ok((NodeId(unsigned(row, 0)?), EndpointId(row.get(1)?)))
+        });
+        last.and_then(Iterator::collect).map_err(Error::storage)
+    }
+
     /// What `read` makes of each Job row that `which` selects.
     fn job_rows<T>(
         &self,

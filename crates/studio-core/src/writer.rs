@@ -378,15 +378,18 @@ impl Writer {
                 node_types,
                 providers,
                 circumstances,
-            } => compile(
-                &self.state.project,
-                shot,
-                self.revision,
-                &node_types,
-                providers.endpoints(),
-                &circumstances,
-            )
-            .map(Done::Compiled),
+            } => {
+                let mut dag = compile(
+                    &self.state.project,
+                    shot,
+                    self.revision,
+                    &node_types,
+                    providers.endpoints(),
+                    &circumstances,
+                )?;
+                dag.warn_of_reroutes(&self.bundle.last_endpoints(shot)?);
+                Ok(Done::Compiled(dag))
+            }
             Work::PlanExport(settings) => {
                 self.plan_export(settings).map(Box::new).map(Done::Export)
             }

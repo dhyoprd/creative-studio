@@ -10,6 +10,7 @@ use crate::error::Error;
 use crate::events::EventBus;
 use crate::job_layer::JobLayer;
 use crate::providers::{KeyedProvider, ProviderId, ProviderRegistry};
+use crate::routing::KeyGap;
 use crate::secrets::{
     KeyCheck, KeyChecker, KeyMark, KeySource, KeyStatus, ProviderKey, ProviderStatus, SecretError,
     SecretStore,
@@ -21,9 +22,16 @@ pub(crate) struct ProviderKeys {
     checker: Arc<dyn KeyChecker>,
     events: EventBus<EngineEvent>,
     /// Held over a change and its event, so the last event a subscriber sees
-    /// is the state the store is in. Never held while a Provider is asked.
+    /// is the state the store is in. Also held while the store is asked for
+    /// what goes in `gaps`, so that no older answer replaces a newer one.
+    /// Never held while a Provider is asked.
     changing: Mutex<()>,
     checks: Mutex<Checks>,
+    /// What the store last said of each Provider it was asked about: why it
+    /// has no key to use, or `None` if it has one. Compile goes by it, so it
+    /// never waits for a store that is slow or asks the user, but the first
+    /// time.
+    gaps: Mutex<BTreeMap<ProviderId, Option<KeyGap>>>,
 }
 
 /// What checks found, and what ties each to the key it was about.
@@ -63,7 +71,40 @@ impl ProviderKeys {
             events,
             changing: Mutex::new(()),
             checks: Mutex::default(),
+            gaps: Mutex::default(),
         }
+    }
+
+    /// The Providers that take a key and have none to use, of those this
+    /// engine has an Endpoint for that isn't on this machine. No key is read.
+    pub(crate) fn gaps(&self) -> BTreeMap<ProviderId, KeyGap> {
+        let endpoints = self.providers.endpoints();
+        let needs_key = |provider: &&KeyedProvider| {
+            let mut far = endpoints.iter().filter(|endpoint| !endpoint.local);
+            far.any(|endpoint| endpoint.provider == provider.id)
+        };
+        let keyed = self.providers.keyed().iter().filter(needs_key);
+        keyed
+            .filter_map(|provider| Some((provider.id.clone(), self.gap(provider)?)))
+            .collect()
+    }
+
+    /// Why `provider` has no key to use, if it has none.
+    fn gap(&self, provider: &KeyedProvider) -> Option<KeyGap> {
+        let remembered = || match self.store.answers_at_once() {
+            true => None,
+            false => self.known_gaps().get(&provider.id).cloned(),
+        };
+        if let Some(gap) = remembered() {
+            return gap;
+        }
+        let _changing = self.changing();
+        // Another compile may have asked while this one waited to.
+        if let Some(gap) = remembered() {
+            return gap;
+        }
+        self.status(provider);
+        self.known_gaps().get(&provider.id).cloned().flatten()
     }
 
     /// Keeps `key` as `provider`'s and publishes its new status.
@@ -124,6 +165,7 @@ impl ProviderKeys {
 
     /// Every Provider: those that take a key, then the others.
     pub(crate) fn list(&self) -> Vec<ProviderStatus> {
+        let _changing = self.changing();
         let keyed = self.providers.keyed();
         let keyless = self
             .providers
@@ -171,8 +213,19 @@ impl ProviderKeys {
         status
     }
 
+    /// How `provider` stands now, which compile then goes by too. Only called
+    /// holding `changing`.
     fn status(&self, provider: &KeyedProvider) -> ProviderStatus {
-        let key = match self.identity(&provider.id) {
+        let identity = self.identity(&provider.id);
+        let gap = match &identity {
+            Ok(Some(_)) => None,
+            Ok(None) => Some(KeyGap::Missing),
+            Err(error) => Some(KeyGap::Unavailable {
+                reason: error.to_string(),
+            }),
+        };
+        self.known_gaps().insert(provider.id.clone(), gap);
+        let key = match identity {
             Ok(Some(key)) => KeyStatus::Set {
                 last_check: self
                     .checks()
@@ -218,6 +271,11 @@ impl ProviderKeys {
     fn changing(&self) -> MutexGuard<'_, ()> {
         // The lock guards no data, so a panic can't leave any half-changed.
         self.changing.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn known_gaps(&self) -> MutexGuard<'_, BTreeMap<ProviderId, Option<KeyGap>>> {
+        // Every update is a single insert.
+        self.gaps.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn checks(&self) -> MutexGuard<'_, Checks> {

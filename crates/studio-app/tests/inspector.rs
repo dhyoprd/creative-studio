@@ -192,7 +192,9 @@ fn an_endpoint_is_pinned_from_the_ones_that_serve_the_capability_and_unpinned() 
     ui.click("Pin test/text-to-video");
     assert_eq!(
         node(&ui, video).pin,
-        Some(EndpointId("test/text-to-video".to_owned()))
+        Some(NodePin::Endpoint(EndpointId(
+            "test/text-to-video".to_owned()
+        )))
     );
 
     ui.click("Pinned Endpoint");

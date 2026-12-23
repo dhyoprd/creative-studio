@@ -21,7 +21,7 @@ use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
 use crate::playback::{PlaybackSource, PlaybackStopReason};
 use crate::preview::FrameStreamId;
-use crate::providers::{Capability, EndpointDescriptor, EndpointId, ProviderId};
+use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId, ProviderId};
 use crate::reuse::Reuse;
 use crate::routing::{Rejection, RoutingPolicy};
 use crate::run::RunId;
@@ -200,13 +200,32 @@ pub enum Command {
         output: bool,
     },
     /// Pins a Node to an Endpoint, which Routing then always chooses, or
-    /// without an `endpoint` unpins it.
+    /// without an `endpoint` unpins it. A Node has one pin, so this replaces
+    /// a pin to a Model too. Whether other Models are allowed stays as
+    /// `set_node_routing` left it, and counts for nothing while the Node is
+    /// pinned to an Endpoint.
     PinEndpoint {
         project: ProjectId,
         shot: ShotId,
         node: NodeId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         endpoint: Option<EndpointId>,
+    },
+    /// Pins a Node to a `model`, of whose Endpoints Routing then chooses the
+    /// best, or without one unpins it. A Node has one pin, so this replaces a
+    /// pin to an Endpoint too.
+    ///
+    /// With `allow_other_models`, another Model's Endpoint may be chosen if
+    /// none of the pinned Model's is eligible, and a Run whose Endpoint fails
+    /// may go on with another Model's, also for a Node without a pin.
+    SetNodeRouting {
+        project: ProjectId,
+        shot: ShotId,
+        node: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<ModelId>,
+        #[serde(default)]
+        allow_other_models: bool,
     },
     /// Gives a Node a new seed, so it and everything it feeds runs again on
     /// the next Run, and Jobs are paid for again. It is the only way to get
@@ -989,6 +1008,7 @@ pub enum Mutation {
     SetParam,
     SetOutputNode,
     PinEndpoint,
+    SetNodeRouting,
     Reroll,
     SetNodeEditor,
     ImportMedia,

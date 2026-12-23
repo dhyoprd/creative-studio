@@ -314,6 +314,22 @@ impl Engine {
                     endpoint,
                 },
             ),
+            Command::SetNodeRouting {
+                project,
+                shot,
+                node,
+                model,
+                allow_other_models,
+            } => self.change(
+                project,
+                expect,
+                Change::SetNodeRouting {
+                    shot,
+                    node,
+                    model,
+                    allow_other_models,
+                },
+            ),
             Command::Compile { project, shot } => {
                 let writer = self.writer(project)?;
                 let dag = self.compile(&writer, expect, shot)?;
@@ -588,6 +604,7 @@ impl Engine {
         Circumstances {
             today: Date::of(SystemTime::now()),
             machine: self.inner.services.machine.clone(),
+            without_key: self.inner.provider_keys.gaps(),
         }
     }
 
