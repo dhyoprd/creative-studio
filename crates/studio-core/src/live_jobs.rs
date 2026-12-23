@@ -242,12 +242,13 @@ impl LiveJob {
     /// Gives the Job up for good, so that it is cancelled at its Provider and
     /// joined no more. Its `audience` is locked, so nobody joins meanwhile.
     fn give_up(&self, _audience: &MutexGuard<'_, Audience>) {
+        // First, so that nobody sees the Job stop without knowing why.
+        self.cancelled.send_replace(true);
         // One that runs elsewhere has nothing left to stop here, and what it
         // makes all the same is still to be fetched.
         if self.local || !self.submitted.load(Ordering::SeqCst) {
             self.signal.cancel();
         }
-        self.cancelled.send_replace(true);
     }
 
     /// Gives the Job up although nobody listened to it, as an earlier engine

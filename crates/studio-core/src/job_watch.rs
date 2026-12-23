@@ -75,6 +75,16 @@ impl LedgerEntry {
             }
         }
     }
+
+    /// Writes `change` as [`LedgerEntry::write`] does, for the Job `live`. If
+    /// that was given up, its end is preceded by the request to cancel it: a
+    /// Job can stop before whoever asks its Provider has written that.
+    pub(crate) fn write_for(&self, live: &LiveJob, change: JobChange) -> bool {
+        if matches!(change, JobChange::Ended(_)) && live.is_cancelled() {
+            self.write(JobChange::CancelRequested);
+        }
+        self.write(change)
+    }
 }
 
 /// What every Job's workspace offers its Provider.
@@ -208,7 +218,8 @@ impl Watch {
                 let reason = "the Job stopped without a result";
                 let end = JobEnd::Unknown(JobFailure::other(reason));
                 if let Some(entry) = entry.clone() {
-                    blocking(move || entry.write(JobChange::Ended(end))).await;
+                    let live = live.clone();
+                    blocking(move || entry.write_for(&live, JobChange::Ended(end))).await;
                 }
                 Err(ExecError::failed(reason))
             }
@@ -217,7 +228,8 @@ impl Watch {
             // There are no more polls to say how a cancelled Job ended.
             let confirmed = tokio::time::timeout(CLOSING_PATIENCE, &mut cancelling).await;
             if let (Ok(Ok(true)), Some(entry)) = (confirmed, entry) {
-                blocking(move || entry.write(JobChange::Ended(JobEnd::Cancelled))).await;
+                let (live, end) = (live.clone(), JobChange::Ended(JobEnd::Cancelled));
+                blocking(move || entry.write_for(&live, end)).await;
             }
         }
         cancelling.abort();
@@ -335,9 +347,10 @@ impl Watch {
             return;
         };
         let handle = (!self.stored).then(|| self.handle.clone());
+        let live = self.live.clone();
         self.stored |= blocking(move || {
-            handle.is_none_or(|handle| entry.write(JobChange::Submitted(handle)))
-                && entry.write(change)
+            handle.is_none_or(|handle| entry.write_for(&live, JobChange::Submitted(handle)))
+                && entry.write_for(&live, change)
         })
         .await
         .unwrap_or(false);

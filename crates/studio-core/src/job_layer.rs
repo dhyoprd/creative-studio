@@ -345,9 +345,6 @@ impl Submission {
             Ok(handle) => handle,
             Err(error) => {
                 let (end, error) = refused(&error);
-                if self.live.is_cancelled() {
-                    self.write(JobChange::CancelRequested).await;
-                }
                 self.write(JobChange::Ended(end)).await;
                 return jobs.end(&self.live, Err(error));
             }
@@ -446,7 +443,10 @@ impl Submission {
         let Some(entry) = self.entry.clone() else {
             return true;
         };
-        blocking(move || entry.write(change)).await.unwrap_or(false)
+        let live = self.live.clone();
+        blocking(move || entry.write_for(&live, change))
+            .await
+            .unwrap_or(false)
     }
 }
 
