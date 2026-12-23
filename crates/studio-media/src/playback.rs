@@ -3,7 +3,7 @@
 //! [`PlaybackClock`] says they are due.
 
 mod deadlines;
-mod readers;
+mod open_media;
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +18,7 @@ use studio_core::{
 };
 
 use self::deadlines::Deadlines;
-use self::readers::{Cut, Readers};
+use self::open_media::{Cut, OpenMedia};
 
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
@@ -215,7 +215,7 @@ pub fn start_playback(
         plan,
         grid,
         stream,
-        readers: Readers::new(reader.clone()),
+        media: OpenMedia::new(reader.clone()),
         reader,
         deadlines: Deadlines::default(),
         sink,
@@ -499,7 +499,7 @@ struct Worker {
     grid: Grid,
     stream: FrameStreamId,
     reader: Arc<dyn MediaReader>,
-    readers: Readers,
+    media: OpenMedia,
     deadlines: Deadlines,
     sink: Arc<dyn PlaybackSink>,
     clock: Arc<dyn PlaybackClock>,
@@ -874,7 +874,7 @@ impl Worker {
     fn look_ahead(&mut self) {
         // Cuts whose times can't be told are met when playback gets there.
         let cuts = self.upcoming_cuts().unwrap_or_default();
-        self.readers.look_ahead(cuts, self.target());
+        self.media.look_ahead(cuts, self.target());
     }
 
     /// The next few cuts within [`LOOK_AHEAD`] seconds, soonest first. A loop
@@ -902,7 +902,7 @@ impl Worker {
 
         let mut cuts = Vec::new();
         for index in this_pass.chain(next_pass.into_iter().flatten()) {
-            if cuts.len() == readers::AHEAD {
+            if cuts.len() == open_media::AHEAD {
                 break;
             }
             let Some((clip, at)) = self.plan.showing(grid.time_of(index)?) else {
@@ -980,7 +980,7 @@ impl Worker {
             None => None,
             Some((index, media_time)) => {
                 let clip = &self.plan.clips[index];
-                self.readers
+                self.media
                     .frame(clip, media_time, self.target())
                     .map_err(|error| failed(error.to_string()))?
             }
