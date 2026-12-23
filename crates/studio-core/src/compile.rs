@@ -2299,7 +2299,10 @@ mod tests {
             ..of_model("wan-2", "wan")
         };
         let said = |pin| {
-            let refused = compile_with(routed_video(Some(pin), false), &[retired.clone()]);
+            let refused = compile_with(
+                routed_video(Some(pin), false),
+                std::slice::from_ref(&retired),
+            );
             let [error] = &errors(refused)[..] else {
                 panic!("expected one problem");
             };

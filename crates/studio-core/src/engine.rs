@@ -618,6 +618,7 @@ impl Engine {
         targets: Option<&[NodeId]>,
     ) -> Result<Reply, Error> {
         let writer = self.writer(project)?;
+        self.inner.provider_keys.ask_again();
         let plan = self.compile(&writer, expect, shot)?.plan(targets)?;
         let cannot_run = |error: std::io::Error| Error::Internal {
             message: format!("cannot start the Run: {error}"),

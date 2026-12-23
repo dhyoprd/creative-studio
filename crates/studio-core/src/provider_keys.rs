@@ -28,9 +28,14 @@ pub(crate) struct ProviderKeys {
     changing: Mutex<()>,
     checks: Mutex<Checks>,
     /// What the store last said of each Provider it was asked about: why it
-    /// has no key to use, or `None` if it has one. Compile goes by it, so it
-    /// never waits for a store that is slow or asks the user, but the first
-    /// time.
+    /// has no key to use, or `None` if it has one. Compile goes by it, for it
+    /// runs at every edit, and a store may be slow or ask the user to unlock
+    /// it.
+    ///
+    /// None of it outlasts the next Run, not even a failure: `ask_again`
+    /// forgets it all, so that Run hears of a store unlocked since, or of a
+    /// key changed outside the engine. Setting, clearing or checking a key and
+    /// listing the Providers ask again too.
     gaps: Mutex<BTreeMap<ProviderId, Option<KeyGap>>>,
 }
 
@@ -87,6 +92,15 @@ impl ProviderKeys {
         keyed
             .filter_map(|provider| Some((provider.id.clone(), self.gap(provider)?)))
             .collect()
+    }
+
+    /// Forgets what the store said, so that it is asked again. For when the
+    /// user starts something that needs the keys, and so expects a prompt.
+    ///
+    /// It doesn't wait for `changing`: if the store is being asked right now,
+    /// that answer is new enough, and the user isn't asked twice.
+    pub(crate) fn ask_again(&self) {
+        self.known_gaps().clear();
     }
 
     /// Why `provider` has no key to use, if it has none.
@@ -274,7 +288,7 @@ impl ProviderKeys {
     }
 
     fn known_gaps(&self) -> MutexGuard<'_, BTreeMap<ProviderId, Option<KeyGap>>> {
-        // Every update is a single insert.
+        // Every update is a single insert or a clear.
         self.gaps.lock().unwrap_or_else(|e| e.into_inner())
     }
 

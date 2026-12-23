@@ -187,8 +187,8 @@ pub trait SecretStore: Send + Sync {
     /// Whether [`SecretStore::has`] is quick and never asks the user for
     /// anything, so that the engine may call it at every compile and hears
     /// of a key that was changed other than through this store. Otherwise it
-    /// asks once and remembers the answer until the key changes through this
-    /// store, or a client checks it or lists the Providers.
+    /// asks once and remembers the answer until a Run starts, the key changes
+    /// through this store, or a client checks it or lists the Providers.
     fn answers_at_once(&self) -> bool {
         false
     }

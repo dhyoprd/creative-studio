@@ -6,11 +6,12 @@ use std::sync::{Arc, Mutex};
 
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
-    Aspect, CancelOutcome, Capability, Date, EditRate, EndpointDescriptor, Engine, Error, Format,
-    JobHandle, JobRequest, JobStatus, JobWorkspace, KeySource, KeyedProvider, LimitUnmet,
-    ProjectId, Provider, ProviderError, ProviderFuture, ProviderId, ProviderKey, ProviderRegistry,
-    Reach, RejectionReason, Retirement, Revision, RoutingPolicy, SecretError, SecretStore,
-    Services,
+    Aspect, CancelOutcome, Capability, CompileError, CostClass, Date, EditRate, EndpointDescriptor,
+    Engine, Error, ExecCtx, Format, JobHandle, JobNode, JobRequest, JobStatus, JobWorkspace,
+    KeySource, KeyedProvider, LimitUnmet, NodeRegistry, NodeTypeDescriptor, NodeTypeId,
+    NodeVersion, PortDecl, PortType, ProjectId, Provider, ProviderError, ProviderFuture,
+    ProviderId, ProviderKey, ProviderRegistry, Rational, Reach, RejectionReason, Retirement,
+    Revision, RoutingPolicy, SecretError, SecretStore, Services, ShotId, Values,
 };
 
 /// A Provider that only describes its Endpoints; it never takes a Job.
@@ -278,6 +279,7 @@ impl Keyed {
         let engine = Engine::new(Services {
             providers: Arc::new(providers.with_keyed(keyed)),
             secrets: store.clone(),
+            node_types: Arc::new(clip()),
             ..Services::bare(dirs[0].path().to_owned())
         });
         let created = engine.request(Request::new(Command::CreateProject {
@@ -302,6 +304,55 @@ impl Keyed {
         self.engine.request(Request::new(command)).unwrap()
     }
 
+    /// A new Shot whose only Node makes a video.
+    fn shot(&self) -> ShotId {
+        let project = self.project;
+        let created = self.send(Command::CreateShot {
+            project,
+            name: "Lighthouse".to_owned(),
+            scene: None,
+            index: None,
+        });
+        let Reply::ShotCreated { shot, .. } = created else {
+            panic!("expected ShotCreated, got {created:?}");
+        };
+        self.send(Command::AddNode {
+            project,
+            shot,
+            node_type: NodeTypeId::new("clip"),
+            params: Default::default(),
+        });
+        shot
+    }
+
+    /// Why `shot` doesn't compile, by its only Node's Endpoints.
+    fn compile(&self, shot: ShotId) -> Result<(), Vec<RejectionReason>> {
+        let project = self.project;
+        self.graph(Command::Compile { project, shot })
+    }
+
+    /// Runs `shot`, or says why it doesn't compile.
+    fn run(&self, shot: ShotId) -> Result<(), Vec<RejectionReason>> {
+        self.graph(Command::Run {
+            project: self.project,
+            shot,
+            targets: None,
+        })
+    }
+
+    fn graph(&self, command: Command) -> Result<(), Vec<RejectionReason>> {
+        match self.engine.request(Request::new(command)) {
+            Ok(Reply::Compiled { .. } | Reply::RunStarted { .. }) => Ok(()),
+            Err(Error::GraphInvalid { errors, .. }) => match &errors[..] {
+                [CompileError::NoEligibleEndpoint { rejected, .. }] => {
+                    Err(rejected.iter().map(|r| r.reason.clone()).collect())
+                }
+                other => panic!("expected NoEligibleEndpoint, got {other:?}"),
+            },
+            other => panic!("expected Compiled or RunStarted, got {other:?}"),
+        }
+    }
+
     /// Why the project's Endpoints are ruled out.
     fn ruled_out(&self) -> Vec<RejectionReason> {
         let listed = self.send(Command::ListEndpoints {
@@ -316,6 +367,35 @@ impl Keyed {
             other => panic!("expected Endpoints of a project, got {other:?}"),
         }
     }
+}
+
+/// The `clip` Node type, which asks for a video and takes nothing.
+fn clip() -> NodeRegistry {
+    let descriptor = NodeTypeDescriptor {
+        id: NodeTypeId::new("clip"),
+        version: NodeVersion::Native(1),
+        inputs: Vec::new(),
+        outputs: vec![PortDecl::new("video", PortType::Video)],
+        params: Default::default(),
+        cost: CostClass::Expensive,
+        capability: Some(Capability::TextToVideo),
+    };
+    let executor = JobNode::new(
+        |ctx: &ExecCtx<'_>, _: &Values| {
+            Ok(JobRequest::TextToVideo {
+                prompt: "A lighthouse".to_owned(),
+                duration: Rational::whole(1),
+                frame_size: Format::new(2, 2).unwrap(),
+                resolution: None,
+                rate: EditRate::new(24, 1).unwrap(),
+                seed: ctx.node.seed,
+            })
+        },
+        &["video"],
+    );
+    let mut node_types = NodeRegistry::default();
+    node_types.register(descriptor, Arc::new(executor)).unwrap();
+    node_types
 }
 
 fn catalogue() -> ProviderId {
@@ -402,6 +482,52 @@ fn a_store_that_cannot_be_used_is_the_reason_not_a_missing_key() {
     };
     assert!(studio.engine.request(Request::new(check)).is_err());
     assert_eq!(studio.ruled_out(), [], "it was unlocked");
+}
+
+/// The user dismissed its prompt at the first compile, say.
+#[test]
+fn a_store_that_failed_is_not_asked_at_each_compile_but_again_by_the_next_run() {
+    let reason = "unlock your login keychain".to_owned();
+    let store = CountingStore {
+        key: AtomicBool::new(true),
+        locked: Mutex::new(Some(reason.clone())),
+        ..CountingStore::default()
+    };
+    let studio = Keyed::new(store, vec![cloud_endpoint()]);
+    let shot = studio.shot();
+    let unavailable = Err(vec![RejectionReason::KeyUnavailable {
+        provider: catalogue(),
+        reason,
+    }]);
+    for _ in 0..3 {
+        assert_eq!(studio.compile(shot), unavailable);
+    }
+    assert_eq!(studio.store.asked(), 1, "one prompt, not one an edit");
+    assert_eq!(studio.run(shot), unavailable, "it is still locked");
+    assert_eq!(studio.store.asked(), 1, "the Run asked for itself");
+
+    *studio.store.locked.lock().unwrap() = None;
+
+    assert_eq!(studio.compile(shot), unavailable);
+    assert_eq!(studio.store.asked(), 0);
+    assert_eq!(studio.run(shot), Ok(()), "it was unlocked");
+    assert_eq!(studio.compile(shot), Ok(()), "compile knows now too");
+    assert_eq!(studio.store.asked(), 1);
+}
+
+#[test]
+fn a_run_hears_of_a_key_that_was_added_or_removed_outside_the_engine() {
+    let studio = Keyed::new(CountingStore::default(), vec![cloud_endpoint()]);
+    let shot = studio.shot();
+    assert_eq!(studio.compile(shot), Err(vec![no_key()]));
+
+    studio.store.key.store(true, Ordering::SeqCst);
+    assert_eq!(studio.run(shot), Ok(()));
+
+    studio.store.key.store(false, Ordering::SeqCst);
+    assert_eq!(studio.compile(shot), Ok(()), "nobody looked");
+    assert_eq!(studio.run(shot), Err(vec![no_key()]));
+    assert_eq!(studio.compile(shot), Err(vec![no_key()]));
 }
 
 #[test]
