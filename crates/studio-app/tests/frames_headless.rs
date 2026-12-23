@@ -137,6 +137,7 @@ fn a_frame_subscription_streams_jpeg_frames_over_json_rpc() {
             project,
             shot,
             targets: None,
+            acceptance: None,
         },
     );
     let Reply::RunStarted { run } = reply else {

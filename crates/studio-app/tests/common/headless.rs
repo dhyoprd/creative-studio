@@ -54,6 +54,8 @@ impl Headless {
             .arg(dir.path().join("models"))
             .arg("--licenses-file")
             .arg(dir.path().join("accepted-licences.json"))
+            .arg("--consents-file")
+            .arg(dir.path().join("consents.json"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());

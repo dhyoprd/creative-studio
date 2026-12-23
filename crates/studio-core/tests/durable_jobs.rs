@@ -20,8 +20,8 @@ use studio_core::{
     JobFailure, JobHandle, JobId, JobNode, JobOutput, JobRecord, JobRecordId, JobRequest, JobState,
     JobStatus, JobWorkspace, MediaError, MediaReader, MediaSpec, NodeRegistry, NodeTypeDescriptor,
     NodeTypeId, NodeVersion, PortDecl, PortType, Price, PriceUnit, ProjectId, Provider,
-    ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational, Reuse, Revision, RunId,
-    Services, ShotId, Spend, Take, Usd, Values, VideoSpec,
+    ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational, Reuse, Revision,
+    RunAcceptance, RunId, RunNeed, Services, ShotId, Spend, Take, Usd, Values, VideoSpec,
 };
 use tempfile::TempDir;
 
@@ -499,6 +499,7 @@ impl Film<'_> {
             project: self.project,
             shot: self.shot,
             targets: None,
+            acceptance: None,
         });
         match started {
             Reply::RunStarted { run } => run,
@@ -683,9 +684,32 @@ fn a_crash_between_sending_and_the_answer_leaves_the_job_unknown() {
     let estimated = Estimate::exactly(EST_COST);
     assert_eq!((spend.actual_usd, spend.estimated), (Usd::ZERO, estimated));
     assert_eq!(cloud.submissions(), 1, "nothing is sent again by itself");
-    // Only the user's own Run pays again, and the old Job stays unknown.
+    // Only a Run whose user knows of it pays again, and the old Job stays
+    // unknown.
     cloud.now(Standing::Done);
-    reopened.run();
+    let repeat = RunNeed::RepeatUnknownJob {
+        node: job.node.unwrap(),
+        job: job.id,
+    };
+    let run = |acceptance| {
+        after.engine.request(Request::new(Command::Run {
+            project: reopened.project,
+            shot: reopened.shot,
+            targets: None,
+            acceptance,
+        }))
+    };
+    let refused = Error::AcceptanceRequired {
+        new_cost: estimated,
+        needs: vec![repeat.clone()],
+    };
+    assert_eq!(run(None), Err(refused));
+    assert_eq!(cloud.submissions(), 1);
+    run(Some(RunAcceptance {
+        items: vec![repeat],
+        ..RunAcceptance::default()
+    }))
+    .unwrap();
     assert_eq!(after.run_outcome().1, RunOutcome::Succeeded);
     let states = |jobs: Vec<JobRecord>| jobs.iter().map(|job| job.state).collect::<Vec<_>>();
     assert_eq!(

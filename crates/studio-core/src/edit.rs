@@ -459,6 +459,7 @@ impl Change {
                     name,
                     blob,
                     spec,
+                    user_media: true,
                 };
                 (Edit::InsertAsset { asset }, Some(Report::Asset(id)))
             }
@@ -477,13 +478,20 @@ impl Change {
                 let id = state.next_ids.take();
                 let mut assets = Vec::new();
                 let mut outputs = Vec::new();
-                for TakeMedia { node, key, media } in media {
+                for made in media {
+                    let TakeMedia {
+                        node,
+                        key,
+                        media,
+                        user_media,
+                    } = made;
                     let asset = state.next_ids.asset();
                     assets.push(Asset {
                         id: asset,
                         name: format!("Shot {shot} Take {id} Node {node}"),
                         blob: media.blob,
                         spec: media.spec,
+                        user_media,
                     });
                     outputs.push(TakeOutput { node, key, asset });
                 }

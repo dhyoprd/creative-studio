@@ -38,6 +38,16 @@ pub struct Asset {
     pub blob: BlobHash,
     /// What the probe found, including the media kind.
     pub spec: MediaSpec,
+    /// Whether it is the user's media: imported, or made by a Run from media
+    /// that is. Only what Runs made from prompts alone isn't. Before a cloud
+    /// Endpoint is first sent the user's media, they are asked. An Asset
+    /// nobody recorded this of counts as theirs.
+    #[serde(default = "of_the_user")]
+    pub user_media: bool,
+}
+
+fn of_the_user() -> bool {
+    true
 }
 
 impl Asset {

@@ -18,21 +18,25 @@ pub struct AppConfig {
     pub models: StoreConfig,
     /// Where the user's Provider Keys are kept.
     pub keys: KeyStorage,
+    /// The per-user file that remembers which Endpoints may be sent the
+    /// user's media.
+    pub consents_file: PathBuf,
     /// How `studio-ml`'s Providers are set up.
     pub providers: ProvidersConfig,
 }
 
 impl AppConfig {
     /// Caching in `cache_dir`, with every Provider set up by default. Keys
-    /// are kept in memory and weights beside the cache, so a test or demo
-    /// never touches the user's own; [`Launch::from_args`] picks where the app
-    /// keeps them.
+    /// are kept in memory, and weights and consents beside the cache, so a
+    /// test or demo never touches the user's own; [`Launch::from_args`] picks
+    /// where the app keeps them.
     pub fn new(cache_dir: PathBuf) -> AppConfig {
         AppConfig {
             models: StoreConfig {
                 dir: cache_dir.with_file_name("models"),
                 licences_file: cache_dir.with_file_name(LICENCES_FILE),
             },
+            consents_file: cache_dir.with_file_name(CONSENTS_FILE),
             cache_dir,
             keys: KeyStorage::Memory,
             providers: ProvidersConfig::default(),
@@ -68,6 +72,10 @@ pub const DEFAULT_PORT: u16 = 47810;
 /// The name of the file that remembers which licences the user accepted.
 const LICENCES_FILE: &str = "accepted-licences.json";
 
+/// The name of the file that remembers which Endpoints may be sent the user's
+/// media.
+const CONSENTS_FILE: &str = "consents.json";
+
 /// What one run of `studio-app` serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
@@ -87,9 +95,10 @@ pub struct Launch {
 impl Launch {
     /// Reads `[--headless [--port <n>] [--token-file <path>]
     /// [--keys-file <path>]] [--cache-dir <path>] [--models-dir <path>]
-    /// [--licenses-file <path>]`, and in a build with the test Provider, `[--test-provider-latency-ms <n>]
-    /// [--test-provider-progress-steps <n>] [--test-loopback-port <n>]`, the
-    /// last to send what is for a cloud Provider to this machine. Without `--headless` it is the
+    /// [--licenses-file <path>] [--consents-file <path>]`, and in a build with the test Provider, `[--test-provider-latency-ms <n>]
+    /// [--test-provider-progress-steps <n>] [--test-loopback-port <n>]
+    /// [--test-provider-cloud]`, `--test-loopback-port` to send what is for a
+    /// cloud Provider to this machine. Without `--headless` it is the
     /// desktop workspace, which takes no server flags. The keys file is kept
     /// beside the token file by default.
     pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
@@ -97,6 +106,7 @@ impl Launch {
         let (mut cache_dir, mut port) = (None, None);
         let (mut token_file, mut keys_file) = (None, None);
         let (mut models_dir, mut licences_file) = (None, None);
+        let mut consents_file = None;
         let mut providers = ProvidersConfig::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -104,6 +114,9 @@ impl Launch {
             match arg.to_str() {
                 Some("--headless") => headless = true,
                 Some(flag @ "--cache-dir") => cache_dir = Some(PathBuf::from(value(flag)?)),
+                Some(flag @ "--consents-file") => {
+                    consents_file = Some(PathBuf::from(value(flag)?));
+                }
                 Some(flag @ "--models-dir") => models_dir = Some(PathBuf::from(value(flag)?)),
                 Some(flag @ "--licenses-file") => {
                     licences_file = Some(PathBuf::from(value(flag)?));
@@ -119,6 +132,9 @@ impl Launch {
                     providers.test_provider.progress_steps =
                         number(flag, value(flag)?, "a whole number of steps")?;
                 }
+                Some("--test-provider-cloud") if studio_ml::HAS_TEST_PROVIDER => {
+                    providers.test_provider.cloud = true;
+                }
                 Some(flag @ "--test-loopback-port") if studio_ml::HAS_TEST_PROVIDER => {
                     let port = number(flag, value(flag)?, "a port number")?;
                     providers.loopback_port = Some(port);
@@ -126,6 +142,7 @@ impl Launch {
                 Some(
                     flag @ ("--test-provider-latency-ms"
                     | "--test-provider-progress-steps"
+                    | "--test-provider-cloud"
                     | "--test-loopback-port"),
                 ) => require_test_build(flag)?,
                 _ => return Err(format!("unknown argument {}", arg.to_string_lossy())),
@@ -140,14 +157,14 @@ impl Launch {
                 .ok_or("no platform cache directory could be found; pass --cache-dir <path>")?,
         };
         let models = weight_store(models_dir, licences_file)?;
+        let consents_file = match consents_file {
+            Some(file) => file,
+            None => config_file(CONSENTS_FILE, "--consents-file")?,
+        };
         let (mode, keys) = if headless {
             let token_file = match token_file {
                 Some(file) => file,
-                None => user_dir(UserDir::Config)
-                    .map(|dir| dir.join("engine.token"))
-                    .ok_or(
-                        "no platform config directory could be found; pass --token-file <path>",
-                    )?,
+                None => config_file("engine.token", "--token-file")?,
             };
             let keys_file =
                 keys_file.unwrap_or_else(|| token_file.with_file_name("provider-keys.json"));
@@ -167,6 +184,7 @@ impl Launch {
                 cache_dir,
                 models,
                 keys,
+                consents_file,
                 providers,
             },
             mode,
@@ -188,13 +206,17 @@ pub(crate) fn weight_store(
         },
         licences_file: match licences_file {
             Some(file) => file,
-            None => user_dir(UserDir::Config)
-                .map(|dir| dir.join(LICENCES_FILE))
-                .ok_or(
-                    "no platform config directory could be found; pass --licenses-file <path>",
-                )?,
+            None => config_file(LICENCES_FILE, "--licenses-file")?,
         },
     })
+}
+
+/// Where the file `name` is kept, which is the user's and not a project's,
+/// unless `flag` says otherwise.
+fn config_file(name: &str, flag: &str) -> Result<PathBuf, String> {
+    user_dir(UserDir::Config)
+        .map(|dir| dir.join(name))
+        .ok_or_else(|| format!("no platform config directory could be found; pass {flag} <path>"))
 }
 
 /// Refuses `flag` in a build without the test Provider.
@@ -277,6 +299,8 @@ mod tests {
             "/tmp/t",
             "--keys-file",
             "/tmp/k",
+            "--consents-file",
+            "/tmp/consents",
             "--port",
             "0",
             "--models-dir",
@@ -301,6 +325,7 @@ mod tests {
             launch.app.keys,
             KeyStorage::EnvironmentThenFile(PathBuf::from("/tmp/k"))
         );
+        assert_eq!(launch.app.consents_file, PathBuf::from("/tmp/consents"));
         assert_eq!(launch.app.providers, ProvidersConfig::default());
     }
 
@@ -319,6 +344,25 @@ mod tests {
             launch.app.keys,
             KeyStorage::EnvironmentThenFile(PathBuf::from("/tmp/private/provider-keys.json"))
         );
+    }
+
+    /// They are the user's, whichever mode the engine runs in, and wherever a
+    /// headless one is told to keep its token.
+    #[test]
+    fn licences_and_consents_are_kept_together_in_the_users_config_folder() {
+        let desktop = launch(&[]).unwrap().app;
+        let headless = launch(&["--headless", "--token-file", "/tmp/private/engine.token"]);
+        let default = launch(&["--headless"]).unwrap();
+
+        let Mode::Headless(server) = default.mode else {
+            panic!("expected Headless, got {:?}", default.mode);
+        };
+        let consents = server.token_file.with_file_name("consents.json");
+        assert_eq!(desktop.consents_file, consents);
+        assert_eq!(headless.unwrap().app.consents_file, consents);
+        assert_eq!(default.app.consents_file, consents);
+        let licences = desktop.models.licences_file;
+        assert_eq!(licences.parent(), consents.parent());
     }
 
     /// Whatever empties the cache must not take gigabytes of weights with it.
@@ -346,6 +390,7 @@ mod tests {
             "250",
             "--test-provider-progress-steps",
             "5",
+            "--test-provider-cloud",
             "--test-loopback-port",
             "4000",
         ])
@@ -356,6 +401,7 @@ mod tests {
         let test_provider = launch.app.providers.test_provider;
         assert_eq!(test_provider.latency, Duration::from_millis(250));
         assert_eq!(test_provider.progress_steps, 5);
+        assert!(test_provider.cloud);
     }
 
     #[test]

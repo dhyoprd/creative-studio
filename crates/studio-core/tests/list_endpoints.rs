@@ -337,6 +337,7 @@ impl Keyed {
             project: self.project,
             shot,
             targets: None,
+            acceptance: None,
         })
     }
 

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::acceptance::{RunNeed, in_words};
 use crate::api::ProtocolVersion;
 use crate::asset::AssetId;
 use crate::compile::CompileError;
@@ -13,6 +14,7 @@ use crate::graph::{NodeId, PortRef};
 use crate::ledger::{JobRecordId, JobState};
 use crate::model::{ProjectId, Revision};
 use crate::preview::FrameStreamId;
+use crate::pricing::Estimate;
 use crate::providers::{EndpointId, ProviderId};
 use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
@@ -158,6 +160,18 @@ pub enum Error {
     /// Only an `unknown` Job can be dismissed, and this one is in `state`.
     #[error("Job {job} is not unknown but {state}, so there is nothing to dismiss")]
     JobNotUnknown { job: JobRecordId, state: JobState },
+
+    /// The Run needs its user to agree to something first. Nothing was
+    /// submitted. Send it again with a `RunAcceptance` of what they agree to.
+    #[error("the Run needs your agreement: {}", in_words(*new_cost, needs))]
+    AcceptanceRequired {
+        /// What the Run would add to what is already paid for, whether or
+        /// not that is among its `needs`.
+        new_cost: Estimate,
+        /// Everything it needs, including what the refused acceptance
+        /// already covered.
+        needs: Vec<RunNeed>,
+    },
 
     /// The project has no Export with this id in progress: it finished, is
     /// past the point of being cancelled, or there never was one.
@@ -324,6 +338,7 @@ impl Error {
             Error::JobIsOver { .. } => 1802,
             Error::JobInUse { .. } => 1803,
             Error::JobNotUnknown { .. } => 1804,
+            Error::AcceptanceRequired { .. } => 1805,
             Error::Internal { .. } => 1900,
             Error::TrackNotFound { .. } => 2000,
             Error::ClipNotFound { .. } => 2001,
@@ -547,6 +562,14 @@ mod tests {
                 },
                 1804,
                 "job_not_unknown",
+            ),
+            (
+                Error::AcceptanceRequired {
+                    new_cost: Estimate::default(),
+                    needs: Vec::new(),
+                },
+                1805,
+                "acceptance_required",
             ),
             (
                 Error::Internal {

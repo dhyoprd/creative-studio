@@ -129,6 +129,7 @@ impl Graph {
                 project: self.project,
                 shot: self.shot,
                 targets: None,
+                acceptance: None,
             },
         );
         let mut seen = Vec::new();
