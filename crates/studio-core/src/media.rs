@@ -22,7 +22,7 @@ pub enum MediaKind {
 
 /// What a probe found in a media file: its kind and the facts every consumer
 /// needs before decoding it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MediaSpec {
     Video(VideoSpec),
@@ -48,7 +48,7 @@ impl MediaSpec {
 }
 
 /// A video stream, timed exactly. Times count from its first frame, at 0.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct VideoSpec {
     /// The coded frame size in pixels.
     pub width: u32,
@@ -64,7 +64,7 @@ pub struct VideoSpec {
 }
 
 /// A still image: one frame, shown at every time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct ImageSpec {
     /// The image size in pixels.
     pub width: u32,
@@ -311,7 +311,8 @@ pub struct VideoEncoding {
     pub color: ColorMeta,
 }
 
-/// Encodes media files (ADR-0015). Only `studio-media` implements it, and
+/// Encodes media files (ADR-0015): video Frame by Frame, and stills. Only
+/// `studio-media` implements it, and
 /// `studio-app` injects it through [`Services`](crate::Services). Whatever a
 /// writer produces, a [`MediaReader`] reads back.
 pub trait MediaWriter: Send + Sync {
@@ -322,6 +323,13 @@ pub trait MediaWriter: Send + Sync {
         file: &Path,
         encoding: &VideoEncoding,
     ) -> Result<Box<dyn MediaSink>, MediaError>;
+
+    /// Writes `frame` to `file` as a still, replacing anything there. It is
+    /// lossless: a reader gives every sample back as it was, alpha too.
+    /// Takes the RGB layouts and fails with [`MediaError::Unsupported`] for
+    /// the YUV ones, which no still format keeps exactly. The time the Frame
+    /// starts at is not kept. Leaves no file if it fails.
+    fn write_still(&self, file: &Path, frame: &Frame) -> Result<(), MediaError>;
 }
 
 /// A media file being written. Dropping it unfinished removes the file.

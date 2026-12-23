@@ -193,6 +193,7 @@ fn engine(cache: &Path, probe: &Probe) -> Engine {
                 prompt: "slow".to_owned(),
                 duration: Rational::whole(1),
                 frame_size: Format::new(2, 2).unwrap(),
+                resolution: None,
                 rate: EditRate::new(24, 1).unwrap(),
                 seed: ctx.node.seed,
             })

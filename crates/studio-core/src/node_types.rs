@@ -8,8 +8,10 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::asset::Asset;
 use crate::exec::Executor;
-use crate::graph::{ParamKind, ParamValue};
+use crate::graph::{Node, ParamKind, ParamValue};
+use crate::media::MediaKind;
 use crate::providers::Capability;
 
 /// A Node type's id, such as `prompt` or `text_to_video`.
@@ -48,8 +50,11 @@ pub enum PortType {
     Image,
     Video,
     Audio,
-    /// Video or Image. An input of it takes either, lifted Frame by Frame;
-    /// an output of it, such as an Asset source's, feeds only such inputs.
+    /// Video or Image. An input of it takes either, lifted Frame by Frame.
+    /// An output of it is one of the two, not yet known which: an Asset
+    /// source's, until its Asset is set
+    /// ([`NodeTypeDescriptor::output_of`]). It may be wired to any of the
+    /// three, and compile checks the wire once the type is known.
     Frames,
 }
 
@@ -61,8 +66,10 @@ impl PortType {
 
     /// Whether an output of type `from` may feed an input of this type.
     pub fn accepts(self, from: PortType) -> bool {
+        let picture = |ty| matches!(ty, PortType::Video | PortType::Image);
         self == from
-            || (self == PortType::Frames && matches!(from, PortType::Video | PortType::Image))
+            || (self == PortType::Frames && picture(from))
+            || (from == PortType::Frames && picture(self))
     }
 }
 
@@ -133,8 +140,49 @@ impl NodeTypeDescriptor {
         self.outputs.iter().find(|p| p.name == port).map(|p| p.ty)
     }
 
+    /// The param naming the Asset whose media a Node of this type outputs, if
+    /// it is an Asset source: a type with no inputs and one Asset param.
+    pub fn source_param(&self) -> Option<&str> {
+        let mut assets = self
+            .params
+            .iter()
+            .filter(|(_, default)| matches!(default, ParamValue::Asset(_)));
+        let (name, _) = assets.next()?;
+        (self.inputs.is_empty() && assets.next().is_none()).then_some(name.as_str())
+    }
+
+    /// The type of what `node`, a Node of this type, puts on its output
+    /// `port`: the one declared, except that an Asset source's
+    /// [`PortType::Frames`] output is as precise as the Asset of `assets` it
+    /// names. `None` if the type has no such output.
+    ///
+    /// Compile and every client that offers to connect Nodes type outputs by
+    /// this, and check them with [`PortType::accepts`].
+    pub fn output_of(&self, node: &Node, port: &str, assets: &[Asset]) -> Option<PortType> {
+        let declared = self.output(port)?;
+        if declared != PortType::Frames {
+            return Some(declared);
+        }
+        let named = self
+            .source_param()
+            .and_then(|param| node.params.get(param))
+            .and_then(|value| match value {
+                ParamValue::Asset(id) => assets.iter().find(|asset| asset.id == *id),
+                _ => None,
+            });
+        Some(named.map_or(declared, |asset| asset_port_type(asset.kind())))
+    }
+
     pub(crate) fn param_kind(&self, param: &str) -> Option<ParamKind> {
         self.params.get(param).map(ParamValue::kind)
+    }
+}
+
+/// The type of what an Asset source outputs when its Asset is `kind`.
+fn asset_port_type(kind: MediaKind) -> PortType {
+    match kind {
+        MediaKind::Video => PortType::Video,
+        MediaKind::Image => PortType::Image,
     }
 }
 

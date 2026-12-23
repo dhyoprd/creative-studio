@@ -8,7 +8,7 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::asset::AssetId;
+use crate::asset::{Asset, AssetId};
 use crate::blobs::BlobHash;
 use crate::error::Error;
 use crate::exec::MediaRef;
@@ -22,7 +22,8 @@ use crate::storyboard::ShotId;
 /// The resolved param compile gives each generation Node: the primary
 /// Format's frame size.
 pub const FRAME_SIZE_PARAM: &str = "frame_size";
-/// The resolved param compile gives each generation Node: the Edit Rate.
+/// The resolved param compile gives each generation Node that makes video:
+/// the Edit Rate.
 pub const EDIT_RATE_PARAM: &str = "edit_rate";
 
 /// The compiled form of one Shot's Node Graph at one revision.
@@ -118,7 +119,8 @@ pub struct DagNode {
     /// The Node type's version at compile.
     pub version: NodeVersion,
     /// Every param the Node runs with: those set on it, its type's defaults
-    /// for the rest, and for a generation Node the frame size and Edit Rate.
+    /// for the rest, and for a generation Node the frame size and, if it
+    /// makes video, the Edit Rate.
     pub params: BTreeMap<String, ParamValue>,
     /// The media of each Asset param, by param name, as of compile.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -361,7 +363,7 @@ pub fn compile(
         .map(|node| (node.id, node))
         .collect();
     let mut errors = compiler.errors;
-    errors.extend(connection_errors(graph, node_types));
+    errors.extend(connection_errors(graph, node_types, &project.assets));
     let order = match topological_order(graph) {
         Ok(order) => order,
         Err(cycles) => {
@@ -421,8 +423,8 @@ impl Compiler<'_> {
                 .push(CompileError::OutputNodeNotMedia { node: node.id });
         }
         let mut params = self.params(node, node_type);
-        if node_type.capability.is_some() {
-            self.resolve_generation_params(&mut params);
+        if let Some(capability) = node_type.capability {
+            self.resolve_generation_params(capability, &mut params);
         }
         let assets = self.assets(node.id, &params);
         let inputs = self.inputs(node, node_type);
@@ -475,17 +477,27 @@ impl Compiler<'_> {
         params
     }
 
-    /// A generation Node renders at the primary Format's frame size and the
-    /// Edit Rate, so both are part of its cache key.
-    fn resolve_generation_params(&self, params: &mut BTreeMap<String, ParamValue>) {
+    /// A generation Node renders at the primary Format's frame size, and
+    /// video at the Edit Rate, so they are part of its cache key. A still has
+    /// no rate, so its key has none: projects of any Edit Rate share it.
+    fn resolve_generation_params(
+        &self,
+        capability: Capability,
+        params: &mut BTreeMap<String, ParamValue>,
+    ) {
         params.insert(
             FRAME_SIZE_PARAM.to_owned(),
             ParamValue::FrameSize(self.project.primary_format),
         );
-        params.insert(
-            EDIT_RATE_PARAM.to_owned(),
-            ParamValue::EditRate(self.project.edit_rate),
-        );
+        match capability {
+            Capability::TextToVideo | Capability::ImageToVideo => {
+                params.insert(
+                    EDIT_RATE_PARAM.to_owned(),
+                    ParamValue::EditRate(self.project.edit_rate),
+                );
+            }
+            Capability::TextToImage => {}
+        }
     }
 
     /// The media of each Asset param.
@@ -587,12 +599,19 @@ fn routing_error(node: NodeId, capability: Capability, error: RoutingError) -> C
 
 /// Every connection to or from a port its Node's type lacks, or between
 /// ports of types that don't fit. Nodes of unknown type are reported once, elsewhere.
-fn connection_errors(graph: &NodeGraph, node_types: &NodeRegistry) -> Vec<CompileError> {
-    let type_of = |node: NodeId| graph.node(node).and_then(|n| node_types.get(&n.node_type));
+fn connection_errors(
+    graph: &NodeGraph,
+    node_types: &NodeRegistry,
+    assets: &[Asset],
+) -> Vec<CompileError> {
+    let typed = |node: NodeId| {
+        let node = graph.node(node)?;
+        Some((node, node_types.get(&node.node_type)?))
+    };
     let mut errors = Vec::new();
     for c in &graph.connections {
-        let from_type = type_of(c.from.node).and_then(|t| {
-            let port = t.output(&c.from.port);
+        let from_type = typed(c.from.node).and_then(|(node, t)| {
+            let port = t.output_of(node, &c.from.port, assets);
             if port.is_none() {
                 errors.push(CompileError::UnknownOutput {
                     node: c.from.node,
@@ -601,7 +620,7 @@ fn connection_errors(graph: &NodeGraph, node_types: &NodeRegistry) -> Vec<Compil
             }
             port
         });
-        let to_type = type_of(c.to.node).and_then(|t| {
+        let to_type = typed(c.to.node).and_then(|(_, t)| {
             let port = t.input(&c.to.port);
             if port.is_none() {
                 errors.push(CompileError::UnknownInput {
@@ -736,9 +755,8 @@ fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::asset::Asset;
     use crate::graph::Connection;
-    use crate::media::{ImageSpec, MediaSpec};
+    use crate::media::{ImageSpec, MediaSpec, VideoSpec};
     use crate::model::{EditRate, Format};
     use crate::node_types::{CostClass, PortDecl};
     use crate::routing::tests::endpoint;
@@ -839,6 +857,20 @@ mod tests {
             node_type(
                 "tint",
                 &[("frames", PortType::Frames)],
+                &[("video", PortType::Video)],
+                &[],
+                None,
+            ),
+            node_type(
+                "text_to_image",
+                &[("prompt", PortType::Text)],
+                &[("image", PortType::Image)],
+                &[],
+                Some(Capability::TextToImage),
+            ),
+            node_type(
+                "animate",
+                &[("first_image", PortType::Image)],
                 &[("video", PortType::Video)],
                 &[],
                 None,
@@ -1203,6 +1235,126 @@ mod tests {
 
         assert_ne!(source_key(1, b"two"), key);
         assert_eq!(source_key(2, b"one"), key);
+    }
+
+    /// A still that is Asset 1, and a video that is Asset 2.
+    fn a_still_and_a_video() -> Vec<Asset> {
+        let still = MediaSpec::Image(ImageSpec {
+            width: 2,
+            height: 2,
+            codec: "png".to_owned(),
+        });
+        let video = MediaSpec::Video(VideoSpec {
+            width: 2,
+            height: 2,
+            codec: "vp9".to_owned(),
+            frame_rate: Rational::whole(24),
+            frames: 24,
+            duration: Rational::whole(1),
+        });
+        [("still.png", still), ("clip.webm", video)]
+            .into_iter()
+            .zip(1..)
+            .map(|((name, spec), id)| Asset {
+                id: AssetId(id),
+                name: name.to_owned(),
+                blob: BlobHash::of(name.as_bytes()),
+                spec,
+            })
+            .collect()
+    }
+
+    /// What compile says of an Asset source, its param set to `asset`, that
+    /// feeds the input `input` of a Node of type `to`.
+    fn feeding(asset: Option<ParamValue>, to: &str, input: &str) -> Vec<CompileError> {
+        let mut graph = Graph::default();
+        let source = graph.add("source");
+        if let Some(asset) = asset {
+            graph.set(source, "asset", asset);
+        }
+        let fed = graph.add(to);
+        graph.connect(source, "media", fed, input);
+        let mut project = project(graph);
+        project.assets = a_still_and_a_video();
+        match compile(
+            &project,
+            SHOT,
+            Revision(3),
+            &registry(),
+            &[],
+            &RoutingPolicy::default(),
+        ) {
+            Ok(_) => Vec::new(),
+            refused => errors(refused),
+        }
+    }
+
+    #[test]
+    fn an_asset_source_is_typed_by_the_asset_it_names() {
+        let [still, video] = [1, 2].map(|id| Some(ParamValue::Asset(AssetId(id))));
+
+        assert_eq!(feeding(still.clone(), "animate", "first_image"), []);
+        assert_eq!(feeding(still, "tint", "frames"), [], "as in M1");
+        assert_eq!(feeding(video.clone(), "tint", "frames"), [], "as in M1");
+        let refused = feeding(video, "animate", "first_image");
+        assert_eq!(
+            refused,
+            [CompileError::MistypedConnection {
+                from: PortRef::new(NodeId(1), "media"),
+                from_type: PortType::Video,
+                to: PortRef::new(NodeId(2), "first_image"),
+                to_type: PortType::Image,
+            }]
+        );
+        assert_eq!(
+            refused[0].to_string(),
+            "Node 1's port \"media\" (video) can't feed Node 2's port \"first_image\" (image)"
+        );
+    }
+
+    /// It is wired before its Asset is chosen, so the only thing wrong is
+    /// what the user still has to do. Text it can never be.
+    #[test]
+    fn an_asset_source_with_no_asset_yet_may_feed_any_picture_input() {
+        let (node, param) = (NodeId(1), "asset".to_owned());
+
+        for (to, input) in [("animate", "first_image"), ("tint", "frames")] {
+            assert_eq!(
+                feeding(None, to, input),
+                [CompileError::NoAsset {
+                    node,
+                    param: param.clone()
+                }]
+            );
+            assert_eq!(
+                feeding(Some(ParamValue::Asset(AssetId(9))), to, input),
+                [CompileError::UnknownAsset {
+                    node,
+                    asset: AssetId(9)
+                }]
+            );
+        }
+        assert_eq!(feeding(None, "caption", "text").len(), 2);
+    }
+
+    #[test]
+    fn a_still_is_generated_at_the_frame_size_and_no_rate() {
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        let still = graph.add("text_to_image");
+        graph.connect(prompt, "text", still, "prompt");
+        graph.output(still);
+
+        let t2i = endpoint("t2i", &[Capability::TextToImage]);
+        let dag = compile_with(graph, &[t2i]).unwrap();
+
+        assert_eq!(
+            dag.nodes[1].params,
+            BTreeMap::from([(
+                "frame_size".to_owned(),
+                ParamValue::FrameSize(Format::new(1080, 1920).unwrap())
+            )])
+        );
     }
 
     #[test]

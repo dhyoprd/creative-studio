@@ -95,6 +95,12 @@ impl MediaWriter for NoMedia {
             reason: "this engine was built without a media writer".to_owned(),
         })
     }
+
+    fn write_still(&self, _: &Path, _: &Frame) -> Result<(), MediaError> {
+        Err(MediaError::InvalidRequest {
+            reason: "this engine was built without a media writer".to_owned(),
+        })
+    }
 }
 
 impl SessionHost for NoMedia {

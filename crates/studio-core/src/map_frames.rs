@@ -194,6 +194,10 @@ mod tests {
         fn create(&self, _: &Path, _: &VideoEncoding) -> Result<Box<dyn MediaSink>, MediaError> {
             Ok(Box::new(TwoFrames))
         }
+
+        fn write_still(&self, _: &Path, _: &Frame) -> Result<(), MediaError> {
+            unimplemented!("map_frames writes videos")
+        }
     }
 
     impl MediaSink for TwoFrames {

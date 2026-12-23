@@ -20,7 +20,7 @@ use crate::time::Rational;
 
 /// Media by reference (ADR-0015): bytes kept as a blob of the project's
 /// bundle, and what a probe of them found.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct MediaRef {
     pub blob: BlobHash,
     pub spec: MediaSpec,
