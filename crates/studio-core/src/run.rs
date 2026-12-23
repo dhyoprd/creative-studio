@@ -370,11 +370,14 @@ fn execute(
 /// The first of the type's output ports that `outputs` has no value of the
 /// right kind for.
 fn unfilled_port<'a>(descriptor: &'a NodeTypeDescriptor, outputs: &Values) -> Option<&'a PortDecl> {
-    descriptor.outputs.iter().find(|port| {
-        !outputs
-            .get(&port.name)
-            .is_some_and(|value| value.fits(port.ty))
-    })
+    descriptor
+        .outputs
+        .iter()
+        .find(|port| !match outputs.get(&port.name) {
+            Some(Value::Text(_)) => !port.ty.is_media(),
+            Some(Value::Media(_)) => port.ty.is_media(),
+            None => false,
+        })
 }
 
 /// One Node's outputs, and how it finished: from the cache if its key is
@@ -719,13 +722,13 @@ impl Coordinator {
             .collect();
         let outbox = self.outbox.clone();
         let cancelled = self.cancelled.clone();
-        let (ticket, execution) = self
-            .runner
-            .in_flight
-            .join(node.key, cancelled, move |update| {
-                // A coordinator that stopped listening has left first.
-                let _ = outbox.send(Message::Node(i, update));
-            });
+        let is_cached = || self.cache.is_on_disk(&node.key);
+        let tell = move |update| {
+            // A coordinator that stopped listening has left first.
+            let _ = outbox.send(Message::Node(i, update));
+        };
+        let in_flight = &self.runner.in_flight;
+        let (ticket, execution) = in_flight.join(node.key, cancelled, is_cached, tell);
         schedule.states[i] = NodeState::Running {
             ticket,
             shared: execution.is_none(),

@@ -644,7 +644,10 @@ pub enum Event {
     /// The ledger's record of a Job is new or changed, and `job` is how it
     /// stands now. A Job that an earlier session left, and that belongs to no
     /// Run any more, is heard of only here.
-    JobUpdated { project: ProjectId, job: JobRecord },
+    JobUpdated {
+        project: ProjectId,
+        job: Box<JobRecord>,
+    },
     /// A Node is `progress` of the way through, from 0 to 1. `phase` is what
     /// its Job is doing, if its Provider has said so. Some phases come before
     /// the Job is submitted.

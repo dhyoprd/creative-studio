@@ -63,10 +63,14 @@ impl Value {
 
     /// Whether this is what a port of type `ty` carries.
     pub(crate) fn fits(&self, ty: PortType) -> bool {
-        match self {
-            Value::Text(_) => !ty.is_media(),
-            Value::Media(_) => ty.is_media(),
-        }
+        let Value::Media(media) = self else {
+            return ty == PortType::Text;
+        };
+        ty.accepts(match media.spec.kind() {
+            MediaKind::Video => PortType::Video,
+            MediaKind::Image => PortType::Image,
+            MediaKind::Audio => PortType::Audio,
+        })
     }
 }
 

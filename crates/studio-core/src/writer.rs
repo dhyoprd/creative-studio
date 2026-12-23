@@ -352,7 +352,7 @@ impl Writer {
     fn publish_job(&self, job: JobRecord) {
         self.events.publish(&Event::JobUpdated {
             project: self.id,
-            job,
+            job: Box::new(job),
         });
     }
 

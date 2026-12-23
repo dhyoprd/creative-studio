@@ -308,7 +308,7 @@ impl Unfinished {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::blobs::BlobHash;
     use crate::jobs::FailureKind;

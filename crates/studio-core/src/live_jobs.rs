@@ -226,9 +226,10 @@ impl LiveJobs {
         audience.over = Some(result);
     }
 
-    /// Stops waiting on the Jobs of `project`, which is closing, but for
-    /// those `wanted` elsewhere and those that can't be picked up again. None
-    /// is cancelled. A submission under way gets up to `patience` to be
+    /// Stops waiting on the Jobs of `project`, which is closing, and on those
+    /// of projects closed before that only it still wanted. Those `wanted`
+    /// elsewhere and those that can't be picked up again go on. None is
+    /// cancelled. A submission under way gets up to `patience` to be
     /// answered, so that the ledger learns of the Job.
     pub(crate) fn leave(
         &self,
@@ -239,8 +240,10 @@ impl LiveJobs {
         let jobs: Vec<Arc<LiveJob>> = {
             let mut registry = self.registry();
             registry.closed.insert(project);
-            let of_project = |job: &&Arc<LiveJob>| job.project == Some(project);
-            registry.jobs.iter().filter(of_project).cloned().collect()
+            let Registry { jobs, closed } = &*registry;
+            let is_closed = |id| closed.contains(&id);
+            let of_closed = |job: &&Arc<LiveJob>| job.project.is_some_and(is_closed);
+            jobs.iter().filter(of_closed).cloned().collect()
         };
         for job in &jobs {
             if job.leavable && !wanted(&job.key) {
