@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
-    Capability, EndpointDescriptor, EndpointId, Engine, Error, JobId, JobRequest, JobStatus,
-    JobWorkspace, ModelId, Provider, ProviderError, ProviderFuture, ProviderId, ProviderRegistry,
-    Revision, Services,
+    CancelOutcome, Capability, EndpointDescriptor, EndpointId, Engine, Error, JobHandle,
+    JobRequest, JobStatus, JobWorkspace, ModelId, Provider, ProviderError, ProviderFuture,
+    ProviderId, ProviderRegistry, Revision, Services,
 };
 
 /// A Provider that only describes its Endpoints; it never takes a Job.
@@ -22,12 +22,16 @@ impl Provider for Catalogue {
         self.0.clone()
     }
 
+    fn can_resume(&self) -> bool {
+        false
+    }
+
     fn submit<'a>(
         &'a self,
         _: &'a EndpointDescriptor,
         _: &'a JobRequest,
         _: &'a JobWorkspace,
-    ) -> ProviderFuture<'a, Result<JobId, ProviderError>> {
+    ) -> ProviderFuture<'a, Result<JobHandle, ProviderError>> {
         Box::pin(async {
             Err(ProviderError::Unsupported {
                 reason: "a catalogue takes no Jobs".to_owned(),
@@ -35,8 +39,20 @@ impl Provider for Catalogue {
         })
     }
 
-    fn poll<'a>(&'a self, job: &'a JobId) -> ProviderFuture<'a, Result<JobStatus, ProviderError>> {
-        let job = job.clone();
+    fn poll<'a>(
+        &'a self,
+        job: &'a JobHandle,
+        _: &'a JobWorkspace,
+    ) -> ProviderFuture<'a, Result<JobStatus, ProviderError>> {
+        let job = job.id.clone();
+        Box::pin(async move { Err(ProviderError::UnknownJob { job }) })
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        job: &'a JobHandle,
+    ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
+        let job = job.id.clone();
         Box::pin(async move { Err(ProviderError::UnknownJob { job }) })
     }
 }

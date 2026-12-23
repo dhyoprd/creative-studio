@@ -225,6 +225,7 @@ mod tests {
             run: RUN,
             node: NodeId(node),
             progress,
+            phase: None,
         }
     }
 

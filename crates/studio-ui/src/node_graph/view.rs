@@ -682,7 +682,7 @@ fn run_state(ui: &mut Ui, state: &NodeState) {
         NodeState::Done(NodeOutcome::DiskHit) => {
             ui.colored_label(CACHED, "Cache hit (disk)");
         }
-        NodeState::Done(NodeOutcome::Failed { reason }) => {
+        NodeState::Done(NodeOutcome::Failed { reason, .. }) => {
             ui.colored_label(ERROR, "Failed");
             // A long reason wraps instead of widening the Node.
             ui.colored_label(ERROR, reason);

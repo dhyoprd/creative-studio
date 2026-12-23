@@ -59,7 +59,10 @@ pub use frames::{
 pub use graph::{
     Connection, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, ParamKind, ParamValue, PortRef,
 };
-pub use jobs::{JobId, JobRequest, JobStatus, JobWorkspace};
+pub use jobs::{
+    CancelOutcome, CancelSignal, FailureKind, JobFailure, JobHandle, JobId, JobInput, JobOutput,
+    JobPhase, JobRequest, JobStatus, JobWorkspace, PhaseSink,
+};
 pub use media::{
     ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError, MediaKind,
     MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, PlaybackStream, VideoCodec,

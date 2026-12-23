@@ -239,9 +239,8 @@ impl NodeEnv {
         endpoint: &EndpointDescriptor,
         request: JobRequest,
         supervisor: &dyn Supervisor,
-    ) -> Result<Vec<MediaRef>, ExecError> {
-        self.jobs
-            .run(endpoint, request, &self.blobs, &*self.reader, supervisor)
+    ) -> Result<Vec<Value>, ExecError> {
+        self.jobs.run(endpoint, request, &self.blobs, supervisor)
     }
 
     /// Maps the Frames of `input` into a new video, stopping once the
@@ -494,11 +493,12 @@ impl Coordinator {
             };
             match update {
                 Update::Submitted(job) => self.publish_submitted(i, job),
-                Update::Progress(progress) => self.publish(Event::NodeProgress {
+                Update::Progress(progress, phase) => self.publish(Event::NodeProgress {
                     project: self.project,
                     run: self.run,
                     node: self.dag.nodes[i].id,
                     progress,
+                    phase,
                 }),
                 Update::Previewed(stream, pts) => self.publish(Event::Preview {
                     project: self.project,
@@ -519,7 +519,7 @@ impl Coordinator {
             (RunOutcome::Cancelled, None)
         } else {
             match failure {
-                Some(reason) => (RunOutcome::Failed { reason }, None),
+                Some(failed) => (failed, None),
                 None => self.yield_take(&schedule.states),
             }
         };
@@ -539,7 +539,7 @@ impl Coordinator {
         result: NodeResult,
         blobs: &BlobStore,
         schedule: &mut Schedule,
-        failure: &mut Option<String>,
+        failure: &mut Option<RunOutcome>,
     ) {
         let node = &self.dag.nodes[i];
         let shared = matches!(schedule.states[i], NodeState::Running { shared: true, .. });
@@ -558,9 +558,20 @@ impl Coordinator {
                 }
             }
             Err(error) => {
-                failure.get_or_insert_with(|| format!("Node {} failed: {error}", node.id));
                 let reason = error.to_string();
-                self.publish_finished(node.id, NodeOutcome::Failed { reason });
+                let kind = match error {
+                    ExecError::Failed { failure, .. } => failure,
+                    ExecError::Cancelled => None,
+                };
+                failure.get_or_insert_with(|| RunOutcome::Failed {
+                    reason: format!("Node {} failed: {reason}", node.id),
+                    failure: kind,
+                });
+                let failed = NodeOutcome::Failed {
+                    reason,
+                    failure: kind,
+                };
+                self.publish_finished(node.id, failed);
                 for skipped in schedule.fail(i) {
                     self.publish_finished(self.dag.nodes[skipped].id, NodeOutcome::Skipped);
                 }
@@ -716,6 +727,7 @@ impl Coordinator {
             Err(error) => (
                 RunOutcome::Failed {
                     reason: format!("the Take could not be kept: {error}"),
+                    failure: None,
                 },
                 None,
             ),

@@ -9,7 +9,9 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::jobs::{JobId, JobRequest, JobStatus, JobWorkspace};
+use crate::jobs::{
+    CancelOutcome, FailureKind, JobFailure, JobHandle, JobId, JobRequest, JobStatus, JobWorkspace,
+};
 
 /// A kind of generation or analysis a Node asks for, independent of which
 /// Model fulfils it. Adding one is an additive change to core (ADR-0019).
@@ -86,8 +88,11 @@ impl EndpointDescriptor {
 /// adapter may use tokio's timers and blocking pool.
 pub type ProviderFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// Why a Provider could not take or report on a Job. A Job that ran and
+/// Why a Provider could not take, or report on, a Job. A Job that ran and
 /// failed is [`JobStatus::Failed`] instead.
+///
+/// From a submission, every variant but [`ProviderError::Unanswered`] says
+/// that the Provider made no Job, so nothing was billed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProviderError {
     /// The Endpoint isn't one this Provider serves.
@@ -96,9 +101,35 @@ pub enum ProviderError {
     /// The Endpoint can't fulfil this request.
     #[error("the Endpoint cannot take this request: {reason}")]
     Unsupported { reason: String },
-    /// No Job with this id was submitted to this Provider.
+    /// This Provider knows no such Job, and can't find it from its handle.
     #[error("this Provider has no Job {job}")]
     UnknownJob { job: JobId },
+    /// The Provider said no, or couldn't be reached at all. From a poll it
+    /// says nothing about the Job, which may still be running.
+    #[error("{0}")]
+    Failed(JobFailure),
+    /// The Job was cancelled before the Provider took it.
+    #[error("it was cancelled before it was submitted")]
+    Cancelled,
+    /// The submission was sent and its answer was lost, so the Provider may
+    /// be running the Job, and billing it.
+    #[error("the answer to the submission was lost: {reason}")]
+    Unanswered { reason: String },
+}
+
+impl ProviderError {
+    /// What went wrong, if a [`FailureKind`] fits. A lost answer has none: to
+    /// call it unavailable would invite another submission, and a second bill.
+    pub fn kind(&self) -> Option<FailureKind> {
+        match self {
+            ProviderError::Unsupported { .. } => Some(FailureKind::InvalidRequest),
+            ProviderError::Failed(failure) => failure.kind,
+            ProviderError::UnknownEndpoint { .. }
+            | ProviderError::UnknownJob { .. }
+            | ProviderError::Cancelled
+            | ProviderError::Unanswered { .. } => None,
+        }
+    }
 }
 
 /// Anything that executes Jobs: a cloud API, a Remote Worker or the local
@@ -109,17 +140,34 @@ pub trait Provider: Send + Sync {
     fn id(&self) -> ProviderId;
     /// The Endpoints this Provider serves.
     fn endpoints(&self) -> Vec<EndpointDescriptor>;
+    /// Whether another instance of this Provider, such as after a restart,
+    /// can carry on with a Job from its handle alone. One that runs its Jobs
+    /// in this process can't: there, its handles name an
+    /// [`ProviderError::UnknownJob`].
+    fn can_resume(&self) -> bool;
     /// Starts a Job for `request` on `endpoint`, one of this Provider's,
-    /// to write its outputs into `workspace`.
+    /// working from the inputs in `workspace`.
     fn submit<'a>(
         &'a self,
         endpoint: &'a EndpointDescriptor,
         request: &'a JobRequest,
         workspace: &'a JobWorkspace,
-    ) -> ProviderFuture<'a, Result<JobId, ProviderError>>;
-    /// Reports where a submitted Job is at. Once it reports a terminal
-    /// status, it reports the same one on every later poll.
-    fn poll<'a>(&'a self, job: &'a JobId) -> ProviderFuture<'a, Result<JobStatus, ProviderError>>;
+    ) -> ProviderFuture<'a, Result<JobHandle, ProviderError>>;
+    /// Reports where a submitted Job is at. Output files are put in
+    /// `workspace`: the one it was submitted with or, for a resumed Job, a
+    /// new one. Once it reports a terminal status, it reports the same one
+    /// on every later poll.
+    fn poll<'a>(
+        &'a self,
+        job: &'a JobHandle,
+        workspace: &'a JobWorkspace,
+    ) -> ProviderFuture<'a, Result<JobStatus, ProviderError>>;
+    /// Asks for a submitted Job to be stopped, as best the Provider can, and
+    /// says whether it was. Either way, polls say how the Job ended.
+    fn cancel<'a>(
+        &'a self,
+        job: &'a JobHandle,
+    ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>>;
 }
 
 /// Every Provider the composition root injected, and their Endpoints.

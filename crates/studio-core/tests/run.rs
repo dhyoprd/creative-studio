@@ -10,12 +10,12 @@ use std::time::Duration;
 
 use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
 use studio_core::{
-    Capability, CostClass, EditRate, EndpointDescriptor, EndpointId, Engine, Error, ExecCtx,
-    ExecError, Executor, Format, FrameRequest, FrameStream, JobId, JobNode, JobRequest, JobStatus,
-    JobWorkspace, MediaError, MediaReader, MediaSpec, ModelId, NodeId, NodeRegistry,
-    NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType, ProjectId, Provider,
-    ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational, RunId, Services, ShotId,
-    Value, Values, VideoSpec, Workers,
+    CancelOutcome, Capability, CostClass, EditRate, EndpointDescriptor, EndpointId, Engine, Error,
+    ExecCtx, ExecError, Executor, Format, FrameRequest, FrameStream, JobHandle, JobId, JobNode,
+    JobOutput, JobRequest, JobStatus, JobWorkspace, MediaError, MediaReader, MediaSpec, ModelId,
+    NodeId, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType,
+    ProjectId, Provider, ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational,
+    RunId, Services, ShotId, Value, Values, VideoSpec, Workers,
 };
 
 /// A Provider whose Jobs run until their gate opens.
@@ -43,28 +43,42 @@ impl Provider for Gated {
         }]
     }
 
+    fn can_resume(&self) -> bool {
+        false
+    }
+
     fn submit<'a>(
         &'a self,
         _: &'a EndpointDescriptor,
         _: &'a JobRequest,
-        workspace: &'a JobWorkspace,
-    ) -> ProviderFuture<'a, Result<JobId, ProviderError>> {
-        let dir = workspace.dir.clone();
+        _: &'a JobWorkspace,
+    ) -> ProviderFuture<'a, Result<JobHandle, ProviderError>> {
         self.jobs.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async move { Ok(JobId(dir.to_string_lossy().into_owned())) })
+        Box::pin(async move { Ok(JobHandle::new(JobId("gated-1".to_owned()), ())) })
     }
 
-    fn poll<'a>(&'a self, job: &'a JobId) -> ProviderFuture<'a, Result<JobStatus, ProviderError>> {
+    fn poll<'a>(
+        &'a self,
+        _: &'a JobHandle,
+        workspace: &'a JobWorkspace,
+    ) -> ProviderFuture<'a, Result<JobStatus, ProviderError>> {
         Box::pin(async move {
             if !self.open.load(Ordering::SeqCst) {
                 return Ok(JobStatus::Running { progress: 0.0 });
             }
-            let output = Path::new(&job.0).join("out.bin");
+            let output = workspace.dir.join("out.bin");
             std::fs::write(&output, b"video").unwrap();
             Ok(JobStatus::Succeeded {
-                outputs: vec![output],
+                outputs: vec![JobOutput::File(output)],
             })
         })
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        _: &'a JobHandle,
+    ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
+        Box::pin(async { Ok(CancelOutcome::NotHonoured) })
     }
 }
 

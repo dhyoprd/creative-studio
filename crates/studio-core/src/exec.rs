@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::blobs::BlobHash;
 use crate::compile::DagNode;
 use crate::graph::ParamValue;
-use crate::jobs::{JobId, JobRequest};
+use crate::jobs::{FailureKind, JobId, JobPhase, JobRequest};
 use crate::media::{Frame, FrameRequest, MediaKind, MediaSpec};
 use crate::preview::FrameStreamId;
 use crate::run::{NodeEnv, RunId};
@@ -67,9 +67,13 @@ pub enum ExecError {
     /// The Run was cancelled, and the executor stopped.
     #[error("cancelled")]
     Cancelled,
-    /// The Node failed for `reason`.
+    /// The Node failed for `reason`. `failure` is what went wrong with its
+    /// Job, if that is why and a kind fits.
     #[error("{reason}")]
-    Failed { reason: String },
+    Failed {
+        reason: String,
+        failure: Option<FailureKind>,
+    },
 }
 
 impl ExecError {
@@ -77,6 +81,7 @@ impl ExecError {
     pub fn failed(reason: impl Into<String>) -> ExecError {
         ExecError::Failed {
             reason: reason.into(),
+            failure: None,
         }
     }
 }
@@ -106,10 +111,11 @@ pub(crate) trait Supervisor: Sync {
     /// The Provider accepted the Job as `job`.
     fn submitted(&self, _job: &JobId) {}
 
-    /// The Job is `progress` of the way through, from 0 to 1.
-    fn progress(&self, _progress: f32) {}
+    /// The Job is `progress` of the way through, from 0 to 1, and in `phase`
+    /// if its Provider has said so.
+    fn progress(&self, _progress: f32, _phase: Option<JobPhase>) {}
 
-    /// The executor previewed the Frame at `pts`, on `stream`.
+    /// The executor, or its Job, previewed the Frame at `pts`, on `stream`.
     fn previewed(&self, _stream: FrameStreamId, _pts: Rational) {}
 }
 
@@ -165,9 +171,9 @@ impl ExecCtx<'_> {
     }
 
     /// Submits `request` to the Node's routed Endpoint and blocks this
-    /// worker until the Job is terminal (ADR-0019). Its outputs come back
+    /// worker until the Job is terminal (ADR-0019). Its media comes back
     /// already ingested byte-exact into the project's bundle.
-    pub fn submit_job(&self, request: JobRequest) -> Result<Vec<MediaRef>, ExecError> {
+    pub fn submit_job(&self, request: JobRequest) -> Result<Vec<Value>, ExecError> {
         let endpoint = self.node.endpoint.as_ref().ok_or_else(|| {
             ExecError::failed(format!(
                 "Node {} has no routed Endpoint to submit a Job to",
@@ -206,19 +212,14 @@ where
 {
     fn execute(&self, ctx: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError> {
         let request = (self.request)(ctx, inputs)?;
-        let media = ctx.submit_job(request)?;
-        if media.len() < self.outputs.len() {
+        let made = ctx.submit_job(request)?;
+        if made.len() < self.outputs.len() {
             return Err(ExecError::failed(format!(
                 "the Job made {} outputs, but the Node has {} output ports",
-                media.len(),
+                made.len(),
                 self.outputs.len()
             )));
         }
-        Ok(self
-            .outputs
-            .iter()
-            .cloned()
-            .zip(media.into_iter().map(Value::Media))
-            .collect())
+        Ok(self.outputs.iter().cloned().zip(made).collect())
     }
 }
