@@ -16,6 +16,7 @@ use crate::export::{ExportId, ExportSettings, LiveExports};
 use crate::frame_subscriptions::FrameSubscriptions;
 use crate::frames::{FrameOptions, FrameSubscription};
 use crate::graph::{Connection, NodeId};
+use crate::ledger::{JobChange, JobRecordId};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
 use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
 use crate::playbacks::Playbacks;
@@ -387,6 +388,11 @@ impl Engine {
                 targets,
             } => self.run(project, expect, shot, targets.as_deref()),
             Command::CancelRun { project, run } => self.cancel_run(project, expect, run),
+            Command::CancelJob { project, job } => self.cancel_job(project, expect, job),
+            Command::DismissJob { project, job } => {
+                expects_no_revision(expect, "dismiss_job")?;
+                self.to_writer(project, None, ProjectOp::DismissJob(job))
+            }
             Command::Export {
                 project,
                 codec,
@@ -530,6 +536,34 @@ impl Engine {
             .ok_or(Error::RunNotRunning { run })?
             .cancel(project, run)?;
         Ok(Reply::CancelRequested { run })
+    }
+
+    /// Has a Job's Provider asked to cancel it, unless a Run needs the Job.
+    fn cancel_job(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        job: JobRecordId,
+    ) -> Result<Reply, Error> {
+        expects_no_revision(expect, "cancel_job")?;
+        let writer = self.writer(project)?;
+        let record = writer.job(job)?;
+        let runner = lock(&self.inner.runner).clone();
+        let is_given_up = match runner {
+            // One that has just ended is over for clients, even if whoever
+            // drives it is yet to finish.
+            Some(runner) if record.state.is_going() => runner.cancel_job(project, &record)?,
+            _ => false,
+        };
+        if is_given_up {
+            // Whoever drives the Job writes this too. Here, it is in the
+            // ledger before the reply, unless the Job is over by now.
+            let _ = writer.change_job(job, JobChange::CancelRequested);
+            return Ok(Reply::JobCancelRequested { job });
+        }
+        // It is over, or this engine lacks its Provider: then the ledger keeps
+        // the request for one that has it.
+        writer.request(None, ProjectOp::CancelJob(job))
     }
 
     /// Plans a playback of `request`'s source on the project's writer, starts

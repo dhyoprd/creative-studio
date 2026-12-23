@@ -1,12 +1,11 @@
 //! Node executions in flight. A Run doesn't own the execution of its Node:
 //! it listens to it. Cancelling a Run means it no longer wants what it
-//! listens to, and an execution no Run wants stops, unless a Job is at
-//! stake: that one carries on, so the result that was paid for is still
-//! cached (ADR-0006).
+//! listens to, and an execution no Run wants stops. What becomes of a Job it
+//! was waiting for is for the Job layer to decide.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use crate::api::NodeOutcome;
 use crate::blobs::BlobStore;
@@ -15,6 +14,17 @@ use crate::exec::{ExecError, Supervisor, Values};
 use crate::jobs::{JobId, JobPhase};
 use crate::preview::FrameStreamId;
 use crate::time::Rational;
+
+/// What stopped a Run before it was over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stopped {
+    Cancelled,
+    ProjectClosed,
+}
+
+/// Set once a Run is to stop, for good. The Run shares it with the
+/// executions it listens to.
+pub(crate) type StopFlag = Arc<OnceLock<Stopped>>;
 
 /// How a Node's execution ended.
 pub(crate) type NodeResult = Result<(NodeOutcome, Values), ExecError>;
@@ -45,9 +55,9 @@ pub(crate) struct Ticket {
 /// A Run's interest in an execution.
 struct Listener {
     id: u64,
-    /// The Run's cancel flag, read here so that a cancel counts from the
+    /// The Run's own flag, read here so that a cancel counts from the
     /// moment it is accepted, before the Run has stopped listening.
-    cancelled: Arc<AtomicBool>,
+    run_stopped: StopFlag,
     tell: Box<dyn Fn(Update) + Send>,
 }
 
@@ -60,12 +70,8 @@ pub(crate) struct Execution {
 #[derive(Default)]
 struct Audience {
     listeners: Vec<Listener>,
-    /// Whether a Job was submitted, so the execution is seen through.
-    committed: bool,
     /// Set once the executor was to stop, which it is for good.
-    stopped: bool,
-    /// A Job submitted when nobody wanted to hear of it any more.
-    unannounced: Option<JobId>,
+    stopped: Option<Stopped>,
 }
 
 impl Audience {
@@ -73,27 +79,29 @@ impl Audience {
     fn wanting(&self) -> impl Iterator<Item = &Listener> {
         self.listeners
             .iter()
-            .filter(|listener| !listener.cancelled.load(Ordering::SeqCst))
+            .filter(|listener| listener.run_stopped.get().is_none())
     }
 
-    /// Whether the executor is to stop, deciding so if no Job is at stake
-    /// and no Run wants the result.
-    fn stopped(&mut self) -> bool {
-        if !self.committed && self.wanting().next().is_none() {
-            self.stopped = true;
+    /// What stopped the executor, deciding that it is to stop if no Run wants
+    /// the result: a cancel if any Run still here was cancelled, else a
+    /// project that closed.
+    fn stopped(&mut self) -> Option<Stopped> {
+        if self.stopped.is_none() && self.wanting().next().is_none() {
+            let mut reasons = self.listeners.iter().filter_map(|l| l.run_stopped.get());
+            let cancelled = reasons.any(|why| *why == Stopped::Cancelled);
+            self.stopped = Some(if cancelled {
+                Stopped::Cancelled
+            } else {
+                Stopped::ProjectClosed
+            });
         }
         self.stopped
     }
 
     /// Adds `listener`, or hands it back if the execution is to stop.
     fn admit(&mut self, listener: Listener) -> Result<(), Listener> {
-        if self.stopped() {
+        if self.stopped().is_some() {
             return Err(listener);
-        }
-        if !listener.cancelled.load(Ordering::SeqCst)
-            && let Some(job) = self.unannounced.take()
-        {
-            (listener.tell)(Update::Submitted(job));
         }
         self.listeners.push(listener);
         Ok(())
@@ -108,8 +116,8 @@ pub(crate) struct InFlight {
 }
 
 impl InFlight {
-    /// Listens to the execution of `key` for a Run whose cancel flag is
-    /// `cancelled`, joining the one in flight if there is one. One whose
+    /// Listens to the execution of `key` for a Run whose flag is
+    /// `run_stopped`, joining the one in flight if there is one. One whose
     /// result `is_cached` already is as good as over, so it is not joined: a
     /// new one finds the result. The execution comes back if this call
     /// started it, for the caller to carry out and [`land`].
@@ -118,7 +126,7 @@ impl InFlight {
     pub(crate) fn join(
         &self,
         key: CacheKey,
-        cancelled: Arc<AtomicBool>,
+        run_stopped: StopFlag,
         is_cached: impl FnOnce() -> bool,
         tell: impl Fn(Update) + Send + 'static,
     ) -> (Ticket, Option<Arc<Execution>>) {
@@ -128,7 +136,7 @@ impl InFlight {
         };
         let mut listener = Listener {
             id: ticket.listener,
-            cancelled,
+            run_stopped,
             tell: Box::new(tell),
         };
         let mut executions = self.executions();
@@ -146,33 +154,26 @@ impl InFlight {
         (ticket, Some(execution))
     }
 
-    /// Whether an execution of `key` is in flight that another Run would join.
-    pub(crate) fn holds(&self, key: &CacheKey) -> bool {
-        self.executions().get(key).is_some_and(|execution| {
-            let audience = execution.audience();
-            !audience.stopped && (audience.committed || audience.wanting().next().is_some())
-        })
-    }
-
-    /// Stops listening.
+    /// Stops listening, for a Run that is to stop.
     pub(crate) fn leave(&self, ticket: Ticket) {
         let mut executions = self.executions();
         let Some(execution) = executions.get(&ticket.key) else {
             return;
         };
         let mut audience = execution.audience();
+        // Asked while the Run is still here, to know why it stops.
+        let stopped = audience.stopped();
         audience
             .listeners
             .retain(|listener| listener.id != ticket.listener);
-        let stopped = audience.stopped();
         drop(audience);
-        if stopped {
+        if stopped.is_some() {
             executions.remove(&ticket.key);
         }
     }
 
     /// Whether a Run still wants what `key` names from an execution in
-    /// flight.
+    /// flight, which another Run would then join.
     pub(crate) fn is_wanted(&self, key: &CacheKey) -> bool {
         let executions = self.executions();
         executions
@@ -219,24 +220,17 @@ impl Execution {
 
 impl Supervisor for Execution {
     fn is_cancelled(&self) -> bool {
-        self.audience().stopped()
+        self.audience().stopped().is_some()
     }
 
-    fn commit_to_job(&self) -> bool {
-        let mut audience = self.audience();
-        // Asked again after a submission made no Job, so none is at stake.
-        audience.committed = false;
-        audience.committed = !audience.stopped();
-        audience.committed
+    fn gives_up_its_job(&self) -> bool {
+        self.audience().stopped() == Some(Stopped::Cancelled)
     }
 
     fn submitted(&self, job: &JobId) {
-        let mut audience = self.audience();
-        if let Some(listener) = audience.wanting().next() {
+        if let Some(listener) = self.audience().wanting().next() {
             (listener.tell)(Update::Submitted(job.clone()));
-            return;
         }
-        audience.unannounced = Some(job.clone());
     }
 
     fn progress(&self, progress: f32, phase: Option<JobPhase>) {
@@ -263,21 +257,21 @@ mod tests {
         CacheKey(BlobHash::of(b"a Node"))
     }
 
-    type Joined = (Arc<AtomicBool>, Receiver<Update>, Option<Arc<Execution>>);
+    type Joined = (StopFlag, Receiver<Update>, Option<Arc<Execution>>);
 
-    /// Joins as a Run would: with its cancel flag and somewhere to hear.
+    /// Joins as a Run would: with its own flag and somewhere to hear.
     fn join(in_flight: &InFlight) -> Joined {
         join_when(in_flight, false)
     }
 
     fn join_when(in_flight: &InFlight, cached: bool) -> Joined {
-        let cancelled = Arc::new(AtomicBool::new(false));
+        let run_stopped = StopFlag::default();
         let (tell, heard) = mpsc::channel();
         let tell = move |update| {
             let _ = tell.send(update);
         };
-        let (_, started) = in_flight.join(key(), cancelled.clone(), || cached, tell);
-        (cancelled, heard, started)
+        let (_, started) = in_flight.join(key(), run_stopped.clone(), || cached, tell);
+        (run_stopped, heard, started)
     }
 
     #[test]
@@ -299,41 +293,38 @@ mod tests {
     /// Cancel is accepted before the Run has stopped listening, and no Job
     /// may be submitted in between.
     #[test]
-    fn a_run_that_was_cancelled_is_not_worth_a_job() {
+    fn an_execution_stops_the_moment_its_only_run_is_cancelled() {
         let in_flight = InFlight::default();
-        let (cancelled, _heard, started) = join(&in_flight);
+        let (run_stopped, _heard, started) = join(&in_flight);
         let execution = started.unwrap();
+        assert!(!execution.is_cancelled());
 
-        cancelled.store(true, Ordering::SeqCst);
+        run_stopped.set(Stopped::Cancelled).unwrap();
 
-        assert!(!in_flight.holds(&key()), "nobody would join it");
-        assert!(!execution.commit_to_job());
+        assert!(!in_flight.is_wanted(&key()), "nobody would join it");
         assert!(execution.is_cancelled());
+        assert!(execution.gives_up_its_job());
     }
 
     #[test]
-    fn an_execution_is_held_until_it_lands_or_nobody_wants_it() {
+    fn an_execution_is_wanted_until_it_lands() {
         let in_flight = InFlight::default();
-        assert!(!in_flight.holds(&key()));
-        let (cancelled, _heard, started) = join(&in_flight);
-        let execution = started.unwrap();
-        assert!(in_flight.holds(&key()));
-
-        // Its Job is seen through, even once the Run is cancelled.
-        assert!(execution.commit_to_job());
-        cancelled.store(true, Ordering::SeqCst);
-        assert!(in_flight.holds(&key()));
+        assert!(!in_flight.is_wanted(&key()));
+        let (_, _heard, started) = join(&in_flight);
+        assert!(in_flight.is_wanted(&key()));
 
         let blobs = BlobStore::new(std::path::PathBuf::new());
-        in_flight.land(key(), &execution, Err(ExecError::Cancelled), &blobs);
-        assert!(!in_flight.holds(&key()));
+        let result = Err(ExecError::failed("no"));
+        in_flight.land(key(), &started.unwrap(), result, &blobs);
+
+        assert!(!in_flight.is_wanted(&key()));
     }
 
     #[test]
     fn an_execution_told_to_stop_is_not_joined() {
         let in_flight = InFlight::default();
-        let (cancelled, _heard, started) = join(&in_flight);
-        cancelled.store(true, Ordering::SeqCst);
+        let (run_stopped, _heard, started) = join(&in_flight);
+        run_stopped.set(Stopped::Cancelled).unwrap();
         assert!(started.unwrap().is_cancelled());
 
         let (_, _heard, next) = join(&in_flight);
@@ -342,18 +333,25 @@ mod tests {
     }
 
     #[test]
-    fn a_job_no_run_was_left_to_hear_of_is_told_to_the_one_that_joins() {
-        let in_flight = InFlight::default();
-        let (cancelled, first, started) = join(&in_flight);
-        let execution = started.unwrap();
-        assert!(execution.commit_to_job());
-        cancelled.store(true, Ordering::SeqCst);
-        execution.submitted(&JobId("job-1".to_owned()));
+    fn an_execution_gives_up_its_job_unless_a_closing_project_stopped_it() {
+        use Stopped::{Cancelled, ProjectClosed};
+        let cases = [
+            ([Cancelled, Cancelled], true),
+            ([Cancelled, ProjectClosed], true),
+            ([ProjectClosed, ProjectClosed], false),
+        ];
+        for (reasons, gives_up) in cases {
+            let in_flight = InFlight::default();
+            let (first, _heard, started) = join(&in_flight);
+            let (second, _heard, _) = join(&in_flight);
+            let execution = started.unwrap();
 
-        let (_, second, started) = join(&in_flight);
+            first.set(reasons[0]).unwrap();
+            assert!(!execution.is_cancelled(), "the other Run wants it");
+            second.set(reasons[1]).unwrap();
 
-        assert!(started.is_none(), "the Job is shared");
-        assert!(matches!(second.try_recv(), Ok(Update::Submitted(job)) if job.0 == "job-1"));
-        assert!(first.try_recv().is_err());
+            assert_eq!(execution.gives_up_its_job(), gives_up, "{reasons:?}");
+            assert!(execution.is_cancelled());
+        }
     }
 }

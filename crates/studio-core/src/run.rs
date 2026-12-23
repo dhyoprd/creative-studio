@@ -24,11 +24,11 @@ use crate::error::Error;
 use crate::events::EventBus;
 use crate::exec::{ExecCtx, ExecError, MediaRef, Supervisor, Value, Values};
 use crate::graph::NodeId;
-use crate::in_flight::{InFlight, NodeResult, Ticket, Update};
+use crate::in_flight::{InFlight, NodeResult, StopFlag, Stopped, Ticket, Update};
 use crate::job_layer::{JobLayer, JobOrder};
 use crate::job_watch::{JobHome, JobProject};
 use crate::jobs::JobId;
-use crate::ledger::Unfinished;
+use crate::ledger::{JobRecord, Unfinished};
 use crate::live_jobs::LiveJob;
 use crate::map_frames::{FrameIo, map_frames};
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
@@ -136,7 +136,7 @@ impl Runner {
             .collect();
         let (outbox, inbox) = mpsc::channel();
         // Known before the client is, so it can cancel at once.
-        let cancelled = self.live.add(run, project, outbox.clone());
+        let stopped = self.live.add(run, project, outbox.clone());
         let coordinator = Coordinator {
             runner: self.clone(),
             project,
@@ -150,7 +150,7 @@ impl Runner {
             writer,
             inbox,
             outbox,
-            cancelled,
+            stopped,
         };
         let spawned = std::thread::Builder::new()
             .name(format!("studio-run-{run}"))
@@ -162,9 +162,18 @@ impl Runner {
         Ok(run)
     }
 
-    /// Cancels `run`, a Run of `project`: it finishes as cancelled.
+    /// Cancels `run`, a Run of `project`: it finishes as cancelled, and its
+    /// Jobs are cancelled at their Providers unless another Run needs them.
     pub(crate) fn cancel(&self, project: ProjectId, run: RunId) -> Result<(), Error> {
         self.live.cancel(project, run)
+    }
+
+    /// Asks for `job`, a Job of `project`, to be cancelled at its Provider,
+    /// if this engine is waiting on it: says whether it is. Refused with
+    /// [`Error::JobInUse`] while a Run, of whatever project, needs the Job.
+    pub(crate) fn cancel_job(&self, project: ProjectId, job: &JobRecord) -> Result<bool, Error> {
+        self.jobs
+            .cancel(project, job, |key| self.in_flight.is_wanted(key))
     }
 
     /// Picks up the Jobs `unfinished` in the ledger of `project`, which is
@@ -190,9 +199,10 @@ impl Runner {
 
     /// Whether a new Run would join what already makes what `key` names: an
     /// execution of another Run, or a Job that no Run listens to, such as one
-    /// picked up again after a restart.
+    /// picked up again after a restart. A Job that was given up is not joined.
     fn is_making(&self, key: &CacheKey) -> bool {
-        self.in_flight.holds(key) || self.jobs.making(key).is_some()
+        let making = self.jobs.making(key);
+        self.in_flight.is_wanted(key) || making.is_some_and(|job| !job.is_cancelled())
     }
 
     /// Where the Jobs for `shot` of `project` belong.
@@ -256,29 +266,20 @@ enum Message {
     Stop,
 }
 
-/// What stopped a Run before it was over.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stopped {
-    Cancelled,
-    ProjectClosed,
-}
-
 /// The Runs in progress, as `cancel_run` reaches them.
 #[derive(Default)]
 struct LiveRuns(Mutex<BTreeMap<RunId, LiveRun>>);
 
 struct LiveRun {
     project: ProjectId,
-    /// Set once the Run is to stop. Shared with the executions it listens to.
-    cancelled: Arc<AtomicBool>,
-    stopped: Option<Stopped>,
+    stopped: StopFlag,
     inbox: Sender<Message>,
 }
 
 impl LiveRun {
-    fn stop(&mut self, why: Stopped) {
-        self.stopped.get_or_insert(why);
-        self.cancelled.store(true, Ordering::SeqCst);
+    fn stop(&self, why: Stopped) {
+        // The first reason stands.
+        let _ = self.stopped.set(why);
         // Wakes the coordinator, which may have no other news coming.
         let _ = self.inbox.send(Message::Stop);
     }
@@ -290,22 +291,21 @@ impl LiveRuns {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Remembers `run` and returns its cancel flag.
-    fn add(&self, run: RunId, project: ProjectId, inbox: Sender<Message>) -> Arc<AtomicBool> {
-        let cancelled = Arc::new(AtomicBool::new(false));
+    /// Remembers `run` and returns the flag that says it is to stop.
+    fn add(&self, run: RunId, project: ProjectId, inbox: Sender<Message>) -> StopFlag {
+        let stopped = StopFlag::default();
         let live = LiveRun {
             project,
-            cancelled: cancelled.clone(),
-            stopped: None,
+            stopped: stopped.clone(),
             inbox,
         };
         self.runs().insert(run, live);
-        cancelled
+        stopped
     }
 
     fn cancel(&self, project: ProjectId, run: RunId) -> Result<(), Error> {
-        let mut runs = self.runs();
-        runs.get_mut(&run)
+        self.runs()
+            .get(&run)
             .filter(|live| live.project == project)
             .ok_or(Error::RunNotRunning { run })?
             .stop(Stopped::Cancelled);
@@ -314,7 +314,7 @@ impl LiveRuns {
 
     /// Stops every Run of `project`, which is closing.
     fn close_project(&self, project: ProjectId) {
-        for live in self.runs().values_mut() {
+        for live in self.runs().values() {
             if live.project == project {
                 live.stop(Stopped::ProjectClosed);
             }
@@ -324,7 +324,8 @@ impl LiveRuns {
     /// Forgets `run`, saying what stopped it, if anything did. No cancel of
     /// it is accepted afterwards, so every accepted one is seen here.
     fn end(&self, run: RunId) -> Option<Stopped> {
-        self.runs().remove(&run).and_then(|live| live.stopped)
+        let live = self.runs().remove(&run)?;
+        live.stopped.get().copied()
     }
 }
 
@@ -572,7 +573,8 @@ struct Coordinator {
     inbox: Receiver<Message>,
     /// Given to the executions this Run listens to.
     outbox: Sender<Message>,
-    cancelled: Arc<AtomicBool>,
+    /// Set once this Run is to stop. Shared with those executions.
+    stopped: StopFlag,
     /// Each Node's position in the DAG.
     index: BTreeMap<NodeId, usize>,
 }
@@ -709,7 +711,7 @@ impl Coordinator {
     }
 
     fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
+        self.stopped.get().is_some()
     }
 
     fn publish(&self, event: Event) {
@@ -762,14 +764,14 @@ impl Coordinator {
             })
             .collect();
         let outbox = self.outbox.clone();
-        let cancelled = self.cancelled.clone();
+        let stopped = self.stopped.clone();
         let is_cached = || self.cache.is_on_disk(&node.key);
         let tell = move |update| {
             // A coordinator that stopped listening has left first.
             let _ = outbox.send(Message::Node(i, update));
         };
         let in_flight = &self.runner.in_flight;
-        let (ticket, execution) = in_flight.join(node.key, cancelled, is_cached, tell);
+        let (ticket, execution) = in_flight.join(node.key, stopped, is_cached, tell);
         schedule.states[i] = NodeState::Running {
             ticket,
             shared: execution.is_none(),
