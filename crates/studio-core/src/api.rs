@@ -16,6 +16,7 @@ use crate::export::{ExportCodec, ExportId, ExportRecord};
 use crate::frames::DEFAULT_JPEG_QUALITY;
 use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::{FailureKind, JobId, JobPhase};
+use crate::ledger::{JobRecord, Spend};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
 use crate::playback::{PlaybackSource, PlaybackStopReason};
@@ -73,6 +74,8 @@ pub enum Command {
         path: PathBuf,
     },
     /// Stops the project's writer once every earlier request is applied.
+    /// Its Runs end as failed. Its cloud Jobs aren't cancelled: opening the
+    /// project again picks them up.
     CloseProject {
         project: ProjectId,
     },
@@ -314,6 +317,11 @@ pub enum Command {
         project: ProjectId,
         shot: ShotId,
     },
+    /// The project's Jobs, oldest first, with those of earlier sessions, and
+    /// what they cost. Undo changes neither.
+    ListJobs {
+        project: ProjectId,
+    },
     /// Every registered Node type: its ports, its params with their
     /// defaults, its cost class and the Capability it asks for. It is about
     /// the engine, not a project, so it takes no project and no revision.
@@ -546,6 +554,11 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         selected: Option<TakeId>,
     },
+    /// Every Job in the project's ledger, oldest first.
+    Jobs {
+        jobs: Vec<JobRecord>,
+        spend: Spend,
+    },
     /// The Run started; its events follow.
     RunStarted {
         run: RunId,
@@ -663,6 +676,13 @@ pub enum Event {
         endpoint: EndpointId,
         job: JobId,
     },
+    /// The ledger's record of a Job is new or changed, and `job` is how it
+    /// stands now. A Job that an earlier session left, and that belongs to no
+    /// Run any more, is heard of only here.
+    JobUpdated {
+        project: ProjectId,
+        job: Box<JobRecord>,
+    },
     /// A Node is `progress` of the way through, from 0 to 1. `phase` is what
     /// its Job is doing, if its Provider has said so. Some phases come before
     /// the Job is submitted.
@@ -748,6 +768,7 @@ impl Event {
             | Event::TakeSelected { project, .. }
             | Event::RunStarted { project, .. }
             | Event::JobSubmitted { project, .. }
+            | Event::JobUpdated { project, .. }
             | Event::NodeProgress { project, .. }
             | Event::Preview { project, .. }
             | Event::NodeFinished { project, .. }

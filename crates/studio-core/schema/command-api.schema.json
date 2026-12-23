@@ -1835,6 +1835,27 @@
           "type": "object"
         },
         {
+          "description": "The ledger's record of a Job is new or changed, and `job` is how it\nstands now. A Job that an earlier session left, and that belongs to no\nRun any more, is heard of only here.",
+          "properties": {
+            "event": {
+              "const": "job_updated",
+              "type": "string"
+            },
+            "job": {
+              "$ref": "#/$defs/JobRecord"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A Node is `progress` of the way through, from 0 to 1. `phase` is what\nits Job is doing, if its Provider has said so. Some phases come before\nthe Job is submitted.",
           "properties": {
             "event": {
@@ -2367,6 +2388,30 @@
       ],
       "type": "object"
     },
+    "JobFailure": {
+      "description": "Why a Job has no result.",
+      "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FailureKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What went wrong, for the engine to act on. `None` if no kind fits."
+        },
+        "reason": {
+          "description": "What the Provider said, for people to read. It never holds a key.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "type": "object"
+    },
     "JobId": {
       "description": "A Job's id, as the Provider that runs it assigned it.",
       "type": "string"
@@ -2407,6 +2452,172 @@
         {
           "const": "saving",
           "description": "Fetching or writing its outputs.",
+          "type": "string"
+        }
+      ]
+    },
+    "JobRecord": {
+      "description": "One Job of a project, as its ledger records it.",
+      "properties": {
+        "actual_cost_usd": {
+          "description": "What the Provider reported it cost, in US dollars. Without it the\nestimate stands.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "created_at": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it was recorded, just before its request was sent."
+        },
+        "dismissed": {
+          "description": "Whether the user dismissed it: an `unknown` Job that asks for no more\nattention.",
+          "type": "boolean"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/EndpointId",
+          "description": "The Endpoint Routing chose at compile."
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobFailure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it ended without a result or, for a `submitted` Job, why its\nProvider can't be asked about it for now: it waits, and carries on\nonce it can."
+        },
+        "est_cost_usd": {
+          "description": "What it was estimated to cost when it was submitted, in US dollars.",
+          "format": "float",
+          "type": "number"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When its last state was recorded."
+        },
+        "id": {
+          "$ref": "#/$defs/JobRecordId"
+        },
+        "job": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Provider's own id for the Job, once it has taken it."
+        },
+        "key": {
+          "$ref": "#/$defs/CacheKey",
+          "description": "What its outputs are cached under."
+        },
+        "node": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Node it was submitted for. A Job outside any Run has none."
+        },
+        "ran_on": {
+          "$ref": "#/$defs/EndpointId",
+          "description": "The Endpoint the Job really went to: `endpoint`, unless it fell back."
+        },
+        "shot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShotId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Shot whose Run submitted it, which may be deleted by now. A Job\noutside any Run has none."
+        },
+        "state": {
+          "$ref": "#/$defs/JobState"
+        },
+        "submitted_at": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the Provider's handle was stored."
+        }
+      },
+      "required": [
+        "id",
+        "key",
+        "endpoint",
+        "ran_on",
+        "state",
+        "est_cost_usd",
+        "created_at"
+      ],
+      "type": "object"
+    },
+    "JobRecordId": {
+      "description": "A Job's id in its project's ledger. The Job has it before any Provider\nknows of it, and it is never handed out again.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "JobState": {
+      "description": "Where a Job stands, as its ledger records it.",
+      "oneOf": [
+        {
+          "const": "submitting",
+          "description": "Written before the request is sent. After a restart it is `unknown`.",
+          "type": "string"
+        },
+        {
+          "const": "submitted",
+          "description": "The Provider has the Job, and its handle is stored. After a restart\nthe Job is picked up again.",
+          "type": "string"
+        },
+        {
+          "const": "succeeded",
+          "description": "Its outputs are ingested and cached.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The Provider or an executor said no.",
+          "type": "string"
+        },
+        {
+          "const": "cancelled",
+          "description": "It was stopped, and the Provider confirmed it.",
+          "type": "string"
+        },
+        {
+          "const": "expired",
+          "description": "It finished, but the Provider no longer has the output.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "It may have run and been billed, and nobody can tell. It stays so\nuntil the user runs it again or dismisses it.",
           "type": "string"
         }
       ]
@@ -3777,6 +3988,30 @@
           "type": "object"
         },
         {
+          "description": "Every Job in the project's ledger, oldest first.",
+          "properties": {
+            "jobs": {
+              "items": {
+                "$ref": "#/$defs/JobRecord"
+              },
+              "type": "array"
+            },
+            "reply": {
+              "const": "jobs",
+              "type": "string"
+            },
+            "spend": {
+              "$ref": "#/$defs/Spend"
+            }
+          },
+          "required": [
+            "reply",
+            "jobs",
+            "spend"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Run started; its events follow.",
           "properties": {
             "reply": {
@@ -4096,7 +4331,7 @@
           "type": "object"
         },
         {
-          "description": "Stops the project's writer once every earlier request is applied.",
+          "description": "Stops the project's writer once every earlier request is applied.\nIts Runs end as failed. Its cloud Jobs aren't cancelled: opening the\nproject again picks them up.",
           "properties": {
             "method": {
               "const": "close_project",
@@ -5246,6 +5481,31 @@
           "type": "object"
         },
         {
+          "description": "The project's Jobs, oldest first, with those of earlier sessions, and\nwhat they cost. Undo changes neither.",
+          "properties": {
+            "method": {
+              "const": "list_jobs",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Every registered Node type: its ports, its params with their\ndefaults, its cost class and the Capability it asks for. It is about\nthe engine, not a project, so it takes no project and no revision.",
           "properties": {
             "method": {
@@ -5971,6 +6231,26 @@
       ],
       "type": "object"
     },
+    "Spend": {
+      "description": "What a project has spent on Jobs, in US dollars.",
+      "properties": {
+        "actual_usd": {
+          "description": "What Providers reported that Jobs cost.",
+          "format": "float",
+          "type": "number"
+        },
+        "estimated_usd": {
+          "description": "The estimates of the other Jobs that were or may yet be billed: those\nin flight or `unknown`, and those whose Provider took them and\nreported no cost.",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "actual_usd",
+        "estimated_usd"
+      ],
+      "type": "object"
+    },
     "Storyboard": {
       "description": "A project's single planned sequence: its Scenes in order, each with its\nShots in order, and the unplaced Shots that belong to no Scene yet.",
       "properties": {
@@ -6079,6 +6359,12 @@
         "tracks"
       ],
       "type": "object"
+    },
+    "Timestamp": {
+      "description": "A moment, in milliseconds since the start of 1970 in UTC.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
     },
     "Track": {
       "description": "One lane of the Timeline.",
