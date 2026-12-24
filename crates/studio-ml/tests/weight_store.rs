@@ -493,6 +493,7 @@ fn what_is_no_weights_is_refused_whatever_the_manifest_says() {
         (WeightFormat::Safetensors, NAME),
         (WeightFormat::Gguf, "model.gguf"),
         (WeightFormat::Onnx, "model.onnx"),
+        (WeightFormat::Tokenizer, "tokenizer.json"),
     ];
     for (format, name) in formats {
         for (bytes, called) in &refused {
@@ -521,6 +522,7 @@ fn one_format_is_no_other_and_a_name_that_says_another_is_not_even_asked_for() {
         (WeightFormat::Safetensors, fixtures::safetensors(100)),
         (WeightFormat::Gguf, fixtures::gguf()),
         (WeightFormat::Onnx, fixtures::onnx()),
+        (WeightFormat::Tokenizer, br#"{"model":{"type":"BPE"}}"#.to_vec()),
     ];
     for (format, _) in &sound {
         for (actual, bytes) in &sound {
@@ -590,6 +592,21 @@ fn a_safetensors_file_accounts_for_all_of_its_bytes() {
         assert!(
             matches!(failed, WeightFailure::WrongFormat { .. }),
             "{header}: {failed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_tokenizer_is_one_json_object_with_a_model() {
+    for file in ["{}", r#"{"model":"BPE"}"#, r#"["model"]"#, r#"{"model":{}} and more"#, ""] {
+        let bytes = file.as_bytes().to_vec();
+        let place = Place::with("tokenizer.json", WeightFormat::Tokenizer, bytes);
+
+        let failed = failure(place.download());
+
+        assert!(
+            matches!(failed, WeightFailure::WrongFormat { .. }),
+            "{file}: {failed:?}"
         );
     }
 }

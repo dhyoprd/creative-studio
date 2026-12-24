@@ -52,7 +52,7 @@ pub struct ComputeDevice {
 impl ComputeDevice {
     /// Whether it is what `need` asks for. An amount of memory nobody could
     /// tell is not enough.
-    fn meets(&self, need: &DeviceNeed) -> bool {
+    pub fn meets(&self, need: &DeviceNeed) -> bool {
         let enough = need
             .vram_bytes
             .is_none_or(|need| self.vram_bytes.is_some_and(|has| has >= need));
@@ -60,10 +60,21 @@ impl ComputeDevice {
     }
 }
 
-/// The devices of the machine the engine runs on.
+/// A tier this machine can't run Models on.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct UnavailableTier {
+    pub tier: DeviceTier,
+    /// Why not, for people to read. It carries on "Metal isn't available: ".
+    pub reason: String,
+}
+
+/// The devices of the machine the engine runs on, looked for once when it
+/// starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine {
     pub devices: Vec<ComputeDevice>,
+    /// The tiers it has no device of.
+    pub unavailable: Vec<UnavailableTier>,
 }
 
 /// What every machine has: a CPU.
@@ -74,6 +85,7 @@ impl Default for Machine {
                 tier: DeviceTier::Cpu,
                 vram_bytes: None,
             }],
+            unavailable: Vec::new(),
         }
     }
 }
@@ -84,6 +96,12 @@ impl Machine {
     pub(crate) fn meets_any(&self, needs: &[DeviceNeed]) -> bool {
         let met = |need| self.devices.iter().any(|device| device.meets(need));
         needs.is_empty() || needs.iter().any(met)
+    }
+
+    /// Those of `needs`' tiers it doesn't have at all, with why.
+    pub(crate) fn lacks(&self, needs: &[DeviceNeed]) -> Vec<UnavailableTier> {
+        let needed = |lacks: &&UnavailableTier| needs.iter().any(|need| need.tier == lacks.tier);
+        self.unavailable.iter().filter(needed).cloned().collect()
     }
 }
 
