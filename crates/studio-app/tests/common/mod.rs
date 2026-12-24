@@ -28,6 +28,19 @@ use studio_core::{
 use studio_render::TextureRegistry;
 use tempfile::TempDir;
 
+/// The config every engine of a test in this process starts from. It asks no
+/// Provider for prices, and whatever it does ask for goes to this machine,
+/// where nobody answers unless the test says who.
+pub fn config(cache_dir: PathBuf) -> AppConfig {
+    let mut config = AppConfig::new(cache_dir);
+    config.providers.refresh_prices = false;
+    config.providers.loopback_port = Some(NOBODY);
+    config
+}
+
+/// A port that no server of a test is given, as they get free ones above 1023.
+pub const NOBODY: u16 = 1;
+
 pub struct TestRoot {
     pub engine: Engine,
     /// Where the engine's previews go, as the desktop's window draws them.
@@ -65,7 +78,7 @@ impl TestRoot {
     }
 
     fn composed(bundles: TempDir, cache: TempDir, configure: impl FnOnce(&mut AppConfig)) -> Self {
-        let mut config = AppConfig::new(cache.path().join("cache"));
+        let mut config = config(cache.path().join("cache"));
         configure(&mut config);
         let previews = Arc::new(TextureRegistry::new());
         let engine = studio_app::compose_with(&config, previews.clone()).expect("compose");
@@ -82,7 +95,7 @@ impl TestRoot {
     pub fn with_services(adjust: impl FnOnce(&mut Services)) -> Self {
         let bundles = tempfile::tempdir().expect("temporary bundle directory");
         let cache = tempfile::tempdir().expect("temporary cache directory");
-        let config = AppConfig::new(cache.path().join("cache"));
+        let config = config(cache.path().join("cache"));
         let previews = Arc::new(TextureRegistry::new());
         let mut services =
             studio_app::build_services_with(&config, previews.clone()).expect("services");

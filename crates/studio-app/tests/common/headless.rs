@@ -45,6 +45,9 @@ impl Headless {
         }
         process
             .arg("--headless")
+            // As `common::config` has it.
+            .arg("--no-price-refresh")
+            .args(["--test-loopback-port", &super::NOBODY.to_string()])
             .args(["--port", "0"])
             .arg("--token-file")
             .arg(dir.path().join("engine.token"))

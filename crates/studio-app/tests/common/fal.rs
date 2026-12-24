@@ -17,6 +17,8 @@ use super::secrecy::KEY;
 
 /// Its text-to-image Endpoint.
 pub const ENDPOINT: &str = "fal-ai/z-image/turbo";
+/// Its other text-to-image Endpoint, which is better and dearer.
+pub const BETTER_ENDPOINT: &str = "fal-ai/bytedance/seedream/v4.5/text-to-image";
 /// Its text-to-video Endpoint that costs the least.
 pub const VIDEO_ENDPOINT: &str = "xai/grok-imagine-video/v1.5/lite/text-to-video";
 /// Its image-to-video Endpoint.
