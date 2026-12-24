@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -13,15 +14,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use common::TestRoot;
+use common::local::depth_fixture;
 use common::ui::UiHarness;
 use common::weights::{damage, host, id, lease, manifest, store_in};
 use eframe::egui::{Key, OutputCommand, Role};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::{Command, Reply};
-use studio_core::{Error, ModelState, ModelStatus, WeightFailure};
+use studio_core::{
+    Error, ModelState, ModelStatus, NodeTypeId, ParamValue, PortRef, ProjectId, RunAcceptance,
+    RunId, RunNeed, ShotId, WeightFailure, WeightStore,
+};
 use studio_ml::loopback::{Fault, Loopback};
 use studio_ml::weights::Disk;
-use studio_ml::weights::fixtures::{OPEN, RESTRICTED};
+use studio_ml::weights::fixtures::{DEPTH, OPEN, RESTRICTED};
 
 /// Long enough for whatever a test does meanwhile.
 const LONG: Duration = Duration::from_secs(60);
@@ -388,7 +393,6 @@ fn a_download_of_another_program_is_shown_and_left_alone() {
     host.script("", [Fault::Pause(100_000, Duration::from_secs(5))]);
     let other = store_in(ui.root.dir(), &host);
     let pull = std::thread::spawn(move || {
-        use studio_core::WeightStore;
         let mut watch = |_| std::ops::ControlFlow::Continue(());
         other.download(&manifest(OPEN), &mut watch)
     });
@@ -451,4 +455,147 @@ fn the_keyboard_alone_downloads_cancels_and_deletes_a_model() {
     wait(&mut ui, "it gone", |ui| ui.has(&download));
     assert_eq!(status(&ui, OPEN).disk_use, 0);
     assert!(focused(&ui, &download));
+}
+
+// ---- the page beside a Run ----
+
+/// A Shot with a depth map of an image, made by the Model of the fixture
+/// weights.
+fn depth_shot(ui: &UiHarness) -> (ProjectId, ShotId) {
+    let root = &ui.root;
+    let (project, ..) = root.create("Pilot", "");
+    let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+    let asset = root.import(project, depth_fixture("image.png"));
+    let add = |node_type: &str, params: BTreeMap<String, ParamValue>| {
+        let added = root.send(Command::AddNode {
+            project,
+            shot,
+            node_type: NodeTypeId::new(node_type),
+            params,
+        });
+        match added {
+            Ok(Reply::NodeAdded { node, .. }) => node,
+            other => panic!("expected NodeAdded, got {other:?}"),
+        }
+    };
+    let asset = [("asset".to_owned(), ParamValue::Asset(asset))];
+    let image = add("asset_source", asset.into());
+    let depth = add("depth_map", BTreeMap::new());
+    for command in [
+        Command::Connect {
+            project,
+            shot,
+            from: PortRef::new(image, "media"),
+            to: PortRef::new(depth, "image"),
+        },
+        Command::SetOutputNode {
+            project,
+            shot,
+            node: depth,
+            output: true,
+        },
+        Command::PinEndpoint {
+            project,
+            shot,
+            node: depth,
+            endpoint: Some(id(DEPTH)),
+        },
+    ] {
+        root.send(command).unwrap();
+    }
+    (project, shot)
+}
+
+/// Runs `shot` with `items` agreed to.
+fn run(
+    ui: &UiHarness,
+    (project, shot): (ProjectId, ShotId),
+    items: Vec<RunNeed>,
+) -> Result<RunId, Error> {
+    let started = ui.root.send(Command::Run {
+        project,
+        shot,
+        targets: None,
+        acceptance: Some(RunAcceptance {
+            items,
+            ..RunAcceptance::default()
+        }),
+    });
+    started.map(|reply| match reply {
+        Reply::RunStarted { run } => run,
+        other => panic!("expected RunStarted, got {other:?}"),
+    })
+}
+
+/// What a Run needs that asks for nothing but the download of [`DEPTH`].
+fn asks_to_download(refused: Result<RunId, Error>) -> Vec<RunNeed> {
+    let manifest = manifest(DEPTH);
+    let size = manifest.size();
+    let Err(Error::AcceptanceRequired { needs, .. }) = refused else {
+        panic!("it asks first, but: {refused:?}");
+    };
+    assert_eq!(needs, [RunNeed::Download { manifest, size }]);
+    needs
+}
+
+#[test]
+fn a_runs_own_download_is_shown_and_deleting_it_makes_the_next_run_ask() {
+    let host = host();
+    host.script("", [Fault::Pause(10_000, LONG)]);
+    let mut ui = models(&host);
+    let shot = depth_shot(&ui);
+    let needs = asks_to_download(run(&ui, shot, vec![]));
+
+    let begun = run(&ui, shot, needs).unwrap();
+    wait(&mut ui, "the Run's download", |ui| {
+        ui.mentions("Downloading: 10 kB of")
+    });
+    click(&mut ui, &format!("Cancel the download of {DEPTH}"));
+    wait(&mut ui, "the refusal", |ui| {
+        ui.mentions("a Run or another program is downloading it")
+    });
+    let cancel = Command::CancelRun {
+        project: shot.0,
+        run: begun,
+    };
+    ui.root.send(cancel).unwrap();
+    wait(&mut ui, "the end of it", |ui| {
+        ui.mentions("Partly downloaded: 10 kB")
+    });
+    assert!(!ui.mentions("Not cancelled"));
+
+    click(&mut ui, &format!("Delete {DEPTH}"));
+    click(&mut ui, &format!("Delete {DEPTH} for good"));
+    wait(&mut ui, "it gone", |ui| {
+        ui.has(&format!("Download {DEPTH}"))
+    });
+    asks_to_download(run(&ui, shot, vec![]));
+
+    // What the page downloaded, a Run has no need to.
+    download(&mut ui, DEPTH);
+    run(&ui, shot, vec![]).unwrap();
+}
+
+#[test]
+fn the_page_and_a_run_ask_for_the_same_licences() {
+    let host = host();
+    let mut ui = models(&host);
+    let store = store_in(ui.root.dir(), &host);
+    let gap = || store.consent_gap(&manifest(RESTRICTED));
+    assert_eq!(gap().licences, status(&ui, RESTRICTED).licences_to_accept);
+    assert_eq!(gap().licences.len(), 1);
+
+    click(&mut ui, &format!("Download {RESTRICTED}"));
+    click(&mut ui, &format!("Accept and download {RESTRICTED}"));
+    wait_until_downloaded(&mut ui, RESTRICTED);
+    assert_eq!(gap().licences, []);
+    click(&mut ui, &format!("Delete {RESTRICTED}"));
+    click(&mut ui, &format!("Delete {RESTRICTED} for good"));
+    wait(&mut ui, "it gone", |ui| {
+        ui.has(&format!("Download {RESTRICTED}"))
+    });
+
+    assert!(gap().download, "a Run asks before it downloads it again");
+    assert_eq!(gap().licences, [], "but not for the licence again");
+    assert_eq!(status(&ui, RESTRICTED).licences_to_accept, []);
 }

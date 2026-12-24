@@ -9,7 +9,9 @@ mod common;
 use std::path::Path;
 
 use common::TestRoot;
+use common::fal::ENDPOINT as FAL_STILLS;
 use common::headless::Headless;
+use common::secrecy::{KEY, set};
 use common::shot::{Shot, submitted, yielded};
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Event, Mutation, Reply, Request};
@@ -24,6 +26,8 @@ use studio_ml::test_provider;
 /// and redone, and a compile refused by it says which rule refused what.
 fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: &Path) {
     let send = |studio: &mut dyn Studio, command| studio.request(Request::new(command));
+    // Without it fal is ruled out, whatever the policy.
+    send(studio, set("fal", KEY)).unwrap();
     let created = send(
         studio,
         Command::CreateProject {
@@ -58,8 +62,10 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
             Ok(Reply::Endpoints {
                 endpoints,
                 rejected: Some(rejected),
+                weights,
             }) => {
-                assert_eq!(endpoints.len(), 1, "a rejected one is listed too");
+                assert_eq!(weights, [], "neither runs on weights");
+                assert_eq!(endpoints.len(), 2, "a rejected one is listed too");
                 rejected
             }
             other => panic!("expected Endpoints of a project, got {other:?}"),
@@ -137,6 +143,13 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
             cap: "0.005".parse().unwrap(),
         },
     };
+    let in_the_cloud = Rejection {
+        endpoint: EndpointId(FAL_STILLS.to_owned()),
+        reason: RejectionReason::OutOfReach {
+            reach: Reach::Offline,
+        },
+    };
+    let ruled_out = [in_the_cloud, over_cap];
     assert_eq!(
         refused,
         Error::GraphInvalid {
@@ -144,11 +157,11 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
             errors: vec![CompileError::NoEligibleEndpoint {
                 node: still,
                 capability: Capability::TextToImage,
-                rejected: vec![over_cap.clone()],
+                rejected: ruled_out.to_vec(),
             }],
         }
     );
-    assert_eq!(rejected(studio), [over_cap]);
+    assert_eq!(rejected(studio), ruled_out);
 
     // The wire, two Nodes, the Shot, then the policy.
     for _ in 0..5 {
@@ -241,6 +254,7 @@ fn a_preset_changes_the_choice_and_leaves_the_takes_and_undo_restores_it() {
 #[test]
 fn stills_and_animations_are_routed_by_the_policy_too() {
     let root = TestRoot::with_config(|config| config.providers.test_provider.metered = true);
+    root.send(set("fal", KEY)).unwrap();
     let (project, _, _) = root.create("Pilot", "");
     let shot = root.create_shot(project, None, "Lighthouse").unwrap();
     let resolution = |short_side| Resolution::new(short_side).unwrap();
@@ -286,7 +300,11 @@ fn stills_and_animations_are_routed_by_the_policy_too() {
 
     let quality = favouring(RoutingPreset::Quality);
     assert_eq!(routed(quality.clone()), unfiltered(metered));
-    assert_eq!(routed(favouring(RoutingPreset::Economy)), unfiltered(plain));
+    // Of the stills, fal's is the cheapest by far.
+    assert_eq!(
+        routed(favouring(RoutingPreset::Economy)),
+        unfiltered([FAL_STILLS, plain[1]])
+    );
 
     let cap: Usd = "0.10".parse().unwrap();
     let over = |id, estimate: &str| {

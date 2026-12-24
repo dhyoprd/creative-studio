@@ -103,6 +103,8 @@ pub struct Refusal {
     pub status: u16,
     /// How long the Provider asks to wait, if it says so in seconds.
     pub retry_after: Option<Duration>,
+    /// As they came: they aren't searched for the key, so don't quote them.
+    pub headers: HeaderMap,
     /// What the Provider says about it, without the key it was sent. It may
     /// be cut short.
     pub body: String,
@@ -532,10 +534,12 @@ async fn refused(call: &Call, host: String, mut response: Response) -> HttpError
         }
     }
     let body = call.without_key(String::from_utf8_lossy(&body).into_owned());
+    let headers = response.headers().clone();
     HttpError::Refused(Refusal {
         host,
         status: response.status().as_u16(),
         retry_after,
+        headers,
         body,
     })
 }

@@ -14,6 +14,7 @@ use crate::blobs::BlobStore;
 use crate::cache::NodeCache;
 use crate::error::Error;
 use crate::exec::{ExecError, MediaRef, Value, Values};
+use crate::fallback::{JobError, NodeOutputs};
 use crate::job_cancel::{CLOSING_PATIENCE, Cancelling};
 use crate::jobs::{
     FailureKind, JobFailure, JobHandle, JobInput, JobOutput, JobPhase, JobStatus, JobWorkspace,
@@ -23,12 +24,15 @@ use crate::ledger::{JobChange, JobEnd, JobRecordId};
 use crate::live_jobs::{LiveJob, LiveJobs};
 use crate::media::{Frame, MediaReader, MediaWriter};
 use crate::model::ProjectId;
+use crate::models::WeightNews;
 use crate::money::Usd;
 use crate::node_types::{CostClass, PortDecl};
 use crate::preview::{FrameStreamId, PreviewSink};
+use crate::providers::EndpointId;
 use crate::providers::{Provider, ProviderError};
 use crate::storyboard::ShotId;
 use crate::writer::WriterClient;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How long to wait between polls of a running Job at first. The wait doubles
 /// while the Job reports no new progress, up to the longest.
@@ -100,6 +104,7 @@ pub(crate) struct Desk {
     pub(crate) media_reader: Arc<dyn MediaReader>,
     pub(crate) media_writer: Arc<dyn MediaWriter>,
     pub(crate) previews: Arc<dyn PreviewSink>,
+    pub(crate) weights: WeightNews,
 }
 
 /// A Job's own folder, deleted with this, and what its Provider gets.
@@ -109,17 +114,23 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
-    /// A new folder in `blobs` for `live`, which works from `inputs`.
+    /// A new folder in `blobs` for `live`, which works from `inputs`. Its
+    /// `endpoint` is given when it is submitted: a Job picked up again runs
+    /// elsewhere, and downloads no weights.
     pub(crate) fn new(
         desk: &Desk,
         blobs: &BlobStore,
         live: &Arc<LiveJob>,
+        endpoint: Option<EndpointId>,
         inputs: Vec<JobInput>,
     ) -> std::io::Result<Workspace> {
         let dir = blobs.workspace()?;
         let reports = Arc::new(Reports {
             job: Arc::downgrade(live),
             previews: desk.previews.clone(),
+            endpoint,
+            weights: desk.weights.clone(),
+            downloading: AtomicBool::new(false),
         });
         let given = JobWorkspace {
             dir: dir.path().to_owned(),
@@ -140,10 +151,34 @@ impl Workspace {
 struct Reports {
     job: Weak<LiveJob>,
     previews: Arc<dyn PreviewSink>,
+    endpoint: Option<EndpointId>,
+    weights: WeightNews,
+    /// Whether the Job is downloading weights.
+    downloading: AtomicBool,
+}
+
+impl Reports {
+    fn downloads(&self, now: bool) {
+        let before = self.downloading.swap(now, Ordering::SeqCst);
+        if let Some(endpoint) = &self.endpoint
+            && before
+            && !now
+        {
+            self.weights.download_over(endpoint);
+        }
+    }
+}
+
+impl Drop for Reports {
+    /// The Job may have stopped in the middle of a download.
+    fn drop(&mut self) {
+        self.downloads(false);
+    }
 }
 
 impl PhaseSink for Reports {
     fn enter(&self, phase: JobPhase) {
+        self.downloads(phase == JobPhase::DownloadingWeights);
         if let Some(job) = self.job.upgrade() {
             job.phase(phase);
         }
@@ -238,7 +273,7 @@ impl Watch {
                     let live = live.clone();
                     blocking(move || entry.write_for(&live, JobChange::Ended(end))).await;
                 }
-                Err(ExecError::failed(reason))
+                Err(ExecError::failed(reason).into())
             }
         };
         if live.is_left() {
@@ -253,14 +288,14 @@ impl Watch {
         jobs.end(&live, result);
     }
 
-    async fn run(mut self) -> Result<Values, ExecError> {
+    async fn run(mut self) -> Result<Values, JobError> {
         let live = self.live.clone();
         let mut wait = FIRST_POLL_WAIT;
         let mut trouble_wait = FIRST_TROUBLE_WAIT;
         loop {
             let polled = tokio::select! {
                 biased;
-                () = live.left() => return Err(self.leave().await),
+                () = live.left() => return Err(self.leave().await.into()),
                 polled = self.poll() => polled,
             };
             let (trouble, hopeless) = match polled {
@@ -291,11 +326,17 @@ impl Watch {
                     Kept::Refused(reason) => {
                         let end = JobEnd::Failed(JobFailure::other(reason.clone()));
                         self.write(JobChange::Ended(end)).await;
-                        return Err(ExecError::failed(reason));
+                        return Err(ExecError::failed(reason).into());
                     }
                     Kept::NotYet(reason) => (JobFailure::other(reason), true),
                 },
                 Polled::Ended(end, error) => {
+                    let (on, billed) = (&live.order.endpoint, live.billed());
+                    let error = match &end {
+                        // It certainly is over: its Provider says so.
+                        JobEnd::Failed(why) => JobError::ended(error, why, on, self.local, billed),
+                        _ => error.into(),
+                    };
                     self.write(JobChange::Ended(end)).await;
                     return Err(error);
                 }
@@ -323,7 +364,7 @@ impl Watch {
 
     async fn poll(&mut self) -> Polled {
         if self.workspace.is_none() {
-            match Workspace::new(&self.desk, &self.home.blobs, &self.live, Vec::new()) {
+            match Workspace::new(&self.desk, &self.home.blobs, &self.live, None, Vec::new()) {
                 Ok(workspace) => self.workspace = Some(workspace),
                 Err(error) => {
                     let reason = format!("cannot make the Job a workspace: {error}");
@@ -376,6 +417,7 @@ impl Watch {
     /// Ingests and caches what the Job made.
     async fn keep(&self, outputs: Vec<JobOutput>) -> Kept {
         let (home, ports, key) = (self.home.clone(), self.ports.clone(), self.live.key);
+        let fallbacks = self.live.order.fallbacks.clone();
         let reader = self.desk.media_reader.clone();
         let workspace = self.workspace.as_ref().expect("it was polled with one");
         let dir = workspace.given.dir.clone();
@@ -384,14 +426,15 @@ impl Watch {
                 Ok(values) => values,
                 Err(kept) => return kept,
             };
+            let outputs = NodeOutputs { values, fallbacks };
             let cached = home.project.is_none_or(|project| {
                 // What a Job makes is expensive, whatever its Node's type.
-                project.cache.put(key, CostClass::Expensive, &values)
+                project.cache.put(key, CostClass::Expensive, &outputs)
             });
             if cached {
-                Kept::OnDisk(values)
+                Kept::OnDisk(outputs.values)
             } else {
-                Kept::InMemory(values)
+                Kept::InMemory(outputs.values)
             }
         });
         let stopped = || Kept::Refused("ingesting the Job's output stopped".to_owned());

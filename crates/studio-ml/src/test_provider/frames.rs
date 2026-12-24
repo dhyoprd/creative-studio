@@ -105,6 +105,11 @@ impl Frames {
                 let time = (*duration, rate_of(*rate));
                 (frame_size, seed, time, Some(input))
             }
+            JobRequest::DepthEstimation { .. } => {
+                return Err(ProviderError::Unsupported {
+                    reason: "the test Provider makes no depth maps".to_owned(),
+                });
+            }
         };
         let unsupported = |reason: String| ProviderError::Unsupported { reason };
         let (width, height) = (frame_size.width(), frame_size.height());
@@ -420,6 +425,7 @@ fn content_hash(request: &JobRequest) -> u64 {
             eat(first_image.blob.to_hex().as_bytes());
             (prompt, Some((duration, rate)), frame_size, resolution, seed)
         }
+        JobRequest::DepthEstimation { .. } => unreachable!("Frames::new refuses it"),
     };
     eat(&(prompt.len() as u64).to_le_bytes());
     eat(prompt.as_bytes());

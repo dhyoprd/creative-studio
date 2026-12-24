@@ -18,7 +18,7 @@ use aws_lc_rs::digest;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use studio_core::{
-    CancelSignal, EndpointId, Licence, ModelId, ModelState, OutputRights, WeightError,
+    CancelSignal, ConsentGap, EndpointId, Licence, ModelId, ModelState, OutputRights, WeightError,
     WeightFailure, WeightFile, WeightFormat, WeightHash, WeightManifest, WeightProgress,
     WeightStore,
 };
@@ -109,6 +109,7 @@ impl Place {
         let config = StoreConfig {
             dir: self.dir.path().join("models"),
             licences_file: self.dir.path().join("licences.json"),
+            jobs_download: true,
         };
         let providers = ProvidersConfig {
             loopback_port: Some(self.host.port()),
@@ -204,12 +205,13 @@ fn the_fixtures_are_downloaded_once_and_kept_read_only_under_their_hash() {
     let config = StoreConfig {
         dir: dir.path().join("models"),
         licences_file: dir.path().join("licences.json"),
+        jobs_download: true,
     };
     let providers = ProvidersConfig {
         loopback_port: Some(host.port()),
         ..ProvidersConfig::default()
     };
-    let store = Store::new(config, studio_ml::weights::catalog(), &providers);
+    let store = Store::new(config, fixtures::manifests(), &providers);
 
     for manifest in store.manifests() {
         assert!(manifest.endpoint.0.starts_with("test/"));
@@ -229,7 +231,7 @@ fn the_fixtures_are_downloaded_once_and_kept_read_only_under_their_hash() {
         }
     }
     let requests = host.requests();
-    assert_eq!(requests.len(), 3, "one for each file");
+    assert_eq!(requests.len(), 4, "one for each file");
     assert!(
         requests
             .iter()
@@ -1313,4 +1315,82 @@ fn a_redirect_to_another_host_is_followed_over_https_and_its_url_never_told() {
     );
     assert!(said.contains("cdn.example"), "{said}");
     assert!(!said.contains(SIGNATURE), "{said}");
+}
+
+#[test]
+fn a_job_may_download_only_the_very_files_the_user_agreed_to_until_they_are_deleted() {
+    let place = Place::sound();
+    let store = place.store();
+    let manifest = place.manifest();
+    let asks = |manifest: &WeightManifest| place.store().consent_gap(manifest).download;
+    assert!(asks(manifest));
+    assert!(!place.dir.path().join("licences.json").exists());
+
+    store.agree_to_download(manifest).unwrap();
+
+    assert!(!asks(manifest), "every engine of this user knows");
+    let changed = |change: fn(&mut WeightFile)| {
+        let mut other = manifest.clone();
+        change(&mut other.files[0]);
+        other
+    };
+    assert!(asks(
+        &changed(|file| file.sha256 = WeightHash::new([7; 32]))
+    ));
+    assert!(asks(&changed(|file| file.licence.id = "other".to_owned())));
+    assert!(asks(&changed(
+        |file| file.output_rights = OutputRights::NonCommercial
+    )));
+    assert!(!asks(&changed(|file| file.name = "renamed".to_owned())));
+
+    store.download(manifest, &mut on).unwrap();
+    assert!(store.is_downloaded(manifest));
+    assert!(!asks(manifest), "a damaged file may be fetched again");
+    store.delete(manifest).unwrap();
+    assert!(!place.store().is_downloaded(manifest));
+    assert!(asks(manifest), "the user is rid of it");
+}
+
+#[test]
+fn agreeing_to_a_download_accepts_no_licence_and_neither_is_forgotten_for_the_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let licences_file = dir.path().join("licences.json");
+    let store = Store::new(
+        StoreConfig {
+            dir: dir.path().join("models"),
+            licences_file: licences_file.clone(),
+            jobs_download: true,
+        },
+        fixtures::manifests(),
+        &ProvidersConfig::default(),
+    );
+    let mut manifests = store.manifests().iter();
+    let manifest = manifests
+        .find(|manifest| manifest.endpoint.0 == fixtures::RESTRICTED)
+        .unwrap();
+    let licence = manifest.files[0].licence.clone();
+    let gap = |download, licences: &[Licence]| ConsentGap {
+        download,
+        licences: licences.to_vec(),
+    };
+    let both = gap(true, std::slice::from_ref(&licence));
+    assert_eq!(store.consent_gap(manifest), both);
+
+    store.accept_licences(manifest).unwrap();
+    assert_eq!(store.consent_gap(manifest), gap(true, &[]));
+
+    // As it was written before downloads were agreed to.
+    let text = std::fs::read_to_string(&licences_file).unwrap();
+    let mut record: serde_json::Value = serde_json::from_str(&text).unwrap();
+    record.as_object_mut().unwrap().remove("downloads");
+    std::fs::write(&licences_file, record.to_string()).unwrap();
+    assert_eq!(store.consent_gap(manifest), gap(true, &[]));
+
+    store.agree_to_download(manifest).unwrap();
+    assert!(store.consent_gap(manifest).is_closed());
+    store.delete(manifest).unwrap();
+    assert_eq!(store.consent_gap(manifest), gap(true, &[]));
+
+    std::fs::write(&licences_file, "?").unwrap();
+    assert_eq!(store.consent_gap(manifest), both, "nothing is assumed");
 }

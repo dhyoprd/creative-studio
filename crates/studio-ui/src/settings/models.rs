@@ -19,7 +19,7 @@ use egui::{CollapsingHeader, Id, ProgressBar, Response, RichText, Ui};
 use studio_core::api::{Command, EngineEvent, Reply};
 use studio_core::{
     EndpointId, Error, Licence, ModelId, ModelState, ModelStatus, OutputRights, WeightFailure,
-    WeightManifest,
+    WeightManifest, size_in_words as size,
 };
 
 use super::Send;
@@ -801,21 +801,6 @@ fn files(ui: &mut Ui, manifest: &WeightManifest) {
     shown.header_response.accessible_name(name);
 }
 
-/// `bytes` as people read it, in powers of ten as disks are sold.
-fn size(bytes: u64) -> String {
-    let mut rest = bytes as f64;
-    for unit in ["B", "kB", "MB"] {
-        if rest < 999.5 {
-            return match unit {
-                "B" => format!("{bytes} B"),
-                _ => format!("{rest:.0} {unit}"),
-            };
-        }
-        rest /= 1000.0;
-    }
-    format!("{rest:.1} GB")
-}
-
 /// How fast a download has been these last seconds.
 #[derive(Default)]
 struct Speed {
@@ -1127,18 +1112,5 @@ mod tests {
 
         speed.note(0, at(35_000));
         assert_eq!(speed.per_second(), None, "it began again");
-    }
-
-    #[test]
-    fn sizes_are_short() {
-        for (bytes, text) in [
-            (0, "0 B"),
-            (999, "999 B"),
-            (300_070, "300 kB"),
-            (999_999, "1 MB"),
-            (12_345_678_901, "12.3 GB"),
-        ] {
-            assert_eq!(size(bytes), text);
-        }
     }
 }

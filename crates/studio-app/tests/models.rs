@@ -18,6 +18,7 @@ use common::weights::{damage, host, id, lease, manifest};
 use studio_core::api::{Command, EngineEvent, Reply, Request};
 use studio_core::{Error, ModelState, ModelStatus, WeightFailure};
 use studio_ml::loopback::{Fault, Loopback};
+use studio_ml::weights::catalog;
 use studio_ml::weights::fixtures::{self, OPEN, RESTRICTED};
 
 fn download(endpoint: &str, accept_licences: bool) -> Command {
@@ -62,7 +63,8 @@ fn listed(studio: &mut dyn Studio, endpoint: &str) -> ModelStatus {
         Ok(Reply::Models { models }) => models,
         other => panic!("expected Models, got {other:?}"),
     };
-    assert_eq!(models.len(), 2);
+    // The fixtures and the Models users get.
+    assert_eq!(models.len(), catalog().len());
     let mut models = models.into_iter();
     models
         .find(|status| status.manifest.endpoint == id(endpoint))

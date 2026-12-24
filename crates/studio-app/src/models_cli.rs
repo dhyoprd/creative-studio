@@ -12,7 +12,7 @@ use std::process::ExitCode;
 
 use studio_core::{
     EndpointId, ModelState, ModelStatus, WeightError, WeightFailure, WeightManifest,
-    WeightProgress, WeightStore, WeightWatch,
+    WeightProgress, WeightStore, WeightWatch, size_in_words,
 };
 use studio_ml::ProvidersConfig;
 use studio_ml::weights::{Store, StoreConfig, catalog};
@@ -152,6 +152,7 @@ fn parse(
         let nowhere = StoreConfig {
             dir: PathBuf::new(),
             licences_file: PathBuf::new(),
+            jobs_download: false,
         };
         return Ok((action, nowhere, providers));
     }
@@ -199,8 +200,8 @@ fn list(store: &Store) -> Result<(), Failure> {
         rows.push([
             manifest.endpoint.to_string(),
             state(&status),
-            size(manifest.size()),
-            size(status.disk_use),
+            size_in_words(manifest.size()),
+            size_in_words(status.disk_use),
             licences(&status),
         ]);
         unreadable = unreadable.or(status.last_failure);
@@ -300,7 +301,10 @@ fn remove(store: &Store, manifest: &WeightManifest) -> Result<(), Failure> {
     say(&match (before, freed) {
         (0, _) => format!("{endpoint} was not downloaded"),
         (_, 0) => format!("{endpoint} shares its files with other Models, so they stay"),
-        _ => format!("{endpoint} is deleted, which frees {}", size(freed)),
+        _ => format!(
+            "{endpoint} is deleted, which frees {}",
+            size_in_words(freed)
+        ),
     });
     Ok(())
 }
@@ -339,10 +343,10 @@ impl<W: Write> Meter<W> {
     fn show(&mut self, WeightProgress { done, total }: WeightProgress) {
         let percent = percent(done, total);
         let line = if self.terminal {
-            let (done, total) = (size(done), size(total));
+            let (done, total) = (size_in_words(done), size_in_words(total));
             format!("{}: {percent} %, {done} of {total}", self.what)
         } else {
-            let (tenth, total) = (percent / 10 * 10, size(total));
+            let (tenth, total) = (percent / 10 * 10, size_in_words(total));
             format!("{}: {tenth} % of {total}", self.what)
         };
         if self.shown.as_ref() == Some(&line) {
@@ -397,21 +401,6 @@ fn percent(done: u64, total: u64) -> u64 {
         0 => 100,
         _ => (u128::from(done) * 100 / u128::from(total)) as u64,
     }
-}
-
-/// `bytes` as people read it, in powers of ten as disks are sold.
-fn size(bytes: u64) -> String {
-    let mut rest = bytes as f64;
-    for unit in ["B", "kB", "MB"] {
-        if rest < 999.5 {
-            return match unit {
-                "B" => format!("{bytes} B"),
-                _ => format!("{rest:.0} {unit}"),
-            };
-        }
-        rest /= 1000.0;
-    }
-    format!("{rest:.1} GB")
 }
 
 /// Prints to stdout. Unlike `println!` it doesn't panic if that is closed.
@@ -516,18 +505,5 @@ mod tests {
              downloading a/b: 10 % of 2.0 GB\n\
              downloading a/b: 100 % of 2.0 GB\n"
         );
-    }
-
-    #[test]
-    fn sizes_are_short() {
-        for (bytes, text) in [
-            (0, "0 B"),
-            (999, "999 B"),
-            (300_070, "300 kB"),
-            (999_999, "1 MB"),
-            (12_345_678_901, "12.3 GB"),
-        ] {
-            assert_eq!(size(bytes), text);
-        }
     }
 }

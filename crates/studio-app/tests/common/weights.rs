@@ -27,6 +27,7 @@ pub fn store_in(dir: &Path, host: &Loopback) -> Store {
     let config = StoreConfig {
         dir: dir.join("models"),
         licences_file: dir.join("accepted-licences.json"),
+        jobs_download: false,
     };
     let providers = ProvidersConfig {
         loopback_port: Some(host.port()),
