@@ -99,7 +99,7 @@ impl Links {
                 None => entries.remove(&id),
             };
             if let Some(file) = &kept.file {
-                let _ = write(file, &entries);
+                let _ = write(file, &*entries);
             }
         })
         .await;
@@ -121,7 +121,7 @@ impl Kept {
 
 /// Replaces `file` whole. A temporary file is its user's alone, and stays so
 /// under its new name.
-fn write(file: &Path, entries: &Entries) -> std::io::Result<()> {
+pub(super) fn write(file: &Path, entries: &impl Serialize) -> std::io::Result<()> {
     let folder = file.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(folder)?;
     let mut new = NamedTempFile::new_in(folder)?;
@@ -131,7 +131,9 @@ fn write(file: &Path, entries: &Entries) -> std::io::Result<()> {
     Ok(())
 }
 
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(super) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
     tokio::task::spawn_blocking(work).await.ok()
 }
 

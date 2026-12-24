@@ -15,7 +15,7 @@ use std::time::Duration;
 use common::TestRoot;
 use common::ui::UiHarness;
 use common::weights::{damage, depth_shot, host, id, lease, manifest, store_in};
-use eframe::egui::{Key, OutputCommand, Role};
+use eframe::egui::{self, Key, OutputCommand, Role};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::{Command, Reply};
 use studio_core::{
@@ -562,4 +562,22 @@ fn the_page_and_a_run_ask_for_the_same_licences() {
     assert!(gap().download, "a Run asks before it downloads it again");
     assert_eq!(gap().licences, [], "but not for the licence again");
     assert_eq!(status(&ui, RESTRICTED).licences_to_accept, []);
+}
+
+/// On either page, onwards and back.
+#[test]
+fn the_keyboard_brings_what_it_reaches_into_sight() {
+    let mut ui = models(&host());
+    ui.harness.set_size(egui::vec2(1280.0, 200.0));
+    // The window moves with it.
+    ui.settle();
+    for (page, last) in [
+        ("Models", format!("Download {DEPTH}")),
+        ("Providers", "New ElevenLabs key".to_owned()),
+    ] {
+        ui.click(page);
+        ui.wait_until("the page", |ui| ui.has(&last));
+        assert!(ui.rect(&last).bottom() > 200.0, "{page} fits");
+        ui.assert_keyboard_stays_in_sight(40, &last);
+    }
 }

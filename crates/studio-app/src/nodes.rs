@@ -70,6 +70,7 @@ pub fn node_types() -> NodeRegistry {
         ),
         (pose(), Arc::new(JobNode::new(pose_request, &["poses"]))),
     ];
+    types.extend(studio_audio::node_types());
     if studio_ml::HAS_TEST_PROVIDER {
         types.push((test_tint(), Arc::new(TestTint)));
     }

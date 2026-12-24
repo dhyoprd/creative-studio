@@ -1,11 +1,16 @@
 //! ElevenLabs, a cloud Provider (ADR-0004).
 
+mod sound_effects;
+
 use serde::Deserialize;
+use serde_json::Value;
 use studio_core::KeyCheck;
 
 use crate::ELEVENLABS;
 use crate::http::{KeyHeader, Refusal};
 use crate::key_check::KeyQuestion;
+
+pub(crate) use sound_effects::ElevenLabs;
 
 /// How ElevenLabs takes a key.
 /// <https://elevenlabs.io/docs/api-reference/authentication>
@@ -38,6 +43,35 @@ struct Detail {
     r#type: Option<String>,
     code: Option<String>,
     status: Option<String>,
+    /// For people.
+    message: Option<String>,
+}
+
+impl Detail {
+    /// What the body of `refusal` says, in any of the forms ElevenLabs
+    /// documents: `detail` is an object, or the list of what is wrong with a
+    /// request.
+    fn of(refusal: &Refusal) -> Detail {
+        #[derive(Deserialize)]
+        struct Body {
+            detail: Value,
+        }
+        let detail = serde_json::from_str::<Body>(&refusal.body).map(|body| body.detail);
+        match detail.unwrap_or_default() {
+            Value::Array(errors) => {
+                let wrong: Vec<_> = errors.iter().filter_map(|e| e["msg"].as_str()).collect();
+                Detail {
+                    message: (!wrong.is_empty()).then(|| wrong.join("; ")),
+                    ..Detail::default()
+                }
+            }
+            Value::String(message) => Detail {
+                message: Some(message),
+                ..Detail::default()
+            },
+            detail => serde_json::from_value(detail).unwrap_or_default(),
+        }
+    }
 }
 
 /// The documentation gives 401 to a bad key and 403 to a key without the
@@ -51,13 +85,7 @@ struct Detail {
 /// too
 /// (<https://elevenlabs.io/docs/overview/administration/workspaces/api-keys#ip-allowlisting>).
 fn read_refusal(refusal: &Refusal) -> Option<KeyCheck> {
-    #[derive(Deserialize)]
-    struct Body {
-        detail: Detail,
-    }
-    let detail = serde_json::from_str::<Body>(&refusal.body)
-        .map(|body| body.detail)
-        .unwrap_or_default();
+    let detail = Detail::of(refusal);
     let kind = detail.r#type.as_deref();
     let code = detail.code.or(detail.status);
     let about_the_key = match code.as_deref() {
