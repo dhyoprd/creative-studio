@@ -97,7 +97,8 @@ impl Launch {
     /// [--keys-file <path>]] [--cache-dir <path>] [--models-dir <path>]
     /// [--licenses-file <path>] [--consents-file <path>]`, and in a build with the test Provider, `[--test-provider-latency-ms <n>]
     /// [--test-provider-progress-steps <n>] [--test-loopback-port <n>]
-    /// [--test-provider-cloud]`, `--test-loopback-port` to send what is for a
+    /// [--test-provider-cloud] [--test-provider-metered]
+    /// [--test-provider-other-model]`, `--test-loopback-port` to send what is for a
     /// cloud Provider to this machine. Without `--headless` it is the
     /// desktop workspace, which takes no server flags. The keys file is kept
     /// beside the token file by default.
@@ -135,6 +136,12 @@ impl Launch {
                 Some("--test-provider-cloud") if studio_ml::HAS_TEST_PROVIDER => {
                     providers.test_provider.cloud = true;
                 }
+                Some("--test-provider-metered") if studio_ml::HAS_TEST_PROVIDER => {
+                    providers.test_provider.metered = true;
+                }
+                Some("--test-provider-other-model") if studio_ml::HAS_TEST_PROVIDER => {
+                    providers.test_provider.other_model = true;
+                }
                 Some(flag @ "--test-loopback-port") if studio_ml::HAS_TEST_PROVIDER => {
                     let port = number(flag, value(flag)?, "a port number")?;
                     providers.loopback_port = Some(port);
@@ -143,6 +150,8 @@ impl Launch {
                     flag @ ("--test-provider-latency-ms"
                     | "--test-provider-progress-steps"
                     | "--test-provider-cloud"
+                    | "--test-provider-metered"
+                    | "--test-provider-other-model"
                     | "--test-loopback-port"),
                 ) => require_test_build(flag)?,
                 _ => return Err(format!("unknown argument {}", arg.to_string_lossy())),
@@ -391,6 +400,8 @@ mod tests {
             "--test-provider-progress-steps",
             "5",
             "--test-provider-cloud",
+            "--test-provider-metered",
+            "--test-provider-other-model",
             "--test-loopback-port",
             "4000",
         ])
@@ -402,6 +413,8 @@ mod tests {
         assert_eq!(test_provider.latency, Duration::from_millis(250));
         assert_eq!(test_provider.progress_steps, 5);
         assert!(test_provider.cloud);
+        assert!(test_provider.metered);
+        assert!(test_provider.other_model);
     }
 
     #[test]
