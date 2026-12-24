@@ -226,7 +226,7 @@ impl InspectorPanel {
             return;
         };
         for (name, default) in &declared.params {
-            self.param(ui, project, node, name, default, choices, out);
+            self.param(ui, project, node, (name.as_str(), default), choices, out);
             if name == RESOLUTION_PARAM {
                 made_at(ui, node.id, shown.compiled);
             }
@@ -257,8 +257,7 @@ impl InspectorPanel {
         ui: &mut Ui,
         project: &Project,
         node: &Node,
-        name: &str,
-        default: &ParamValue,
+        (name, default): (&str, &ParamValue),
         choices: Option<&Choices>,
         out: &mut Outcome,
     ) {

@@ -2623,7 +2623,7 @@ mod tests {
                 assert_eq!(choices.len(), endpoints.len());
                 assert_eq!(models.len(), 3);
                 // What compile makes of `node` with this pin.
-                let mut pinned = |pin| {
+                let pinned = |pin| {
                     let mut project = project.clone();
                     let graph = project.storyboard.graph_mut(SHOT).unwrap();
                     graph.set_routing(node, Some(pin), false).unwrap();
