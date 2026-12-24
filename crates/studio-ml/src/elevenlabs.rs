@@ -107,6 +107,7 @@ mod tests {
             host: "api.elevenlabs.io".to_owned(),
             status,
             retry_after: None,
+            headers: reqwest::header::HeaderMap::new(),
             body: body.to_owned(),
         })
     }

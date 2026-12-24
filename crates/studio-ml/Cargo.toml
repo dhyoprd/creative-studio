@@ -14,6 +14,11 @@ workspace = true
 [dependencies]
 # SHA-256 of downloaded weights: the crypto reqwest's TLS already brings.
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
+# Runs local Models on the CPU. Pinned exactly: a Job's cache key names its
+# weights and not what computes with them, so a new version is only taken
+# together with a check that it gives the same results (reference/README.md).
+candle-core = "=0.11.1"
+candle-nn = "=0.11.1"
 # How much space a disk has free, which std can't say.
 fs4 = "1.1.1"
 # ADR-0035: loads Microsoft's official ONNX Runtime at run time and links
@@ -31,7 +36,7 @@ serde_json = "1.0.157"
 studio-core.workspace = true
 thiserror = "2.0.21"
 # Adapters sleep, and read keys and files, on the Job layer's runtime.
-tokio = { version = "1.54.1", features = ["net", "rt", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["fs", "io-util", "net", "rt", "sync", "time"] }
 # For the loopback server and the recorder: bodies that aren't text, and the
 # search for secrets in recordings.
 base64 = { version = "0.23.1", optional = true }
@@ -52,3 +57,7 @@ cuda = ["ort/cuda"]
 # on; release builds of `studio-app` leave it off, so users never see the one
 # and nothing can point a Provider Key at another host with the other.
 test-provider = ["dep:base64", "dep:regex"]
+
+[[example]]
+name = "fixture_weights"
+required-features = ["test-provider"]

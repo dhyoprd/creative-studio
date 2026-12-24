@@ -85,12 +85,21 @@
     },
     "Capability": {
       "description": "A kind of generation or analysis a Node asks for, independent of which\nModel fulfils it. Adding one is an additive change to core (ADR-0019).",
-      "enum": [
-        "text_to_video",
-        "text_to_image",
-        "image_to_video"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "text_to_video",
+            "text_to_image",
+            "image_to_video"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "depth_estimation",
+          "description": "How near each part of a picture is, as a depth Control Map.",
+          "type": "string"
+        }
+      ]
     },
     "ChangedParam": {
       "description": "A resolved param that is another for the Endpoint a Job fell back to.",
@@ -3227,6 +3236,11 @@
         {
           "const": "out_of_memory",
           "description": "The Model doesn't fit in the device's memory.",
+          "type": "string"
+        },
+        {
+          "const": "not_downloaded",
+          "description": "The Model's weights are not on this machine.",
           "type": "string"
         }
       ]

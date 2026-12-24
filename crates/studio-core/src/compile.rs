@@ -823,7 +823,7 @@ impl Compiler<'_> {
         resolve_fitted(fitted, params);
         let edit_rate = match capability {
             Capability::TextToVideo | Capability::ImageToVideo => Some(self.project.edit_rate),
-            Capability::TextToImage => None,
+            Capability::TextToImage | Capability::DepthEstimation => None,
         };
         let edit_rate = edit_rate.map(ParamValue::EditRate);
         params.extend(edit_rate.map(|rate| (EDIT_RATE_PARAM.to_owned(), rate)));
@@ -963,6 +963,8 @@ fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
         Capability::TextToVideo | Capability::TextToImage | Capability::ImageToVideo => {
             Some(project.primary_format)
         }
+        // As large as the media it is of.
+        Capability::DepthEstimation => None,
     }
 }
 

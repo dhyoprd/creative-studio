@@ -270,8 +270,8 @@ pub(crate) struct Outage {
 
 /// Whether a failure of `kind`, on this machine if `local`, says nothing about
 /// the request. A device's memory is only this machine's concern. A key that
-/// was not accepted or an account without credit is for the user to see to:
-/// spending elsewhere would hide it.
+/// was not accepted, an account without credit or a Model that isn't downloaded
+/// is for the user to see to: spending elsewhere would hide it.
 fn is_outage(kind: Option<FailureKind>, local: bool) -> bool {
     match kind {
         Some(FailureKind::Unavailable | FailureKind::Overloaded) => true,
@@ -281,7 +281,8 @@ fn is_outage(kind: Option<FailureKind>, local: bool) -> bool {
             | FailureKind::InvalidRequest
             | FailureKind::BadKey
             | FailureKind::NoCredit
-            | FailureKind::Expired,
+            | FailureKind::Expired
+            | FailureKind::NotDownloaded,
         )
         | None => false,
     }
@@ -719,6 +720,11 @@ pub(crate) mod tests {
         assert_eq!(
             outages(true),
             [&down[..], &[Some(FailureKind::OutOfMemory)]].concat()
+        );
+        let undownloaded = is_outage(Some(FailureKind::NotDownloaded), true);
+        assert!(
+            !undownloaded,
+            "a cloud Endpoint would hide it, and cost money"
         );
     }
 
