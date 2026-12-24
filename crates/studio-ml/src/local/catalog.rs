@@ -70,7 +70,8 @@ fn depth_anything_v2_small() -> WeightManifest {
     }
 }
 
-/// The Endpoint of a Depth Anything V2 build: free, on any CPU, for images.
+/// The Endpoint of a Depth Anything V2 build: free, on any CPU, for images
+/// and videos.
 fn depth(manifest: WeightManifest, network: Shape) -> Build {
     let hashes: Vec<_> = manifest
         .files
@@ -80,13 +81,14 @@ fn depth(manifest: WeightManifest, network: Shape) -> Build {
     let endpoint = EndpointDescriptor {
         local: true,
         limits: Limits {
-            inputs: vec![MediaKind::Image],
+            inputs: vec![MediaKind::Image, MediaKind::Video],
             ..Limits::default()
         },
         // Nobody has rated depth Models against each other yet, and with one
         // of them nothing depends on it.
         quality: 0.5,
-        // Measured on an M-series Mac: one image, loading included.
+        // Measured on an M-series Mac: one image, loading included. A video
+        // takes about as long for each Frame, which this can't say.
         typical_latency_secs: Some(2.0),
         output_rights: Some(OutputRights::Commercial),
         // It runs on the user's own machine, so there are no Provider's terms.

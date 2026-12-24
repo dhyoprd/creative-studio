@@ -10,6 +10,7 @@
 mod catalog;
 mod depth;
 mod depth_anything;
+mod kept_depths;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -38,7 +39,7 @@ use depth_anything::Stopped;
 /// The local Provider's id.
 pub const PROVIDER: &str = "local";
 /// Depth Anything V2-Small as its publisher released it, in 32-bit floats:
-/// `Capability::DepthEstimation` of an image.
+/// `Capability::DepthEstimation` of an image or a video.
 pub const DEPTH_ANYTHING_V2_SMALL: &str = "local/depth-anything-v2-small";
 
 /// How long a poll waits for a Job to finish before it says how far it is.

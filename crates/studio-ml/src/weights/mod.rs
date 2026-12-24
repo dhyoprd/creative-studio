@@ -265,6 +265,11 @@ impl Store {
         })
     }
 
+    /// How many bytes can still be written where `dir` is.
+    pub(crate) fn available(&self, dir: &Path) -> io::Result<u64> {
+        self.disk.available(dir)
+    }
+
     /// Fails if the disk has no room for what `manifest` still lacks.
     fn require_space(&self, manifest: &WeightManifest) -> Result<(), WeightError> {
         let mut held = 0;
