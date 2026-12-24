@@ -32,7 +32,7 @@ use studio_core::{
 
 use super::Send;
 use crate::client::Ticket;
-use crate::node_graph::ERROR;
+use crate::legible;
 use crate::words::{ended, sentence};
 
 #[derive(Default)]
@@ -512,7 +512,7 @@ fn found(ui: &mut Ui, name: &str, check: Option<&KeyCheck>) {
             "Accepted: {name} accepts this key. That says nothing about your credit there."
         )),
         Some(KeyCheck::Rejected) => ui.colored_label(
-            ERROR,
+            legible::error(ui.visuals()),
             format!(
                 "Rejected: {name} doesn't accept this key. It is mistyped, revoked or expired."
             ),

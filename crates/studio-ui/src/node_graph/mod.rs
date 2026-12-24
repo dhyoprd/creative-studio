@@ -17,6 +17,7 @@ use studio_core::{
 use crate::Panel;
 use crate::assets;
 use crate::compiled::{Compiled, estimated};
+use crate::legible;
 use crate::runs::{Phase, Runs};
 use crate::selection::Selection;
 use view::{NodeGraphView, Surroundings};
@@ -173,7 +174,7 @@ impl NodeGraphPanel {
         });
         if let Some(compiled) = compiled {
             for error in compiled.errors_of_graph(&shot.graph) {
-                ui.colored_label(ERROR, error.to_string());
+                ui.colored_label(legible::error(ui.visuals()), error.to_string());
             }
         }
         let surroundings = Surroundings {
@@ -200,13 +201,13 @@ impl NodeGraphPanel {
     }
 }
 
-/// The colour of what compile says is wrong.
-pub(crate) const ERROR: Color32 = Color32::from_rgb(0xE5, 0x6B, 0x6B);
-
 /// A warning of compile, in its words. Its first word says that it is one,
 /// not only the colour.
 pub(crate) fn warning(ui: &mut Ui, warning: &CompileWarning) -> egui::Response {
-    ui.colored_label(ui.visuals().warn_fg_color, format!("Warning: {warning}"))
+    ui.colored_label(
+        legible::warning(ui.visuals()),
+        format!("Warning: {warning}"),
+    )
 }
 
 /// The buttons that Run the Shot, Run only the selected Node and cancel, and
@@ -243,7 +244,9 @@ fn run_controls(
             Phase::Running { cancelling: false } => ("Running", None),
             Phase::Running { cancelling: true } => ("Cancelling", None),
             Phase::Over(RunOutcome::Succeeded) => ("Run succeeded", None),
-            Phase::Over(RunOutcome::Failed { .. }) => ("Run failed", Some(ERROR)),
+            Phase::Over(RunOutcome::Failed { .. }) => {
+                ("Run failed", Some(legible::error(ui.visuals())))
+            }
             Phase::Over(RunOutcome::Cancelled) => ("Run cancelled", None),
         };
         let text = RichText::new(text);
@@ -274,7 +277,7 @@ fn run_cost(ui: &mut Ui, compiled: &Compiled) {
             }
         }
         None => {
-            ui.weak("Estimated cost unknown until the graph compiles");
+            ui.label("Estimated cost unknown until the graph compiles");
         }
     }
 }

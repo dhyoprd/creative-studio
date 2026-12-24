@@ -5,7 +5,6 @@
 mod routing_policy;
 
 use egui::Context;
-use studio_core::api::Event;
 use studio_core::{Project, RoutingPolicy, Spend};
 
 use crate::inspector::Endpoints;
@@ -43,12 +42,6 @@ pub(crate) struct ProjectSettings {
     window: Summoned,
     page: Page,
     routing_policy: RoutingPolicyPage,
-    /// What the project spent, as last heard.
-    spend: Option<Spend>,
-    /// `spend` may have changed since it was last asked for.
-    spend_is_old: bool,
-    /// The answer of what was spent is on its way.
-    asking: bool,
 }
 
 impl ProjectSettings {
@@ -57,9 +50,6 @@ impl ProjectSettings {
             window: Summoned::default(),
             page: Page::RoutingPolicy,
             routing_policy: RoutingPolicyPage::default(),
-            spend: None,
-            spend_is_old: true,
-            asking: false,
         }
     }
 
@@ -68,33 +58,13 @@ impl ProjectSettings {
         self.window.summon();
     }
 
-    /// Takes in an event of the project.
-    pub(crate) fn event(&mut self, event: &Event) {
-        self.spend_is_old |= matches!(event, Event::JobUpdated { .. });
-    }
-
-    /// Whether to ask now what the project spent. However many Jobs change,
-    /// one question is under way at a time, and none while nobody looks.
-    pub(crate) fn asks_for_spend(&mut self) -> bool {
-        let ask = self.window.is_open() && self.spend_is_old && !self.asking;
-        if ask {
-            self.spend_is_old = false;
-            self.asking = true;
-        }
-        ask
-    }
-
-    /// Takes in the answer to that: what was spent, or `None` if it failed.
-    pub(crate) fn told_spend(&mut self, spend: Option<Spend>) {
-        self.asking = false;
-        self.spend = spend.or(self.spend);
-    }
-
+    /// Draws the window over `project`, which spent `spend` if that is known.
     pub(crate) fn show(
         &mut self,
         ctx: &Context,
         project: &Project,
         endpoints: &Endpoints,
+        spend: Option<Spend>,
     ) -> Outcome {
         let mut out = Outcome::default();
         if self.window.escaped(ctx) {
@@ -109,8 +79,6 @@ impl ProjectSettings {
             window,
             page,
             routing_policy,
-            spend,
-            ..
         } = self;
         let title = format!("Project Settings: {}", project.name);
         let closed = window.show(ctx, "project settings", &title, |ui, summoned| {
@@ -126,7 +94,7 @@ impl ProjectSettings {
             match page {
                 Page::RoutingPolicy => {
                     let policy = &project.routing_policy;
-                    routing_policy.show(ui, policy, endpoints, spend.as_ref(), &mut out);
+                    routing_policy.show(ui, policy, endpoints, spend, &mut out);
                 }
             }
         });

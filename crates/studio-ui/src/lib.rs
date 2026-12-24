@@ -10,6 +10,7 @@ pub mod fonts;
 mod inspector;
 mod jobs;
 mod layout;
+mod legible;
 mod new_project;
 mod node_graph;
 mod outside;

@@ -16,9 +16,10 @@ use egui::{
     TextStyle, Ui, UiBuilder, WidgetInfo, vec2,
 };
 use studio_core::api::{Command, Event};
-use studio_core::{JobRecord, JobRecordId, JobState, Project, ProjectId, Timestamp, Usd};
+use studio_core::{JobRecord, JobRecordId, JobState, Project, ProjectId, Spend, Timestamp, Usd};
 
 use crate::Panel;
+use crate::legible;
 use crate::outside::{BRIEF, FULL};
 use crate::selection::Selection;
 use ledger::{Ledger, Listing};
@@ -90,6 +91,11 @@ impl JobsPanel {
         self.ledger.listed(jobs);
     }
 
+    /// What the project spent, once the engine has listed its Jobs.
+    pub(crate) fn spend(&self) -> Option<Spend> {
+        (self.ledger.listing() == Listing::Listed).then(|| self.ledger.spend())
+    }
+
     pub(crate) fn list_refused(&mut self) {
         self.ledger.refused();
     }
@@ -147,7 +153,7 @@ impl JobsPanel {
         ui.label(RichText::new(parts).small());
         if budget.is_some_and(|budget| spend.total().usd >= budget) {
             let warning = "The budget is used up: nothing that costs money will start.";
-            ui.colored_label(words::warning(ui.visuals()), warning);
+            ui.colored_label(legible::warning(ui.visuals()), warning);
         }
     }
 
@@ -439,8 +445,9 @@ fn action(ui: &mut Ui, text: &str, label: &str) -> Response {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::legible::tests::assert_legible;
     use studio_core::{
         BlobHash, CacheKey, EditRate, EndpointId, Estimate, FailedTry, FailureKind, Fallback,
         Format, JobFailure, NodeId, ShotId, Storyboard, Timeline,
@@ -481,7 +488,7 @@ mod tests {
         assert!(panel.asking(cancel));
     }
 
-    fn project() -> Project {
+    pub(crate) fn project() -> Project {
         Project {
             name: "Pilot".to_owned(),
             script: String::new(),
@@ -699,49 +706,6 @@ mod tests {
         assert!(at(&texts, "Cancel").is_none());
     }
 
-    /// How much lighter one colour is than the other, as WCAG 2 has it.
-    fn contrast(one: Color32, other: Color32) -> f32 {
-        let light = |colour| {
-            let colour = egui::Rgba::from(colour);
-            0.2126 * colour.r() + 0.7152 * colour.g() + 0.0722 * colour.b() + 0.05
-        };
-        let (one, other) = (light(one), light(other));
-        one.max(other) / one.min(other)
-    }
-
-    /// Each text drawn, with its colour and that of what is behind it.
-    fn drawn_colours(window: &mut Window) -> Vec<(String, Color32, Color32)> {
-        let shapes = window.shapes(Vec::new());
-        let mut behind = vec![(
-            Rect::EVERYTHING,
-            window.ctx.global_style().visuals.panel_fill,
-        )];
-        let mut texts = Vec::new();
-        for clipped in shapes {
-            match clipped.shape {
-                egui::Shape::Rect(rect) if rect.fill != Color32::TRANSPARENT => {
-                    let at = rect.rect.center();
-                    let under = behind.iter().rev().find(|(area, _)| area.contains(at));
-                    behind.push((rect.rect, under.unwrap().1.blend(rect.fill)));
-                }
-                egui::Shape::Text(text) => {
-                    let at = text.pos + text.galley.size() / 2.0;
-                    let under = behind.iter().rev().find(|(area, _)| area.contains(at));
-                    let colour = text.override_text_color.unwrap_or_else(|| {
-                        match text.galley.job.sections[0].format.color {
-                            Color32::PLACEHOLDER => text.fallback_color,
-                            colour => colour,
-                        }
-                    });
-                    let said = text.galley.text().to_owned();
-                    texts.push((said, colour, under.unwrap().1));
-                }
-                _ => {}
-            }
-        }
-        texts
-    }
-
     #[test]
     fn every_text_is_legible_on_a_plain_a_hovered_and_the_selected_row() {
         let told = JobFailure::new(FailureKind::Unavailable, "503");
@@ -773,14 +737,9 @@ mod tests {
                     }
                     window.frame(Vec::new());
                     window.frame(Vec::new());
-                    for (text, colour, behind) in drawn_colours(&mut window) {
-                        let contrast = contrast(colour, behind);
-                        assert!(
-                            contrast >= 4.5,
-                            "{contrast:.1} for “{text}”, {colour:?} on {behind:?}, {theme:?}, \
-                             hovered {hovered}, selected {selected}"
-                        );
-                    }
+                    let shapes = window.shapes(Vec::new());
+                    let when = format!("{theme:?}, hovered {hovered}, selected {selected}");
+                    assert_legible(&window.ctx, shapes, &when);
                 }
             }
         }

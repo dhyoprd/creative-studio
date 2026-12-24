@@ -12,7 +12,8 @@ use studio_core::{
 
 use super::{Edit, Outcome};
 use crate::compiled::{Compiled, NewCost, estimated};
-use crate::node_graph::{ERROR, warning};
+use crate::legible::{self, aside};
+use crate::node_graph::warning;
 use crate::project_settings::preset_name;
 use crate::words::sentence;
 
@@ -115,10 +116,10 @@ pub(super) fn show(
         chosen(ui, project, node, compiled, routed, choices);
     } else if errors.is_empty() {
         // Problems of other Nodes keep this one from being routed.
-        ui.weak("No Endpoint is chosen until the graph compiles.");
+        ui.label("No Endpoint is chosen until the graph compiles.");
     }
     for error in &errors {
-        ui.colored_label(ERROR, sentence(&error.in_short()));
+        ui.colored_label(legible::error(ui.visuals()), sentence(&error.in_short()));
     }
     other_models(ui, node, out);
     // Last, as it may be long.
@@ -224,14 +225,14 @@ fn ruled_out(ui: &mut Ui, node: NodeId, choices: &Choices, failed: bool) {
                     ui.label(reason);
                 }
                 if group.yields_to_a_pin() {
-                    ui.weak("A pin wins over this.");
+                    aside(ui, "A pin wins over this.");
                 }
                 for choice in &group.0 {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("•");
                         ui.label(&choice.endpoint.id.0);
                         if let Some(cost) = choice.cost {
-                            ui.weak(estimated(cost));
+                            aside(ui, estimated(cost));
                         }
                     });
                 }
@@ -266,7 +267,7 @@ fn pin(ui: &mut Ui, node: &Node, choices: Option<&Choices>, out: &mut Outcome) {
                 match choices {
                     Some(choices) => pins(ui, node, choices, out),
                     None => {
-                        ui.weak("Asking what it can be pinned to…");
+                        aside(ui, "Asking what it can be pinned to…");
                     }
                 }
             });
@@ -276,11 +277,14 @@ fn pin(ui: &mut Ui, node: &Node, choices: Option<&Choices>, out: &mut Outcome) {
     });
     if let Some(NodePin::Model { model }) = &node.pin {
         let of = choices.and_then(|choices| choices.models.iter().find(|m| m.model == *model));
-        ui.weak(match of.map(|choice| &choice.endpoint) {
-            Some(Some(endpoint)) => format!("Best of {} is now {endpoint}.", model.0),
-            Some(None) => format!("No Endpoint of {} can take this Job now.", model.0),
-            None => "Asking which Endpoint that is…".to_owned(),
-        });
+        aside(
+            ui,
+            match of.map(|choice| &choice.endpoint) {
+                Some(Some(endpoint)) => format!("Best of {} is now {endpoint}.", model.0),
+                Some(None) => format!("No Endpoint of {} can take this Job now.", model.0),
+                None => "Asking which Endpoint that is…".to_owned(),
+            },
+        );
     }
 }
 
@@ -288,7 +292,7 @@ fn pin(ui: &mut Ui, node: &Node, choices: Option<&Choices>, out: &mut Outcome) {
 fn pins(ui: &mut Ui, node: &Node, choices: &Choices, out: &mut Outcome) {
     if !choices.models.is_empty() {
         ui.separator();
-        ui.weak("The best Endpoint of a Model");
+        aside(ui, "The best Endpoint of a Model");
     }
     for ModelChoice { model, endpoint } in &choices.models {
         let chosen = matches!(&node.pin, Some(NodePin::Model { model: of }) if of == model);
@@ -303,16 +307,19 @@ fn pins(ui: &mut Ui, node: &Node, choices: &Choices, out: &mut Outcome) {
         }
         note(ui, |ui| match endpoint {
             Some(endpoint) => {
-                ui.weak(format!("now {endpoint}"));
+                aside(ui, format!("now {endpoint}"));
             }
             None => {
-                ui.weak("Can't be pinned: none of its Endpoints can take this Job.");
+                aside(
+                    ui,
+                    "Can't be pinned: none of its Endpoints can take this Job.",
+                );
             }
         });
     }
     if !choices.endpoints.is_empty() {
         ui.separator();
-        ui.weak("One Endpoint, and no other");
+        aside(ui, "One Endpoint, and no other");
     }
     // Those that work come first.
     let (works, fails): (Vec<_>, Vec<_>) =
@@ -336,10 +343,10 @@ fn pins(ui: &mut Ui, node: &Node, choices: &Choices, out: &mut Outcome) {
         }
         note(ui, |ui| {
             for reason in &choice.ruled_out {
-                ui.weak(format!("Can't be pinned: {reason}"));
+                aside(ui, format!("Can't be pinned: {reason}"));
             }
             for rule in choice.against.iter().filter(|_| can) {
-                ui.weak(format!("Against the Routing Policy: {rule}"));
+                aside(ui, format!("Against the Routing Policy: {rule}"));
             }
         });
     }
@@ -381,13 +388,16 @@ fn other_models(ui: &mut Ui, node: &Node, out: &mut Outcome) {
             allow_other_models: allow,
         });
     }
-    ui.weak(match &node.pin {
-        Some(NodePin::Model { .. }) => {
-            "Another Model takes the Job if no Endpoint of the pinned one can."
-        }
-        Some(NodePin::Endpoint(_)) => "Only for a Model pin: this one keeps to its Endpoint.",
-        None => "Only for a Model pin: without a pin, every Model is allowed.",
-    });
+    aside(
+        ui,
+        match &node.pin {
+            Some(NodePin::Model { .. }) => {
+                "Another Model takes the Job if no Endpoint of the pinned one can."
+            }
+            Some(NodePin::Endpoint(_)) => "Only for a Model pin: this one keeps to its Endpoint.",
+            None => "Only for a Model pin: without a pin, every Model is allowed.",
+        },
+    );
 }
 
 /// The menu of what a Node's resolution param may be, returning the one
@@ -442,7 +452,10 @@ fn resolutions(endpoints: &[EndpointChoice]) -> BTreeSet<Resolution> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use studio_core::{Capability, Estimate, Reach, Usd};
+    use crate::compiled::tests::{graph_of, one_node};
+    use crate::jobs::tests::project;
+    use crate::legible::tests::assert_legible_everywhere;
+    use studio_core::{Capability, CompileError, EndpointId, Estimate, Reach, Usd};
 
     fn choice(id: &str, against: Vec<RejectionReason>) -> EndpointChoice {
         let t2v = &[Capability::TextToVideo];
@@ -492,5 +505,53 @@ mod tests {
         let alone = [far(), over(70)].map(|reason| sentence(&reason.to_string()));
         assert_eq!(groups[1].reasons(), alone, "the engine's words");
         assert_eq!(choices.eligible(), 1);
+    }
+
+    #[test]
+    fn every_text_is_legible() {
+        let mut node = graph_of(&[1]).nodes.remove(0);
+        node.pin = Some(NodePin::Model {
+            model: ModelId("film".to_owned()),
+        });
+        let compiled = one_node(
+            vec![CompileWarning::PinAgainstPolicy { rule: over(60) }],
+            false,
+        );
+        let refused = Compiled::invalid(
+            ShotId(1),
+            vec![CompileError::NoEligibleEndpoint {
+                node: node.id,
+                capability: Capability::TextToVideo,
+                rejected: Vec::new(),
+            }],
+        );
+        let choices = Choices {
+            shot: ShotId(1),
+            node: node.id,
+            endpoints: vec![choice("a", vec![over(60)]), choice("b", Vec::new())],
+            models: vec![ModelChoice {
+                model: ModelId("film".to_owned()),
+                endpoint: Some(EndpointId("a".to_owned())),
+            }],
+        };
+        let project = project();
+
+        assert_legible_everywhere(|ui| {
+            let mut out = Outcome::default();
+            for compiled in [&compiled, &refused] {
+                ui.push_id(compiled.node(node.id).is_some(), |ui| {
+                    show(
+                        ui,
+                        &project,
+                        &node,
+                        Some(compiled),
+                        Some(&choices),
+                        &mut out,
+                    );
+                });
+            }
+            // What the menu holds, without opening it.
+            pins(ui, &node, &choices, &mut out);
+        });
     }
 }

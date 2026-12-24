@@ -150,11 +150,54 @@ pub(crate) fn estimated(cost: Estimate) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use studio_core::{Node, NodeEditor, NodeTypeId};
+    use studio_core::{
+        BlobHash, CacheKey, Capability, CompileWarning, Node, NodeEditor, NodeTypeId, NodeVersion,
+        Revision,
+    };
 
-    fn graph_of(nodes: &[u64]) -> NodeGraph {
+    /// Shot 1, whose Node 1 goes to `test/one` for $0.10 with `warnings`, and
+    /// is cached or not.
+    pub(crate) fn one_node(warnings: Vec<CompileWarning>, cached: bool) -> Compiled {
+        let node = NodeId(1);
+        let video = &[Capability::TextToVideo];
+        let cost = Estimate::exactly(Usd::from_cents(10));
+        let routed = DagNode {
+            id: node,
+            node_type: NodeTypeId::new("text_to_video"),
+            version: NodeVersion::Native(1),
+            params: Default::default(),
+            assets: Default::default(),
+            seed: 0,
+            endpoint: Some(EndpointDescriptor::new(
+                "test/one", "test", "film", "1", video,
+            )),
+            cost: Some(cost),
+            takes_user_media: false,
+            makes_user_media: false,
+            warnings,
+            rejected: Vec::new(),
+            inputs: Vec::new(),
+            output: true,
+            key: CacheKey(BlobHash::of(b"one")),
+        };
+        let dag = ExecutionDag {
+            shot: ShotId(1),
+            revision: Revision(1),
+            nodes: vec![routed],
+            cost,
+            est_cost_usd: 0.1,
+        };
+        let reuse = Reuse {
+            cached: cached.then_some(node).into_iter().collect(),
+            in_flight: Vec::new(),
+            new_cost: cost,
+        };
+        Compiled::routed(dag, reuse)
+    }
+
+    pub(crate) fn graph_of(nodes: &[u64]) -> NodeGraph {
         let mut graph = NodeGraph::default();
         graph.nodes = nodes
             .iter()

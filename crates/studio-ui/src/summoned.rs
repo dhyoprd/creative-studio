@@ -29,10 +29,6 @@ impl Summoned {
         *self = Summoned::default();
     }
 
-    pub(crate) fn is_open(&self) -> bool {
-        self.open
-    }
-
     /// Whether the user pressed Escape in this window. Its owner then drops
     /// what is half done in it, and [`Summoned::summon`]s it again to keep the
     /// keyboard here, or closes it.

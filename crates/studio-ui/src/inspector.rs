@@ -19,6 +19,7 @@ use studio_core::{
 
 use crate::compiled::Compiled;
 use crate::drafts::{Drafts, Entry};
+use crate::legible::aside;
 use crate::node_graph::type_title;
 use crate::selection::Selection;
 use crate::{Panel, timeline};
@@ -326,7 +327,7 @@ impl InspectorPanel {
 fn made_at(ui: &mut Ui, node: NodeId, compiled: Option<&Compiled>) {
     let routed = compiled.and_then(|compiled| compiled.node(node));
     if let Some(size) = routed.and_then(|routed| routed.params.get(FRAME_SIZE_PARAM)) {
-        ui.weak(format!("Made at {} now", format_param(size)));
+        aside(ui, format!("Made at {} now", format_param(size)));
     }
 }
 

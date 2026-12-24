@@ -22,10 +22,9 @@ use studio_core::{
     PortDecl, PortRef, PortType, Shot, ShotId,
 };
 
-use super::{
-    ERROR, Edit, Outcome, node_type_buttons, port_color, position_of, type_title, warning,
-};
+use super::{Edit, Outcome, node_type_buttons, port_color, position_of, type_title, warning};
 use crate::compiled::{Compiled, NewCost, estimated};
+use crate::legible;
 use crate::outside::{BRIEF, excerpt};
 use crate::runs::{NodeState, Tracked};
 use crate::selection::Selection;
@@ -695,10 +694,10 @@ fn routing(ui: &mut Ui, compiled: &Compiled, node: NodeId) {
     for error in compiled.errors_of(node) {
         let ruled_out = error.rejected().len();
         if ruled_out <= FEW_REASONS {
-            ui.colored_label(ERROR, error.to_string());
+            ui.colored_label(legible::error(ui.visuals()), error.to_string());
         } else {
             let text = format!("{}. The Inspector says why.", error.in_short());
-            ui.colored_label(ERROR, text);
+            ui.colored_label(legible::error(ui.visuals()), text);
         }
     }
 }
@@ -723,26 +722,26 @@ fn run_state(ui: &mut Ui, state: &NodeState) {
             ui.label(text);
         }
         NodeState::Done(NodeOutcome::Executed) => {
-            ui.colored_label(EXECUTED, "Executed");
+            ui.colored_label(legible::legible(EXECUTED, ui.visuals()), "Executed");
         }
         NodeState::Done(NodeOutcome::MemoryHit) => {
-            ui.colored_label(CACHED, "Cache hit (memory)");
+            ui.colored_label(legible::legible(CACHED, ui.visuals()), "Cache hit (memory)");
         }
         NodeState::Done(NodeOutcome::DiskHit) => {
-            ui.colored_label(CACHED, "Cache hit (disk)");
+            ui.colored_label(legible::legible(CACHED, ui.visuals()), "Cache hit (disk)");
         }
         NodeState::Done(NodeOutcome::Failed { reason, missed, .. }) => {
-            ui.colored_label(ERROR, "Failed");
+            ui.colored_label(legible::error(ui.visuals()), "Failed");
             // A long reason wraps instead of widening the Node, and one from
             // a Provider may be longer than any Node should be.
-            ui.colored_label(ERROR, excerpt(reason, BRIEF));
+            ui.colored_label(legible::error(ui.visuals()), excerpt(reason, BRIEF));
             // The best of the Endpoints it could have gone to.
             if let Some(missed) = missed.first() {
                 ui.label(excerpt(&format!("Not tried: {missed}"), BRIEF));
             }
         }
         NodeState::Done(NodeOutcome::Skipped) => {
-            ui.weak("Skipped");
+            ui.label("Skipped");
         }
     }
 }
@@ -773,4 +772,61 @@ const SELECTED: egui::Color32 = egui::Color32::from_rgb(0xF2, 0xC9, 0x4C);
 fn pin_of(ty: PortType) -> PinInfo {
     let colour = port_color(ty);
     PinInfo::circle().with_fill(colour).with_wire_color(colour)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compiled::tests::one_node;
+    use crate::legible::tests::assert_legible_everywhere;
+    use crate::runs::UnderWay;
+    use studio_core::{Capability, CompileError, EndpointId, Reach, Rejection, RejectionReason};
+
+    #[test]
+    fn a_node_is_legible_with_all_that_it_can_say_at_once() {
+        let one = EndpointId("test/one".to_owned());
+        let warned = one_node(
+            vec![CompileWarning::PinAgainstPolicy {
+                rule: RejectionReason::OutOfReach {
+                    reach: Reach::LocalOnly,
+                },
+            }],
+            false,
+        );
+        let cached = one_node(Vec::new(), true);
+        let refused = CompileError::NoEligibleEndpoint {
+            node: NodeId(1),
+            capability: Capability::TextToVideo,
+            rejected: vec![Rejection {
+                endpoint: one,
+                reason: RejectionReason::OutOfReach {
+                    reach: Reach::LocalOnly,
+                },
+            }],
+        };
+        let refused = Compiled::invalid(ShotId(1), vec![refused]);
+        let failed = NodeOutcome::Failed {
+            reason: "503".to_owned(),
+            failure: None,
+            tried: Vec::new(),
+            missed: Vec::new(),
+        };
+        let states = [
+            NodeState::UnderWay(UnderWay::default()),
+            NodeState::Done(NodeOutcome::Executed),
+            NodeState::Done(NodeOutcome::MemoryHit),
+            NodeState::Done(NodeOutcome::DiskHit),
+            NodeState::Done(NodeOutcome::Skipped),
+            NodeState::Done(failed),
+        ];
+
+        assert_legible_everywhere(|ui| {
+            for compiled in [&warned, &cached, &refused] {
+                routing(ui, compiled, NodeId(1));
+            }
+            for state in &states {
+                run_state(ui, state);
+            }
+        });
+    }
 }

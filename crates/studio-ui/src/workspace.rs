@@ -26,6 +26,7 @@ use crate::fonts;
 use crate::inspector::{self, Choices, Endpoints, InspectorPanel};
 use crate::jobs::{self, JobsPanel};
 use crate::layout::{Layout, Preset};
+use crate::legible;
 use crate::new_project::{Filled, NewProject};
 use crate::node_graph::{self, NodeGraphPanel, RunAction, Shown};
 use crate::playback::{PlaybackKey, PlaybackUi};
@@ -119,12 +120,6 @@ impl Open {
                         models: models.clone(),
                     });
                 }
-            }
-            Command::ListJobs { project } if *project == id => {
-                self.settings.told_spend(match result {
-                    Ok(Reply::Jobs { spend, .. }) => Some(*spend),
-                    _ => None,
-                });
             }
             _ => {}
         }
@@ -339,7 +334,6 @@ impl Workspace {
         }
         self.compile_selected();
         self.ask_choices();
-        self.ask_spend();
         self.sync_playback();
         let showing: Vec<_> = self
             .open
@@ -445,17 +439,6 @@ impl Workspace {
         }));
     }
 
-    /// Asks what the project spent, if its settings are there to show it.
-    fn ask_spend(&mut self) {
-        if let Some(open) = &mut self.open
-            && open.settings.asks_for_spend()
-        {
-            let project = open.projection.project_id();
-            self.client
-                .send(Request::new(Command::ListJobs { project }));
-        }
-    }
-
     /// Takes in what the engine says of itself, where that changes how a
     /// graph is routed although no project changed.
     fn engine_event(&mut self, event: &EngineEvent) {
@@ -483,7 +466,6 @@ impl Workspace {
         open.export.event(event);
         open.previews.event(event);
         open.runs.apply(event);
-        open.settings.event(event);
         // What is cached, and where a Node last ran, changed with no new
         // revision. The Jobs of a Run that goes on are heard of at its end.
         let over = match event {
@@ -1213,7 +1195,7 @@ impl Workspace {
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.colored_label(ui.visuals().warn_fg_color, notice);
+                        ui.colored_label(legible::warning(ui.visuals()), notice);
                         if ui.button("Dismiss").clicked() {
                             self.notice = None;
                         }
@@ -1288,7 +1270,9 @@ impl eframe::App for Workspace {
         if let Some(open) = &mut self.open
             && let Some(project) = open.projection.project()
         {
-            let outcome = open.settings.show(&ctx, project, &self.endpoints);
+            let outcome = open
+                .settings
+                .show(&ctx, project, &self.endpoints, open.jobs.spend());
             if !outcome.policies.is_empty() {
                 intents.push(Intent::RoutingPolicy(outcome.policies));
             }

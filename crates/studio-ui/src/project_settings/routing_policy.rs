@@ -12,6 +12,7 @@ use super::Outcome;
 use crate::compiled::{dollars, estimated};
 use crate::drafts::{Drafts, Entry};
 use crate::inspector::Endpoints;
+use crate::legible::aside;
 use crate::words::ended;
 
 /// The page's own state: what the user is in the middle of.
@@ -69,7 +70,7 @@ impl RoutingPolicyPage {
         ui: &mut Ui,
         policy: &RoutingPolicy,
         endpoints: &Endpoints,
-        spend: Option<&Spend>,
+        spend: Option<Spend>,
         out: &mut Outcome,
     ) {
         let Outcome { policies, refused } = out;
@@ -77,7 +78,8 @@ impl RoutingPolicyPage {
             now: policy.clone(),
             made: policies,
         };
-        ui.weak(
+        aside(
+            ui,
             "These rules belong to this project and go where it goes. They count from the next \
              Run: Takes stay as they are. Your Provider Keys are in File > Settings…",
         );
@@ -108,21 +110,21 @@ impl RoutingPolicyPage {
         {
             edited.change(|policy| policy.commercial_only = commercial);
         }
-        about(
+        aside(
             ui,
             "Only Endpoints whose output is known to be free for paid work, by the Model's \
              licence and by its Provider's terms.",
         );
 
         heading(ui, "Per-Job cap");
-        about(ui, "The most that one Job may be estimated to cost.");
+        aside(ui, "The most that one Job may be estimated to cost.");
         let cap = self.limit(ui, Limit::PerJob, policy.per_job_cap, refused);
         if let Some(cap) = cap {
             edited.change(|policy| policy.per_job_cap = cap);
         }
 
         heading(ui, "Budget");
-        about(
+        aside(
             ui,
             "The most that the project may spend in all. A Run that would pass it doesn't start.",
         );
@@ -133,7 +135,7 @@ impl RoutingPolicyPage {
         spent(ui, spend, policy.budget);
 
         heading(ui, "Ask first");
-        about(ui, "A Run whose new cost is above this amount asks first.");
+        aside(ui, "A Run whose new cost is above this amount asks first.");
         let threshold = policy.confirm_threshold;
         ui.horizontal(|ui| {
             ui.label("Above $");
@@ -190,9 +192,9 @@ impl RoutingPolicyPage {
             }
         });
         if limited && current.is_none() {
-            about(ui, "There is no limit until you write an amount.");
+            aside(ui, "There is no limit until you write an amount.");
         } else if current == Some(Usd::ZERO) {
-            about(ui, "$0 allows only what costs nothing.");
+            aside(ui, "$0 allows only what costs nothing.");
         }
         made
     }
@@ -283,9 +285,9 @@ fn providers(ui: &mut Ui, policy: &RoutingPolicy, endpoints: &Endpoints, edited:
 
 /// What the project spent: what was billed, apart from what is only
 /// estimated, and what that leaves of its `budget`.
-fn spent(ui: &mut Ui, spend: Option<&Spend>, budget: Option<Usd>) {
+fn spent(ui: &mut Ui, spend: Option<Spend>, budget: Option<Usd>) {
     let Some(spend) = spend else {
-        ui.weak("Asking what was spent…");
+        aside(ui, "What was spent is not known yet.");
         return;
     };
     ui.label(format!("Billed so far: {}", dollars(spend.actual_usd)));
@@ -293,7 +295,7 @@ fn spent(ui: &mut Ui, spend: Option<&Spend>, budget: Option<Usd>) {
         "Estimated on top of that: {}",
         estimated(spend.estimated)
     ));
-    about(
+    aside(
         ui,
         "Estimated are the Jobs under way, and those whose Provider reported no cost.",
     );
@@ -371,22 +373,18 @@ fn heading(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).strong());
 }
 
-/// What a rule means, under it.
-fn about(ui: &mut Ui, text: &str) {
-    ui.weak(text);
-}
-
 /// One of several choices, with what it means under it. Says whether it was
 /// picked.
 fn choice(ui: &mut Ui, chosen: bool, name: &str, means: &str) -> bool {
     let picked = ui.radio(chosen, name).clicked();
-    ui.indent(name, |ui| about(ui, means));
+    ui.indent(name, |ui| aside(ui, means));
     picked
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::legible::tests::assert_legible_everywhere;
 
     fn usd(written: &str) -> Usd {
         written.parse().unwrap()
@@ -436,5 +434,23 @@ mod tests {
         assert_eq!(made.len(), 2);
         assert!(!made[0].commercial_only);
         assert_eq!(made[1].budget, Some(usd("5")), "it follows the first");
+    }
+
+    #[test]
+    fn every_text_is_legible() {
+        let policy = RoutingPolicy {
+            budget: Some(Usd::ZERO),
+            allowed_providers: Some([ProviderId("gone".to_owned())].into()),
+            ..RoutingPolicy::default()
+        };
+        let mut page = RoutingPolicyPage::default();
+        page.unwritten.insert(Limit::PerJob);
+
+        for spend in [None, Some(Spend::default())] {
+            assert_legible_everywhere(|ui| {
+                let mut out = Outcome::default();
+                page.show(ui, &policy, &Endpoints::new(), spend, &mut out);
+            });
+        }
     }
 }
