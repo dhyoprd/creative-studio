@@ -1,11 +1,35 @@
 //! Colours that text can be read in, on a dark window and on a light one.
-//! egui's own weak text can be read on neither: what matters less is small
-//! instead.
+//! egui's own weak text can be read on neither, so [`install`] gives it
+//! others: hardly weaker on a dark window, whose plain text is grey already.
 
-use egui::{Color32, Response, RichText, Ui, Visuals};
+use egui::{Color32, Response, RichText, Theme, Ui, Visuals};
+
+/// Weak text, such as a hint, on a dark window and on a light one.
+const WEAK: [(Theme, Color32); 2] = [
+    (Theme::Dark, Color32::from_gray(138)),
+    (Theme::Light, Color32::from_gray(105)),
+];
 
 /// The colour of what is wrong, on a dark window.
 const ERROR: Color32 = Color32::from_rgb(0xE5, 0x6B, 0x6B);
+
+/// Makes weak text one that can be read, in both themes.
+pub(crate) fn install(ctx: &egui::Context) {
+    for (theme, colour) in WEAK {
+        ctx.style_mut_of(theme, |style| {
+            style.visuals.weak_text_color = Some(colour);
+        });
+    }
+}
+
+/// Makes every text of `ui` one that can be read on the selection's colour.
+pub(crate) fn on_selection(ui: &mut Ui) -> Color32 {
+    let visuals = ui.visuals_mut();
+    let colour = visuals.selection.stroke.color;
+    visuals.override_text_color = Some(colour);
+    visuals.weak_text_color = Some(colour);
+    colour
+}
 
 /// The colour of what is wrong.
 pub(crate) fn error(visuals: &Visuals) -> Color32 {
@@ -113,6 +137,7 @@ pub(crate) mod tests {
         for theme in [Theme::Dark, Theme::Light] {
             let ctx = egui::Context::default();
             crate::fonts::install(&ctx);
+            install(&ctx);
             ctx.set_theme(theme);
             let mut frame = |events| {
                 let input = egui::RawInput {

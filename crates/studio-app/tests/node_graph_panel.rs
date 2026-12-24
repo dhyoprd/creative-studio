@@ -150,6 +150,47 @@ fn it_asks_for_a_shot_before_drawing_a_graph_and_then_draws_it_with_its_ports() 
     }
 }
 
+/// Where the title of each Node is on screen, which moves with the view.
+fn view(ui: &UiHarness) -> [egui::Rect; 2] {
+    ["Prompt #1", "Text to video #2"].map(|title| ui.painted_at(title)[0])
+}
+
+/// At the size the window opens in.
+#[test]
+fn opening_a_shot_shows_every_node_whole_and_returning_keeps_the_users_view() {
+    let mut ui = UiHarness::open();
+    open_project(&mut ui, |root, project| {
+        wired(root, project);
+        root.create_shot(project, None, "Elsewhere").unwrap();
+    });
+
+    select_the_shot(&mut ui);
+    for title in ["Prompt #1", "Text to video #2"] {
+        assert!(ui.shows_whole(title), "{title:?} is cut off");
+    }
+    // Its output is at the last Node's right edge.
+    let output = output_pin(&ui, "video", 0).x;
+    let edge = ui.rect("Preview Viewport").left();
+    assert!(
+        output < edge,
+        "the output is at {output}, the panel ends at {edge}"
+    );
+    let opened = view(&ui);
+    ui.harness.run_steps(8);
+    ui.settle();
+    assert_eq!(view(&ui), opened, "it holds still");
+
+    let empty = opened[0].center() - egui::vec2(0.0, 60.0);
+    ui.drag_between(empty, empty + egui::vec2(0.0, 90.0));
+    let panned = view(&ui);
+    assert_ne!(panned, opened, "the user moved the view");
+
+    ui.click("Elsewhere");
+    ui.click("Lighthouse");
+    ui.harness.run_ok();
+    assert_eq!(view(&ui), panned);
+}
+
 #[test]
 fn the_add_node_menu_lists_the_registered_node_types_and_adds_the_one_picked() {
     let mut ui = UiHarness::open();

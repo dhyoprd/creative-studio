@@ -61,7 +61,7 @@ fn row(ui: &mut Ui, asset: &Asset) {
     response.dnd_set_drag_payload(DraggedAsset(asset.id));
     if response.hovered() {
         ui.painter()
-            .rect_filled(rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
+            .rect_filled(rect, 3.0, ui.visuals().faint_bg_color);
     }
     let mut inner = ui.new_child(
         UiBuilder::new()

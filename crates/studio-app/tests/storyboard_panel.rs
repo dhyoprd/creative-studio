@@ -76,9 +76,10 @@ fn above(ui: &UiHarness, label: &str) -> Pos2 {
     ui.rect(label).center() - egui::vec2(0.0, 4.0)
 }
 
-/// Just below the middle of the widget labelled `label`.
+/// Below the middle of the row whose name is `label`. A Shot's name is in the
+/// upper half of its row.
 fn below(ui: &UiHarness, label: &str) -> Pos2 {
-    ui.rect(label).center() + egui::vec2(0.0, 4.0)
+    ui.rect(label).center() + egui::vec2(0.0, 12.0)
 }
 
 #[test]
@@ -138,6 +139,78 @@ fn a_shot_shows_how_many_takes_it_has_and_whether_one_is_selected() {
         )),
         "takes: {takes}"
     );
+}
+
+/// At the size the window opens in, where the panel is at its narrowest.
+#[test]
+fn a_shots_name_its_takes_and_its_buttons_stand_clear_of_each_other() {
+    let long = "The lighthouse keeper climbs the stairs one last time";
+    let mut ui = UiHarness::open();
+    open_project(&mut ui, |root, project| {
+        let shot = Shot::in_project(root, project);
+        yielded(&shot.run_to_end().1);
+        root.create_shot(project, None, long).unwrap();
+        root.create_scene(project, long).unwrap();
+    });
+    ui.click("Shot");
+    let shots = ui.engine_project().1.project.storyboard.unplaced;
+    let first = shots[0].name.clone();
+    ui.click(&first);
+
+    for (name, takes) in [(first.as_str(), "1 Take, one selected"), (long, "No Takes")] {
+        let written = [ui.painted_at(name), ui.painted_at(takes)].concat();
+        let buttons = ["Rename", "Delete"].map(|act| ui.rect(&format!("{act} Shot “{name}”")));
+        // The Scene has the long name too, and the first Shot's name is in
+        // the header of its Node Graph as well, but not by itself.
+        let row = buttons[0].y_range();
+        let of_row: Vec<_> = written
+            .into_iter()
+            .filter(|text| row.expand(12.0).contains(text.center().y))
+            .chain(buttons)
+            .collect();
+        assert_eq!(of_row.len(), 4, "{name}: {of_row:?}");
+        for (i, one) in of_row.iter().enumerate() {
+            for other in &of_row[i + 1..] {
+                let both = one.intersect(*other);
+                assert!(!both.is_positive(), "{name}: {one:?} and {other:?}");
+            }
+        }
+    }
+    let scene = ui.rect(&format!("Add Shot to Scene “{long}”"));
+    let names = ui.painted_at(long);
+    let beside = names
+        .iter()
+        .filter(|name| scene.y_range().contains(name.center().y));
+    assert_eq!(beside.clone().count(), 1);
+    assert!(beside.clone().all(|name| name.right() <= scene.left()));
+    // Cut off or not, a screen reader has the whole of both names.
+    assert_eq!(ui.harness.query_all_by_label(long).count(), 2);
+}
+
+/// Seen in a very low window: "Delete Shot" was half below its edge.
+#[test]
+fn what_the_keyboard_reaches_is_scrolled_into_sight() {
+    let mut ui = UiHarness::open();
+    open_project(&mut ui, planned);
+    ui.harness.set_size(egui::vec2(1280.0, 260.0));
+    ui.settle();
+    let last = "Delete Shot “Spare”";
+    assert!(!ui.harness.ctx.content_rect().contains_rect(ui.rect(last)));
+
+    for _ in 0..80 {
+        ui.harness.key_press(Key::Tab);
+        ui.settle();
+        // It moves there.
+        ui.harness.run_steps(8);
+        if let Some((name, at)) = ui.focused()
+            && name == last
+        {
+            let screen = ui.harness.ctx.content_rect();
+            assert!(screen.contains_rect(at), "{at:?}");
+            return;
+        }
+    }
+    panic!("the keyboard never got there");
 }
 
 #[test]

@@ -12,8 +12,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use egui::emath::TSTransform;
 use egui::text::LayoutJob;
-use egui::{Align, FontSelection, RichText, TextEdit, TextStyle, Ui};
+use egui::{Align, FontSelection, Rect, RichText, TextEdit, TextStyle, Ui};
 use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 use studio_core::api::NodeOutcome;
@@ -28,6 +29,12 @@ use crate::legible;
 use crate::outside::{BRIEF, excerpt};
 use crate::runs::{NodeState, Tracked};
 use crate::selection::Selection;
+
+/// The smallest zoom of the canvas.
+const SMALLEST: f32 = 0.2;
+/// The room left around the Nodes when the view is moved to show them, in
+/// canvas units.
+const MARGIN: f32 = 40.0;
 
 /// One Node as the widget draws it: what to write and which ports to show.
 #[derive(Debug, Clone)]
@@ -104,6 +111,12 @@ pub(super) struct NodeGraphView {
     /// and the canvas has not yet caught up with the project.
     awaiting: bool,
     commenting: Option<Commenting>,
+    /// The Shots whose graph was drawn before. The widget remembers how the
+    /// user left the view of each.
+    opened: BTreeSet<ShotId>,
+    /// Says that the view is still ours to choose, as the Shot was only just
+    /// opened, and where all its Nodes were last drawn.
+    fitting: Option<Rect>,
 }
 
 impl Default for NodeGraphView {
@@ -115,6 +128,8 @@ impl Default for NodeGraphView {
             synced: BTreeMap::new(),
             awaiting: false,
             commenting: None,
+            opened: BTreeSet::new(),
+            fitting: None,
         }
     }
 }
@@ -160,13 +175,23 @@ impl NodeGraphView {
         ui.style_mut().interaction.selectable_labels = false;
         // A pointer that is down may be in the middle of a drag.
         let gesture = ui.input(|input| input.pointer.any_down());
-        if self.shot != Some(shot.id) {
+        let opening = self.shot != Some(shot.id);
+        if opening {
+            let mut opened = std::mem::take(&mut self.opened);
+            let first = opened.insert(shot.id) && !graph.nodes.is_empty();
             *self = NodeGraphView {
                 shot: Some(shot.id),
+                opened,
+                fitting: first.then_some(Rect::NOTHING),
                 ..NodeGraphView::default()
             };
             self.sync(graph, types, assets);
             ui.ctx().request_repaint();
+        } else if ui.input(took_over) {
+            self.fitting = None;
+        }
+        if opening {
+            // It has taken on the project just now.
         } else if !gesture && !self.awaiting && self.send_moves(graph, out) {
             // What the user did on the canvas is on its way. Until the
             // project has it, the canvas keeps showing it.
@@ -181,6 +206,7 @@ impl NodeGraphView {
         let id = ui.scope_id().with(("node_graph", shot.id));
         let canvas = ui.available_rect_before_wrap();
         let mut clicked = None;
+        let mut nodes = Rect::NOTHING;
         let mut viewer = Viewer {
             graph,
             types,
@@ -188,18 +214,30 @@ impl NodeGraphView {
             run,
             selected,
             origin: canvas.min.to_vec2() + egui::vec2(24.0, 24.0),
+            canvas,
+            fit: self.fitting.filter(Rect::is_positive),
+            nodes: &mut nodes,
             clicked: &mut clicked,
             commenting: &mut self.commenting,
             out,
         };
         let style = SnarlStyle {
             collapsible: Some(true),
+            min_scale: Some(SMALLEST),
             ..SnarlStyle::new()
         };
         SnarlWidget::new()
             .id(id)
             .style(style)
             .show(&mut self.snarl, &mut viewer, ui);
+        if let Some(before) = self.fitting {
+            // A Node grows by what compile says of it, which comes later.
+            let all_said = settled && compiled.is_some() && nodes == before;
+            self.fitting = (!all_said).then_some(nodes);
+            if nodes != before {
+                ui.ctx().request_repaint();
+            }
+        }
 
         if !gesture && !self.awaiting && !self.moves(graph).is_empty() {
             // The widget changed a Node on its own, such as folding it.
@@ -372,6 +410,25 @@ impl NodeGraphView {
     }
 }
 
+/// Whether the user did something this frame that may be about the view.
+fn took_over(input: &egui::InputState) -> bool {
+    input.pointer.any_pressed()
+        || input.smooth_scroll_delta() != egui::Vec2::ZERO
+        || input.zoom_delta() != 1.0
+}
+
+/// `view` if it shows `nodes` whole on `canvas`, or else one that does, as far
+/// as the smallest zoom allows.
+fn showing(nodes: Rect, canvas: Rect, view: TSTransform) -> TSTransform {
+    if canvas.contains_rect(view * nodes) {
+        return view;
+    }
+    let room = (canvas.size() / nodes.expand(MARGIN).size()).min_elem();
+    let scaling = room.clamp(SMALLEST, view.scaling.max(SMALLEST));
+    let translation = canvas.center().to_vec2() - nodes.center().to_vec2() * scaling;
+    TSTransform::new(translation, scaling)
+}
+
 /// What the widget asks of the adapter while it draws.
 struct Viewer<'a> {
     graph: &'a NodeGraph,
@@ -386,6 +443,13 @@ struct Viewer<'a> {
     /// first Node is drawn in view, as the widget would otherwise centre
     /// an empty canvas on the window's corner.
     origin: egui::Vec2,
+    /// Where the canvas is on screen.
+    canvas: Rect,
+    /// What has to be in view, in the canvas' own coordinates, while the view
+    /// isn't the user's yet.
+    fit: Option<Rect>,
+    /// Around all Nodes drawn this frame, in the canvas' own coordinates.
+    nodes: &'a mut Rect,
     /// The Node a click landed on this frame.
     clicked: &'a mut Option<NodeId>,
     commenting: &'a mut Option<Commenting>,
@@ -444,13 +508,11 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
         }
     }
 
-    fn current_transform(
-        &mut self,
-        to_global: &mut egui::emath::TSTransform,
-        snarl: &mut Snarl<Drawn>,
-    ) {
+    fn current_transform(&mut self, to_global: &mut TSTransform, snarl: &mut Snarl<Drawn>) {
         if snarl.nodes().next().is_none() {
-            *to_global = egui::emath::TSTransform::from_translation(self.origin);
+            *to_global = TSTransform::from_translation(self.origin);
+        } else if let Some(nodes) = self.fit {
+            *to_global = showing(nodes, self.canvas, *to_global);
         }
     }
 
@@ -476,6 +538,7 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
         ui: &mut Ui,
         snarl: &mut Snarl<Drawn>,
     ) {
+        *self.nodes |= rect;
         // The widget selects only with a modifier key, so a plain click on a
         // Node is looked for here, in the canvas' own coordinates.
         let to_global = ui.ctx().layer_transform_to_global(ui.layer_id());

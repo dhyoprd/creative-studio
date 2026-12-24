@@ -991,6 +991,7 @@ mod tests {
                 let mut confirmation = confirmation();
                 let ctx = Context::default();
                 crate::fonts::install(&ctx);
+                legible::install(&ctx);
                 ctx.set_theme(theme);
                 let size = egui::vec2(800.0, 1200.0);
                 let mut time = 0.0;
