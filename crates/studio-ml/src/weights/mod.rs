@@ -56,19 +56,31 @@ use pulse::{Pulse, TICK};
 
 /// The manifest of every local Endpoint this build offers. Those of the
 /// fixtures are among them only with the `test-provider` feature, and
-/// [`fixtures::Z_IMAGE`] not even then: it makes pictures for nothing, so
-/// routing would prefer it in tests that aren't about it.
+/// [`fixtures::Z_IMAGES`] not even then: they make pictures for nothing, so
+/// routing would prefer them in tests that aren't about them. [`catalog_for`]
+/// has them where they are asked for.
 pub fn catalog() -> Vec<WeightManifest> {
     #[cfg(feature = "test-provider")]
     {
         let mut fixtures = fixtures::manifests();
-        fixtures.retain(|manifest| manifest.endpoint.0 != fixtures::Z_IMAGE);
+        fixtures.retain(|manifest| !fixtures::Z_IMAGES.contains(&&*manifest.endpoint.0));
         [local::manifests(), fixtures].concat()
     }
     #[cfg(not(feature = "test-provider"))]
     {
         local::manifests()
     }
+}
+
+/// The [`catalog`] of an engine whose Providers are set up as `config` says.
+pub fn catalog_for(config: &ProvidersConfig) -> Vec<WeightManifest> {
+    #[cfg(feature = "test-provider")]
+    if config.test_z_image {
+        return [catalog(), fixtures::z_image_manifests().into()].concat();
+    }
+    #[cfg(not(feature = "test-provider"))]
+    let _ = config;
+    catalog()
 }
 
 /// Where a [`Store`] keeps things. Neither is made before it is needed.
@@ -267,6 +279,11 @@ impl Store {
             licences_to_accept: self.acceptances.missing(manifest)?,
             last_failure: None,
         })
+    }
+
+    /// How many bytes can still be written where `dir` is.
+    pub(crate) fn available(&self, dir: &Path) -> io::Result<u64> {
+        self.disk.available(dir)
     }
 
     /// Fails if the disk has no room for what `manifest` still lacks.

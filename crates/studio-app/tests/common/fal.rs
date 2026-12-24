@@ -5,14 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use studio_core::{
-    EditRate, Format, JobRequest, KeyReader, Provider, ProviderId, ProviderKey, Rational,
-    Resolution, SecretError,
+    ColorMeta, ColorRange, EditRate, Format, Frame, JobRequest, KeyReader, MediaWriter,
+    PixelFormat, Provider, ProviderId, ProviderKey, Rational, Resolution, SecretError, VideoCodec,
+    VideoEncoding, YuvMatrix,
 };
+use studio_media::Writer;
 use studio_ml::ProvidersConfig;
 use studio_ml::local::Devices;
-use studio_ml::loopback::{Asked, Body, Exchange, Recording, Reply};
+use studio_ml::loopback::{Asked, Body, Exchange, Loopback, Recording, Reply};
 
-use super::jobs::{media, no_weights};
+use super::jobs::{Workspace, media, no_weights};
 use super::secrecy::KEY;
 
 /// Its text-to-image Endpoint.
@@ -23,6 +25,10 @@ pub const BETTER_ENDPOINT: &str = "fal-ai/bytedance/seedream/v4.5/text-to-image"
 pub const VIDEO_ENDPOINT: &str = "xai/grok-imagine-video/v1.5/lite/text-to-video";
 /// Its image-to-video Endpoint.
 pub const ANIMATION_ENDPOINT: &str = "fal-ai/veo3.1/lite/image-to-video";
+/// Its other image-to-video Endpoint, which is better and dearer.
+pub const BETTER_ANIMATION_ENDPOINT: &str = "alibaba/wan-3.0/image-to-video";
+/// Its Endpoint for the depth maps of videos.
+pub const DEPTH_ENDPOINT: &str = "fal-ai/depth-anything-video";
 /// The prompt of `fal/still_made`, `fal/video_made` and
 /// `fal/picture_animated`.
 pub const PROMPT: &str = "A lighthouse at dusk";
@@ -118,6 +124,130 @@ pub fn animation(picture: &Path, prompt: &str, seed: u64) -> JobRequest {
     }
 }
 
+/// The video of `fal/video_mapped`: a second of 24 Frames, of 64 by 48 pixels.
+pub fn footage() -> PathBuf {
+    media_fixture("counter-vp9.webm")
+}
+
+fn media_fixture(name: &str) -> PathBuf {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../studio-media/tests/fixtures");
+    fixtures.join(name)
+}
+
+/// A request for the depth map of `video`.
+pub fn depth_of(video: &Path) -> JobRequest {
+    JobRequest::DepthEstimation {
+        media: media(video),
+    }
+}
+
+/// A user of fal's depth maps, whose requests differ only in the video they
+/// are of. So fal's server here has to have most of the videos already.
+pub struct Mapping {
+    pub hosts: Loopback,
+    /// With the file of the links to those videos.
+    pub config: ProvidersConfig,
+    /// [`footage`], which is uploaded, and one video for each submission in
+    /// `fal/maps_more`, in their order.
+    pub videos: Vec<PathBuf>,
+    pub dir: tempfile::TempDir,
+}
+
+pub fn mapping() -> Mapping {
+    let dir = tempfile::tempdir().unwrap();
+    let mut recordings = recordings(["fal/video_mapped", "fal/maps_more"]);
+    let is_submission = |exchange: &&Exchange| exchange.request.url.ends_with(DEPTH_ENDPOINT);
+    let submissions = recordings[1].exchanges.iter().filter(is_submission);
+    let submissions: Vec<_> = submissions.cloned().collect();
+    let shades = (1..submissions.len() as u8).map(|shade| {
+        let file = dir.path().join(format!("{shade}.mkv"));
+        grey_video(&file, 40 * shade);
+        file
+    });
+    let mut videos = vec![media_fixture("counter-h264.mp4")];
+    videos.extend(shades);
+
+    let config = |port| ProvidersConfig {
+        loopback_port: Some(port),
+        fal_links_file: Some(dir.path().join("links.json")),
+        ..ProvidersConfig::default()
+    };
+    for (video, mut submission) in videos.iter().zip(submissions) {
+        let Some(Body::Json(input)) = &submission.request.body else {
+            panic!("a submission has an input");
+        };
+        let link = input["video_url"].as_str().unwrap().to_owned();
+        // All that is wanted is the upload before it.
+        submission.response.status = 422;
+        submission.response.body = None;
+        let mut before = recordings[0].clone();
+        let first = uploaded_to(&before);
+        let json = serde_json::to_string(&before).unwrap();
+        before = serde_json::from_str(&json.replace(&first, &link)).unwrap();
+        before.exchanges.truncate(2);
+        before.exchanges.push(submission);
+        upload_only(&config, before, video);
+        recordings[1].exchanges.push(file_at(&link, b"a video"));
+    }
+    let link = uploaded_to(&recordings[0]);
+    recordings[1].exchanges.push(file_at(&link, b"a video"));
+    videos.insert(0, footage());
+    let hosts = Loopback::replay(recordings);
+    Mapping {
+        config: config(hosts.port()),
+        hosts,
+        videos,
+        dir,
+    }
+}
+
+/// Has the adapter upload `video` and remember its link, on a server that
+/// refuses the submission after that.
+fn upload_only(config: &impl Fn(u16) -> ProvidersConfig, exchanges: Recording, video: &Path) {
+    let hosts = Loopback::replay([exchanges]);
+    let provider = fal_from(&config(hosts.port()), Some(KEY));
+    let endpoint = super::local::endpoint(&*provider, DEPTH_ENDPOINT);
+    let (request, workspace) = (depth_of(video), Workspace::with_inputs(&[video]));
+    let submit = || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(provider.submit(&endpoint, &request, &workspace.workspace))
+    };
+    // A test may have a runtime of its own on this thread.
+    let submitted = std::thread::scope(|scope| scope.spawn(submit).join().unwrap());
+    assert!(submitted.is_err(), "it is refused");
+}
+
+/// Writes two Frames of one grey as `file`.
+fn grey_video(file: &Path, grey: u8) {
+    let encoding = VideoEncoding {
+        codec: VideoCodec::Ffv1,
+        width: 64,
+        height: 48,
+        frame_rate: Rational::whole(24),
+        format: PixelFormat::Rgb8,
+        color: ColorMeta {
+            matrix: YuvMatrix::Bt709,
+            range: ColorRange::Full,
+        },
+    };
+    let mut sink = Writer::new().create(file, &encoding).unwrap();
+    for index in 0..2 {
+        sink.write_frame(&Frame {
+            pts: Rational::new(index, 24).unwrap(),
+            width: encoding.width,
+            height: encoding.height,
+            format: encoding.format,
+            color: encoding.color,
+            data: vec![grey; encoding.format.frame_len(encoding.width, encoding.height)],
+        })
+        .unwrap();
+    }
+    sink.finish().unwrap();
+}
+
 /// Where the file that `recording` uploads is from then on.
 pub fn uploaded_to(recording: &Recording) -> String {
     let answers = recording.exchanges.iter().map(|e| &e.response.body);
@@ -126,6 +256,37 @@ pub fn uploaded_to(recording: &Recording) -> String {
         _ => None,
     });
     url.next().expect("an upload").to_owned()
+}
+
+/// Where the first file that `recording` fetches is.
+pub fn fetched_from(recording: &Recording) -> String {
+    let mut fetched = recording.exchanges.iter().filter(|exchange| {
+        exchange.request.method == "GET" && exchange.request.url.contains("fal.media")
+    });
+    fetched.next().expect("a file").request.url.clone()
+}
+
+/// Has every request in `recording` be about `prompt`.
+pub fn say(recording: &mut Recording, prompt: &str) {
+    for exchange in &mut recording.exchanges {
+        if let Some(Body::Json(input)) = &mut exchange.request.body
+            && let Some(asked) = input.get_mut("prompt")
+        {
+            *asked = prompt.into();
+        }
+    }
+}
+
+/// Has every still in `recording` asked for at this size. The answer is the
+/// recorded one, whose picture is a square.
+pub fn size(recording: &mut Recording, (width, height): (u32, u32)) {
+    for exchange in &mut recording.exchanges {
+        if let Some(Body::Json(input)) = &mut exchange.request.body
+            && let Some(size) = input.get_mut("image_size")
+        {
+            *size = serde_json::json!({ "width": width, "height": height });
+        }
+    }
 }
 
 /// Has every animation in `recording` start from what is at `url`.
@@ -172,9 +333,7 @@ pub fn animations() -> Vec<Recording> {
 /// the still for its picture, by the still's own URL.
 pub fn still_and_animation() -> Vec<Recording> {
     let mut recordings = recordings(["fal/still_made", "fal/picture_animated"]);
-    let still = |exchange: &&Exchange| exchange.request.url.contains("fal.media");
-    let still = recordings[0].exchanges.iter().find(still);
-    let url = still.expect("the still was fetched").request.url.clone();
+    let url = fetched_from(&recordings[0]);
     start_from(&mut recordings[1], &url);
     recordings
 }

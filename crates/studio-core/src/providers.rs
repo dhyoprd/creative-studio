@@ -31,6 +31,12 @@ pub enum Capability {
     TextToSoundEffect,
     /// How near each part of a picture is, as a depth Control Map.
     DepthEstimation,
+    /// Where the faces are in each Frame.
+    FaceDetection,
+    /// What tells one face from others.
+    FaceEmbedding,
+    /// How the people in each Frame hold themselves, as a Pose Track.
+    PoseEstimation,
 }
 
 impl fmt::Display for Capability {
@@ -41,6 +47,9 @@ impl fmt::Display for Capability {
             Capability::ImageToVideo => "image_to_video",
             Capability::TextToSoundEffect => "text_to_sound_effect",
             Capability::DepthEstimation => "depth_estimation",
+            Capability::FaceDetection => "face_detection",
+            Capability::FaceEmbedding => "face_embedding",
+            Capability::PoseEstimation => "pose_estimation",
         })
     }
 }
@@ -336,6 +345,14 @@ pub trait Provider: Send + Sync {
         &'a self,
         job: &'a JobHandle,
     ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>>;
+    /// Says that whoever submitted `job` is done with it, however it ended,
+    /// and has its result if it wanted one. What this instance holds of it in
+    /// memory is to go: that can be large, or identify a person. It is no
+    /// [`Provider::cancel`]. One that can resume its Jobs still answers for
+    /// this one from its handle.
+    fn forget(&self, job: &JobHandle) {
+        let _ = job;
+    }
 }
 
 /// A Provider that runs Jobs on the user's own account with it, and so takes
@@ -482,6 +499,7 @@ mod tests {
         let made = |width, height, seconds| Extent {
             frame_size: Some(Format::new(width, height).unwrap()),
             duration: Some(Rational::whole(seconds)),
+            ..Extent::default()
         };
         let hd = ResolutionChoice::Named(Resolution::new(720).unwrap());
 

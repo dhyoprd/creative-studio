@@ -15,6 +15,7 @@ mod error;
 mod events;
 mod exec;
 mod export;
+mod faces;
 mod fallback;
 mod fitting;
 mod frame_subscriptions;
@@ -38,6 +39,8 @@ mod node_types;
 mod playback;
 mod playbacks;
 mod pool;
+mod poses;
+mod positions;
 mod preview;
 mod price_watch;
 mod pricing;
@@ -72,6 +75,7 @@ pub use export::{
     ExportCodec, ExportControl, ExportError, ExportId, ExportPlan, ExportRecord, ExportSettings,
     PlannedClip, SessionHost,
 };
+pub use faces::{Face, FaceEmbedding, FaceLandmarks, Faces, FacesInFrame};
 pub use fallback::{ChangedParam, FailedTry, Fallback, MissedFallback, TakeFallback, WhyMissed};
 pub use fitting::{Aspect, Durations, Fitted, LimitUnmet, Limits, ResolutionChoice, Wishes};
 pub use frames::{
@@ -104,6 +108,8 @@ pub use playback::{
     PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink,
     PlaybackSource, PlaybackStopReason,
 };
+pub use poses::{Keypoint, Pose, PoseTrack, PosesInFrame};
+pub use positions::{Confidence, Coordinate, Point};
 pub use preview::{FrameStreamId, PreviewSink};
 pub use pricing::{Estimate, Extent, Price, PriceUnit, ResolutionPrice};
 pub use providers::{
@@ -127,7 +133,7 @@ pub use tensor::{DType, Device, HostStager, StageError, SyncToken, TensorHandle}
 pub use time::{Rational, TimeRange};
 pub use timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind};
 pub use weights::{
-    ConsentGap, ConvertedFrom, EndpointWeights, Licence, ModelState, ModelStatus, WeightError,
-    WeightFailure, WeightFile, WeightFormat, WeightHash, WeightManifest, WeightProgress,
-    WeightStore, WeightWatch, size_in_words,
+    ConsentGap, ConvertedFrom, EndpointWeights, Licence, ModelState, ModelStatus, OriginalFile,
+    WeightError, WeightFailure, WeightFile, WeightFormat, WeightHash, WeightManifest,
+    WeightProgress, WeightStore, WeightWatch, size_in_words,
 };

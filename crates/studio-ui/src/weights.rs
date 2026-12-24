@@ -80,19 +80,16 @@ fn what(ui: &mut Ui, file: &WeightFile) {
     aside(ui, format!("From {}", file.source));
     aside(ui, format!("SHA-256 {}", file.sha256));
     if let Some(from) = &file.converted_from {
-        aside(
-            ui,
-            format!(
-                "Converted by us from {}, SHA-256 {}",
-                from.source, from.sha256
-            ),
-        );
+        aside(ui, format!("Converted by {} from", from.by));
+        for file in &from.files {
+            aside(ui, format!("{}, SHA-256 {}", file.source, file.sha256));
+        }
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use studio_core::{ConvertedFrom, EndpointId, ModelId, WeightFormat, WeightHash};
+    use studio_core::{ConvertedFrom, EndpointId, ModelId, OriginalFile, WeightFormat, WeightHash};
 
     use super::*;
     use crate::legible::tests::assert_legible_everywhere;
@@ -120,8 +117,11 @@ pub(crate) mod tests {
     fn every_text_is_legible() {
         let mut file = file(1, 100);
         file.converted_from = Some(ConvertedFrom {
-            source: "https://weights.example/1.safetensors".to_owned(),
-            sha256: WeightHash::new([2; 32]),
+            by: "somebody".to_owned(),
+            files: vec![OriginalFile {
+                source: "https://weights.example/1.safetensors".to_owned(),
+                sha256: WeightHash::new([2; 32]),
+            }],
         });
         let manifest = WeightManifest {
             endpoint: EndpointId("local/a".to_owned()),

@@ -20,7 +20,8 @@ third_party/onnxruntime/fetch.sh          # CPU everywhere, and CoreML on macOS
 third_party/onnxruntime/fetch.sh --cuda   # also the CUDA provider library
 ```
 
-`.cargo/config.toml` points `ONNXRUNTIME_LIB_DIR` at `dist/lib`. The packages
+`.cargo/config.toml` points `ONNXRUNTIME_LIB_DIR` at `dist/lib`. Without that
+variable the app looks for the library beside its own program. The packages
 hold macOS on Apple silicon (14 or later), Linux x64 (glibc 2.28 or later) and
 Windows x64. The Windows library needs the Visual C++ runtime.
 
@@ -33,7 +34,7 @@ takes two switches, and `studio_ml::onnx_runtime` insists on both:
   open an uploader **as soon as they start**. Only the environment variable
   `ORT_DISABLE_TELEMETRY=1`, set beforehand, stops that. `OnnxRuntime::load`
   refuses to load without it. `.cargo/config.toml` sets it for `cargo run` and
-  `cargo test`. A packaged app has to set it itself, at the top of `main`.
+  `cargo test`, and `studio-app` sets it itself at the top of `main`.
 - The Windows library has no uploader, but it offers trace events to the OS.
   `OnnxRuntime::load` turns those off through the API.
 

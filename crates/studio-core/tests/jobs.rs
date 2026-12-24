@@ -22,6 +22,18 @@ type Poll = fn(&JobWorkspace) -> Result<JobStatus, ProviderError>;
 struct Scripted {
     poll: Poll,
     kept: Mutex<Vec<JobWorkspace>>,
+    /// The Jobs it was told to forget.
+    forgotten: Mutex<Vec<JobId>>,
+}
+
+impl Scripted {
+    fn new(poll: Poll) -> Arc<Scripted> {
+        Arc::new(Scripted {
+            poll,
+            kept: Mutex::default(),
+            forgotten: Mutex::default(),
+        })
+    }
 }
 
 impl Provider for Scripted {
@@ -71,6 +83,10 @@ impl Provider for Scripted {
         _: &'a JobHandle,
     ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
         Box::pin(async { Ok(CancelOutcome::NotHonoured) })
+    }
+
+    fn forget(&self, job: &JobHandle) {
+        self.forgotten.lock().unwrap().push(job.id.clone());
     }
 }
 
@@ -126,8 +142,14 @@ fn send(engine: &Engine, command: Command) -> Reply {
 /// Every event of a Run of an `analyse` Node, whose one Job is polled with
 /// `poll`, feeding an `echo` Node.
 fn run(poll: Poll) -> Vec<Event> {
+    run_on(&Scripted::new(poll)).0
+}
+
+/// [`run`] with `provider`. Also returns the Jobs it was told to forget by
+/// the end of the Run. The project is closed after that.
+fn run_on(provider: &Arc<Scripted>) -> (Vec<Event>, Vec<JobId>) {
     let (cache, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let engine = engine(cache.path(), poll);
+    let engine = engine(cache.path(), provider.clone());
     let Reply::Opened { project, .. } = send(
         &engine,
         Command::CreateProject {
@@ -192,17 +214,14 @@ fn run(poll: Poll) -> Vec<Event> {
             .unwrap_or_else(|_| panic!("the Run never finished; saw {seen:#?}"));
         seen.push(event);
     }
-    seen
+    let forgotten = provider.forgotten.lock().unwrap().clone();
+    (seen, forgotten)
 }
 
-fn engine(cache: &Path, poll: Poll) -> Engine {
-    let provider = Scripted {
-        poll,
-        kept: Mutex::default(),
-    };
+fn engine(cache: &Path, provider: Arc<Scripted>) -> Engine {
     Engine::new(Services {
         node_types: Arc::new(node_types()),
-        providers: Arc::new(ProviderRegistry::new(vec![Arc::new(provider)])),
+        providers: Arc::new(ProviderRegistry::new(vec![provider])),
         ..Services::bare(cache.to_owned())
     })
 }
@@ -281,6 +300,40 @@ fn a_failed_poll_gives_the_run_its_kind_as_a_failed_job_does() {
     assert_eq!(failure(&polled).1, Some(FailureKind::BadKey));
     assert_eq!(failure(&ended).1, Some(FailureKind::RefusedContent));
     assert!(failure(&ended).0.contains("flagged"));
+}
+
+/// What a Provider holds of a Job may be large, or biometric data. A Job whose
+/// Provider can't be asked for now isn't over, though its Run is.
+#[test]
+fn a_provider_is_told_to_forget_a_job_once_it_is_over_and_not_before() {
+    let over: [Poll; 4] = [
+        |_| {
+            Ok(JobStatus::Succeeded {
+                outputs: vec![JobOutput::Value(Value::Text("two people".to_owned()))],
+            })
+        },
+        |_| Ok(JobStatus::Failed(JobFailure::other("no result"))),
+        |_| Ok(JobStatus::Cancelled),
+        |_| panic!("a scripted panic"),
+    ];
+    let job = [JobId("job-1".to_owned())];
+    for poll in over {
+        let (events, forgotten) = run_on(&Scripted::new(poll));
+        assert_eq!(forgotten, job, "{events:#?}");
+    }
+
+    let waiting = Scripted::new(|_| {
+        let failure = JobFailure::new(FailureKind::BadKey, "401");
+        Err(ProviderError::Failed(failure))
+    });
+    let (events, forgotten) = run_on(&waiting);
+    assert_eq!(failure(&events).1, Some(FailureKind::BadKey));
+    assert_eq!(forgotten, []);
+    assert_eq!(
+        *waiting.forgotten.lock().unwrap(),
+        job,
+        "the project closed"
+    );
 }
 
 /// The engine asks for no cancel, so this is news, not a cancelled Run.

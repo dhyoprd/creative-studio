@@ -99,6 +99,21 @@
           "const": "depth_estimation",
           "description": "How near each part of a picture is, as a depth Control Map.",
           "type": "string"
+        },
+        {
+          "const": "face_detection",
+          "description": "Where the faces are in each Frame.",
+          "type": "string"
+        },
+        {
+          "const": "face_embedding",
+          "description": "What tells one face from others.",
+          "type": "string"
+        },
+        {
+          "const": "pose_estimation",
+          "description": "How the people in each Frame hold themselves, as a Pose Track.",
+          "type": "string"
         }
       ]
     },
@@ -1122,18 +1137,23 @@
       ]
     },
     "ConvertedFrom": {
-      "description": "What a file the project converted itself was made from.",
+      "description": "Who converted a file that isn't its Model's publisher's own, and what from\n(ADR-0023).",
       "properties": {
-        "sha256": {
-          "$ref": "#/$defs/WeightHash"
-        },
-        "source": {
+        "by": {
+          "description": "Who did, and with what, such as \"leejet with stable-diffusion.cpp\".",
           "type": "string"
+        },
+        "files": {
+          "description": "The publisher's files it was made from.",
+          "items": {
+            "$ref": "#/$defs/OriginalFile"
+          },
+          "type": "array"
         }
       },
       "required": [
-        "source",
-        "sha256"
+        "by",
+        "files"
       ],
       "type": "object"
     },
@@ -4070,6 +4090,31 @@
             "longest"
           ],
           "type": "object"
+        },
+        {
+          "description": "The video it would work from has too many Frames.",
+          "properties": {
+            "given": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "limit": {
+              "const": "source_frames",
+              "type": "string"
+            },
+            "most": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "limit",
+            "given",
+            "most"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -4100,6 +4145,15 @@
             "$ref": "#/$defs/Resolution"
           },
           "type": "array"
+        },
+        "source_frames": {
+          "description": "The most Frames of a video it works from. Without it, any number.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -4770,6 +4824,22 @@
       ],
       "type": "object"
     },
+    "OriginalFile": {
+      "description": "A file of a Model's publisher that another was made from.",
+      "properties": {
+        "sha256": {
+          "$ref": "#/$defs/WeightHash"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "sha256"
+      ],
+      "type": "object"
+    },
     "OutputRights": {
       "description": "What the output of a Model may be used for, by the Model's own licence\n(ADR-0023).",
       "oneOf": [
@@ -5052,7 +5122,12 @@
         },
         {
           "const": "frames",
-          "description": "Video or Image. An input of it takes either, lifted Frame by Frame.\nAn output of it is media whose type isn't known yet: an Asset\nsource's, until its Asset is set\n([`NodeTypeDescriptor::output_of`]). It may be wired to any media\ninput, and compile checks the wire once the type is known.",
+          "description": "Video or Image. An input of it takes either, lifted Frame by Frame.\nAn output of it is media whose type the Node type alone doesn't say:\nan Asset source's is its Asset's, and that of a Node with one input of\nthis type is what that is fed ([`NodeGraph::output_type`]). Until it\nis known it may be wired to any media input, and compile checks the\nwire once it is.\n\n[`NodeGraph::output_type`]: crate::NodeGraph::output_type",
+          "type": "string"
+        },
+        {
+          "const": "pose_track",
+          "description": "A Pose Track. It flows by value and is not media, so no Output Node\ncan deliver it.",
           "type": "string"
         }
       ]
@@ -5119,6 +5194,11 @@
         {
           "const": "output_second",
           "description": "Each second of video or audio made.",
+          "type": "string"
+        },
+        {
+          "const": "started_second",
+          "description": "Each second of video or audio made, a started one as a whole one. It\nis also for a Provider that doesn't say how it bills a part of a\nsecond, so that the estimate isn't lower than the bill.",
           "type": "string"
         },
         {
@@ -9457,7 +9537,7 @@
               "type": "null"
             }
           ],
-          "description": "Given for a conversion of ours, what it was made from."
+          "description": "Given if somebody else than its publisher made the file."
         },
         "format": {
           "$ref": "#/$defs/WeightFormat"

@@ -938,7 +938,10 @@ impl<'a> Compiler<'a> {
             Capability::TextToVideo | Capability::ImageToVideo => Some(self.project.edit_rate),
             Capability::TextToImage
             | Capability::TextToSoundEffect
-            | Capability::DepthEstimation => None,
+            | Capability::DepthEstimation
+            | Capability::FaceDetection
+            | Capability::FaceEmbedding
+            | Capability::PoseEstimation => None,
         };
         let edit_rate = edit_rate.map(ParamValue::EditRate);
         params.extend(edit_rate.map(|rate| (EDIT_RATE_PARAM.to_owned(), rate)));
@@ -955,13 +958,10 @@ impl<'a> Compiler<'a> {
         let media: Vec<(PortType, Extent)> = inputs
             .iter()
             .filter_map(|input| {
-                let from = self.graph.node(input.from.node)?;
-                let port = self.node_types.get(&from.node_type)?.output_of(
-                    from,
-                    &input.from.port,
-                    &self.project.assets,
-                )?;
-                let made = self.made.get(&from.id).copied().unwrap_or_default();
+                let types = |id: &NodeTypeId| self.node_types.get(id);
+                let port = (self.graph).output_type(&input.from, types, &self.project.assets)?;
+                let made = self.made.get(&input.from.node).copied();
+                let made = made.unwrap_or_default();
                 port.is_media().then_some((port, made))
             })
             .collect();
@@ -972,6 +972,7 @@ impl<'a> Compiler<'a> {
         let source = Extent {
             frame_size: picture.and_then(|(_, made)| made.frame_size),
             duration: lengths.and_then(|lengths| lengths.into_iter().max()),
+            frames: media.iter().filter_map(|(_, made)| made.frames).max(),
         };
         let duration = match params.get(DURATION_PARAM) {
             Some(ParamValue::Rational(duration)) => Some(*duration),
@@ -1085,6 +1086,8 @@ fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
         Capability::TextToSoundEffect => None,
         // As large as the media it is of.
         Capability::DepthEstimation => None,
+        // They make no picture.
+        Capability::FaceDetection | Capability::FaceEmbedding | Capability::PoseEstimation => None,
     }
 }
 
@@ -1115,7 +1118,7 @@ fn kind(port: PortType) -> Option<MediaKind> {
         PortType::Image => Some(MediaKind::Image),
         PortType::Video => Some(MediaKind::Video),
         PortType::Audio => Some(MediaKind::Audio),
-        PortType::Text | PortType::Frames => None,
+        PortType::Text | PortType::Frames | PortType::PoseTrack => None,
     }
 }
 
@@ -1160,14 +1163,11 @@ fn connection_errors(
     node_types: &NodeRegistry,
     assets: &[Asset],
 ) -> Vec<CompileError> {
-    let typed = |node: NodeId| {
-        let node = graph.node(node)?;
-        Some((node, node_types.get(&node.node_type)?))
-    };
+    let typed = |node: NodeId| node_types.get(&graph.node(node)?.node_type);
     let mut errors = Vec::new();
     for c in &graph.connections {
-        let from_type = typed(c.from.node).and_then(|(node, t)| {
-            let port = t.output_of(node, &c.from.port, assets);
+        let from_type = typed(c.from.node).and_then(|_| {
+            let port = graph.output_type(&c.from, |id| node_types.get(id), assets);
             if port.is_none() {
                 errors.push(CompileError::UnknownOutput {
                     node: c.from.node,
@@ -1176,7 +1176,7 @@ fn connection_errors(
             }
             port
         });
-        let to_type = typed(c.to.node).and_then(|(_, t)| {
+        let to_type = typed(c.to.node).and_then(|t| {
             let port = t.input(&c.to.port);
             if port.is_none() {
                 errors.push(CompileError::UnknownInput {
@@ -1458,6 +1458,14 @@ mod tests {
                 &[],
                 Some(Capability::ImageToVideo),
             ),
+            // Of the kind of media it is given.
+            node_type(
+                "depth",
+                &[("media", PortType::Frames)],
+                &[("depth", PortType::Frames)],
+                &[],
+                Some(Capability::DepthEstimation),
+            ),
             node_type(
                 "sound_effect",
                 &[("prompt", PortType::Text)],
@@ -1469,6 +1477,20 @@ mod tests {
                 "listen",
                 &[("sound", PortType::Audio)],
                 &[("text", PortType::Text)],
+                &[],
+                None,
+            ),
+            node_type(
+                "pose",
+                &[("media", PortType::Frames)],
+                &[("poses", PortType::PoseTrack)],
+                &[],
+                Some(Capability::PoseEstimation),
+            ),
+            node_type(
+                "smooth",
+                &[("poses", PortType::PoseTrack)],
+                &[("poses", PortType::PoseTrack)],
                 &[],
                 None,
             ),
@@ -2437,6 +2459,106 @@ mod tests {
         assert_eq!(unknown.dag.cost, at_least("0"));
     }
 
+    /// The Asset `asset` through two depth Nodes to the input `port` of a
+    /// Node of type `to`, compiled with these limits on depth.
+    fn mapped_twice(asset: u64, limits: Limits, to: &str, port: &str) -> Vec<CompileError> {
+        let mut graph = Graph::default();
+        let given = source(&mut graph, asset);
+        let first = graph.add("depth");
+        graph.connect(given, "media", first, "media");
+        let second = graph.add("depth");
+        graph.connect(first, "depth", second, "media");
+        let last = graph.add(to);
+        graph.connect(second, "depth", last, port);
+        let mut project = project(graph);
+        project.assets = a_still_and_a_video();
+        let endpoint = EndpointDescriptor {
+            limits,
+            ..endpoint("depth", &[Capability::DepthEstimation])
+        };
+        let at = Revision(3);
+        let compiled = compile(
+            &project,
+            SHOT,
+            at,
+            &registry(),
+            &[endpoint],
+            &circumstances(),
+        );
+        match compiled {
+            Ok(_) => Vec::new(),
+            compiled => errors(compiled),
+        }
+    }
+
+    #[test]
+    fn a_map_is_of_the_kind_of_media_it_is_the_map_of() {
+        let (still, clip) = (1, 2);
+        let any = Limits::default;
+
+        assert_eq!(mapped_twice(still, any(), "animate", "first_image"), []);
+        assert_eq!(mapped_twice(clip, any(), "tint", "frames"), []);
+        let refused = mapped_twice(clip, any(), "animate", "first_image");
+        assert_eq!(
+            refused,
+            [CompileError::MistypedConnection {
+                from: PortRef::new(NodeId(3), "depth"),
+                from_type: PortType::Video,
+                to: PortRef::new(NodeId(4), "first_image"),
+                to_type: PortType::Image,
+            }]
+        );
+        let sound = mapped_twice(clip, any(), "listen", "sound");
+        assert_eq!(sound.len(), 1, "a map is not sound: {sound:?}");
+
+        let stills = Limits {
+            inputs: vec![MediaKind::Image],
+            ..any()
+        };
+        assert_eq!(mapped_twice(still, stills.clone(), "tint", "frames"), []);
+        assert_eq!(
+            mapped_twice(clip, stills, "tint", "frames").len(),
+            2,
+            "neither map"
+        );
+    }
+
+    #[test]
+    fn a_circle_of_nodes_that_follow_each_other_is_only_a_circle() {
+        let mut graph = Graph::default();
+        let (one, other) = (graph.add("depth"), graph.add("depth"));
+        graph.connect(one, "depth", other, "media");
+        graph.connect(other, "depth", one, "media");
+
+        let compiled = compile_with(graph, &[endpoint("depth", &[Capability::DepthEstimation])]);
+
+        let nodes = vec![one, other];
+        assert_eq!(errors(compiled), [CompileError::Cycle { nodes }]);
+    }
+
+    #[test]
+    fn a_video_with_more_frames_than_the_endpoint_takes_rules_it_out() {
+        let at_most = |most| Limits {
+            source_frames: Some(most),
+            ..Limits::default()
+        };
+
+        assert_eq!(mapped_twice(2, at_most(24), "tint", "frames"), []);
+        let refused = mapped_twice(2, at_most(23), "tint", "frames");
+        let [CompileError::NoEligibleEndpoint { rejected, .. }] = &refused[..] else {
+            panic!("expected one error, got {refused:#?}");
+        };
+        assert_eq!(
+            rejected[0].reason,
+            RejectionReason::LimitUnmet {
+                unmet: LimitUnmet::SourceFrames {
+                    given: 24,
+                    most: 23
+                },
+            }
+        );
+    }
+
     #[test]
     fn an_endpoint_that_takes_no_video_is_not_given_one() {
         let mut graph = Graph::default();
@@ -2488,6 +2610,48 @@ mod tests {
 
         assert_eq!(dag.nodes.len(), 3);
         assert_eq!(dag.est_cost_usd, 0.25);
+    }
+
+    /// It feeds what takes one, and is no Output Node's deliverable.
+    #[test]
+    fn a_pose_track_is_not_media() {
+        let posed = |then: &str, input: &str, is_output| {
+            let mut graph = Graph::default();
+            let prompt = graph.add("prompt");
+            let video = graph.add("text_to_video");
+            let pose = graph.add("pose");
+            let after = graph.add(then);
+            graph.connect(prompt, "text", video, "prompt");
+            graph.connect(video, "video", pose, "media");
+            graph.connect(pose, "poses", after, input);
+            if is_output {
+                graph.output(pose);
+            }
+            let endpoints = [
+                endpoint("t2v", &[T2V]),
+                endpoint("dwpose", &[Capability::PoseEstimation]),
+            ];
+            (pose, after, compile_with(graph, &endpoints))
+        };
+
+        let (.., fed) = posed("smooth", "poses", false);
+        let (pose, _, delivered) = posed("smooth", "poses", true);
+        let (from, to, tinted) = posed("tint", "frames", false);
+
+        assert_eq!(fed.unwrap().nodes.len(), 4);
+        assert_eq!(
+            errors(delivered),
+            [CompileError::OutputNodeNotMedia { node: pose }]
+        );
+        assert_eq!(
+            errors(tinted),
+            [CompileError::MistypedConnection {
+                from: PortRef::new(from, "poses"),
+                from_type: PortType::PoseTrack,
+                to: PortRef::new(to, "frames"),
+                to_type: PortType::Frames,
+            }]
+        );
     }
 
     #[test]

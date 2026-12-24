@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::TestRoot;
 use common::jobs::{Workspace, decode, outputs, run};
-use common::local::{Local, endpoint, fixture};
+use common::local::{Local, endpoint, fixture, picture_manifest};
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
@@ -20,8 +20,8 @@ use studio_core::{
     JobPhase, JobRequest, JobStatus, PixelFormat, PreviewSink, Provider, ProviderError,
     RejectionReason,
 };
-use studio_ml::local::{Devices, Z_IMAGE_TURBO_BF16};
-use studio_ml::weights::fixtures::{self, Z_IMAGE};
+use studio_ml::local::{Devices, Z_IMAGE_TURBO};
+use studio_ml::weights::fixtures::{Z_IMAGE, Z_IMAGE_Q4, Z_IMAGE_Q8, Z_IMAGES};
 
 fn picture_of(prompt: &str, (width, height): (u32, u32), seed: u64) -> JobRequest {
     JobRequest::TextToImage {
@@ -33,7 +33,7 @@ fn picture_of(prompt: &str, (width, height): (u32, u32), seed: u64) -> JobReques
 }
 
 fn pictures() -> Local {
-    Local::with(&fixtures::z_image_manifest())
+    Local::with(&picture_manifest(Z_IMAGE))
 }
 
 /// The one picture in `file`.
@@ -43,13 +43,14 @@ fn picture(file: &Path) -> Frame {
     frames.remove(0)
 }
 
-/// Fails unless a picture made on `devices` has no sample that is more than
-/// `levels` from the publisher's.
-async fn assert_as_the_publishers(devices: Devices, levels: u8) {
-    let local = pictures();
+/// Fails unless a picture that `build` makes on `devices` has no sample that is
+/// more than `levels` from what the publisher's implementation makes of the
+/// numbers that its weights stand for.
+async fn assert_as_the_publishers(build: &str, devices: Devices, levels: u8) {
+    let local = Local::with(&picture_manifest(build));
     let provider = local.provider_on(devices);
     let request = picture_of("a house in the light", (112, 80), 7);
-    let endpoint = endpoint(&*provider, Z_IMAGE);
+    let endpoint = endpoint(&*provider, build);
     let mut pictures = Vec::new();
     // The second time the parts are there already.
     for _ in 0..2 {
@@ -61,28 +62,38 @@ async fn assert_as_the_publishers(devices: Devices, levels: u8) {
 
     assert!(pictures[0].data == pictures[1].data, "it repeats itself");
     let made = pictures.remove(0);
-    let expected = picture(&fixture("z_image", "expected.png"));
+    let expected = match build {
+        Z_IMAGE_Q8 => "expected-q8.png",
+        Z_IMAGE_Q4 => "expected-q4.png",
+        _ => "expected.png",
+    };
+    let expected = picture(&fixture("z_image", expected));
     assert_eq!((made.width, made.height), (112, 80));
     assert_eq!(made.data.len(), expected.data.len());
     let off = made.data.iter().zip(&expected.data);
     let off = off.map(|(a, b)| a.abs_diff(*b)).max();
-    assert!(off <= Some(levels), "off by {off:?} levels");
+    assert!(off <= Some(levels), "{build} is off by {off:?} levels");
 }
 
 /// `reference/z_image.py` made the expected picture with the publisher's own
-/// pipeline, in 32 bits, of the noise that the seed 7 is here.
+/// pipeline, in 32 bits, of the noise that the seed 7 is here. A quantized
+/// build rounds more than its weights on a CPU.
 #[tokio::test]
 async fn it_makes_the_picture_the_publishers_implementation_makes() {
-    assert_as_the_publishers(Devices::cpu_only(), 1).await;
+    for (build, levels) in [(Z_IMAGE, 1), (Z_IMAGE_Q8, 5), (Z_IMAGE_Q4, 5)] {
+        assert_as_the_publishers(build, Devices::cpu_only(), levels).await;
+    }
 }
 
-/// It computes in bf16 there, and was 3 levels off on an M4. The publisher's
-/// own pipeline is 2 off in bf16. A machine without such a GPU has nothing to
+/// It decodes in bf16 there, and was 3 levels off on an M4. The publisher's own
+/// pipeline is 2 off in bf16. A machine without such a GPU has nothing to
 /// compare.
 #[tokio::test]
 async fn on_the_gpu_of_a_mac_it_makes_the_same_but_for_rounding() {
     if let Some(metal) = Devices::metal_only() {
-        assert_as_the_publishers(metal, 5).await;
+        for build in Z_IMAGES {
+            assert_as_the_publishers(build, metal.clone(), 5).await;
+        }
     }
 }
 
@@ -200,20 +211,22 @@ fn the_real_model_says_which_device_it_misses_and_why() {
     let Reply::Endpoints { rejected, .. } = listed else {
         panic!("expected Endpoints, got {listed:?}");
     };
-    let ours = EndpointId(Z_IMAGE_TURBO_BF16.to_owned());
-    let rejected = rejected.expect("a project was given").into_iter();
-    let mut reasons = rejected.filter(|r| r.endpoint == ours).map(|r| r.reason);
-    match reasons.next() {
-        Some(RejectionReason::NoDevice {
-            needs,
-            has,
-            unavailable,
-        }) => {
-            let needs: Vec<_> = needs.iter().map(|need| need.tier).collect();
-            assert_eq!(needs, [DeviceTier::Cuda, DeviceTier::Metal]);
-            assert_eq!(has.len(), 1);
-            assert!(!unavailable.is_empty(), "it says why there are no others");
+    let rejected = rejected.expect("a project was given");
+    for build in Z_IMAGE_TURBO {
+        let ours = EndpointId(build.to_owned());
+        let mut reasons = rejected.iter().filter(|r| r.endpoint == ours);
+        match reasons.next().map(|rejection| &rejection.reason) {
+            Some(RejectionReason::NoDevice {
+                needs,
+                has,
+                unavailable,
+            }) => {
+                let needs: Vec<_> = needs.iter().map(|need| need.tier).collect();
+                assert_eq!(needs, [DeviceTier::Cuda, DeviceTier::Metal]);
+                assert_eq!(has.len(), 1);
+                assert!(!unavailable.is_empty(), "it says why there are no others");
+            }
+            other => panic!("expected NoDevice of {build}, got {other:?}"),
         }
-        other => panic!("expected NoDevice, got {other:?}"),
     }
 }

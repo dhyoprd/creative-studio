@@ -109,9 +109,12 @@ impl Frames {
             JobRequest::TextToSoundEffect { .. } => {
                 return Err(unsupported("the test Provider makes no sound".to_owned()));
             }
-            JobRequest::DepthEstimation { .. } => {
+            analysis @ (JobRequest::DepthEstimation { .. }
+            | JobRequest::FaceDetection { .. }
+            | JobRequest::FaceEmbedding { .. }
+            | JobRequest::PoseEstimation { .. }) => {
                 return Err(ProviderError::Unsupported {
-                    reason: "the test Provider makes no depth maps".to_owned(),
+                    reason: format!("the test Provider does no {}", analysis.capability()),
                 });
             }
         };
@@ -429,7 +432,10 @@ fn content_hash(request: &JobRequest) -> u64 {
             (prompt, Some((duration, rate)), frame_size, resolution, seed)
         }
         JobRequest::TextToSoundEffect { .. } => unreachable!("a sound has no frames"),
-        JobRequest::DepthEstimation { .. } => unreachable!("Frames::new refuses it"),
+        JobRequest::DepthEstimation { .. }
+        | JobRequest::FaceDetection { .. }
+        | JobRequest::FaceEmbedding { .. }
+        | JobRequest::PoseEstimation { .. } => unreachable!("Frames::new refuses it"),
     };
     eat(&(prompt.len() as u64).to_le_bytes());
     eat(prompt.as_bytes());

@@ -5150,11 +5150,13 @@ version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
+ "bytes",
  "candle-core",
  "candle-metal-kernels",
  "candle-nn",
  "candle-transformers",
  "fs4",
+ "http-body",
  "image",
  "ort",
  "rand_chacha",

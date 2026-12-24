@@ -162,9 +162,9 @@ jobs:
 
       # Includes the ADR-0003 tier gate (tools/tier-gate/tests/workspace.rs),
       # the wire-schema drift check (crates/studio-core/tests/schema.rs), the
-      # studio-media smoke test against the CI-built FFmpeg, and the M1
-      # acceptance scenario in process and over JSON-RPC against the headless
-      # binary (crates/studio-app/tests/m1_acceptance.rs). It also searches the
+      # studio-media smoke test against the CI-built FFmpeg, and the acceptance
+      # scenario of M1 to M3 in process and over JSON-RPC against the headless
+      # binary (crates/studio-app/tests/acceptance.rs). It also searches the
       # recorded exchanges with Providers for anything shaped like a secret, and
       # checks that the search finds planted ones
       # (crates/studio-ml/tests/recordings.rs). A failing suite doesn't stop the

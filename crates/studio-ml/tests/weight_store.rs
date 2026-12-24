@@ -6,6 +6,7 @@
 //! Only a build with the test feature can be pointed at the server.
 #![cfg(feature = "test-provider")]
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io;
 use std::ops::ControlFlow;
@@ -231,11 +232,13 @@ fn the_fixtures_are_downloaded_once_and_kept_read_only_under_their_hash() {
         }
     }
     let requests = host.requests();
+    // The builds of one Model share some.
     let files = store
         .manifests()
         .iter()
-        .map(|manifest| manifest.files.len());
-    assert_eq!(requests.len(), files.sum::<usize>(), "one for each file");
+        .flat_map(|manifest| &manifest.files);
+    let files: BTreeSet<_> = files.map(|file| file.sha256.to_string()).collect();
+    assert_eq!(requests.len(), files.len(), "one for each file");
     assert!(
         requests
             .iter()

@@ -197,6 +197,15 @@ mod tests {
             Ok(Box::new(TwoFrames))
         }
 
+        fn create_timed(
+            &self,
+            _: &Path,
+            _: &VideoEncoding,
+            _: Rational,
+        ) -> Result<Box<dyn MediaSink>, MediaError> {
+            unimplemented!("map_frames writes at a constant rate")
+        }
+
         fn write_still(&self, _: &Path, _: &Frame) -> Result<(), MediaError> {
             unimplemented!("map_frames writes videos")
         }

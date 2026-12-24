@@ -117,13 +117,15 @@ impl Launch {
     /// build with the test Provider, `[--test-provider-latency-ms <n>]
     /// [--test-provider-progress-steps <n>] [--test-loopback-port <n>]
     /// [--test-provider-cloud] [--test-provider-metered]
-    /// [--test-provider-other-model]`, `--test-loopback-port` to send what is
-    /// for a cloud Provider to this machine. A headless engine downloads weights
-    /// for a Job only with `--allow-model-downloads`. With `--no-price-refresh`,
-    /// cloud Providers aren't asked what they charge now, and the prices last
-    /// known are gone by. `--cpu-only` rules out the local Models that need a
-    /// GPU. Without `--headless` it is the desktop workspace, which takes no
-    /// server flags. The keys file is kept beside the token file by default.
+    /// [--test-provider-other-model] [--test-z-image]`, `--test-loopback-port`
+    /// to send what is for a cloud Provider to this machine, and
+    /// `--test-z-image` to make pictures with fixture weights too. A headless
+    /// engine downloads weights for a Job only with `--allow-model-downloads`.
+    /// With `--no-price-refresh`, cloud Providers aren't asked what they charge
+    /// now, and the prices last known are gone by. `--cpu-only` rules out the
+    /// local Models that need a GPU. Without `--headless` it is the desktop
+    /// workspace, which takes no server flags. The keys file is kept beside the
+    /// token file by default.
     pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
         let mut headless = false;
         let (mut cache_dir, mut port) = (None, None);
@@ -173,6 +175,9 @@ impl Launch {
                 Some("--test-provider-other-model") if studio_ml::HAS_TEST_PROVIDER => {
                     providers.test_provider.other_model = true;
                 }
+                Some("--test-z-image") if studio_ml::HAS_TEST_PROVIDER => {
+                    providers.test_z_image = true;
+                }
                 Some(flag @ "--test-loopback-port") if studio_ml::HAS_TEST_PROVIDER => {
                     let port = number(flag, value(flag)?, "a port number")?;
                     providers.loopback_port = Some(port);
@@ -183,6 +188,7 @@ impl Launch {
                     | "--test-provider-cloud"
                     | "--test-provider-metered"
                     | "--test-provider-other-model"
+                    | "--test-z-image"
                     | "--test-loopback-port"),
                 ) => require_test_build(flag)?,
                 _ => return Err(format!("unknown argument {}", arg.to_string_lossy())),
@@ -481,12 +487,14 @@ mod tests {
             "--test-provider-cloud",
             "--test-provider-metered",
             "--test-provider-other-model",
+            "--test-z-image",
             "--test-loopback-port",
             "4000",
         ])
         .unwrap();
 
         assert_eq!(launch.app.providers.loopback_port, Some(4000));
+        assert!(launch.app.providers.test_z_image);
 
         let test_provider = launch.app.providers.test_provider;
         assert_eq!(test_provider.latency, Duration::from_millis(250));

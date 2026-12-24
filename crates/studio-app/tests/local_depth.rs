@@ -9,7 +9,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::TestRoot;
@@ -22,15 +22,16 @@ use studio_core::api::{Command, EngineEvent, Event, NodeOutcome, Reply, Request,
 use studio_core::{
     CancelOutcome, Capability, ColorMeta, ColorRange, CompileWarning, EditRate, Error, Estimate,
     FailureKind, Format, Frame, FrameRequest, FrameStream, JobPhase, JobRequest, JobStatus,
-    MediaError, MediaReader, MediaSpec, MediaWriter, ModelState, NoDownload, NodeId, NodeTypeId,
-    ParamValue, PixelFormat, PortRef, ProjectId, Provider, Rational, Reach, Rejection,
-    RejectionReason, RoutingPolicy, RunAcceptance, RunId, RunNeed, ShotId, WeightStore, YuvMatrix,
+    MediaError, MediaReader, MediaSink, MediaSpec, MediaWriter, ModelState, NoDownload, NodeId,
+    NodeTypeId, ParamValue, PixelFormat, PortRef, ProjectId, Provider, Rational, Reach, Rejection,
+    RejectionReason, RoutingPolicy, RunAcceptance, RunId, RunNeed, ShotId, VideoCodec,
+    VideoEncoding, VideoSpec, WeightStore, YuvMatrix,
 };
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::local::DEPTH_ANYTHING_V2_SMALL;
 use studio_ml::loopback::{Fault, Loopback};
-use studio_ml::weights::catalog;
 use studio_ml::weights::fixtures::{self, DEPTH};
+use studio_ml::weights::{Disk, catalog};
 
 /// How much of a download comes before it is held up.
 const PART: usize = 10_000;
@@ -78,8 +79,8 @@ async fn it_makes_the_map_the_publishers_implementation_makes() {
     assert_eq!(off.max().filter(|&most| most > 1), None);
 }
 
-/// Writes a picture of `width` × `height` that changes from corner to corner.
-fn write(file: &Path, format: PixelFormat, width: u32, height: u32) {
+/// A picture of `width` × `height` that changes from corner to corner.
+fn picture(format: PixelFormat, width: u32, height: u32) -> Frame {
     let pixel = |i: u32| {
         let (x, y) = (i % width, i / width);
         let share = |at: u32, of: u32| (at * 255 / of.max(1)) as u8;
@@ -87,7 +88,7 @@ fn write(file: &Path, format: PixelFormat, width: u32, height: u32) {
         rgba.into_iter()
             .take(if format == PixelFormat::Rgba8 { 4 } else { 3 })
     };
-    let still = Frame {
+    Frame {
         pts: Rational::ZERO,
         width,
         height,
@@ -97,7 +98,11 @@ fn write(file: &Path, format: PixelFormat, width: u32, height: u32) {
             range: ColorRange::Full,
         },
         data: (0..width * height).flat_map(pixel).collect(),
-    };
+    }
+}
+
+fn write(file: &Path, format: PixelFormat, width: u32, height: u32) {
+    let still = picture(format, width, height);
     Writer::new().write_still(file, &still).unwrap();
 }
 
@@ -140,6 +145,117 @@ async fn what_is_transparent_has_the_depth_of_its_colours() {
     let (opaque, fading) = (map(&local, &opaque).await.1, map(&local, &fading).await.1);
 
     assert_eq!(greys(&opaque), greys(&fading));
+}
+
+/// Films `frames`, each from its time in milliseconds, until `end`.
+fn film(file: &Path, frames: &[(i64, Frame)], end: i64) {
+    let at = |millis| Rational::new(millis, 1000).unwrap();
+    let (_, first) = &frames[0];
+    let encoding = VideoEncoding {
+        codec: VideoCodec::Ffv1,
+        width: first.width,
+        height: first.height,
+        frame_rate: Rational::new(1000 * frames.len() as i64, end as u32).unwrap(),
+        format: first.format,
+        color: first.color,
+    };
+    let mut sink = Writer::new()
+        .create_timed(file, &encoding, at(end))
+        .unwrap();
+    for (starts, frame) in frames {
+        let frame = Frame {
+            pts: at(*starts),
+            ..frame.clone()
+        };
+        sink.write_frame(&frame).unwrap();
+    }
+    sink.finish().unwrap();
+}
+
+/// `frame` with every colour pushed towards white.
+fn faded(frame: &Frame) -> Frame {
+    Frame {
+        data: frame.data.iter().map(|sample| 200 + sample / 5).collect(),
+        ..frame.clone()
+    }
+}
+
+/// The depth map of the video in `file`: what it says of itself, and its
+/// Frames.
+async fn map_video(local: &Local, file: &Path) -> (VideoSpec, Vec<Frame>) {
+    let provider = local.provider();
+    let workspace = Workspace::with_inputs(&[file]);
+    let endpoint = endpoint(&*provider, DEPTH);
+    let statuses = run(&*provider, &endpoint, &depth_of(file), &workspace).await;
+    let [made] = outputs(&statuses).try_into().expect("one map");
+    match decode(&made, PixelFormat::Rgba8) {
+        (MediaSpec::Video(video), frames) => (video, frames),
+        (other, _) => panic!("expected a video, got {other:?}"),
+    }
+}
+
+/// A recording with a variable rate, at a size that no codec likes.
+#[tokio::test]
+async fn a_videos_map_has_its_size_and_a_frame_at_the_time_of_each_of_its_frames() {
+    let local = Local::with_depth();
+    let file = local.dir.path().join("video.mkv");
+    let shown = picture(PixelFormat::Rgb8, 171, 97);
+    let starts = [0, 33, 67, 233, 250, 700];
+    let frames = starts.map(|starts| (starts, shown.clone()));
+    film(&file, &frames, 1000);
+    let (source, filmed) = decode(&file, PixelFormat::Rgba8);
+
+    let (map, made) = map_video(&local, &file).await;
+
+    assert_eq!(map.codec, "ffv1", "it is lossless");
+    assert_eq!(MediaSpec::Video(map), source);
+    let times = |frames: &[Frame]| frames.iter().map(|f| f.pts).collect::<Vec<_>>();
+    assert_eq!(times(&made), times(&filmed));
+    assert_eq!(made.len(), starts.len());
+}
+
+#[tokio::test]
+async fn a_still_scene_has_one_map_throughout_which_is_that_of_the_still() {
+    let local = Local::with_depth();
+    let (still, video) = (
+        local.dir.path().join("still.png"),
+        local.dir.path().join("video.mkv"),
+    );
+    let shown = picture(PixelFormat::Rgb8, 160, 90);
+    Writer::new().write_still(&still, &shown).unwrap();
+    let frames = [0, 40, 80].map(|starts| (starts, shown.clone()));
+    film(&video, &frames, 120);
+
+    let (_, still) = map(&local, &still).await;
+    let (_, made) = map_video(&local, &video).await;
+
+    let greys: Vec<_> = made.iter().map(greys).collect();
+    assert!(greys.iter().all(|frame| *frame == greys[0]), "it flickers");
+    let still = self::greys(&still);
+    let off = still.iter().zip(&greys[0]).map(|(a, b)| a.abs_diff(*b));
+    assert!(off.max() <= Some(1), "it isn't the still's");
+}
+
+/// The same scene again, as another one before it is nearer or farther.
+#[tokio::test]
+async fn white_and_black_are_the_nearest_and_the_farthest_of_the_whole_video() {
+    let local = Local::with_depth();
+    let video = local.dir.path().join("video.mkv");
+    let shown = picture(PixelFormat::Rgb8, 160, 90);
+    let other = faded(&shown);
+    film(&video, &[(0, shown), (40, other)], 80);
+
+    let (_, made) = map_video(&local, &video).await;
+
+    let range = |frame: &Frame| {
+        let greys = greys(frame);
+        (*greys.iter().min().unwrap(), *greys.iter().max().unwrap())
+    };
+    let ranges: Vec<_> = made.iter().map(range).collect();
+    assert_eq!(ranges.iter().map(|(low, _)| low).min(), Some(&0));
+    assert_eq!(ranges.iter().map(|(_, high)| high).max(), Some(&255));
+    let whole = ranges.iter().filter(|range| **range == (0, 255)).count();
+    assert!(whole < 2, "each Frame has a range of its own: {ranges:?}");
 }
 
 #[tokio::test]
@@ -343,6 +459,181 @@ async fn a_job_cancelled_while_it_works_stops_at_its_next_step() {
     assert!(!status.in_use);
 }
 
+/// The real writer or reader of a video, which calls `.1` with how many
+/// Frames went through before each one.
+struct Counted<T, F>(T, F, usize);
+
+impl<F: Fn(usize) + Send> FrameStream for Counted<Box<dyn FrameStream>, F> {
+    fn spec(&self) -> &MediaSpec {
+        self.0.spec()
+    }
+
+    fn seek(&mut self, time: Rational) -> Result<(), MediaError> {
+        self.0.seek(time)
+    }
+
+    fn next_frame(&mut self) -> Result<Option<Frame>, MediaError> {
+        (self.1)(self.2);
+        self.2 += 1;
+        self.0.next_frame()
+    }
+
+    fn frame_at(&mut self, time: Rational) -> Result<Option<Frame>, MediaError> {
+        self.0.frame_at(time)
+    }
+}
+
+impl<F: Fn(usize) + Send> MediaSink for Counted<Box<dyn MediaSink>, F> {
+    fn write_frame(&mut self, frame: &Frame) -> Result<(), MediaError> {
+        (self.1)(self.2);
+        self.2 += 1;
+        self.0.write_frame(frame)
+    }
+
+    fn finish(self: Box<Self>) -> Result<(), MediaError> {
+        self.0.finish()
+    }
+}
+
+/// The real reader and writer, whose videos are [`Counted`].
+struct Counting<F>(F);
+
+impl<F: Fn(usize) + Clone + Send + Sync + 'static> MediaReader for Counting<F> {
+    fn probe(&self, file: &Path) -> Result<MediaSpec, MediaError> {
+        Reader::new(Decoding::Software).probe(file)
+    }
+
+    fn open(&self, file: &Path, request: FrameRequest) -> Result<Box<dyn FrameStream>, MediaError> {
+        let stream = Reader::new(Decoding::Software).open(file, request)?;
+        Ok(Box::new(Counted(stream, self.0.clone(), 0)))
+    }
+}
+
+impl<F: Fn(usize) + Clone + Send + Sync + 'static> MediaWriter for Counting<F> {
+    fn create(&self, _: &Path, _: &VideoEncoding) -> Result<Box<dyn MediaSink>, MediaError> {
+        unreachable!("a map keeps the times of its source")
+    }
+
+    fn create_timed(
+        &self,
+        file: &Path,
+        encoding: &VideoEncoding,
+        end: Rational,
+    ) -> Result<Box<dyn MediaSink>, MediaError> {
+        let sink = Writer::new().create_timed(file, encoding, end)?;
+        Ok(Box::new(Counted(sink, self.0.clone(), 0)))
+    }
+
+    fn write_still(&self, _: &Path, _: &Frame) -> Result<(), MediaError> {
+        unreachable!("the map of a video is a video")
+    }
+}
+
+/// While the Model works, and while the map is written.
+#[tokio::test]
+async fn a_video_job_stops_between_frames_and_leaves_nothing() {
+    let local = Local::with_depth();
+    let provider = local.provider();
+    let video = local.dir.path().join("video.mkv");
+    let shown = picture(PixelFormat::Rgb8, 64, 48);
+    let frames: Vec<_> = (0..6).map(|i| (i * 40, shown.clone())).collect();
+    film(&video, &frames, 240);
+    let endpoint = endpoint(&*provider, DEPTH);
+
+    for writing in [false, true] {
+        let mut workspace = Workspace::with_inputs(&[&video]);
+        let cancel = workspace.workspace.cancel.clone();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let last = seen.clone();
+        let on_the_way = Counting(move |frame| {
+            last.store(frame, Ordering::SeqCst);
+            if frame == 2 {
+                cancel.cancel();
+            }
+        });
+        match writing {
+            true => workspace.workspace.media_writer = Arc::new(on_the_way),
+            false => workspace.workspace.media_reader = Arc::new(on_the_way),
+        }
+
+        let statuses = run(&*provider, &endpoint, &depth_of(&video), &workspace).await;
+
+        assert_eq!(statuses.last(), Some(&JobStatus::Cancelled));
+        assert_eq!(seen.load(Ordering::SeqCst), 2, "it went on");
+        assert!(workspace.is_empty());
+        let saving = workspace.reported.phases().contains(&JobPhase::Saving);
+        assert_eq!(saving, writing);
+    }
+}
+
+#[tokio::test]
+async fn a_video_job_says_how_far_it_is_frame_by_frame() {
+    let local = Local::with_depth();
+    let provider = local.provider();
+    let video = local.dir.path().join("video.mkv");
+    let shown = picture(PixelFormat::Rgb8, 64, 48);
+    let frames: Vec<_> = (0..4).map(|i| (i * 40, shown.clone())).collect();
+    film(&video, &frames, 160);
+    let mut workspace = Workspace::with_inputs(&[&video]);
+    // Long enough before each Frame for the poll to see how far it is.
+    let slow = |_| std::thread::sleep(Duration::from_millis(150));
+    workspace.workspace.media_reader = Arc::new(Counting(slow));
+    let endpoint = endpoint(&*provider, DEPTH);
+
+    let statuses = run(&*provider, &endpoint, &depth_of(&video), &workspace).await;
+
+    assert_eq!(outputs(&statuses).len(), 1);
+    let heard = progress(&statuses);
+    assert!(heard.is_sorted(), "{heard:?}");
+    for done in 1..=4 {
+        let share = 0.95 * done as f32 / 4.0;
+        let said = heard.iter().any(|at| (at - share).abs() < 0.001);
+        assert!(said, "it never was at {share}: {heard:?}");
+    }
+}
+
+/// A disk with too little room for the depths of a video.
+struct Full;
+
+impl Disk for Full {
+    fn available(&self, _: &Path) -> std::io::Result<u64> {
+        Ok(1_000_000)
+    }
+
+    fn append(&self, file: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+        std::io::Write::write_all(file, bytes)
+    }
+}
+
+#[tokio::test]
+async fn a_video_whose_depths_dont_fit_on_the_disk_fails_before_the_model_starts() {
+    let Local { dir, weights } = Local::with_depth();
+    let weights = Arc::into_inner(weights).unwrap().on_disk(Arc::new(Full));
+    let local = Local {
+        dir,
+        weights: Arc::new(weights),
+    };
+    let provider = local.provider();
+    let (image, video) = (
+        depth_fixture("image.png"),
+        local.dir.path().join("video.mkv"),
+    );
+    let shown = picture(PixelFormat::Rgb8, 160, 90);
+    let frames: Vec<_> = (0..300).map(|i| (i * 40, shown.clone())).collect();
+    film(&video, &frames, 12_000);
+    let endpoint = endpoint(&*provider, DEPTH);
+
+    let workspace = Workspace::with_inputs(&[&video]);
+    let failed = failure(&*provider, &endpoint, &depth_of(&video), &workspace).await;
+
+    assert!(failed.reason.contains("300 Frames"), "{failed}");
+    assert!(failed.reason.contains("1 MB free"), "{failed}");
+    assert!(workspace.is_empty());
+    let workspace = Workspace::with_inputs(&[&image]);
+    let statuses = run(&*provider, &endpoint, &depth_of(&image), &workspace).await;
+    assert_eq!(outputs(&statuses).len(), 1, "an image needs no room");
+}
+
 /// Waits until `condition`, which another thread brings about.
 async fn until(what: &str, condition: impl Fn() -> bool) {
     let began = Instant::now();
@@ -415,6 +706,11 @@ struct Bench<'a> {
 
 impl<'a> Bench<'a> {
     fn new(studio: &'a mut dyn Studio, bundles: &Path) -> Bench<'a> {
+        Bench::of(studio, bundles, depth_fixture("image.png"))
+    }
+
+    /// One whose Node works from `path` instead.
+    fn of(studio: &'a mut dyn Studio, bundles: &Path, path: PathBuf) -> Bench<'a> {
         let created = send(
             studio,
             Command::CreateProject {
@@ -445,7 +741,6 @@ impl<'a> Bench<'a> {
         let Reply::ShotCreated { shot, .. } = created else {
             panic!("expected ShotCreated, got {created:?}");
         };
-        let path = depth_fixture("image.png");
         let imported = send(studio, Command::ImportMedia { project, path });
         let Reply::AssetImported { asset, .. } = imported else {
             panic!("expected AssetImported, got {imported:?}");
@@ -472,7 +767,7 @@ impl<'a> Bench<'a> {
                 project,
                 shot,
                 from: PortRef::new(image, "media"),
-                to: PortRef::new(depth, "image"),
+                to: PortRef::new(depth, "media"),
             },
             Command::SetOutputNode {
                 project,
@@ -631,6 +926,18 @@ impl<'a> Bench<'a> {
     /// Fails unless the Take of `events` is the map that the publisher's
     /// implementation makes.
     fn assert_made_the_map(&mut self, events: &[Event]) {
+        let made = self.made(events);
+        let near = |a: &[u8], b: &[u8]| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 1);
+        let (map, expected) = (
+            decode(&made, PixelFormat::Rgb8),
+            decode(&depth_fixture("expected.png"), PixelFormat::Rgb8),
+        );
+        assert_eq!(map.1[0].data.len(), expected.1[0].data.len());
+        assert!(near(&map.1[0].data, &expected.1[0].data));
+    }
+
+    /// The file of the Take of `events`.
+    fn made(&mut self, events: &[Event]) -> PathBuf {
         let Some(Event::RunFinished {
             outcome: RunOutcome::Succeeded,
             take: Some(take),
@@ -647,14 +954,7 @@ impl<'a> Bench<'a> {
         let take = takes.iter().find(|t| t.id == *take).expect("the Take");
         let assets = &snapshot.project.assets;
         let made = assets.iter().find(|a| a.id == take.outputs[0].asset);
-        let made = blob(&self.bundle, &made.expect("the map").blob.to_hex());
-        let near = |a: &[u8], b: &[u8]| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 1);
-        let (map, expected) = (
-            decode(&made, PixelFormat::Rgb8),
-            decode(&depth_fixture("expected.png"), PixelFormat::Rgb8),
-        );
-        assert_eq!(map.1[0].data.len(), expected.1[0].data.len());
-        assert!(near(&map.1[0].data, &expected.1[0].data));
+        blob(&self.bundle, &made.expect("the map").blob.to_hex())
     }
 }
 
@@ -762,6 +1062,42 @@ fn the_first_run_of_a_depth_map_downloads_its_model_over_json_rpc() {
     let engine = Headless::start_with(dir, &flags);
 
     walk(&mut engine.client(), &engine.bundles(), &host);
+}
+
+/// The same Node takes a video, and its Take is the video of its maps.
+fn a_video_is_mapped_by_the_same_node(studio: &mut dyn Studio, bundles: &Path) {
+    let video = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../studio-media/tests/fixtures/counter-h264.mp4");
+    let mut bench = Bench::of(studio, bundles, video.clone());
+
+    let events = bench.run(&[download()]);
+
+    let (MediaSpec::Video(source), MediaSpec::Video(map)) =
+        (media(&video).spec, media(&bench.made(&events)).spec)
+    else {
+        panic!("the map of a video is one");
+    };
+    assert_eq!((map.width, map.height), (source.width, source.height));
+    assert_eq!((map.frames, map.duration), (source.frames, source.duration));
+}
+
+#[test]
+fn a_video_is_mapped_by_the_same_node_in_process() {
+    let host = Loopback::replay([fixtures::host()]);
+    let root = TestRoot::with_config(|config| config.providers.loopback_port = Some(host.port()));
+
+    a_video_is_mapped_by_the_same_node(&mut InProcess::new(&root.engine), root.bundles());
+}
+
+#[test]
+fn a_video_is_mapped_by_the_same_node_over_json_rpc() {
+    let host = Loopback::replay([fixtures::host()]);
+    let port = host.port().to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let flags = ["--test-loopback-port", &port, "--allow-model-downloads"];
+    let engine = Headless::start_with(dir, &flags);
+
+    a_video_is_mapped_by_the_same_node(&mut engine.client(), &engine.bundles());
 }
 
 #[test]

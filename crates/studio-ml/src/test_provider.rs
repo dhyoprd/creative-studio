@@ -159,7 +159,10 @@ fn prompt(request: &JobRequest) -> &str {
         | JobRequest::ImageToVideo { prompt, .. }
         | JobRequest::TextToSoundEffect { prompt, .. } => prompt,
         // It has none, and no Endpoint here takes it.
-        JobRequest::DepthEstimation { .. } => "",
+        JobRequest::DepthEstimation { .. }
+        | JobRequest::FaceDetection { .. }
+        | JobRequest::FaceEmbedding { .. }
+        | JobRequest::PoseEstimation { .. } => "",
     }
 }
 

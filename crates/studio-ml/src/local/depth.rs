@@ -1,19 +1,26 @@
-//! The depth of an image: from a file to a Control Map in a file.
+//! The depth of an image or a video: from a file to a Control Map in a file.
 //!
 //! The Model says how near each pixel is, with no unit, so the map is
 //! relative: the nearest pixel is white, the farthest black. It is as large
-//! as the image, and grey in 8 bits a channel. That is what every reader of
+//! as its source, and grey in 8 bits a channel. That is what every reader of
 //! Control Maps takes, `MediaReader` included, and what the publisher's own
 //! code writes; more bits would be lost at the next Node.
+//!
+//! The Model sees each Frame of a video on its own (ADR-0022), and the
+//! nearest and the farthest are those of the whole video, so that Frames
+//! which look the same have the same map. Between Frames that differ, what
+//! the Model says of the same thing can still change a little.
 
 use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use studio_core::{
-    FailureKind, Frame, FrameRequest, ImageSpec, JobFailure, JobOutput, JobPhase, MediaError,
-    MediaRef, MediaSpec, PixelFormat,
+    Frame, JobFailure, JobOutput, JobPhase, MediaError, MediaRef, MediaSpec, PixelFormat,
+    VideoCodec, VideoEncoding, VideoSpec, size_in_words,
 };
 
 use super::depth_anything::{DepthAnything, PATCH, Shape, resize};
+use super::kept_depths::{self, KeptDepths};
+use super::pictures::{Pictures, invalid};
 use super::{NoResult, Stopped, Task};
 use crate::weights::Lease;
 
@@ -22,72 +29,192 @@ use crate::weights::Lease;
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const SPREAD: [f32; 3] = [0.229, 0.224, 0.225];
 
-/// Makes the depth map of the image `media`, one of `task`'s inputs.
+/// How much of a video's progress the Model counts for. Writing the map takes
+/// the rest.
+const MODEL_SHARE: f32 = 0.95;
+
+/// Makes the depth map of `media`, one of `task`'s inputs: a still of an
+/// image, and of a video a video.
 pub(super) fn estimate(
     task: &Task,
     shape: Shape,
     weights: &Lease,
     media: &MediaRef,
 ) -> Result<Vec<JobOutput>, NoResult> {
-    let MediaSpec::Image(ImageSpec { width, height, .. }) = media.spec else {
-        return Err(invalid("it makes the depth map of an image only").into());
-    };
-    let seen = patches((width, height), &shape);
-    let image = read(task, media, seen)?;
+    let size = media.spec.size();
+    let size = size.ok_or_else(|| invalid("it makes the depth map of an image or a video only"))?;
+    let seen = patches(size, &shape);
+    if let MediaSpec::Video(video) = &media.spec {
+        require_space(task, video, seen)?;
+    }
+    let most = ((seen.1 * PATCH) as u32, (seen.0 * PATCH) as u32);
+    let mut source = Pictures::open(task, media, most)?;
+    let first = source.next()?.ok_or_else(|| source.none())?;
     task.go_on()?;
 
     let file = &task.build.manifest.files[0].name;
     let tensors = candle_core::safetensors::load(weights.path(file), &Device::Cpu)?;
     let tensors = VarBuilder::from_tensors(tensors, DType::F32, &Device::Cpu);
-    let model = DepthAnything::new(shape, &tensors)?;
-    let mut done = 0;
-    let depth = model.depth(&picture(&image, seen)?, || {
-        task.go_on().map_err(|_| Stopped::Cancelled)?;
-        done += 1;
-        task.model_progress(done as f32 / shape.steps() as f32);
-        Ok(())
-    })?;
-    let depth = depth.upsample_bilinear2d(height as usize, width as usize, true)?;
-    let map = Frame {
-        width,
-        height,
-        data: greys(&depth.flatten_all()?.to_vec1()?)?,
-        ..image
+    let estimator = Estimator {
+        task,
+        steps: shape.steps(),
+        model: DepthAnything::new(shape, &tensors)?,
+        seen,
+        size,
     };
-
-    task.go_on()?;
-    task.workspace.phases.enter(JobPhase::Saving);
-    let output = task.output.with_extension("png");
-    let written = task.workspace.media_writer.write_still(&output, &map);
-    written.map_err(|error| JobFailure::other(format!("cannot write the depth map: {error}")))?;
-    Ok(vec![JobOutput::File(output)])
+    match &media.spec {
+        MediaSpec::Video(video) => estimator.map_video(video, first, source),
+        _ => estimator.map_image(first),
+    }
 }
 
-fn invalid(reason: impl Into<String>) -> JobFailure {
-    JobFailure::new(FailureKind::InvalidRequest, reason)
+/// Fails if the disk can't hold what a map of `video` needs on the way.
+///
+/// The map itself takes room too. Nobody can say how much before it is made,
+/// so a disk with less than that left fails the Job when it is written.
+fn require_space(
+    task: &Task,
+    video: &VideoSpec,
+    (rows, columns): (usize, usize),
+) -> Result<(), NoResult> {
+    let needed = kept_depths::size(video.frames, rows * PATCH * columns * PATCH);
+    match task.weights.available(&task.workspace.dir) {
+        Ok(available) if available < needed => Err(JobFailure::other(format!(
+            "the depths of {} Frames need {} of space until the map is written, and the disk has \
+             {} free",
+            video.frames,
+            size_in_words(needed),
+            size_in_words(available)
+        ))
+        .into()),
+        // A disk that doesn't say may well have it.
+        _ => Ok(()),
+    }
 }
 
-/// The image, no larger than `rows` × `columns` patches.
-fn read(task: &Task, media: &MediaRef, (rows, columns): (usize, usize)) -> Result<Frame, NoResult> {
-    let mut inputs = task.workspace.inputs.iter();
-    let input = inputs
-        .find(|input| input.media == *media)
-        .ok_or_else(|| invalid(format!("the workspace lacks the input {}", media.blob)))?;
-    let request = FrameRequest {
-        // Without alpha: what is transparent has the depth of its colours.
-        format: PixelFormat::Rgb8,
-        max_size: Some(((columns * PATCH) as u32, (rows * PATCH) as u32)),
-    };
-    let reader = &task.workspace.media_reader;
-    let frame = reader
-        .open(&input.file, request)
-        .and_then(|mut frames| frames.next_frame())
-        .and_then(|frame| {
-            frame.ok_or_else(|| MediaError::Decode {
-                reason: "it has no picture".to_owned(),
-            })
-        });
-    Ok(frame.map_err(|error| invalid(format!("the input {}: {error}", media.blob)))?)
+/// The Model at work on one input.
+struct Estimator<'a> {
+    task: &'a Task,
+    model: DepthAnything,
+    /// How many steps it takes for each Frame.
+    steps: usize,
+    /// The rows and columns of patches it sees a Frame as.
+    seen: (usize, usize),
+    /// The source's width and height, and the map's.
+    size: (u32, u32),
+}
+
+impl Estimator<'_> {
+    fn map_image(&self, image: Frame) -> Result<Vec<JobOutput>, NoResult> {
+        let depth = self.depth(&image, |done| self.task.model_progress(done))?;
+        let depth = self.enlarged(&depth)?;
+        let map = self.map(&depth, &Range::of(&depth)?, &image);
+
+        self.task.go_on()?;
+        self.task.workspace.phases.enter(JobPhase::Saving);
+        let output = self.task.output.with_extension("png");
+        let written = self.task.workspace.media_writer.write_still(&output, &map);
+        written.map_err(not_written)?;
+        Ok(vec![JobOutput::File(output)])
+    }
+
+    /// Goes over the video once with the Model, which says at the last Frame
+    /// what is nearest and farthest, and then over the depths it kept.
+    fn map_video(
+        &self,
+        video: &VideoSpec,
+        first: Frame,
+        mut source: Pictures<'_>,
+    ) -> Result<Vec<JobOutput>, NoResult> {
+        let task = self.task;
+        let not_kept =
+            |error| JobFailure::other(format!("cannot keep the depths of its Frames: {error}"));
+        let mut kept = KeptDepths::in_dir(&task.workspace.dir).map_err(not_kept)?;
+        let mut whole: Option<Range> = None;
+        // Everything of each Frame but its picture.
+        let mut frames = Vec::new();
+        let mut next = Some(first);
+        while let Some(mut frame) = next {
+            let depth = self.depth(&frame, |done| {
+                let done = (frames.len() as f32 + done) / video.frames.max(1) as f32;
+                task.model_progress(MODEL_SHARE * done.min(1.0));
+            })?;
+            let range = Range::of(&self.enlarged(&depth)?)?;
+            whole = Some(whole.map_or(range, |whole| whole.with(&range)));
+            kept.push(&depth.flatten_all()?.to_vec1()?)
+                .map_err(not_kept)?;
+            frame.data = Vec::new();
+            frames.push(frame);
+            task.go_on()?;
+            next = source.next()?;
+        }
+        let whole = whole.expect("the first Frame has a range");
+
+        task.workspace.phases.enter(JobPhase::Saving);
+        let output = task.output.with_extension("mkv");
+        let encoding = VideoEncoding {
+            codec: VideoCodec::Ffv1,
+            width: self.size.0,
+            height: self.size.1,
+            frame_rate: video.frame_rate,
+            format: PixelFormat::Rgb8,
+            color: frames[0].color,
+        };
+        let writer = &task.workspace.media_writer;
+        let mut sink = writer
+            .create_timed(&output, &encoding, video.duration)
+            .map_err(not_written)?;
+        let mut kept = kept.read().map_err(not_kept)?;
+        for (index, frame) in frames.iter().enumerate() {
+            task.go_on()?;
+            let (rows, columns) = self.seen;
+            let depth = kept.next().map_err(not_kept)?;
+            let depth =
+                Tensor::from_vec(depth, (1, 1, rows * PATCH, columns * PATCH), &Device::Cpu)?;
+            let map = self.map(&self.enlarged(&depth)?, &whole, frame);
+            sink.write_frame(&map).map_err(not_written)?;
+            let done = (index + 1) as f32 / frames.len() as f32;
+            task.model_progress(MODEL_SHARE + (1.0 - MODEL_SHARE) * done);
+        }
+        sink.finish().map_err(not_written)?;
+        Ok(vec![JobOutput::File(output)])
+    }
+
+    /// The depth of `frame`, as large as the Model sees it. Tells `progress`
+    /// after each step how much of it is done.
+    fn depth(&self, frame: &Frame, progress: impl Fn(f32)) -> Result<Tensor, NoResult> {
+        let mut done = 0;
+        let depth = self.model.depth(&picture(frame, self.seen)?, || {
+            self.task.go_on().map_err(|_| Stopped::Cancelled)?;
+            done += 1;
+            progress(done as f32 / self.steps as f32);
+            Ok(())
+        })?;
+        Ok(depth)
+    }
+
+    /// `depth` at the size of the source.
+    fn enlarged(&self, depth: &Tensor) -> candle_core::Result<Vec<f32>> {
+        let (width, height) = (self.size.0 as usize, self.size.1 as usize);
+        let depth = depth.upsample_bilinear2d(height, width, true)?;
+        depth.flatten_all()?.to_vec1()
+    }
+
+    /// The map of `depths`, which are those of `source`.
+    fn map(&self, depths: &[f32], range: &Range, source: &Frame) -> Frame {
+        Frame {
+            pts: source.pts,
+            width: self.size.0,
+            height: self.size.1,
+            format: PixelFormat::Rgb8,
+            color: source.color,
+            data: range.greys(depths),
+        }
+    }
+}
+
+fn not_written(error: MediaError) -> JobFailure {
+    JobFailure::other(format!("cannot write the depth map: {error}"))
 }
 
 /// How many patches high and wide the Model sees an image of `size`.
@@ -128,24 +255,52 @@ fn picture(image: &Frame, (rows, columns): (usize, usize)) -> candle_core::Resul
         .unsqueeze(0)
 }
 
-/// `depths`, which are greater the nearer they are, as RGB greys: the
-/// greatest is white and the smallest black. Black throughout if they are
-/// all the same, as nothing is then nearer than the rest.
-fn greys(depths: &[f32]) -> Result<Vec<u8>, JobFailure> {
-    let farthest = depths.iter().copied().fold(f32::INFINITY, f32::min);
-    let nearest = depths.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let range = nearest - farthest;
-    if !range.is_finite() {
-        return Err(JobFailure::other("the Model gave no depth"));
+/// From the farthest depth to the nearest. Depths are greater the nearer they
+/// are.
+#[derive(Clone, Copy)]
+struct Range {
+    farthest: f32,
+    nearest: f32,
+}
+
+impl Range {
+    fn of(depths: &[f32]) -> Result<Range, JobFailure> {
+        let range = Range {
+            farthest: depths.iter().copied().fold(f32::INFINITY, f32::min),
+            nearest: depths.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+        };
+        if !(range.nearest - range.farthest).is_finite() {
+            return Err(JobFailure::other("the Model gave no depth"));
+        }
+        Ok(range)
     }
-    let scale = if range > 0.0 { 255.0 / range } else { 0.0 };
-    let grey = |depth: &f32| ((depth - farthest) * scale).round() as u8;
-    Ok(depths.iter().flat_map(|depth| [grey(depth); 3]).collect())
+
+    /// This one and `other`, with all between them.
+    fn with(&self, other: &Range) -> Range {
+        Range {
+            farthest: self.farthest.min(other.farthest),
+            nearest: self.nearest.max(other.nearest),
+        }
+    }
+
+    /// `depths` as RGB greys: the nearest of the range is white and the
+    /// farthest black. Black throughout if they are the same, as nothing is
+    /// then nearer than the rest.
+    fn greys(&self, depths: &[f32]) -> Vec<u8> {
+        let range = self.nearest - self.farthest;
+        let scale = if range > 0.0 { 255.0 / range } else { 0.0 };
+        let grey = |depth: &f32| ((depth - self.farthest) * scale).round() as u8;
+        depths.iter().flat_map(|depth| [grey(depth); 3]).collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn greys(depths: &[f32]) -> Result<Vec<u8>, JobFailure> {
+        Ok(Range::of(depths)?.greys(depths))
+    }
 
     #[test]
     fn nearer_is_brighter_from_black_to_white() {

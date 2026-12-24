@@ -62,6 +62,10 @@ pub struct ProvidersConfig {
     /// that open those media, and can be deleted at any time. Without one,
     /// the adapter remembers only as long as it lives.
     pub fal_links_file: Option<PathBuf>,
+    /// Whether the local Provider also serves Z-Image-Turbo on fixture
+    /// weights, `weights::fixtures::Z_IMAGES`. Used only if the build has the
+    /// test Provider ([`HAS_TEST_PROVIDER`]).
+    pub test_z_image: bool,
     /// The per-user file in which fal's adapter keeps what fal last said that
     /// its Models cost and when they retire. It can be deleted at any time.
     /// Without one, the adapter remembers only as long as it lives.
@@ -220,16 +224,14 @@ mod tests {
             .iter()
             .flat_map(|p| p.endpoints())
             .collect();
-        let of = |model: &str, local| {
-            let mut endpoints = endpoints.iter();
-            let endpoint = endpoints.find(|e| e.model.0 == model && e.local == local);
-            endpoint.unwrap_or_else(|| panic!("no Endpoint of {model}, local: {local}"))
-        };
+        let of_it = endpoints.iter().filter(|e| e.model.0 == "z-image-turbo");
+        let (here, there): (Vec<_>, Vec<_>) = of_it.partition(|e| e.local);
 
-        let (here, there) = (of("z-image-turbo", true), of("z-image-turbo", false));
-
-        assert_eq!(here.quality, there.quality);
-        assert!(here.quality > 0.0);
+        assert_eq!(here.len(), local::Z_IMAGE_TURBO.len(), "each build");
+        for build in here {
+            assert_eq!(build.quality, there[0].quality, "{}", build.id);
+            assert!(build.quality > 0.0);
+        }
     }
 
     #[test]

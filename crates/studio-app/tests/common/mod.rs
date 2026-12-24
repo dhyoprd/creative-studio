@@ -9,11 +9,13 @@ pub mod film;
 pub mod headless;
 pub mod jobs;
 pub mod local;
+pub mod m3_scenario;
 pub mod scenario;
 pub mod secrecy;
 pub mod shot;
 pub mod studio;
 pub mod ui;
+pub mod videos;
 pub mod weights;
 pub mod wire;
 
@@ -94,9 +96,19 @@ impl TestRoot {
     /// A fresh root composed from the default config, with its `Services`
     /// as `adjust` changes them, such as to register another Node type.
     pub fn with_services(adjust: impl FnOnce(&mut Services)) -> Self {
+        Self::with(|_| {}, adjust)
+    }
+
+    /// A fresh root composed from the default config as `configure` changes
+    /// it, with its `Services` as `adjust` changes them.
+    pub fn with(
+        configure: impl FnOnce(&mut AppConfig),
+        adjust: impl FnOnce(&mut Services),
+    ) -> Self {
         let bundles = tempfile::tempdir().expect("temporary bundle directory");
         let cache = tempfile::tempdir().expect("temporary cache directory");
-        let config = config(cache.path().join("cache"));
+        let mut config = config(cache.path().join("cache"));
+        configure(&mut config);
         let previews = Arc::new(TextureRegistry::new());
         let mut services =
             studio_app::build_services_with(&config, previews.clone()).expect("services");
@@ -120,6 +132,13 @@ impl TestRoot {
     pub fn restart_with(self, configure: impl FnOnce(&mut AppConfig)) -> Self {
         self.engine.shutdown();
         Self::composed(self.bundles, self.cache, configure)
+    }
+
+    /// Stops the engine, and hands back the folders of its projects and of
+    /// all else it keeps.
+    pub fn stop(self) -> [TempDir; 2] {
+        self.engine.shutdown();
+        [self.bundles, self.cache]
     }
 
     /// The per-user cache directory this root composed `Services` with.

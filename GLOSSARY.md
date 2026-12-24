@@ -204,6 +204,10 @@ _Avoid_: Soul, Identity, avatar
 A named speaking identity, defined by a description or reference audio, that speech is generated in; a Character may own one.
 _Avoid_: voice_id, speaker, voice clone
 
+**Face Embedding**:
+The numbers by which one face can be told from others, such as a Character's identity embedding; biometric data, made and kept on this machine only.
+_Avoid_: face ID, faceprint, identity vector
+
 **Character Lock**:
 The conditioning that holds a Character's identity constant across Shots.
 _Avoid_: Soul ID, Identity Lock, identity locking
@@ -223,7 +227,7 @@ Re-performing a Motion Reference's motion with a Character.
 _Avoid_: Motion Swap, Genjutsu
 
 **Pose Track**:
-The body, hand, and face keypoints of each person in each Frame of a video; drawn as a skeleton video, it becomes a pose Control Map.
+The body, hand, and face keypoints of each person in each Frame of an image or video; drawn as a skeleton video, it becomes a pose Control Map.
 _Avoid_: skeleton (when meaning the data), pose video, mocap
 
 **Boundary Frame**:
