@@ -24,6 +24,7 @@ use studio_core::{
 
 use crate::legible;
 use crate::node_graph::type_title;
+use crate::reach;
 use crate::runs::{NodeState, Phase, Tracked};
 use crate::weights::{allowed, files, hosts, licences, link, terms};
 
@@ -230,12 +231,21 @@ impl Confirmation {
                 .max_height(room.max(120.0))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    let mut drawn_at = Vec::new();
                     for need in &items {
                         ui.add_space(8.0);
                         let drawn = self.item(ui, open, need, &named);
                         if first_new == Some(need) {
                             drawn.scroll_to_me(Some(Align::TOP));
                         }
+                        drawn_at.push(drawn.rect);
+                    }
+                    // With all that is said of it, if there is room for that.
+                    if let Some(widget) = reach::reached(ui) {
+                        let room = ui.clip_rect().height();
+                        let mut whole = drawn_at.iter().filter(|item| item.height() <= room);
+                        let item = whole.find(|item| item.contains_rect(widget));
+                        ui.scroll_to_rect(*item.unwrap_or(&widget), None);
                     }
                 });
             ui.separator();
@@ -312,17 +322,14 @@ impl Confirmation {
         need: &RunNeed,
         named: &dyn Fn(NodeId) -> String,
     ) -> Response {
-        let mut reached = false;
-        let group = ui.group(|ui| {
+        ui.group(|ui| {
             ui.set_width(ui.available_width());
             if self.is_new(need) {
                 ui.label(RichText::new("New").strong());
             }
             let mut agreed = self.agreed.contains(need);
             let tick = Checkbox::new(&mut agreed, question(need, named));
-            let tick = ui.add_enabled(open, tick);
-            reached = tick.gained_focus();
-            if tick.changed() {
+            if ui.add_enabled(open, tick).changed() {
                 if agreed {
                     self.agreed.push(need.clone());
                 } else {
@@ -356,11 +363,8 @@ impl Confirmation {
                     ));
                 }
             }
-        });
-        if reached {
-            group.response.scroll_to_me(None);
-        }
-        group.response
+        })
+        .response
     }
 
     /// What `licence` allows, as far as the weights that come under it are

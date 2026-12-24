@@ -492,20 +492,41 @@ fn the_keyboard_brings_what_it_reaches_into_sight() {
         bench.depth();
     });
     ui.harness.set_size(egui::vec2(1280.0, 560.0));
+    ui.settle();
     ask(&mut ui, "Run");
     let last = format!("Accept the licence Test Research-Only Licence of {DEPTH}");
     assert!(!ui.shows_whole(&last), "the list is longer than the dialog");
 
-    for _ in 0..12 {
-        if !focused(&ui, &last) {
-            press(&mut ui, Key::Tab);
+    let list = |ui: &UiHarness| {
+        let top = ui
+            .rect("This project has no budget. Spent so far: $0.00.")
+            .bottom();
+        top..=ui.rect(NO).top()
+    };
+    for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+        let mut reached = Vec::new();
+        for _ in 0..12 {
+            ui.harness.key_press_modifiers(modifiers, Key::Tab);
+            ui.settle();
+            // It moves there.
+            ui.harness.run_steps(8);
+            let (name, at) = ui.focused().expect("the dialog has the keyboard");
+            if name != NO {
+                let list = list(&ui);
+                let seen = list.contains(&at.top()) && list.contains(&at.bottom());
+                assert!(seen, "{modifiers:?}: {name} at {at:?}, not in {list:?}");
+            }
+            reached.push(name);
+        }
+        for name in [
+            &format!("Send my media to {IMAGE_TO_VIDEO_ENDPOINT}"),
+            &format!("Files of {DEPTH}"),
+            &last,
+            "https://weights.example/licence",
+        ] {
+            assert!(reached.iter().any(|other| other == name), "{name}");
         }
     }
-
-    assert!(focused(&ui, &last));
-    // It moves there.
-    ui.harness.run_steps(8);
-    assert!(ui.shows_whole(&last));
 }
 
 #[test]

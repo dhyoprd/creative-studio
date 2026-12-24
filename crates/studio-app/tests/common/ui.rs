@@ -349,6 +349,14 @@ impl<'a> UiHarness<'a> {
             .collect()
     }
 
+    /// What has the keyboard: its name for a screen reader, and where it is.
+    pub fn focused(&self) -> Option<(String, egui::Rect)> {
+        let mut all = self.harness.query_all_by_label_contains("");
+        let focused = all.find(|node| node.accesskit_node().is_focused())?;
+        let name = focused.accesskit_node().label().unwrap_or_default();
+        Some((name, focused.rect()))
+    }
+
     /// Whether `text` is painted, and nowhere cut off by what holds it.
     pub fn shows_whole(&self, text: &str) -> bool {
         let painted = self.painted(text);

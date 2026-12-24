@@ -17,7 +17,7 @@ use common::TestRoot;
 use common::local::depth_fixture;
 use common::ui::UiHarness;
 use common::weights::{damage, host, id, lease, manifest, store_in};
-use eframe::egui::{Key, OutputCommand, Role};
+use eframe::egui::{self, Key, Modifiers, OutputCommand, Role};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::{Command, Reply};
 use studio_core::{
@@ -598,4 +598,38 @@ fn the_page_and_a_run_ask_for_the_same_licences() {
     assert!(gap().download, "a Run asks before it downloads it again");
     assert_eq!(gap().licences, [], "but not for the licence again");
     assert_eq!(status(&ui, RESTRICTED).licences_to_accept, []);
+}
+
+/// On either page, onwards and back.
+#[test]
+fn the_keyboard_brings_what_it_reaches_into_sight() {
+    let mut ui = models(&host());
+    ui.harness.set_size(egui::vec2(1280.0, 200.0));
+    // The window moves with it.
+    ui.settle();
+    for (page, last) in [
+        ("Models", format!("Download {DEPTH}")),
+        ("Providers", "New ElevenLabs key".to_owned()),
+    ] {
+        ui.click(page);
+        ui.wait_until("the page", |ui| ui.has(&last));
+        assert!(ui.rect(&last).bottom() > 200.0, "{page} fits");
+        for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+            let mut reached = Vec::new();
+            for _ in 0..40 {
+                ui.harness.key_press_modifiers(modifiers, Key::Tab);
+                ui.settle();
+                // It moves there.
+                ui.harness.run_steps(8);
+                // The bars between the panels have no names.
+                let Some((name, at)) = ui.focused() else {
+                    continue;
+                };
+                let screen = ui.harness.ctx.content_rect();
+                assert!(screen.contains_rect(at), "{modifiers:?}: {name} at {at:?}");
+                reached.push(name);
+            }
+            assert!(reached.contains(&last), "{modifiers:?}: {reached:?}");
+        }
+    }
 }

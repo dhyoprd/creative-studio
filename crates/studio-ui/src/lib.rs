@@ -15,6 +15,7 @@ mod node_graph;
 mod panel;
 mod playback;
 mod projection;
+mod reach;
 mod recent;
 mod runs;
 mod selection;
