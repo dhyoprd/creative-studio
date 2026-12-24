@@ -47,12 +47,13 @@ fn list(studio: &mut dyn Studio) -> Vec<ProviderStatus> {
     }
 }
 
-/// The three Providers of a test build, fal's key standing as `fal`.
+/// The four Providers of a test build, fal's key standing as `fal`.
 fn providers(fal: KeyStatus) -> Vec<ProviderStatus> {
     vec![
         status("fal", "fal", fal),
         status("elevenlabs", "ElevenLabs", KeyStatus::Missing),
         status("test", "test", KeyStatus::NotNeeded),
+        status("local", "local", KeyStatus::NotNeeded),
     ]
 }
 

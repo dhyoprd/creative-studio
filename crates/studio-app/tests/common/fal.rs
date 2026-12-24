@@ -11,8 +11,7 @@ use studio_core::{
 use studio_ml::ProvidersConfig;
 use studio_ml::loopback::{Asked, Body, Exchange, Recording, Reply};
 
-use super::jobs::media;
-
+use super::jobs::{media, no_weights};
 use super::secrecy::KEY;
 
 /// Its text-to-image Endpoint.
@@ -62,7 +61,12 @@ pub fn fal_with(port: u16, key: Option<&'static str>) -> Arc<dyn Provider> {
         loopback_port: Some(port),
         ..ProvidersConfig::default()
     };
-    studio_ml::providers(&config, Arc::new(OneKey(key)))
+    fal_from(&config, key)
+}
+
+/// The adapter as `config` has it, for a user who has set `key`.
+pub fn fal_from(config: &ProvidersConfig, key: Option<&'static str>) -> Arc<dyn Provider> {
+    studio_ml::providers(config, Arc::new(OneKey(key)), no_weights(config))
         .into_iter()
         .find(|provider| provider.id().0 == studio_ml::FAL)
         .expect("fal's adapter")

@@ -8,12 +8,15 @@ use std::time::Duration;
 use studio_core::{KeyChecker, KeyReader, KeyedProvider, Provider, ProviderId};
 
 use crate::key_check::{KeyChecks, KeyQuestion};
+use crate::local::LocalProvider;
+use crate::weights::Store;
 
 mod elevenlabs;
 mod fal;
 mod fetch;
 pub mod http;
 mod key_check;
+pub mod local;
 #[cfg(feature = "test-provider")]
 pub mod loopback;
 pub mod onnx_runtime;
@@ -76,6 +79,8 @@ pub struct TestProviderConfig {
     /// Capability, which have prices and limits like a vendor's. Routing then
     /// finds two of each.
     pub metered: bool,
+    /// Whether it also serves an Endpoint of another Model.
+    pub other_model: bool,
     /// Whether its Endpoints say that they aren't on this machine, as a cloud
     /// Provider's do. Nothing leaves it all the same.
     pub cloud: bool,
@@ -97,7 +102,12 @@ pub fn key_checker(config: &ProvidersConfig, keys: Arc<dyn KeyReader>) -> Arc<dy
 /// Every Provider this build offers, set up as `config` says. The test
 /// Provider is among them only with the `test-provider` feature. The cloud
 /// adapters read their Provider Keys from `keys`, each time they make a call.
-pub fn providers(config: &ProvidersConfig, keys: Arc<dyn KeyReader>) -> Vec<Arc<dyn Provider>> {
+/// `weights` is where the Models that run on this machine have theirs.
+pub fn providers(
+    config: &ProvidersConfig,
+    keys: Arc<dyn KeyReader>,
+    weights: Arc<Store>,
+) -> Vec<Arc<dyn Provider>> {
     vec![
         #[cfg(feature = "test-provider")]
         Arc::new(test_provider::TestProvider::new(config.test_provider)),
@@ -107,6 +117,7 @@ pub fn providers(config: &ProvidersConfig, keys: Arc<dyn KeyReader>) -> Vec<Arc<
             config.fal_links_file.clone(),
         )),
         Arc::new(elevenlabs::ElevenLabs::new(http::Http::new(config), keys)),
+        Arc::new(LocalProvider::new(weights)),
     ]
 }
 
@@ -115,6 +126,7 @@ mod tests {
     use studio_core::{Capability, ProviderKey, SecretError};
 
     use super::*;
+    use crate::weights::StoreConfig;
 
     /// A user with no Provider Key.
     struct NoKeys;
@@ -126,7 +138,15 @@ mod tests {
     }
 
     fn default_providers() -> Vec<Arc<dyn Provider>> {
-        providers(&ProvidersConfig::default(), Arc::new(NoKeys))
+        let config = ProvidersConfig::default();
+        // Nothing here looks at the weights, so nothing makes the folder.
+        let nowhere = StoreConfig {
+            dir: "no-models".into(),
+            licences_file: "no-licences.json".into(),
+            jobs_download: false,
+        };
+        let weights = Store::new(nowhere, weights::catalog(), &config);
+        providers(&config, Arc::new(NoKeys), Arc::new(weights))
     }
 
     /// Those of everyone but fal.
@@ -171,7 +191,7 @@ mod tests {
         let providers: Vec<_> = default_providers().iter().map(|p| p.id().0).collect();
 
         assert_eq!(text_to_video_endpoints(), []);
-        assert_eq!(providers, [FAL, ELEVENLABS]);
+        assert_eq!(providers, [FAL, ELEVENLABS, local::PROVIDER]);
     }
 
     #[cfg(not(feature = "test-provider"))]
@@ -181,5 +201,22 @@ mod tests {
         let fixtures: Vec<_> = endpoints.filter(|id| id.starts_with("test/")).collect();
 
         assert!(fixtures.is_empty(), "{fixtures:?}");
+    }
+
+    #[test]
+    fn every_local_endpoint_has_its_weights_in_the_catalog() {
+        let manifests = weights::catalog();
+        let endpoints = default_providers()
+            .into_iter()
+            .flat_map(|p| p.endpoints())
+            .filter(|e| e.provider.0 == local::PROVIDER);
+
+        for endpoint in endpoints {
+            let manifest = manifests.iter().find(|m| m.endpoint == endpoint.id);
+            let manifest = manifest.unwrap_or_else(|| panic!("no weights for {}", endpoint.id));
+            assert_eq!(manifest.model, endpoint.model);
+            let hash = manifest.files[0].sha256.to_string();
+            assert_eq!(endpoint.model_hash, hash, "it is part of the cache key");
+        }
     }
 }

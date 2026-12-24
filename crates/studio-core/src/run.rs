@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::acceptance::Clearance;
+use crate::acceptance::{Clearance, Refusal};
 use crate::api::{Event, NodeOutcome, RunOutcome};
 use crate::blobs::BlobStore;
 use crate::cache::{NodeCache, Tier};
@@ -25,6 +25,10 @@ use crate::compile::{CacheKey, DagNode, ExecutionDag, RunPlan};
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::exec::{ExecCtx, ExecError, MediaRef, Supervisor, Value, Values};
+use crate::fallback::{
+    Asks, Attempt, Cause, Fallback, Fallbacks, JobError, NodeFailure, NodeOutputs, StandIn,
+    Standby, TakeFallback, Tries, WhyMissed,
+};
 use crate::graph::NodeId;
 use crate::in_flight::{InFlight, NodeResult, StopFlag, Stopped, Ticket, Update};
 use crate::job_layer::{JobLayer, JobOrder};
@@ -36,10 +40,12 @@ use crate::live_jobs::LiveJob;
 use crate::map_frames::{FrameIo, map_frames};
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
 use crate::model::ProjectId;
+use crate::models::WeightNews;
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, PortDecl};
 use crate::pool::WorkerPool;
 use crate::preview::PreviewSink;
-use crate::providers::ProviderId;
+use crate::pricing::Estimate;
+use crate::providers::{EndpointId, ProviderId};
 use crate::reuse::{Reuse, Standing};
 use crate::services::Services;
 use crate::storyboard::ShotId;
@@ -103,8 +109,13 @@ pub(crate) struct Runner {
 
 impl Runner {
     /// The machinery over `services`, which gives each Provider as many Jobs
-    /// at once as `slots` lets it.
-    pub(crate) fn new(services: &Services, slots: Arc<JobSlots>) -> std::io::Result<Runner> {
+    /// at once as `slots` lets it, and tells `weights` when a Job has
+    /// downloaded some.
+    pub(crate) fn new(
+        services: &Services,
+        slots: Arc<JobSlots>,
+        weights: WeightNews,
+    ) -> std::io::Result<Runner> {
         let providers = services.providers.providers().iter();
         let job_waits = providers.map(|provider| {
             let id = provider.id();
@@ -115,7 +126,7 @@ impl Runner {
         Ok(Runner {
             cpu: WorkerPool::new("studio-exec", services.workers.cpu)?,
             job_waits: job_waits.collect::<std::io::Result<_>>()?,
-            jobs: Arc::new(JobLayer::new(services, slots)?),
+            jobs: Arc::new(JobLayer::new(services, slots, weights)?),
             in_flight: InFlight::default(),
             live: LiveRuns::default(),
             services: services.clone(),
@@ -130,12 +141,14 @@ impl Runner {
 
     /// Starts a Run of `plan`, a Shot of `project`, whose writer is `writer`.
     /// The Run happens on other threads, from `run_started` on, and submits
-    /// only what its `clearance` covers.
+    /// only what its `clearance` covers. A Node whose Endpoint fails goes to
+    /// another that `standby` finds.
     pub(crate) fn start(
         self: &Arc<Self>,
         project: ProjectId,
         plan: RunPlan,
         clearance: Clearance,
+        standby: Standby,
         writer: WriterClient,
         events: EventBus,
     ) -> std::io::Result<RunId> {
@@ -157,6 +170,7 @@ impl Runner {
             writer: self.services.media_writer.clone(),
             previews: self.services.previews.clone(),
             clearance: Some((clearance, ledger)),
+            standby: Some(standby),
         });
         let index = dag
             .nodes
@@ -264,6 +278,7 @@ fn node_cache(services: &Services, writer: &WriterClient) -> NodeCache {
 /// would find cached or join. Without a `runner` there is nothing to join.
 pub(crate) fn reuse(
     dag: &ExecutionDag,
+    asks: &Asks,
     services: &Services,
     writer: &WriterClient,
     runner: Option<&Runner>,
@@ -274,7 +289,9 @@ pub(crate) fn reuse(
             return false;
         };
         let outputs = cache.peek(&node.key, descriptor.cost);
-        outputs.is_some_and(|outputs| unfilled_port(descriptor, &outputs).is_none())
+        outputs.is_some_and(|outputs| {
+            unfilled_port(descriptor, &outputs.values).is_none() && asks.take(&outputs.fallbacks)
+        })
     };
     Reuse::of(dag, |node| {
         // In this order: a result is cached before it stops being in flight.
@@ -370,29 +387,60 @@ pub(crate) struct NodeEnv {
     /// What the Run was let start on, and the ledger to hold it against. The
     /// harness has neither, and submits whatever it is given.
     clearance: Option<(Clearance, ShotLedger)>,
+    /// What finds a Node another Endpoint. The harness has none, and its
+    /// Nodes run where they were compiled to.
+    standby: Option<Standby>,
 }
 
 impl NodeEnv {
-    /// Whether the Run may submit a Job for `node` now, or why not.
-    fn may_submit(&self, node: &DagNode) -> Result<(), ExecError> {
+    /// What the Run's Nodes asked Routing for.
+    pub(crate) fn asks(&self) -> Option<&Asks> {
+        self.standby.as_ref().map(|standby| &standby.asks)
+    }
+
+    /// Whether the Run may take a result with these `fallbacks` behind it.
+    fn takes(&self, fallbacks: &Fallbacks) -> bool {
+        self.asks().is_none_or(|asks| asks.take(fallbacks))
+    }
+
+    /// Whether the Run may submit a Job for `node` now, having `paid` that
+    /// much for it already, or why not.
+    fn may_submit(&self, node: &DagNode, paid: Estimate) -> Result<(), JobError> {
         let Some((clearance, ledger)) = &self.clearance else {
             return Ok(());
         };
-        clearance.check(node, ledger).map_err(|need| {
-            ExecError::failed(format!(
+        clearance.check(node, paid, ledger).map_err(|refusal| {
+            let error = ExecError::failed(format!(
                 "its Job was not submitted, because this has changed since the Run started: \
-                 {need}. Run it again to agree to that"
-            ))
-        })
+                 {refusal}. Run it again to agree to that"
+            ));
+            match refusal {
+                Refusal::Needs { new_cost, needs } => JobError {
+                    error,
+                    cause: Cause::Barred(Box::new(WhyMissed::NeedsAcceptance { new_cost, needs })),
+                },
+                Refusal::Unreadable(_) | Refusal::Forgotten(_) => error.into(),
+            }
+        })?;
+        if let (Some(standby), Some(endpoint)) = (&self.standby, &node.endpoint)
+            && node.takes_user_media
+            && !endpoint.local
+        {
+            // A stand-in was agreed to before anybody knew it would be used.
+            standby.host.remember_consent(&endpoint.id);
+        }
+        Ok(())
     }
 
-    /// Runs a Job for one Node, telling `supervisor` as it goes.
+    /// Runs a Job for one Node, telling `supervisor` as it goes. The Run has
+    /// `paid` that much for others that failed it.
     pub(crate) fn run_job(
         &self,
         order: JobOrder<'_>,
+        paid: Estimate,
         supervisor: &dyn Supervisor,
-    ) -> Result<Values, ExecError> {
-        let may_submit = |node: &DagNode| self.may_submit(node);
+    ) -> Result<NodeOutputs, JobError> {
+        let may_submit = |node: &DagNode| self.may_submit(node, paid);
         self.jobs.run(order, &self.home, may_submit, supervisor)
     }
 
@@ -422,7 +470,7 @@ fn execute(
     env: &NodeEnv,
     run: RunId,
     node: &DagNode,
-    live: Option<Arc<LiveJob>>,
+    attempt: &Attempt,
     inputs: &Values,
     supervisor: &dyn Supervisor,
 ) -> Result<Values, ExecError> {
@@ -442,7 +490,7 @@ fn execute(
         run,
         node,
         outputs: &descriptor.outputs,
-        live,
+        attempt,
         env,
         supervisor,
     };
@@ -469,22 +517,83 @@ fn unfilled_port<'a>(descriptor: &'a NodeTypeDescriptor, outputs: &Values) -> Op
         })
 }
 
+/// Runs one Node as [`execute`] does, and again on another Endpoint for as
+/// long as its Job fails in a way that says nothing about the request, and
+/// there is one that the Run may use. `inputs` come with the fallbacks behind
+/// them, and so do the outputs.
+fn execute_somewhere(
+    node_types: &NodeRegistry,
+    env: &NodeEnv,
+    run: RunId,
+    node: &DagNode,
+    mut live: Option<Arc<LiveJob>>,
+    inputs: &NodeOutputs,
+    supervisor: &dyn Supervisor,
+) -> Result<NodeOutputs, NodeFailure> {
+    let mut tries = Tries::new(node, env.standby.as_ref());
+    let mut stand_in = None;
+    // How the last Job that was submitted ended.
+    let mut last = None;
+    loop {
+        let (going, fallback) = match &stand_in {
+            None => (node, None),
+            Some(StandIn { node, fallback }) => (node, fallback.clone()),
+        };
+        let mut fallbacks = inputs.fallbacks.clone();
+        let fell_back = fallback.is_some();
+        fallbacks.extend(fallback.map(|fallback| (node.key, fallback)));
+        let attempt = Attempt::new(fallbacks, tries.paid(), live.take());
+        let made = execute(
+            node_types,
+            env,
+            run,
+            going,
+            &attempt,
+            &inputs.values,
+            supervisor,
+        );
+        let error = match made {
+            Ok(values) => return Ok(attempt.made(values)),
+            Err(error) => error,
+        };
+        match attempt.cause() {
+            Cause::Outage(outage) => {
+                tries.failed(*outage);
+                last = Some(error);
+            }
+            Cause::Barred(why) if fell_back => tries.barred(going, *why),
+            _ => return Err(tries.stop(error)),
+        }
+        if let Some((clearance, _)) = &env.clearance {
+            clearance.settle(node.key, tries.paid());
+        }
+        match tries.next() {
+            Ok(next) => stand_in = Some(*next),
+            Err(missed) => {
+                let last = last.expect("a stand-in is only sought after a failure");
+                return Err(tries.give_up(last, missed));
+            }
+        }
+    }
+}
+
 /// One Node's outputs, and how it finished: from the cache if its key is
 /// there, else from its executor, whose outputs are then cached. A cached
 /// result that can't be read fails the Node rather than being made again,
 /// and what a stopped executor returns is never cached: it may be partial.
+/// One made on an Endpoint that a pin rules out is as good as none.
 fn cached_or_execute(
     node_types: &NodeRegistry,
     cache: &NodeCache,
     env: &NodeEnv,
     run: RunId,
     node: &DagNode,
-    inputs: &Values,
+    inputs: &NodeOutputs,
     supervisor: &dyn Supervisor,
 ) -> NodeResult {
     // Before the cache: a Job leaves only once its result is there.
     let live = env.jobs.making(&node.key);
-    let run_it = || execute(node_types, env, run, node, live, inputs, supervisor);
+    let run_it = || execute_somewhere(node_types, env, run, node, live, inputs, supervisor);
     // An unregistered type has nothing to look up; executing it says so.
     let Some(descriptor) = node_types.get(&node.node_type) else {
         return Ok((NodeOutcome::Executed, run_it()?));
@@ -494,7 +603,8 @@ fn cached_or_execute(
             ExecError::failed(format!("cannot read the cached result: {error}"))
         })?;
         if let Some((tier, outputs)) = cached
-            && unfilled_port(descriptor, &outputs).is_none()
+            && unfilled_port(descriptor, &outputs.values).is_none()
+            && env.takes(&outputs.fallbacks)
         {
             let outcome = match tier {
                 Tier::Memory => NodeOutcome::MemoryHit,
@@ -520,7 +630,7 @@ enum NodeState {
         /// for both.
         shared: bool,
     },
-    Done(Values),
+    Done(NodeOutputs),
     Failed,
     Skipped,
 }
@@ -571,7 +681,7 @@ impl Schedule {
     }
 
     /// Finishes Node `i` with `outputs`, and returns the Nodes now ready.
-    fn succeed(&mut self, i: usize, outputs: Values) -> Vec<usize> {
+    fn succeed(&mut self, i: usize, outputs: NodeOutputs) -> Vec<usize> {
         self.states[i] = NodeState::Done(outputs);
         let mut ready = Vec::new();
         for &next in &self.downstream[i] {
@@ -651,7 +761,8 @@ impl Coordinator {
                 continue;
             };
             match update {
-                Update::Submitted(job) => self.publish_submitted(i, job),
+                Update::FellBack(fallback, cost) => self.publish_fell_back(i, fallback, cost),
+                Update::Submitted(job, endpoint) => self.publish_submitted(i, job, endpoint),
                 Update::Progress(progress, phase) => self.publish(Event::NodeProgress {
                     project: self.project,
                     run: self.run,
@@ -695,7 +806,8 @@ impl Coordinator {
     }
 
     /// Finishes Node `i` as its execution ended, and starts or skips what
-    /// that decides.
+    /// that decides. A result of another Run's that this one doesn't take, as
+    /// it was made on an Endpoint a pin rules out, is made again.
     fn settle(
         &self,
         i: usize,
@@ -706,6 +818,12 @@ impl Coordinator {
     ) {
         let node = &self.dag.nodes[i];
         let shared = matches!(schedule.states[i], NodeState::Running { shared: true, .. });
+        if shared
+            && let Ok((_, outputs)) = &result
+            && !self.env.takes(&outputs.fallbacks)
+        {
+            return self.start_node(i, schedule);
+        }
         let result = result.and_then(|(outcome, outputs)| {
             if shared {
                 self.adopt(node, &outputs, blobs)?;
@@ -720,7 +838,11 @@ impl Coordinator {
                     self.start_node(next, schedule);
                 }
             }
-            Err(error) => {
+            Err(NodeFailure {
+                error,
+                tried,
+                missed,
+            }) => {
                 let reason = error.to_string();
                 let kind = match error {
                     ExecError::Failed { failure, .. } => failure,
@@ -733,6 +855,8 @@ impl Coordinator {
                 let failed = NodeOutcome::Failed {
                     reason,
                     failure: kind,
+                    tried,
+                    missed,
                 };
                 self.publish_finished(node.id, failed);
                 for skipped in schedule.fail(i) {
@@ -751,8 +875,14 @@ impl Coordinator {
             }
         }
         while let Ok(message) = self.inbox.try_recv() {
-            if let Message::Node(i, Update::Submitted(job)) = message {
-                self.publish_submitted(i, job);
+            match message {
+                Message::Node(i, Update::FellBack(fallback, cost)) => {
+                    self.publish_fell_back(i, fallback, cost);
+                }
+                Message::Node(i, Update::Submitted(job, endpoint)) => {
+                    self.publish_submitted(i, job, endpoint);
+                }
+                _ => {}
             }
         }
     }
@@ -765,15 +895,23 @@ impl Coordinator {
         self.events.publish(&event);
     }
 
-    fn publish_submitted(&self, i: usize, job: JobId) {
-        let node = &self.dag.nodes[i];
-        let endpoint = node.endpoint.as_ref().expect("a Job went to an Endpoint");
+    fn publish_submitted(&self, i: usize, job: JobId, endpoint: EndpointId) {
         self.publish(Event::JobSubmitted {
             project: self.project,
             run: self.run,
-            node: node.id,
-            endpoint: endpoint.id.clone(),
+            node: self.dag.nodes[i].id,
+            endpoint,
             job,
+        });
+    }
+
+    fn publish_fell_back(&self, i: usize, fallback: Box<Fallback>, cost: Estimate) {
+        self.publish(Event::FallbackUsed {
+            project: self.project,
+            run: self.run,
+            node: self.dag.nodes[i].id,
+            fallback,
+            cost,
         });
     }
 
@@ -787,7 +925,12 @@ impl Coordinator {
     }
 
     /// Makes the outputs of an execution this Run didn't carry out its own.
-    fn adopt(&self, node: &DagNode, outputs: &Values, from: &BlobStore) -> Result<(), ExecError> {
+    fn adopt(
+        &self,
+        node: &DagNode,
+        outputs: &NodeOutputs,
+        from: &BlobStore,
+    ) -> Result<(), ExecError> {
         let Some(descriptor) = self.runner.services.node_types.get(&node.node_type) else {
             return Ok(());
         };
@@ -799,20 +942,22 @@ impl Coordinator {
     /// Hands Node `i` its inputs and queues it on its pool.
     fn start_node(&self, i: usize, schedule: &mut Schedule) {
         let node = self.dag.nodes[i].clone();
-        let inputs: Values = node
-            .inputs
-            .iter()
-            .filter_map(|input| {
-                let NodeState::Done(values) = &schedule.states[self.index[&input.from.node]] else {
-                    return None;
-                };
-                let value = values.get(&input.from.port)?;
-                Some((input.port.clone(), value.clone()))
-            })
-            .collect();
+        let mut inputs = NodeOutputs::default();
+        for input in &node.inputs {
+            let from = &schedule.states[self.index[&input.from.node]];
+            if let NodeState::Done(outputs) = from {
+                let value = outputs.values.get(&input.from.port).cloned();
+                let value = value.map(|value| (input.port.clone(), value));
+                inputs.values.extend(value);
+                inputs.fallbacks.extend(outputs.fallbacks.clone());
+            }
+        }
         let outbox = self.outbox.clone();
         let stopped = self.stopped.clone();
-        let is_cached = || self.cache.is_on_disk(&node.key);
+        let is_cached = || {
+            let cached = self.cache.on_disk(&node.key);
+            cached.is_some_and(|fallbacks| self.env.takes(&fallbacks))
+        };
         let tell = move |update| {
             // A coordinator that stopped listening has left first.
             let _ = outbox.send(Message::Node(i, update));
@@ -840,7 +985,7 @@ impl Coordinator {
                     &*execution,
                 )
             }))
-            .unwrap_or_else(|_| Err(ExecError::failed("the executor panicked")));
+            .unwrap_or_else(|_| Err(ExecError::failed("the executor panicked").into()));
             runner
                 .in_flight
                 .land(node.key, &execution, result, &env.home.blobs);
@@ -859,16 +1004,19 @@ impl Coordinator {
             return (RunOutcome::Succeeded, None);
         }
         let mut media = Vec::new();
+        let mut fallbacks = Fallbacks::new();
         for (node, state) in self.dag.nodes.iter().zip(states) {
             if !node.output {
                 continue;
             }
-            let NodeState::Done(values) = state else {
+            let NodeState::Done(outputs) = state else {
                 unreachable!("every Node of a Run without failures finished");
             };
+            fallbacks.extend(outputs.fallbacks.clone());
             // Compile checked that an Output Node outputs media.
             media.extend(
-                values
+                outputs
+                    .values
                     .values()
                     .filter_map(Value::as_media)
                     .map(|m| TakeMedia {
@@ -882,9 +1030,15 @@ impl Coordinator {
         if media.is_empty() {
             return (RunOutcome::Succeeded, None);
         }
+        let behind = self.dag.nodes.iter().filter_map(|node| {
+            let fallback = fallbacks.get(&node.key)?.clone();
+            let node = node.id;
+            Some(TakeFallback { node, fallback })
+        });
+        let (shot, compiled_at) = (self.dag.shot, self.dag.revision);
         match self
             .writer
-            .keep_take(self.dag.shot, self.dag.revision, media)
+            .keep_take(shot, compiled_at, media, behind.collect())
         {
             Ok(take) => (RunOutcome::Succeeded, Some(take)),
             Err(error) => (
@@ -917,7 +1071,11 @@ impl NodeHarness {
         Ok(NodeHarness {
             node_types: services.node_types.clone(),
             env: NodeEnv {
-                jobs: Arc::new(JobLayer::new(services, Arc::new(slots))?),
+                jobs: Arc::new(JobLayer::new(
+                    services,
+                    Arc::new(slots),
+                    WeightNews::to_nobody(services),
+                )?),
                 home: JobHome {
                     blobs: BlobStore::new(blobs.to_owned()),
                     project: None,
@@ -926,6 +1084,7 @@ impl NodeHarness {
                 writer: services.media_writer.clone(),
                 previews: services.previews.clone(),
                 clearance: None,
+                standby: None,
             },
         })
     }
@@ -937,8 +1096,19 @@ impl NodeHarness {
         inputs: &Values,
         cancel: &AtomicBool,
     ) -> Result<Values, ExecError> {
-        let run = RunId(0);
-        execute(&self.node_types, &self.env, run, node, None, inputs, cancel)
+        let (run, attempt) = (
+            RunId(0),
+            Attempt::new(Fallbacks::new(), Estimate::default(), None),
+        );
+        execute(
+            &self.node_types,
+            &self.env,
+            run,
+            node,
+            &attempt,
+            inputs,
+            cancel,
+        )
     }
 }
 

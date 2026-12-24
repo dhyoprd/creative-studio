@@ -15,6 +15,7 @@ mod error;
 mod events;
 mod exec;
 mod export;
+mod fallback;
 mod fitting;
 mod frame_subscriptions;
 mod frames;
@@ -70,6 +71,7 @@ pub use export::{
     ExportCodec, ExportControl, ExportError, ExportId, ExportPlan, ExportRecord, ExportSettings,
     PlannedClip, SessionHost,
 };
+pub use fallback::{ChangedParam, FailedTry, Fallback, MissedFallback, TakeFallback, WhyMissed};
 pub use fitting::{Aspect, Durations, Fitted, LimitUnmet, Limits, ResolutionChoice, Wishes};
 pub use frames::{
     DEFAULT_JPEG_QUALITY, EncodedFrame, FRAME_FORMAT_VERSION, FRAME_HEADER_LEN, FrameError,
@@ -109,7 +111,8 @@ pub use providers::{
 };
 pub use reuse::Reuse;
 pub use routing::{
-    Circumstances, KeyGap, Reach, Rejection, RejectionReason, RoutingPolicy, RoutingPreset,
+    Circumstances, KeyGap, NoDownload, Reach, Rejection, RejectionReason, RoutingPolicy,
+    RoutingPreset,
 };
 pub use run::{NodeHarness, RunId, Workers};
 pub use secrets::{
@@ -123,6 +126,7 @@ pub use tensor::{DType, Device, HostStager, StageError, SyncToken, TensorHandle}
 pub use time::{Rational, TimeRange};
 pub use timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind};
 pub use weights::{
-    ConvertedFrom, Licence, ModelState, ModelStatus, WeightError, WeightFailure, WeightFile,
-    WeightFormat, WeightHash, WeightManifest, WeightProgress, WeightStore, WeightWatch,
+    ConsentGap, ConvertedFrom, EndpointWeights, Licence, ModelState, ModelStatus, WeightError,
+    WeightFailure, WeightFile, WeightFormat, WeightHash, WeightManifest, WeightProgress,
+    WeightStore, WeightWatch, size_in_words,
 };

@@ -1,7 +1,10 @@
 //! Made-up weights for tests, with the manifests that pin them. Only a build
 //! with the `test-provider` feature has them, and the id of each of their
 //! Endpoints begins with `test/`, by which CI's release gate looks for them.
-//! No Model can be made of them: they are sound files that hold nothing.
+//! No Model can be made of [`OPEN`] and [`RESTRICTED`]: they are sound files
+//! that hold nothing. [`DEPTH`] runs, on noise.
+
+pub(crate) mod depth;
 
 use std::collections::BTreeMap;
 
@@ -19,14 +22,37 @@ pub const OPEN: &str = "test/open-weights";
 /// An ONNX and a GGUF file under a licence that must be accepted.
 pub const RESTRICTED: &str = "test/restricted-weights";
 
-/// The manifests of [`OPEN`] and [`RESTRICTED`].
-pub fn manifests() -> Vec<WeightManifest> {
-    let open = Licence {
+/// Depth Anything V2 with few and random numbers, which the local Provider
+/// serves.
+pub const DEPTH: &str = "test/depth-anything-v2-noise";
+
+fn open_licence() -> Licence {
+    Licence {
         id: "Apache-2.0".to_owned(),
         name: "Apache License 2.0".to_owned(),
         url: "https://www.apache.org/licenses/LICENSE-2.0".to_owned(),
         permissive: true,
-    };
+    }
+}
+
+/// The manifest of [`DEPTH`].
+pub fn depth_manifest() -> WeightManifest {
+    WeightManifest {
+        endpoint: EndpointId(DEPTH.to_owned()),
+        model: ModelId("test-depth-anything-v2".to_owned()),
+        files: vec![file(
+            "depth.safetensors",
+            WeightFormat::Safetensors,
+            "3fba5fdedde4025d43dd2878a32555b6c64f4624e00f615ed446eef6af0079fa",
+            &open_licence(),
+            OutputRights::Commercial,
+        )],
+    }
+}
+
+/// The manifests of [`OPEN`], [`RESTRICTED`] and [`DEPTH`].
+pub fn manifests() -> Vec<WeightManifest> {
+    let open = open_licence();
     let restricted = Licence {
         id: "test-research-only".to_owned(),
         name: "Test Research-Only Licence".to_owned(),
@@ -67,6 +93,7 @@ pub fn manifests() -> Vec<WeightManifest> {
                 ),
             ],
         },
+        depth_manifest(),
     ]
 }
 
@@ -95,6 +122,7 @@ pub fn bytes(name: &str) -> Vec<u8> {
         "noise.safetensors" => safetensors(300_000),
         "identity.onnx" => onnx(),
         "empty.gguf" => gguf(),
+        "depth.safetensors" => depth::file(&depth::SHAPE),
         _ => panic!("no fixture weights are called {name}"),
     }
 }
@@ -105,15 +133,29 @@ pub fn safetensors(size: usize) -> Vec<u8> {
         format!(r#"{{"noise":{{"dtype":"U8","shape":[{size}],"data_offsets":[0,{size}]}}}}"#);
     let mut file = (header.len() as u64).to_le_bytes().to_vec();
     file.extend_from_slice(header.as_bytes());
-    // Knuth's 64-bit linear congruential generator: the same everywhere.
-    let mut state = 124_u64;
-    file.extend((0..size).map(|_| {
-        state = state
+    let mut noise = Noise(124);
+    file.extend((0..size).map(|_| (noise.next() >> 56) as u8));
+    file
+}
+
+/// Knuth's 64-bit linear congruential generator: the same everywhere.
+struct Noise(u64);
+
+impl Noise {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
-        (state >> 56) as u8
-    }));
-    file
+        self.0
+    }
+
+    /// A number from -1 to 1, exactly the same everywhere.
+    fn number(&mut self) -> f32 {
+        // As many bits as an `f32` holds.
+        let steps = (self.next() >> 40) as f32;
+        steps / (1 << 23) as f32 - 1.0
+    }
 }
 
 /// A GGUF file with no tensors and no metadata.

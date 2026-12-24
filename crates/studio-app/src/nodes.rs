@@ -29,6 +29,11 @@ pub const TEXT_TO_IMAGE: &str = "text_to_image";
 /// params of Text to video.
 pub const IMAGE_TO_VIDEO: &str = "image_to_video";
 
+/// A generic Job Node for `Capability::DepthEstimation`: the depth Control
+/// Map of its `image` input on its `depth` output, brighter where it is
+/// nearer.
+pub const DEPTH_MAP: &str = "depth_map";
+
 /// A test build's per-frame Node: the media on its `frames` input with red
 /// kept and green and blue halved, on its `video` output.
 pub const TEST_TINT: &str = "test_tint";
@@ -54,6 +59,10 @@ pub fn node_types() -> NodeRegistry {
         (
             image_to_video(),
             Arc::new(JobNode::new(image_to_video_request, &["video"])),
+        ),
+        (
+            depth_map(),
+            Arc::new(JobNode::new(depth_map_request, &["depth"])),
         ),
     ];
     types.extend(studio_audio::node_types());
@@ -130,6 +139,18 @@ fn image_to_video() -> NodeTypeDescriptor {
         params: BTreeMap::from([default_duration(), default_resolution()]),
         cost: CostClass::Expensive,
         capability: Some(Capability::ImageToVideo),
+    }
+}
+
+fn depth_map() -> NodeTypeDescriptor {
+    NodeTypeDescriptor {
+        id: NodeTypeId::new(DEPTH_MAP),
+        version: NodeVersion::Native(1),
+        inputs: vec![PortDecl::new("image", PortType::Image)],
+        outputs: vec![PortDecl::new("depth", PortType::Image)],
+        params: BTreeMap::new(),
+        cost: CostClass::Expensive,
+        capability: Some(Capability::DepthEstimation),
     }
 }
 
@@ -246,6 +267,14 @@ fn image_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReque
         resolution: node.resolution(),
         rate: node.rate()?,
         seed: ctx.node.seed,
+    })
+}
+
+/// The Depth map Node's Job: its image, by reference.
+fn depth_map_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
+    let node = Generation { ctx, inputs };
+    Ok(JobRequest::DepthEstimation {
+        media: node.image("image")?,
     })
 }
 

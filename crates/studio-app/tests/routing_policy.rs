@@ -62,7 +62,9 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
             Ok(Reply::Endpoints {
                 endpoints,
                 rejected: Some(rejected),
+                weights,
             }) => {
+                assert_eq!(weights, [], "neither runs on weights");
                 assert_eq!(endpoints.len(), 2, "a rejected one is listed too");
                 rejected
             }

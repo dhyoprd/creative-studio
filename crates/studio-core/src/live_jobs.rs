@@ -19,11 +19,14 @@ use crate::blobs::BlobStore;
 use crate::compile::CacheKey;
 use crate::error::Error;
 use crate::exec::{ExecError, Values};
+use crate::fallback::{Fallback, Fallbacks, JobError};
 use crate::jobs::{CancelSignal, JobFailure, JobId, JobPhase};
 use crate::ledger::{JobRecord, JobRecordId, JobState};
 use crate::model::ProjectId;
 use crate::money::Usd;
 use crate::preview::FrameStreamId;
+use crate::pricing::Estimate;
+use crate::providers::EndpointId;
 use crate::time::Rational;
 
 /// What a worker waiting on a Job is told.
@@ -35,7 +38,7 @@ pub(crate) enum Update {
     Previewed(FrameStreamId, Rational),
     /// There is nothing more to wait for: the Node's outputs, or why there
     /// are none. The Job itself may still be going.
-    Over(Result<Values, ExecError>),
+    Over(Result<Values, JobError>),
 }
 
 /// How far a Job is, as last told.
@@ -56,7 +59,7 @@ struct Audience {
     listeners: Vec<(ListenerId, Sender<Update>)>,
     next_listener: u64,
     /// How the Job ended, for whoever still holds it.
-    over: Option<Result<Values, ExecError>>,
+    over: Option<Result<Values, JobError>>,
     /// Whether its project closed, whose ledger then has the Job for the next
     /// engine to pick up.
     project_closed: bool,
@@ -75,6 +78,15 @@ impl Audience {
     }
 }
 
+/// Where a Job went, and why.
+#[derive(Debug, Clone)]
+pub(crate) struct Placed {
+    pub(crate) endpoint: EndpointId,
+    pub(crate) est_cost: Estimate,
+    /// Those behind its result, its own included.
+    pub(crate) fallbacks: Fallbacks,
+}
+
 /// One Job, from just before its submission to its end.
 pub(crate) struct LiveJob {
     /// The project whose ledger has it, if any.
@@ -82,6 +94,8 @@ pub(crate) struct LiveJob {
     /// Its place in that ledger, once it is written there.
     record: OnceLock<JobRecordId>,
     pub(crate) key: CacheKey,
+    /// What it was submitted to, and what that is to cost.
+    pub(crate) order: Placed,
     /// Where the media of its outputs is.
     pub(crate) blobs: BlobStore,
     /// Whether its project may close without waiting for it: the Job can be
@@ -109,6 +123,7 @@ impl LiveJob {
     pub(crate) fn new(
         project: Option<ProjectId>,
         key: CacheKey,
+        order: Placed,
         blobs: BlobStore,
         leavable: bool,
         local: bool,
@@ -117,6 +132,7 @@ impl LiveJob {
             project,
             record: OnceLock::new(),
             key,
+            order,
             blobs,
             leavable,
             local,
@@ -133,6 +149,23 @@ impl LiveJob {
     /// The Job is in its project's ledger as `record`.
     pub(crate) fn recorded(&self, record: JobRecordId) {
         let _ = self.record.set(record);
+    }
+
+    /// How it came to go to another Endpoint than the one compiled, if it did.
+    pub(crate) fn fallback(&self) -> Option<&Fallback> {
+        self.order.fallbacks.get(&self.key)
+    }
+
+    /// Whether its Provider has taken it, or never will.
+    pub(crate) fn is_submitted(&self) -> bool {
+        self.submitted.load(Ordering::SeqCst)
+    }
+
+    /// What it cost, as far as anybody knows, given that its Provider took
+    /// it: what that reported, or else the estimate, as in the ledger.
+    pub(crate) fn billed(&self) -> Estimate {
+        let charged = self.charged().map(Estimate::exactly);
+        charged.unwrap_or(self.order.est_cost)
     }
 
     /// Whether this is the Job that the ledger of `project` has as `job`.
@@ -218,7 +251,7 @@ impl LiveJob {
     /// Sends the listeners away with `error`, while the Job itself goes on.
     pub(crate) fn let_down(&self, error: &ExecError) {
         let mut audience = self.audience();
-        audience.tell(|| Update::Over(Err(error.clone())));
+        audience.tell(|| Update::Over(Err(error.clone().into())));
         audience.listeners.clear();
     }
 
@@ -428,7 +461,7 @@ impl LiveJobs {
 
     /// Removes `job`, then tells its listeners how it ended. By then its
     /// result must be cached: whoever finds no live Job looks there.
-    pub(crate) fn end(&self, job: &Arc<LiveJob>, result: Result<Values, ExecError>) {
+    pub(crate) fn end(&self, job: &Arc<LiveJob>, result: Result<Values, JobError>) {
         self.registry().jobs.retain(|live| !Arc::ptr_eq(live, job));
         self.settled.notify_all();
         let mut audience = job.audience();
@@ -508,7 +541,12 @@ mod tests {
     fn a_heard_job(jobs: &LiveJobs) -> (Arc<LiveJob>, ListenerId, Receiver<Update>) {
         let key = CacheKey(BlobHash::of(b"a Node"));
         let blobs = BlobStore::new("nowhere".into());
-        let job = Arc::new(LiveJob::new(Some(PROJECT), key, blobs, true, false));
+        let placed = Placed {
+            endpoint: EndpointId("fake/video".to_owned()),
+            est_cost: Estimate::default(),
+            fallbacks: Fallbacks::new(),
+        };
+        let job = Arc::new(LiveJob::new(Some(PROJECT), key, placed, blobs, true, false));
         let (to, updates) = mpsc::channel();
         let listener = job.listen(to).unwrap();
         assert!(jobs.admit(&job));
@@ -563,7 +601,7 @@ mod tests {
         still_waits();
         jobs.cancel_asked(&job, None);
         still_waits();
-        jobs.end(&job, Err(ExecError::Cancelled));
+        jobs.end(&job, Err(ExecError::Cancelled.into()));
 
         assert_eq!(closed.recv_timeout(PATIENCE / 6), Ok(()));
     }

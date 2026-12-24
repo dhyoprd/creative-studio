@@ -17,6 +17,7 @@ use crate::preview::{FrameStreamId, PreviewSink};
 use crate::providers::{ProviderFuture, ProviderId, ProviderRegistry};
 use crate::run::Workers;
 use crate::secrets::{KeyCheck, KeyChecker, KeySource, ProviderKey, SecretError, SecretStore};
+use crate::weights::ConsentGap;
 use crate::weights::{ModelStatus, WeightError, WeightManifest, WeightStore, WeightWatch};
 
 /// The engine's injected dependencies, built only by `studio-app`, whose
@@ -213,7 +214,7 @@ impl KeyChecker for NoSecrets {
 
 /// The weight store of [`Services::bare`]: its catalog is empty, so nobody
 /// has a manifest to ask it about.
-struct NoWeights;
+pub(crate) struct NoWeights;
 
 impl NoWeights {
     fn not_downloaded(manifest: &WeightManifest) -> Result<(), WeightError> {
@@ -230,6 +231,22 @@ impl WeightStore for NoWeights {
 
     fn status(&self, manifest: &WeightManifest) -> ModelStatus {
         unreachable!("no catalog lists {}", manifest.endpoint)
+    }
+
+    fn is_downloaded(&self, _: &WeightManifest) -> bool {
+        false
+    }
+
+    fn lets_jobs_download(&self) -> bool {
+        false
+    }
+
+    fn consent_gap(&self, _: &WeightManifest) -> ConsentGap {
+        ConsentGap::default()
+    }
+
+    fn agree_to_download(&self, manifest: &WeightManifest) -> Result<(), WeightError> {
+        Self::not_downloaded(manifest)
     }
 
     fn accept_licences(&self, manifest: &WeightManifest) -> Result<(), WeightError> {

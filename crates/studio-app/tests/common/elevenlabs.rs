@@ -9,6 +9,7 @@ use studio_core::{
 };
 use studio_ml::ProvidersConfig;
 
+use super::jobs::no_weights;
 use super::secrecy::KEY;
 
 /// Its Endpoint.
@@ -37,7 +38,7 @@ pub fn elevenlabs_with(port: u16, key: Option<&'static str>) -> Arc<dyn Provider
         loopback_port: Some(port),
         ..ProvidersConfig::default()
     };
-    studio_ml::providers(&config, Arc::new(OneKey(key)))
+    studio_ml::providers(&config, Arc::new(OneKey(key)), no_weights(&config))
         .into_iter()
         .find(|provider| provider.id().0 == studio_ml::ELEVENLABS)
         .expect("ElevenLabs' adapter")

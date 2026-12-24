@@ -42,6 +42,7 @@ use studio_core::{
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::ProvidersConfig;
 use studio_ml::loopback::{Body, Recorder, Recording};
+use studio_ml::weights::{Store, StoreConfig};
 
 /// One recording of a check of one key. It is free.
 struct Scenario {
@@ -435,8 +436,15 @@ fn serving(
         let endpoint = endpoints.find(|endpoint| endpoint.id.0 == what.endpoint())?;
         Some((provider, endpoint))
     };
+    // It asks for no Model of this machine, so nothing makes the folder.
+    let nowhere = StoreConfig {
+        dir: "no-models".into(),
+        licences_file: "no-licences.json".into(),
+        jobs_download: false,
+    };
+    let weights = Arc::new(Store::new(nowhere, Vec::new(), hosts));
     let keys = Arc::new(OneKey(what.maker().provider, key));
-    let mut providers = studio_ml::providers(hosts, keys).into_iter();
+    let mut providers = studio_ml::providers(hosts, keys, weights).into_iter();
     providers.find_map(serves).expect("an Endpoint")
 }
 
