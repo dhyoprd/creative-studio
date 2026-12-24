@@ -1337,6 +1337,10 @@ fn the_run_left_with_a_shared_job_gets_its_result() {
     let film = app.create(dir.path(), "film");
     let first = app.run_until_submitted(&film);
     let second = film.run();
+    app.hear(
+        "joined",
+        |e| matches!(e, Event::NodeProgress { run, .. } if *run == second),
+    );
 
     film.cancel(first);
     assert_eq!(app.outcome_of(first), RunOutcome::Cancelled);
