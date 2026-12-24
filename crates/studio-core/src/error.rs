@@ -11,8 +11,9 @@ use crate::asset::AssetId;
 use crate::compile::CompileError;
 use crate::export::ExportId;
 use crate::graph::{NodeId, PortRef};
-use crate::ledger::{JobRecordId, JobState};
+use crate::ledger::{JobRecordId, JobState, Spend};
 use crate::model::{ProjectId, Revision};
+use crate::money::Usd;
 use crate::preview::FrameStreamId;
 use crate::pricing::Estimate;
 use crate::providers::{EndpointId, ProviderId};
@@ -173,6 +174,17 @@ pub enum Error {
         needs: Vec<RunNeed>,
     },
 
+    /// The Run, or one Job of it, would pass the project's budget. Nothing
+    /// was submitted. No acceptance covers it: only a higher budget does.
+    #[error("{}", over_budget(*budget, spent, *new_cost))]
+    OverBudget {
+        budget: Usd,
+        /// What the project has spent, or set aside for its Jobs.
+        spent: Spend,
+        /// What the Run or the Job would add to that.
+        new_cost: Estimate,
+    },
+
     /// The project has no Export with this id in progress: it finished, is
     /// past the point of being cancelled, or there never was one.
     #[error("Export {export} is not in progress")]
@@ -305,6 +317,19 @@ pub enum Error {
     Internal { message: String },
 }
 
+/// Why `budget` has no room for `new_cost`, in words.
+fn over_budget(budget: Usd, spent: &Spend, new_cost: Estimate) -> String {
+    let words = |cost: Estimate| {
+        let at_least = if cost.minimum { "at least " } else { "" };
+        format!("{at_least}${}", cost.usd)
+    };
+    format!(
+        "it would cost {}, and {} of the project's budget of ${budget} is already spent",
+        words(new_cost),
+        words(spent.total())
+    )
+}
+
 impl Error {
     /// The stable numeric code, used as the JSON-RPC error code. It stays
     /// outside JSON-RPC's reserved range (-32768 to -32000).
@@ -339,6 +364,7 @@ impl Error {
             Error::JobInUse { .. } => 1803,
             Error::JobNotUnknown { .. } => 1804,
             Error::AcceptanceRequired { .. } => 1805,
+            Error::OverBudget { .. } => 1806,
             Error::Internal { .. } => 1900,
             Error::TrackNotFound { .. } => 2000,
             Error::ClipNotFound { .. } => 2001,
@@ -570,6 +596,15 @@ mod tests {
                 },
                 1805,
                 "acceptance_required",
+            ),
+            (
+                Error::OverBudget {
+                    budget: Usd::ZERO,
+                    spent: Spend::default(),
+                    new_cost: Estimate::default(),
+                },
+                1806,
+                "over_budget",
             ),
             (
                 Error::Internal {

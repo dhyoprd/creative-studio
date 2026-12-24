@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::compile::CacheKey;
+use crate::error::Error;
 use crate::graph::NodeId;
 use crate::jobs::{JobFailure, JobHandle, JobId, JobRequest};
 use crate::money::Usd;
@@ -252,6 +253,32 @@ impl Spend {
             }
         }
         spend
+    }
+
+    /// The reported costs and the estimates together.
+    pub fn total(&self) -> Estimate {
+        Estimate::exactly(self.actual_usd) + self.estimated
+    }
+
+    /// Refuses to spend `new_cost` on top of this if that would pass
+    /// `budget`, by the rules of [`RoutingPolicy::budget`].
+    ///
+    /// [`RoutingPolicy::budget`]: crate::RoutingPolicy::budget
+    pub(crate) fn hold_to(self, budget: Usd, new_cost: Estimate) -> Result<(), Error> {
+        let after = self.total().usd + new_cost.usd;
+        let fits = if new_cost.minimum {
+            after < budget
+        } else {
+            new_cost.usd == Usd::ZERO || after <= budget
+        };
+        if fits {
+            return Ok(());
+        }
+        Err(Error::OverBudget {
+            budget,
+            spent: self,
+            new_cost,
+        })
     }
 }
 
@@ -627,5 +654,48 @@ mod tests {
         assert_eq!(spend.estimated, estimated, "of five Jobs, one a minimum");
         assert!(!Spend::of(&jobs[..5]).estimated.minimum);
         assert_eq!(Spend::of(&[]), Spend::default());
+        let total = Estimate {
+            usd: Usd::from_cents(75),
+            minimum: true,
+        };
+        assert_eq!(spend.total(), total);
+    }
+
+    #[test]
+    fn a_budget_covers_reported_costs_and_estimates_up_to_the_last_cent() {
+        let cents = |cents| Estimate::exactly(Usd::from_cents(cents));
+        let at_least = |cents| Estimate {
+            usd: Usd::from_cents(cents),
+            minimum: true,
+        };
+        let spent = Spend {
+            actual_usd: Usd::from_cents(30),
+            estimated: cents(20),
+        };
+        let fits = |budget, new_cost| spent.hold_to(Usd::from_cents(budget), new_cost).is_ok();
+
+        assert!(fits(60, cents(10)));
+        assert!(!fits(59, cents(10)));
+        // It may cost more than it says, so there must be more left.
+        assert!(!fits(60, at_least(10)));
+        assert!(fits(61, at_least(10)));
+        assert!(!fits(50, at_least(0)));
+        assert!(fits(51, at_least(0)));
+        // What is free needs no room, even below what is spent.
+        assert!(fits(0, cents(0)));
+        assert!(!fits(0, at_least(0)));
+        assert!(!fits(10, cents(1)));
+
+        let refused = spent.hold_to(Usd::from_cents(55), cents(10)).unwrap_err();
+        let expected = Error::OverBudget {
+            budget: Usd::from_cents(55),
+            spent,
+            new_cost: cents(10),
+        };
+        assert_eq!(refused, expected);
+        assert_eq!(
+            refused.to_string(),
+            "it would cost $0.10, and $0.50 of the project's budget of $0.55 is already spent"
+        );
     }
 }

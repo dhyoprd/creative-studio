@@ -407,6 +407,10 @@ fn damage(path: &Path) {
     #[cfg(windows)]
     {
         let mut permissions = path.metadata().unwrap().permissions();
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "it is about Unix, where this makes a file writable for all"
+        )]
         permissions.set_readonly(false);
         std::fs::set_permissions(path, permissions).unwrap();
     }

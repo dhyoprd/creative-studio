@@ -105,7 +105,7 @@ impl fmt::Debug for Services {
 
 /// The reader, writer and host of [`Services::bare`]: every file is
 /// unsupported.
-struct NoMedia;
+pub(crate) struct NoMedia;
 
 impl MediaReader for NoMedia {
     fn probe(&self, _: &Path) -> Result<MediaSpec, MediaError> {

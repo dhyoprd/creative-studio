@@ -19,10 +19,11 @@ use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::{FailureKind, JobId, JobPhase};
 use crate::ledger::{JobRecord, JobRecordId, Spend};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
+use crate::money::Usd;
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
 use crate::playback::{PlaybackSource, PlaybackStopReason};
 use crate::preview::FrameStreamId;
-use crate::providers::{Capability, EndpointDescriptor, EndpointId, ProviderId};
+use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId, ProviderId};
 use crate::reuse::Reuse;
 use crate::routing::{Rejection, RoutingPolicy};
 use crate::run::RunId;
@@ -201,13 +202,32 @@ pub enum Command {
         output: bool,
     },
     /// Pins a Node to an Endpoint, which Routing then always chooses, or
-    /// without an `endpoint` unpins it.
+    /// without an `endpoint` unpins it. A Node has one pin, so this replaces
+    /// a pin to a Model too. Whether other Models are allowed stays as
+    /// `set_node_routing` left it, and counts for nothing while the Node is
+    /// pinned to an Endpoint.
     PinEndpoint {
         project: ProjectId,
         shot: ShotId,
         node: NodeId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         endpoint: Option<EndpointId>,
+    },
+    /// Pins a Node to a `model`, of whose Endpoints Routing then chooses the
+    /// best, or without one unpins it. A Node has one pin, so this replaces a
+    /// pin to an Endpoint too.
+    ///
+    /// With `allow_other_models`, the best Endpoint of the other Models is
+    /// chosen if none of the pinned Model's is eligible, with a warning.
+    /// Without a `model` that changes nothing at compile.
+    SetNodeRouting {
+        project: ProjectId,
+        shot: ShotId,
+        node: NodeId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<ModelId>,
+        #[serde(default)]
+        allow_other_models: bool,
     },
     /// Gives a Node a new seed, so it and everything it feeds runs again on
     /// the next Run, and Jobs are paid for again. It is the only way to get
@@ -340,9 +360,9 @@ pub enum Command {
     /// Every registered Endpoint that serves `capability`, in registration
     /// order: the ones a Node asking for it may be pinned to.
     ///
-    /// Given a `project`, it also says which of them the project's Routing
-    /// Policy rules out for a Node that asks for nothing beyond the primary
-    /// Format. What a Node asks for besides, such as a length, may rule out
+    /// Given a `project`, it also says which of them are ruled out there, by
+    /// its Routing Policy or because they can't be used now, for an unpinned
+    /// Node that asks for nothing beyond the primary Format. What a Node asks for besides, such as a length, may rule out
     /// more: `compile` says so. Without one it is about the engine alone, and
     /// takes no revision.
     ListEndpoints {
@@ -361,6 +381,10 @@ pub enum Command {
     /// fate is unknown is refused with `acceptance_required`, which lists all
     /// it needs, and submits nothing. What is cached or already being made
     /// needs nothing.
+    ///
+    /// One that would pass the project's budget is refused before that, with
+    /// `over_budget`, and no `acceptance` covers it. A Job that would, once
+    /// the Run is under way, isn't submitted, and its Node fails.
     Run {
         project: ProjectId,
         shot: ShotId,
@@ -667,6 +691,10 @@ pub enum Reply {
     Jobs {
         jobs: Vec<JobRecord>,
         spend: Spend,
+        /// The most the project may spend, if its Routing Policy sets a
+        /// budget.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        budget: Option<Usd>,
     },
     /// The Run started; its events follow.
     RunStarted {
@@ -1011,6 +1039,7 @@ pub enum Mutation {
     SetParam,
     SetOutputNode,
     PinEndpoint,
+    SetNodeRouting,
     Reroll,
     SetNodeEditor,
     ImportMedia,

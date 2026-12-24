@@ -454,8 +454,10 @@ mod tests {
 
         assert_eq!(asked, std::slice::from_ref(&need));
         assert_eq!(
-            in_words(&need),
-            format!("it would send your media to {KLING} for the first time (it is kept for a day)")
+            in_words(exactly(1), std::slice::from_ref(&need)),
+            format!(
+                "it would send your media to {KLING} for the first time (it is kept for a day)"
+            )
         );
         let agreed = |need| needs(&nodes, &[], agreeing_to(&[need]));
         assert_eq!(agreed(consent(KLING)), asked);

@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use common::TestRoot;
 use studio_core::api::{Command, Event, Mutation, Reply};
 use studio_core::{
-    CompileError, EditRate, EndpointId, Error, ExecutionDag, Format, NodeGraph, NodeId, NodeTypeId,
-    ParamValue, PortRef, ProjectId, Rational, Revision, ShotId,
+    CompileError, EditRate, EndpointId, Error, ExecutionDag, Format, ModelId, NodeGraph, NodeId,
+    NodeTypeId, ParamValue, PortRef, ProjectId, Rational, Revision, ShotId,
 };
 
 const TEST_ENDPOINT: &str = "test/text-to-video";
@@ -214,6 +214,13 @@ fn every_mutation(shot: &Shot) -> Vec<Mutation> {
         shot.connect(prompt, "text", video, "prompt"),
         shot.output(video),
         shot.pin(video, TEST_ENDPOINT),
+        Command::SetNodeRouting {
+            project: shot.project,
+            shot: shot.shot,
+            node: video,
+            model: Some(ModelId("test-procedural".into())),
+            allow_other_models: true,
+        },
         Command::Disconnect {
             project: shot.project,
             shot: shot.shot,
@@ -245,6 +252,7 @@ fn every_mutation(shot: &Shot) -> Vec<Mutation> {
         Connect,
         SetOutputNode,
         PinEndpoint,
+        SetNodeRouting,
         Disconnect,
         Connect,
         RemoveNode,

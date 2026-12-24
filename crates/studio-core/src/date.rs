@@ -67,6 +67,24 @@ impl Date {
             })
     }
 
+    /// How many days `later` is after this one, or none if it isn't later.
+    pub fn days_until(self, later: Date) -> u32 {
+        later.days().saturating_sub(self.days())
+    }
+
+    /// The days since 1 March of the year 0, or since that of the year before
+    /// for the first two months: [`Date::of`] the other way round.
+    fn days(self) -> u32 {
+        let (year, month) = (u32::from(self.year), u32::from(self.month));
+        // Shifted by an era, so that no year is before the first.
+        let (year, month) = match month {
+            3.. => (year + 400, month - 3),
+            _ => (year + 399, month + 9),
+        };
+        let leap_days = year / 4 - year / 100 + year / 400;
+        365 * year + leap_days + (153 * month + 2) / 5 + u32::from(self.day)
+    }
+
     pub const fn year(self) -> u16 {
         self.year
     }
@@ -166,12 +184,30 @@ mod tests {
             (1_798_761_600, "2027-01-01"),
             (1_835_395_200, "2028-02-29"),
             (4_107_542_400, "2100-03-01"),
+            (253_402_300_799, "9999-12-31"),
+            // The year 10000. A `SystemTime` on Windows ends in the year 30828.
+            (253_402_300_800, "9999-12-31"),
         ] {
             assert_eq!(on(secs), day);
         }
-        assert_eq!(on(u64::from(u32::MAX) * 1_000), "9999-12-31");
         let before = UNIX_EPOCH - Duration::from_secs(1);
         assert_eq!(Date::of(before).to_string(), "1970-01-01");
+    }
+
+    #[test]
+    fn days_are_counted_over_months_and_leap_years() {
+        let days = |from: &str, to: &str| {
+            let [from, to] = [from, to].map(|written| written.parse::<Date>().unwrap());
+            from.days_until(to)
+        };
+
+        assert_eq!(days("2026-12-23", "2026-12-23"), 0);
+        assert_eq!(days("2026-12-23", "2027-01-04"), 12);
+        assert_eq!(days("2027-01-04", "2026-12-23"), 0, "it is over");
+        assert_eq!(days("2027-02-28", "2027-03-01"), 1);
+        assert_eq!(days("2028-02-28", "2028-03-01"), 2, "a leap year");
+        assert_eq!(days("2000-01-01", "2400-01-01"), 146_097);
+        assert_eq!(days("0000-01-01", "0000-03-01"), 60);
     }
 
     #[test]

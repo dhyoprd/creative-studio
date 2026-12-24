@@ -11,6 +11,7 @@ use std::path::Path;
 use common::TestRoot;
 use common::fal::ENDPOINT as FAL_STILLS;
 use common::headless::Headless;
+use common::secrecy::{KEY, set};
 use common::shot::{Shot, submitted, yielded};
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Event, Mutation, Reply, Request};
@@ -25,6 +26,8 @@ use studio_ml::test_provider;
 /// and redone, and a compile refused by it says which rule refused what.
 fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: &Path) {
     let send = |studio: &mut dyn Studio, command| studio.request(Request::new(command));
+    // Without it fal is ruled out, whatever the policy.
+    send(studio, set("fal", KEY)).unwrap();
     let created = send(
         studio,
         Command::CreateProject {
@@ -249,6 +252,7 @@ fn a_preset_changes_the_choice_and_leaves_the_takes_and_undo_restores_it() {
 #[test]
 fn stills_and_animations_are_routed_by_the_policy_too() {
     let root = TestRoot::with_config(|config| config.providers.test_provider.metered = true);
+    root.send(set("fal", KEY)).unwrap();
     let (project, _, _) = root.create("Pilot", "");
     let shot = root.create_shot(project, None, "Lighthouse").unwrap();
     let resolution = |short_side| Resolution::new(short_side).unwrap();

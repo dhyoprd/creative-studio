@@ -77,7 +77,8 @@ pub use frames::{
     decode_frame_message, encode_frame_message, frame_channel,
 };
 pub use graph::{
-    Connection, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, ParamKind, ParamValue, PortRef,
+    Connection, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodePin, ParamKind,
+    ParamValue, PortRef,
 };
 pub use job_slots::JobLimit;
 pub use jobs::{
@@ -107,7 +108,9 @@ pub use providers::{
     ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Quote, Retirement, UsageTerms,
 };
 pub use reuse::Reuse;
-pub use routing::{Circumstances, Reach, Rejection, RejectionReason, RoutingPolicy, RoutingPreset};
+pub use routing::{
+    Circumstances, KeyGap, Reach, Rejection, RejectionReason, RoutingPolicy, RoutingPreset,
+};
 pub use run::{NodeHarness, RunId, Workers};
 pub use secrets::{
     InvalidProviderKey, KeyCheck, KeyChecker, KeyMark, KeyReader, KeySource, KeyStatus,

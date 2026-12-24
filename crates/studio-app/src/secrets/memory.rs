@@ -34,6 +34,10 @@ impl SecretStore for MemoryStore {
             .contains_key(provider)
             .then_some(KeySource::Memory))
     }
+
+    fn answers_at_once(&self) -> bool {
+        true
+    }
 }
 
 impl KeyReader for MemoryStore {
