@@ -32,6 +32,7 @@ use studio_core::{
 
 use super::Send;
 use crate::client::Ticket;
+use crate::node_graph::ERROR;
 
 #[derive(Default)]
 pub(super) struct ProvidersPage {
@@ -434,7 +435,7 @@ fn found(ui: &mut Ui, name: &str, check: Option<&KeyCheck>) {
             "Accepted: {name} accepts this key. That says nothing about your credit there."
         )),
         Some(KeyCheck::Rejected) => ui.colored_label(
-            ui.visuals().error_fg_color,
+            ERROR,
             format!(
                 "Rejected: {name} doesn't accept this key. It is mistyped, revoked or expired."
             ),
@@ -499,4 +500,142 @@ fn sentence(text: &str) -> String {
     let mut rest = text.chars();
     let first = rest.next().into_iter().flat_map(char::to_uppercase);
     ended(&first.chain(rest).collect::<String>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FAL: &str = "fal";
+
+    fn status(provider: &str, key: KeyStatus) -> ProviderStatus {
+        ProviderStatus {
+            provider: ProviderId(provider.to_owned()),
+            name: provider.to_owned(),
+            key,
+        }
+    }
+
+    fn set(last_check: Option<KeyCheck>) -> KeyStatus {
+        KeyStatus::Set {
+            source: KeySource::CredentialStore,
+            last_check,
+        }
+    }
+
+    fn told_of(page: &mut ProvidersPage, key: KeyStatus) {
+        let status = status(FAL, key);
+        page.event(&EngineEvent::ProviderUpdated { status });
+    }
+
+    fn list(key: KeyStatus) -> Result<Reply, Error> {
+        Ok(Reply::Providers {
+            providers: vec![status("elevenlabs", KeyStatus::Missing), status(FAL, key)],
+        })
+    }
+
+    fn updated(key: KeyStatus) -> Result<Reply, Error> {
+        Ok(Reply::ProviderUpdated {
+            status: status(FAL, key),
+        })
+    }
+
+    /// A page that asked for the list as request 0.
+    fn asking() -> ProvidersPage {
+        let mut page = ProvidersPage::default();
+        page.ask(&mut |command| {
+            assert_eq!(command, Command::ListProviders);
+            Ticket(0)
+        });
+        page
+    }
+
+    /// A page that shows fal's key as `key`.
+    fn listed(key: KeyStatus) -> ProvidersPage {
+        let mut page = asking();
+        page.answered(Ticket(0), list(key));
+        page
+    }
+
+    /// Sends fal's row's next request as `ticket`.
+    fn asked(page: &ProvidersPage, ticket: u64) -> Option<Asked> {
+        Some(page.asked(Ticket(ticket)))
+    }
+
+    fn fal(page: &mut ProvidersPage) -> &mut Row {
+        page.row(&ProviderId(FAL.to_owned())).unwrap()
+    }
+
+    #[test]
+    fn a_list_does_not_overwrite_what_was_heard_since_it_was_asked_for() {
+        let mut page = asking();
+
+        told_of(&mut page, set(None));
+        page.answered(Ticket(0), list(KeyStatus::Missing));
+
+        assert_eq!(fal(&mut page).status.key, set(None));
+        let order: Vec<_> = page.rows.iter().map(|row| &*row.status.name).collect();
+        assert_eq!(order, ["elevenlabs", FAL], "in the engine's order");
+    }
+
+    #[test]
+    fn a_list_asked_for_later_counts_and_keeps_what_is_being_typed() {
+        let mut page = listed(KeyStatus::Missing);
+        told_of(&mut page, set(None));
+        fal(&mut page).typed = Typed("half".to_owned());
+
+        page.ask(&mut |_| Ticket(1));
+        page.answered(Ticket(1), list(KeyStatus::Missing));
+
+        assert_eq!(fal(&mut page).status.key, KeyStatus::Missing);
+        assert_eq!(fal(&mut page).typed.0, "half");
+    }
+
+    #[test]
+    fn a_check_that_answers_after_another_key_was_set_changes_nothing() {
+        let mut page = listed(set(None));
+        fal(&mut page).checking = asked(&page, 1);
+        fal(&mut page).changing = asked(&page, 2).map(|asked| (asked, Change::Save));
+
+        told_of(&mut page, set(None));
+        page.answered(Ticket(2), updated(set(None)));
+        assert!(fal(&mut page).checking.is_none(), "it is about no key here");
+        page.answered(Ticket(1), updated(set(Some(KeyCheck::Rejected))));
+
+        assert_eq!(fal(&mut page).status.key, set(None));
+    }
+
+    #[test]
+    fn a_check_that_fails_while_the_key_is_being_cleared_is_not_told() {
+        let mut page = listed(set(None));
+        fal(&mut page).checking = asked(&page, 1);
+        fal(&mut page).changing = asked(&page, 2).map(|asked| (asked, Change::Clear));
+
+        let provider = ProviderId(FAL.to_owned());
+        page.answered(Ticket(1), Err(Error::ProviderKeyMissing { provider }));
+
+        assert_eq!(fal(&mut page).trouble, None);
+        assert!(page.is_changing(), "that is still on its way");
+    }
+
+    #[test]
+    fn an_answer_counts_if_the_subscription_said_nothing_since() {
+        let mut page = listed(set(None));
+        told_of(&mut page, set(None));
+        fal(&mut page).checking = asked(&page, 1);
+
+        // The key went behind the engine's back, which publishes nothing.
+        page.answered(Ticket(1), updated(KeyStatus::Missing));
+
+        assert_eq!(fal(&mut page).status.key, KeyStatus::Missing);
+    }
+
+    #[test]
+    fn a_field_is_empty_once_its_key_was_taken_whatever_was_in_it() {
+        for text in ["not-a-real-key", "two words"] {
+            let mut typed = Typed(text.to_owned());
+            assert_eq!(typed.take().is_ok(), text == "not-a-real-key");
+            assert_eq!(typed.0, "");
+        }
+    }
 }
