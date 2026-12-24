@@ -10,6 +10,7 @@ mod inspector;
 mod layout;
 mod new_project;
 mod node_graph;
+mod outside;
 mod panel;
 mod playback;
 mod projection;

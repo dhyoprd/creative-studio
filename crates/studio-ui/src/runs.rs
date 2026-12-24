@@ -6,15 +6,56 @@
 use std::collections::BTreeMap;
 
 use studio_core::api::{Event, NodeOutcome, RunOutcome};
-use studio_core::{NodeId, RunId, ShotId};
+use studio_core::{Fallback, JobPhase, NodeId, RunId, ShotId};
 
 /// How far along one Node of a Run is.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum NodeState {
-    /// Its Job is under way, this far from 0 to 1.
-    Progress(f32),
+    /// It is under way.
+    UnderWay(UnderWay),
     /// It is done, one way or another.
     Done(NodeOutcome),
+}
+
+/// What a Node that is under way said last.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct UnderWay {
+    /// What its Job is doing, if its Provider has said so.
+    phase: Option<JobPhase>,
+    /// How far along it is from 0 to 1, where 0 may also mean that nobody
+    /// said.
+    progress: f32,
+}
+
+impl UnderWay {
+    /// What it is doing, in a word or a few.
+    pub(crate) fn doing(&self) -> &'static str {
+        match self.phase {
+            None if self.progress > 0.0 => "Running",
+            None => "Submitted",
+            Some(JobPhase::WaitingForSlot) => "Waiting for a slot",
+            Some(JobPhase::WaitingForDevice) => "Waiting for the device",
+            Some(JobPhase::DownloadingWeights) => "Downloading weights",
+            Some(JobPhase::Uploading) => "Uploading",
+            Some(JobPhase::Queued) => "Queued",
+            Some(JobPhase::Running) => "Running",
+            Some(JobPhase::Saving) => "Saving",
+        }
+    }
+
+    /// How many percent of it are done, if that was reported and is about
+    /// what it is doing now. Only what is whole reads as 100.
+    pub(crate) fn percent(&self) -> Option<u8> {
+        let at_work = matches!(
+            self.phase,
+            None | Some(JobPhase::Running | JobPhase::DownloadingWeights)
+        );
+        let percent = match self.progress {
+            done if done >= 1.0 => 100,
+            part => (part * 100.0).round().clamp(0.0, 99.0) as u8,
+        };
+        (at_work && percent > 0).then_some(percent)
+    }
 }
 
 /// Where a Run is.
@@ -33,6 +74,9 @@ pub(crate) struct Tracked {
     run: RunId,
     shot: ShotId,
     nodes: BTreeMap<NodeId, NodeState>,
+    /// The Nodes whose Job went to another Endpoint than the one compiled,
+    /// each with the latest account of it.
+    fallbacks: BTreeMap<NodeId, Fallback>,
     phase: Phase,
 }
 
@@ -44,6 +88,11 @@ impl Tracked {
     /// Where `node` is in this Run, if the Run has said anything of it.
     pub(crate) fn node(&self, node: NodeId) -> Option<&NodeState> {
         self.nodes.get(&node)
+    }
+
+    /// How the Job of `node` came to run elsewhere than compiled, if it did.
+    pub(crate) fn fallback(&self, node: NodeId) -> Option<&Fallback> {
+        self.fallbacks.get(&node)
     }
 
     fn is_running(&self) -> bool {
@@ -70,31 +119,45 @@ impl Runs {
                     run: *run,
                     shot: *shot,
                     nodes: BTreeMap::new(),
+                    fallbacks: BTreeMap::new(),
                     phase: Phase::Running { cancelling: false },
                 });
             }
             Event::JobSubmitted { run, node, .. } => {
                 if let Some(latest) = self.of_run(*run) {
-                    latest
-                        .nodes
-                        .entry(*node)
-                        .or_insert(NodeState::Progress(0.0));
+                    let submitted = NodeState::UnderWay(UnderWay::default());
+                    latest.nodes.entry(*node).or_insert(submitted);
+                }
+            }
+            Event::FallbackUsed {
+                run,
+                node,
+                fallback,
+                ..
+            } => {
+                if let Some(latest) = self.of_run(*run) {
+                    latest.fallbacks.insert(*node, (**fallback).clone());
                 }
             }
             Event::NodeProgress {
                 run,
                 node,
                 progress,
+                phase,
                 ..
             } => {
                 if let Some(latest) = self.of_run(*run) {
                     // A Node that is done stays as it ended.
+                    let now = UnderWay {
+                        phase: *phase,
+                        progress: *progress,
+                    };
                     let state = latest
                         .nodes
                         .entry(*node)
-                        .or_insert(NodeState::Progress(0.0));
-                    if let NodeState::Progress(was) = state {
-                        *was = progress.clamp(0.0, 1.0);
+                        .or_insert(NodeState::UnderWay(now));
+                    if let NodeState::UnderWay(was) = state {
+                        *was = now;
                     }
                 }
             }
@@ -117,9 +180,7 @@ impl Runs {
             }
             Event::Changed { .. }
             | Event::TakeSelected { .. }
-            // The Job that took over is announced like any other.
-            | Event::FallbackUsed { .. }
-            // The ledger's news of a Job, which may belong to no Run.
+            // The Jobs panel takes these in.
             | Event::JobUpdated { .. }
             // The Preview Viewport takes these in.
             | Event::Preview { .. }
@@ -198,8 +259,8 @@ impl Runs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use studio_core::ProjectId;
     use studio_core::api::Event;
+    use studio_core::{EndpointId, Estimate, JobId, ProjectId};
 
     const PROJECT: ProjectId = ProjectId(1);
     const RUN: RunId = RunId(7);
@@ -224,12 +285,24 @@ mod tests {
     }
 
     fn progress(node: u64, progress: f32) -> Event {
+        reported(node, progress, None)
+    }
+
+    fn reported(node: u64, progress: f32, phase: Option<JobPhase>) -> Event {
         Event::NodeProgress {
             project: PROJECT,
             run: RUN,
             node: NodeId(node),
             progress,
-            phase: None,
+            phase,
+        }
+    }
+
+    /// What Node 1 of the Shot's Run says it is doing, and how far it is.
+    fn shown(runs: &Runs) -> (&'static str, Option<u8>) {
+        match runs.of(SHOT).unwrap().node(NodeId(1)) {
+            Some(NodeState::UnderWay(at)) => (at.doing(), at.percent()),
+            other => panic!("expected a Node under way, got {other:?}"),
         }
     }
 
@@ -265,16 +338,83 @@ mod tests {
         runs.apply(&started(RUN, SHOT));
 
         runs.apply(&progress(1, 0.5));
-        assert_eq!(
-            runs.of(SHOT).unwrap().node(NodeId(1)),
-            Some(&NodeState::Progress(0.5))
-        );
+        assert_eq!(shown(&runs), ("Running", Some(50)));
 
         runs.apply(&finished(1, NodeOutcome::Executed));
         assert_eq!(
             runs.of(SHOT).unwrap().node(NodeId(1)),
             Some(&NodeState::Done(NodeOutcome::Executed))
         );
+    }
+
+    #[test]
+    fn a_node_shows_its_phase_and_only_progress_that_was_reported() {
+        let mut runs = Runs::default();
+        runs.apply(&started(RUN, SHOT));
+        let mut after = |progress, phase| {
+            runs.apply(&reported(1, progress, Some(phase)));
+            shown(&runs)
+        };
+
+        // The engine sends 0 for a Provider that said nothing.
+        assert_eq!(
+            after(0.0, JobPhase::WaitingForSlot),
+            ("Waiting for a slot", None)
+        );
+        assert_eq!(after(0.0, JobPhase::Uploading), ("Uploading", None));
+        assert_eq!(after(0.0, JobPhase::Queued), ("Queued", None));
+        assert_eq!(after(0.0, JobPhase::Running), ("Running", None));
+        assert_eq!(after(0.25, JobPhase::Running), ("Running", Some(25)));
+        assert_eq!(after(0.999, JobPhase::Running), ("Running", Some(99)));
+        assert_eq!(after(f32::NAN, JobPhase::Running), ("Running", None));
+        // How far the Model came is no measure of the saving.
+        assert_eq!(after(1.0, JobPhase::Saving), ("Saving", None));
+    }
+
+    #[test]
+    fn a_submitted_node_says_so_until_its_provider_says_more() {
+        let mut runs = Runs::default();
+        runs.apply(&started(RUN, SHOT));
+        let submitted = Event::JobSubmitted {
+            project: PROJECT,
+            run: RUN,
+            node: NodeId(1),
+            endpoint: EndpointId("test/one".to_owned()),
+            job: JobId("1".to_owned()),
+        };
+
+        runs.apply(&submitted);
+        assert_eq!(shown(&runs), ("Submitted", None));
+
+        runs.apply(&reported(1, 0.0, Some(JobPhase::Queued)));
+        runs.apply(&submitted);
+        assert_eq!(shown(&runs), ("Queued", None), "it knows more by now");
+    }
+
+    #[test]
+    fn a_fallback_stays_known_after_its_node_is_done() {
+        let fallback = Fallback {
+            chosen: EndpointId("test/one".to_owned()),
+            ran_on: EndpointId("test/two".to_owned()),
+            other_model: None,
+            tried: Vec::new(),
+            changed: Vec::new(),
+        };
+        let mut runs = Runs::default();
+        runs.apply(&started(RUN, SHOT));
+        runs.apply(&Event::FallbackUsed {
+            project: PROJECT,
+            run: RUN,
+            node: NodeId(1),
+            fallback: Box::new(fallback.clone()),
+            cost: Estimate::default(),
+        });
+        runs.apply(&finished(1, NodeOutcome::Executed));
+        runs.apply(&over(RunOutcome::Succeeded));
+
+        let run = runs.of(SHOT).unwrap();
+        assert_eq!(run.fallback(NodeId(1)), Some(&fallback));
+        assert_eq!(run.fallback(NodeId(2)), None);
     }
 
     #[test]

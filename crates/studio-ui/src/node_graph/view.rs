@@ -12,7 +12,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use egui::{RichText, TextEdit, Ui};
+use egui::text::LayoutJob;
+use egui::{Align, FontSelection, RichText, TextEdit, TextStyle, Ui};
 use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 use studio_core::api::NodeOutcome;
@@ -23,6 +24,7 @@ use studio_core::{
 
 use super::{ERROR, Edit, Outcome, node_type_buttons, port_color, position_of, type_title};
 use crate::compiled::{Compiled, estimated};
+use crate::outside::{BRIEF, excerpt};
 use crate::runs::{NodeState, Tracked};
 use crate::selection::Selection;
 
@@ -526,8 +528,13 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
                     ui.colored_label(ERROR, error.to_string());
                 }
             }
-            if let Some(state) = self.run.and_then(|run| run.node(drawn.node)) {
-                run_state(ui, state);
+            if let Some(run) = self.run {
+                if let Some(state) = run.node(drawn.node) {
+                    run_state(ui, state);
+                }
+                if let Some(fallback) = run.fallback(drawn.node) {
+                    ui.label(format!("Fell back to {}", fallback.ran_on));
+                }
             }
             if let Some(commenting) = self
                 .commenting
@@ -673,11 +680,17 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
 /// What a Run says of a Node: how far along it is, or how it ended.
 fn run_state(ui: &mut Ui, state: &NodeState) {
     match state {
-        NodeState::Progress(progress) => {
-            ui.label(
-                RichText::new(format!("{}%", (progress * 100.0).round()))
-                    .text_style(egui::TextStyle::Monospace),
-            );
+        NodeState::UnderWay(at) => {
+            // One text, for a screen reader to read as one.
+            let mut text = LayoutJob::default();
+            let mut add = |part: RichText| {
+                part.append_to(&mut text, ui.style(), FontSelection::Default, Align::Center);
+            };
+            add(RichText::new(at.doing()));
+            if let Some(percent) = at.percent() {
+                add(RichText::new(format!(" {percent}%")).text_style(TextStyle::Monospace));
+            }
+            ui.label(text);
         }
         NodeState::Done(NodeOutcome::Executed) => {
             ui.colored_label(EXECUTED, "Executed");
@@ -688,10 +701,15 @@ fn run_state(ui: &mut Ui, state: &NodeState) {
         NodeState::Done(NodeOutcome::DiskHit) => {
             ui.colored_label(CACHED, "Cache hit (disk)");
         }
-        NodeState::Done(NodeOutcome::Failed { reason, .. }) => {
+        NodeState::Done(NodeOutcome::Failed { reason, missed, .. }) => {
             ui.colored_label(ERROR, "Failed");
-            // A long reason wraps instead of widening the Node.
-            ui.colored_label(ERROR, reason);
+            // A long reason wraps instead of widening the Node, and one from
+            // a Provider may be longer than any Node should be.
+            ui.colored_label(ERROR, excerpt(reason, BRIEF));
+            // The best of the Endpoints it could have gone to.
+            if let Some(missed) = missed.first() {
+                ui.label(excerpt(&format!("Not tried: {missed}"), BRIEF));
+            }
         }
         NodeState::Done(NodeOutcome::Skipped) => {
             ui.weak("Skipped");
