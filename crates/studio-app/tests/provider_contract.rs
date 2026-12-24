@@ -2,20 +2,23 @@
 //! adapter must do, checked through the core trait alone, with the real
 //! `studio-media` reader and writer injected through the Job's workspace. Each check is
 //! a function over a [`Subject`]; `contract_suite!` runs them all against one.
-//! M3's real adapters, on recorded fixtures, add a line at the bottom.
+//! A cloud adapter runs it on recorded exchanges with its Provider.
 
 mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use common::fal::{self, fal, still};
 use common::jobs::{Workspace, decode, failure, finish, media, outputs, run, submit_and_finish};
+use common::local::{Local, depth_fixture};
 use studio_core::{
     CancelOutcome, EditRate, EndpointDescriptor, EndpointId, FailureKind, Format, JobHandle, JobId,
     JobPhase, JobRequest, JobStatus, MediaReader, MediaSpec, PixelFormat, Provider, ProviderError,
     Rational,
 };
 use studio_media::{Decoding, Reader};
+use studio_ml::loopback::Loopback;
 
 /// A Provider under test, with requests it must fulfil and ones it must fail.
 pub struct Subject {
@@ -26,6 +29,8 @@ pub struct Subject {
     pub endpoint: EndpointDescriptor,
     /// A request the Endpoint fulfils.
     pub request: JobRequest,
+    /// One whose Job, cancelled as soon as it is submitted, hasn't begun.
+    pub cancelled: JobRequest,
     /// Requests that each differ from `request` in one field.
     pub others: Vec<JobRequest>,
     /// The files of the media those requests name, if they name any.
@@ -33,6 +38,11 @@ pub struct Subject {
     /// Requests that fail, at submission or as a Job, each with the kind of
     /// failure it must be: every kind this Provider can meet.
     pub failing: Vec<(JobRequest, Option<FailureKind>)>,
+    /// What the Provider needs on disk for as long as it runs, if anything.
+    pub kept: Option<tempfile::TempDir>,
+    /// What stands in for the hosts of a Provider that runs its Jobs
+    /// elsewhere, and so fetches its outputs instead of encoding them.
+    pub hosts: Option<Loopback>,
 }
 
 impl Subject {
@@ -88,7 +98,7 @@ async fn reports_progress_from_zero_to_one_never_going_back(subject: Subject) {
     assert!(progress.windows(2).all(|w| w[0] <= w[1]), "{progress:?}");
 }
 
-async fn outputs_media_written_through_the_media_writer(subject: Subject) {
+async fn outputs_the_media_asked_for(subject: Subject) {
     let workspace = subject.workspace(&subject.request);
     let outputs = outputs(
         &run(
@@ -104,7 +114,7 @@ async fn outputs_media_written_through_the_media_writer(subject: Subject) {
     for output in outputs {
         assert!(output.starts_with(workspace.dir()), "{}", output.display());
         assert!(
-            workspace.writer.created().contains(&output),
+            subject.hosts.is_some() || workspace.writer.created().contains(&output),
             "{} was not written through the MediaWriter",
             output.display()
         );
@@ -117,7 +127,11 @@ async fn outputs_media_written_through_the_media_writer(subject: Subject) {
 /// and length.
 fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
     let (frame_size, time) = match request {
-        JobRequest::TextToImage { frame_size, .. } => (frame_size, None),
+        JobRequest::TextToImage { frame_size, .. } => (*frame_size, None),
+        JobRequest::DepthEstimation { media } => {
+            let (width, height) = media.spec.size().expect("a picture");
+            (Format::new(width, height).unwrap(), None)
+        }
         JobRequest::TextToVideo {
             duration,
             frame_size,
@@ -129,7 +143,7 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
             frame_size,
             rate,
             ..
-        } => (frame_size, Some((duration, rate))),
+        } => (*frame_size, Some((duration, rate))),
     };
     assert_eq!(made.size(), Some((frame_size.width(), frame_size.height())));
     match (made, time) {
@@ -222,10 +236,10 @@ async fn an_input_it_cannot_read_is_an_invalid_request(subject: Subject) {
 async fn another_instance_carries_on_from_a_stored_handle_or_it_says_it_cannot(subject: Subject) {
     let (provider, fresh) = (subject.provider.as_ref(), subject.fresh.as_ref());
     let mut handles = Vec::new();
-    for _ in 0..2 {
-        let submitted = subject.workspace(&subject.request);
+    for request in [&subject.request, &subject.cancelled] {
+        let submitted = subject.workspace(request);
         let job = provider
-            .submit(&subject.endpoint, &subject.request, &submitted.workspace)
+            .submit(&subject.endpoint, request, &submitted.workspace)
             .await
             .expect("submit");
         let stored = serde_json::to_string(&job).unwrap();
@@ -266,9 +280,9 @@ async fn ends_as_the_cancel_said(
 
 async fn a_cancel_says_whether_it_was_honoured(subject: Subject) {
     let provider = subject.provider.as_ref();
-    let workspace = subject.workspace(&subject.request);
+    let workspace = subject.workspace(&subject.cancelled);
     let job = provider
-        .submit(&subject.endpoint, &subject.request, &workspace.workspace)
+        .submit(&subject.endpoint, &subject.cancelled, &workspace.workspace)
         .await
         .expect("submit");
 
@@ -383,8 +397,8 @@ macro_rules! contract_suite {
             }
 
             #[tokio::test]
-            async fn outputs_media_written_through_the_media_writer() {
-                super::outputs_media_written_through_the_media_writer($subject).await;
+            async fn outputs_the_media_asked_for() {
+                super::outputs_the_media_asked_for($subject).await;
             }
 
             #[tokio::test]
@@ -508,13 +522,56 @@ fn test_provider(forgetful: bool, request: fn(&str, u64) -> JobRequest) -> Subje
         provider,
         fresh: instance(),
         endpoint,
-        request: asked,
+        request: asked.clone(),
+        cancelled: asked,
         others: vec![
             request("A lighthouse at dusk", 8),
             request("A lighthouse at dawn", 7),
         ],
         files: Vec::new(),
         failing: typed.chain([(fails(FAIL_MARKER), None)]).collect(),
+        kept: None,
+        hosts: None,
+    }
+}
+
+/// fal by its Endpoint for stills, on exchanges with its queue.
+fn fal_stills() -> Subject {
+    let hosts = Loopback::replay(fal::recordings([
+        "fal/still_made",
+        "fal/still_cancelled",
+        "fal/still_others",
+        "fal/still_failed",
+    ]));
+    let provider = fal(hosts.port());
+    let mut endpoints = provider.endpoints().into_iter();
+    let endpoint = endpoints.find(|e| e.id.0 == fal::ENDPOINT).unwrap();
+    let failing = [
+        ("with a bad key", Some(FailureKind::BadKey)),
+        ("with a limited key", Some(FailureKind::BadKey)),
+        ("without credit", Some(FailureKind::NoCredit)),
+        ("too many", Some(FailureKind::Overloaded)),
+        ("that is gone", Some(FailureKind::Unavailable)),
+        ("that is refused", Some(FailureKind::RefusedContent)),
+        ("that is blacked out", Some(FailureKind::RefusedContent)),
+        ("that is no prompt", Some(FailureKind::InvalidRequest)),
+        ("without a runner", Some(FailureKind::Unavailable)),
+        ("of last week", Some(FailureKind::Expired)),
+        ("that never was", None),
+    ];
+    Subject {
+        fresh: fal(hosts.port()),
+        provider,
+        endpoint,
+        request: still(fal::PROMPT, 0),
+        cancelled: still("A lighthouse nobody waits for", 0),
+        others: vec![still(fal::PROMPT, 1), still("A lighthouse at dawn", 0)],
+        files: Vec::new(),
+        failing: failing
+            .map(|(why, kind)| (still(&format!("A lighthouse {why}"), 0), kind))
+            .into(),
+        hosts: Some(hosts),
+        kept: None,
     }
 }
 
@@ -527,6 +584,29 @@ fn animating(forgetful: bool) -> Subject {
     subject.others.push(another);
     subject.files = ["quadrants.png", "quadrants.jpg"].map(fixture).into();
     subject
+}
+
+/// The local Provider by its Endpoint for the depth of an image, on fixture
+/// weights that were downloaded and checked as real ones are.
+fn mapping_depth() -> Subject {
+    let local = Local::with_depth();
+    let provider = local.provider();
+    let id = studio_ml::weights::fixtures::DEPTH;
+    let depth = |file: &Path| JobRequest::DepthEstimation { media: media(file) };
+    let (image, other) = (depth_fixture("image.png"), fixture("quadrants.jpg"));
+    let video = fixture("counter-vp9.webm");
+    Subject {
+        fresh: local.provider(),
+        endpoint: common::local::endpoint(&*provider, id),
+        provider,
+        request: depth(&image),
+        cancelled: depth(&image),
+        others: vec![depth(&other)],
+        failing: vec![(depth(&video), Some(FailureKind::InvalidRequest))],
+        files: vec![image, other, video],
+        hosts: None,
+        kept: Some(local.dir),
+    }
 }
 
 fn fixture(name: &str) -> PathBuf {
@@ -547,3 +627,6 @@ contract_suite!(
 contract_suite!(the_test_provider_animating, animating(false));
 input_suite!(the_test_provider_given_an_image, animating(false));
 input_suite!(the_forgetful_test_provider_given_an_image, animating(true));
+contract_suite!(the_local_provider_mapping_depth, mapping_depth());
+input_suite!(the_local_provider_given_an_image, mapping_depth());
+contract_suite!(fal_making_stills, fal_stills());
