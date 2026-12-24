@@ -43,7 +43,7 @@ fn settings<'a>(vendors: &Loopback) -> UiHarness<'a> {
 fn open_in<'a>(root: TestRoot) -> UiHarness<'a> {
     let mut ui = UiHarness::restored_in(root, None);
     ui.command(Key::Comma);
-    ui.wait_until("the Providers", |ui| ui.mentions("Takes no key"));
+    wait(&mut ui, "the Providers", |ui| ui.mentions("Takes no key"));
     ui
 }
 
@@ -67,6 +67,19 @@ fn set_with(last_check: Option<KeyCheck>) -> KeyStatus {
 /// How many rows say something with `part` in it.
 fn count(ui: &UiHarness, part: &str) -> usize {
     ui.harness.query_all_by_label_contains(part).count()
+}
+
+/// Waits for `done`, and for the answer to any change of a key: the engine
+/// announces the change first, and until it answers the buttons are disabled.
+fn wait(ui: &mut UiHarness, what: &str, mut done: impl FnMut(&mut UiHarness) -> bool) {
+    ui.wait_until(what, |ui| {
+        done(ui) && !ui.mentions("Saving the key") && !ui.mentions("Clearing the key")
+    });
+}
+
+/// Waits until the page says `said` of a check and none is under way.
+fn wait_for_result(ui: &mut UiHarness, said: &str) {
+    wait(ui, said, |ui| ui.mentions(said) && !ui.mentions("Asking "));
 }
 
 /// Pastes `text` into `name`'s key field.
@@ -98,30 +111,30 @@ fn a_key_is_saved_checked_replaced_and_cleared_with_no_project_open() {
 
     paste(&mut ui, "fal", &format!("  {KEY}\n"));
     ui.click("Save the fal key");
-    ui.wait_until("the key", |ui| ui.mentions("A key is set"));
+    wait(&mut ui, "the key", |ui| ui.mentions("A key is set"));
     assert_eq!(key_of(&ui, "fal"), set_with(None));
     assert_eq!(key_of(&ui, "elevenlabs"), KeyStatus::Missing);
     assert_eq!(typed(&ui, "fal"), "", "the field is emptied");
     assert!(ui.mentions("Not checked"));
 
     ui.click("Check the fal key");
-    ui.wait_until("the result", |ui| ui.mentions("Accepted: fal"));
+    wait_for_result(&mut ui, "Accepted: fal");
     assert_eq!(key_of(&ui, "fal"), set_with(Some(KeyCheck::Works)));
 
     paste(&mut ui, "fal", NEW_KEY);
     ui.click("Replace the fal key");
-    ui.wait_until("the new key", |ui| ui.mentions("Not checked"));
+    wait(&mut ui, "the new key", |ui| ui.mentions("Not checked"));
     assert_eq!(key_of(&ui, "fal"), set_with(None));
     assert!(!ui.mentions("Accepted"), "that was the key before");
     ui.click("Check the fal key");
-    ui.wait_until("the result", |ui| ui.mentions("Accepted: fal"));
+    wait_for_result(&mut ui, "Accepted: fal");
     let sent: Vec<_> = (vendors.requests().iter())
         .filter_map(|request| Some(request.header(request.key_header()?)?.to_owned()))
         .collect();
     assert_eq!(sent, [format!("Key {KEY}"), format!("Key {NEW_KEY}")]);
 
     ui.click("Clear the fal key");
-    ui.wait_until("no key", |ui| !ui.mentions("A key is set"));
+    wait(&mut ui, "no key", |ui| !ui.mentions("A key is set"));
     assert_eq!(key_of(&ui, "fal"), KeyStatus::Missing);
     assert!(!ui.has("Clear the fal key"));
 }
@@ -132,7 +145,7 @@ fn each_result_of_a_check_has_words_of_its_own() {
     let mut ui = settings(&vendors);
     paste(&mut ui, "ElevenLabs", KEY);
     ui.click("Save the ElevenLabs key");
-    ui.wait_until("the key", |ui| ui.mentions("A key is set"));
+    wait(&mut ui, "the key", |ui| ui.mentions("A key is set"));
 
     let status = |status| vec![Fault::status(status, [])];
     for (faults, said) in [
@@ -144,7 +157,7 @@ fn each_result_of_a_check_has_words_of_its_own() {
     ] {
         vendors.script("", faults);
         ui.click("Check the ElevenLabs key");
-        ui.wait_until(said, |ui| ui.mentions(said));
+        wait_for_result(&mut ui, said);
     }
     assert_eq!(key_of(&ui, "elevenlabs"), set_with(Some(KeyCheck::Works)));
 }
@@ -183,7 +196,7 @@ fn settings_outlives_the_project_it_was_opened_over_and_opens_once() {
     assert_eq!(ui.open_projects(), ["Pilot"]);
 
     ui.menu("File", "Settings…");
-    ui.wait_until("the Providers", |ui| ui.has("New fal key"));
+    wait(&mut ui, "the Providers", |ui| ui.has("New fal key"));
     assert_eq!(windows(&ui), 1);
     ui.menu("File", "Close Project");
     assert!(ui.open_projects().is_empty());
@@ -227,7 +240,7 @@ fn the_keyboard_alone_sets_and_checks_a_key() {
     assert!(!ui.mentions("Not saved"), "an empty field saves nothing");
     ui.harness.event(Event::Paste(KEY.to_owned()));
     press(&mut ui, Key::Enter);
-    ui.wait_until("the key", |ui| ui.mentions("A key is set"));
+    wait(&mut ui, "the key", |ui| ui.mentions("A key is set"));
     assert_eq!(key_of(&ui, "fal"), set_with(None));
 
     assert!(focused(&ui, "New fal key"), "Tab goes on from here");
@@ -239,11 +252,11 @@ fn the_keyboard_alone_sets_and_checks_a_key() {
     ui.harness.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
     ui.settle();
     press(&mut ui, Key::Space);
-    ui.wait_until("the result", |ui| ui.mentions("Accepted: fal"));
+    wait_for_result(&mut ui, "Accepted: fal");
     assert!(focused(&ui, "Check the fal key"));
     press(&mut ui, Key::Tab);
     press(&mut ui, Key::Space);
-    ui.wait_until("no key", |ui| !ui.mentions("A key is set"));
+    wait(&mut ui, "no key", |ui| !ui.mentions("A key is set"));
     assert_eq!(key_of(&ui, "fal"), KeyStatus::Missing);
     assert!(focused(&ui, "New fal key"));
 
@@ -369,7 +382,7 @@ fn an_unavailable_store_shows_what_to_install_until_it_is_there() {
 
     *store.down.lock().unwrap() = None;
     ui.click("Ask again for the fal key");
-    ui.wait_until("the store", |ui| ui.has("New fal key"));
+    wait(&mut ui, "the store", |ui| ui.has("New fal key"));
     assert_eq!(count(&ui, REMEDY), 0);
 }
 
@@ -379,7 +392,7 @@ fn a_key_the_store_refuses_is_not_kept_in_the_field_either() {
 
     paste(&mut ui, "fal", KEY);
     ui.click("Save the fal key");
-    ui.wait_until("the refusal", |ui| ui.mentions("Not saved: "));
+    wait(&mut ui, "the refusal", |ui| ui.mentions("Not saved: "));
 
     assert!(ui.mentions(REMEDY));
     assert!(ui.mentions("paste it again"));
@@ -389,12 +402,12 @@ fn a_key_the_store_refuses_is_not_kept_in_the_field_either() {
     *store.full.lock().unwrap() = None;
     paste(&mut ui, "fal", KEY);
     ui.click("Save the fal key");
-    ui.wait_until("the key", |ui| ui.mentions("A key is set"));
+    wait(&mut ui, "the key", |ui| ui.mentions("A key is set"));
     assert!(!ui.mentions(REMEDY), "that is over");
 
     *store.full.lock().unwrap() = unavailable();
     ui.click("Clear the fal key");
-    ui.wait_until("the refusal", |ui| ui.mentions("Not cleared: "));
+    wait(&mut ui, "the refusal", |ui| ui.mentions("Not cleared: "));
     assert_eq!(key_of(&ui, "fal"), set_with(None));
 }
 
@@ -418,11 +431,11 @@ fn the_workspace_stays_usable_during_a_check_whose_answer_never_overwrites_a_new
     ui.dialogs.answer(&bundle);
     paste(&mut ui, "fal", KEY);
     ui.click("Save the fal key");
-    ui.wait_until("the key", |ui| ui.mentions("A key is set"));
+    wait(&mut ui, "the key", |ui| ui.mentions("A key is set"));
 
     ui.click("Check the fal key");
     assert!(ui.mentions("Asking fal whether it accepts"));
-    ui.wait_until("fal to be asked", |_| {
+    wait(&mut ui, "fal to be asked", |_| {
         vendor.asked.load(Ordering::SeqCst) == 1
     });
     // An edit made meanwhile lands at once, and another Provider's key too.
@@ -430,16 +443,18 @@ fn the_workspace_stays_usable_during_a_check_whose_answer_never_overwrites_a_new
     assert_eq!(ui.open_projects(), ["Pilot"]);
     paste(&mut ui, "ElevenLabs", KEY);
     ui.click("Save the ElevenLabs key");
-    ui.wait_until("the other key", |ui| ui.has("Check the ElevenLabs key"));
+    wait(&mut ui, "the other key", |ui| {
+        ui.has("Check the ElevenLabs key")
+    });
     assert!(ui.mentions("Asking fal whether it accepts"));
 
     // The key is replaced before the answer comes, which is then about none.
     paste(&mut ui, "fal", NEW_KEY);
     ui.click("Replace the fal key");
-    ui.wait_until("the new key", |ui| !ui.mentions("Asking fal"));
+    wait(&mut ui, "the new key", |ui| !ui.mentions("Asking fal"));
     ui.click("Check the ElevenLabs key");
     vendor.answers.add_permits(2);
-    ui.wait_until("the answers", |ui| ui.mentions("Accepted: ElevenLabs"));
+    wait_for_result(&mut ui, "Accepted: ElevenLabs");
     assert!(!ui.mentions("Accepted: fal"));
     assert_eq!(key_of(&ui, "fal"), set_with(None));
 
@@ -448,11 +463,11 @@ fn the_workspace_stays_usable_during_a_check_whose_answer_never_overwrites_a_new
     press(&mut ui, Key::Escape);
     assert_eq!(windows(&ui), 0);
     vendor.answers.add_permits(1);
-    ui.wait_until("the check", |ui| {
+    wait(&mut ui, "the check", |ui| {
         key_of(ui, "fal") == set_with(Some(KeyCheck::Works))
     });
     ui.command(Key::Comma);
-    ui.wait_until("the result", |ui| ui.mentions("Accepted: fal"));
+    wait_for_result(&mut ui, "Accepted: fal");
 }
 
 #[test]
@@ -460,7 +475,7 @@ fn closing_the_app_does_not_wait_for_a_check() {
     let (mut ui, _, _vendor) = with_fakes(|_| {});
     paste(&mut ui, "fal", KEY);
     ui.click("Save the fal key");
-    ui.wait_until("the key", |ui| ui.mentions("A key is set"));
+    wait(&mut ui, "the key", |ui| ui.mentions("A key is set"));
     ui.click("Check the fal key");
 
     let started = Instant::now();
@@ -513,11 +528,11 @@ fn a_key_from_the_environment_or_a_file_says_so() {
 
     paste(&mut ui, "ElevenLabs", NEW_KEY);
     ui.click("Save the ElevenLabs key");
-    ui.wait_until("the key", |ui| {
+    wait(&mut ui, "the key", |ui| {
         ui.mentions(&format!("in the file {}", file.display()))
     });
     ui.click("Clear the ElevenLabs key");
-    ui.wait_until("no key", |ui| ui.has("No key is set."));
+    wait(&mut ui, "no key", |ui| ui.has("No key is set."));
     assert_eq!(key_of(&ui, "elevenlabs"), KeyStatus::Missing);
 }
 
@@ -641,7 +656,7 @@ fn a_typed_key_is_nowhere_in_what_egui_hands_out() {
         }
         ui.harness.get_by_label("New fal key").focus();
         ui.click("Save the fal key");
-        ui.wait_until("an answer", |ui| {
+        wait(&mut ui, "an answer", |ui| {
             ui.mentions("Not saved") || ui.mentions("A key is set")
         });
         frame(&mut ui, None);
