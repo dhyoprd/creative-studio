@@ -84,7 +84,7 @@ pub fn build_services_with_playback_clock(
     let key_checker = studio_ml::key_checker(&config.providers, secrets.keys.clone());
     let weights = Arc::new(Store::new(
         config.models.clone(),
-        weights::catalog(),
+        weights::catalog_for(&config.providers),
         &config.providers,
     ));
     let devices = match config.cpu_only {

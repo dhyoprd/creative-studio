@@ -62,6 +62,10 @@ pub struct ProvidersConfig {
     /// that open those media, and can be deleted at any time. Without one,
     /// the adapter remembers only as long as it lives.
     pub fal_links_file: Option<PathBuf>,
+    /// Whether the local Provider also serves Z-Image-Turbo on fixture
+    /// weights, `weights::fixtures::Z_IMAGE`. Used only if the build has the
+    /// test Provider ([`HAS_TEST_PROVIDER`]).
+    pub test_z_image: bool,
 }
 
 /// How the test Provider's Jobs behave over time.

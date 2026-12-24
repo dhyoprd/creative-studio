@@ -10,7 +10,7 @@ use studio_ml::ProvidersConfig;
 use studio_ml::local::{Devices, LocalProvider};
 use studio_ml::loopback::Loopback;
 use studio_ml::weights::fixtures;
-use studio_ml::weights::{Store, StoreConfig, catalog};
+use studio_ml::weights::{Store, StoreConfig, catalog_for};
 use tempfile::TempDir;
 
 /// A folder for weights, and the store that keeps them there.
@@ -43,10 +43,10 @@ impl Local {
         };
         let providers = ProvidersConfig {
             loopback_port,
+            test_z_image: true,
             ..ProvidersConfig::default()
         };
-        let manifests = [catalog(), vec![fixtures::z_image_manifest()]].concat();
-        let weights = Arc::new(Store::new(config, manifests, &providers));
+        let weights = Arc::new(Store::new(config, catalog_for(&providers), &providers));
         Local { dir, weights }
     }
 
