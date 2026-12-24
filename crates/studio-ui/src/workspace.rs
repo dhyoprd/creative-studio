@@ -45,9 +45,9 @@ const LAYOUT: &str = "workspace_layout";
 /// Where eframe keeps the recent projects.
 const RECENT: &str = "recent_projects";
 
-const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 /// What opens the settings on macOS, and in many apps elsewhere.
 const SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
+const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 const REDO: KeyboardShortcut = KeyboardShortcut::new(
     Modifiers {
         shift: true,
