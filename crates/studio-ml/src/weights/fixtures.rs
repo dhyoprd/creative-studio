@@ -9,6 +9,7 @@ mod face;
 pub(crate) mod z_image;
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -178,8 +179,16 @@ fn file(
     }
 }
 
-/// The bytes of the fixture file `name`.
+/// The bytes of the fixture file `name`. They are made once: a manifest asks
+/// for them each time, for their number, and some take a while to make.
 pub fn bytes(name: &str) -> Vec<u8> {
+    static MADE: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
+    let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+    let bytes = made.entry(name.to_owned()).or_insert_with(|| make(name));
+    bytes.clone()
+}
+
+fn make(name: &str) -> Vec<u8> {
     match name {
         "noise.safetensors" => safetensors(300_000),
         "identity.onnx" => onnx(),
