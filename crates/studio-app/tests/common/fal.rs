@@ -55,6 +55,7 @@ pub fn fal_with(port: u16, key: Option<&'static str>) -> Arc<dyn Provider> {
     let nowhere = StoreConfig {
         dir: "no-models".into(),
         licences_file: "no-licences.json".into(),
+        jobs_download: false,
     };
     let weights = Store::new(nowhere, Vec::new(), &config);
     studio_ml::providers(&config, Arc::new(OneKey(key)), Arc::new(weights))

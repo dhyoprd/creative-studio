@@ -180,7 +180,9 @@ pub enum FailureKind {
     Expired,
     /// The Model doesn't fit in the device's memory.
     OutOfMemory,
-    /// The Model's weights are not on this machine.
+    /// The Model's weights are not on this machine, and the Job could not
+    /// download them or may not. Another Endpoint is no answer to that
+    /// without asking: it could take the user's media elsewhere.
     NotDownloaded,
 }
 

@@ -25,11 +25,20 @@ impl Local {
         Local::from_host(None)
     }
 
+    /// Without any weights yet, which a Job may download from `host`.
+    pub fn agreed(host: &Loopback) -> Local {
+        let local = Local::from_host(Some(host.port()));
+        let agreed = local.weights.agree_to_download(&depth_manifest());
+        agreed.expect("remember the consent");
+        local
+    }
+
     fn from_host(loopback_port: Option<u16>) -> Local {
         let dir = tempfile::tempdir().expect("a folder for weights");
         let config = StoreConfig {
             dir: dir.path().join("models"),
             licences_file: dir.path().join("accepted-licences.json"),
+            jobs_download: true,
         };
         let providers = ProvidersConfig {
             loopback_port,

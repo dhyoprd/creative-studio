@@ -23,6 +23,7 @@ use crate::providers::{
     Capability, EndpointDescriptor, EndpointId, ModelId, OutputRights, ProviderId, Quote,
     UsageTerms,
 };
+use crate::weights::EndpointWeights;
 
 /// How many days before an Endpoint retires a Node pinned to it is warned.
 /// An Endpoint this near its end isn't taken into the catalog either. It
@@ -125,6 +126,24 @@ pub struct Circumstances {
     pub machine: Machine,
     /// The Providers that take a Provider Key and have none to use.
     pub without_key: BTreeMap<ProviderId, KeyGap>,
+    /// The local Endpoints whose weights the store keeps, and whether they are
+    /// there.
+    pub weights: Vec<EndpointWeights>,
+    /// Whether this engine downloads weights for a Job.
+    pub downloads_weights: bool,
+}
+
+/// Those of `weights` that belong to `endpoints` offering `capability`.
+pub(crate) fn weights_for(
+    weights: &[EndpointWeights],
+    capability: Capability,
+    endpoints: &[EndpointDescriptor],
+) -> Vec<EndpointWeights> {
+    let offering = endpoints.iter().filter(|e| e.offers(capability));
+    offering
+        .filter_map(|endpoint| weights.iter().find(|w| w.endpoint == endpoint.id))
+        .cloned()
+        .collect()
 }
 
 /// Why a Provider that takes a Provider Key has none to use.
@@ -204,6 +223,10 @@ pub enum RejectionReason {
         needs: Vec<DeviceNeed>,
         has: Vec<ComputeDevice>,
     },
+    /// It runs on this machine, whose store lacks its weights of `size` bytes.
+    /// They won't be downloaded for a Job, because of `why`.
+    #[error("its weights are not downloaded, and {why}")]
+    WeightsMissing { size: u64, why: NoDownload },
     /// Its Job is estimated to cost more than the policy's per-Job cap.
     #[error("its Job would cost {estimate}, above the cap of ${cap}")]
     OverJobCap { estimate: Estimate, cap: Usd },
@@ -222,9 +245,30 @@ impl RejectionReason {
             | RejectionReason::KeyMissing { .. }
             | RejectionReason::KeyUnavailable { .. }
             | RejectionReason::LimitUnmet { .. }
-            | RejectionReason::NoDevice { .. } => false,
+            | RejectionReason::NoDevice { .. }
+            | RejectionReason::WeightsMissing { .. } => false,
         }
     }
+}
+
+/// Why weights that are missing aren't downloaded for a Job.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum NoDownload {
+    /// The policy's `reach` is offline.
+    #[error(
+        "the project is offline: download them first, on the Models page or with \
+         `studio-app models pull`"
+    )]
+    Offline,
+    /// It is a headless engine that wasn't told it may.
+    #[error(
+        "this engine downloads none for a Job: get them with `studio-app models pull`, or start \
+         it with `--allow-model-downloads`"
+    )]
+    NotAllowedHere,
 }
 
 fn not_commercial(rights: Option<OutputRights>, terms: Option<&UsageTerms>) -> String {
@@ -301,6 +345,14 @@ struct Candidate<'a> {
     overridden: Vec<RejectionReason>,
 }
 
+/// Where a Job may go once the Endpoint chosen for it has failed.
+pub(crate) struct StandIns<'a> {
+    /// Those no filter rules out, best first.
+    pub(crate) ranked: Vec<(&'a EndpointDescriptor, Quote)>,
+    /// Those one did, by id.
+    pub(crate) rejected: Vec<Rejection>,
+}
+
 /// Chooses among `endpoints` by one project's policy.
 #[derive(Clone, Copy)]
 pub(crate) struct Router<'a> {
@@ -351,7 +403,10 @@ impl<'a> Router<'a> {
         Ok(Routed {
             endpoint: endpoint.clone(),
             quote,
-            warnings: stands_in.into_iter().collect(),
+            warnings: stands_in
+                .into_iter()
+                .chain(self.first_download(endpoint))
+                .collect(),
             rejected,
         })
     }
@@ -360,6 +415,31 @@ impl<'a> Router<'a> {
     /// by id.
     pub(crate) fn rejected(&self, capability: Capability, wishes: &Wishes) -> Vec<Rejection> {
         self.sort_out(capability, wishes, |_| false).1
+    }
+
+    /// The Endpoints that could take a Job for `capability` now that another
+    /// has failed it, those of `model` before all others and none that
+    /// `is_done` with. No pin wins over a rule here.
+    pub(crate) fn stand_ins(
+        &self,
+        capability: Capability,
+        wishes: &Wishes,
+        model: &ModelId,
+        is_done: impl Fn(&EndpointId) -> bool,
+    ) -> StandIns<'a> {
+        let (mut eligible, mut rejected) = self.sort_out(capability, wishes, |_| false);
+        eligible.retain(|candidate| !is_done(&candidate.endpoint.id));
+        rejected.retain(|rejection| !is_done(&rejection.endpoint));
+        let (own, others): (Vec<_>, Vec<_>) = eligible
+            .into_iter()
+            .partition(|candidate| candidate.endpoint.model == *model);
+        let ranked = [own, others]
+            .into_iter()
+            .flat_map(|candidates| ranked(self.policy.preset, candidates));
+        StandIns {
+            ranked: ranked.map(|c| (c.endpoint, c.quote)).collect(),
+            rejected,
+        }
     }
 
     fn pinned(
@@ -415,12 +495,25 @@ impl<'a> Router<'a> {
                 replacement: retirement.replacement.clone(),
             });
         }
+        warnings.extend(self.first_download(endpoint));
         Routed {
             endpoint: endpoint.clone(),
             quote,
             warnings,
             rejected,
         }
+    }
+
+    /// The size of the weights of `endpoint`, if they have to come first.
+    fn missing_weights(&self, endpoint: &EndpointDescriptor) -> Option<u64> {
+        let mut weights = self.circumstances.weights.iter();
+        let of_it = weights.find(|weights| weights.endpoint == endpoint.id)?;
+        (!of_it.downloaded).then_some(of_it.size)
+    }
+
+    fn first_download(&self, endpoint: &EndpointDescriptor) -> Option<CompileWarning> {
+        let size = self.missing_weights(endpoint)?;
+        Some(CompileWarning::FirstDownload { size })
     }
 
     fn endpoint(&self, id: &EndpointId) -> Option<&'a EndpointDescriptor> {
@@ -481,6 +574,7 @@ impl<'a> Router<'a> {
             .quote(wishes)
             .map_err(|unmet| RejectionReason::LimitUnmet { unmet })?;
         ask(self.fits_machine(endpoint))?;
+        ask(self.can_have_weights(endpoint))?;
         ask(self.within_job_cap(quote.cost))?;
         Ok(Candidate {
             endpoint,
@@ -563,6 +657,22 @@ impl<'a> Router<'a> {
             needs: endpoint.devices.clone(),
             has: machine.devices.clone(),
         })
+    }
+
+    /// Being local only rules no download out: that is about where Jobs go.
+    /// Being offline does.
+    fn can_have_weights(&self, endpoint: &EndpointDescriptor) -> Result<(), RejectionReason> {
+        let Some(size) = self.missing_weights(endpoint) else {
+            return Ok(());
+        };
+        let why = if self.policy.reach == Reach::Offline {
+            NoDownload::Offline
+        } else if !self.circumstances.downloads_weights {
+            NoDownload::NotAllowedHere
+        } else {
+            return Ok(());
+        };
+        Err(RejectionReason::WeightsMissing { size, why })
     }
 
     /// An estimate that is only a minimum is ruled out once that minimum is
@@ -719,6 +829,8 @@ pub(crate) mod tests {
             today: TODAY,
             machine: Machine::default(),
             without_key: BTreeMap::new(),
+            weights: Vec::new(),
+            downloads_weights: true,
         }
     }
 
@@ -1515,6 +1627,58 @@ pub(crate) mod tests {
             refused(gpu_only, &any, &now),
             RejectionReason::NoDevice { needs, has }
         );
+    }
+
+    #[test]
+    fn missing_weights_are_downloaded_unless_the_project_is_offline_or_the_engine_may_not() {
+        let model = || on_this_machine(cloud("pinned", 0.5, 0, 30.0));
+        let with = |downloaded, downloads_weights| Circumstances {
+            weights: vec![EndpointWeights {
+                endpoint: id("pinned"),
+                size: 99_000_000,
+                downloaded,
+            }],
+            downloads_weights,
+            ..circumstances()
+        };
+        let reaching = |reach| RoutingPolicy {
+            reach,
+            ..RoutingPolicy::default()
+        };
+        let (any, local) = (reaching(Reach::Any), reaching(Reach::LocalOnly));
+        let offline = reaching(Reach::Offline);
+        let warnings = |policy: &RoutingPolicy, circumstances: &Circumstances| {
+            let router = Router {
+                policy,
+                endpoints: &[model()],
+                circumstances,
+            };
+            let pin = NodePin::Endpoint(id("pinned"));
+            let [unpinned, pinned] =
+                [None, Some(&pin)].map(|pin| router.route(T2V, pin, false, &wishes()).unwrap());
+            assert_eq!(unpinned.warnings, pinned.warnings);
+            pinned.warnings
+        };
+        let first = [CompileWarning::FirstDownload { size: 99_000_000 }];
+
+        assert_eq!(warnings(&any, &with(false, true)), first);
+        assert_eq!(warnings(&local, &with(false, true)), first);
+        for policy in [&any, &local, &offline] {
+            assert_eq!(warnings(policy, &with(true, false)), []);
+        }
+
+        let missing = |why| RejectionReason::WeightsMissing {
+            size: 99_000_000,
+            why,
+        };
+        for may in [true, false] {
+            let refused = refused(model(), &offline, &with(false, may));
+            assert_eq!(refused, missing(NoDownload::Offline));
+        }
+        let refused = refused(model(), &any, &with(false, false));
+        assert_eq!(refused, missing(NoDownload::NotAllowedHere));
+        let said = refused.to_string();
+        assert!(said.contains("--allow-model-downloads"), "{said}");
     }
 
     #[test]

@@ -18,6 +18,7 @@ fn names(events: &[Event]) -> Vec<String> {
         .map(|event| match event {
             Event::Changed { what, .. } => format!("changed:{what:?}"),
             Event::RunStarted { .. } => "run_started".to_owned(),
+            Event::FallbackUsed { node, .. } => format!("fallback_used:{node}"),
             Event::JobSubmitted { node, .. } => format!("job_submitted:{node}"),
             Event::JobUpdated { .. } => "job_updated".to_owned(),
             Event::NodeProgress { node, .. } => format!("node_progress:{node}"),

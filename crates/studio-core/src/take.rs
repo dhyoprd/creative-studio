@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
 use crate::compile::CacheKey;
+use crate::fallback::TakeFallback;
 use crate::graph::NodeId;
 use crate::model::Revision;
 use crate::run::TakeMedia;
@@ -33,6 +34,10 @@ pub struct Take {
     pub compiled_at: Revision,
     /// The media of each Output Node, in the Execution DAG's order.
     pub outputs: Vec<TakeOutput>,
+    /// The Nodes behind its media whose Jobs ran on another Endpoint than the
+    /// one compiled, not only the Output Nodes, in the Execution DAG's order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallbacks: Vec<TakeFallback>,
 }
 
 /// One Output Node's media in a Take.

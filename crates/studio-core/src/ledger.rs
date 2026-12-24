@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::compile::CacheKey;
 use crate::error::Error;
+use crate::fallback::{Fallback, Fallbacks};
 use crate::graph::NodeId;
 use crate::jobs::{JobFailure, JobHandle, JobId, JobRequest};
 use crate::money::Usd;
@@ -127,11 +128,16 @@ pub struct JobRecord {
     pub endpoint: EndpointId,
     /// The Endpoint the Job really went to: `endpoint`, unless it fell back.
     pub ran_on: EndpointId,
+    /// Why it went to another Endpoint than `endpoint`, if it did. Each that
+    /// failed before has a Job of its own in the ledger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<Fallback>,
     pub state: JobState,
     /// The Provider's own id for the Job, once it has taken it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<JobId>,
-    /// What compile estimated it to cost, as of when it was submitted.
+    /// What it was estimated to cost as of when it was submitted, on the
+    /// Endpoint it went to.
     pub est_cost: Estimate,
     /// What the Provider reported it cost, in US dollars. Without it the
     /// estimate stands.
@@ -287,13 +293,32 @@ pub(crate) struct NewJob {
     pub(crate) shot: Option<ShotId>,
     pub(crate) node: Option<NodeId>,
     pub(crate) key: CacheKey,
-    /// The Endpoint compiled, which is also where the Job goes.
+    /// The Endpoint the Job goes to.
     pub(crate) endpoint: EndpointDescriptor,
+    /// Those behind its result, its own included, to be cached with it.
+    pub(crate) fallbacks: Fallbacks,
     pub(crate) est_cost: Estimate,
     pub(crate) request: JobRequest,
     /// Where its Node puts its outputs, in order, so that they can be cached
     /// as the Node's without its executor.
     pub(crate) ports: Vec<PortDecl>,
+}
+
+impl NewJob {
+    /// The Endpoint compiled, which the Job may have fallen back from.
+    pub(crate) fn chosen(&self) -> &EndpointId {
+        let fallback = self.fallbacks.get(&self.key);
+        fallback.map_or(&self.endpoint.id, |fallback| &fallback.chosen)
+    }
+}
+
+/// Where a Node's last result came from.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LastResult {
+    /// What the Node was asked to make then.
+    pub(crate) key: CacheKey,
+    pub(crate) ran_on: EndpointId,
+    pub(crate) fallbacks: Fallbacks,
 }
 
 /// How a Job ended.
@@ -355,6 +380,8 @@ pub(crate) struct Unfinished {
     /// Set for a [`JobState::Submitted`] Job.
     pub(crate) handle: Option<JobHandle>,
     pub(crate) ports: Vec<PortDecl>,
+    /// Those behind its result, its own included.
+    pub(crate) fallbacks: Fallbacks,
 }
 
 /// What to do about a Job an earlier engine left unfinished.
@@ -417,6 +444,7 @@ mod tests {
             key: CacheKey(BlobHash::of(b"a Node")),
             endpoint: EndpointId("fake/video".to_owned()),
             ran_on: EndpointId("fake/video".to_owned()),
+            fallback: None,
             state,
             job: None,
             est_cost: Estimate::exactly(Usd::from_cents(10)),
@@ -562,6 +590,7 @@ mod tests {
             local,
             handle: (state == JobState::Submitted).then(handle),
             ports: Vec::new(),
+            fallbacks: Fallbacks::new(),
         }
     }
 

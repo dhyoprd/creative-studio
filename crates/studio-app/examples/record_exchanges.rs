@@ -278,6 +278,7 @@ fn fal(key: ProviderKey, hosts: &ProvidersConfig) -> (Arc<dyn Provider>, Endpoin
     let nowhere = StoreConfig {
         dir: "no-models".into(),
         licences_file: "no-licences.json".into(),
+        jobs_download: false,
     };
     let weights = Arc::new(Store::new(nowhere, Vec::new(), hosts));
     let mut providers = studio_ml::providers(hosts, Arc::new(OneKey(key)), weights).into_iter();

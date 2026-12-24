@@ -20,3 +20,9 @@ Each build of a Model's weights (bf16, GGUF Q8_0, GGUF Q4_K, INT8 ONNX) is its o
 ## Correction, 2026-12-23
 
 The publisher of Depth Anything V2-Small now offers a safetensors file of its own, in [`depth-anything/Depth-Anything-V2-Small-hf`](https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf) under Apache-2.0. The catalog pins that file, so this Model needs no conversion or hosting by the project, and it is no longer an example of what "only files from the original publisher" would exclude. The decision stands for the other Models.
+
+## Consent to a download, 2026-12-24
+
+A Run that would download weights is refused once with each manifest: its files, their size, source, licence and output rights. A licence that isn't permissive is a separate thing to accept. What the user agrees to is remembered for them, outside any project, in the file that also remembers accepted licences: the SHA-256, licence and output rights of each file, not the Model's name, so new weights ask again. Deleting a Model ends the consent to download it, but not the acceptance of its licence.
+
+A headless engine downloads for a Job only when started with `--allow-model-downloads`. Without it, an Endpoint whose weights are missing is ruled out there, also for a pin. `studio-app models pull` and the Download Model command always work.
