@@ -39,8 +39,8 @@ pub fn elevenlabs_with(port: u16, key: Option<&'static str>) -> Arc<dyn Provider
         loopback_port: Some(port),
         ..ProvidersConfig::default()
     };
-    let (weights, devices) = (no_weights(&config), Devices::cpu_only());
-    studio_ml::providers(&config, Arc::new(OneKey(key)), weights, devices)
+    let (keys, devices) = (Arc::new(OneKey(key)), Devices::cpu_only());
+    studio_ml::providers(&config, keys, no_weights(&config), devices)
         .into_iter()
         .find(|provider| provider.id().0 == studio_ml::ELEVENLABS)
         .expect("ElevenLabs' adapter")

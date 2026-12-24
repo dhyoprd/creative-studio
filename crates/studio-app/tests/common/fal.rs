@@ -71,8 +71,8 @@ pub fn fal_with(port: u16, key: Option<&'static str>) -> Arc<dyn Provider> {
 
 /// The adapter as `config` has it, for a user who has set `key`.
 pub fn fal_from(config: &ProvidersConfig, key: Option<&'static str>) -> Arc<dyn Provider> {
-    let (weights, devices) = (no_weights(config), Devices::cpu_only());
-    studio_ml::providers(config, Arc::new(OneKey(key)), weights, devices)
+    let devices = Devices::cpu_only();
+    studio_ml::providers(config, Arc::new(OneKey(key)), no_weights(config), devices)
         .into_iter()
         .find(|provider| provider.id().0 == studio_ml::FAL)
         .expect("fal's adapter")

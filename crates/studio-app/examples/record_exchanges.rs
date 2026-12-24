@@ -445,8 +445,8 @@ fn serving(
     };
     let weights = Arc::new(Store::new(nowhere, Vec::new(), hosts));
     let keys = Arc::new(OneKey(what.maker().provider, key));
-    let providers = studio_ml::providers(hosts, keys, weights, Devices::cpu_only());
-    let mut providers = providers.into_iter();
+    let devices = Devices::cpu_only();
+    let mut providers = studio_ml::providers(hosts, keys, weights, devices).into_iter();
     providers.find_map(serves).expect("an Endpoint")
 }
 
