@@ -184,6 +184,14 @@ pub trait SecretStore: Send + Sync {
     fn clear(&self, provider: &ProviderId) -> Result<(), SecretError>;
     /// Where `provider`'s key is, if there is one.
     fn has(&self, provider: &ProviderId) -> Result<Option<KeySource>, SecretError>;
+    /// Whether [`SecretStore::has`] is quick and never asks the user for
+    /// anything, so that the engine may call it at every compile and hears
+    /// of a key that was changed other than through this store. Otherwise it
+    /// asks once and remembers the answer until a Run starts, the key changes
+    /// through this store, or a client checks it or lists the Providers.
+    fn answers_at_once(&self) -> bool {
+        false
+    }
     /// A mark of the key `provider` has now, if the store can make one
     /// without asking the user for anything. By it the engine notices a key
     /// that was changed other than through this store.

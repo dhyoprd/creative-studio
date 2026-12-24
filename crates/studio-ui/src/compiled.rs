@@ -134,6 +134,7 @@ mod tests {
                 params: Default::default(),
                 output: false,
                 pin: None,
+                allow_other_models: false,
                 seed: 0,
                 editor: NodeEditor::default(),
             })

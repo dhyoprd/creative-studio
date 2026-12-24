@@ -320,6 +320,22 @@ impl Engine {
                     endpoint,
                 },
             ),
+            Command::SetNodeRouting {
+                project,
+                shot,
+                node,
+                model,
+                allow_other_models,
+            } => self.change(
+                project,
+                expect,
+                Change::SetNodeRouting {
+                    shot,
+                    node,
+                    model,
+                    allow_other_models,
+                },
+            ),
             Command::Compile { project, shot } => {
                 let writer = self.writer(project)?;
                 let Compiled { dag, .. } = self.compile(&writer, expect, shot)?;
@@ -604,12 +620,13 @@ impl Engine {
         Circumstances {
             today: Date::of(SystemTime::now()),
             machine: self.inner.services.machine.clone(),
+            without_key: self.inner.provider_keys.gaps(),
         }
     }
 
     /// Compiles the Shot's Node Graph on its writer and starts a Run of it,
-    /// or with `targets` of them and what feeds them, unless it needs more
-    /// than its `acceptance` covers.
+    /// or with `targets` of them and what feeds them, unless it would pass
+    /// the project's budget or needs more than its `acceptance` covers.
     fn run(
         &self,
         project: ProjectId,
@@ -619,9 +636,16 @@ impl Engine {
         acceptance: RunAcceptance,
     ) -> Result<Reply, Error> {
         let writer = self.writer(project)?;
+        self.inner.provider_keys.ask_again();
         let Compiled { dag, policy } = self.compile(&writer, expect, shot)?;
         let plan = dag.plan(targets)?;
+        // Read first: a Job submitted in between is then left out, and not
+        // counted twice. Each of the Run's Jobs is held to the budget again.
+        let spent = policy.budget.map(|_| writer.spend()).transpose()?;
         let reuse = self.reuse(&plan.dag, &writer);
+        if let (Some(budget), Some(spent)) = (policy.budget, spent) {
+            spent.hold_to(budget, reuse.new_cost)?;
+        }
         let ledger = ShotLedger {
             writer: writer.clone(),
             shot,

@@ -1,14 +1,17 @@
 //! The Endpoint query, through the engine's public API with a small fake
 //! Provider injected as the composition root would inject real ones.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
-    Aspect, CancelOutcome, Capability, Date, EditRate, EndpointDescriptor, Engine, Error, Format,
-    JobHandle, JobRequest, JobStatus, JobWorkspace, LimitUnmet, Provider, ProviderError,
-    ProviderFuture, ProviderId, ProviderRegistry, Reach, RejectionReason, Retirement, Revision,
-    RoutingPolicy, Services,
+    Aspect, CancelOutcome, Capability, CompileError, CostClass, Date, EditRate, EndpointDescriptor,
+    Engine, Error, ExecCtx, Format, JobHandle, JobNode, JobRequest, JobStatus, JobWorkspace,
+    KeySource, KeyedProvider, LimitUnmet, NodeRegistry, NodeTypeDescriptor, NodeTypeId,
+    NodeVersion, PortDecl, PortType, ProjectId, Provider, ProviderError, ProviderFuture,
+    ProviderId, ProviderKey, ProviderRegistry, Rational, Reach, RejectionReason, Retirement,
+    Revision, RoutingPolicy, SecretError, SecretStore, Services, ShotId, Values,
 };
 
 /// A Provider that only describes its Endpoints; it never takes a Job.
@@ -212,4 +215,327 @@ fn a_projects_policy_says_which_endpoints_are_ruled_out_and_why() {
         matches!(outdated, Err(Error::StaleRevision { .. })),
         "of a project, it can expect a revision: {outdated:?}"
     );
+}
+
+/// A store that counts how often it is asked for a key.
+#[derive(Default)]
+struct CountingStore {
+    key: AtomicBool,
+    locked: Mutex<Option<String>>,
+    asked: AtomicUsize,
+    quick: bool,
+}
+
+impl CountingStore {
+    /// How often it was asked since this was last called.
+    fn asked(&self) -> usize {
+        self.asked.swap(0, Ordering::SeqCst)
+    }
+}
+
+impl SecretStore for CountingStore {
+    fn set(&self, _: &ProviderId, _: &ProviderKey) -> Result<(), SecretError> {
+        self.key.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn clear(&self, _: &ProviderId) -> Result<(), SecretError> {
+        self.key.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn has(&self, _: &ProviderId) -> Result<Option<KeySource>, SecretError> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if let Some(reason) = self.locked.lock().unwrap().clone() {
+            return Err(SecretError::Unavailable { reason });
+        }
+        let key = self.key.load(Ordering::SeqCst);
+        Ok(key.then_some(KeySource::Memory))
+    }
+
+    fn answers_at_once(&self) -> bool {
+        self.quick
+    }
+}
+
+/// A project whose engine has `endpoints` of a Provider that takes a key.
+struct Keyed {
+    engine: Engine,
+    store: Arc<CountingStore>,
+    project: ProjectId,
+    _dirs: [tempfile::TempDir; 2],
+}
+
+impl Keyed {
+    fn new(store: CountingStore, endpoints: Vec<EndpointDescriptor>) -> Keyed {
+        let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let store = Arc::new(store);
+        let keyed = vec![KeyedProvider {
+            id: catalogue(),
+            name: "Catalogue".to_owned(),
+            key_variable: "CATALOGUE_KEY".to_owned(),
+        }];
+        let providers = ProviderRegistry::new(vec![Arc::new(Catalogue(endpoints))]);
+        let engine = Engine::new(Services {
+            providers: Arc::new(providers.with_keyed(keyed)),
+            secrets: store.clone(),
+            node_types: Arc::new(clip()),
+            ..Services::bare(dirs[0].path().to_owned())
+        });
+        let created = engine.request(Request::new(Command::CreateProject {
+            path: dirs[1].path().to_owned(),
+            name: "Pilot".to_owned(),
+            script: String::new(),
+            edit_rate: EditRate::new(24, 1).unwrap(),
+            primary_format: Format::new(1080, 1920).unwrap(),
+        }));
+        let Ok(Reply::Opened { project, .. }) = created else {
+            panic!("expected Opened, got {created:?}");
+        };
+        Keyed {
+            engine,
+            store,
+            project,
+            _dirs: dirs,
+        }
+    }
+
+    fn send(&self, command: Command) -> Reply {
+        self.engine.request(Request::new(command)).unwrap()
+    }
+
+    /// A new Shot whose only Node makes a video.
+    fn shot(&self) -> ShotId {
+        let project = self.project;
+        let created = self.send(Command::CreateShot {
+            project,
+            name: "Lighthouse".to_owned(),
+            scene: None,
+            index: None,
+        });
+        let Reply::ShotCreated { shot, .. } = created else {
+            panic!("expected ShotCreated, got {created:?}");
+        };
+        self.send(Command::AddNode {
+            project,
+            shot,
+            node_type: NodeTypeId::new("clip"),
+            params: Default::default(),
+        });
+        shot
+    }
+
+    /// Why `shot` doesn't compile, by its only Node's Endpoints.
+    fn compile(&self, shot: ShotId) -> Result<(), Vec<RejectionReason>> {
+        let project = self.project;
+        self.graph(Command::Compile { project, shot })
+    }
+
+    /// Runs `shot`, or says why it doesn't compile.
+    fn run(&self, shot: ShotId) -> Result<(), Vec<RejectionReason>> {
+        self.graph(Command::Run {
+            project: self.project,
+            shot,
+            targets: None,
+            acceptance: None,
+        })
+    }
+
+    fn graph(&self, command: Command) -> Result<(), Vec<RejectionReason>> {
+        match self.engine.request(Request::new(command)) {
+            Ok(Reply::Compiled { .. } | Reply::RunStarted { .. }) => Ok(()),
+            Err(Error::GraphInvalid { errors, .. }) => match &errors[..] {
+                [CompileError::NoEligibleEndpoint { rejected, .. }] => {
+                    Err(rejected.iter().map(|r| r.reason.clone()).collect())
+                }
+                other => panic!("expected NoEligibleEndpoint, got {other:?}"),
+            },
+            other => panic!("expected Compiled or RunStarted, got {other:?}"),
+        }
+    }
+
+    /// Why the project's Endpoints are ruled out.
+    fn ruled_out(&self) -> Vec<RejectionReason> {
+        let listed = self.send(Command::ListEndpoints {
+            capability: Capability::TextToVideo,
+            project: Some(self.project),
+        });
+        match listed {
+            Reply::Endpoints {
+                rejected: Some(rejected),
+                ..
+            } => rejected.into_iter().map(|r| r.reason).collect(),
+            other => panic!("expected Endpoints of a project, got {other:?}"),
+        }
+    }
+}
+
+/// The `clip` Node type, which asks for a video and takes nothing.
+fn clip() -> NodeRegistry {
+    let descriptor = NodeTypeDescriptor {
+        id: NodeTypeId::new("clip"),
+        version: NodeVersion::Native(1),
+        inputs: Vec::new(),
+        outputs: vec![PortDecl::new("video", PortType::Video)],
+        params: Default::default(),
+        cost: CostClass::Expensive,
+        capability: Some(Capability::TextToVideo),
+    };
+    let executor = JobNode::new(
+        |ctx: &ExecCtx<'_>, _: &Values| {
+            Ok(JobRequest::TextToVideo {
+                prompt: "A lighthouse".to_owned(),
+                duration: Rational::whole(1),
+                frame_size: Format::new(2, 2).unwrap(),
+                resolution: None,
+                rate: EditRate::new(24, 1).unwrap(),
+                seed: ctx.node.seed,
+            })
+        },
+        &["video"],
+    );
+    let mut node_types = NodeRegistry::default();
+    node_types.register(descriptor, Arc::new(executor)).unwrap();
+    node_types
+}
+
+fn catalogue() -> ProviderId {
+    ProviderId("catalogue".to_owned())
+}
+
+fn cloud_endpoint() -> EndpointDescriptor {
+    EndpointDescriptor {
+        local: false,
+        ..endpoint("cloud", &[Capability::TextToVideo])
+    }
+}
+
+fn no_key() -> RejectionReason {
+    RejectionReason::KeyMissing {
+        provider: catalogue(),
+    }
+}
+
+/// An operating system's store may ask the user to unlock it.
+#[test]
+fn a_store_that_may_ask_the_user_is_asked_once_and_every_change_of_the_key_is_known() {
+    let studio = Keyed::new(CountingStore::default(), vec![cloud_endpoint()]);
+    assert_eq!(studio.store.asked(), 0, "nobody needs it yet");
+
+    assert_eq!(studio.ruled_out(), [no_key()]);
+    assert_eq!(studio.ruled_out(), [no_key()]);
+    assert_eq!(studio.store.asked(), 1);
+
+    studio.send(Command::SetProviderKey {
+        provider: catalogue(),
+        key: ProviderKey::parse("not-a-real-key").unwrap(),
+    });
+    studio.store.asked();
+    assert_eq!(studio.ruled_out(), []);
+    studio.send(Command::ClearProviderKey {
+        provider: catalogue(),
+    });
+    studio.store.asked();
+    assert_eq!(studio.ruled_out(), [no_key()]);
+    assert_eq!(studio.store.asked(), 0, "it is remembered");
+
+    // Behind the engine's back, until somebody looks.
+    studio.store.key.store(true, Ordering::SeqCst);
+    assert_eq!(studio.ruled_out(), [no_key()]);
+    studio.send(Command::ListProviders);
+    assert_eq!(studio.ruled_out(), []);
+}
+
+#[test]
+fn a_store_that_answers_at_once_is_asked_every_time() {
+    let store = CountingStore {
+        quick: true,
+        ..CountingStore::default()
+    };
+    let studio = Keyed::new(store, vec![cloud_endpoint()]);
+    assert_eq!(studio.ruled_out(), [no_key()]);
+
+    studio.store.key.store(true, Ordering::SeqCst);
+
+    assert_eq!(studio.ruled_out(), [], "an operator edited the file");
+}
+
+#[test]
+fn a_store_that_cannot_be_used_is_the_reason_not_a_missing_key() {
+    let reason = "unlock your login keychain".to_owned();
+    let store = CountingStore {
+        locked: Mutex::new(Some(reason.clone())),
+        ..CountingStore::default()
+    };
+    let studio = Keyed::new(store, vec![cloud_endpoint()]);
+
+    let unavailable = RejectionReason::KeyUnavailable {
+        provider: catalogue(),
+        reason,
+    };
+    assert_eq!(studio.ruled_out(), [unavailable]);
+
+    *studio.store.locked.lock().unwrap() = None;
+    studio.store.key.store(true, Ordering::SeqCst);
+    // This engine can't ask the Provider, but it looks for the key first.
+    let check = Command::CheckProviderKey {
+        provider: catalogue(),
+    };
+    assert!(studio.engine.request(Request::new(check)).is_err());
+    assert_eq!(studio.ruled_out(), [], "it was unlocked");
+}
+
+/// The user dismissed its prompt at the first compile, say.
+#[test]
+fn a_store_that_failed_is_not_asked_at_each_compile_but_again_by_the_next_run() {
+    let reason = "unlock your login keychain".to_owned();
+    let store = CountingStore {
+        key: AtomicBool::new(true),
+        locked: Mutex::new(Some(reason.clone())),
+        ..CountingStore::default()
+    };
+    let studio = Keyed::new(store, vec![cloud_endpoint()]);
+    let shot = studio.shot();
+    let unavailable = Err(vec![RejectionReason::KeyUnavailable {
+        provider: catalogue(),
+        reason,
+    }]);
+    for _ in 0..3 {
+        assert_eq!(studio.compile(shot), unavailable);
+    }
+    assert_eq!(studio.store.asked(), 1, "one prompt, not one an edit");
+    assert_eq!(studio.run(shot), unavailable, "it is still locked");
+    assert_eq!(studio.store.asked(), 1, "the Run asked for itself");
+
+    *studio.store.locked.lock().unwrap() = None;
+
+    assert_eq!(studio.compile(shot), unavailable);
+    assert_eq!(studio.store.asked(), 0);
+    assert_eq!(studio.run(shot), Ok(()), "it was unlocked");
+    assert_eq!(studio.compile(shot), Ok(()), "compile knows now too");
+    assert_eq!(studio.store.asked(), 1);
+}
+
+#[test]
+fn a_run_hears_of_a_key_that_was_added_or_removed_outside_the_engine() {
+    let studio = Keyed::new(CountingStore::default(), vec![cloud_endpoint()]);
+    let shot = studio.shot();
+    assert_eq!(studio.compile(shot), Err(vec![no_key()]));
+
+    studio.store.key.store(true, Ordering::SeqCst);
+    assert_eq!(studio.run(shot), Ok(()));
+
+    studio.store.key.store(false, Ordering::SeqCst);
+    assert_eq!(studio.compile(shot), Ok(()), "nobody looked");
+    assert_eq!(studio.run(shot), Err(vec![no_key()]));
+    assert_eq!(studio.compile(shot), Err(vec![no_key()]));
+}
+
+#[test]
+fn no_store_is_asked_for_a_key_that_only_local_endpoints_would_need() {
+    let local = endpoint("local", &[Capability::TextToVideo]);
+    let studio = Keyed::new(CountingStore::default(), vec![local]);
+
+    assert_eq!(studio.ruled_out(), []);
+    assert_eq!(studio.store.asked(), 0);
 }

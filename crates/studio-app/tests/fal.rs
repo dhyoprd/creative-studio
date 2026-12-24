@@ -18,9 +18,10 @@ use common::studio::{InProcess, Studio};
 use serde_json::json;
 use studio_core::api::{Command, Event, Reply, Request, RunOutcome};
 use studio_core::{
-    BlobHash, CancelOutcome, EditRate, EndpointDescriptor, EndpointId, Error, FailureKind, Format,
-    JobHandle, JobId, JobPhase, JobRecord, JobState, JobStatus, MediaKind, NodeId, NodeTypeId,
-    ParamValue, PortRef, ProjectId, Provider, ProviderError, RunNeed, ShotId, Usd,
+    BlobHash, CancelOutcome, CompileError, EditRate, EndpointDescriptor, EndpointId, Error,
+    FailureKind, Format, JobHandle, JobId, JobPhase, JobRecord, JobState, JobStatus, MediaKind,
+    NodeId, NodeTypeId, ParamValue, PortRef, ProjectId, Provider, ProviderError, ProviderId,
+    RejectionReason, RunNeed, ShotId, Usd,
 };
 use studio_ml::loopback::Reply as Answer;
 use studio_ml::loopback::{Asked, Body, Exchange, Fault, Loopback, Received, Recording, Source};
@@ -258,16 +259,24 @@ fn a_still_becomes_a_take_and_is_paid_for_once_over_json_rpc() {
 fn without_a_key_nothing_is_sent(studio: &mut dyn Studio, bundles: &Path, vendor: &Loopback) {
     let mut film = Film::new(studio, bundles);
 
-    let why = film.run_in_vain();
+    let refused = film.studio.request(Request::new(Command::Run {
+        project: film.project,
+        shot: film.shot,
+        targets: None,
+        acceptance: None,
+    }));
 
-    assert!(why.contains("no fal Provider Key is set"), "{why}");
-    assert!(vendor.requests().is_empty());
-    let [job] = &film.jobs()[..] else {
-        panic!("expected one Job");
+    let Err(Error::GraphInvalid { errors, .. }) = refused else {
+        panic!("expected to hear of the key, got {refused:?}");
     };
-    assert_eq!(job.state, JobState::Failed);
-    let kind = job.error.as_ref().and_then(|error| error.kind);
-    assert_eq!(kind, Some(FailureKind::BadKey));
+    let provider = ProviderId("fal".to_owned());
+    assert!(
+        matches!(&errors[..], [CompileError::PinRuledOut { endpoint, reason, .. }]
+            if endpoint.0 == ENDPOINT && *reason == RejectionReason::KeyMissing { provider }),
+        "{errors:?}"
+    );
+    assert!(vendor.requests().is_empty());
+    assert_eq!(film.jobs(), []);
 }
 
 #[test]

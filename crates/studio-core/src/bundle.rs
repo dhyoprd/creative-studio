@@ -868,6 +868,29 @@ impl Bundle {
             .ok_or(Error::JobNotFound { job: id })
     }
 
+    /// Where the last Job of each Node of `shot` that made something ran. One
+    /// that failed or was cancelled left the Node's last result as it was,
+    /// and one still going has made nothing yet.
+    pub(crate) fn last_endpoints(
+        &self,
+        shot: ShotId,
+    ) -> Result<BTreeMap<NodeId, EndpointId>, Error> {
+        let mut statement = self
+            .conn
+            .prepare_cached(
+                "SELECT node, ran_on FROM job WHERE id IN (
+                    SELECT MAX(id) FROM job
+                    WHERE shot = ?1 AND node IS NOT NULL AND state = ?2
+                    GROUP BY node)",
+            )
+            .map_err(Error::storage)?;
+        let of = params![stored(shot.0)?, word(JobState::Succeeded)?];
+        let last = statement.query_map(of, |row| {
+            Ok((NodeId(unsigned(row, 0)?), EndpointId(row.get(1)?)))
+        });
+        last.and_then(Iterator::collect).map_err(Error::storage)
+    }
+
     /// What `read` makes of each Job row that `which` selects.
     fn job_rows<T>(
         &self,
@@ -1503,6 +1526,59 @@ mod tests {
         drop(bundle);
         let (_, reopened, _) = Bundle::open(&path).unwrap();
         assert!(!reopened.project.assets[0].user_media, "it is kept");
+    }
+
+    #[test]
+    fn a_nodes_last_endpoint_is_where_the_last_job_that_made_something_ran() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_6_bundle(&path);
+        let (mut bundle, _, _) = Bundle::open(&path).unwrap();
+        let mut record = |(shot, node): (Option<u64>, Option<u64>), on: &str, end| {
+            let job = NewJob {
+                shot: shot.map(ShotId),
+                node: node.map(NodeId),
+                endpoint: EndpointDescriptor {
+                    id: EndpointId(on.to_owned()),
+                    ..a_new_job().endpoint
+                },
+                ..a_new_job()
+            };
+            let id = bundle.record_job(&job, Timestamp(5)).unwrap().id;
+            let handle = JobHandle::new(JobId(format!("job-{id}")), ());
+            let submitted = JobChange::Submitted(handle);
+            bundle.change_job(id, &submitted, Timestamp(6)).unwrap();
+            if let Some(end) = end {
+                let ended = JobChange::Ended(end);
+                bundle.change_job(id, &ended, Timestamp(7)).unwrap();
+            }
+            id
+        };
+        let why = || JobFailure::other("no");
+        let (made, node) = (|| Some(JobEnd::Succeeded), (Some(1), Some(2)));
+
+        record(node, "first", made());
+        let fell_back = record(node, "second", made());
+        record(node, "failed", Some(JobEnd::Failed(why())));
+        record(node, "cancelled", Some(JobEnd::Cancelled));
+        record(node, "expired", Some(JobEnd::Expired(why())));
+        record(node, "unknown", Some(JobEnd::Unknown(why())));
+        record(node, "going", None);
+        record((Some(1), Some(3)), "its own", made());
+        record((Some(1), Some(4)), "failed", Some(JobEnd::Failed(why())));
+        record((Some(2), Some(2)), "another Shot's", made());
+        record((None, None), "outside any Run", made());
+
+        let last = |bundle: &Bundle| {
+            let last = bundle.last_endpoints(ShotId(1)).unwrap().into_iter();
+            last.map(|(node, on)| (node.0, on.0)).collect::<Vec<_>>()
+        };
+        let own = (3, "its own".to_owned());
+        assert_eq!(last(&bundle), [(2, "second".to_owned()), own.clone()]);
+        let went_elsewhere = "UPDATE job SET ran_on = 'stand-in' WHERE id = ?1";
+        let id = stored(fell_back.0).unwrap();
+        bundle.conn.execute(went_elsewhere, [id]).unwrap();
+        assert_eq!(last(&bundle), [(2, "stand-in".to_owned()), own]);
     }
 
     #[test]
