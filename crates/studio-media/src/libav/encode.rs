@@ -1,12 +1,15 @@
 //! Encoding packed Frames and muxing them into Matroska or WebM.
 
+use std::collections::HashMap;
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
 use ffmpeg_sys_next as sys;
 use libc::c_int;
-use studio_core::{ColorRange, MediaError, PixelFormat, VideoCodec, VideoEncoding, YuvMatrix};
+use studio_core::{
+    ColorRange, MediaError, PixelFormat, Rational, VideoCodec, VideoEncoding, YuvMatrix,
+};
 
 use super::demux::c_path;
 use super::error_text;
@@ -27,11 +30,12 @@ struct Recipe {
     options: &'static [(&'static str, &'static str)],
 }
 
-fn recipe(codec: VideoCodec, format: PixelFormat) -> Recipe {
+fn recipe(encoding: &VideoEncoding) -> Recipe {
     use sys::AVPixelFormat::*;
-    match codec {
-        // Level 3 with a fixed slice count: lossless, and the same bytes
-        // for the same frames whatever the thread count.
+    let format = encoding.format;
+    match encoding.codec {
+        // Level 3: lossless, and the same bytes for the same frames whatever
+        // the thread count, as the slices go by the size alone.
         VideoCodec::Ffv1 => Recipe {
             encoder: "ffv1",
             muxer: "matroska",
@@ -41,7 +45,14 @@ fn recipe(codec: VideoCodec, format: PixelFormat) -> Recipe {
                 PixelFormat::Rgb8 => AV_PIX_FMT_BGR0,
                 PixelFormat::Rgba8 => AV_PIX_FMT_BGRA,
             },
-            options: &[("level", "3"), ("slices", "4"), ("slicecrc", "1")],
+            // libav picks how many slices fit the size, but always at least
+            // two rows of them, which the smallest pictures have no room for.
+            // Up to this size it takes one slice (`ffv1enc.c`).
+            options: if encoding.width <= 352 && encoding.height <= 288 {
+                &[("level", "3"), ("slices", "1"), ("slicecrc", "1")]
+            } else {
+                &[("level", "3"), ("slicecrc", "1")]
+            },
         },
         VideoCodec::Av1 => Recipe {
             encoder: "libsvtav1",
@@ -102,6 +113,9 @@ pub(crate) struct Encoder {
     input: PixelFormat,
     width: c_int,
     height: c_int,
+    /// How long the frames show that are still in the encoder, by when they
+    /// start. Not every encoder passes it on.
+    lengths: HashMap<i64, i64>,
     /// This encoder created the file, so dropping it unfinished removes it.
     created: bool,
     /// The file is complete; dropping must not remove it.
@@ -113,9 +127,24 @@ pub(crate) struct Encoder {
 unsafe impl Send for Encoder {}
 
 impl Encoder {
-    /// Creates `file` and writes its header. `encoding` has been checked:
-    /// its size and rate are non-zero.
-    pub(crate) fn create(file: &Path, encoding: &VideoEncoding) -> Result<Encoder, MediaError> {
+    /// Creates `file` and writes its header. Frames start and last whole
+    /// multiples of `tick` seconds. `encoding` has been checked: its size and
+    /// rate are non-zero.
+    pub(crate) fn create(
+        file: &Path,
+        encoding: &VideoEncoding,
+        tick: Rational,
+    ) -> Result<Encoder, MediaError> {
+        // As many threads as libav thinks best.
+        Encoder::with_threads(file, encoding, tick, 0)
+    }
+
+    fn with_threads(
+        file: &Path,
+        encoding: &VideoEncoding,
+        tick: Rational,
+        threads: c_int,
+    ) -> Result<Encoder, MediaError> {
         let invalid = |reason: String| MediaError::InvalidRequest { reason };
         let width = c_int::try_from(encoding.width)
             .map_err(|_| invalid(format!("a width of {} is too large", encoding.width)))?;
@@ -126,10 +155,14 @@ impl Encoder {
             .map_err(|_| invalid(format!("a frame rate of {rate} is out of range")))?;
         let rate_den = c_int::try_from(rate.den())
             .map_err(|_| invalid(format!("a frame rate of {rate} is out of range")))?;
+        let time_base = match (c_int::try_from(tick.num()), c_int::try_from(tick.den())) {
+            (Ok(num), Ok(den)) => sys::AVRational { num, den },
+            _ => return Err(invalid(format!("a tick of {tick} s is out of range"))),
+        };
         let path = c_path(file).ok_or_else(|| MediaError::Encode {
             reason: "libav can't take its path".to_owned(),
         })?;
-        let recipe = recipe(encoding.codec, encoding.format);
+        let recipe = recipe(encoding);
         let muxer = CString::new(recipe.muxer).expect("no NUL");
         let encoder_name = CString::new(recipe.encoder).expect("no NUL");
 
@@ -158,6 +191,7 @@ impl Encoder {
             input: encoding.format,
             width,
             height,
+            lengths: HashMap::new(),
             created: false,
             finished: false,
         };
@@ -195,15 +229,12 @@ impl Encoder {
             ctx.width = width;
             ctx.height = height;
             ctx.pix_fmt = recipe.pixel_format;
-            ctx.time_base = sys::AVRational {
-                num: rate_den,
-                den: rate_num,
-            };
+            ctx.time_base = time_base;
             ctx.framerate = sys::AVRational {
                 num: rate_num,
                 den: rate_den,
             };
-            ctx.thread_count = 0;
+            ctx.thread_count = threads;
             ctx.flags |= sys::AV_CODEC_FLAG_BITEXACT as c_int;
             if (*(*format).oformat).flags & sys::AVFMT_GLOBALHEADER as c_int != 0 {
                 ctx.flags |= sys::AV_CODEC_FLAG_GLOBAL_HEADER as c_int;
@@ -232,6 +263,11 @@ impl Encoder {
             sys::av_dict_free(&mut options);
             opened
         };
+        if opened == sys::AVERROR(libc::ENOSYS) {
+            return Err(MediaError::Unsupported {
+                reason: format!("{} has no way to write {width}x{height}", recipe.encoder),
+            });
+        }
         if opened < 0 {
             return Err(encode_error(
                 &format!("cannot open the {} encoder", recipe.encoder),
@@ -334,9 +370,10 @@ impl Encoder {
         Ok(encoder)
     }
 
-    /// Encodes one packed picture in the input layout as frame `index`.
-    /// `data` holds exactly one frame of the encoder's size.
-    pub(crate) fn push(&mut self, index: i64, data: &[u8]) -> Result<(), MediaError> {
+    /// Encodes one packed picture in the input layout, as the frame that
+    /// starts at `start` and shows for `length`, in ticks. `data` holds
+    /// exactly one frame of the encoder's size.
+    pub(crate) fn push(&mut self, start: i64, length: i64, data: &[u8]) -> Result<(), MediaError> {
         let (w, h) = (self.width as usize, self.height as usize);
         assert_eq!(data.len(), self.input.frame_len(w as u32, h as u32));
         let base = data.as_ptr();
@@ -374,9 +411,10 @@ impl Encoder {
             if scaled < 0 {
                 return Err(encode_error("cannot convert the frame", scaled));
             }
-            (*self.frame).pts = index;
-            (*self.frame).duration = 1;
+            (*self.frame).pts = start;
+            (*self.frame).duration = length;
         }
+        self.lengths.insert(start, length);
         self.send(self.frame)
     }
 
@@ -417,9 +455,8 @@ impl Encoder {
             // SAFETY: the packet holds what the encoder just returned; the
             // muxer takes its reference and resets it.
             let written = unsafe {
-                if (*self.packet).duration == 0 {
-                    (*self.packet).duration = 1;
-                }
+                let shows = self.lengths.remove(&(*self.packet).pts);
+                (*self.packet).duration = shows.unwrap_or(1);
                 sys::av_packet_rescale_ts(
                     self.packet,
                     (*self.codec).time_base,
@@ -452,6 +489,52 @@ impl Drop for Encoder {
         if self.created && !self.finished {
             // Best effort: an unfinished file is useless to anyone.
             let _ = std::fs::remove_file(&self.file);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use studio_core::ColorMeta;
+
+    use super::*;
+
+    /// Assets are kept by their content, and machines have different numbers
+    /// of cores.
+    #[test]
+    fn ffv1_bytes_are_the_same_on_any_number_of_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        for (width, height) in [(171, 96), (855, 480), (1920, 1080)] {
+            let encoding = VideoEncoding {
+                codec: VideoCodec::Ffv1,
+                width,
+                height,
+                frame_rate: Rational::whole(24),
+                format: PixelFormat::Nv12,
+                color: ColorMeta {
+                    matrix: YuvMatrix::Bt709,
+                    range: ColorRange::Limited,
+                },
+            };
+            let bytes = |threads| {
+                let file = dir.path().join(format!("{threads}.mkv"));
+                let tick = Rational::new(1, 24).unwrap();
+                let mut encoder = Encoder::with_threads(&file, &encoding, tick, threads).unwrap();
+                for index in 0..3 {
+                    let samples = 0..PixelFormat::Nv12.frame_len(width, height);
+                    let data: Vec<u8> = samples
+                        .map(|i| (16 + (i * i + index as usize * 7) % 200) as u8)
+                        .collect();
+                    encoder.push(index, 1, &data).unwrap();
+                }
+                encoder.finish().unwrap();
+                std::fs::read(file).unwrap()
+            };
+
+            let one = bytes(1);
+            for threads in [2, 7, 16] {
+                assert!(bytes(threads) == one, "{width}x{height} on {threads}");
+            }
         }
     }
 }

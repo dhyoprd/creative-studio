@@ -325,14 +325,15 @@ pub enum VideoCodec {
 }
 
 /// What a [`MediaSink`] writes: one video stream of same-size Frames in one
-/// layout, shown one after another at a constant rate.
+/// layout, shown one after another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoEncoding {
     pub codec: VideoCodec,
     /// The size of every Frame, in pixels.
     pub width: u32,
     pub height: u32,
-    /// Frames per second.
+    /// Frames per second: all of them, or the average with
+    /// [`MediaWriter::create_timed`].
     pub frame_rate: Rational,
     /// The layout of the Frames given to the sink.
     pub format: PixelFormat,
@@ -345,12 +346,31 @@ pub struct VideoEncoding {
 /// `studio-app` injects it through [`Services`](crate::Services). Whatever a
 /// writer produces, a [`MediaReader`] reads back.
 pub trait MediaWriter: Send + Sync {
-    /// Starts writing `file`, replacing anything there. Fails with
+    /// Starts writing `file` at a constant rate, replacing anything there:
+    /// Frame `n` starts at `n / frame_rate`. Fails with
     /// [`MediaError::InvalidRequest`] for an encoding it can't write.
     fn create(
         &self,
         file: &Path,
         encoding: &VideoEncoding,
+    ) -> Result<Box<dyn MediaSink>, MediaError>;
+
+    /// Starts writing `file` as [`create`](MediaWriter::create) does, with
+    /// Frames that each start at a time of their own, as those of a
+    /// variable-rate video do: the first at 0, every other one later than the
+    /// one before it, and the last one stops at `end`.
+    ///
+    /// The containers keep times to the millisecond, so a Frame can start up
+    /// to half of one before or after its time. A reader still finds it at
+    /// the time it was given, and no two Frames start at the same time: one
+    /// less than a millisecond after another starts a millisecond after it.
+    /// Frames that this would move by more than that are too close together
+    /// to write, and the sink refuses them.
+    fn create_timed(
+        &self,
+        file: &Path,
+        encoding: &VideoEncoding,
+        end: Rational,
     ) -> Result<Box<dyn MediaSink>, MediaError>;
 
     /// Writes `frame` to `file` as a still, replacing anything there. It is
@@ -364,8 +384,8 @@ pub trait MediaWriter: Send + Sync {
 /// A media file being written. Dropping it unfinished removes the file.
 pub trait MediaSink: Send {
     /// Appends `frame`, which must have the encoding's size and layout and
-    /// start where the previous one stops: Frame `n` at `n / frame_rate`.
-    /// Any other Frame is an [`MediaError::InvalidRequest`].
+    /// start when the method that made this sink says. Any other Frame is an
+    /// [`MediaError::InvalidRequest`].
     fn write_frame(&mut self, frame: &Frame) -> Result<(), MediaError>;
 
     /// Encodes whatever is buffered and closes the file.

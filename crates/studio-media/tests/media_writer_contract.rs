@@ -53,7 +53,12 @@ fn start(index: u64) -> Rational {
 /// Frame `index`: busy, different in every frame and every sample, and
 /// within limited range for NV12 so nothing clips.
 fn frame(format: PixelFormat, index: u64) -> Frame {
-    let len = format.frame_len(WIDTH, HEIGHT);
+    sized(format, index, (WIDTH, HEIGHT))
+}
+
+/// Frame `index` of a video of any size.
+fn sized(format: PixelFormat, index: u64, (width, height): (u32, u32)) -> Frame {
+    let len = format.frame_len(width, height);
     let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ index.wrapping_mul(0xbf58_476d_1ce4_e5b9);
     let data = (0..len)
         .map(|_| {
@@ -69,8 +74,8 @@ fn frame(format: PixelFormat, index: u64) -> Frame {
         .collect();
     Frame {
         pts: start(index),
-        width: WIDTH,
-        height: HEIGHT,
+        width,
+        height,
         format,
         color: color(format),
         data,
@@ -405,4 +410,256 @@ fn a_still_it_cannot_keep_exactly_is_refused_and_leaves_no_file() {
         writer.write_still(&nowhere, &frame(PixelFormat::Rgb8, 0)),
         Err(MediaError::Encode { .. })
     ));
+}
+
+/// `frame(index)`, starting at `pts`.
+fn frame_at(format: PixelFormat, index: usize, pts: Rational) -> Frame {
+    Frame {
+        pts,
+        ..frame(format, index as u64)
+    }
+}
+
+/// Writes one frame at each of `times`, the last until `end`, and checks that
+/// a reader finds each at the time it was written for and just before the
+/// next one.
+fn check_times(codec: VideoCodec, times: &[Rational], end: Rational, frame_rate: Rational) {
+    let format = PixelFormat::Nv12;
+    let (_dir, file) = temp("timed.mkv");
+    let encoding = VideoEncoding {
+        frame_rate,
+        ..encoding(codec, format)
+    };
+    let mut sink = Writer::new().create_timed(&file, &encoding, end).unwrap();
+    for (index, &pts) in times.iter().enumerate() {
+        sink.write_frame(&frame_at(format, index, pts)).unwrap();
+    }
+    sink.finish().unwrap();
+
+    let (spec, read) = read_all(&file, format);
+    let video = video_spec(&spec);
+    let half = Rational::new(1, 2000).unwrap();
+    let near = |a: Rational, b: Rational| {
+        let apart = a.checked_sub(b).unwrap();
+        apart <= half && Rational::ZERO.checked_sub(half).unwrap() <= apart
+    };
+    assert_eq!(video.frames, times.len() as u64);
+    assert_eq!(read.len(), times.len());
+    assert!(near(video.duration, end), "{} for {end}", video.duration);
+    for (index, (read, &pts)) in read.iter().zip(times).enumerate() {
+        assert!(near(read.pts, pts), "frame {index}: {} for {pts}", read.pts);
+    }
+    for pair in read.windows(2) {
+        assert!(pair[0].pts < pair[1].pts, "two frames at {}", pair[0].pts);
+    }
+
+    let mut stream = Reader::new(Decoding::Software)
+        .open(&file, FrameRequest::new(format))
+        .unwrap();
+    for (index, &pts) in times.iter().enumerate().rev() {
+        stream.seek(pts).unwrap();
+        let found = stream.next_frame().unwrap().expect("a frame");
+        assert_eq!(found.pts, read[index].pts, "frame {index} at {pts}");
+        assert!(found.data == read[index].data, "frame {index} at {pts}");
+        // It shows until the next one starts, give or take the rounding.
+        let next = times.get(index + 1).copied().unwrap_or(end);
+        let late = next
+            .checked_sub(Rational::new(11, 10_000).unwrap())
+            .unwrap();
+        let shown = stream.frame_at(late).unwrap().expect("a frame");
+        assert_eq!(shown.pts, read[index].pts, "frame {index} at {late}");
+    }
+}
+
+/// Phones and screen recorders write these: 30 a second in 90 000ths, with
+/// frames left out and others off the beat.
+#[test]
+fn a_variable_rate_video_keeps_when_each_frame_starts() {
+    let ticks = [
+        0, 3000, 6003, 21_000, 23_999, 36_000, 37_111, 90_007, 93_000,
+    ];
+    let at = |ticks: i64| Rational::new(ticks, 90_000).unwrap();
+    let times = ticks.map(at);
+
+    for codec in [VideoCodec::Ffv1, VideoCodec::Vp9, VideoCodec::Av1] {
+        check_times(codec, &times, at(120_000), Rational::new(27, 4).unwrap());
+    }
+}
+
+#[test]
+fn fast_videos_keep_when_each_frame_starts() {
+    for (num, den) in [(120, 1), (240, 1), (240_000, 1001)] {
+        let rate = Rational::new(num, den).unwrap();
+        let at = |index: i64| Rational::new(index * i64::from(den), num as u32).unwrap();
+        let times: Vec<_> = (0..150).map(at).collect();
+
+        check_times(VideoCodec::Ffv1, &times, at(150), rate);
+    }
+}
+
+/// The depth map of an ordinary video must say the same of itself as the
+/// video does.
+#[test]
+fn a_constant_rate_reads_the_same_whichever_way_it_was_written() {
+    for (num, den) in [(24, 1), (30_000, 1001), (240, 1)] {
+        let encoding = VideoEncoding {
+            frame_rate: Rational::new(num, den).unwrap(),
+            ..encoding(VideoCodec::Ffv1, PixelFormat::Nv12)
+        };
+        let at = |index: i64| Rational::new(index * i64::from(den), num as u32).unwrap();
+        let frames = || (0..50).map(|i| frame_at(encoding.format, i, at(i as i64)));
+        let (dir, constant) = temp("constant.mkv");
+        let timed = dir.path().join("timed.mkv");
+        write(&constant, &encoding, frames());
+        let mut sink = Writer::new()
+            .create_timed(&timed, &encoding, at(50))
+            .unwrap();
+        for frame in frames() {
+            sink.write_frame(&frame).unwrap();
+        }
+        sink.finish().unwrap();
+
+        let (constant, timed) = (
+            read_all(&constant, encoding.format),
+            read_all(&timed, encoding.format),
+        );
+        assert!(constant.0 == timed.0, "{:?}, {:?}", constant.0, timed.0);
+        assert!(constant.1 == timed.1, "the frames at {num}/{den} differ");
+    }
+}
+
+#[test]
+fn frames_less_than_a_millisecond_apart_never_share_a_time() {
+    let format = PixelFormat::Nv12;
+    let at = |micros: i64| Rational::new(micros, 1_000_000).unwrap();
+    let (_dir, file) = temp("close.mkv");
+    let encoding = encoding(VideoCodec::Ffv1, format);
+    let mut sink = Writer::new()
+        .create_timed(&file, &encoding, at(100_000))
+        .unwrap();
+    // A recorder's glitch, and then the beat goes on.
+    for (index, micros) in [0, 40_000, 40_200, 80_000].into_iter().enumerate() {
+        sink.write_frame(&frame_at(format, index, at(micros)))
+            .unwrap();
+    }
+    sink.finish().unwrap();
+
+    let starts: Vec<_> = read_all(&file, format).1.iter().map(|f| f.pts).collect();
+    assert_eq!(starts, [0, 40_000, 41_000, 80_000].map(at));
+
+    // Thousands a second would drift from their times, so they are refused.
+    let mut sink = Writer::new()
+        .create_timed(&file, &encoding, at(100_000))
+        .unwrap();
+    let refused = (0..20).find_map(|index| {
+        let frame = frame_at(format, index, at(index as i64 * 200));
+        sink.write_frame(&frame).err()
+    });
+    assert!(
+        matches!(refused, Some(MediaError::InvalidRequest { .. })),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_timed_frame_out_of_order_is_refused() {
+    let format = PixelFormat::Nv12;
+    let at = |millis: i64| Rational::new(millis, 1000).unwrap();
+    let (_dir, file) = temp("order.mkv");
+    let mut sink = Writer::new()
+        .create_timed(&file, &encoding(VideoCodec::Ffv1, format), at(100))
+        .unwrap();
+    let mut write = |millis| sink.write_frame(&frame_at(format, 0, at(millis)));
+    let refused = |written| matches!(written, Err(MediaError::InvalidRequest { .. }));
+
+    assert!(refused(write(5)), "the first one starts at 0");
+    write(0).unwrap();
+    write(50).unwrap();
+    for millis in [50, 20, 100, 120] {
+        assert!(refused(write(millis)), "at {millis} ms");
+    }
+    write(99).unwrap();
+}
+
+/// Issue #151: of the sizes there, the ones that failed and the ones that
+/// didn't, and every small one.
+#[test]
+fn ffv1_round_trips_pictures_of_any_size() {
+    let named = [
+        (171, 96),
+        (175, 96),
+        (96, 171),
+        (855, 480),
+        (480, 855),
+        (173, 96),
+        (853, 480),
+        (1366, 768),
+        (1919, 1079),
+        (4, 1000),
+        (1000, 1),
+        (353, 5),
+        (5, 289),
+    ];
+    let small = (1..=9).flat_map(|width| (1..=9).map(move |height| (width, height)));
+    let around = (345..=361).map(|width| (width, 291));
+    for size in small.chain(around).chain(named) {
+        for format in [PixelFormat::Nv12, PixelFormat::Rgb8, PixelFormat::Rgba8] {
+            round_trips(format, size);
+        }
+    }
+}
+
+/// ffv1 cuts a tall picture into at least two columns, and these have no two.
+#[test]
+fn a_tall_picture_too_narrow_for_ffv1_is_unsupported() {
+    let (_dir, file) = temp("narrow.mkv");
+    for format in [PixelFormat::Nv12, PixelFormat::Rgb8, PixelFormat::Rgba8] {
+        let encoding = VideoEncoding {
+            width: 1,
+            height: 1000,
+            ..encoding(VideoCodec::Ffv1, format)
+        };
+
+        let refused = Writer::new().create(&file, &encoding).err();
+
+        assert!(
+            matches!(refused, Some(MediaError::Unsupported { .. })),
+            "{format:?}: {refused:?}"
+        );
+        assert!(!file.exists());
+    }
+}
+
+/// The largest that failed. It has a test of its own as it takes its time.
+#[test]
+fn ffv1_round_trips_an_8k_picture() {
+    for format in [PixelFormat::Nv12, PixelFormat::Rgb8] {
+        round_trips(format, (7680, 4320));
+    }
+}
+
+fn round_trips(format: PixelFormat, size: (u32, u32)) {
+    let (_dir, file) = temp("sized.mkv");
+    let encoding = VideoEncoding {
+        width: size.0,
+        height: size.1,
+        ..encoding(VideoCodec::Ffv1, format)
+    };
+    let written = [0, 1].map(|index| sized(format, index, size));
+    let what = format!("{format:?} at {size:?}");
+
+    let mut sink = Writer::new()
+        .create(&file, &encoding)
+        .unwrap_or_else(|error| panic!("{what}: {error}"));
+    for frame in &written {
+        sink.write_frame(frame).expect(&what);
+    }
+    sink.finish().expect(&what);
+
+    let (_, read) = read_all(&file, format);
+    assert_eq!(read.len(), 2, "{what}");
+    for (read, written) in read.iter().zip(&written) {
+        assert_eq!((read.width, read.height), size);
+        assert!(read.data == written.data, "{what} differs");
+    }
 }
