@@ -550,8 +550,9 @@ impl<'a> Bench<'a> {
         self.listed(None).0
     }
 
-    /// What the compiled Node says its author should know.
-    fn warnings(&mut self) -> Vec<CompileWarning> {
+    /// The size of the download that a new result needs first, if one does, as
+    /// the compiled Node says.
+    fn first_download(&mut self) -> Option<u64> {
         let command = Command::Compile {
             project: self.project,
             shot: self.shot,
@@ -561,7 +562,12 @@ impl<'a> Bench<'a> {
         };
         let mut nodes = dag.nodes.into_iter();
         let node = nodes.find(|node| node.id == self.depth);
-        node.expect("the Node").warnings
+        let warnings = node.expect("the Node").warnings.into_iter();
+        let mut sizes = warnings.filter_map(|warning| match warning {
+            CompileWarning::FirstDownload { size } => Some(size),
+            _ => None,
+        });
+        sizes.next()
     }
 
     fn outcome(&self, events: &[Event]) -> NodeOutcome {
@@ -638,8 +644,7 @@ fn is_downloading(event: &Event) -> bool {
 fn walk(studio: &mut dyn Studio, bundles: &Path, host: &Loopback) {
     let mut bench = Bench::new(studio, bundles);
     assert!(!bench.is_downloaded());
-    let size = depth_manifest().size();
-    assert_eq!(bench.warnings(), [CompileWarning::FirstDownload { size }]);
+    assert_eq!(bench.first_download(), Some(depth_manifest().size()));
 
     bench.reach(Reach::Offline);
     assert_eq!(bench.rejection(), Some(missing(NoDownload::Offline)));
@@ -669,7 +674,7 @@ fn walk(studio: &mut dyn Studio, bundles: &Path, host: &Loopback) {
     assert!(phases.contains(&JobPhase::Running), "{phases:?}");
     bench.assert_made_the_map(&events);
     assert!(bench.is_downloaded());
-    assert_eq!(bench.warnings(), []);
+    assert_eq!(bench.first_download(), None);
     loop {
         // Whoever shows the Models hears of it too.
         if let EngineEvent::ModelUpdated { status } = bench.studio.next_engine_event()

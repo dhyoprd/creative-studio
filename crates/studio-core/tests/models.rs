@@ -9,9 +9,13 @@ use std::time::Duration;
 
 use studio_core::api::{Command, EngineEvent, Reply, Request};
 use studio_core::{
-    ConsentGap, EndpointId, Engine, Error, Licence, ModelId, ModelState, ModelStatus, OutputRights,
-    Revision, Services, WeightError, WeightFailure, WeightFile, WeightFormat, WeightHash,
-    WeightManifest, WeightProgress, WeightStore, WeightWatch,
+    CancelOutcome, Capability, ConsentGap, CostClass, EditRate, EndpointDescriptor, EndpointId,
+    Engine, Error, ExecCtx, Format, JobHandle, JobNode, JobRequest, JobStatus, JobWorkspace,
+    Licence, ModelId, ModelState, ModelStatus, NodeRegistry, NodeTypeDescriptor, NodeTypeId,
+    NodeVersion, OutputRights, PortDecl, PortType, Provider, ProviderError, ProviderFuture,
+    ProviderId, ProviderRegistry, Rational, Revision, RunAcceptance, RunNeed, Services, Values,
+    WeightError, WeightFailure, WeightFile, WeightFormat, WeightHash, WeightManifest,
+    WeightProgress, WeightStore, WeightWatch,
 };
 
 const SIZE: u64 = 100;
@@ -49,6 +53,8 @@ struct FakeStore {
     manifests: Vec<WeightManifest>,
     has: Mutex<Vec<WeightHash>>,
     accepted: AtomicBool,
+    /// Whether Jobs may download, by what the user agreed to.
+    agreed: AtomicBool,
     released: AtomicBool,
     ends: Mutex<Result<(), WeightError>>,
 }
@@ -105,12 +111,13 @@ impl WeightStore for FakeStore {
 
     fn consent_gap(&self, manifest: &WeightManifest) -> ConsentGap {
         ConsentGap {
-            download: true,
+            download: !self.agreed.load(Ordering::SeqCst),
             licences: self.licences_to_accept(manifest),
         }
     }
 
     fn agree_to_download(&self, _: &WeightManifest) -> Result<(), WeightError> {
+        self.agreed.store(true, Ordering::SeqCst);
         Ok(())
     }
 
@@ -148,6 +155,89 @@ impl WeightStore for FakeStore {
     }
 }
 
+/// Offers the Model `restricted`, and takes no Job.
+struct Refusing;
+
+impl Provider for Refusing {
+    fn id(&self) -> ProviderId {
+        ProviderId("refusing".to_owned())
+    }
+
+    fn endpoints(&self) -> Vec<EndpointDescriptor> {
+        vec![EndpointDescriptor {
+            local: true,
+            ..EndpointDescriptor::new(
+                "restricted",
+                "refusing",
+                "restricted",
+                "2",
+                &[Capability::TextToVideo],
+            )
+        }]
+    }
+
+    fn can_resume(&self) -> bool {
+        false
+    }
+
+    fn submit<'a>(
+        &'a self,
+        _: &'a EndpointDescriptor,
+        _: &'a JobRequest,
+        _: &'a JobWorkspace,
+    ) -> ProviderFuture<'a, Result<JobHandle, ProviderError>> {
+        Box::pin(async {
+            Err(ProviderError::Unsupported {
+                reason: "it takes no Jobs".to_owned(),
+            })
+        })
+    }
+
+    fn poll<'a>(
+        &'a self,
+        _: &'a JobHandle,
+        _: &'a JobWorkspace,
+    ) -> ProviderFuture<'a, Result<JobStatus, ProviderError>> {
+        unreachable!("it took no Job")
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        _: &'a JobHandle,
+    ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
+        unreachable!("it took no Job")
+    }
+}
+
+/// The `clip` Node type, which asks for a video and takes nothing.
+fn clip() -> NodeRegistry {
+    let descriptor = NodeTypeDescriptor {
+        id: NodeTypeId::new("clip"),
+        version: NodeVersion::Native(1),
+        inputs: Vec::new(),
+        outputs: vec![PortDecl::new("video", PortType::Video)],
+        params: Default::default(),
+        cost: CostClass::Expensive,
+        capability: Some(Capability::TextToVideo),
+    };
+    let executor = JobNode::new(
+        |ctx: &ExecCtx<'_>, _: &Values| {
+            Ok(JobRequest::TextToVideo {
+                prompt: "A lighthouse".to_owned(),
+                duration: Rational::whole(1),
+                frame_size: Format::new(2, 2).unwrap(),
+                resolution: None,
+                rate: EditRate::new(24, 1).unwrap(),
+                seed: ctx.node.seed,
+            })
+        },
+        &["video"],
+    );
+    let mut node_types = NodeRegistry::default();
+    node_types.register(descriptor, Arc::new(executor)).unwrap();
+    node_types
+}
+
 struct Root {
     engine: Engine,
     store: Arc<FakeStore>,
@@ -167,11 +257,14 @@ fn root() -> Root {
         ],
         has: Mutex::default(),
         accepted: AtomicBool::new(false),
+        agreed: AtomicBool::new(false),
         released: AtomicBool::new(false),
         ends: Mutex::new(Ok(())),
     });
     let engine = Engine::new(Services {
         weights: store.clone(),
+        node_types: Arc::new(clip()),
+        providers: Arc::new(ProviderRegistry::new(vec![Arc::new(Refusing)])),
         ..Services::bare(cache.path().to_owned())
     });
     Root {
@@ -396,4 +489,74 @@ fn only_models_of_the_catalog_are_known_and_no_command_expects_a_revision() {
             "{refused:?}"
         );
     }
+}
+
+#[test]
+fn a_run_that_agrees_to_a_download_accepts_its_licence_for_good() {
+    let root = root();
+    let bundles = tempfile::tempdir().unwrap();
+    let created = root.send(Command::CreateProject {
+        path: bundles.path().to_owned(),
+        name: "Pilot".to_owned(),
+        script: String::new(),
+        edit_rate: EditRate::new(24, 1).unwrap(),
+        primary_format: Format::new(1080, 1920).unwrap(),
+    });
+    let Ok(Reply::Opened { project, .. }) = created else {
+        panic!("expected Opened, got {created:?}");
+    };
+    let created = root.send(Command::CreateShot {
+        project,
+        name: "Lighthouse".to_owned(),
+        scene: None,
+        index: None,
+    });
+    let Ok(Reply::ShotCreated { shot, .. }) = created else {
+        panic!("expected ShotCreated, got {created:?}");
+    };
+    let node = Command::AddNode {
+        project,
+        shot,
+        node_type: NodeTypeId::new("clip"),
+        params: Default::default(),
+    };
+    root.send(node).unwrap();
+    let run = |items: &[RunNeed]| {
+        root.send(Command::Run {
+            project,
+            shot,
+            targets: None,
+            acceptance: Some(RunAcceptance {
+                items: items.to_vec(),
+                ..RunAcceptance::default()
+            }),
+        })
+    };
+    let manifest = manifest("restricted", 2, false);
+    let licence = manifest.files[0].licence.clone();
+    let both = [
+        RunNeed::Download {
+            manifest,
+            size: SIZE,
+        },
+        RunNeed::AcceptLicence {
+            endpoint: endpoint("restricted"),
+            licence,
+        },
+    ];
+
+    for some in [&both[..0], &both[..1], &both[1..]] {
+        let Err(Error::AcceptanceRequired { needs, .. }) = run(some) else {
+            panic!("it started with {some:?}");
+        };
+        assert_eq!(needs, both);
+        assert_eq!(root.listed("restricted").licences_to_accept.len(), 1);
+    }
+    assert!(matches!(run(&both), Ok(Reply::RunStarted { .. })));
+
+    assert_eq!(root.listed("restricted").licences_to_accept, []);
+    assert!(
+        matches!(run(&[]), Ok(Reply::RunStarted { .. })),
+        "asked once"
+    );
 }

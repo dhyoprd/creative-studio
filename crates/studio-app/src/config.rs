@@ -95,8 +95,9 @@ pub struct Launch {
 
 impl Launch {
     /// Reads `[--headless [--port <n>] [--token-file <path>]
-    /// [--keys-file <path>] [--allow-model-downloads]] [--cache-dir <path>] [--models-dir <path>]
-    /// [--licenses-file <path>] [--consents-file <path>]`, and in a build with the test Provider, `[--test-provider-latency-ms <n>]
+    /// [--keys-file <path>] [--allow-model-downloads]] [--cache-dir <path>]
+    /// [--models-dir <path>] [--licenses-file <path>] [--consents-file <path>]`,
+    /// and in a build with the test Provider, `[--test-provider-latency-ms <n>]
     /// [--test-provider-progress-steps <n>] [--test-loopback-port <n>]
     /// [--test-provider-cloud]`, `--test-loopback-port` to send what is for a
     /// cloud Provider to this machine. A headless engine downloads weights for
