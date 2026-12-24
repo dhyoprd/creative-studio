@@ -83,6 +83,18 @@ impl Devices {
         }
     }
 
+    /// Only the GPU of this Mac, for tests of what depends on the device.
+    /// There is none on another machine, nor in some virtual ones.
+    #[cfg(feature = "test-provider")]
+    pub fn metal_only() -> Option<Devices> {
+        let metal = metal().ok()?;
+        Some(Devices {
+            computes: vec![Arc::new(metal)],
+            others: Vec::new(),
+            unavailable: Vec::new(),
+        })
+    }
+
     /// What Routing goes by.
     pub fn machine(&self) -> Machine {
         let computes = self.computes.iter().map(|compute| compute.has);
@@ -123,6 +135,12 @@ fn metal() -> Result<Compute, String> {
         _ => 0,
     };
     Ok(Compute::new(DeviceTier::Metal, Some(memory as u64), device))
+}
+
+/// The Mac's GPU for a test, if there is one.
+#[cfg(all(test, feature = "test-provider"))]
+pub(super) fn metal_device() -> Option<Device> {
+    Some(Devices::metal_only()?.computes[0].device.clone())
 }
 
 #[cfg(not(feature = "cuda"))]

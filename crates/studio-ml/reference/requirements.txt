@@ -1,5 +1,6 @@
 torch==2.16.0
 transformers==5.27.1
+diffusers==0.43.0
 safetensors==0.8.0
 numpy==2.5.5
 pillow==13.0.0

@@ -357,20 +357,75 @@ mod tests {
         candle_core::safetensors::load(file, &Device::Cpu).unwrap()
     }
 
+    /// What the parts are compared on, and how near they must come.
+    struct Place {
+        device: Device,
+        dtype: DType,
+        /// How far a number may be off, as a share of the largest.
+        share: f32,
+        /// How far a sample of the picture may be off.
+        levels: u8,
+    }
+
+    impl Place {
+        fn has(&self, tensor: &Tensor) -> Tensor {
+            let tensor = tensor.to_device(&self.device).unwrap();
+            tensor.to_dtype(self.dtype).unwrap()
+        }
+
+        fn assert_near(&self, what: &str, ours: &Tensor, theirs: &Tensor) {
+            let ours = plain(ours);
+            let share = off(&ours, theirs) / largest(theirs);
+            assert!(share <= self.share, "{what} in {:?}: {share}", self.dtype);
+        }
+    }
+
+    /// The CPU, and the GPU of a Mac if there is one. In 32 bits both were at
+    /// most 2 millionths off and a level of the picture (candle 0.11.1, an M4).
+    /// bf16 has 8 bits for a number: the GPU was at most 1.5 % off with it, and
+    /// 3 levels. The publisher's own pipeline in bf16 on a CPU is as far from
+    /// itself in 32 bits: 1.8 %, and 2 levels.
+    fn places() -> Vec<Place> {
+        let mut places = vec![Place {
+            device: Device::Cpu,
+            dtype: DType::F32,
+            share: 1e-5,
+            levels: 1,
+        }];
+        if let Some(device) = crate::local::devices::metal_device() {
+            for (dtype, share, levels) in [(DType::F32, 1e-5, 1), (DType::BF16, 3e-2, 5)] {
+                places.push(Place {
+                    device: device.clone(),
+                    dtype,
+                    share,
+                    levels,
+                });
+            }
+        }
+        places
+    }
+
+    /// `tensor` in 32 bits on the CPU.
+    fn plain(tensor: &Tensor) -> Tensor {
+        let tensor = tensor.to_dtype(DType::F32).unwrap();
+        tensor.to_device(&Device::Cpu).unwrap()
+    }
+
     /// The part `new` makes of the fixture file `name`.
     fn part<T>(
+        place: &Place,
         name: &str,
         new: impl FnOnce(&Shape, &VarBuilder<'_>) -> candle_core::Result<T>,
     ) -> T {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), fixtures::bytes(name)).unwrap();
         let tensors = TensorFiles::open([file.path()].into_iter(), CancelSignal::default());
-        let weights = tensors.unwrap().weights(DType::F32, &Device::Cpu);
+        let weights = tensors.unwrap().weights(place.dtype, &place.device);
         new(&fixtures::z_image::shape(), &weights).unwrap()
     }
 
-    fn transformer() -> Transformer {
-        part("transformer.safetensors", Transformer::new)
+    fn transformer(place: &Place) -> Transformer {
+        part(place, "transformer.safetensors", Transformer::new)
     }
 
     /// How far `ours` is from `theirs` at most.
@@ -383,11 +438,6 @@ mod tests {
     fn largest(tensor: &Tensor) -> f32 {
         let largest = tensor.abs().unwrap().max_all().unwrap();
         largest.to_scalar().unwrap()
-    }
-
-    fn assert_near(ours: &Tensor, theirs: &Tensor) {
-        let (off, largest) = (off(ours, theirs), largest(theirs));
-        assert!(off <= 1e-4 * largest, "off by {off} of {largest}");
     }
 
     #[test]
@@ -407,13 +457,15 @@ mod tests {
     #[test]
     fn the_text_encoder_says_what_the_publishers_says() {
         let reference = reference();
-        let encoder = part("text_encoder.safetensors", TextEncoder::new);
         let tokens = reference["tokens.0"].to_vec1::<i64>().unwrap();
         let tokens: Vec<u32> = tokens.into_iter().map(|token| token as u32).collect();
+        for place in places() {
+            let encoder = part(&place, "text_encoder.safetensors", TextEncoder::new);
 
-        let states = encoder.states(&tokens, &Device::Cpu).unwrap();
+            let states = encoder.states(&tokens, &place.device).unwrap();
 
-        assert_near(&states, &reference["states"]);
+            place.assert_near("the prompt", &states, &reference["states"]);
+        }
     }
 
     #[test]
@@ -432,25 +484,37 @@ mod tests {
     #[test]
     fn a_step_goes_where_the_publishers_goes() {
         let reference = reference();
-        let transformer = transformer();
-        let caption = transformer.caption(&reference["states"]).unwrap();
-        let mut steps = 0;
-        let step = || {
-            steps += 1;
-            Ok(())
-        };
+        for place in places() {
+            let transformer = transformer(&place);
+            let states = place.has(&reference["states"]);
+            let caption = transformer.caption(&states).unwrap();
+            let mut steps = 0;
+            let step = || {
+                steps += 1;
+                Ok(())
+            };
 
-        let velocity = transformer.velocity(&reference["noise"], 0.0, &caption, step);
+            let noise = place.has(&reference["noise"]);
+            let velocity = transformer.velocity(&noise, 0.0, &caption, step);
 
-        assert_near(&velocity.unwrap(), &reference["velocity"]);
-        assert_eq!(steps, fixtures::z_image::shape().blocks());
+            place.assert_near("a step", &velocity.unwrap(), &reference["velocity"]);
+            assert_eq!(steps, fixtures::z_image::shape().blocks());
+        }
     }
 
-    fn denoised(reference: &HashMap<String, Tensor>, look: impl FnMut(usize, &Tensor)) -> Vec<f32> {
-        let (states, noise) = (&reference["states"], reference["noise"].clone());
-        let latent = denoise(&transformer(), states, noise, DType::F32, || Ok(()), look).unwrap();
-        assert_near(&latent, &reference["latent"]);
-        latent.flatten_all().unwrap().to_vec1().unwrap()
+    fn denoised(
+        place: &Place,
+        reference: &HashMap<String, Tensor>,
+        look: impl FnMut(usize, &Tensor),
+    ) -> Vec<f32> {
+        let states = place.has(&reference["states"]);
+        // As a Job has it: the latent picture itself is always in 32 bits.
+        let noise = reference["noise"].to_device(&place.device).unwrap();
+        let transformer = transformer(place);
+        let latent = denoise(&transformer, &states, noise, place.dtype, || Ok(()), look);
+        let latent = latent.unwrap();
+        place.assert_near("all steps", &latent, &reference["latent"]);
+        plain(&latent).flatten_all().unwrap().to_vec1().unwrap()
     }
 
     /// Also: how the picture comes along can be looked at without changing a
@@ -458,40 +522,42 @@ mod tests {
     #[test]
     fn all_steps_end_where_the_publishers_end_whoever_looks() {
         let reference = reference();
-        let picture = part("vae.safetensors", Picture::new);
-        let mut guesses = Vec::new();
+        for place in places() {
+            let picture = part(&place, "vae.safetensors", Picture::new);
+            let mut guesses = Vec::new();
 
-        let unseen = denoised(&reference, |_, _| ());
-        let seen = denoised(&reference, |step, guess| {
-            let small = shrunk(guess, 7).unwrap();
-            assert_eq!(small.dims(), [1, 4, 5, 7]);
-            assert_eq!(picture.samples(&small).unwrap().len(), 40 * 56 * 3);
-            guesses.push((step, off(guess, &reference["latent"])));
-        });
+            let unseen = denoised(&place, &reference, |_, _| ());
+            let seen = denoised(&place, &reference, |step, guess| {
+                let small = shrunk(guess, 7).unwrap().to_dtype(place.dtype).unwrap();
+                assert_eq!(small.dims(), [1, 4, 5, 7]);
+                assert_eq!(picture.samples(&small).unwrap().len(), 40 * 56 * 3);
+                guesses.push((step, off(&plain(guess), &reference["latent"])));
+            });
 
-        let bits = |numbers: &[f32]| numbers.iter().map(|n| n.to_bits()).collect::<Vec<_>>();
-        assert_eq!(bits(&unseen), bits(&seen));
-        assert_eq!(guesses.len(), STEPS - 1);
-        let (first, last) = (guesses[0].1, guesses[STEPS - 2].1);
-        assert!(last < first / 2.0, "the guesses get better: {guesses:?}");
+            let bits = |numbers: &[f32]| numbers.iter().map(|n| n.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&unseen), bits(&seen));
+            assert_eq!(guesses.len(), STEPS - 1);
+            let (first, last) = (guesses[0].1, guesses[STEPS - 2].1);
+            assert!(last < first / 2.0, "the guesses get better: {guesses:?}");
+        }
     }
 
     #[test]
     fn a_picture_is_decoded_as_the_publishers_decodes_it() {
         let reference = reference();
-        let picture = part("vae.safetensors", Picture::new);
-
-        let ours = picture.samples(&reference["latent"]).unwrap();
-
         let theirs = reference["picture"].flatten_all().unwrap();
         let theirs = theirs.to_vec1::<u8>().unwrap();
-        assert_eq!(ours.len(), theirs.len());
-        let off = ours.iter().zip(&theirs).map(|(a, b)| a.abs_diff(*b)).max();
-        assert!(off <= Some(1), "off by {off:?} levels");
-        let flat = theirs
-            .iter()
-            .filter(|&&sample| sample == 0 || sample == 255);
+        let flat = theirs.iter().filter(|&&s| s == 0 || s == 255);
         assert!(flat.count() < theirs.len() / 4, "it says something");
+        for place in places() {
+            let picture = part(&place, "vae.safetensors", Picture::new);
+
+            let ours = picture.samples(&place.has(&reference["latent"])).unwrap();
+
+            assert_eq!(ours.len(), theirs.len());
+            let off = ours.iter().zip(&theirs).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(off <= Some(place.levels), "{:?}: {off:?}", place.dtype);
+        }
     }
 
     /// A seed makes a picture of the same noise in every release and on every

@@ -72,10 +72,11 @@ impl Local {
     }
 
     pub fn provider(&self) -> Arc<LocalProvider> {
-        Arc::new(LocalProvider::new(
-            self.weights.clone(),
-            Devices::cpu_only(),
-        ))
+        self.provider_on(Devices::cpu_only())
+    }
+
+    pub fn provider_on(&self, devices: Devices) -> Arc<LocalProvider> {
+        Arc::new(LocalProvider::new(self.weights.clone(), devices))
     }
 }
 

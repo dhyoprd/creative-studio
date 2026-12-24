@@ -248,7 +248,8 @@ fn z_image_turbo() -> Build {
     )
 }
 
-/// The Endpoint of the noise, for tests: for the CPU every machine has.
+/// The Endpoint of the noise, for tests: for the CPU every machine has, or the
+/// GPU of a Mac if it is given nothing else.
 #[cfg(feature = "test-provider")]
 fn z_image_noise() -> Build {
     let model = ZImage {
@@ -257,15 +258,15 @@ fn z_image_noise() -> Build {
         on_metal: Working::default(),
         on_cuda: Working::default(),
     };
-    let cpu = DeviceNeed {
-        tier: DeviceTier::Cpu,
+    let on = |tier| DeviceNeed {
+        tier,
         vram_bytes: None,
     };
     text_to_image(
         fixtures::z_image_manifest(),
         model,
         Limits::default(),
-        vec![cpu],
+        vec![on(DeviceTier::Cpu), on(DeviceTier::Metal)],
     )
 }
 

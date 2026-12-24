@@ -20,7 +20,7 @@ use studio_core::{
     JobPhase, JobRequest, JobStatus, PixelFormat, PreviewSink, Provider, ProviderError,
     RejectionReason,
 };
-use studio_ml::local::Z_IMAGE_TURBO_BF16;
+use studio_ml::local::{Devices, Z_IMAGE_TURBO_BF16};
 use studio_ml::weights::fixtures::{self, Z_IMAGE};
 
 fn picture_of(prompt: &str, (width, height): (u32, u32), seed: u64) -> JobRequest {
@@ -43,25 +43,47 @@ fn picture(file: &Path) -> Frame {
     frames.remove(0)
 }
 
-/// `reference/z_image.py` made the expected picture with the publisher's own
-/// pipeline, of the noise that the seed 7 is here.
-#[tokio::test]
-async fn it_makes_the_picture_the_publishers_implementation_makes() {
+/// Fails unless a picture made on `devices` has no sample that is more than
+/// `levels` from the publisher's.
+async fn assert_as_the_publishers(devices: Devices, levels: u8) {
     let local = pictures();
-    let provider = local.provider();
-    let workspace = Workspace::new();
+    let provider = local.provider_on(devices);
     let request = picture_of("a house in the light", (112, 80), 7);
     let endpoint = endpoint(&*provider, Z_IMAGE);
+    let mut pictures = Vec::new();
+    // The second time the parts are there already.
+    for _ in 0..2 {
+        let workspace = Workspace::new();
+        let made = outputs(&run(&*provider, &endpoint, &request, &workspace).await);
+        assert_eq!(workspace.reported.previews().len(), 3);
+        pictures.push(picture(&made[0]));
+    }
 
-    let made = outputs(&run(&*provider, &endpoint, &request, &workspace).await);
-
-    let made = picture(&made[0]);
+    assert!(pictures[0].data == pictures[1].data, "it repeats itself");
+    let made = pictures.remove(0);
     let expected = picture(&fixture("z_image", "expected.png"));
     assert_eq!((made.width, made.height), (112, 80));
     assert_eq!(made.data.len(), expected.data.len());
     let off = made.data.iter().zip(&expected.data);
     let off = off.map(|(a, b)| a.abs_diff(*b)).max();
-    assert!(off <= Some(1), "off by {off:?} levels");
+    assert!(off <= Some(levels), "off by {off:?} levels");
+}
+
+/// `reference/z_image.py` made the expected picture with the publisher's own
+/// pipeline, in 32 bits, of the noise that the seed 7 is here.
+#[tokio::test]
+async fn it_makes_the_picture_the_publishers_implementation_makes() {
+    assert_as_the_publishers(Devices::cpu_only(), 1).await;
+}
+
+/// It computes in bf16 there, and was 3 levels off on an M4. The publisher's
+/// own pipeline is 2 off in bf16. A machine without such a GPU has nothing to
+/// compare.
+#[tokio::test]
+async fn on_the_gpu_of_a_mac_it_makes_the_same_but_for_rounding() {
+    if let Some(metal) = Devices::metal_only() {
+        assert_as_the_publishers(metal, 5).await;
+    }
 }
 
 #[tokio::test]
