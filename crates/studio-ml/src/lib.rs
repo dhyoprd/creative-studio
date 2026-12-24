@@ -33,8 +33,7 @@ pub const FAL: &str = "fal";
 pub const ELEVENLABS: &str = "elevenlabs";
 
 /// The Providers that take a Provider Key (ADR-0034), in the order clients
-/// list them. A user can set a key for one here before its adapter is among
-/// [`providers`].
+/// list them.
 pub fn keyed_providers() -> Vec<KeyedProvider> {
     let keyed = |id: &str, name: &str, key_variable: &str| KeyedProvider {
         id: ProviderId(id.to_owned()),
@@ -63,6 +62,13 @@ pub struct ProvidersConfig {
     /// that open those media, and can be deleted at any time. Without one,
     /// the adapter remembers only as long as it lives.
     pub fal_links_file: Option<PathBuf>,
+    /// The per-user file in which fal's adapter keeps what fal last said that
+    /// its Models cost and when they retire. It can be deleted at any time.
+    /// Without one, the adapter remembers only as long as it lives.
+    pub fal_terms_file: Option<PathBuf>,
+    /// Whether to ask the cloud Providers what their Models cost now, at most
+    /// once a day. Otherwise what is last known holds, or else the catalog.
+    pub refresh_prices: bool,
 }
 
 /// How the test Provider's Jobs behave over time.
@@ -114,9 +120,11 @@ pub fn providers(
         Arc::new(test_provider::TestProvider::new(config.test_provider)),
         Arc::new(fal::Fal::new(
             http::Http::new(config),
-            keys,
+            keys.clone(),
             config.fal_links_file.clone(),
+            fal::Terms::new(config.fal_terms_file.clone(), config.refresh_prices),
         )),
+        Arc::new(elevenlabs::ElevenLabs::new(http::Http::new(config), keys)),
         Arc::new(LocalProvider::new(weights)),
     ]
 }
@@ -191,7 +199,7 @@ mod tests {
         let providers: Vec<_> = default_providers().iter().map(|p| p.id().0).collect();
 
         assert_eq!(text_to_video_endpoints(), []);
-        assert_eq!(providers, [FAL, local::PROVIDER]);
+        assert_eq!(providers, [FAL, ELEVENLABS, local::PROVIDER]);
     }
 
     #[cfg(not(feature = "test-provider"))]

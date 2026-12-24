@@ -60,6 +60,15 @@ impl Durations {
         *self == Durations::Any
     }
 
+    /// The longest of them, if there is one.
+    pub(crate) fn longest(&self) -> Option<Rational> {
+        match self {
+            Durations::Any => None,
+            Durations::OneOf(offered) => offered.iter().copied().max(),
+            Durations::Between { max, .. } => Some(*max),
+        }
+    }
+
     /// The shortest of them that is at least `asked`, or else the longest.
     fn shortest_covering(&self, asked: Rational) -> Result<Rational, Rational> {
         match self {
@@ -247,6 +256,9 @@ pub struct Wishes {
     /// At least how many seconds to make. `None` for a Node that makes a
     /// still, or something as long as the media it works from.
     pub duration: Option<Rational>,
+    /// Whether the Model decides how many seconds to make. `duration` is then
+    /// `None`, and the Job counts as the Endpoint's longest.
+    pub any_duration: bool,
     /// The kind of each piece of media it works from, where that is known.
     pub inputs: Vec<MediaKind>,
     /// How large and long that media is, for what `frame_size` and

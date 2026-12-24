@@ -13,7 +13,20 @@ use studio_core::{
     Provider, ProviderError, Rational, VideoEncoding,
 };
 use studio_media::{Decoding, Reader, Writer};
+use studio_ml::ProvidersConfig;
+use studio_ml::weights::{Store, StoreConfig};
 use tempfile::TempDir;
+
+/// The store for a cloud adapter, whose Models need no weights here: nothing
+/// makes its folder.
+pub fn no_weights(config: &ProvidersConfig) -> Arc<Store> {
+    let nowhere = StoreConfig {
+        dir: "no-models".into(),
+        licences_file: "no-licences.json".into(),
+        jobs_download: false,
+    };
+    Arc::new(Store::new(nowhere, Vec::new(), config))
+}
 
 /// The real writer, noting every file it was asked to create.
 #[derive(Default)]

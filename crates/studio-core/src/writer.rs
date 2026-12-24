@@ -468,7 +468,7 @@ impl Writer {
                     shot,
                     self.revision,
                     &node_types,
-                    providers.endpoints(),
+                    &providers.endpoints(),
                     &circumstances,
                 )?;
                 dag.warn_of_reroutes(&self.bundle.last_results(shot)?, &asks);
@@ -614,8 +614,8 @@ impl Writer {
                 let endpoints = providers.endpoints();
                 let project = &self.state.project;
                 Ok(Reply::Endpoints {
-                    rejected: Some(rejected(project, capability, endpoints, &circumstances)),
-                    weights: weights_for(&circumstances.weights, capability, endpoints),
+                    rejected: Some(rejected(project, capability, &endpoints, &circumstances)),
+                    weights: weights_for(&circumstances.weights, capability, &endpoints),
                     endpoints: endpoints
                         .iter()
                         .filter(|endpoint| endpoint.offers(capability))
@@ -635,7 +635,7 @@ impl Writer {
                     shot,
                     node,
                     &node_types,
-                    providers.endpoints(),
+                    &providers.endpoints(),
                     &circumstances,
                 )?;
                 Ok(Reply::NodeEndpoints { endpoints, models })
