@@ -5,7 +5,10 @@
 
 `make` runs the pipeline on the noise of the tests, which the folder <weights>
 holds, and writes what goes in and out of each part to <folder> as
-`reference.safetensors`, and the picture as `expected.png`. `tokens` prints the numbers some prompts are read as. <tokenizer_config.json> is the
+`reference.safetensors`, and the picture as `expected.png`. It does the same with
+the numbers that the quantized weights in <folder> stand for, whose names have
+the build's. `tokens` prints
+the numbers some prompts are read as. <tokenizer_config.json> is the
 publisher's and has the template of a prompt. See README.md.
 """
 
@@ -13,6 +16,7 @@ import json
 import sys
 from pathlib import Path
 
+import gguf
 import torch
 from diffusers import AutoencoderKL, FlowMatchEulerDiscreteScheduler, ZImagePipeline, ZImageTransformer2DModel
 from PIL import Image
@@ -29,12 +33,12 @@ PROMPTS = [
 ]
 # The sizes in src/weights/fixtures/z_image.rs.
 TEXT = dict(
-    vocab_size=268, hidden_size=16, intermediate_size=32, num_hidden_layers=3, num_attention_heads=2,
-    num_key_value_heads=1, head_dim=8, rms_norm_eps=1e-6, max_position_embeddings=40960,
+    vocab_size=268, hidden_size=256, intermediate_size=256, num_hidden_layers=3, num_attention_heads=2,
+    num_key_value_heads=1, head_dim=32, rms_norm_eps=1e-6, max_position_embeddings=40960,
     rope_parameters=dict(rope_type="default", rope_theta=1e6),
 )  # fmt: skip
 TRANSFORMER = dict(
-    in_channels=4, dim=96, n_layers=2, n_refiner_layers=1, n_heads=3, n_kv_heads=3, cap_feat_dim=16,
+    in_channels=4, dim=96, n_layers=2, n_refiner_layers=1, n_heads=3, n_kv_heads=3, cap_feat_dim=256,
     axes_dims=[8, 12, 12], axes_lens=[1536, 512, 512],
 )  # fmt: skip
 VAE = dict(
@@ -60,25 +64,57 @@ def loaded(model, weights, but=()):
     return model.eval()
 
 
-def pipeline(folder, config):
-    text = load_file(folder / "text_encoder.safetensors")
-    text = {name.removeprefix("model."): tensor for name, tensor in text.items()}
+def dequantized(file, names):
+    """The numbers of a GGUF file, by the names in `names`."""
+    tensors = {}
+    for tensor in gguf.GGUFReader(file).tensors:
+        numbers = torch.from_numpy(gguf.quants.dequantize(tensor.data, tensor.tensor_type).copy())
+        name = tensor.name
+        for old, new in names.items():
+            name = name.replace(old, new)
+        if ".qkv." in name:
+            tensors |= zip([name.replace("qkv", f"to_{part}") for part in "qkv"], numbers.chunk(3))
+        else:
+            tensors[name] = numbers[None] if "pad_token" in name else numbers
+    return tensors
+
+
+# From the names that GGUF files have to the publisher's.
+DIT_NAMES = {
+    "x_embedder.": "all_x_embedder.2-1.", "final_layer.": "all_final_layer.2-1.", "attention.out.": "attention.to_out.0.",
+    "q_norm": "norm_q", "k_norm": "norm_k",
+}  # fmt: skip
+TEXT_NAMES = {
+    "token_embd": "embed_tokens", "output_norm": "norm", "blk": "layers", "attn_norm": "input_layernorm",
+    "ffn_norm": "post_attention_layernorm", "ffn_": "mlp.", "gate.": "gate_proj.", "up.": "up_proj.",
+    "down.": "down_proj.", "attn_output": "self_attn.o_proj", "attn_q_norm": "self_attn.q_norm",
+    "attn_k_norm": "self_attn.k_norm", "attn_q.": "self_attn.q_proj.", "attn_k.": "self_attn.k_proj.",
+    "attn_v.": "self_attn.v_proj.",
+}  # fmt: skip
+
+
+def pipeline(folder, config, quantized=None):
+    """With the weights of <folder>, or those that a pair of GGUF files hold."""
+    if quantized:
+        text = dequantized(quantized[0], TEXT_NAMES)
+        transformer = dequantized(quantized[1], DIT_NAMES)
+    else:
+        text = load_file(folder / "text_encoder.safetensors")
+        text = {name.removeprefix("model."): tensor for name, tensor in text.items()}
+        transformer = load_file(folder / "transformer.safetensors")
     return ZImagePipeline(
         scheduler=FlowMatchEulerDiscreteScheduler(num_train_timesteps=1000, use_dynamic_shifting=False, shift=3.0),
         # The noise has no half that makes latent pictures of pixels.
         vae=loaded(AutoencoderKL(**VAE), load_file(folder / "vae.safetensors"), ["encoder."]),
         text_encoder=loaded(Qwen3Model(Qwen3Config(**TEXT)), text),
         tokenizer=tokenizer(str(folder / "tokenizer.json"), config),
-        transformer=loaded(ZImageTransformer2DModel(**TRANSFORMER), load_file(folder / "transformer.safetensors")),
+        transformer=loaded(ZImageTransformer2DModel(**TRANSFORMER), transformer),
     )
 
 
-def make(weights, config, folder):
-    pipe = pipeline(Path(weights), config)
+def run(pipe, noise):
+    """What goes in and out of each part of `pipe`."""
     out = {}
-    # As our own seed 7 makes it.
-    noise = load_file(Path(weights) / "latent_noise.safetensors")["noise"]
-    assert noise.shape == (1, 4, HEIGHT // 8, WIDTH // 8)
     states = pipe.encode_prompt(PROMPTS[0], do_classifier_free_guidance=False)[0][0]
 
     def seen(_, inputs, outputs):
@@ -86,19 +122,42 @@ def make(weights, config, folder):
         out.setdefault("velocity", outputs[0][0].squeeze(1)[None])
 
     pipe.transformer.register_forward_hook(seen)
-    run = dict(prompt=PROMPTS[0], width=WIDTH, height=HEIGHT, num_inference_steps=STEPS, guidance_scale=0.0)
+    how = dict(prompt=PROMPTS[0], width=WIDTH, height=HEIGHT, num_inference_steps=STEPS, guidance_scale=0.0)
     with torch.no_grad():
-        latent = pipe(**run, latents=noise.clone(), output_type="latent").images
+        latent = pipe(**how, latents=noise.clone(), output_type="latent").images
         times = out.pop("times")
-        picture = pipe(**run, latents=noise.clone(), output_type="pt").images
+        picture = pipe(**how, latents=noise.clone(), output_type="pt").images
     out.pop("times")
     print(f"{len(times)} steps; the picture goes from {picture.min():.3f} to {picture.max():.3f}")
-    out |= dict(noise=noise, states=states[None], latent=latent, times=torch.tensor(times, dtype=torch.float32))
+    out |= dict(states=states[None], latent=latent, times=torch.tensor(times, dtype=torch.float32))
     out["picture"] = (picture[0] * 255).round().byte().permute(1, 2, 0)
+    return out
+
+
+def make(weights, config, folder):
+    weights, folder = Path(weights), Path(folder)
+    # As our own seed 7 makes it.
+    noise = load_file(weights / "latent_noise.safetensors")["noise"]
+    assert noise.shape == (1, 4, HEIGHT // 8, WIDTH // 8)
+    pipe = pipeline(weights, config)
+    out = run(pipe, noise) | dict(noise=noise)
+    for build in ("q8", "q4"):
+        quantized = [folder / f"{part}-{build}.gguf" for part in ("text_encoder", "transformer")]
+        of_it = run(pipeline(weights, config, quantized), noise)
+        for name in ("states", "velocity", "latent", "picture"):
+            off = (of_it[name].float() - out[name].float()).abs().max() / out[name].float().abs().max()
+            print(f"{build}: {name} is {off:.2%} from what the weights make before they are quantized")
+            if name != "picture":
+                out[f"{build}.{name}"] = of_it[name]
+        save(of_it["picture"], folder / f"expected-{build}.png")
     for i, prompt in enumerate(PROMPTS):
         out[f"tokens.{i}"] = torch.tensor(tokens(pipe.tokenizer, prompt), dtype=torch.int64)
-    save_file({name: tensor.contiguous() for name, tensor in out.items()}, Path(folder) / "reference.safetensors")
-    Image.fromarray(out["picture"].numpy()).save(Path(folder) / "expected.png")
+    save_file({name: tensor.contiguous() for name, tensor in out.items()}, folder / "reference.safetensors")
+    save(out["picture"], folder / "expected.png")
+
+
+def save(picture, file):
+    Image.fromarray(picture.numpy()).save(file)
 
 
 def tokens(tokenizer, prompt):

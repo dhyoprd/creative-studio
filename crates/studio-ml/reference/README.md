@@ -125,24 +125,52 @@ The pose Model hardly minds.
 `z_image.py` runs `diffusers`' `ZImagePipeline`, to which the publisher's model
 card points, on the fixture weights. Their folder also gets our own noise of the
 seed 7, as PyTorch makes other noise of a seed. The script needs the template of
-a prompt too, which is in the publisher's `tokenizer/tokenizer_config.json`:
+a prompt too, which is in the publisher's `tokenizer/tokenizer_config.json`.
+
+The fixture weights of the quantized builds are quantized by ggml itself, which
+`z_image_gguf.py` calls. Build its library once, without fused multiply-add: on
+ARM that rounds a few numbers another way than on the x86 the published files
+were made on.
+
+```sh
+git clone https://github.com/ggml-org/ggml && cd ggml
+git checkout 2d3876d554551d35c06dccc5852be50d5fd2a275
+cmake -B build -DCMAKE_C_FLAGS=-ffp-contract=off -DGGML_METAL=OFF -DGGML_BLAS=OFF
+cmake --build build --target ggml-base   # makes libggml-base in build/src
+```
+
+Then:
 
 ```sh
 cargo run -p studio-ml --features test-provider --example fixture_weights -- weights
+venv/bin/python -I crates/studio-ml/reference/z_image_gguf.py fixtures \
+    libggml-base.dylib weights crates/studio-ml/tests/fixtures/z_image
 venv/bin/python -I crates/studio-ml/reference/z_image.py make \
     weights tokenizer_config.json crates/studio-ml/tests/fixtures/z_image
 ```
 
 `reference.safetensors` holds what goes in and out of each part, for the tests in
 `src/local/z_image.rs`. `expected.png` is the picture, for
-`crates/studio-app/tests/local_picture.rs`. Both were made in 32 bits on a CPU.
-How far ours may be from them depends on what computes:
+`crates/studio-app/tests/local_picture.rs`. All were made in 32 bits on a CPU.
+For the quantized builds (`q8.*`, `q4.*`, `expected-q8.png`, `expected-q4.png`)
+the publisher's pipeline ran with the numbers that the quantized weights stand
+for. How far ours may be from them depends on what computes:
 
 | | Numbers | Picture (of 255) | Measured on an M4 |
 | --- | --- | --- | --- |
 | CPU, 32 bits | 0.001 % | 1 level | 0.0002 %, 1 level |
 | Metal, 32 bits | 0.001 % | 1 level | 0.0002 %, 1 level |
-| Metal, bf16 | 3 % | 5 levels | 1.5 %, 3 levels |
+| Metal, bf16 | 3 % | 5 levels | 1.6 %, 3 levels |
+| CPU, Q8_0 | 4 % | | 2.0 % |
+| CPU, Q4_K | 4 % | | 2.5 % |
+| Metal, Q8_0 | 0.2 % | | 0.07 % |
+| Metal, Q4_K | 1 % | | 0.6 % |
+
+The first two rows also hold for our quantized network when it is handed the
+numbers that the quantized weights stand for. What is left is how candle
+multiplies: on a CPU it rounds the other factor to 8 bits too, as ggml does, and
+on Metal it makes 16-bit numbers of the weights. The text encoder's last state is
+the furthest off in each row, and the picture is decoded in bf16 in each build.
 
 The publisher's own pipeline is 1.8 % and 2 levels from itself when it computes
 in bf16 on a CPU. A Job computes in bf16 on a GPU and in 32 bits on a CPU.
@@ -150,3 +178,37 @@ Nothing was measured on CUDA.
 
 The real weights have not been run (#138). `z_image.py tokens` prints how the
 publisher's real `tokenizer.json` reads the prompts of the tests.
+
+### The review of the GGUF files
+
+The publisher has no GGUF files, so the catalog pins somebody else's, from
+[`leejet/Z-Image-Turbo-GGUF`](https://huggingface.co/leejet/Z-Image-Turbo-GGUF)
+at c61c0e42 (ADR-0023). This says whether they hold the publisher's numbers:
+
+```sh
+venv/bin/python -I crates/studio-ml/reference/z_image_gguf.py review libggml-base.dylib
+```
+
+It compares the names, shapes and count of all tensors from the files' headers.
+Then it reads a sample of the numbers of every tensor from both sides, quantizes
+the publisher's with ggml as the converter's stable-diffusion.cpp does, and
+compares the bytes. The sample is the whole of a small tensor, and the first,
+the middle and the last 8 rows of a large one. On 2026-12-24 it read 285 MB:
+
+| File | Tensors | Numbers compared | Bytes that differ |
+| --- | --- | --- | --- |
+| `z_image_turbo-Q8_0.gguf` | 251 in F32 | 1,237,568 | 0 of 4,950,272 |
+| | 202 in Q8_0 | 27,353,088 | 0 of 29,062,656 |
+| `z_image_turbo-Q4_K.gguf` | 251 in F32 | 1,237,568 | 0 of 4,950,272 |
+| | 180 in Q4_K | 24,145,920 | 0 of 13,582,080 |
+| | 22 in Q8_0 | 3,207,168 | 0 of 3,407,616 |
+
+All 453 tensors were there: the publisher's 521, of which three at a time are
+one. The publisher's files have not changed since they were first uploaded, in
+8baca7fb, so these are the ones it was made from. The sample is under 1 % of the
+numbers, so it shows how the files were made, and not that no number of the rest
+was changed. All of the publisher's numbers in it fit in bf16.
+
+The text encoder's GGUF files are Qwen's own, of Qwen3-4B. Two of
+Z-Image-Turbo's three files are that Model's, by their SHA-256. The third holds
+the last layer and the norm after it, which Z-Image-Turbo doesn't use.

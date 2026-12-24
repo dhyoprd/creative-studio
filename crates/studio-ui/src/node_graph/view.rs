@@ -19,7 +19,7 @@ use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 use studio_core::api::NodeOutcome;
 use studio_core::{
     Asset, CompileWarning, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodeTypeDescriptor,
-    PortDecl, PortRef, PortType, Shot, ShotId,
+    NodeTypeId, PortDecl, PortRef, PortType, Shot, ShotId,
 };
 
 use super::{Edit, Outcome, node_type_buttons, port_color, position_of, type_title, warning};
@@ -48,20 +48,20 @@ struct Port {
 }
 
 impl Drawn {
-    fn of(node: &Node, types: &[NodeTypeDescriptor], assets: &[Asset]) -> Drawn {
-        let declared = types.iter().find(|t| t.id == node.node_type);
+    fn of(node: &Node, graph: &NodeGraph, types: &[NodeTypeDescriptor], assets: &[Asset]) -> Drawn {
+        let find = |id: &NodeTypeId| types.iter().find(|t| t.id == *id);
+        let declared = find(&node.node_type);
         let port = |port: &PortDecl, ty| Port {
             name: port.name.clone(),
             ty,
         };
         let inputs = |t: &NodeTypeDescriptor| t.inputs.iter().map(|p| port(p, p.ty)).collect();
         // As compile types them, so a wire it would refuse can't be drawn.
-        let outputs = |t: &NodeTypeDescriptor| {
-            t.outputs
-                .iter()
-                .map(|p| port(p, t.output_of(node, &p.name, assets).unwrap_or(p.ty)))
-                .collect()
+        let ty = |p: &PortDecl| {
+            let output = PortRef::new(node.id, &p.name);
+            graph.output_type(&output, find, assets).unwrap_or(p.ty)
         };
+        let outputs = |t: &NodeTypeDescriptor| t.outputs.iter().map(|p| port(p, ty(p))).collect();
         Drawn {
             node: node.id,
             title: format!("{} #{}", type_title(&node.node_type), node.id),
@@ -258,7 +258,7 @@ impl NodeGraphView {
             .map(|node| (node.id, (node.editor.position, node.editor.collapsed)))
             .collect();
         for node in &graph.nodes {
-            let drawn = Drawn::of(node, types, assets);
+            let drawn = Drawn::of(node, graph, types, assets);
             let (at, open) = (position_of(node.editor.position), !node.editor.collapsed);
             match self.ids.get(&node.id) {
                 Some(id) => {

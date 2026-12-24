@@ -260,6 +260,51 @@ fn an_answer_longer_than_the_call_takes_is_refused() {
 }
 
 /// The client can't tell, so whoever knows what the body should be has to.
+/// More than is read of it at a time, and again after a failure that may
+/// pass.
+#[test]
+fn a_file_is_sent_whole_with_its_length_and_again_if_need_be() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("large");
+    let bytes: Vec<u8> = (0..300_001_u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&file, &bytes).unwrap();
+    let mut wanted = exchange("PUT", PLACE, false);
+    wanted.request.body = Body::of(&bytes);
+    let vendor = serving(vec![wanted]);
+    vendor.script(PLACE, [refused_with(503)]);
+
+    let call = Call::new(Method::PUT, PLACE).unwrap();
+    let answer = send(&vendor, &call.file(file, bytes.len() as u64));
+
+    assert_eq!(answer.unwrap().status, 200);
+    let sent = vendor.requests();
+    assert_eq!(sent.len(), 2);
+    for request in sent {
+        assert_eq!(request.header("content-length"), Some("300001"));
+        assert!(request.body == bytes);
+    }
+}
+
+#[test]
+fn a_file_that_is_gone_or_shorter_by_now_is_never_taken_for_sent() {
+    let vendor = serving(vec![exchange("PUT", PLACE, false)]);
+    let dir = tempfile::tempdir().unwrap();
+    let short = dir.path().join("short");
+    std::fs::write(&short, b"less").unwrap();
+
+    for file in [short, dir.path().join("gone")] {
+        let call = Call::new(Method::PUT, PLACE).unwrap().file(file, 100);
+
+        let failed = send(&vendor, &call.timeout(Duration::from_secs(3)));
+
+        assert!(
+            matches!(failed, Err(HttpError::Unanswered { .. })),
+            "{failed:?}"
+        );
+    }
+    assert!(vendor.requests().is_empty(), "none arrived whole");
+}
+
 #[test]
 fn a_corrupted_body_arrives_as_it_was_sent() {
     let vendor = vendor();

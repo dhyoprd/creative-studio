@@ -233,6 +233,8 @@ async fn a_video_is_read_frame_by_frame_with_progress_and_stops_when_cancelled()
     assert_eq!(workspace.reported.phases(), [JobPhase::Running]);
 }
 
+/// Routing says so before the Run, by the Endpoint's limits. A Job that comes
+/// all the same is refused too.
 #[tokio::test]
 async fn a_video_with_too_many_frames_is_refused_before_it_is_read() {
     let local = Local::with_pose_estimation();
@@ -258,6 +260,8 @@ async fn a_video_with_too_many_frames_is_refused_before_it_is_read() {
         scene: scene(1, &[]),
     });
     let endpoint = endpoint(&*provider, fixtures::POSE);
+    let most = PoseTrack::MOST_FRAMES as u64;
+    assert_eq!(endpoint.limits.source_frames, Some(most));
     let request = JobRequest::PoseEstimation { media: long };
 
     let failed = failure(&*provider, &endpoint, &request, &workspace).await;

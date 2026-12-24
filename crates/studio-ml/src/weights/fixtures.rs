@@ -2,7 +2,7 @@
 //! with the `test-provider` feature has them, and the id of each of their
 //! Endpoints begins with `test/`, by which CI's release gate looks for them.
 //! No Model can be made of [`OPEN`] and [`RESTRICTED`]: they are sound files
-//! that hold nothing. [`DEPTH`], [`Z_IMAGE`], [`FACE`] and [`POSE`] run, on
+//! that hold nothing. [`DEPTH`], [`Z_IMAGES`], [`FACE`] and [`POSE`] run, on
 //! noise.
 
 pub(crate) mod depth;
@@ -42,6 +42,12 @@ pub const POSE: &str = "test/dwpose-noise";
 /// Z-Image-Turbo with few and random numbers, which the local Provider
 /// serves on a CPU.
 pub const Z_IMAGE: &str = "test/z-image-noise";
+/// The same Model with its numbers quantized to about 8 bits.
+pub const Z_IMAGE_Q8: &str = "test/z-image-noise-q8";
+/// The same with about 4 bits for some of them.
+pub const Z_IMAGE_Q4: &str = "test/z-image-noise-q4";
+/// The builds of that Model, the largest first.
+pub const Z_IMAGES: [&str; 3] = [Z_IMAGE, Z_IMAGE_Q8, Z_IMAGE_Q4];
 
 fn open_licence() -> Licence {
     Licence {
@@ -104,15 +110,15 @@ pub fn pose_manifest() -> WeightManifest {
     }
 }
 
-/// The manifest of [`Z_IMAGE`], with a file for each part of the Model.
-pub fn z_image_manifest() -> WeightManifest {
+/// The manifests of [`Z_IMAGES`], each with a file for each part of the
+/// Model. Two of the parts are the same in all.
+pub fn z_image_manifests() -> [WeightManifest; 3] {
     let file = |name, format, sha256| {
         let rights = OutputRights::Commercial;
         file(name, format, sha256, &open_licence(), rights)
     };
-    let weights = WeightFormat::Safetensors;
-    WeightManifest {
-        endpoint: EndpointId(Z_IMAGE.to_owned()),
+    let build = |endpoint: &str, text_encoder, transformer| WeightManifest {
+        endpoint: EndpointId(endpoint.to_owned()),
         model: ModelId("test-z-image".to_owned()),
         files: vec![
             file(
@@ -120,26 +126,60 @@ pub fn z_image_manifest() -> WeightManifest {
                 WeightFormat::Tokenizer,
                 "a294c1e7a4684852edf86783c8a9ea472328be5f53ba5465ed62e259a05684e8",
             ),
-            file(
-                "text_encoder.safetensors",
-                weights,
-                "44e1d1127761cef9432575d10f9e4edb50f085fd881bdd0baee707fe6ebdd363",
-            ),
-            file(
-                "transformer.safetensors",
-                weights,
-                "38b333d4f738923397ab6ee51fa5e599877a58522dd0b1f9f5ec04f27cb13901",
-            ),
+            text_encoder,
+            transformer,
             file(
                 "vae.safetensors",
-                weights,
+                WeightFormat::Safetensors,
                 "67ed92dc3fd26eba0f1d61804185c5f1b052c2c0df2f839e87c5d7736517f25d",
             ),
         ],
-    }
+    };
+    let [plain, gguf] = [WeightFormat::Safetensors, WeightFormat::Gguf];
+    [
+        build(
+            Z_IMAGE,
+            file(
+                "text_encoder.safetensors",
+                plain,
+                "01b8e33514813c670c1771df22e3eec0368684ba1a33fe359fde6c12c563588d",
+            ),
+            file(
+                "transformer.safetensors",
+                plain,
+                "b8483c48c4486c4d87bf1388490dc843d8c8f1b82d243ba430ea7e325365880e",
+            ),
+        ),
+        build(
+            Z_IMAGE_Q8,
+            file(
+                "text_encoder-q8.gguf",
+                gguf,
+                "349c181ac2bd4a70122bc7562197cc5fa6173235b3bd935a5be5dc4f408087d8",
+            ),
+            file(
+                "transformer-q8.gguf",
+                gguf,
+                "170fff6c3c680763f628d3f2ee85e29fc37fc9c126fde16ff73d623727e00bbf",
+            ),
+        ),
+        build(
+            Z_IMAGE_Q4,
+            file(
+                "text_encoder-q4.gguf",
+                gguf,
+                "7190526993bb887027ffcda0387cda949d1ea50cf8f7493edfa633d74743ec66",
+            ),
+            file(
+                "transformer-q4.gguf",
+                gguf,
+                "4a73d364d9b4317c86da5f8c569368e1ff391cbc50636e3dd5adad73492b3633",
+            ),
+        ),
+    ]
 }
 
-/// The manifests of [`OPEN`], [`RESTRICTED`], [`DEPTH`], [`Z_IMAGE`], [`FACE`]
+/// The manifests of [`OPEN`], [`RESTRICTED`], [`DEPTH`], [`Z_IMAGES`], [`FACE`]
 /// and [`POSE`].
 pub fn manifests() -> Vec<WeightManifest> {
     let open = open_licence();
@@ -151,7 +191,7 @@ pub fn manifests() -> Vec<WeightManifest> {
     };
     // The hashes were made once with `shasum -a 256` of the files' bytes, so
     // that they check both the bytes and the store's own hashing.
-    vec![
+    let mut all = vec![
         WeightManifest {
             endpoint: EndpointId(OPEN.to_owned()),
             model: ModelId("test-open-weights".to_owned()),
@@ -186,8 +226,9 @@ pub fn manifests() -> Vec<WeightManifest> {
         depth_manifest(),
         face_manifest(),
         pose_manifest(),
-        z_image_manifest(),
-    ]
+    ];
+    all.extend(z_image_manifests());
+    all
 }
 
 fn file(
@@ -230,6 +271,10 @@ fn make(name: &str) -> Vec<u8> {
         "tokenizer.json" => z_image::tokenizer(),
         "text_encoder.safetensors" => z_image::text_encoder(&z_image::shape()),
         "transformer.safetensors" => z_image::transformer(&z_image::shape()),
+        "text_encoder-q8.gguf" => z_image::TEXT_ENCODER_Q8.to_vec(),
+        "transformer-q8.gguf" => z_image::TRANSFORMER_Q8.to_vec(),
+        "text_encoder-q4.gguf" => z_image::TEXT_ENCODER_Q4.to_vec(),
+        "transformer-q4.gguf" => z_image::TRANSFORMER_Q4.to_vec(),
         "vae.safetensors" => z_image::vae(&z_image::shape()),
         _ => panic!("no fixture weights are called {name}"),
     }
@@ -341,7 +386,9 @@ pub fn onnx() -> Vec<u8> {
 /// It serves parts of them, as real ones do.
 pub fn host() -> Recording {
     let files = manifests().into_iter().flat_map(|manifest| manifest.files);
-    serving(files.map(|file| (file.source, bytes(&file.name))))
+    // Builds of a Model share files.
+    let files: BTreeMap<_, _> = files.map(|file| (file.source, bytes(&file.name))).collect();
+    serving(files)
 }
 
 /// A host that serves each of `files`, by URL, and parts of them.

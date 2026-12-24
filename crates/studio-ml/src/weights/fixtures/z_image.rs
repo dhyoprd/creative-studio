@@ -1,6 +1,10 @@
 //! Z-Image-Turbo in the layout of its publisher's files, name by name, with
 //! noise for numbers and as few of them as it can do with. The tokenizer
 //! works as the publisher's does, but knows hardly any words.
+//!
+//! The same numbers are here quantized too, in GGUF files that ggml itself
+//! made of them: `reference/z_image_gguf.py`. A block of the smaller type
+//! holds 256 numbers of a row, which is why some sizes are no smaller.
 
 use candle_nn::Activation;
 use candle_transformers::models::z_image::text_encoder::TextEncoderConfig;
@@ -18,12 +22,12 @@ pub(crate) fn shape() -> ZImageShape {
     ZImageShape {
         text: TextEncoderConfig {
             vocab_size: VOCABULARY,
-            hidden_size: 16,
-            intermediate_size: 32,
+            hidden_size: 256,
+            intermediate_size: 256,
             num_hidden_layers: 3,
             num_attention_heads: 2,
             num_key_value_heads: 1,
-            head_dim: 8,
+            head_dim: 32,
             rms_norm_eps: 1e-6,
             rope_theta: 1_000_000.0,
             attention_bias: false,
@@ -37,7 +41,7 @@ pub(crate) fn shape() -> ZImageShape {
             n_refiner_layers: 1,
             n_heads: 3,
             n_kv_heads: 3,
-            cap_feat_dim: 16,
+            cap_feat_dim: 256,
             axes_dims: vec![8, 12, 12],
             ..Config::z_image_turbo()
         },
@@ -50,6 +54,15 @@ pub(crate) fn shape() -> ZImageShape {
         },
     }
 }
+
+pub(super) const TEXT_ENCODER_Q8: &[u8] =
+    include_bytes!("../../../tests/fixtures/z_image/text_encoder-q8.gguf");
+pub(super) const TEXT_ENCODER_Q4: &[u8] =
+    include_bytes!("../../../tests/fixtures/z_image/text_encoder-q4.gguf");
+pub(super) const TRANSFORMER_Q8: &[u8] =
+    include_bytes!("../../../tests/fixtures/z_image/transformer-q8.gguf");
+pub(super) const TRANSFORMER_Q4: &[u8] =
+    include_bytes!("../../../tests/fixtures/z_image/transformer-q4.gguf");
 
 /// The text encoder's file, in bf16 as the publisher's.
 pub(super) fn text_encoder(shape: &ZImageShape) -> Vec<u8> {
@@ -65,6 +78,13 @@ pub(super) fn transformer(shape: &ZImageShape) -> Vec<u8> {
 /// The decoder's half of the VAE's, in bf16 as the publisher's.
 pub(super) fn vae(shape: &ZImageShape) -> Vec<u8> {
     super::network(&decoder_tensors(&shape.vae), &mut Noise(129), number, true)
+}
+
+/// The names in [`vae`].
+#[cfg(test)]
+pub(crate) fn decoder_names() -> impl Iterator<Item = String> {
+    let tensors = decoder_tensors(&shape().vae).into_iter();
+    tensors.map(|(name, _)| name)
 }
 
 /// One number of the tensor `name`: noise, of a size that neither dies away

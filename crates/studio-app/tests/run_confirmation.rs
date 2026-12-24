@@ -154,7 +154,7 @@ impl Bench<'_> {
     /// Node.
     fn depth(&self) -> NodeId {
         let picture = self.root.import(self.project, depth_fixture("image.png"));
-        let depth = self.add("depth_map", [], &[(self.source(picture), "media", "image")]);
+        let depth = self.add("depth_map", [], &[(self.source(picture), "media", "media")]);
         self.output(depth);
         self.pin(depth, DEPTH);
         depth

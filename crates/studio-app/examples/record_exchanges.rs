@@ -16,8 +16,8 @@
 //!     cargo run -p studio-app --example record_exchanges -- --paid
 //! ```
 //!
-//! That also makes the few stills and videos on fal and the sound effect on
-//! ElevenLabs whose exchanges are recorded, for each key that is set, and says
+//! That also makes the few stills, videos and maps on fal and the sound effect
+//! on ElevenLabs whose exchanges are recorded, for each key that is set, and says
 //! what they cost at most before it sends anything.
 //!
 //! An engine like the app's makes the checks, and the shipped adapters
@@ -115,6 +115,9 @@ enum What {
     /// Four seconds of video at 720p that start from [`PICTURE`], which is
     /// uploaded first.
     Animation,
+    /// The depth map of [`FOOTAGE`], a second of video, which is uploaded
+    /// first.
+    Depth,
     /// Half a second of sound.
     Sound,
 }
@@ -125,6 +128,7 @@ impl What {
             What::Still => "fal-ai/z-image/turbo",
             What::Video => "xai/grok-imagine-video/v1.5/lite/text-to-video",
             What::Animation => "fal-ai/veo3.1/lite/image-to-video",
+            What::Depth => "fal-ai/depth-anything-video",
             What::Sound => "elevenlabs/text-to-sound-v3",
         }
     }
@@ -132,7 +136,7 @@ impl What {
     /// Who makes it.
     fn maker(self) -> &'static Maker {
         match self {
-            What::Still | What::Video | What::Animation => &MAKERS[0],
+            What::Still | What::Video | What::Animation | What::Depth => &MAKERS[0],
             What::Sound => &MAKERS[1],
         }
     }
@@ -141,7 +145,7 @@ impl What {
     fn duration(self) -> Rational {
         match self {
             What::Still => Rational::ZERO,
-            What::Video => Rational::whole(1),
+            What::Video | What::Depth => Rational::whole(1),
             What::Animation => Rational::whole(4),
             What::Sound => Rational::new(1, 2).expect("half a second"),
         }
@@ -176,6 +180,9 @@ impl What {
                 rate,
                 seed,
             },
+            What::Depth => JobRequest::DepthEstimation {
+                media: inputs[0].media.clone(),
+            },
             What::Sound => JobRequest::TextToSoundEffect {
                 prompt,
                 duration: Some(duration),
@@ -193,11 +200,13 @@ impl What {
         let made = Extent {
             frame_size: None,
             duration: Some(self.duration()),
+            ..Extent::default()
         };
         match self {
             What::Still | What::Sound => price.amount,
             What::Video => price.estimate(&made, Resolution::new(480)).usd,
             What::Animation => price.estimate(&made, Resolution::new(720)).usd,
+            What::Depth => price.estimate(&made, None).usd,
         }
     }
 }
@@ -237,6 +246,8 @@ enum Cancel {
 
 /// The picture to animate, under this crate's folder. It was drawn for this.
 const PICTURE: &str = "tests/fixtures/lighthouse.png";
+/// The video to map, under this crate's folder: greys that a script made.
+const FOOTAGE: &str = "../studio-media/tests/fixtures/counter-vp9.webm";
 /// Half a second of a plain tone as an MP3, in Base64.
 const TONE: &str = include_str!("../tests/fixtures/tone.mp3.base64");
 /// The size of the stills, along both sides: small, as the recording has the
@@ -272,6 +283,12 @@ const MADE: &[Made] = &[
         what: What::Animation,
         recording: "fal/picture_animated",
         prompt: "A lighthouse at dusk",
+        cancel: Cancel::Late,
+    },
+    Made {
+        what: What::Depth,
+        recording: "fal/video_mapped",
+        prompt: "",
         cancel: Cancel::Late,
     },
     Made {
@@ -459,6 +476,7 @@ fn what_it_costs(maker: &Maker) -> String {
         (What::Still, "stills of 256 by 256"),
         (What::Video, "video of 1 second at 480p"),
         (What::Animation, "video of 4 seconds at 720p from a picture"),
+        (What::Depth, "depth map of 1 second of video"),
         (What::Sound, "sound of half a second"),
     ] {
         if what.maker().provider != maker.provider {
@@ -506,8 +524,10 @@ fn record_made(
     let mut recording = recording.map_err(|error| error.to_string())?;
     // The same news twice is of no use to a test.
     recording.exchanges.dedup();
-    if wanted.what == What::Sound {
-        leave_out_the_sound(&mut recording);
+    match wanted.what {
+        What::Sound => leave_out_the_sound(&mut recording),
+        What::Depth => leave_out_the_copy(&mut recording),
+        What::Still | What::Video | What::Animation => {}
     }
     recording
         .save(folder, wanted.recording)
@@ -525,9 +545,19 @@ fn leave_out_the_sound(recording: &mut Recording) {
     }
 }
 
-/// [`PICTURE`], as a Job is given it.
-fn picture() -> Result<JobInput, String> {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(PICTURE);
+/// Says what the upload in `recording` is instead of what its bytes are, which
+/// another machine's encoder may make differently.
+fn leave_out_the_copy(recording: &mut Recording) {
+    for exchange in &mut recording.exchanges {
+        if let Some(copy @ Body::Bytes(_)) = &mut exchange.request.body {
+            *copy = Body::Encoded("the video, as VP9 in WebM".to_owned());
+        }
+    }
+}
+
+/// `file`, one of this crate's, as a Job is given it.
+fn input(file: &str) -> Result<JobInput, String> {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
     let bytes = std::fs::read(&file).map_err(|error| error.to_string())?;
     let spec = Reader::new(Decoding::Software).probe(&file);
     let media = MediaRef {
@@ -548,7 +578,8 @@ async fn make(
     let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
     let sinks = Arc::new(Sinks::default());
     let inputs = match wanted.what {
-        What::Animation => vec![picture()?],
+        What::Animation => vec![input(PICTURE)?],
+        What::Depth => vec![input(FOOTAGE)?],
         What::Still | What::Video | What::Sound => Vec::new(),
     };
     let request = wanted.what.request(wanted.prompt, &inputs);
@@ -714,7 +745,9 @@ mod tests {
              xai/grok-imagine-video/v1.5/lite/text-to-video, for $0.02 each at most\n\
              making 1 video of 4 seconds at 720p from a picture with \
              fal-ai/veo3.1/lite/image-to-video, for $0.12 each at most\n\
-             that is $0.155 in all on fal"
+             making 1 depth map of 1 second of video with fal-ai/depth-anything-video, for $0.04 \
+             each at most\n\
+             that is $0.195 in all on fal"
         );
         assert_eq!(
             what_it_costs(&MAKERS[1]),

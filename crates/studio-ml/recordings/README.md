@@ -19,15 +19,20 @@ FAL_KEY=... ELEVENLABS_API_KEY=... ELEVENLABS_RESTRICTED_KEY=... \
 Every call of that command is free, and a recording whose variable isn't set
 is left alone.
 
-The stills and videos on fal cost money, so they are recorded only with
+The stills, videos and maps on fal cost money, so they are recorded only with
 `--paid`. It makes the least that shows how it goes, and first says what that
-costs at most: $0.155 in all.
+costs at most: $0.195 in all.
 
 - Three stills of 256 by 256 pixels, $0.005 each.
 - One second of video at 480p from text, $0.02.
 - Four seconds of video at 720p from a picture, $0.12. The picture is
   `crates/studio-app/tests/fixtures/lighthouse.png`, which was drawn for this.
   It is uploaded to fal, where anyone with the link can open it for 24 hours.
+- The depth map of one second of video, $0.04. The video is
+  `crates/studio-media/tests/fixtures/counter-vp9.webm`, plain greys that
+  `make.sh` beside it makes. A copy of it is uploaded in the same way. The
+  recording says so in place of its bytes (`encoded`), as another machine's
+  encoder may make other ones.
 
 Half a second of sound on ElevenLabs is recorded with the same flag. It costs
 $0.008 at most: that is a whole second on the Starter plan, whose credits are
@@ -48,10 +53,12 @@ be too quick for either. Then the command says so and leaves the recording as
 it is, and the still has been paid for.
 
 `fal/still_others`, `fal/still_failed`, `fal/videos_more`,
-`fal/animations_more` and `elevenlabs/sounds_more` are always put together from
-the documentation: they are more Jobs of the same kinds, and refusals nobody
-should have to provoke. The videos in recordings of that kind are stand-ins of
-one colour and 160 by 90 pixels, whatever size the request asks for.
+`fal/animations_more`, `fal/maps_more` and `elevenlabs/sounds_more` are always
+put together from the documentation: they are more Jobs of the same kinds, and
+refusals nobody should have to provoke. The videos in recordings of that kind
+are stand-ins of one colour and 160 by 90 pixels, whatever size the request asks
+for. The depth maps there are of a made-up slope, with as many Frames as their
+videos.
 
 Every sound here is a plain tone, in a real recording too: ElevenLabs' terms
 don't let anyone share a sound effect by itself.

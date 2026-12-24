@@ -390,6 +390,7 @@ impl From<serde_json::Error> for Unheard {
 
 #[cfg(test)]
 mod tests {
+    use super::super::models::Takes;
     use super::*;
 
     /// Grok, whose base price is a cent, as `prices` has it.
@@ -450,7 +451,7 @@ mod tests {
                 amount: MODELS[0].listed.amount,
                 unit: MODELS[0].listed.unit,
             },
-            picture: None,
+            takes: Takes::Words,
             ..MODELS[0]
         };
         let twice = Base {

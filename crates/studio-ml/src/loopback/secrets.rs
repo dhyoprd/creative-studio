@@ -242,6 +242,7 @@ impl Scrubber {
         match body {
             Body::Json(json) => Body::Json(self.json(json)),
             Body::Text(text) => Body::Text(self.text(&text)),
+            Body::Encoded(what) => Body::Encoded(self.text(&what)),
             // Media, most likely, which can't be changed without breaking it.
             // `find_secrets` still looks into it before it is written.
             Body::Bytes(encoded) => Body::Bytes(encoded),
@@ -327,7 +328,7 @@ pub fn find_secrets(recording: &Recording) -> Vec<String> {
             }
             match body {
                 None => {}
-                Some(Body::Text(text)) => found.text(&place, text),
+                Some(Body::Text(text) | Body::Encoded(text)) => found.text(&place, text),
                 Some(Body::Json(json)) => found.json(&place, json),
                 Some(Body::Bytes(encoded)) => match BASE64.decode(encoded) {
                     // Ids can't be told from the noise of compressed media.

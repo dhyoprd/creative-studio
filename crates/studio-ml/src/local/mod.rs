@@ -10,13 +10,17 @@
 
 mod boxes;
 mod catalog;
+mod decoder;
 mod depth;
 mod depth_anything;
 mod devices;
 mod dwpose;
+mod gguf;
+mod kept_depths;
 mod onnx;
 mod picture;
 mod pictures;
+mod quantized;
 mod queue;
 mod residents;
 mod sface;
@@ -58,7 +62,7 @@ pub(crate) use z_image::noise;
 /// The local Provider's id.
 pub const PROVIDER: &str = "local";
 /// Depth Anything V2-Small as its publisher released it, in 32-bit floats:
-/// `Capability::DepthEstimation` of an image.
+/// `Capability::DepthEstimation` of an image or a video.
 pub const DEPTH_ANYTHING_V2_SMALL: &str = "local/depth-anything-v2-small";
 /// YuNet as OpenCV publishes it, with a free input size:
 /// `Capability::FaceDetection` of an image or a video.
@@ -71,6 +75,12 @@ pub const DWPOSE: &str = "local/dwpose-l";
 /// Z-Image-Turbo in the 16-bit floats it was trained in:
 /// `Capability::TextToImage` on a GPU.
 pub const Z_IMAGE_TURBO_BF16: &str = "local/z-image-turbo-bf16";
+/// The same Model with its numbers quantized to about 8 bits.
+pub const Z_IMAGE_TURBO_Q8_0: &str = "local/z-image-turbo-q8_0";
+/// The same with about 4 bits for most.
+pub const Z_IMAGE_TURBO_Q4_K: &str = "local/z-image-turbo-q4_k";
+/// The builds of that Model, the largest first.
+pub const Z_IMAGE_TURBO: [&str; 3] = [Z_IMAGE_TURBO_BF16, Z_IMAGE_TURBO_Q8_0, Z_IMAGE_TURBO_Q4_K];
 
 /// How long a poll waits for a Job to finish before it says how far it is.
 const POLL: Duration = Duration::from_millis(50);

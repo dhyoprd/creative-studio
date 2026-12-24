@@ -133,7 +133,7 @@ pub use tensor::{DType, Device, HostStager, StageError, SyncToken, TensorHandle}
 pub use time::{Rational, TimeRange};
 pub use timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind};
 pub use weights::{
-    ConsentGap, ConvertedFrom, EndpointWeights, Licence, ModelState, ModelStatus, WeightError,
-    WeightFailure, WeightFile, WeightFormat, WeightHash, WeightManifest, WeightProgress,
-    WeightStore, WeightWatch, size_in_words,
+    ConsentGap, ConvertedFrom, EndpointWeights, Licence, ModelState, ModelStatus, OriginalFile,
+    WeightError, WeightFailure, WeightFile, WeightFormat, WeightHash, WeightManifest,
+    WeightProgress, WeightStore, WeightWatch, size_in_words,
 };

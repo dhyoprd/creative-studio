@@ -95,6 +95,19 @@ impl Devices {
         })
     }
 
+    /// Only a CPU, on which the parts of a Model and the work on them may take
+    /// `room` bytes, for tests of what becomes of a Job that doesn't fit.
+    /// Routing isn't told, as it isn't of a GPU that others fill up.
+    #[cfg(feature = "test-provider")]
+    pub fn cpu_with_room(room: u64) -> Devices {
+        let mut cpu = Compute::new(DeviceTier::Cpu, None, Device::Cpu);
+        cpu.residents = Residents::new(Some(room));
+        Devices {
+            computes: vec![Arc::new(cpu)],
+            ..Devices::cpu_only()
+        }
+    }
+
     /// What Routing goes by.
     pub fn machine(&self) -> Machine {
         let computes = self.computes.iter().map(|compute| compute.has);

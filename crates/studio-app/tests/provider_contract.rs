@@ -15,6 +15,7 @@ use common::jobs::{
     Workspace, decode, failure, finish, made, media, outputs, run, submit_and_finish,
 };
 use common::local::{Local, depth_fixture, ml_fixture, rembrandts_landmarks};
+use common::secrecy::KEY;
 use studio_core::{
     BlobHash, CancelOutcome, EditRate, EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind,
     Format, JobHandle, JobId, JobOutput, JobPhase, JobRequest, JobStatus, MediaReader, MediaRef,
@@ -162,8 +163,8 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
             assert!(duration.is_none_or(|asked| made.unwrap() >= asked));
             return;
         }
-        JobRequest::DepthEstimation { .. }
-        | JobRequest::FaceDetection { .. }
+        JobRequest::DepthEstimation { media } => return is_the_map_of(&media.spec, made),
+        JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }
         | JobRequest::PoseEstimation { .. } => panic!("no vendor does this yet: {request:?}"),
     };
@@ -185,10 +186,7 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
 fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
     let (frame_size, time) = match request {
         JobRequest::TextToImage { frame_size, .. } => (*frame_size, None),
-        JobRequest::DepthEstimation { media } => {
-            let (width, height) = media.spec.size().expect("a picture");
-            (Format::new(width, height).unwrap(), None)
-        }
+        JobRequest::DepthEstimation { media } => return is_the_map_of(&media.spec, made),
         JobRequest::TextToVideo {
             duration,
             frame_size,
@@ -219,6 +217,21 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
             assert!(video.duration >= *duration, "{video:?}");
         }
         _ => panic!("{request:?} made {made:?}"),
+    }
+}
+
+/// Whether `made` is as large as `source`, and a video with as many Frames
+/// over the same time if that is one.
+fn is_the_map_of(source: &MediaSpec, made: &MediaSpec) {
+    assert_eq!(made.size(), source.size());
+    match (source, made) {
+        (MediaSpec::Image(_), MediaSpec::Image(_)) => {}
+        (MediaSpec::Video(source), MediaSpec::Video(made)) => {
+            assert_eq!(made.frames, source.frames);
+            assert_eq!(made.frame_rate, source.frame_rate);
+            assert_eq!(made.duration, source.duration);
+        }
+        _ => panic!("the map of {source:?} is {made:?}"),
     }
 }
 
@@ -722,6 +735,35 @@ fn fal_animating() -> Subject {
     subject
 }
 
+/// fal by its Endpoint for the depth maps of videos. Its Jobs differ in
+/// nothing but the video.
+fn fal_mapping() -> Subject {
+    let mapping = fal::mapping();
+    let provider = fal::fal_from(&mapping.config, Some(KEY));
+    let depth = |at: usize| fal::depth_of(&mapping.videos[at]);
+    let kinds = [
+        Some(FailureKind::Overloaded),
+        Some(FailureKind::RefusedContent),
+        None,
+        Some(FailureKind::Expired),
+    ];
+    let failing = kinds.into_iter().enumerate();
+    let failing = failing.map(|(at, kind)| (depth(at + 3), kind)).collect();
+    let (request, others, cancelled) = (depth(0), vec![depth(1)], depth(2));
+    Subject {
+        fresh: fal::fal_from(&mapping.config, Some(KEY)),
+        endpoint: common::local::endpoint(&*provider, fal::DEPTH_ENDPOINT),
+        provider,
+        request,
+        cancelled,
+        others,
+        files: mapping.videos,
+        failing,
+        kept: Some(mapping.dir),
+        hosts: Some(mapping.hosts),
+    }
+}
+
 /// ElevenLabs by its Endpoint for sound effects, which answers a request with
 /// the sound itself.
 fn elevenlabs_sounds() -> Subject {
@@ -769,27 +811,34 @@ fn animating(forgetful: bool) -> Subject {
     subject
 }
 
-/// The local Provider by its Endpoint for the depth of an image, on fixture
-/// weights that were downloaded and checked as real ones are.
-fn mapping_depth() -> Subject {
+/// The local Provider by its Endpoint for depth, on fixture weights that were
+/// downloaded and checked as real ones are. It maps `file`, and `other`.
+fn mapping_depth(file: PathBuf, other: PathBuf) -> Subject {
     let local = Local::with_depth();
     let provider = local.provider();
     let id = fixtures::DEPTH;
     let depth = |file: &Path| JobRequest::DepthEstimation { media: media(file) };
-    let (image, other) = (depth_fixture("image.png"), fixture("quadrants.jpg"));
-    let video = fixture("counter-vp9.webm");
+    let sound = fixture("tone.wav");
     Subject {
         fresh: local.provider(),
         endpoint: common::local::endpoint(&*provider, id),
         provider,
-        request: depth(&image),
-        cancelled: depth(&image),
+        request: depth(&file),
+        cancelled: depth(&file),
         others: vec![depth(&other)],
-        failing: vec![(depth(&video), Some(FailureKind::InvalidRequest))],
-        files: vec![image, other, video],
+        failing: vec![(depth(&sound), Some(FailureKind::InvalidRequest))],
+        files: vec![file, other, sound],
         hosts: None,
         kept: Some(local.dir),
     }
+}
+
+fn mapping_an_image() -> Subject {
+    mapping_depth(depth_fixture("image.png"), fixture("quadrants.jpg"))
+}
+
+fn mapping_a_video() -> Subject {
+    mapping_depth(fixture("counter-vp9.webm"), fixture("counter-h264.mp4"))
 }
 
 /// The local Provider by its Endpoint for the faces in an image or a video, on
@@ -875,14 +924,15 @@ fn estimating_poses() -> Subject {
     }
 }
 
-/// The local Provider by its Endpoint for pictures, on fixture weights too.
-fn making_pictures() -> Subject {
-    let local = Local::with(&fixtures::z_image_manifest());
+/// The local Provider by its Endpoint for pictures with the build `id`, on
+/// fixture weights too.
+fn making_pictures(id: &str) -> Subject {
+    let local = Local::with(&common::local::picture_manifest(id));
     let provider = local.provider();
     let picture = text_to_image("A lighthouse at dusk", 7);
     Subject {
         fresh: local.provider(),
-        endpoint: common::local::endpoint(&*provider, fixtures::Z_IMAGE),
+        endpoint: common::local::endpoint(&*provider, id),
         provider,
         request: picture.clone(),
         cancelled: picture,
@@ -916,9 +966,22 @@ contract_suite!(
 contract_suite!(the_test_provider_animating, animating(false));
 input_suite!(the_test_provider_given_an_image, animating(false));
 input_suite!(the_forgetful_test_provider_given_an_image, animating(true));
-contract_suite!(the_local_provider_mapping_depth, mapping_depth());
-input_suite!(the_local_provider_given_an_image, mapping_depth());
-contract_suite!(the_local_provider_making_pictures, making_pictures());
+contract_suite!(the_local_provider_mapping_an_image, mapping_an_image());
+input_suite!(the_local_provider_given_an_image, mapping_an_image());
+contract_suite!(the_local_provider_mapping_a_video, mapping_a_video());
+input_suite!(the_local_provider_given_a_video, mapping_a_video());
+contract_suite!(
+    the_local_provider_making_pictures,
+    making_pictures(fixtures::Z_IMAGE)
+);
+contract_suite!(
+    the_local_provider_making_pictures_in_8_bits,
+    making_pictures(fixtures::Z_IMAGE_Q8)
+);
+contract_suite!(
+    the_local_provider_making_pictures_in_4_bits,
+    making_pictures(fixtures::Z_IMAGE_Q4)
+);
 contract_suite!(the_local_provider_detecting_faces, detecting_faces());
 input_suite!(
     the_local_provider_given_a_photo_to_find_faces_in,
@@ -935,4 +998,6 @@ contract_suite!(fal_making_stills, fal_stills());
 contract_suite!(fal_making_videos, fal_filming());
 contract_suite!(fal_animating_a_picture, fal_animating());
 input_suite!(fal_given_a_picture, fal_animating());
+contract_suite!(fal_mapping_a_video, fal_mapping());
+input_suite!(fal_given_a_video, fal_mapping());
 contract_suite!(elevenlabs_making_sounds, elevenlabs_sounds());

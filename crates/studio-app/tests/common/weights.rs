@@ -97,7 +97,7 @@ pub fn depth_shot(root: &TestRoot) -> ((ProjectId, ShotId), PathBuf) {
             project,
             shot,
             from: PortRef::new(image, "media"),
-            to: PortRef::new(depth, "image"),
+            to: PortRef::new(depth, "media"),
         },
         Command::SetOutputNode {
             project,

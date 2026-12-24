@@ -17,6 +17,7 @@ use crate::preview::{FrameStreamId, PreviewSink};
 use crate::providers::{ProviderFuture, ProviderId, ProviderRegistry};
 use crate::run::Workers;
 use crate::secrets::{KeyCheck, KeyChecker, KeySource, ProviderKey, SecretError, SecretStore};
+use crate::time::Rational;
 use crate::weights::ConsentGap;
 use crate::weights::{ModelStatus, WeightError, WeightManifest, WeightStore, WeightWatch};
 
@@ -125,6 +126,15 @@ impl MediaWriter for NoMedia {
         Err(MediaError::InvalidRequest {
             reason: "this engine was built without a media writer".to_owned(),
         })
+    }
+
+    fn create_timed(
+        &self,
+        file: &Path,
+        encoding: &VideoEncoding,
+        _: Rational,
+    ) -> Result<Box<dyn MediaSink>, MediaError> {
+        self.create(file, encoding)
     }
 
     fn write_still(&self, _: &Path, _: &Frame) -> Result<(), MediaError> {

@@ -79,6 +79,10 @@ pub enum Body {
     Text(String),
     /// Anything else, in Base64.
     Bytes(String),
+    /// Media that this machine's encoder made to be sent, which another one's
+    /// may make a little differently. These are words for what it is, and any
+    /// bytes match them.
+    Encoded(String),
 }
 
 impl Body {
@@ -103,6 +107,7 @@ impl Body {
             Body::Bytes(encoded) => BASE64
                 .decode(encoded)
                 .expect("a recording's bytes are Base64"),
+            Body::Encoded(what) => panic!("the recording doesn't hold {what}"),
         }
     }
 }
@@ -144,7 +149,10 @@ impl Asked {
                 .headers
                 .iter()
                 .all(|(name, value)| received.header(name) == Some(value))
-            && self.body == Body::of(&received.body)
+            && match &self.body {
+                Some(Body::Encoded(_)) => !received.body.is_empty(),
+                body => *body == Body::of(&received.body),
+            }
     }
 }
 

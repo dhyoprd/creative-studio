@@ -30,8 +30,8 @@ pub const TEXT_TO_IMAGE: &str = "text_to_image";
 pub const IMAGE_TO_VIDEO: &str = "image_to_video";
 
 /// A generic Job Node for `Capability::DepthEstimation`: the depth Control
-/// Map of its `image` input on its `depth` output, brighter where it is
-/// nearer.
+/// Map of the image or video on its `media` input, on its `depth` output. It
+/// is one of the same kind, brighter where things are nearer.
 pub const DEPTH_MAP: &str = "depth_map";
 
 /// A generic Job Node for `Capability::PoseEstimation`: the Pose Track of the
@@ -151,8 +151,9 @@ fn depth_map() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
         id: NodeTypeId::new(DEPTH_MAP),
         version: NodeVersion::Native(1),
-        inputs: vec![PortDecl::new("image", PortType::Image)],
-        outputs: vec![PortDecl::new("depth", PortType::Image)],
+        inputs: vec![PortDecl::new("media", PortType::Frames)],
+        // Compile types it as the image or the video its input is.
+        outputs: vec![PortDecl::new("depth", PortType::Frames)],
         params: BTreeMap::new(),
         cost: CostClass::Expensive,
         capability: Some(Capability::DepthEstimation),
@@ -277,7 +278,7 @@ fn text_to_image_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReques
 fn image_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
     let node = Generation { ctx, inputs };
     Ok(JobRequest::ImageToVideo {
-        first_image: node.image("first_image")?,
+        first_image: node.media("first_image", &[MediaKind::Image])?,
         prompt: node.prompt()?,
         duration: node.duration()?,
         frame_size: node.frame_size()?,
@@ -287,20 +288,19 @@ fn image_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReque
     })
 }
 
-/// The Depth map Node's Job: its image, by reference.
+/// The Depth map Node's Job: its image or video, by reference.
 fn depth_map_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
     let node = Generation { ctx, inputs };
     Ok(JobRequest::DepthEstimation {
-        media: node.image("image")?,
+        media: node.media("media", &[MediaKind::Image, MediaKind::Video])?,
     })
 }
 
 /// The Pose Node's Job: its image or video, by reference.
-fn pose_request(_: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
-    let media = inputs.get("media").and_then(Value::as_media);
-    let media = media.ok_or_else(|| ExecError::failed("the Pose Node has no media"))?;
+fn pose_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
+    let node = Generation { ctx, inputs };
     Ok(JobRequest::PoseEstimation {
-        media: media.clone(),
+        media: node.media("media", &[MediaKind::Image, MediaKind::Video])?,
     })
 }
 
@@ -318,13 +318,17 @@ impl Generation<'_> {
             .ok_or_else(|| self.missing("prompt text"))
     }
 
-    /// The still on the input `port`.
-    fn image(&self, port: &str) -> Result<MediaRef, ExecError> {
+    /// The media on the input `port`, of one of these `kinds`.
+    fn media(&self, port: &str, kinds: &[MediaKind]) -> Result<MediaRef, ExecError> {
         let media = self.inputs.get(port).and_then(Value::as_media);
-        media
-            .filter(|media| media.kind() == MediaKind::Image)
-            .cloned()
-            .ok_or_else(|| self.missing(&format!("image on its {port} input")))
+        let of_a_kind = media.filter(|media| kinds.contains(&media.kind()));
+        of_a_kind.cloned().ok_or_else(|| {
+            let kinds = match kinds {
+                [MediaKind::Image] => "image",
+                _ => "image or video",
+            };
+            self.missing(&format!("{kinds} on its {port} input"))
+        })
     }
 
     fn duration(&self) -> Result<Rational, ExecError> {

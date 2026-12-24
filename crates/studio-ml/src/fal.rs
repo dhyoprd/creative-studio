@@ -1,6 +1,6 @@
 //! fal, a cloud Provider (ADR-0004). [`queue`] speaks its queue API,
 //! [`models`] has what it offers, and [`storage`] gets the user's media
-//! there.
+//! there. What is special to depth maps is in [`depth`].
 //!
 //! What a Job has made is fal's to keep, so this holds nothing about any Job:
 //! every poll and cancel goes by the handle alone, in this engine or the next.
@@ -8,6 +8,7 @@
 //! without.
 
 mod client;
+mod depth;
 mod links;
 mod models;
 mod queue;
@@ -33,9 +34,11 @@ use crate::fetch::{FetchError, fetch};
 use crate::http::{Http, KeyHeader, Refusal};
 use crate::key_check::{KeyQuestion, read_key};
 use client::Client;
+use depth::{NoMap, Source};
 use links::{Links, MediaId};
+use models::Takes;
 use queue::{Ended, Outcome, Queue, Queued, Standing};
-use storage::Storage;
+use storage::{Storage, Upload};
 pub(crate) use terms::Terms;
 
 /// How fal takes a key.
@@ -139,27 +142,40 @@ impl Fal {
         })?;
         let mut input = (model.input)(request)?;
         let client = self.client(Some(&*workspace.phases)).await?;
+        let mut source = None;
         for media in request.inputs() {
-            let (Some(picture), Some(given)) = (
-                &model.picture,
-                workspace.inputs.iter().find(|given| given.media == *media),
-            ) else {
-                return Err(ProviderError::Unsupported {
-                    reason: "it can't be given this picture".to_owned(),
-                });
+            let given = workspace.inputs.iter().find(|given| given.media == *media);
+            let given = given.ok_or_else(|| ProviderError::Unsupported {
+                reason: "it wasn't given the media to work from".to_owned(),
+            })?;
+            let (field, link) = match model.takes {
+                Takes::Words => {
+                    return Err(ProviderError::Unsupported {
+                        reason: "it takes no media".to_owned(),
+                    });
+                }
+                Takes::Picture { field, largest } => {
+                    let picture = Upload::picture(given, largest.unwrap_or(u64::MAX)).await?;
+                    let picture = std::future::ready(Ok(picture));
+                    let link = self.storage.link(&client, media, picture, workspace);
+                    (field, unless_cancelled(workspace, link).await?)
+                }
+                Takes::VideoToMap { field, frames } => {
+                    let video = Source::of(given, frames, workspace);
+                    let video = unless_cancelled(workspace, video).await?;
+                    let copy = video.copy(given, workspace);
+                    let link = self.storage.link(&client, media, copy, workspace);
+                    let link = unless_cancelled(workspace, link).await?;
+                    source = Some(video);
+                    (field, link)
+                }
             };
-            let link = self.storage.link(
-                &client,
-                given,
-                picture.largest.unwrap_or(u64::MAX),
-                workspace,
-            );
-            input[picture.field] = unless_cancelled(workspace, link).await?.into();
+            input[field] = link.into();
         }
         if workspace.cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
-        Queue(client).submit(&id.0, &input).await
+        Queue(client).submit(&id.0, &input, source).await
     }
 
     async fn poll_job(
@@ -212,9 +228,27 @@ impl Fal {
         };
         workspace.phases.enter(JobPhase::Saving);
         let file = workspace.dir.join(&handle.id.0);
+        let map = workspace.dir.join(format!("{}.mkv", handle.id));
+        if queued.source.is_some() && tokio::fs::try_exists(&map).await.unwrap_or(false) {
+            return Ok(JobStatus::Succeeded {
+                outputs: vec![JobOutput::File(map)],
+            });
+        }
         let words = |error: &FetchError| format!("the output can't be fetched: {error}");
         match fetch(&self.http, &url, &file, output.largest).await {
             Ok(()) => {
+                if let Some(source) = &queued.source {
+                    let mapped = source.map(&file, &map, workspace).await;
+                    // It is only in the way now.
+                    let _ = tokio::fs::remove_file(&file).await;
+                    return match mapped {
+                        Ok(()) => Ok(JobStatus::Succeeded {
+                            outputs: vec![JobOutput::File(map)],
+                        }),
+                        Err(NoMap::Wrong(failure)) => Ok(JobStatus::Failed(failure)),
+                        Err(NoMap::Unwritten(failure)) => Err(ProviderError::Failed(failure)),
+                    };
+                }
                 if let (true, Some(made)) = (output.is_picture, queued.submitted_at)
                     && let Some(content) = hash(&file).await
                 {
