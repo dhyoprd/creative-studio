@@ -234,11 +234,11 @@ impl InspectorPanel {
         ui.separator();
         self.output(ui, node, out);
         if declared.capability.is_some() {
-            ui.separator();
-            routing::show(ui, project, node, shown.compiled, choices, out);
             if ui.button("Re-roll").clicked() {
                 out.edits.push(Edit::Reroll(node.id));
             }
+            ui.separator();
+            routing::show(ui, project, node, shown.compiled, choices, out);
         }
     }
 
@@ -294,7 +294,7 @@ impl InspectorPanel {
             }
             ParamValue::Resolution(current) => {
                 let picked = routing::resolution_menu(ui, node.id, name, &label, *current, choices);
-                change = picked.map(Some);
+                change = picked.map(Some).or(change);
             }
             ParamValue::Text(text) => {
                 let id = ui.make_persistent_id(("param", node.id, name));

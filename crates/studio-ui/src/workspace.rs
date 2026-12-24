@@ -457,7 +457,7 @@ impl Workspace {
             EngineEvent::ModelUpdated { status } => {
                 let now = matches!(status.state, ModelState::Downloaded);
                 let endpoint = status.manifest.endpoint.clone();
-                self.downloaded.insert(endpoint, now).unwrap_or(false) != now
+                self.downloaded.insert(endpoint, now) != Some(now)
             }
         };
         if changed && let Some(open) = &mut self.open {
@@ -681,6 +681,15 @@ impl Workspace {
             if matches!(error, Error::RunNotRunning { .. }) {
                 return;
             }
+        } else if let Command::ListNodeEndpoints { .. } = request.command
+            && matches!(
+                error,
+                Error::ShotNotFound { .. } | Error::NodeNotFound { .. }
+            )
+        {
+            // The Node was deleted before the question arrived, which the
+            // user never asked and needs no telling of.
+            return;
         } else if let Command::StartPlayback {
             project, source, ..
         } = &request.command

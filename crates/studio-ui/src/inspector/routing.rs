@@ -7,8 +7,7 @@ use std::collections::BTreeSet;
 use egui::{RichText, Role, Ui, WidgetInfo};
 use studio_core::{
     CompileWarning, DagNode, EndpointChoice, EndpointDescriptor, ModelChoice, ModelId, Node,
-    NodeId, NodePin, ParamValue, Project, Rejection, RejectionReason, Resolution, ResolutionChoice,
-    ShotId,
+    NodeId, NodePin, ParamValue, Project, RejectionReason, Resolution, ResolutionChoice, ShotId,
 };
 
 use super::{Edit, Outcome};
@@ -36,22 +35,14 @@ impl Choices {
     }
 
     /// The Endpoints Routing doesn't choose from without a pin, by what rules
-    /// them out: each set of reasons once, with all the Endpoints it is true
+    /// them out: each set of rules once, with all the Endpoints it is true
     /// of, in the order of the first of them.
     fn ruled_out(&self) -> Vec<RuledOut<'_>> {
         let mut groups: Vec<RuledOut<'_>> = Vec::new();
-        for choice in &self.endpoints {
-            let reasons: Vec<&RejectionReason> = rules(choice).collect();
-            if reasons.is_empty() {
-                continue;
-            }
-            match groups.iter_mut().find(|group| group.reasons == reasons) {
-                Some(group) => group.endpoints.push(&choice.endpoint),
-                None => groups.push(RuledOut {
-                    reasons,
-                    yields: choice.ruled_out.is_empty(),
-                    endpoints: vec![&choice.endpoint],
-                }),
+        for choice in self.endpoints.iter().filter(|c| rules(c).next().is_some()) {
+            match groups.iter_mut().find(|group| group.is_of(choice)) {
+                Some(group) => group.0.push(choice),
+                None => groups.push(RuledOut(vec![choice])),
             }
         }
         groups
@@ -64,13 +55,43 @@ fn rules(choice: &EndpointChoice) -> impl Iterator<Item = &RejectionReason> {
     choice.ruled_out.iter().chain(&choice.against)
 }
 
-/// Endpoints ruled out for the same reasons.
+/// Endpoints ruled out by the same rules, one at least.
 #[derive(Debug, PartialEq)]
-struct RuledOut<'a> {
-    reasons: Vec<&'a RejectionReason>,
-    /// A pin wins over them all.
-    yields: bool,
-    endpoints: Vec<&'a EndpointDescriptor>,
+struct RuledOut<'a>(Vec<&'a EndpointChoice>);
+
+impl RuledOut<'_> {
+    /// Whether the same rules rule out `choice`. Each Endpoint has a price of
+    /// its own, so what matters of the cap is that it is passed.
+    fn is_of(&self, choice: &EndpointChoice) -> bool {
+        let same = |(a, b): (&RejectionReason, &RejectionReason)| match (a, b) {
+            (
+                RejectionReason::OverJobCap { cap: a, .. },
+                RejectionReason::OverJobCap { cap: b, .. },
+            ) => a == b,
+            (a, b) => a == b,
+        };
+        rules(self.0[0]).count() == rules(choice).count()
+            && rules(self.0[0]).zip(rules(choice)).all(same)
+    }
+
+    /// Each rule, in the engine's words, or if those would name the price of
+    /// one Endpoint out of several, in words that are true of all.
+    fn reasons(&self) -> Vec<String> {
+        let several = self.0.len() > 1;
+        rules(self.0[0])
+            .map(|reason| match reason {
+                RejectionReason::OverJobCap { cap, .. } if several => {
+                    format!("Their Jobs would cost more than the cap of ${cap}.")
+                }
+                reason => sentence(&reason.to_string()),
+            })
+            .collect()
+    }
+
+    /// Whether a pin to any of them works.
+    fn yields_to_a_pin(&self) -> bool {
+        self.0[0].ruled_out.is_empty()
+    }
 }
 
 /// Draws all of it for `node`, which asks for a Capability.
@@ -88,6 +109,7 @@ pub(super) fn show(
             out.project_settings = true;
         }
     });
+    pin(ui, node, choices, out);
     let errors = compiled.map_or(Vec::new(), |compiled| compiled.errors_of(node.id));
     if let Some((compiled, routed)) = compiled.and_then(|c| Some((c, c.node(node.id)?))) {
         chosen(ui, project, node, compiled, routed, choices);
@@ -96,21 +118,19 @@ pub(super) fn show(
         ui.weak("No Endpoint is chosen until the graph compiles.");
     }
     for error in &errors {
-        ui.colored_label(ERROR, error.in_short());
+        ui.colored_label(ERROR, sentence(&error.in_short()));
     }
+    other_models(ui, node, out);
+    // Last, as it may be long.
     match choices {
         Some(choices) => ruled_out(ui, node.id, choices, !errors.is_empty()),
         // The engine has yet to say more than compile did.
         None => {
-            for Rejection { endpoint, reason } in errors.iter().flat_map(|e| e.rejected()) {
-                ui.label(format!("{endpoint}: {reason}"));
+            for rejection in errors.iter().flat_map(|error| error.rejected()) {
+                ui.label(rejection.to_string());
             }
         }
     }
-
-    ui.add_space(4.0);
-    pin(ui, node, choices, out);
-    other_models(ui, node, out);
 }
 
 /// The Endpoint the Node's Job goes to now, what that costs, why it is this
@@ -127,8 +147,9 @@ fn chosen(
         return;
     };
     let (id, model, provider) = (&endpoint.id, &endpoint.model.0, &endpoint.provider.0);
-    ui.label(format!("Goes to {id}"));
-    ui.label(format!("Model {model}, {provider}, {}", place(endpoint)));
+    ui.label(RichText::new(format!("Goes to {id}")).strong());
+    let place = place(endpoint);
+    ui.label(format!("Model {model}, by {provider}, {place}"));
     let cost = match (compiled.new_cost_of(node.id), routed.cost) {
         (Some(NewCost::Cached), Some(cost)) => format!(
             "Cached: a Run costs nothing new. Made again it costs {}.",
@@ -138,7 +159,7 @@ fn chosen(
             "Being made: a Run joins the Job under way, which costs {}.",
             estimated(cost)
         ),
-        (_, Some(cost)) => format!("New cost {}", estimated(cost)),
+        (_, Some(cost)) => format!("Its Job costs {}", estimated(cost)),
         (_, None) => String::new(),
     };
     ui.label(cost);
@@ -189,7 +210,7 @@ fn place(endpoint: &EndpointDescriptor) -> &'static str {
 fn ruled_out(ui: &mut Ui, node: NodeId, choices: &Choices, failed: bool) {
     const FEW: usize = 3;
     let groups = choices.ruled_out();
-    let count: usize = groups.iter().map(|group| group.endpoints.len()).sum();
+    let count: usize = groups.iter().map(|group| group.0.len()).sum();
     if count == 0 {
         return;
     }
@@ -199,16 +220,19 @@ fn ruled_out(ui: &mut Ui, node: NodeId, choices: &Choices, failed: bool) {
         .default_open(failed || count <= FEW)
         .show(ui, |ui| {
             for group in groups {
-                for reason in &group.reasons {
-                    ui.label(sentence(&reason.to_string()));
+                for reason in group.reasons() {
+                    ui.label(reason);
                 }
-                if group.yields {
+                if group.yields_to_a_pin() {
                     ui.weak("A pin wins over this.");
                 }
-                for endpoint in group.endpoints {
+                for choice in &group.0 {
                     ui.horizontal_wrapped(|ui| {
                         ui.label("•");
-                        ui.label(&endpoint.id.0);
+                        ui.label(&choice.endpoint.id.0);
+                        if let Some(cost) = choice.cost {
+                            ui.weak(estimated(cost));
+                        }
                     });
                 }
                 ui.add_space(4.0);
@@ -306,6 +330,9 @@ fn pins(ui: &mut Ui, node: &Node, choices: &Choices, out: &mut Outcome) {
                 node: node.id,
                 endpoint: Some(endpoint.id.clone()),
             });
+        }
+        if can && choice.against.is_empty() {
+            continue;
         }
         note(ui, |ui| {
             for reason in &choice.ruled_out {
@@ -410,4 +437,60 @@ fn resolutions(endpoints: &[EndpointChoice]) -> BTreeSet<Resolution> {
         .flat_map(|limits| limits.resolutions.iter().copied())
         .chain(usual.filter_map(Resolution::new))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use studio_core::{Capability, Estimate, Reach, Usd};
+
+    fn choice(id: &str, against: Vec<RejectionReason>) -> EndpointChoice {
+        let t2v = &[Capability::TextToVideo];
+        EndpointChoice {
+            endpoint: EndpointDescriptor::new(id, "cloud", "film", "1", t2v),
+            cost: None,
+            against,
+            ruled_out: Vec::new(),
+        }
+    }
+
+    fn over(cents: u64) -> RejectionReason {
+        RejectionReason::OverJobCap {
+            estimate: Estimate::exactly(Usd::from_cents(cents)),
+            cap: Usd::from_cents(50),
+        }
+    }
+
+    #[test]
+    fn endpoints_ruled_out_by_the_same_rules_are_told_together() {
+        let reach = Reach::LocalOnly;
+        let far = || RejectionReason::OutOfReach { reach };
+        let choices = Choices {
+            shot: ShotId(1),
+            node: NodeId(1),
+            endpoints: vec![
+                choice("a", vec![over(60)]),
+                choice("b", vec![far(), over(70)]),
+                choice("c", Vec::new()),
+                choice("d", vec![over(80)]),
+            ],
+            models: Vec::new(),
+        };
+
+        let groups = choices.ruled_out();
+
+        let ids = |group: &RuledOut<'_>| -> Vec<_> {
+            let ids = group.0.iter().map(|choice| choice.endpoint.id.0.clone());
+            ids.collect()
+        };
+        assert_eq!(
+            groups.iter().map(ids).collect::<Vec<_>>(),
+            [vec!["a", "d"], vec!["b"]]
+        );
+        let both = "Their Jobs would cost more than the cap of $0.50.";
+        assert_eq!(groups[0].reasons(), [both]);
+        let alone = [far(), over(70)].map(|reason| sentence(&reason.to_string()));
+        assert_eq!(groups[1].reasons(), alone, "the engine's words");
+        assert_eq!(choices.eligible(), 1);
+    }
 }

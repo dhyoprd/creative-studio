@@ -162,7 +162,8 @@ impl NodeGraphPanel {
         };
         let compiled = compiled.and_then(|compiled| compiled.of(shot.id));
         let run = runs.of(shot.id);
-        ui.horizontal(|ui| {
+        // It wraps: the costs come last, and are not to be cut off.
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("Shot “{}”", shot.name)).strong());
             add_node_menu(ui, types, &mut out);
             run_controls(ui, runs, shot.id, selection.node(), &mut out);
@@ -202,10 +203,10 @@ impl NodeGraphPanel {
 /// The colour of what compile says is wrong.
 pub(crate) const ERROR: Color32 = Color32::from_rgb(0xE5, 0x6B, 0x6B);
 
-/// A warning of compile, in its words. The sign says it is one, not only the
-/// colour.
+/// A warning of compile, in its words. Its first word says that it is one,
+/// not only the colour.
 pub(crate) fn warning(ui: &mut Ui, warning: &CompileWarning) -> egui::Response {
-    ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {warning}"))
+    ui.colored_label(ui.visuals().warn_fg_color, format!("Warning: {warning}"))
 }
 
 /// The buttons that Run the Shot, Run only the selected Node and cancel, and
