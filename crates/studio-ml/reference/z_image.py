@@ -2,6 +2,7 @@
 
     python -I z_image.py make   <weights> <tokenizer_config.json> <folder>
     python -I z_image.py tokens <tokenizer.json> <tokenizer_config.json>
+    python -I z_image.py real   <models> <tokenizer_config.json> <folder> <build> <prompt>
 
 `make` runs the pipeline on the noise of the tests, which the folder <weights>
 holds, and writes what goes in and out of each part to <folder> as
@@ -9,17 +10,26 @@ holds, and writes what goes in and out of each part to <folder> as
 the numbers that the quantized weights in <folder> stand for, whose names have
 the build's. `tokens` prints
 the numbers some prompts are read as. <tokenizer_config.json> is the
-publisher's and has the template of a prompt. See README.md.
+publisher's and has the template of a prompt.
+
+`real` runs the pipeline with the numbers that a quantized build's real weights
+stand for, on the GPU of a Mac in 32 bits, and says how far our picture is from
+it. <models> is the folder our weight store keeps them in, and <folder> has our
+`picture.png` and the `noise.safetensors` it was made of. See README.md.
 """
 
+import functools
 import json
 import sys
 from pathlib import Path
 
 import gguf
+import numpy
 import torch
+from accelerate import init_empty_weights
 from diffusers import AutoencoderKL, FlowMatchEulerDiscreteScheduler, ZImagePipeline, ZImageTransformer2DModel
 from PIL import Image
+from safetensors.torch import load as load_bytes
 from safetensors.torch import load_file, save_file
 from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3Model
 
@@ -64,10 +74,10 @@ def loaded(model, weights, but=()):
     return model.eval()
 
 
-def dequantized(file, names):
+def dequantized(file, names, only=lambda name: True):
     """The numbers of a GGUF file, by the names in `names`."""
     tensors = {}
-    for tensor in gguf.GGUFReader(file).tensors:
+    for tensor in filter(lambda tensor: only(tensor.name), file_tensors(file)):
         numbers = torch.from_numpy(gguf.quants.dequantize(tensor.data, tensor.tensor_type).copy())
         name = tensor.name
         for old, new in names.items():
@@ -77,6 +87,11 @@ def dequantized(file, names):
         else:
             tensors[name] = numbers[None] if "pad_token" in name else numbers
     return tensors
+
+
+@functools.cache
+def file_tensors(file):
+    return gguf.GGUFReader(file).tensors
 
 
 # From the names that GGUF files have to the publisher's.
@@ -167,9 +182,84 @@ def tokens(tokenizer, prompt):
     return tokenizer(text, max_length=512, truncation=True)["input_ids"]
 
 
+# What our weight store calls the files of the real weights: their SHA-256.
+REAL_VAE = "f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3"
+REAL_TOKENIZER = "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+REAL_BUILDS = {
+    "q8": ("8c2f07f26af9747e41988551106f149b03eb9b5cb6df636027b6bf6278473300",
+           "df1c5baa86d1398c979495a6072dbcee79444fdb884a2445582ba0769c44e9a1"),
+    "q4": ("7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+           "14b375ab4f226bc5378f68f37e899ef3c2242b8541e61e2bc1aff40976086fbd"),
+}  # fmt: skip
+# The `config.json` of the publisher's text encoder and VAE.
+REAL_TEXT = dict(
+    vocab_size=151936, hidden_size=2560, intermediate_size=9728, num_hidden_layers=36, num_attention_heads=32,
+    num_key_value_heads=8, head_dim=128, rms_norm_eps=1e-6, max_position_embeddings=40960,
+    rope_parameters=dict(rope_type="default", rope_theta=1e6),
+)  # fmt: skip
+REAL_VAE_SIZES = dict(
+    latent_channels=16, block_out_channels=[128, 256, 512, 512], layers_per_block=2, norm_num_groups=32,
+    down_block_types=["DownEncoderBlock2D"] * 4, up_block_types=["UpDecoderBlock2D"] * 4,
+    scaling_factor=0.3611, shift_factor=0.1159, use_quant_conv=False, use_post_quant_conv=False,
+)  # fmt: skip
+
+
+def streamed(make, file, names, groups):
+    """A network whose blocks are there, in 32 bits, only while they compute."""
+    with init_empty_weights(include_buffers=False):
+        network = make().eval()
+
+    def fill(module, prefix, weights):
+        weights = {name.removeprefix(prefix): t.float().to("mps") for name, t in weights.items()}
+        module.load_state_dict(weights, assign=True, strict=bool(prefix))
+
+    blocks = tuple(names_in_file + "." for names_in_file in groups)
+    rest = dequantized(file, names, lambda name: not name.startswith(blocks))
+    fill(network, "", rest)
+    for in_file, ours in groups.items():
+        for number, block in enumerate(getattr(network, ours)):
+            of_file, prefix = f"{in_file}.{number}.", f"{ours}.{number}."
+
+            def before(block, _, of_file=of_file, prefix=prefix):
+                fill(block, prefix, dequantized(file, names, lambda name: name.startswith(of_file)))
+
+            block.register_forward_pre_hook(before)
+            block.register_forward_hook(lambda block, *_: block.to("meta") and None)
+    left = {name.split(".")[0] for name, t in network.named_parameters() if t.is_meta}
+    assert left == set(groups.values()), left
+    return network
+
+
+def real(models, config, folder, build, prompt):
+    files, folder = Path(models) / "files", Path(folder)
+    text, transformer = (str(files / name) for name in REAL_BUILDS[build])
+    pipe = ZImagePipeline(
+        scheduler=FlowMatchEulerDiscreteScheduler(num_train_timesteps=1000, use_dynamic_shifting=False, shift=3.0),
+        vae=loaded(AutoencoderKL(**REAL_VAE_SIZES), load_bytes((files / REAL_VAE).read_bytes())).to("mps"),
+        text_encoder=streamed(lambda: Qwen3Model(Qwen3Config(**REAL_TEXT)), text, TEXT_NAMES, {"blk": "layers"}),
+        tokenizer=tokenizer(str(files / REAL_TOKENIZER), config),
+        transformer=streamed(
+            lambda: ZImageTransformer2DModel(axes_lens=[1536, 512, 512]), transformer, DIT_NAMES,
+            {name: name for name in ("noise_refiner", "context_refiner", "layers")},
+        ),
+    )  # fmt: skip
+    noise = load_file(folder / "noise.safetensors")["noise"]
+    height, width = (side * 8 for side in noise.shape[2:])
+    how = dict(width=width, height=height, num_inference_steps=STEPS, guidance_scale=0.0, output_type="pt")
+    with torch.no_grad():
+        picture = pipe(prompt=prompt, **how, latents=noise.to("mps")).images[0]
+    theirs = (picture.cpu() * 255).round().byte().permute(1, 2, 0)
+    save(theirs, folder / "expected.png")
+    ours = numpy.asarray(Image.open(folder / "picture.png").convert("RGB")).astype(int)
+    off = numpy.abs(ours - theirs.numpy())
+    print(f"off by {off.mean():.3f} of 255 on average, {off.max()} at most; {(off > 8).mean():.3%} by more than 8")
+
+
 def main(what, *args):
     if what == "make":
         make(*args)
+    elif what == "real":
+        real(*args)
     else:
         for prompt in PROMPTS:
             print(tokens(tokenizer(*args), prompt))
