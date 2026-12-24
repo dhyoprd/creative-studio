@@ -585,6 +585,11 @@ impl Workspace {
                 "{what} was not started and nothing was spent: {error}. \
                  This window can't ask for that yet."
             ),
+            // Nor can it set the budget.
+            Error::OverBudget { .. } => format!(
+                "{what} was not started and nothing was spent: {error}. \
+                 Only a higher budget allows it, and this window can't change that yet."
+            ),
             error => format!("{what} failed: {error}."),
         }
     }

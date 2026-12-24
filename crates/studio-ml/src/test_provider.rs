@@ -16,8 +16,9 @@
 //! Markers in the prompt script what else a Job does: it fails with
 //! [`FAIL_MARKER`] or a [`fail_marker`], is turned away with a
 //! [`refuse_marker`], loses its answer with [`LOSE_ANSWER_MARKER`], shows a
-//! Preview with [`PREVIEW_MARKER`] and reports a value with
-//! [`ANALYSE_MARKER`].
+//! Preview with [`PREVIEW_MARKER`], reports a value with [`ANALYSE_MARKER`]
+//! and reports what it cost with a [`charge_marker`]. Otherwise it says
+//! nothing of its cost.
 
 mod frames;
 
@@ -93,6 +94,21 @@ pub fn fail_marker(kind: FailureKind) -> String {
 /// is no Job.
 pub fn refuse_marker(kind: FailureKind) -> String {
     format!("[test-provider:refuse:{kind:?}]")
+}
+
+/// How a [`charge_marker`] starts.
+const CHARGE_MARKER: &str = "[test-provider:charge:";
+
+/// A prompt containing this makes the Job report that it cost `usd` dollars,
+/// however it ends.
+pub fn charge_marker(usd: f64) -> String {
+    format!("{CHARGE_MARKER}{usd}]")
+}
+
+/// What the prompt's [`charge_marker`] says, if it has one.
+fn charge(request: &JobRequest) -> Option<f64> {
+    let (_, marked) = prompt(request).split_once(CHARGE_MARKER)?;
+    marked.split_once(']')?.0.parse().ok()
 }
 
 /// The kind whose marker, as `marker` spells it, is in the prompt.
@@ -279,7 +295,11 @@ impl TestProvider {
                 }
             }
         }
-        Ok(progress.finish().await)
+        let outcome = progress.finish().await;
+        if let Some(usd) = charge(&job.work.0) {
+            workspace.phases.charged(usd);
+        }
+        Ok(outcome)
     }
 
     async fn cancel_job(&self, handle: &JobHandle) -> Result<CancelOutcome, ProviderError> {

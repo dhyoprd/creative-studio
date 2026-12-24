@@ -138,8 +138,11 @@ impl Place {
         };
         let parts = entries.map(|entry| entry.unwrap());
         parts
-            .filter(|entry| entry.path().extension().unwrap() == "part")
-            .map(|entry| entry.metadata().unwrap().len())
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().unwrap() == "part")
+            // Asked of the file and not of its entry, which on Windows keeps
+            // an old size while the file is written.
+            .map(|path| std::fs::metadata(path).map_or(0, |file| file.len()))
             .sum()
     }
 

@@ -42,12 +42,13 @@ impl MediaWriter for RecordingWriter {
     }
 }
 
-/// What a Job said of itself: the phases it entered, and the Frames it
-/// showed.
+/// What a Job said of itself: the phases it entered, the Frames it showed and
+/// what it cost.
 #[derive(Default)]
 pub struct Reported {
     phases: Mutex<Vec<JobPhase>>,
     previews: Mutex<Vec<Frame>>,
+    charges: Mutex<Vec<f64>>,
 }
 
 impl Reported {
@@ -58,11 +59,19 @@ impl Reported {
     pub fn previews(&self) -> Vec<Frame> {
         self.previews.lock().unwrap().clone()
     }
+
+    pub fn charges(&self) -> Vec<f64> {
+        self.charges.lock().unwrap().clone()
+    }
 }
 
 impl PhaseSink for Reported {
     fn enter(&self, phase: JobPhase) {
         self.phases.lock().unwrap().push(phase);
+    }
+
+    fn charged(&self, usd: f64) {
+        self.charges.lock().unwrap().push(usd);
     }
 }
 

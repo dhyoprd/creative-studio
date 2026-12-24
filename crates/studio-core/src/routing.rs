@@ -51,7 +51,19 @@ pub struct RoutingPolicy {
     /// The most one Job may be estimated to cost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_job_cap: Option<Usd>,
-    /// The most the project may spend in all. Routing doesn't look at it.
+    /// The most the project may spend in all, counted as [`Spend`] does. A
+    /// Run whose new cost would pass it is refused, whatever its user agreed
+    /// to, and so is each Job as it is about to be submitted. Only a higher
+    /// budget lets them go on. It may be set below what is spent already, and
+    /// what costs nothing runs whatever the budget.
+    ///
+    /// Where a cost is known only as a minimum, that minimum counts, and the
+    /// budget must have more left than that. Such a Job can still pass the
+    /// budget, by as much as it turns out to cost more.
+    ///
+    /// Routing doesn't look at it.
+    ///
+    /// [`Spend`]: crate::Spend
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<Usd>,
     /// A Run whose new cost is above this asks first. Routing doesn't look
