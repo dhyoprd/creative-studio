@@ -4727,6 +4727,17 @@
           "$ref": "#/$defs/Usd",
           "description": "For each unit, at every resolution `by_resolution` doesn't name."
         },
+        "any_length": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a Job whose length is left to the Model, if that has a price of\nits own. Otherwise it costs as much as the Endpoint's longest."
+        },
         "by_resolution": {
           "description": "The resolutions whose unit costs something else.",
           "items": {

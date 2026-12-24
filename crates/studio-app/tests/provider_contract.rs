@@ -9,6 +9,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use common::elevenlabs::{self, elevenlabs, sound, sound_of};
 use common::fal::{self, animation, fal, still, video};
 use common::jobs::{Workspace, decode, failure, finish, media, outputs, run, submit_and_finish};
 use studio_core::{
@@ -17,7 +18,7 @@ use studio_core::{
     Provider, ProviderError, Rational,
 };
 use studio_media::{Decoding, Reader};
-use studio_ml::loopback::Loopback;
+use studio_ml::loopback::{Loopback, Recording};
 
 /// A Provider under test, with requests it must fulfil and ones it must fail.
 pub struct Subject {
@@ -666,6 +667,41 @@ fn fal_animating() -> Subject {
     subject
 }
 
+/// ElevenLabs by its Endpoint for sound effects, which answers a request with
+/// the sound itself.
+fn elevenlabs_sounds() -> Subject {
+    let recordings = ["elevenlabs/sound_made", "elevenlabs/sounds_more"];
+    let hosts = Loopback::replay(recordings.map(Recording::load));
+    let provider = elevenlabs(hosts.port());
+    let failing = [
+        ("with a bad key", FailureKind::BadKey),
+        ("with a limited key", FailureKind::BadKey),
+        ("without credit", FailureKind::NoCredit),
+        ("on another plan", FailureKind::NoCredit),
+        ("too many", FailureKind::Overloaded),
+        ("that is gone", FailureKind::Unavailable),
+        ("in maintenance", FailureKind::Unavailable),
+        ("that goes on and on", FailureKind::InvalidRequest),
+        ("that is no prompt", FailureKind::InvalidRequest),
+    ];
+    Subject {
+        fresh: elevenlabs(hosts.port()),
+        endpoint: elevenlabs::endpoint(&*provider),
+        provider,
+        request: sound(elevenlabs::PROMPT),
+        cancelled: sound("A foghorn nobody waits for"),
+        others: vec![
+            sound("A foghorn at dawn"),
+            sound_of(elevenlabs::PROMPT, Some(Rational::whole(1))),
+        ],
+        files: Vec::new(),
+        failing: failing
+            .map(|(why, kind)| (sound(&format!("A foghorn {why}")), Some(kind)))
+            .into(),
+        hosts: Some(hosts),
+    }
+}
+
 /// The test Provider by its Image-to-video Endpoint.
 fn animating(forgetful: bool) -> Subject {
     let mut subject = test_provider(forgetful, |prompt, seed| {
@@ -699,3 +735,4 @@ contract_suite!(fal_making_stills, fal_stills());
 contract_suite!(fal_making_videos, fal_filming());
 contract_suite!(fal_animating_a_picture, fal_animating());
 input_suite!(fal_given_a_picture, fal_animating());
+contract_suite!(elevenlabs_making_sounds, elevenlabs_sounds());

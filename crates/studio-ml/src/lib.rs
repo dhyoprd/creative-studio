@@ -30,8 +30,7 @@ pub const FAL: &str = "fal";
 pub const ELEVENLABS: &str = "elevenlabs";
 
 /// The Providers that take a Provider Key (ADR-0034), in the order clients
-/// list them. A user can set a key for one here before its adapter is among
-/// [`providers`].
+/// list them.
 pub fn keyed_providers() -> Vec<KeyedProvider> {
     let keyed = |id: &str, name: &str, key_variable: &str| KeyedProvider {
         id: ProviderId(id.to_owned()),
@@ -104,9 +103,10 @@ pub fn providers(config: &ProvidersConfig, keys: Arc<dyn KeyReader>) -> Vec<Arc<
         Arc::new(test_provider::TestProvider::new(config.test_provider)),
         Arc::new(fal::Fal::new(
             http::Http::new(config),
-            keys,
+            keys.clone(),
             config.fal_links_file.clone(),
         )),
+        Arc::new(elevenlabs::ElevenLabs::new(http::Http::new(config), keys)),
     ]
 }
 
@@ -171,7 +171,7 @@ mod tests {
         let providers: Vec<_> = default_providers().iter().map(|p| p.id().0).collect();
 
         assert_eq!(text_to_video_endpoints(), []);
-        assert_eq!(providers, [FAL]);
+        assert_eq!(providers, [FAL, ELEVENLABS]);
     }
 
     #[cfg(not(feature = "test-provider"))]

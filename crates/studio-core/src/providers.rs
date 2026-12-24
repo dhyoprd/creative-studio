@@ -217,9 +217,11 @@ impl EndpointDescriptor {
             // The Model decides, so it may be its longest.
             made.duration = self.limits.durations.longest();
         }
-        let cost = match &self.price {
-            Some(price) => price.estimate(&made, fitted.resolution),
-            None => Estimate::exactly(Usd::from_f32(self.est_cost_usd)),
+        let any_length = self.price.as_ref().and_then(|price| price.any_length);
+        let cost = match (&self.price, any_length) {
+            (_, Some(flat)) if wishes.any_duration => Estimate::exactly(flat),
+            (Some(price), _) => price.estimate(&made, fitted.resolution),
+            (None, _) => Estimate::exactly(Usd::from_f32(self.est_cost_usd)),
         };
         Ok(Quote { fitted, made, cost })
     }
@@ -451,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn a_length_left_to_the_model_is_priced_as_its_longest() {
+    fn a_length_left_to_the_model_costs_its_own_price_or_as_much_as_the_longest() {
         let left_open = Wishes {
             any_duration: true,
             ..Wishes::default()
@@ -461,13 +463,18 @@ mod tests {
             ..metered()
         };
 
+        let mut flat = metered();
+        flat.price.as_mut().unwrap().any_length = Some(usd("0.07"));
+
         let quote = metered().quote(&left_open).unwrap();
         let unbounded = limitless.quote(&left_open).unwrap();
+        let flat = flat.quote(&left_open).unwrap();
 
         assert_eq!(quote.fitted.duration, None, "nothing is asked for");
         assert_eq!(quote.made.duration, Some(Rational::whole(10)));
-        assert!(!quote.cost.minimum && quote.cost.usd > Usd::ZERO);
+        assert_eq!(quote.cost, Estimate::exactly(usd("1.00")));
         assert!(unbounded.cost.minimum);
+        assert_eq!(flat.cost, Estimate::exactly(usd("0.07")));
     }
 
     #[test]
