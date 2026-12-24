@@ -331,9 +331,20 @@ mod tests {
         tensor.to_vec1().unwrap()
     }
 
-    fn most_apart(a: &[f32], b: &[f32]) -> f32 {
+    /// Fails if a number of `b` is more than `units` from that of `a`. A unit is
+    /// how much the largest number of `a` changes with the last bit that `dtype`
+    /// has for it, at most.
+    fn assert_near(a: &[f32], b: &[f32], dtype: DType, units: f32, what: &str) {
+        assert_eq!(a.len(), b.len());
+        let unit = match dtype {
+            DType::F32 => f32::EPSILON,
+            DType::BF16 => 2f32.powi(-7),
+            other => panic!("{other:?} isn't computed in"),
+        };
         let off = a.iter().zip(b).map(|(a, b)| (a - b).abs());
-        off.fold(0.0, f32::max)
+        let largest = a.iter().fold(0.0, |most: f32, a| most.max(a.abs()));
+        let off = off.fold(0.0, f32::max) / (largest * unit);
+        assert!(off <= units, "{what} in {dtype:?}: {off} units off");
     }
 
     /// What decoding in one go makes, and what it makes in strips of a few
@@ -357,37 +368,47 @@ mod tests {
         pairs.collect()
     }
 
-    /// The picture in strips is the same bit for bit, and is what candle's own
-    /// decoder makes but for the last bits.
+    /// The picture in strips was the same bit for bit on an M4 (2026-12-24,
+    /// candle 0.11.1), on its CPU and its GPU. Another processor may add the
+    /// same products up in another order for a strip than for the whole, and
+    /// so round otherwise. A picture goes through 25 convolutions one after
+    /// the other, so it may be about a unit off for each of them.
     #[test]
-    fn strips_change_no_bit_of_a_picture_on_a_cpu() {
+    fn strips_make_the_same_picture_on_a_cpu() {
         for (high, whole, cut) in pairs(&Device::Cpu, DType::F32) {
-            assert!(whole == cut, "{high} rows");
+            assert_near(&whole, &cut, DType::F32, 32.0, &format!("{high} rows"));
         }
+    }
+
+    /// In 32 bits as on a CPU. In bf16 that many units would say nothing, so it
+    /// is held to 4, which is the 3 % that bf16 is allowed in `z_image.rs`.
+    #[test]
+    fn strips_make_the_same_picture_on_the_gpu_of_a_mac() {
+        let Some(device) = crate::local::devices::metal_device() else {
+            return;
+        };
+        for (dtype, units) in [(DType::F32, 32.0), (DType::BF16, 4.0)] {
+            for (high, whole, cut) in pairs(&device, dtype) {
+                assert_near(&whole, &cut, dtype, units, &format!("{high} rows"));
+            }
+        }
+    }
+
+    /// candle's own decoder does the same sums in one go.
+    #[test]
+    fn it_makes_the_picture_that_candles_decoder_makes() {
         let config = fixtures::z_image::shape().vae;
         let weights = weights(&Device::Cpu, DType::F32).pp("decoder");
         let latent = latent(&Device::Cpu, DType::F32, 5, 11);
         let theirs = latent.apply(&vae::Decoder::new(&config, weights.clone()).unwrap());
         let ours = latent.apply(&Decoder::new(&config, weights).unwrap());
-        let off = most_apart(&numbers(&theirs.unwrap()), &numbers(&ours.unwrap()));
-        assert!(off < 1e-5, "{off}");
-    }
-
-    #[test]
-    fn strips_change_no_bit_of_a_picture_on_the_gpu_of_a_mac() {
-        let Some(device) = crate::local::devices::metal_device() else {
-            return;
-        };
-        for dtype in [DType::F32, DType::BF16] {
-            for (high, whole, cut) in pairs(&device, dtype) {
-                let off = most_apart(&whole, &cut);
-                assert_eq!(off, 0.0, "{high} rows in {dtype:?}");
-            }
-        }
+        let (theirs, ours) = (numbers(&theirs.unwrap()), numbers(&ours.unwrap()));
+        assert_near(&theirs, &ours, DType::F32, 32.0, "ours");
     }
 
     /// Every way to cut a few rows, down to one row at a time, and a last strip
-    /// of a single row.
+    /// of a single row. It was the same bit for bit on an M4, and may be some
+    /// units off elsewhere: each number is a sum of 36 products.
     #[test]
     fn a_convolution_is_the_same_however_it_is_cut() {
         let (device, dtype) = (Device::Cpu, DType::F32);
@@ -411,7 +432,8 @@ mod tests {
             for rows in 1..=16 {
                 let cut = x.apply(&conv(rows * row)).unwrap();
                 assert_eq!(cut.dim(D::Minus2).unwrap(), 13);
-                assert!(numbers(&cut) == whole, "{rows} rows of {side}");
+                let what = format!("{rows} rows of {side}");
+                assert_near(&whole, &numbers(&cut), dtype, 8.0, &what);
             }
         }
     }
