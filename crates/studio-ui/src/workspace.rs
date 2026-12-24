@@ -1126,6 +1126,7 @@ fn action_name(command: &Command) -> &'static str {
         Command::SetNodeEditor { .. } => "Saving the Node layout",
         Command::ListNodeTypes => "Listing the Node types",
         Command::ListEndpoints { .. } => "Listing the Endpoints",
+        Command::ListNodeEndpoints { .. } => "Listing what the Node can be pinned to",
         Command::Compile { .. } => "Compiling the Node Graph",
         Command::Run { .. } => "Running the Shot",
         Command::CancelRun { .. } => "Cancelling the Run",

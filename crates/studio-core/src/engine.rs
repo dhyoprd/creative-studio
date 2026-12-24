@@ -416,6 +416,20 @@ impl Engine {
                     rejected: None,
                 })
             }
+            Command::ListNodeEndpoints {
+                project,
+                shot,
+                node,
+            } => {
+                let op = ProjectOp::ListNodeEndpoints {
+                    shot,
+                    node,
+                    node_types: self.inner.services.node_types.clone(),
+                    providers: self.inner.services.providers.clone(),
+                    circumstances: self.inner.circumstances(),
+                };
+                self.to_writer(project, expect, op)
+            }
             Command::ImportMedia { project, path } => {
                 self.to_writer(project, expect, ProjectOp::ImportMedia(path))
             }

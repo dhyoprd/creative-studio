@@ -22,7 +22,10 @@ use crate::model::{Format, Project, Revision};
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortType};
 use crate::pricing::{Estimate, Extent};
 use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId};
-use crate::routing::{Circumstances, Rejection, RejectionReason, Routed, Router, RoutingError};
+use crate::routing::{
+    Circumstances, EndpointChoice, ModelChoice, Rejection, RejectionReason, Routed, Router,
+    RoutingError,
+};
 use crate::storyboard::ShotId;
 use crate::time::Rational;
 
@@ -588,20 +591,7 @@ pub(crate) fn compile_asking(
         // In any order: it won't compile, but what else is wrong is said too.
         Err(cycles) => (graph.nodes.iter().map(|node| node.id).collect(), cycles),
     };
-    let mut compiler = Compiler {
-        project,
-        graph,
-        node_types,
-        router: Router {
-            policy: &project.routing_policy,
-            endpoints,
-            circumstances,
-        },
-        made: BTreeMap::new(),
-        user_media: BTreeSet::new(),
-        asks: Asks::default(),
-        errors: Vec::new(),
-    };
+    let mut compiler = Compiler::new(project, graph, node_types, endpoints, circumstances);
     let mut nodes: Vec<DagNode> = order
         .into_iter()
         .filter_map(|id| compiler.node(graph.node(id)?))
@@ -637,6 +627,40 @@ pub(crate) fn compile_asking(
     Ok((dag, asks))
 }
 
+/// What `node` of `shot` may be pinned to, given all it asks for: how long, at
+/// what resolution and of which inputs. It need not compile, and neither need
+/// the rest of the graph: what can't be known for that is left open. A Node
+/// that asks for no Capability has nothing to be pinned to.
+pub(crate) fn choices(
+    project: &Project,
+    shot: ShotId,
+    node: NodeId,
+    node_types: &NodeRegistry,
+    endpoints: &[EndpointDescriptor],
+    circumstances: &Circumstances,
+) -> Result<(Vec<EndpointChoice>, Vec<ModelChoice>), Error> {
+    let graph = &project
+        .storyboard
+        .shot(shot)
+        .ok_or(Error::ShotNotFound { shot })?
+        .graph;
+    let asking = graph.node(node).ok_or(Error::NodeNotFound { node })?;
+    let node_type = node_types.get(&asking.node_type);
+    let Some((node_type, capability)) = node_type.and_then(|t| Some((t, t.capability?))) else {
+        return Ok(Default::default());
+    };
+    let mut compiler = Compiler::new(project, graph, node_types, endpoints, circumstances);
+    // What feeds the Node decides how large and long its inputs are.
+    let before = topological_order(graph).unwrap_or_default().into_iter();
+    for id in before.take_while(|id| *id != node) {
+        graph.node(id).and_then(|node| compiler.node(node));
+    }
+    let params = compiler.params(asking, node_type);
+    let inputs = compiler.inputs(asking, node_type);
+    let wishes = compiler.wishes(capability, &params, &inputs);
+    Ok(compiler.router.choices(capability, &wishes))
+}
+
 /// Compiles one Node at a time, each after the Nodes that feed it, collecting
 /// every problem it finds.
 struct Compiler<'a> {
@@ -656,7 +680,30 @@ struct Compiler<'a> {
     errors: Vec<CompileError>,
 }
 
-impl Compiler<'_> {
+impl<'a> Compiler<'a> {
+    fn new(
+        project: &'a Project,
+        graph: &'a NodeGraph,
+        node_types: &'a NodeRegistry,
+        endpoints: &'a [EndpointDescriptor],
+        circumstances: &'a Circumstances,
+    ) -> Compiler<'a> {
+        Compiler {
+            project,
+            graph,
+            node_types,
+            router: Router {
+                policy: &project.routing_policy,
+                endpoints,
+                circumstances,
+            },
+            made: BTreeMap::new(),
+            user_media: BTreeSet::new(),
+            asks: Asks::default(),
+            errors: Vec::new(),
+        }
+    }
+
     /// The Node's DAG form, or `None` if its type is unknown. Its other
     /// problems are recorded, and its DAG form is then never used.
     fn node(&mut self, node: &Node) -> Option<DagNode> {
@@ -1197,8 +1244,9 @@ mod tests {
     use crate::money::Usd;
     use crate::node_types::{CostClass, PortDecl};
     use crate::pricing::{Price, PriceUnit};
+    use crate::providers::{ProviderId, Retirement};
     use crate::routing::tests::{circumstances, endpoint};
-    use crate::routing::{Reach, RejectionReason, RoutingPolicy, RoutingPreset};
+    use crate::routing::{KeyGap, Reach, RejectionReason, RoutingPolicy, RoutingPreset};
     use crate::storyboard::{Shot, Slot, Storyboard};
     use crate::time::Rational;
 
@@ -2449,6 +2497,200 @@ mod tests {
             model: model(name),
             ..endpoint(id, &[T2V])
         }
+    }
+
+    /// A client offers pins by [`choices`] and is told by compile what came
+    /// of one, for a Node that asks for a length and a resolution as for one
+    /// that is as long as what feeds it.
+    #[test]
+    fn what_a_node_may_be_pinned_to_is_what_compile_makes_of_each_pin() {
+        const I2V: Capability = Capability::ImageToVideo;
+        let resolution = |short_side| Resolution::new(short_side).unwrap();
+        let of = |id: &str, name: &str, provider: &str, cents| EndpointDescriptor {
+            provider: ProviderId(provider.to_owned()),
+            model: model(name),
+            local: false,
+            price: Some(Price::new(
+                Usd::from_cents(cents),
+                PriceUnit::OutputSecond,
+                Date::new(2026, 12, 1).unwrap(),
+            )),
+            ..endpoint(id, &[T2V, I2V])
+        };
+        let limited = |limits, endpoint| EndpointDescriptor { limits, ..endpoint };
+        let short = Limits {
+            durations: Durations::OneOf(vec![Rational::whole(2)]),
+            ..Limits::default()
+        };
+        let coarse = Limits {
+            resolutions: vec![resolution(480)],
+            ..Limits::default()
+        };
+        let retired = EndpointDescriptor {
+            retirement: Some(Retirement {
+                on: Date::new(2026, 1, 1).unwrap(),
+                replacement: None,
+            }),
+            ..of("retired", "wan", "open", 1)
+        };
+        let endpoints = [
+            of("cheap", "wan", "open", 1),
+            of("dear", "wan", "open", 90),
+            limited(short, of("short", "veo", "open", 5)),
+            limited(coarse, of("coarse", "veo", "open", 5)),
+            of("keyless", "sora", "keyless", 5),
+            retired,
+        ];
+        let mut circumstances = circumstances();
+        let keyless = ProviderId("keyless".to_owned());
+        circumstances.without_key.insert(keyless, KeyGap::Missing);
+        let policies = [
+            RoutingPolicy::default(),
+            RoutingPolicy {
+                preset: RoutingPreset::Economy,
+                reach: Reach::LocalOnly,
+                allowed_providers: Some(BTreeSet::new()),
+                per_job_cap: Some(Usd::from_cents(100)),
+                ..RoutingPolicy::default()
+            },
+            RoutingPolicy {
+                reach: Reach::Offline,
+                ..RoutingPolicy::default()
+            },
+        ];
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        let video = graph.add("sized_video");
+        graph.connect(prompt, "text", video, "prompt");
+        let restyled = graph.add("restyle");
+        graph.connect(video, "video", restyled, "video");
+        let mut project = project(graph);
+
+        let (mut worked, mut refused) = (0, 0);
+        for (policy, resolution) in policies
+            .iter()
+            .flat_map(|policy| [None, Some(resolution(720))].map(|named| (policy, named)))
+        {
+            project.routing_policy = policy.clone();
+            let named = resolution.map(ResolutionChoice::Named);
+            let graph = project.storyboard.graph_mut(SHOT).unwrap();
+            let named = named.map(ParamValue::Resolution);
+            graph
+                .set_param(video, "resolution".to_owned(), named)
+                .unwrap();
+            for node in [video, restyled] {
+                let (choices, models) = choices(
+                    &project,
+                    SHOT,
+                    node,
+                    &registry(),
+                    &endpoints,
+                    &circumstances,
+                )
+                .unwrap();
+                assert_eq!(choices.len(), endpoints.len());
+                assert_eq!(models.len(), 3);
+                // What compile makes of `node` with this pin.
+                let mut pinned = |pin| {
+                    let mut project = project.clone();
+                    let graph = project.storyboard.graph_mut(SHOT).unwrap();
+                    graph.set_routing(node, Some(pin), false).unwrap();
+                    let (types, at) = (registry(), Revision(3));
+                    let compiled = compile(&project, SHOT, at, &types, &endpoints, &circumstances);
+                    match compiled {
+                        Ok(dag) => Ok(dag.nodes.into_iter().find(|n| n.id == node).unwrap()),
+                        // The other Node may have its own.
+                        Err(Error::GraphInvalid { errors, .. }) => {
+                            Err(errors.into_iter().find(|error| error.nodes() == [node]))
+                        }
+                        Err(error) => panic!("{error}"),
+                    }
+                };
+                for choice in choices {
+                    let id = choice.endpoint.id.clone();
+                    match pinned(NodePin::Endpoint(id.clone())) {
+                        Ok(dag_node) => {
+                            worked += 1;
+                            assert_eq!(choice.ruled_out, [], "{id}");
+                            assert_eq!(choice.cost, dag_node.cost, "{id}");
+                            let warnings = dag_node.warnings.into_iter();
+                            let against: Vec<_> = warnings
+                                .filter_map(|warning| match warning {
+                                    CompileWarning::PinAgainstPolicy { rule } => Some(rule),
+                                    _ => None,
+                                })
+                                .collect();
+                            assert_eq!(choice.against, against, "{id}");
+                        }
+                        Err(None) => assert_eq!(choice.ruled_out, [], "{id}"),
+                        Err(Some(error)) => {
+                            refused += 1;
+                            let why = match error {
+                                CompileError::PinRuledOut { reason, .. } => reason,
+                                CompileError::LimitUnmet { unmet, .. } => {
+                                    RejectionReason::LimitUnmet { unmet }
+                                }
+                                other => panic!("{id}: {other}"),
+                            };
+                            assert_eq!(choice.ruled_out.first(), Some(&why), "{id}");
+                        }
+                    }
+                }
+                for ModelChoice { model, endpoint } in models {
+                    let means = match pinned(NodePin::Model { model }) {
+                        Ok(dag_node) => dag_node.endpoint.map(|endpoint| endpoint.id),
+                        Err(Some(CompileError::PinnedModelRuledOut { .. })) => None,
+                        Err(None) => continue,
+                        Err(Some(other)) => panic!("{other}"),
+                    };
+                    assert_eq!(endpoint, means);
+                }
+            }
+        }
+        assert!(worked > 10 && refused > 10, "{worked} and {refused}");
+    }
+
+    #[test]
+    fn every_reason_against_an_endpoint_is_given_and_a_node_need_not_compile() {
+        let of_fal = EndpointDescriptor {
+            provider: ProviderId("fal".to_owned()),
+            local: false,
+            ..endpoint("fal/video", &[T2V])
+        };
+        let mut circumstances = circumstances();
+        let fal = || ProviderId("fal".to_owned());
+        circumstances.without_key.insert(fal(), KeyGap::Missing);
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        let unfed = graph.add("text_to_video");
+        let mut project = project(graph);
+        project.routing_policy.allowed_providers = Some(BTreeSet::new());
+        let endpoints = [of_fal];
+        let choices = |node| {
+            choices(
+                &project,
+                SHOT,
+                node,
+                &registry(),
+                &endpoints,
+                &circumstances,
+            )
+        };
+
+        let (endpoints, models) = choices(unfed).unwrap();
+
+        // A listing that stopped at the first would say a pin helps.
+        let not_allowed = RejectionReason::ProviderNotAllowed { provider: fal() };
+        assert_eq!(endpoints[0].against, [not_allowed]);
+        let no_key = RejectionReason::KeyMissing { provider: fal() };
+        assert_eq!(endpoints[0].ruled_out, [no_key]);
+        assert_eq!(models[0].endpoint, None);
+        assert_eq!(choices(prompt).unwrap(), (Vec::new(), Vec::new()));
+        let gone = NodeId(99);
+        assert!(matches!(
+            choices(gone),
+            Err(Error::NodeNotFound { node }) if node == gone
+        ));
     }
 
     #[test]

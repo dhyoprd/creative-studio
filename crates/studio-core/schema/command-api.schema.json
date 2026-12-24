@@ -1356,6 +1356,43 @@
       ],
       "type": "object"
     },
+    "EndpointChoice": {
+      "description": "An Endpoint that offers the Capability a Node asks for, as something to\npin that Node to, given all it asks for now.",
+      "properties": {
+        "against": {
+          "description": "The rules of the Routing Policy that rule it out for a Node that isn't\npinned to it, and that a pin would win over.",
+          "items": {
+            "$ref": "#/$defs/RejectionReason"
+          },
+          "type": "array"
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Estimate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the Node's Job would cost there. `None` if what the Node asks for\ngoes past its limits."
+        },
+        "endpoint": {
+          "$ref": "#/$defs/EndpointDescriptor"
+        },
+        "ruled_out": {
+          "description": "Every reason why it can't take the Node's Job, pin or no pin. A pin to\nit works if there is none.",
+          "items": {
+            "$ref": "#/$defs/RejectionReason"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "endpoint"
+      ],
+      "type": "object"
+    },
     "EndpointDescriptor": {
       "description": "One Model as served by one Provider: the thing a Job is routed to.\n\nIt is plain data. Write one as what it says beyond\n[`EndpointDescriptor::new`], or read it from its serde form; a field\nadded later then changes neither.",
       "properties": {
@@ -4062,6 +4099,29 @@
       ],
       "type": "object"
     },
+    "ModelChoice": {
+      "description": "A Model that offers the Capability a Node asks for, as something to pin\nthat Node to, given all it asks for now.",
+      "properties": {
+        "endpoint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EndpointId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Endpoint a pin to the Model would choose now. `None` if none of\nthe Model's can take the Node's Job."
+        },
+        "model": {
+          "$ref": "#/$defs/ModelId"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
     "ModelId": {
       "description": "A Model's id, such as `wan-2.2`.",
       "type": "string"
@@ -5619,6 +5679,35 @@
           "required": [
             "reply",
             "endpoints"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What a Node may be pinned to.",
+          "properties": {
+            "endpoints": {
+              "description": "The Endpoints that offer its Capability, by id: what its Job costs\non each, and what stands against that.",
+              "items": {
+                "$ref": "#/$defs/EndpointChoice"
+              },
+              "type": "array"
+            },
+            "models": {
+              "description": "Their Models, by id, each with the Endpoint a pin to it means now.",
+              "items": {
+                "$ref": "#/$defs/ModelChoice"
+              },
+              "type": "array"
+            },
+            "reply": {
+              "const": "node_endpoints",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "endpoints",
+            "models"
           ],
           "type": "object"
         },
@@ -7383,6 +7472,39 @@
               },
               "required": [
                 "capability"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What a Node may be pinned to: each Endpoint that offers the Capability\nit asks for, and each of their Models, given all else it asks for now.\nIts own pin changes nothing of that, and neither it nor its Shot need\ncompile. A Node that asks for no Capability has none.\n\n`list_endpoints` is about a Capability, not a Node: it leaves out the\nNode's length, resolution and inputs, and gives the first reason alone,\nbe it one that a pin wins over. This gives every reason, and says which\nthose are. It agrees with what `compile` makes of each pin.",
+          "properties": {
+            "method": {
+              "const": "list_node_endpoints",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "node": {
+                  "$ref": "#/$defs/NodeId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "node"
               ],
               "type": "object"
             }
