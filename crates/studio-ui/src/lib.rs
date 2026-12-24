@@ -7,6 +7,7 @@ mod dialogs;
 mod export;
 pub mod fonts;
 mod inspector;
+mod jobs;
 mod layout;
 mod new_project;
 mod node_graph;

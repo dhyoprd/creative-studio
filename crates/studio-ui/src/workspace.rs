@@ -6,14 +6,14 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use egui::{Key, KeyboardShortcut, Modifiers, RichText, TextStyle};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, UiResponse};
 use studio_core::api::{Command, Event, Reply, Request};
 use studio_core::{
     Capability, ClipId, Engine, Error, FrameStreamId, NodeTypeDescriptor, Project, ProjectId,
-    Rational, Revision, ShotId,
+    Rational, Revision, ShotId, Timestamp,
 };
 use studio_render::TextureRegistry;
 
@@ -24,6 +24,7 @@ use crate::compiled::Compiled;
 use crate::dialogs::Dialogs;
 use crate::fonts;
 use crate::inspector::{self, Endpoints, InspectorPanel};
+use crate::jobs::{self, JobsPanel};
 use crate::layout::{Layout, Preset};
 use crate::new_project::{Filled, NewProject};
 use crate::node_graph::{self, NodeGraphPanel, RunAction, Shown};
@@ -71,6 +72,8 @@ struct Open {
     previews: Previews,
     /// How the latest Run of the project went.
     runs: Runs,
+    /// Every Job of the project, and what they cost.
+    jobs: JobsPanel,
     /// Playback of the selected Shot's Take in the Preview Viewport.
     playback: PlaybackUi,
     /// The Export dialog and the Export it follows.
@@ -98,6 +101,10 @@ enum Intent {
     /// A Run of a Shot, or of some of its Nodes, or the cancel of the one
     /// under way.
     Run(ShotId, RunAction),
+    /// The cancel of a Job, or that the user has seen an `unknown` one.
+    Job(jobs::Ask),
+    /// List the Jobs again, after that failed.
+    ListJobs,
     /// Changes to the Timeline, made by one gesture.
     Timeline(Vec<timeline::Edit>),
     /// The Timeline playhead moved, to this time.
@@ -339,6 +346,7 @@ impl Workspace {
         open.export.event(event);
         open.previews.event(event);
         open.runs.apply(event);
+        open.jobs.event(event);
         open.playback.event(event);
         if let Some(pts) = open.playback.timeline_position() {
             open.timeline.set_playhead(pts);
@@ -383,6 +391,12 @@ impl Workspace {
             }
             return;
         }
+        if let Command::CancelJob { project, job } | Command::DismissJob { project, job } =
+            &request.command
+            && let Some(open) = open_as(&mut self.open, *project)
+        {
+            open.jobs.answered(*job);
+        }
         match result {
             Ok(Reply::Opened {
                 project,
@@ -405,9 +419,20 @@ impl Workspace {
                     compile_asked: None,
                     previews: Previews::default(),
                     runs: Runs::default(),
+                    jobs: JobsPanel::default(),
                     playback: PlaybackUi::new(),
                     export: crate::export::ExportDialog::new(),
                 });
+                // Once: from here on the engine's events say what changes.
+                self.client
+                    .send(Request::new(Command::ListJobs { project }));
+            }
+            Ok(Reply::Jobs { jobs, .. }) => {
+                if let Command::ListJobs { project } = request.command
+                    && let Some(open) = open_as(&mut self.open, project)
+                {
+                    open.jobs.listed(jobs);
+                }
             }
             Ok(Reply::Snapshot { snapshot }) => {
                 if let Some(open) = &mut self.open
@@ -522,6 +547,19 @@ impl Workspace {
             if matches!(error, Error::RunNotRunning { .. }) {
                 return;
             }
+        } else if let Command::ListJobs { project } = request.command {
+            // An answer about a project that was closed meanwhile is about
+            // nothing the window shows.
+            let Some(open) = open_as(&mut self.open, project) else {
+                return;
+            };
+            open.jobs.list_refused();
+        } else if let Command::CancelJob { .. } = request.command {
+            // Nor does a Job that ended before the cancel arrived: its row
+            // says how.
+            if matches!(error, Error::JobIsOver { .. }) {
+                return;
+            }
         } else if let Command::StartPlayback {
             project, source, ..
         } = &request.command
@@ -590,6 +628,9 @@ impl Workspace {
                 "{what} was not started and nothing was spent: {error}. \
                  Only a higher budget allows it, and this window can't change that yet."
             ),
+            Error::JobInUse { .. } => {
+                format!("{what} was refused: a Run in progress needs it. Cancel that Run instead.")
+            }
             error => format!("{what} failed: {error}."),
         }
     }
@@ -635,6 +676,15 @@ impl Workspace {
                     .map(|edit| move |project| edit.command(project, shot)),
             ),
             Intent::Run(shot, action) => self.run(shot, action),
+            Intent::Job(ask) => self.job(ask),
+            Intent::ListJobs => {
+                if let Some(open) = &mut self.open {
+                    open.jobs.listing();
+                    let project = open.projection.project_id();
+                    self.client
+                        .send(Request::new(Command::ListJobs { project }));
+                }
+            }
             Intent::Timeline(edits) => self.edits(
                 edits
                     .into_iter()
@@ -687,6 +737,17 @@ impl Workspace {
             acceptance: None,
         };
         self.client.send(Request::new(command));
+    }
+
+    /// Asks for what the Jobs panel wants done with a Job. It changes nothing
+    /// of the project, so it expects no revision.
+    fn job(&mut self, ask: jobs::Ask) {
+        let Some(open) = &mut self.open else { return };
+        if open.jobs.asking(ask) {
+            self.notice = None;
+            let command = ask.command(open.projection.project_id());
+            self.client.send(Request::new(command));
+        }
     }
 
     /// Restarts the Timeline playing from its playhead when the user focuses
@@ -1089,8 +1150,19 @@ fn open_for<'a>(open: &'a mut Option<Open>, request: &Request) -> Option<&'a mut
     let Command::Compile { project, .. } = request.command else {
         return None;
     };
+    open_as(open, project)
+}
+
+/// The open project, if it is still `project`.
+fn open_as(open: &mut Option<Open>, project: ProjectId) -> Option<&mut Open> {
     open.as_mut()
         .filter(|open| open.projection.project_id() == project)
+}
+
+/// This machine's clock.
+fn now() -> Timestamp {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    Timestamp(since.map_or(0, |since| since.as_millis() as u64))
 }
 
 /// Whether `request` was a snapshot of `project`.
@@ -1131,6 +1203,7 @@ fn action_name(command: &Command) -> &'static str {
         Command::CancelRun { .. } => "Cancelling the Run",
         Command::CancelJob { .. } => "Cancelling the Job",
         Command::DismissJob { .. } => "Dismissing the Job",
+        Command::ListJobs { .. } => "Listing the Jobs",
         Command::ImportMedia { .. } => "Importing the media",
         Command::Undo { .. } => "Undo",
         Command::Redo { .. } => "Redo",
@@ -1262,6 +1335,17 @@ impl Behavior<Panel> for Panels<'_> {
                         self.intents.push(Intent::Timeline(outcome.edits));
                     }
                     self.intents.extend(outcome.select.map(Intent::Select));
+                } else {
+                    ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
+                }
+            }
+            (Panel::Jobs, Some(open)) => {
+                if let Some(project) = open.projection.project() {
+                    let outcome = open.jobs.show(ui, project, now());
+                    self.intents.extend(outcome.ask.map(Intent::Job));
+                    self.intents.extend(outcome.select.map(Intent::Select));
+                    self.intents
+                        .extend(outcome.list.then_some(Intent::ListJobs));
                 } else {
                     ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
                 }
