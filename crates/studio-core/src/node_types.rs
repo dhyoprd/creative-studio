@@ -51,10 +51,13 @@ pub enum PortType {
     Video,
     Audio,
     /// Video or Image. An input of it takes either, lifted Frame by Frame.
-    /// An output of it is media whose type isn't known yet: an Asset
-    /// source's, until its Asset is set
-    /// ([`NodeTypeDescriptor::output_of`]). It may be wired to any media
-    /// input, and compile checks the wire once the type is known.
+    /// An output of it is media whose type the Node type alone doesn't say:
+    /// an Asset source's is its Asset's, and that of a Node with one input of
+    /// this type is what that is fed ([`NodeGraph::output_type`]). Until it
+    /// is known it may be wired to any media input, and compile checks the
+    /// wire once it is.
+    ///
+    /// [`NodeGraph::output_type`]: crate::NodeGraph::output_type
     Frames,
 }
 
@@ -151,14 +154,19 @@ impl NodeTypeDescriptor {
         (self.inputs.is_empty() && assets.next().is_none()).then_some(name.as_str())
     }
 
+    /// The input whose media a Node of this type gives back in kind, on every
+    /// output of [`PortType::Frames`]: its only input of that type.
+    pub(crate) fn followed_input(&self) -> Option<&str> {
+        let mut either = self.inputs.iter().filter(|p| p.ty == PortType::Frames);
+        let input = either.next()?;
+        either.next().is_none().then_some(input.name.as_str())
+    }
+
     /// The type of what `node`, a Node of this type, puts on its output
-    /// `port`: the one declared, except that an Asset source's
-    /// [`PortType::Frames`] output is as precise as the Asset of `assets` it
-    /// names. `None` if the type has no such output.
-    ///
-    /// Compile and every client that offers to connect Nodes type outputs by
-    /// this, and check them with [`PortType::accepts`].
-    pub fn output_of(&self, node: &Node, port: &str, assets: &[Asset]) -> Option<PortType> {
+    /// `port`, as far as the Node itself says: the one declared, except that
+    /// an Asset source's [`PortType::Frames`] output is as precise as the
+    /// Asset of `assets` it names. `None` if the type has no such output.
+    pub(crate) fn output_of(&self, node: &Node, port: &str, assets: &[Asset]) -> Option<PortType> {
         let declared = self.output(port)?;
         if declared != PortType::Frames {
             return Some(declared);

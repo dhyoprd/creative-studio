@@ -192,6 +192,7 @@ impl What {
         let made = Extent {
             frame_size: None,
             duration: Some(self.duration()),
+            ..Extent::default()
         };
         match self {
             What::Still | What::Sound => price.amount,

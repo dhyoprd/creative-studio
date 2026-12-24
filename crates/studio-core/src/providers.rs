@@ -482,6 +482,7 @@ mod tests {
         let made = |width, height, seconds| Extent {
             frame_size: Some(Format::new(width, height).unwrap()),
             duration: Some(Rational::whole(seconds)),
+            ..Extent::default()
         };
         let hd = ResolutionChoice::Named(Resolution::new(720).unwrap());
 

@@ -45,6 +45,10 @@ pub enum PriceUnit {
     Job,
     /// Each second of video or audio made.
     OutputSecond,
+    /// Each second of video or audio made, a started one as a whole one. It
+    /// is also for a Provider that doesn't say how it bills a part of a
+    /// second, so that the estimate isn't lower than the bill.
+    StartedSecond,
     /// Each million pixels of a picture.
     Megapixel,
     /// Each million pixels of a picture for each second it is made for.
@@ -66,6 +70,9 @@ pub struct Extent {
     pub frame_size: Option<Format>,
     /// Seconds.
     pub duration: Option<Rational>,
+    /// How many Frames a video has. `None` for one that isn't made yet, as
+    /// its rate is the Model's.
+    pub frames: Option<u64>,
 }
 
 impl Extent {
@@ -79,6 +86,10 @@ impl Extent {
                 MediaSpec::Video(video) => Some(video.duration),
                 MediaSpec::Audio(audio) => Some(audio.duration),
                 MediaSpec::Image(_) => None,
+            },
+            frames: match spec {
+                MediaSpec::Video(video) => Some(video.frames),
+                MediaSpec::Audio(_) | MediaSpec::Image(_) => None,
             },
         }
     }
@@ -118,6 +129,7 @@ impl Price {
         let units = match self.per {
             PriceUnit::Job => Some((1, 1)),
             PriceUnit::OutputSecond => seconds,
+            PriceUnit::StartedSecond => seconds.map(|(num, den)| (num.div_ceil(den), 1)),
             PriceUnit::Megapixel => megapixels,
             PriceUnit::SecondMegapixel => seconds.zip(megapixels).map(|(s, m)| {
                 // At most 2^63 by 2^64, and 2^32 by 10^6.
@@ -209,6 +221,7 @@ mod tests {
         Extent {
             frame_size: size.map(|(w, h)| Format::new(w, h).unwrap()),
             duration: seconds.map(|(num, den)| Rational::new(num, den).unwrap()),
+            ..Extent::default()
         }
     }
 
@@ -248,6 +261,26 @@ mod tests {
             AT_LEAST_NOTHING,
             "of a length nobody knows"
         );
+    }
+
+    #[test]
+    fn a_started_second_costs_as_much_as_a_whole_one() {
+        let price = price("0.04", PriceUnit::StartedSecond);
+
+        for (length, cost) in [
+            ((0, 1), "0"),
+            ((1, 1000), "0.04"),
+            ((1, 1), "0.04"),
+            ((1001, 1000), "0.08"),
+            ((19, 2), "0.40"),
+        ] {
+            assert_eq!(
+                price.estimate(&made(None, Some(length)), None),
+                exactly(cost),
+                "{length:?}"
+            );
+        }
+        assert_eq!(price.estimate(&made(None, None), None), AT_LEAST_NOTHING);
     }
 
     #[test]

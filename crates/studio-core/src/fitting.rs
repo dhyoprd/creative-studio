@@ -35,6 +35,9 @@ pub struct Limits {
     /// The kinds of media it works from. Empty for any its Capability takes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<MediaKind>,
+    /// The most Frames of a video it works from. Without it, any number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_frames: Option<u64>,
 }
 
 /// The lengths of video or audio an Endpoint makes, in seconds.
@@ -273,6 +276,8 @@ impl Wishes {
         Extent {
             frame_size: fitted.frame_size.or(self.source.frame_size),
             duration: fitted.duration.or(self.source.duration),
+            // One of a length of its own has a rate of its own too.
+            frames: self.source.frames.filter(|_| fitted.duration.is_none()),
         }
     }
 }
@@ -309,6 +314,9 @@ pub enum LimitUnmet {
     /// It makes nothing as long as asked, in seconds.
     #[error("it makes at most {}, not {}", seconds(*longest), seconds(*asked))]
     Duration { asked: Rational, longest: Rational },
+    /// The video it would work from has too many Frames.
+    #[error("it takes a video of at most {most} Frames, not {given}")]
+    SourceFrames { given: u64, most: u64 },
 }
 
 impl Limits {
@@ -324,6 +332,11 @@ impl Limits {
         let refused = |kind: &&MediaKind| !self.inputs.is_empty() && !self.inputs.contains(kind);
         if let Some(&kind) = wishes.inputs.iter().find(refused) {
             return Err(LimitUnmet::Input { kind });
+        }
+        if let (Some(given), Some(most)) = (wishes.source.frames, self.source_frames)
+            && given > most
+        {
+            return Err(LimitUnmet::SourceFrames { given, most });
         }
         let resolution = self.resolution(wishes.resolution, wishes.frame_size)?;
         let frame_size = match wishes.frame_size {
@@ -761,6 +774,7 @@ mod tests {
         let source = Extent {
             frame_size: Some(size(640, 360)),
             duration: Some(whole(7)),
+            frames: Some(168),
         };
         let wishes = Wishes {
             source,
@@ -771,6 +785,35 @@ mod tests {
 
         assert_eq!(fitted, Fitted::default(), "nothing to choose");
         assert_eq!(wishes.made(&fitted), source);
+        let longer = Wishes {
+            duration: Some(whole(8)),
+            ..wishes
+        };
+        let fitted = Limits::default().fit(&longer).unwrap();
+        assert_eq!(longer.made(&fitted).frames, None, "at a rate of its own");
+    }
+
+    #[test]
+    fn a_video_of_too_many_frames_is_a_limit_unmet_that_names_both_numbers() {
+        let limits = Limits {
+            source_frames: Some(2400),
+            ..Limits::default()
+        };
+        let of = |frames| Wishes {
+            source: Extent {
+                frames,
+                ..Extent::default()
+            },
+            ..Wishes::default()
+        };
+
+        assert!(limits.fit(&of(Some(2400))).is_ok());
+        assert!(limits.fit(&of(None)).is_ok(), "nobody knows yet");
+        let unmet = limits.fit(&of(Some(3000))).unwrap_err();
+        assert_eq!(
+            unmet.to_string(),
+            "it takes a video of at most 2400 Frames, not 3000"
+        );
     }
 
     #[test]

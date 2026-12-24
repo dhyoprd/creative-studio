@@ -687,6 +687,7 @@ pub(crate) mod tests {
         let whole = Extent {
             frame_size: Some(size(1920, 1080)),
             duration: Some(Rational::whole(4)),
+            ..Extent::default()
         };
         Ask {
             key: key(node),
@@ -764,6 +765,7 @@ pub(crate) mod tests {
                 made: Extent {
                     frame_size: Some(frame_size),
                     duration: Some(Rational::whole(seconds)),
+                    ..Extent::default()
                 },
                 cost: Estimate::default(),
             };

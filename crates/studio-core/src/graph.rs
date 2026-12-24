@@ -8,11 +8,11 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::asset::AssetId;
+use crate::asset::{Asset, AssetId};
 use crate::error::Error;
 use crate::fitting::ResolutionChoice;
 use crate::model::{EditRate, Format};
-use crate::node_types::NodeTypeId;
+use crate::node_types::{NodeTypeDescriptor, NodeTypeId, PortType};
 use crate::providers::{EndpointId, ModelId};
 use crate::time::Rational;
 
@@ -252,6 +252,45 @@ impl NodeGraph {
     /// The Node with id `node`.
     pub fn node(&self, node: NodeId) -> Option<&Node> {
         self.nodes.iter().find(|n| n.id == node)
+    }
+
+    /// The type of what the output `of` puts out, as precisely as this graph
+    /// says it: a Node that gives back what it is fed puts out an image if
+    /// that is one. `types` finds a Node type, and `assets` are the project's.
+    /// `None` if there is no such output.
+    ///
+    /// Compile and every client that offers to connect Nodes type outputs by
+    /// this, and check them with [`PortType::accepts`].
+    pub fn output_type<'t>(
+        &self,
+        of: &PortRef,
+        types: impl Fn(&NodeTypeId) -> Option<&'t NodeTypeDescriptor>,
+        assets: &[Asset],
+    ) -> Option<PortType> {
+        let declared = |of: &PortRef| {
+            let node = self.node(of.node)?;
+            let node_type = types(&node.node_type)?;
+            Some((node_type, node_type.output_of(node, &of.port, assets)?))
+        };
+        let (mut node_type, first) = declared(of)?;
+        let (mut at, mut ty) = (of, first);
+        // As many steps as there are Nodes, as it may go in a circle.
+        for _ in &self.nodes {
+            let input = node_type
+                .followed_input()
+                .filter(|_| ty == PortType::Frames);
+            let feeding = input.and_then(|input| {
+                let mut wires = self.connections.iter();
+                wires.find(|c| c.to.node == at.node && c.to.port == input)
+            });
+            let Some(before) = feeding.and_then(|wire| Some((wire, declared(&wire.from)?))) else {
+                break;
+            };
+            (at, (node_type, ty)) = (&before.0.from, before.1);
+        }
+        // What else feeds it can't, and that wire is refused.
+        let is_followed = matches!(ty, PortType::Image | PortType::Video) || at == of;
+        Some(if is_followed { ty } else { PortType::Frames })
     }
 
     /// Hands out the next Node id, past every id in use.

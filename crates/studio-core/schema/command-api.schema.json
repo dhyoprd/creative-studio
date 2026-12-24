@@ -4070,6 +4070,31 @@
             "longest"
           ],
           "type": "object"
+        },
+        {
+          "description": "The video it would work from has too many Frames.",
+          "properties": {
+            "given": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "limit": {
+              "const": "source_frames",
+              "type": "string"
+            },
+            "most": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "limit",
+            "given",
+            "most"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -4100,6 +4125,15 @@
             "$ref": "#/$defs/Resolution"
           },
           "type": "array"
+        },
+        "source_frames": {
+          "description": "The most Frames of a video it works from. Without it, any number.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "type": "object"
@@ -5052,7 +5086,7 @@
         },
         {
           "const": "frames",
-          "description": "Video or Image. An input of it takes either, lifted Frame by Frame.\nAn output of it is media whose type isn't known yet: an Asset\nsource's, until its Asset is set\n([`NodeTypeDescriptor::output_of`]). It may be wired to any media\ninput, and compile checks the wire once the type is known.",
+          "description": "Video or Image. An input of it takes either, lifted Frame by Frame.\nAn output of it is media whose type the Node type alone doesn't say:\nan Asset source's is its Asset's, and that of a Node with one input of\nthis type is what that is fed ([`NodeGraph::output_type`]). Until it\nis known it may be wired to any media input, and compile checks the\nwire once it is.\n\n[`NodeGraph::output_type`]: crate::NodeGraph::output_type",
           "type": "string"
         }
       ]
@@ -5119,6 +5153,11 @@
         {
           "const": "output_second",
           "description": "Each second of video or audio made.",
+          "type": "string"
+        },
+        {
+          "const": "started_second",
+          "description": "Each second of video or audio made, a started one as a whole one. It\nis also for a Provider that doesn't say how it bills a part of a\nsecond, so that the estimate isn't lower than the bill.",
           "type": "string"
         },
         {
