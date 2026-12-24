@@ -13,16 +13,25 @@
 //!   again only if it certainly didn't reach the Provider, or was told "not
 //!   now".
 //! - [`Http::send`] holds a whole answer in memory. [`Http::open`] hands over
-//!   the body as it arrives, for files too large for that.
+//!   the body as it arrives, for files too large for that, and [`Call::file`]
+//!   sends one as it is read.
 
 use std::fmt;
+use std::io::ErrorKind;
 use std::ops::Deref;
+use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
+use bytes::Bytes;
+use http_body::{Body, Frame, SizeHint};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, LOCATION, RETRY_AFTER};
 use reqwest::{Client, Method, Request, Response, StatusCode, Url, redirect};
 use studio_core::ProviderKey;
+use tokio::fs::File;
+use tokio::io::{AsyncRead, ReadBuf};
 use tokio::time::{Instant, sleep, timeout_at};
 
 use crate::ProvidersConfig;
@@ -43,6 +52,8 @@ const DEFAULT_LIMIT: usize = 4 * 1024 * 1024;
 /// How much of a refusal's body is kept.
 const REFUSAL_LIMIT: usize = 64 * 1024;
 const MAX_REDIRECTS: usize = 5;
+/// How much of a file is read at a time to send it.
+const PIECE: usize = 64 * 1024;
 /// How long an [`Opened`] answer may go without a byte before it counts as
 /// dropped.
 const STALLED: Duration = Duration::from_secs(30);
@@ -72,11 +83,22 @@ pub struct Call {
     method: Method,
     url: Url,
     headers: HeaderMap,
-    body: Vec<u8>,
+    payload: Payload,
     key: Option<(KeyHeader, ProviderKey)>,
     timeout: Duration,
     limit: usize,
     waits_out_busy: bool,
+}
+
+/// The body of a [`Call`].
+#[derive(Clone)]
+enum Payload {
+    Bytes(Vec<u8>),
+    /// The first `length` bytes of a file.
+    File {
+        file: PathBuf,
+        length: u64,
+    },
 }
 
 /// A complete answer with a 2xx status.
@@ -151,7 +173,7 @@ impl Call {
             method,
             url,
             headers: HeaderMap::new(),
-            body: Vec::new(),
+            payload: Payload::Bytes(Vec::new()),
             key: None,
             timeout: DEFAULT_TIMEOUT,
             limit: DEFAULT_LIMIT,
@@ -166,7 +188,14 @@ impl Call {
     }
 
     pub fn body(mut self, body: Vec<u8>) -> Call {
-        self.body = body;
+        self.payload = Payload::Bytes(body);
+        self
+    }
+
+    /// With the `length` bytes of `file` for a body, which are never all in
+    /// memory. If they can't be read, the call is as good as cut off.
+    pub fn file(mut self, file: PathBuf, length: u64) -> Call {
+        self.payload = Payload::File { file, length };
         self
     }
 
@@ -319,8 +348,17 @@ impl Http {
     async fn request(&self, call: &Call, url: &Url) -> Result<Response, HttpError> {
         let mut request = Request::new(call.method.clone(), url.clone());
         *request.headers_mut() = call.headers.clone();
-        if !call.body.is_empty() {
-            *request.body_mut() = Some(call.body.clone().into());
+        match &call.payload {
+            Payload::Bytes(bytes) if bytes.is_empty() => {}
+            Payload::Bytes(bytes) => *request.body_mut() = Some(bytes.clone().into()),
+            Payload::File { file, length } => {
+                let body = FileBody {
+                    file: File::open(file).await.ok(),
+                    left: *length,
+                    piece: vec![0; PIECE],
+                };
+                *request.body_mut() = Some(reqwest::Body::wrap(body));
+            }
         }
         let key = call.key.as_ref().map(|(header, key)| {
             let mut value = HeaderValue::from_str(&format!("{}{}", header.scheme, key.expose()))
@@ -432,6 +470,50 @@ impl Http {
             headers: std::mem::take(response.headers_mut()),
             body,
         })
+    }
+}
+
+/// A file on its way out.
+struct FileBody {
+    /// None if it can't be opened.
+    file: Option<File>,
+    /// How many bytes of it are still to be sent.
+    left: u64,
+    piece: Vec<u8>,
+}
+
+impl Body for FileBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, std::io::Error>>> {
+        let this = self.get_mut();
+        if this.left == 0 {
+            return Poll::Ready(None);
+        }
+        let Some(file) = &mut this.file else {
+            return Poll::Ready(Some(Err(ErrorKind::NotFound.into())));
+        };
+        let next = usize::try_from(this.left).map_or(PIECE, |left| left.min(PIECE));
+        let mut piece = ReadBuf::new(&mut this.piece[..next]);
+        ready!(Pin::new(file).poll_read(cx, &mut piece))?;
+        let read = Bytes::copy_from_slice(piece.filled());
+        if read.is_empty() {
+            return Poll::Ready(Some(Err(ErrorKind::UnexpectedEof.into())));
+        }
+        this.left -= read.len() as u64;
+        Poll::Ready(Some(Ok(Frame::data(read))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.left == 0
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.left)
     }
 }
 
@@ -612,8 +694,6 @@ const CUT_SHORT: &str = "the answer was cut short";
 
 /// What went wrong, in words of our own: a library's may quote the URL.
 fn reason(error: &reqwest::Error) -> &'static str {
-    use std::io::ErrorKind;
-
     if error.is_timeout() {
         return TOO_SLOW;
     }

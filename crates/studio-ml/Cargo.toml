@@ -19,6 +19,9 @@ aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-
 # together with a check that it gives the same results (reference/README.md).
 candle-core = "=0.11.1"
 candle-nn = "=0.11.1"
+# Sending a file as it is read: what reqwest takes a body as.
+bytes = "1.12.2"
+http-body = "1.1.0"
 # How much space a disk has free, which std can't say.
 fs4 = "1.1.1"
 # ADR-0035: loads Microsoft's official ONNX Runtime at run time and links
