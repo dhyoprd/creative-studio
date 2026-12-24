@@ -4,7 +4,9 @@ A tour of the desktop workspace with your own fal account: set a key and the pro
 
 ## What it costs
 
-At most **$0.13** at fal, if every step is done once and as written. The estimates come from the catalogue in `crates/studio-ml/src/fal/models.rs`, whose prices were read from fal's pages on 2026-12-23.
+About **$0.13** at fal, if every step is done once and as written. If you quit in step 5 at the one bad moment it warns of, making the video again can add $0.12, so at most **$0.25**. The estimates come from the catalogue in `crates/studio-ml/src/fal/models.rs`, whose prices were read from fal's pages on 2026-12-24.
+
+With your key, the app asks fal once a day what its Models cost now. If that has changed, the screen shows other amounts than this page: go by the screen. If fal lists more than five times what the app knows, that is taken for a possible mistake, and the dialog asks about it by itself.
 
 | Step | Job | Price | Costs |
 | --- | --- | --- | --- |
@@ -13,7 +15,14 @@ At most **$0.13** at fal, if every step is done once and as written. The estimat
 | 6 | The same Run again | | nothing |
 | 4, 7 | Depth map on this machine | | nothing; a download of 99.2 MB |
 
-Left at `auto`, the video is made at 1080p, which is $0.05 a second: $0.20 instead of $0.12. fal reports no cost per Job, so the Jobs panel shows estimates; what you are billed is in your account at fal. The budget of $0.50 set in step 2 stops the project from going far beyond this.
+Two settings would cost more, and step 3 only looks at them:
+
+| Instead | Goes to | The Run costs |
+| --- | --- | --- |
+| The video at `auto`, which is 1080p here | Veo 3.1 Lite, at $0.05 a second | $0.210368 |
+| **Quality** instead of **Balanced** | Wan 3.0, at $0.10 a second at 720p | $0.410368 |
+
+For the still, fal says how much it billed, and the app takes that. For the video it doesn't, so the Jobs panel shows the estimate, and what you are billed is in your account at fal. The budget of $0.50 set in step 2 is the most that the project's estimates can come to.
 
 ## Prerequisites
 
@@ -33,7 +42,7 @@ Create a project as in [the M2 demo](demo-m2.md): **File → New Project…**, a
 
 ## 1. Paste the key
 
-Choose **File → Settings…** (**Ctrl/Cmd+,**). The **Settings** window opens on **Providers**, where **fal** reads **No key is set.**
+Choose **File → Settings…** (**Ctrl/Cmd+,**). The **Settings** window opens on **Providers**, where **fal** reads **No key is set.** So does **ElevenLabs**, which this demo doesn't use.
 
 1. Paste the key into the field **Paste a new key**. It shows dots.
 2. Click **Save**. The page reads **A key is set, in your system's credential store** and names no part of the key. The field is empty again. The system may ask whether Creative Studio may use its credential store.
@@ -61,16 +70,20 @@ Click the **Shot** preset and select **Shot 1**.
 
 1. With **Add Node**, add **Prompt**, **Text to image** and **Image to video**.
 2. Give the Prompt a text, such as `A lighthouse at dusk, waves against the rocks`.
-3. On **Text to image**, set `resolution` to `1080p`. A computer that can run Z-Image-Turbo itself (step 7) makes at most 720p, so this has fal make the still on any machine. On **Image to video**, set `resolution` to `720p`, leave `duration` at `4`, and tick **Output Node**.
+3. On **Text to image**, set `resolution` to `1080p`. At that size only fal's Z-Image Turbo makes it, on any machine: one that can run the Model itself (step 7) makes at most 720p. On **Image to video**, set `resolution` to `720p`, leave `duration` at `4`, and tick **Output Node**.
 4. Wire the Prompt's `text` to the `prompt` of both others, and the still's `image` to the video's `first_image`.
 
 The Node Graph's toolbar reads **Estimated cost $0.13** and **New cost $0.13**. Each generation Node names its Endpoint and its cost. Select one, and the Inspector's **Routing** section says more:
 
 - **Text to image**: **Goes to fal-ai/z-image/turbo**, **Its Job costs $0.01**, and a line that starts with **Why:**.
 - **Image to video**: **Goes to fal-ai/veo3.1/lite/image-to-video**, **Its Job costs $0.12**, and again why.
-- **Ruled out: … Endpoints**, where there are any, gives the reason for each.
+- **Ruled out: … Endpoints** gives the reason for each. For the still, `fal-ai/bytedance/seedream/v4.5/text-to-image` doesn't offer 1080p, only 1920p and 2160p.
 
-Set `resolution` to `auto` for a moment: the cost goes to $0.20, as this project's Format is 1080 high. Set it back to `720p`.
+See how the choice follows the rules, without a click on **Run**:
+
+1. Set the video's `resolution` to `auto` for a moment. Its cost goes to $0.20, as this project's Format is 1080 high. Set it back to `720p`.
+2. In **File → Project Settings…**, choose **Quality**. The video now goes to `alibaba/wan-3.0/image-to-video` for $0.40, and the toolbar reads **Estimated cost $0.41**. The still stays where it is, as nothing better makes that size.
+3. Choose **History → Undo**. The video goes to Veo 3.1 Lite again, for $0.12.
 
 ## 4. Run, and see what it asks first
 
@@ -89,7 +102,7 @@ Click **Don't run**. Nothing started, nothing was sent and nothing was spent: th
 
 ## 5. Watch it, quit, and come back
 
-Each Node on the canvas says what its Job is doing: **Submitted**, **Queued**, **Running** (with a percentage if fal reports one) and **Saving**. The still ends as **Executed**, and the video's Job starts. The **Jobs** panel, a tab beside the Timeline, has a row for each: its state, Shot, Endpoint, age and cost.
+Each Node on the canvas says what its Job is doing: **Submitted**, **Queued**, **Running** and **Saving**. fal doesn't say how far a Job is, so there is no percentage. The still ends as **Executed**, and the video's Job starts. The **Jobs** panel, a tab beside the Timeline, has a row for each: its state, Shot, Endpoint, age and cost.
 
 Wait until **Image to video** reads **Queued** or **Running**, then **quit Creative Studio**. The video goes on at fal.
 
@@ -123,11 +136,11 @@ Turn the network on again if it is off, and choose **Anywhere**.
 
 ## 8. See what it all cost
 
-Open the **Jobs** panel. At the top it reads **Spent $0.13 of a budget of $0.50**, and below that how much of it Providers reported ($0.00) and how much is estimated ($0.13). There are three rows, newest first (four with a still of your own GPU):
+Open the **Jobs** panel. At the top it reads **Spent $0.13 of a budget of $0.50**, and below that how much of it Providers reported ($0.01) and how much is estimated ($0.12). There are three rows, newest first (four with a still of your own GPU):
 
 - the depth map: **Succeeded**, **Free**
 - the video: **Succeeded**, **$0.12 estimated**
-- the still: **Succeeded**, **$0.01 estimated**
+- the still: **Succeeded**, **$0.01 reported** (or **estimated**, if fal didn't say)
 
 **Go to Shot** on a row selects its Shot. **File → Project Settings…** shows the same amounts under **Budget**. Compare them with the usage page of your account at fal.
 
@@ -139,7 +152,7 @@ To take the key away again, click **Clear** in **File → Settings…**, and **C
 
 - [ ] 1: **Save** and **Check** accept the key, and it is never shown.
 - [ ] 2: the Routing Policy keeps the budget of $0.50 and asks above $0.10.
-- [ ] 3: both Nodes name their Endpoint, the reason and the cost; the total is $0.13.
+- [ ] 3: both Nodes name their Endpoint, the reason and the cost; the total is $0.13. **Quality** sends the video elsewhere, and **Undo** brings it back.
 - [ ] 4: the dialog for Shot 2 lists cost, media and download together, and **Don't run** starts nothing. The one for Shot 1 asks for the cost alone.
 - [ ] 5: after quitting and reopening, the same Job goes on to **Succeeded**, and fal's dashboard has one request for it.
 - [ ] 6: Shot 1 gets its Take from the cache, and another Run is free.
