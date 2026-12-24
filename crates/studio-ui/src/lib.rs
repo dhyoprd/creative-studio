@@ -3,6 +3,7 @@
 mod assets;
 mod client;
 mod compiled;
+mod confirmation;
 mod dialogs;
 mod drafts;
 mod export;
@@ -18,6 +19,7 @@ mod panel;
 mod playback;
 mod project_settings;
 mod projection;
+mod reach;
 mod recent;
 mod runs;
 mod selection;
@@ -27,6 +29,7 @@ mod summoned;
 mod timecode;
 mod timeline;
 mod viewport;
+mod weights;
 mod words;
 mod workspace;
 
