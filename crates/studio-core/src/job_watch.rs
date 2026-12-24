@@ -23,12 +23,15 @@ use crate::ledger::{JobChange, JobEnd, JobRecordId};
 use crate::live_jobs::{LiveJob, LiveJobs};
 use crate::media::{Frame, MediaReader, MediaWriter};
 use crate::model::ProjectId;
+use crate::models::WeightNews;
 use crate::money::Usd;
 use crate::node_types::{CostClass, PortDecl};
 use crate::preview::{FrameStreamId, PreviewSink};
+use crate::providers::EndpointId;
 use crate::providers::{Provider, ProviderError};
 use crate::storyboard::ShotId;
 use crate::writer::WriterClient;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How long to wait between polls of a running Job at first. The wait doubles
 /// while the Job reports no new progress, up to the longest.
@@ -100,6 +103,7 @@ pub(crate) struct Desk {
     pub(crate) media_reader: Arc<dyn MediaReader>,
     pub(crate) media_writer: Arc<dyn MediaWriter>,
     pub(crate) previews: Arc<dyn PreviewSink>,
+    pub(crate) weights: WeightNews,
 }
 
 /// A Job's own folder, deleted with this, and what its Provider gets.
@@ -109,17 +113,23 @@ pub(crate) struct Workspace {
 }
 
 impl Workspace {
-    /// A new folder in `blobs` for `live`, which works from `inputs`.
+    /// A new folder in `blobs` for `live`, which works from `inputs`. Its
+    /// `endpoint` is given when it is submitted: a Job picked up again runs
+    /// elsewhere, and downloads no weights.
     pub(crate) fn new(
         desk: &Desk,
         blobs: &BlobStore,
         live: &Arc<LiveJob>,
+        endpoint: Option<EndpointId>,
         inputs: Vec<JobInput>,
     ) -> std::io::Result<Workspace> {
         let dir = blobs.workspace()?;
         let reports = Arc::new(Reports {
             job: Arc::downgrade(live),
             previews: desk.previews.clone(),
+            endpoint,
+            weights: desk.weights.clone(),
+            downloading: AtomicBool::new(false),
         });
         let given = JobWorkspace {
             dir: dir.path().to_owned(),
@@ -140,10 +150,34 @@ impl Workspace {
 struct Reports {
     job: Weak<LiveJob>,
     previews: Arc<dyn PreviewSink>,
+    endpoint: Option<EndpointId>,
+    weights: WeightNews,
+    /// Whether the Job is downloading weights.
+    downloading: AtomicBool,
+}
+
+impl Reports {
+    fn downloads(&self, now: bool) {
+        let before = self.downloading.swap(now, Ordering::SeqCst);
+        if let Some(endpoint) = &self.endpoint
+            && before
+            && !now
+        {
+            self.weights.download_over(endpoint);
+        }
+    }
+}
+
+impl Drop for Reports {
+    /// The Job may have stopped in the middle of a download.
+    fn drop(&mut self) {
+        self.downloads(false);
+    }
 }
 
 impl PhaseSink for Reports {
     fn enter(&self, phase: JobPhase) {
+        self.downloads(phase == JobPhase::DownloadingWeights);
         if let Some(job) = self.job.upgrade() {
             job.phase(phase);
         }
@@ -323,7 +357,7 @@ impl Watch {
 
     async fn poll(&mut self) -> Polled {
         if self.workspace.is_none() {
-            match Workspace::new(&self.desk, &self.home.blobs, &self.live, Vec::new()) {
+            match Workspace::new(&self.desk, &self.home.blobs, &self.live, None, Vec::new()) {
                 Ok(workspace) => self.workspace = Some(workspace),
                 Err(error) => {
                     let reason = format!("cannot make the Job a workspace: {error}");

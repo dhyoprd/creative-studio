@@ -28,6 +28,7 @@ use crate::playbacks::Playbacks;
 use crate::preview::FrameStreamId;
 use crate::provider_keys::ProviderKeys;
 use crate::reuse::Reuse;
+use crate::routing::weights_for;
 use crate::routing::{Circumstances, RoutingPolicy};
 use crate::run::{RunId, Runner, reuse};
 use crate::services::Services;
@@ -381,9 +382,11 @@ impl Engine {
                 project: None,
             } => {
                 expects_no_revision(expect, "list_endpoints")?;
-                let endpoints = self.inner.services.providers.endpoints().iter();
+                let endpoints = self.inner.services.providers.endpoints();
                 Ok(Reply::Endpoints {
+                    weights: weights_for(&self.inner.models.presence(), capability, endpoints),
                     endpoints: endpoints
+                        .iter()
                         .filter(|e| e.offers(capability))
                         .cloned()
                         .collect(),
@@ -621,6 +624,8 @@ impl Engine {
             today: Date::of(SystemTime::now()),
             machine: self.inner.services.machine.clone(),
             without_key: self.inner.provider_keys.gaps(),
+            weights: self.inner.models.presence(),
+            downloads_weights: self.inner.services.weights.lets_jobs_download(),
         }
     }
 
@@ -651,13 +656,19 @@ impl Engine {
             shot,
         };
         let consented = self.inner.consents.media();
-        let terms = Terms::new(policy.confirm_threshold, acceptance, consented);
+        let weights = self.inner.services.weights.clone();
+        let terms = Terms::new(policy.confirm_threshold, acceptance, consented, weights);
         let clearance = terms.admit(&plan.dag, &reuse, &ledger)?;
         let new_consents = clearance.new_consents().to_vec();
         let cannot_run = |error: std::io::Error| Error::Internal {
             message: format!("cannot start the Run: {error}"),
         };
         let runner = self.inner.runner().map_err(cannot_run)?;
+        // Before it starts, as its Jobs download only what the store knows was
+        // agreed to.
+        for manifest in clearance.agreed_weights() {
+            self.inner.models.agree_to(manifest)?;
+        }
         let run = runner
             .start(project, plan, clearance, writer, self.inner.events.clone())
             .map_err(cannot_run)?;
@@ -952,7 +963,7 @@ impl Inner {
         if let Some(runner) = &*runner {
             return Ok(runner.clone());
         }
-        let made = Arc::new(Runner::new(&self.services)?);
+        let made = Arc::new(Runner::new(&self.services, self.models.news())?);
         *runner = Some(made.clone());
         Ok(made)
     }

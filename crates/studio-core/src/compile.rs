@@ -23,6 +23,7 @@ use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId};
 use crate::routing::{Circumstances, Rejection, RejectionReason, Routed, Router, RoutingError};
 use crate::storyboard::ShotId;
 use crate::time::Rational;
+use crate::weights::size_in_words;
 
 /// The resolved param compile gives each generation Node: the frame size its
 /// Endpoint renders, in the aspect and at the resolution chosen. It is the
@@ -285,6 +286,9 @@ pub enum CompileWarning {
     /// `last`, not on the one chosen now, whose Job costs `cost`. So a new
     /// result may look different.
     Rerouted { last: EndpointId, cost: Estimate },
+    /// The Endpoint's weights, `size` bytes in all, aren't on this machine. A
+    /// new result needs them first.
+    FirstDownload { size: u64 },
 }
 
 impl fmt::Display for CompileWarning {
@@ -322,6 +326,11 @@ impl fmt::Display for CompileWarning {
                 f,
                 "its last result came from {last}, not from the Endpoint chosen now, \
                  whose Job costs {cost}"
+            ),
+            CompileWarning::FirstDownload { size } => write!(
+                f,
+                "a new result needs the Model first, a download of {}",
+                size_in_words(*size)
             ),
         }
     }

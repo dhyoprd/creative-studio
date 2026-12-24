@@ -1,7 +1,7 @@
 //! Run acceptance: what a Run needs its user to agree to before it starts,
 //! and what they agreed to. A Run that would spend above the project's
-//! threshold, send the user's media somewhere for the first time or repeat a
-//! Job that may already have been billed is refused once, with everything it
+//! threshold, send the user's media somewhere for the first time, download a
+//! Model or repeat a Job that may already have been billed is refused once, with everything it
 //! needs, and the client sends it again with a [`RunAcceptance`].
 //!
 //! The same rules hold for each Job as it is about to be submitted, because
@@ -9,7 +9,8 @@
 //! to be damaged, or the Run that was making one fails. See [`Clearance`].
 
 use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::fmt;
+use std::sync::{Arc, Mutex};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,7 @@ use crate::money::Usd;
 use crate::pricing::Estimate;
 use crate::providers::EndpointId;
 use crate::reuse::Reuse;
+use crate::weights::{ConsentGap, Licence, WeightManifest, WeightStore, size_in_words};
 
 /// One thing a Run needs its user to agree to. More kinds may join; a client
 /// that meets one it doesn't know can't agree to it for its user.
@@ -45,6 +47,18 @@ pub enum RunNeed {
     /// or that was made from such. Agreeing is remembered for this user, in
     /// every project.
     MediaConsent { endpoint: EndpointId },
+    /// The weights in `manifest`, `size` bytes in all, aren't on this machine
+    /// and would be downloaded: which files, from where, under which licence
+    /// and with which rights to what the Model makes. Agreeing is remembered
+    /// for this user, for these very files, until they are deleted.
+    Download { manifest: WeightManifest, size: u64 },
+    /// `licence` has conditions, and files that would be downloaded for
+    /// `endpoint` come under it. Accepting it is remembered for this user,
+    /// for these very files.
+    AcceptLicence {
+        endpoint: EndpointId,
+        licence: Licence,
+    },
     /// `node` was given to a Provider before as `job`, whose fate is unknown:
     /// it may have been billed, and a Run submits another. One that was
     /// dismissed asks nothing.
@@ -80,6 +94,15 @@ pub(crate) fn in_words(new_cost: Estimate, needs: &[RunNeed]) -> String {
         RunNeed::MediaConsent { endpoint } => {
             format!("it would send your media to {endpoint} for the first time")
         }
+        RunNeed::Download { manifest, size } => format!(
+            "it would download {}, the weights of {}",
+            size_in_words(*size),
+            manifest.endpoint
+        ),
+        RunNeed::AcceptLicence { endpoint, licence } => format!(
+            "the weights of {endpoint} come under a licence to accept, {} ({})",
+            licence.name, licence.url
+        ),
         RunNeed::RepeatUnknownJob { node, job } => format!(
             "it would submit Node {node} again, whose Job {job} may already have been billed"
         ),
@@ -100,6 +123,28 @@ pub(crate) struct Terms {
     accepted: RunAcceptance,
     /// The Endpoints that may be sent the user's media since an earlier Run.
     consented: BTreeSet<EndpointId>,
+    weights: Weights,
+}
+
+/// The weight store, which knows what is there and what the user agreed to.
+struct Weights(Arc<dyn WeightStore>);
+
+impl Weights {
+    /// The weights a Job of `node` would have to download first, with what
+    /// its user has yet to agree to.
+    fn to_download(&self, node: &DagNode) -> Option<(&WeightManifest, ConsentGap)> {
+        let endpoint = &node.endpoint.as_ref()?.id;
+        let mut manifests = self.0.manifests().iter();
+        let manifest = manifests.find(|manifest| manifest.endpoint == *endpoint)?;
+        let is_there = self.0.is_downloaded(manifest);
+        (!is_there).then(|| (manifest, self.0.consent_gap(manifest)))
+    }
+}
+
+impl fmt::Debug for Weights {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Weights")
+    }
 }
 
 impl Terms {
@@ -107,11 +152,13 @@ impl Terms {
         threshold: Usd,
         accepted: RunAcceptance,
         consented: BTreeSet<EndpointId>,
+        weights: Arc<dyn WeightStore>,
     ) -> Terms {
         Terms {
             threshold,
             accepted,
             consented,
+            weights: Weights(weights),
         }
     }
 
@@ -137,9 +184,19 @@ impl Terms {
                 _ => None,
             })
             .collect();
+        let mut agreed_weights: Vec<WeightManifest> = Vec::new();
+        for node in &submitted {
+            if let Some((manifest, gap)) = self.weights.to_download(node)
+                && !gap.is_closed()
+                && !agreed_weights.contains(manifest)
+            {
+                agreed_weights.push(manifest.clone());
+            }
+        }
         Ok(Clearance {
             terms: self,
             new_consents,
+            agreed_weights,
             counted: Mutex::new(Counted {
                 keys: submitted.iter().map(|node| node.key).collect(),
                 cost: new_cost,
@@ -180,6 +237,21 @@ impl Terms {
                 need(RunNeed::MediaConsent { endpoint });
             }
         }
+        for node in nodes {
+            let Some((manifest, gap)) = self.weights.to_download(node) else {
+                continue;
+            };
+            if gap.download {
+                need(RunNeed::Download {
+                    manifest: manifest.clone(),
+                    size: manifest.size(),
+                });
+            }
+            for licence in gap.licences {
+                let endpoint = manifest.endpoint.clone();
+                need(RunNeed::AcceptLicence { endpoint, licence });
+            }
+        }
         for node in nodes.iter().filter(|node| node.endpoint.is_some()) {
             for job in unknown.of(node)? {
                 need(RunNeed::RepeatUnknownJob { node: node.id, job });
@@ -212,6 +284,7 @@ impl Terms {
 pub(crate) struct Clearance {
     terms: Terms,
     new_consents: Vec<EndpointId>,
+    agreed_weights: Vec<WeightManifest>,
     counted: Mutex<Counted>,
 }
 
@@ -228,6 +301,11 @@ impl Clearance {
     /// time.
     pub(crate) fn new_consents(&self) -> &[EndpointId] {
         &self.new_consents
+    }
+
+    /// The weights whose download or licences the user agreed to for this Run.
+    pub(crate) fn agreed_weights(&self) -> &[WeightManifest] {
+        &self.agreed_weights
     }
 
     /// Whether the Run may submit a Job for `node` now, or in words what it
@@ -259,8 +337,13 @@ mod tests {
     use crate::model::Revision;
     use crate::node_types::{NodeTypeId, NodeVersion};
     use crate::providers::EndpointDescriptor;
+    use crate::providers::{ModelId, OutputRights};
     use crate::reuse::Standing;
+    use crate::services::NoWeights;
     use crate::storyboard::ShotId;
+    use crate::weights::{
+        ModelStatus, WeightError, WeightFile, WeightFormat, WeightHash, WeightWatch,
+    };
 
     const FLUX: &str = "fal/flux";
     const KLING: &str = "fal/kling";
@@ -328,6 +411,17 @@ mod tests {
         ledger: &Ledger,
         accepted: RunAcceptance,
     ) -> Result<Clearance, (Estimate, Vec<RunNeed>)> {
+        admitted_with(Arc::new(NoWeights), nodes, cached, ledger, accepted)
+    }
+
+    /// [`admitted`] on a machine with the store `weights`.
+    fn admitted_with(
+        weights: Arc<dyn WeightStore>,
+        nodes: &[DagNode],
+        cached: &[u64],
+        ledger: &Ledger,
+        accepted: RunAcceptance,
+    ) -> Result<Clearance, (Estimate, Vec<RunNeed>)> {
         let dag = ExecutionDag {
             shot: ShotId(1),
             revision: Revision(1),
@@ -339,7 +433,7 @@ mod tests {
             true => Standing::Cached,
             false => Standing::Missing,
         });
-        let terms = Terms::new(Usd::from_cents(100), accepted, BTreeSet::new());
+        let terms = Terms::new(Usd::from_cents(100), accepted, BTreeSet::new(), weights);
         match terms.admit(&dag, &reuse, ledger) {
             Ok(clearance) => Ok(clearance),
             Err(Error::AcceptanceRequired { new_cost, needs }) => Err((new_cost, needs)),
@@ -364,6 +458,159 @@ mod tests {
             items: items.to_vec(),
             ..RunAcceptance::default()
         }
+    }
+
+    /// A store of one Model, which has or lacks its weights and a consent.
+    struct OneModel {
+        manifest: WeightManifest,
+        downloaded: bool,
+        gap: ConsentGap,
+    }
+
+    impl WeightStore for OneModel {
+        fn manifests(&self) -> &[WeightManifest] {
+            std::slice::from_ref(&self.manifest)
+        }
+
+        fn is_downloaded(&self, _: &WeightManifest) -> bool {
+            self.downloaded
+        }
+
+        fn lets_jobs_download(&self) -> bool {
+            true
+        }
+
+        fn consent_gap(&self, _: &WeightManifest) -> ConsentGap {
+            self.gap.clone()
+        }
+
+        fn status(&self, _: &WeightManifest) -> ModelStatus {
+            unreachable!("it takes locks, which a compile has no time for")
+        }
+
+        fn agree_to_download(&self, _: &WeightManifest) -> Result<(), WeightError> {
+            unreachable!("only the engine records it")
+        }
+
+        fn accept_licences(&self, _: &WeightManifest) -> Result<(), WeightError> {
+            unreachable!("only the engine records it")
+        }
+
+        fn download(&self, _: &WeightManifest, _: &mut WeightWatch) -> Result<(), WeightError> {
+            unreachable!("only a Job does")
+        }
+
+        fn verify(&self, _: &WeightManifest, _: &mut WeightWatch) -> Result<(), WeightError> {
+            unreachable!("nobody asked")
+        }
+
+        fn delete(&self, _: &WeightManifest) -> Result<(), WeightError> {
+            unreachable!("nobody asked")
+        }
+    }
+
+    const DEPTH: &str = "local/depth";
+
+    /// The weights of [`DEPTH`], whose contents `build` stands for.
+    fn weights(build: u8) -> WeightManifest {
+        WeightManifest {
+            endpoint: EndpointId(DEPTH.to_owned()),
+            model: ModelId("depth".to_owned()),
+            files: vec![WeightFile {
+                name: "model.safetensors".to_owned(),
+                source: "https://weights.example/model".to_owned(),
+                size: 99_000_000,
+                sha256: WeightHash::new([build; 32]),
+                format: WeightFormat::Safetensors,
+                licence: Licence {
+                    id: "research".to_owned(),
+                    name: "Research Licence".to_owned(),
+                    url: "https://weights.example/licence".to_owned(),
+                    permissive: false,
+                },
+                output_rights: OutputRights::NonCommercial,
+                converted_from: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_download_and_its_licence_are_asked_about_until_agreed_to_or_there() {
+        let nodes = [1, 2].map(|id| node(id, DEPTH, Estimate::default()));
+        let licence = weights(1).files[0].licence.clone();
+        let open = ConsentGap {
+            download: true,
+            licences: vec![licence.clone()],
+        };
+        let admit = |build, downloaded, gap: &ConsentGap, cached: &[u64], items: &[RunNeed]| {
+            let store = OneModel {
+                manifest: weights(build),
+                downloaded,
+                gap: gap.clone(),
+            };
+            let none = Ledger(Vec::new());
+            let admitted =
+                admitted_with(Arc::new(store), &nodes, cached, &none, agreeing_to(items));
+            admitted
+                .map(|clearance| clearance.agreed_weights().to_vec())
+                .map_err(|(_, needs)| needs)
+        };
+        let download = |build| RunNeed::Download {
+            manifest: weights(build),
+            size: 99_000_000,
+        };
+        let accept = RunNeed::AcceptLicence {
+            endpoint: EndpointId(DEPTH.to_owned()),
+            licence,
+        };
+        let both = [download(1), accept.clone()];
+
+        assert_eq!(admit(1, false, &open, &[], &[]), Err(both.to_vec()));
+        for one in &both {
+            let refused = admit(1, false, &open, &[], std::slice::from_ref(one));
+            assert_eq!(refused, Err(both.to_vec()), "both are needed");
+        }
+        assert_eq!(admit(1, false, &open, &[], &both), Ok(vec![weights(1)]));
+        assert_eq!(
+            admit(2, false, &open, &[], &both),
+            Err(vec![download(2), accept.clone()]),
+            "it was for other files"
+        );
+
+        let licence_only = ConsentGap {
+            download: false,
+            ..open.clone()
+        };
+        assert_eq!(admit(1, false, &licence_only, &[], &[]), Err(vec![accept]));
+        assert_eq!(
+            admit(1, false, &ConsentGap::default(), &[], &[]),
+            Ok(vec![])
+        );
+        assert_eq!(admit(1, true, &open, &[], &[]), Ok(vec![]), "it is there");
+        assert_eq!(admit(1, false, &open, &[1, 2], &[]), Ok(vec![]), "cached");
+    }
+
+    #[test]
+    fn a_download_that_came_up_later_stops_the_job_with_words_for_it() {
+        let nodes = [node(1, DEPTH, Estimate::default())];
+        let store = OneModel {
+            manifest: weights(1),
+            downloaded: false,
+            gap: ConsentGap {
+                download: true,
+                licences: Vec::new(),
+            },
+        };
+        let none = Ledger(Vec::new());
+        let accepted = RunAcceptance::default();
+        let cleared = admitted_with(Arc::new(store), &nodes, &[1], &none, accepted).unwrap();
+
+        let refused = cleared.check(&nodes[0], &none).unwrap_err();
+
+        assert_eq!(
+            refused,
+            "it would download 99 MB, the weights of local/depth"
+        );
     }
 
     #[test]

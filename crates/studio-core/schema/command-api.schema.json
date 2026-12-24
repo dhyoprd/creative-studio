@@ -807,6 +807,25 @@
             "cost"
           ],
           "type": "object"
+        },
+        {
+          "description": "The Endpoint's weights, `size` bytes in all, aren't on this machine. A\nnew result needs them first.",
+          "properties": {
+            "size": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "warning": {
+              "const": "first_download",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "size"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1456,6 +1475,30 @@
     "EndpointId": {
       "description": "An Endpoint's id: one Model on one Provider, such as `test/text-to-video`.",
       "type": "string"
+    },
+    "EndpointWeights": {
+      "description": "Whether the weights of a local Endpoint are on this machine.",
+      "properties": {
+        "downloaded": {
+          "description": "Whether every file is there. If not, the first Job downloads what is\nmissing.",
+          "type": "boolean"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/EndpointId"
+        },
+        "size": {
+          "description": "The size of all their files, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "endpoint",
+        "size",
+        "downloaded"
+      ],
+      "type": "object"
     },
     "EngineEvent": {
       "description": "A notification about the engine itself rather than any project: to\nconnections that sent `subscribe_engine`, and in process to\n[`Engine::subscribe_engine`](crate::Engine::subscribe_engine). Each event\nholds the whole new state of its subject, so a client that missed one only\nasks for the list again.",
@@ -3156,7 +3199,7 @@
         },
         {
           "const": "not_downloaded",
-          "description": "The Model's weights are not on this machine.",
+          "description": "The Model's weights are not on this machine, and the Job could not\ndownload them or may not. Another Endpoint is no answer to that\nwithout asking: it could take the user's media elsewhere.",
           "type": "string"
         }
       ]
@@ -4087,6 +4130,21 @@
         {
           "const": "add_take",
           "description": "A Run's Take, applied by the engine rather than by a command. It\nis not undoable: undo reverts the client's own mutations.",
+          "type": "string"
+        }
+      ]
+    },
+    "NoDownload": {
+      "description": "Why weights that are missing aren't downloaded for a Job.",
+      "oneOf": [
+        {
+          "const": "offline",
+          "description": "The policy's `reach` is offline.",
+          "type": "string"
+        },
+        {
+          "const": "not_allowed_here",
+          "description": "It is a headless engine that wasn't told it may.",
           "type": "string"
         }
       ]
@@ -5099,6 +5157,29 @@
           "type": "object"
         },
         {
+          "description": "It runs on this machine, whose store lacks its weights of `size` bytes.\nThey won't be downloaded for a Job, because of `why`.",
+          "properties": {
+            "filter": {
+              "const": "weights_missing",
+              "type": "string"
+            },
+            "size": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "why": {
+              "$ref": "#/$defs/NoDownload"
+            }
+          },
+          "required": [
+            "filter",
+            "size",
+            "why"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Its Job is estimated to cost more than the policy's per-Job cap.",
           "properties": {
             "cap": {
@@ -5448,6 +5529,13 @@
             "reply": {
               "const": "endpoints",
               "type": "string"
+            },
+            "weights": {
+              "description": "Whether the weights of those that run on this machine are there.\nOne that needs none, or runs elsewhere, isn't among them.",
+              "items": {
+                "$ref": "#/$defs/EndpointWeights"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -7228,7 +7316,7 @@
           "type": "object"
         },
         {
-          "description": "Compiles the Shot's Node Graph as of now and Runs it. Its events\nfollow, from `run_started` to `run_finished`; a Run that completes\nthe Output Nodes yields a Take, which becomes the selected Take.\n\nA Run that would spend above the project's confirm threshold, send the\nuser's media to an Endpoint for the first time or repeat a Job whose\nfate is unknown is refused with `acceptance_required`, which lists all\nit needs, and submits nothing. What is cached or already being made\nneeds nothing.\n\nOne that would pass the project's budget is refused before that, with\n`over_budget`, and no `acceptance` covers it. A Job that would, once\nthe Run is under way, isn't submitted, and its Node fails.",
+          "description": "Compiles the Shot's Node Graph as of now and Runs it. Its events\nfollow, from `run_started` to `run_finished`; a Run that completes\nthe Output Nodes yields a Take, which becomes the selected Take.\n\nA Run that would spend above the project's confirm threshold, send the\nuser's media to an Endpoint for the first time, download a Model's\nweights or repeat a Job whose fate is unknown is refused with `acceptance_required`, which lists all\nit needs, and submits nothing. What is cached or already being made\nneeds nothing.\n\nOne that would pass the project's budget is refused before that, with\n`over_budget`, and no `acceptance` covers it. A Job that would, once\nthe Run is under way, isn't submitted, and its Node fails.",
           "properties": {
             "method": {
               "const": "run",
@@ -8213,6 +8301,50 @@
           "required": [
             "need",
             "endpoint"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The weights in `manifest`, `size` bytes in all, aren't on this machine\nand would be downloaded: which files, from where, under which licence\nand with which rights to what the Model makes. Agreeing is remembered\nfor this user, for these very files, until they are deleted.",
+          "properties": {
+            "manifest": {
+              "$ref": "#/$defs/WeightManifest"
+            },
+            "need": {
+              "const": "download",
+              "type": "string"
+            },
+            "size": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "need",
+            "manifest",
+            "size"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`licence` has conditions, and files that would be downloaded for\n`endpoint` come under it. Accepting it is remembered for this user,\nfor these very files.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "licence": {
+              "$ref": "#/$defs/Licence"
+            },
+            "need": {
+              "const": "accept_licence",
+              "type": "string"
+            }
+          },
+          "required": [
+            "need",
+            "endpoint",
+            "licence"
           ],
           "type": "object"
         },

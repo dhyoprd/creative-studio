@@ -58,7 +58,9 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
             Ok(Reply::Endpoints {
                 endpoints,
                 rejected: Some(rejected),
+                weights,
             }) => {
+                assert_eq!(weights, [], "the test Provider needs none");
                 assert_eq!(endpoints.len(), 1, "a rejected one is listed too");
                 rejected
             }

@@ -21,6 +21,7 @@ use crate::jobs::{FailureKind, JobFailure, JobHandle, JobInput, JobRequest};
 use crate::ledger::{AfterRestart, JobChange, JobEnd, JobRecord, NewJob, Unfinished};
 use crate::live_jobs::{ListenerId, LiveJob, LiveJobs, Update};
 use crate::model::ProjectId;
+use crate::models::WeightNews;
 use crate::money::Usd;
 use crate::node_types::PortDecl;
 use crate::pricing::Estimate;
@@ -86,8 +87,9 @@ struct Submission {
 }
 
 impl JobLayer {
-    /// A Job layer over the Providers, media and previews of `services`.
-    pub(crate) fn new(services: &Services) -> std::io::Result<JobLayer> {
+    /// A Job layer over the Providers, media and previews of `services`, which
+    /// tells `weights` when a Job has downloaded some.
+    pub(crate) fn new(services: &Services, weights: WeightNews) -> std::io::Result<JobLayer> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("studio-jobs")
@@ -101,6 +103,7 @@ impl JobLayer {
                 media_reader: services.media_reader.clone(),
                 media_writer: services.media_writer.clone(),
                 previews: services.previews.clone(),
+                weights,
             },
             live: Arc::default(),
             answer_patience: ANSWER_PATIENCE,
@@ -151,6 +154,7 @@ impl JobLayer {
             ))
         })?;
         let inputs = inputs(&home.blobs, order.request.inputs())?;
+        let endpoint = order.endpoint.id.clone();
         let live = Arc::new(LiveJob::new(
             home.project.as_ref().map(|project| project.id),
             order.node.key,
@@ -158,8 +162,8 @@ impl JobLayer {
             provider.can_resume() || order.endpoint.local,
             order.endpoint.local,
         ));
-        let workspace =
-            Workspace::new(&self.desk, &home.blobs, &live, inputs).map_err(|error| {
+        let workspace = Workspace::new(&self.desk, &home.blobs, &live, Some(endpoint), inputs)
+            .map_err(|error| {
                 ExecError::failed(format!("cannot make the Job a workspace: {error}"))
             })?;
         let (updates, news) = mpsc::channel();
@@ -629,7 +633,8 @@ mod tests {
             blobs: BlobStore::new(dir.to_owned()),
             project: None,
         };
-        (JobLayer::new(&services).unwrap(), home)
+        let weights = WeightNews::to_nobody(&services);
+        (JobLayer::new(&services, weights).unwrap(), home)
     }
 
     /// A Node that `slow` makes.

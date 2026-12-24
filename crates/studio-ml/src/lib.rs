@@ -136,6 +136,7 @@ mod tests {
         let nowhere = StoreConfig {
             dir: "no-models".into(),
             licences_file: "no-licences.json".into(),
+            jobs_download: false,
         };
         let weights = Store::new(nowhere, weights::catalog(), &config);
         providers(&config, Arc::new(NoKeys), Arc::new(weights))

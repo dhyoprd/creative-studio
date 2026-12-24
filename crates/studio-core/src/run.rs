@@ -34,6 +34,7 @@ use crate::live_jobs::LiveJob;
 use crate::map_frames::{FrameIo, map_frames};
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
 use crate::model::ProjectId;
+use crate::models::WeightNews;
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, PortDecl};
 use crate::pool::WorkerPool;
 use crate::preview::PreviewSink;
@@ -96,11 +97,13 @@ pub(crate) struct Runner {
 }
 
 impl Runner {
-    pub(crate) fn new(services: &Services) -> std::io::Result<Runner> {
+    /// The machinery over `services`, which tells `weights` when a Job has
+    /// downloaded some.
+    pub(crate) fn new(services: &Services, weights: WeightNews) -> std::io::Result<Runner> {
         Ok(Runner {
             cpu: WorkerPool::new("studio-exec", services.workers.cpu)?,
             job_waits: WorkerPool::new("studio-job-wait", services.workers.job_waits)?,
-            jobs: Arc::new(JobLayer::new(services)?),
+            jobs: Arc::new(JobLayer::new(services, weights)?),
             in_flight: InFlight::default(),
             live: LiveRuns::default(),
             services: services.clone(),
@@ -899,7 +902,7 @@ impl NodeHarness {
         Ok(NodeHarness {
             node_types: services.node_types.clone(),
             env: NodeEnv {
-                jobs: Arc::new(JobLayer::new(services)?),
+                jobs: Arc::new(JobLayer::new(services, WeightNews::to_nobody(services))?),
                 home: JobHome {
                     blobs: BlobStore::new(blobs.to_owned()),
                     project: None,

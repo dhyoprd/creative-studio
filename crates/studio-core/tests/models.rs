@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use studio_core::api::{Command, EngineEvent, Reply, Request};
 use studio_core::{
-    EndpointId, Engine, Error, Licence, ModelId, ModelState, ModelStatus, OutputRights, Revision,
-    Services, WeightError, WeightFailure, WeightFile, WeightFormat, WeightHash, WeightManifest,
-    WeightProgress, WeightStore, WeightWatch,
+    ConsentGap, EndpointId, Engine, Error, Licence, ModelId, ModelState, ModelStatus, OutputRights,
+    Revision, Services, WeightError, WeightFailure, WeightFile, WeightFormat, WeightHash,
+    WeightManifest, WeightProgress, WeightStore, WeightWatch,
 };
 
 const SIZE: u64 = 100;
@@ -93,6 +93,25 @@ impl WeightStore for FakeStore {
             licences_to_accept: self.licences_to_accept(manifest),
             last_failure: None,
         }
+    }
+
+    fn is_downloaded(&self, manifest: &WeightManifest) -> bool {
+        self.has.lock().unwrap().contains(&manifest.files[0].sha256)
+    }
+
+    fn lets_jobs_download(&self) -> bool {
+        true
+    }
+
+    fn consent_gap(&self, manifest: &WeightManifest) -> ConsentGap {
+        ConsentGap {
+            download: true,
+            licences: self.licences_to_accept(manifest),
+        }
+    }
+
+    fn agree_to_download(&self, _: &WeightManifest) -> Result<(), WeightError> {
+        Ok(())
     }
 
     fn accept_licences(&self, _: &WeightManifest) -> Result<(), WeightError> {

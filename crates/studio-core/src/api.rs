@@ -32,6 +32,7 @@ use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
 use crate::time::{Rational, TimeRange};
 use crate::timeline::{ClipId, ClipSource, TrackId, TrackKind};
+use crate::weights::EndpointWeights;
 use crate::weights::ModelStatus;
 
 /// One request: a command plus, optionally, the revision its client expects
@@ -377,8 +378,8 @@ pub enum Command {
     /// the Output Nodes yields a Take, which becomes the selected Take.
     ///
     /// A Run that would spend above the project's confirm threshold, send the
-    /// user's media to an Endpoint for the first time or repeat a Job whose
-    /// fate is unknown is refused with `acceptance_required`, which lists all
+    /// user's media to an Endpoint for the first time, download a Model's
+    /// weights or repeat a Job whose fate is unknown is refused with `acceptance_required`, which lists all
     /// it needs, and submits nothing. What is cached or already being made
     /// needs nothing.
     ///
@@ -669,6 +670,10 @@ pub enum Reply {
         /// asked about.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rejected: Option<Vec<Rejection>>,
+        /// Whether the weights of those that run on this machine are there.
+        /// One that needs none, or runs elsewhere, isn't among them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        weights: Vec<EndpointWeights>,
     },
     /// A Shot's Takes, oldest first.
     Takes {

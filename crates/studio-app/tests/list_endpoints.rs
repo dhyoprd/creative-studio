@@ -25,6 +25,7 @@ fn walk(studio: &mut dyn Studio) {
         let Reply::Endpoints {
             endpoints,
             rejected: None,
+            weights,
         } = reply
         else {
             panic!("expected Endpoints, got {reply:?}");
@@ -33,6 +34,7 @@ fn walk(studio: &mut dyn Studio) {
         let [endpoint] = endpoints.as_slice() else {
             panic!("the test Provider serves {capability} once: {endpoints:?}");
         };
+        assert_eq!(weights, [], "the test Provider needs none");
         assert_eq!(endpoint.id.0, id);
         assert!(endpoint.offers(capability));
         assert!(endpoint.local);
