@@ -9,6 +9,7 @@ use studio_core::api::{Command, Event, ExportOutcome};
 use studio_core::{Error, ExportCodec, ExportId, Project, ProjectId, Rational, TimeRange};
 
 use crate::dialogs::Dialogs;
+use crate::legible;
 use crate::timecode;
 
 /// How much of the Timeline to Export.
@@ -157,7 +158,7 @@ impl ExportDialog {
 
                 let range = self.range(data);
                 if let Err(error) = &range {
-                    ui.colored_label(ui.visuals().warn_fg_color, error.message());
+                    ui.colored_label(legible::warning(ui.visuals()), error.message());
                 }
 
                 ui.add_enabled_ui(editable, |ui| {
@@ -215,7 +216,7 @@ impl ExportDialog {
                         commands.push(command);
                     }
                     if let Some(note) = cancel_note {
-                        ui.colored_label(ui.visuals().warn_fg_color, note);
+                        ui.colored_label(legible::warning(ui.visuals()), note);
                     }
                 }
 

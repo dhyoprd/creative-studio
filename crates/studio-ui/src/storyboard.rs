@@ -3,12 +3,14 @@
 //! back what the user asked for as [`Edit`]s; it sends nothing itself.
 
 use egui::{
-    Align, Color32, Id, Layout, Pos2, Rect, Response, RichText, Role, Sense, TextEdit, Ui,
+    Align, Color32, Id, Label, Layout, Pos2, Rect, Response, RichText, Role, Sense, TextEdit, Ui,
     UiBuilder, WidgetInfo, vec2,
 };
 use studio_core::api::Command;
 use studio_core::{Project, ProjectId, Scene, SceneId, Shot, ShotId};
 
+use crate::legible;
+use crate::reach;
 use crate::selection::Selection;
 
 /// A change the user made to the Storyboard or the Script.
@@ -186,6 +188,7 @@ impl StoryboardPanel {
                 ui.add_space(6.0);
                 self.unplaced(ui, project, selection, &mut out, &mut layout);
                 self.drag_and_drop(ui, project, &layout, &mut out);
+                reach::follow(ui);
             });
         out
     }
@@ -261,19 +264,9 @@ impl StoryboardPanel {
     ) {
         let selected = selection == Selection::Scene(scene.id);
         let id = ui.scope_id().with(("scene", scene.id));
-        row(ui, id, selected, Some(Dragged::Scene(scene.id)), |ui| {
-            if let Some(name) = self.name_box(ui, Named::Scene(scene.id), &scene.name) {
-                out.edits.push(Edit::RenameScene {
-                    scene: scene.id,
-                    name,
-                });
-            } else if self
-                .renaming
-                .as_ref()
-                .is_none_or(|r| r.of != Named::Scene(scene.id))
-            {
-                ui.label(RichText::new(&scene.name).strong());
-            }
+        row(ui, id, 1, selected, Some(Dragged::Scene(scene.id)), |ui| {
+            // A click on Rename is over before its text box takes focus.
+            let renaming = self.is_renaming(Named::Scene(scene.id));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let title = format!("“{}”", scene.name);
                 if action(ui, "Delete", &format!("Delete Scene {title}")).clicked() {
@@ -288,6 +281,19 @@ impl StoryboardPanel {
                         scene: Some(scene.id),
                     });
                 }
+                // The buttons take their room first, and the name the rest.
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if !renaming {
+                        ui.add(Label::new(RichText::new(&scene.name).strong()).truncate());
+                    } else if let Some(name) =
+                        self.name_box(ui, Named::Scene(scene.id), &scene.name)
+                    {
+                        out.edits.push(Edit::RenameScene {
+                            scene: scene.id,
+                            name,
+                        });
+                    }
+                });
             });
         })
         .select_on_click(Selection::Scene(scene.id), out);
@@ -337,19 +343,8 @@ impl StoryboardPanel {
         for shot in shots {
             let selected = selection.shot() == Some(shot.id);
             let id = ui.scope_id().with(("shot", shot.id));
-            let drawn = row(ui, id, selected, Some(Dragged::Shot(shot.id)), |ui| {
-                if let Some(name) = self.name_box(ui, Named::Shot(shot.id), &shot.name) {
-                    out.edits.push(Edit::RenameShot {
-                        shot: shot.id,
-                        name,
-                    });
-                } else if self
-                    .renaming
-                    .as_ref()
-                    .is_none_or(|r| r.of != Named::Shot(shot.id))
-                {
-                    ui.label(&shot.name);
-                }
+            let drawn = row(ui, id, 2, selected, Some(Dragged::Shot(shot.id)), |ui| {
+                let renaming = self.is_renaming(Named::Shot(shot.id));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let title = format!("“{}”", shot.name);
                     if action(ui, "Delete", &format!("Delete Shot {title}")).clicked() {
@@ -358,7 +353,21 @@ impl StoryboardPanel {
                     if action(ui, "Rename", &format!("Rename Shot {title}")).clicked() {
                         self.start_renaming(Named::Shot(shot.id), &shot.name);
                     }
-                    ui.weak(takes(shot));
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        if !renaming {
+                            ui.add(Label::new(&shot.name).truncate());
+                            let takes = RichText::new(takes(shot)).small().weak();
+                            ui.add(Label::new(takes).truncate());
+                        } else if let Some(name) =
+                            self.name_box(ui, Named::Shot(shot.id), &shot.name)
+                        {
+                            out.edits.push(Edit::RenameShot {
+                                shot: shot.id,
+                                name,
+                            });
+                        }
+                    });
                 });
             });
             rows.push((shot.id, drawn.rect));
@@ -375,6 +384,10 @@ impl StoryboardPanel {
         });
     }
 
+    fn is_renaming(&self, of: Named) -> bool {
+        self.renaming.as_ref().is_some_and(|r| r.of == of)
+    }
+
     /// While `of` is being renamed, its text box in place of its name.
     /// Returns the new name once the user commits one; Escape or an
     /// unchanged name ends it without.
@@ -387,7 +400,7 @@ impl StoryboardPanel {
             TextEdit::singleline(&mut renaming.text)
                 .id_salt(("rename", format!("{of:?}")))
                 .hint_text("New name")
-                .desired_width(160.0),
+                .desired_width(ui.available_width().min(160.0)),
         );
         if renaming.fresh {
             response.request_focus();
@@ -580,6 +593,9 @@ fn action(ui: &mut Ui, text: &str, label: &str) -> Response {
     response
 }
 
+/// How much higher a row is for each small line of text after its first.
+const SECOND_LINE: f32 = 14.0;
+
 /// What one drawn row gives back.
 struct Row {
     response: Response,
@@ -596,17 +612,18 @@ impl Row {
     }
 }
 
-/// A row of fixed height across the list: highlighted when selected, and
+/// A row of `lines` lines of text across the list: highlighted when selected, and
 /// draggable when it carries a payload. What it holds is drawn over it, so
 /// its own buttons take their clicks first.
 fn row(
     ui: &mut Ui,
     id: Id,
+    lines: u8,
     selected: bool,
     payload: Option<Dragged>,
     contents: impl FnOnce(&mut Ui),
 ) -> Row {
-    let height = ui.spacing().interact_size.y + 6.0;
+    let height = ui.spacing().interact_size.y + 6.0 + f32::from(lines - 1) * SECOND_LINE;
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
     let response = ui.interact(rect, id, Sense::click_and_drag());
     if let Some(payload) = payload {
@@ -616,7 +633,8 @@ fn row(
     let fill = if selected {
         visuals.selection.bg_fill
     } else if response.hovered() {
-        visuals.widgets.hovered.weak_bg_fill
+        // Any stronger, and grey text on it is hard to read.
+        visuals.faint_bg_color
     } else {
         Color32::TRANSPARENT
     };
@@ -626,6 +644,9 @@ fn row(
             .max_rect(rect.shrink2(vec2(6.0, 2.0)))
             .layout(Layout::left_to_right(Align::Center)),
     );
+    if selected {
+        legible::on_selection(&mut inner);
+    }
     contents(&mut inner);
     Row { response, rect }
 }
@@ -633,6 +654,43 @@ fn row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::tests::project;
+    use crate::legible::tests::assert_legible_everywhere;
+    use studio_core::NodeGraph;
+
+    #[test]
+    fn every_text_is_legible() {
+        let shot = |id| Shot {
+            id: ShotId(id),
+            name: format!("Shot {id}"),
+            graph: NodeGraph::default(),
+            takes: Vec::new(),
+            selected_take: None,
+        };
+        let empty = project();
+        let mut full = project();
+        full.storyboard.unplaced = vec![shot(1), shot(2)];
+        full.storyboard.scenes = [Vec::new(), vec![shot(3)]]
+            .into_iter()
+            .zip(1..)
+            .map(|(shots, id)| Scene {
+                id: SceneId(id),
+                name: format!("Scene {id}"),
+                shots,
+            })
+            .collect();
+
+        for (project, selection) in [
+            (&empty, Selection::Nothing),
+            (&full, Selection::Nothing),
+            (&full, Selection::Shot(ShotId(1))),
+            (&full, Selection::Scene(SceneId(1))),
+        ] {
+            assert_legible_everywhere(|ui| {
+                StoryboardPanel::default().show(ui, project, selection);
+            });
+        }
+    }
 
     fn rect(top: f32, bottom: f32) -> Rect {
         Rect::from_min_max(Pos2::new(0.0, top), Pos2::new(100.0, bottom))

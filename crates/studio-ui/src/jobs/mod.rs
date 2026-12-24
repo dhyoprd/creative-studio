@@ -249,9 +249,7 @@ impl JobsPanel {
         let go_to = destination(job, project);
         let colour = if selected {
             // The one colour that reads well on the selection's.
-            let on_selection = ui.visuals().selection.stroke.color;
-            ui.visuals_mut().override_text_color = Some(on_selection);
-            on_selection
+            legible::on_selection(ui)
         } else {
             words::colour(job, ui.visuals())
         };
@@ -515,6 +513,7 @@ pub(crate) mod tests {
         fn of(jobs: Vec<JobRecord>) -> Window {
             let ctx = egui::Context::default();
             crate::fonts::install(&ctx);
+            legible::install(&ctx);
             let mut panel = JobsPanel::default();
             panel.listed(jobs);
             let mut window = Window {

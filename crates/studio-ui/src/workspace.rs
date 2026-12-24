@@ -225,6 +225,7 @@ impl Workspace {
         dialogs: Box<dyn Dialogs>,
     ) -> Workspace {
         fonts::install(&cc.egui_ctx);
+        legible::install(&cc.egui_ctx);
         let layout = cc
             .storage
             .and_then(|storage| eframe::get_value::<Layout>(storage, LAYOUT))
