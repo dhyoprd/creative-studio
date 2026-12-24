@@ -443,11 +443,16 @@ fn text_to_image(
     let endpoint = EndpointDescriptor {
         local: true,
         limits,
-        // Eight steps of 1280 × 720 took 290 s with random numbers on the GPU
-        // of an M4, which is slower than any with enough memory for it.
+        // About what a picture of 1280 × 720 takes on the GPU of an M4, by two
+        // of the eight steps and the decoding with made up numbers: 310 s in
+        // Q8_0 and 350 s in Q4_K. Others with enough memory are faster.
         typical_latency_secs: Some(300.0),
-        // Nobody has rated it, just as fal's Endpoint of the same Model.
-        quality: 0.0,
+        // The rating is the Model's, so it is that of fal's Endpoint of it,
+        // where the source is. Without it, a user would pay fal for what their
+        // own machine makes for nothing. Nobody has rated the quantized builds
+        // by themselves. That they make less of the Model is why Routing takes
+        // the largest build that fits, whatever they score.
+        quality: 0.41,
         output_rights: Some(OutputRights::Commercial),
         // It runs on the user's own machine, so there are no Provider's terms.
         usage_terms: Some(UsageTerms::Commercial),

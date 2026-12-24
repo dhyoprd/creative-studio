@@ -9,7 +9,10 @@ mod common;
 use std::path::Path;
 
 use common::TestRoot;
-use common::fal::{ANIMATION_ENDPOINT as FAL_ANIMATIONS, ENDPOINT as FAL_STILLS};
+use common::fal::{
+    ANIMATION_ENDPOINT as FAL_ANIMATIONS, BETTER_ENDPOINT as FAL_BETTER_STILLS,
+    ENDPOINT as FAL_STILLS,
+};
 use common::headless::Headless;
 use common::secrecy::{KEY, set};
 use common::shot::{Shot, submitted, yielded};
@@ -70,7 +73,7 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
                 rejected: Some(rejected),
                 weights,
             }) => {
-                assert_eq!(endpoints.len(), 5, "a rejected one is listed too");
+                assert_eq!(endpoints.len(), 6, "a rejected one is listed too");
                 // Three need a GPU, which a test's engine has none of.
                 let weights: Vec<_> = weights.iter().map(|w| &*w.endpoint.0).collect();
                 assert_eq!(weights, Z_IMAGE_TURBO, "the others run on no weights");
@@ -160,13 +163,17 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
             cap: "0.005".parse().unwrap(),
         },
     };
-    let in_the_cloud = Rejection {
-        endpoint: EndpointId(FAL_STILLS.to_owned()),
+    let in_the_cloud = |endpoint: &str| Rejection {
+        endpoint: EndpointId(endpoint.to_owned()),
         reason: RejectionReason::OutOfReach {
             reach: Reach::Offline,
         },
     };
-    let ruled_out = [in_the_cloud, over_cap];
+    let ruled_out = [
+        in_the_cloud(FAL_BETTER_STILLS),
+        in_the_cloud(FAL_STILLS),
+        over_cap,
+    ];
     assert_eq!(
         refused,
         Error::GraphInvalid {
@@ -314,10 +321,23 @@ fn stills_and_animations_are_routed_by_the_policy_too() {
         test_provider::METERED_TEXT_TO_IMAGE_ENDPOINT,
         test_provider::METERED_IMAGE_TO_VIDEO_ENDPOINT,
     ];
-    let unfiltered = |ids: [&str; 2]| ids.map(|id| (id.to_owned(), Vec::new()));
     let rejection = |id: &str, reason| Rejection {
         endpoint: EndpointId(id.to_owned()),
         reason,
+    };
+    // One of fal's Models makes no still as small as any here.
+    let too_large = |asked| {
+        let unmet = LimitUnmet::Resolution {
+            asked: resolution(asked),
+            offered: vec![resolution(1920), resolution(2160)],
+        };
+        rejection(FAL_BETTER_STILLS, RejectionReason::LimitUnmet { unmet })
+    };
+    let unfiltered = |[still, video]: [&str; 2]| {
+        [
+            (still.to_owned(), vec![too_large(192)]),
+            (video.to_owned(), Vec::new()),
+        ]
     };
 
     let quality = favouring(RoutingPreset::Quality);
@@ -338,14 +358,22 @@ fn stills_and_animations_are_routed_by_the_policy_too() {
         ..quality.clone()
     });
     // 192 by 341 pixels at $2.00 a million, 1080 by 1920 for a second at $1.50
-    // a million, and on fal four seconds at $0.05, the least there is.
+    // a million, and on fal two seconds at $0.20 and four at $0.05, the least
+    // there is of each.
     assert_eq!(
         capped,
         [
-            (plain[0].to_owned(), vec![over(metered[0], "0.130944")]),
+            (
+                plain[0].to_owned(),
+                vec![too_large(192), over(metered[0], "0.130944")]
+            ),
             (
                 plain[1].to_owned(),
-                vec![over(FAL_ANIMATIONS, "0.20"), over(metered[1], "3.1104"),]
+                vec![
+                    over("alibaba/wan-3.0/image-to-video", "0.40"),
+                    over(FAL_ANIMATIONS, "0.20"),
+                    over(metered[1], "3.1104"),
+                ]
             ),
         ]
     );
@@ -366,7 +394,7 @@ fn stills_and_animations_are_routed_by_the_policy_too() {
     assert_eq!(
         routed(quality),
         [
-            (plain[0].to_owned(), vec![ruled_out]),
+            (plain[0].to_owned(), vec![too_large(720), ruled_out]),
             (metered[1].to_owned(), Vec::new()),
         ]
     );

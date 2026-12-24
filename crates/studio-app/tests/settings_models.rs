@@ -427,7 +427,8 @@ fn the_keyboard_alone_downloads_cancels_and_deletes_a_model() {
     let mut ui = models(&host);
     host.script("", [Fault::Pause(100_000, LONG)]);
     let download = format!("Download {OPEN}");
-    for _ in 0..10 {
+    // Past the tabs and every Model of the catalog before it.
+    for _ in 0..30 {
         if focused(&ui, &download) {
             break;
         }

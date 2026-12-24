@@ -12,9 +12,10 @@ use std::collections::BTreeMap;
 use egui::{RichText, Role, Ui, WidgetInfo};
 use studio_core::api::Command;
 use studio_core::{
-    Asset, AssetId, Capability, EditRate, EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM, Format,
-    ModelId, Node, NodeId, NodeTypeDescriptor, ParamKind, ParamValue, Project, ProjectId,
-    RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Shot, ShotId, TakeId,
+    Asset, AssetId, Capability, DURATION_PARAM, EditRate, EndpointDescriptor, EndpointId,
+    FRAME_SIZE_PARAM, Format, ModelId, Node, NodeId, NodeTypeDescriptor, ParamKind, ParamValue,
+    Project, ProjectId, RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Shot, ShotId,
+    TakeId,
 };
 
 use crate::compiled::Compiled;
@@ -230,6 +231,13 @@ impl InspectorPanel {
             self.param(ui, project, node, (name.as_str(), default), choices, out);
             if name == RESOLUTION_PARAM {
                 made_at(ui, node.id, shown.compiled);
+            }
+            let value = node.params.get(name).unwrap_or(default);
+            if declared.capability == Some(Capability::TextToSoundEffect)
+                && name == DURATION_PARAM
+                && *value == ParamValue::Rational(Rational::ZERO)
+            {
+                aside(ui, "0 s: the Model decides how long it is");
             }
         }
         ui.separator();

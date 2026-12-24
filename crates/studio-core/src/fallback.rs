@@ -486,9 +486,10 @@ impl<'a> Tries<'a> {
         let (Some(policy), Some(circumstances)) = (policy, standby.host.circumstances()) else {
             return Err(self.barred.clone());
         };
+        let endpoints = standby.providers.endpoints();
         let router = Router {
             policy: &policy,
-            endpoints: standby.providers.endpoints(),
+            endpoints: &endpoints,
             circumstances: &circumstances,
         };
         let model = match &ask.pin {
@@ -508,8 +509,7 @@ impl<'a> Tries<'a> {
             });
         }
         let is_wanted = |rejection: &Rejection| {
-            let found = standby.providers.endpoints().iter();
-            let mut found = found.filter(|endpoint| endpoint.id == rejection.endpoint);
+            let mut found = endpoints.iter().filter(|e| e.id == rejection.endpoint);
             ask.allow_other_models || found.any(|endpoint| endpoint.model == *model)
         };
         let ruled_out = stand_ins.rejected.into_iter().filter(is_wanted);

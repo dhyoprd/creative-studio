@@ -14,14 +14,16 @@ use common::secrecy::{KEY, set};
 use common::shot::{outcomes, until_finished, yielded};
 use studio_core::api::{Command, Event, NodeOutcome, Reply};
 use studio_core::{
-    CancelOutcome, CompileError, EditRate, EndpointDescriptor, EndpointId, Error, FailureKind,
-    Fallback, Format, JobHandle, JobRequest, JobState, JobStatus, JobWorkspace, MissedFallback,
-    ModelId, NodeId, ParamValue, ProjectId, Provider, ProviderError, ProviderFuture, ProviderId,
-    ProviderRegistry, Reach, RejectionReason, RoutingPolicy, RoutingPreset, RunAcceptance, RunNeed,
-    ShotId, Usd, WhyMissed,
+    CancelOutcome, CompileError, ComputeDevice, DeviceTier, EditRate, EndpointDescriptor,
+    EndpointId, Error, FailureKind, Fallback, Format, JobHandle, JobRequest, JobState, JobStatus,
+    JobWorkspace, MissedFallback, ModelId, NodeId, ParamValue, ProjectId, Provider, ProviderError,
+    ProviderFuture, ProviderId, ProviderRegistry, Reach, RejectionReason, RoutingPolicy,
+    RoutingPreset, RunAcceptance, RunNeed, ShotId, Usd, WhyMissed,
 };
 use studio_ml::TestProviderConfig;
-use studio_ml::local::{Devices, Z_IMAGE_TURBO};
+use studio_ml::local::{
+    Devices, Z_IMAGE_TURBO, Z_IMAGE_TURBO_BF16, Z_IMAGE_TURBO_Q4_K, Z_IMAGE_TURBO_Q8_0,
+};
 use studio_ml::loopback::Loopback;
 use studio_ml::test_provider::{TEXT_TO_IMAGE_ENDPOINT, TestProvider};
 use studio_ml::weights::fixtures::{self, Z_IMAGE, Z_IMAGE_Q4, Z_IMAGE_Q8, Z_IMAGES};
@@ -171,12 +173,17 @@ impl Bench {
 
 /// A Shot with a prompt and a still of it, 128 × 96 pixels.
 fn still(root: &TestRoot) -> (ProjectId, ShotId, NodeId) {
+    still_of(root, (128, 96))
+}
+
+/// The same with `width` × `height` pixels.
+fn still_of(root: &TestRoot, (width, height): (u32, u32)) -> (ProjectId, ShotId, NodeId) {
     let created = root.send(Command::CreateProject {
         path: root.bundles().to_owned(),
         name: "Lighthouse".to_owned(),
         script: String::new(),
         edit_rate: EditRate::new(24, 1).unwrap(),
-        primary_format: Format::new(128, 96).unwrap(),
+        primary_format: Format::new(width, height).unwrap(),
     });
     let Ok(Reply::Opened { project, .. }) = created else {
         panic!("expected Opened, got {created:?}");
@@ -401,7 +408,56 @@ fn where_no_build_fits_the_cloud_is_used_if_the_policy_and_the_user_let_it() {
     let [CompileError::NoEligibleEndpoint { rejected, .. }] = &errors[..] else {
         panic!("expected every Endpoint to be ruled out, got {errors:?}");
     };
-    assert_eq!(rejected.len(), 5);
+    assert_eq!(rejected.len(), 6);
     let fal = rejected.iter().find(|r| r.endpoint == id(FAL)).unwrap();
     assert!(matches!(fal.reason, RejectionReason::OutOfReach { .. }));
+}
+
+/// The real builds beside the same Model at fal. Metal says that a Mac with
+/// 16 GB should give its GPU 11.8 GiB of them.
+#[test]
+fn a_mac_makes_pictures_itself_with_the_largest_build_it_has_memory_for() {
+    for (memory, build) in [
+        (24 << 30, Z_IMAGE_TURBO_BF16),
+        (12_713_115_648, Z_IMAGE_TURBO_Q8_0),
+        (8 << 30, Z_IMAGE_TURBO_Q4_K),
+        (6 << 30, FAL),
+    ] {
+        let root = TestRoot::with_services(|services| {
+            services.machine.devices.push(ComputeDevice {
+                tier: DeviceTier::Metal,
+                vram_bytes: Some(memory),
+            });
+        });
+        root.send(set("fal", KEY)).unwrap();
+        let (project, shot, still) = still_of(&root, (1280, 720));
+        root.apply(Command::SetNodeRouting {
+            project,
+            shot,
+            node: still,
+            model: Some(ModelId("z-image-turbo".to_owned())),
+            allow_other_models: false,
+        })
+        .unwrap();
+        for preset in [
+            RoutingPreset::Balanced,
+            RoutingPreset::Quality,
+            RoutingPreset::Economy,
+            RoutingPreset::Local,
+        ] {
+            let policy = RoutingPolicy {
+                preset,
+                ..RoutingPolicy::default()
+            };
+            root.apply(Command::SetRoutingPolicy { project, policy })
+                .unwrap();
+            let dag = match root.send(Command::Compile { project, shot }) {
+                Ok(Reply::Compiled { dag, .. }) => dag,
+                other => panic!("expected Compiled, got {other:?}"),
+            };
+            let node = dag.nodes.iter().find(|node| node.id == still).unwrap();
+            let chosen = &node.endpoint.as_ref().unwrap().id;
+            assert_eq!(chosen.0, build, "{preset:?} with {memory} bytes");
+        }
+    }
 }

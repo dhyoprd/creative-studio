@@ -675,7 +675,7 @@ fn with_touch_up_and_describe() -> NodeRegistry {
 #[test]
 fn media_derived_from_an_import_asks_however_indirectly_and_no_other() {
     let root = TestRoot::with_services(|services| {
-        let mut config = AppConfig::new(services.cache_dir.clone());
+        let mut config = common::config(services.cache_dir.clone());
         cloud(&mut config);
         let in_the_cloud = studio_app::build_services(&config).unwrap();
         services.providers = in_the_cloud.providers;
