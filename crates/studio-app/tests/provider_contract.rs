@@ -144,6 +144,9 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
             rate,
             ..
         } => (*frame_size, Some((duration, rate))),
+        JobRequest::FaceDetection { .. } | JobRequest::FaceEmbedding { .. } => {
+            panic!("{request:?} makes no media")
+        }
     };
     assert_eq!(made.size(), Some((frame_size.width(), frame_size.height())));
     match (made, time) {

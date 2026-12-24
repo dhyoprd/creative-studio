@@ -98,6 +98,16 @@
           "const": "depth_estimation",
           "description": "How near each part of a picture is, as a depth Control Map.",
           "type": "string"
+        },
+        {
+          "const": "face_detection",
+          "description": "Where the faces are in each Frame.",
+          "type": "string"
+        },
+        {
+          "const": "face_embedding",
+          "description": "What tells one face from others.",
+          "type": "string"
         }
       ]
     },

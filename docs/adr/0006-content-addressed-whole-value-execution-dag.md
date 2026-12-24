@@ -15,3 +15,5 @@ Every Node output is cached under a BLAKE3 key over its node type and version, p
 - Cancellation is cooperative. A paid result that arrives after cancel is still cached, and partial outputs never are.
 - Runs are not durable. After a crash the cache holds every finished Node, and reattaching to remote Jobs is the Job layer's concern (ADR-0004).
 - Executors declare a cost class. Only expensive outputs (Provider Jobs, ML inference) persist to the per-user disk cache, and cheap transforms are recomputed.
+- What identifies a person, such as a face embedding, is the exception. It is biometric data, so it stays in the memory of the open project and is never written to the disk cache, which every project shares and which outlives them all. Closing the project deletes it, and making it again costs a moment of local work.
+- What an analysis finds is a value and not media: its places, confidences and vectors are whole millionths, rounded once when the Model's answer is taken in. Floats have no reliable equality and more than one way to be written, and a cached value must read back as the same one.

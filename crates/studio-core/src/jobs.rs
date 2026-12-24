@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::exec::{MediaRef, Value};
+use crate::faces::FaceLandmarks;
 use crate::media::{MediaReader, MediaWriter};
 use crate::model::{EditRate, Format, Resolution};
 use crate::preview::PreviewSink;
@@ -73,6 +74,25 @@ pub enum JobRequest {
         /// By reference, as every input is.
         media: MediaRef,
     },
+    /// Where the faces are in each Frame of `media`, an image or a video. The
+    /// one output is a [`Value::Faces`].
+    FaceDetection {
+        /// By reference, as every input is.
+        media: MediaRef,
+    },
+    /// What tells the face in `crop` from others. The one output is a
+    /// [`Value::FaceEmbedding`].
+    ///
+    /// Each Model wants the face turned and scaled in its own way, so the crop
+    /// can be cut as roughly as the asker likes: the landmarks say how the
+    /// face sits in it.
+    FaceEmbedding {
+        /// An image with the face, by reference.
+        crop: MediaRef,
+        /// Where the face is in the crop, such as [`JobRequest::FaceDetection`]
+        /// finds it.
+        landmarks: FaceLandmarks,
+    },
 }
 
 impl JobRequest {
@@ -83,6 +103,8 @@ impl JobRequest {
             JobRequest::TextToImage { .. } => Capability::TextToImage,
             JobRequest::ImageToVideo { .. } => Capability::ImageToVideo,
             JobRequest::DepthEstimation { .. } => Capability::DepthEstimation,
+            JobRequest::FaceDetection { .. } => Capability::FaceDetection,
+            JobRequest::FaceEmbedding { .. } => Capability::FaceEmbedding,
         }
     }
 
@@ -92,7 +114,10 @@ impl JobRequest {
         match self {
             JobRequest::TextToVideo { .. } | JobRequest::TextToImage { .. } => Vec::new(),
             JobRequest::ImageToVideo { first_image, .. } => vec![first_image],
-            JobRequest::DepthEstimation { media } => vec![media],
+            JobRequest::DepthEstimation { media } | JobRequest::FaceDetection { media } => {
+                vec![media]
+            }
+            JobRequest::FaceEmbedding { crop, .. } => vec![crop],
         }
     }
 }
@@ -391,6 +416,7 @@ mod tests {
     use super::*;
     use crate::blobs::BlobHash;
     use crate::media::{ImageSpec, MediaSpec};
+    use crate::positions::Point;
 
     #[test]
     fn a_text_to_video_request_carries_its_frame_size_and_rate() {
@@ -513,6 +539,51 @@ mod tests {
             })
         );
         assert_eq!(request.inputs(), [&still]);
+        assert_eq!(serde_json::from_value::<JobRequest>(json).unwrap(), request);
+    }
+
+    #[test]
+    fn a_face_request_names_the_crop_and_where_the_face_is_in_it() {
+        let crop = MediaRef {
+            blob: BlobHash::of(b"a crop"),
+            spec: MediaSpec::Image(ImageSpec {
+                width: 2,
+                height: 2,
+                codec: "png".to_owned(),
+            }),
+        };
+        let point = |x, y| Point::new(x, y).unwrap();
+        let request = JobRequest::FaceEmbedding {
+            crop: crop.clone(),
+            landmarks: FaceLandmarks {
+                right_eye: point(0.25, 0.25),
+                left_eye: point(0.75, 0.25),
+                nose: point(0.5, 0.5),
+                right_mouth: point(0.25, 0.75),
+                left_mouth: point(0.75, 0.75),
+            },
+        };
+
+        let json = serde_json::to_value(&request).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "capability": "face_embedding",
+                "crop": {
+                    "blob": BlobHash::of(b"a crop").to_hex(),
+                    "spec": { "kind": "image", "width": 2, "height": 2, "codec": "png" }
+                },
+                "landmarks": {
+                    "right_eye": [250000, 250000],
+                    "left_eye": [750000, 250000],
+                    "nose": [500000, 500000],
+                    "right_mouth": [250000, 750000],
+                    "left_mouth": [750000, 750000]
+                }
+            })
+        );
+        assert_eq!(request.inputs(), [&crop]);
         assert_eq!(serde_json::from_value::<JobRequest>(json).unwrap(), request);
     }
 

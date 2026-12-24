@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::blobs::BlobHash;
 use crate::compile::DagNode;
+use crate::faces::{FaceEmbedding, Faces};
 use crate::fallback::{Attempt, Fallback};
 use crate::graph::ParamValue;
 use crate::job_layer::JobOrder;
@@ -37,12 +38,19 @@ impl MediaRef {
     }
 }
 
-/// A whole value on one port. Media flows by reference.
+/// A whole value: what a port carries, or what an analysis found. Media flows
+/// by reference. Its serde form is what the disk cache keeps, so it changes
+/// only by additions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Value {
     Text(String),
     Media(MediaRef),
+    /// The faces in an image or a video. No port carries them yet.
+    Faces(Faces),
+    /// What tells one face from others. No port carries it, and the cache
+    /// never writes it to disk.
+    FaceEmbedding(FaceEmbedding),
 }
 
 impl Value {
@@ -50,7 +58,7 @@ impl Value {
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Value::Text(text) => Some(text),
-            Value::Media(_) => None,
+            _ => None,
         }
     }
 
@@ -58,14 +66,16 @@ impl Value {
     pub fn as_media(&self) -> Option<&MediaRef> {
         match self {
             Value::Media(media) => Some(media),
-            Value::Text(_) => None,
+            _ => None,
         }
     }
 
     /// Whether this is what a port of type `ty` carries.
     pub(crate) fn fits(&self, ty: PortType) -> bool {
-        let Value::Media(media) = self else {
-            return ty == PortType::Text;
+        let media = match self {
+            Value::Text(_) => return ty == PortType::Text,
+            Value::Media(media) => media,
+            Value::Faces(_) | Value::FaceEmbedding(_) => return false,
         };
         ty.accepts(match media.spec.kind() {
             MediaKind::Video => PortType::Video,

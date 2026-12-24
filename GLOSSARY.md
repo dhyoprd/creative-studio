@@ -204,6 +204,10 @@ _Avoid_: Soul, Identity, avatar
 A named speaking identity, defined by a description or reference audio, that speech is generated in; a Character may own one.
 _Avoid_: voice_id, speaker, voice clone
 
+**Face Embedding**:
+The numbers by which one face can be told from others, such as a Character's identity embedding; biometric data, made and kept on this machine only.
+_Avoid_: face ID, faceprint, identity vector
+
 **Character Lock**:
 The conditioning that holds a Character's identity constant across Shots.
 _Avoid_: Soul ID, Identity Lock, identity locking

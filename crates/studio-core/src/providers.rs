@@ -30,6 +30,10 @@ pub enum Capability {
     ImageToVideo,
     /// How near each part of a picture is, as a depth Control Map.
     DepthEstimation,
+    /// Where the faces are in each Frame.
+    FaceDetection,
+    /// What tells one face from others.
+    FaceEmbedding,
 }
 
 impl fmt::Display for Capability {
@@ -39,6 +43,8 @@ impl fmt::Display for Capability {
             Capability::TextToImage => "text_to_image",
             Capability::ImageToVideo => "image_to_video",
             Capability::DepthEstimation => "depth_estimation",
+            Capability::FaceDetection => "face_detection",
+            Capability::FaceEmbedding => "face_embedding",
         })
     }
 }
