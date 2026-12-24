@@ -8,12 +8,10 @@
 
 use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
-use studio_core::{
-    FailureKind, Frame, FrameRequest, ImageSpec, JobFailure, JobOutput, JobPhase, MediaError,
-    MediaRef, MediaSpec, PixelFormat,
-};
+use studio_core::{Frame, ImageSpec, JobFailure, JobOutput, JobPhase, MediaRef, MediaSpec};
 
 use super::depth_anything::{DepthAnything, PATCH, Shape, Stopped, resize};
+use super::pictures::{Pictures, invalid};
 use super::{NoResult, Task};
 use crate::weights::Lease;
 
@@ -22,18 +20,20 @@ use crate::weights::Lease;
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const SPREAD: [f32; 3] = [0.229, 0.224, 0.225];
 
-/// Makes the depth map of the image `media`, one of `task`'s inputs.
+/// Makes the depth map of the image `media`, one of `task`'s inputs, with the
+/// network of `shape`.
 pub(super) fn estimate(
     task: &Task,
     weights: &Lease,
+    shape: Shape,
     media: &MediaRef,
 ) -> Result<Vec<JobOutput>, NoResult> {
-    let shape = task.build.network;
     let MediaSpec::Image(ImageSpec { width, height, .. }) = media.spec else {
         return Err(invalid("it makes the depth map of an image only").into());
     };
     let seen = patches((width, height), &shape);
-    let image = read(task, media, seen)?;
+    let most = ((seen.1 * PATCH) as u32, (seen.0 * PATCH) as u32);
+    let image = Pictures::open(task, media, most)?.first()?;
     task.go_on()?;
 
     let file = &task.build.manifest.files[0].name;
@@ -61,33 +61,6 @@ pub(super) fn estimate(
     let written = task.workspace.media_writer.write_still(&output, &map);
     written.map_err(|error| JobFailure::other(format!("cannot write the depth map: {error}")))?;
     Ok(vec![JobOutput::File(output)])
-}
-
-fn invalid(reason: impl Into<String>) -> JobFailure {
-    JobFailure::new(FailureKind::InvalidRequest, reason)
-}
-
-/// The image, no larger than `rows` × `columns` patches.
-fn read(task: &Task, media: &MediaRef, (rows, columns): (usize, usize)) -> Result<Frame, NoResult> {
-    let mut inputs = task.workspace.inputs.iter();
-    let input = inputs
-        .find(|input| input.media == *media)
-        .ok_or_else(|| invalid(format!("the workspace lacks the input {}", media.blob)))?;
-    let request = FrameRequest {
-        // Without alpha: what is transparent has the depth of its colours.
-        format: PixelFormat::Rgb8,
-        max_size: Some(((columns * PATCH) as u32, (rows * PATCH) as u32)),
-    };
-    let reader = &task.workspace.media_reader;
-    let frame = reader
-        .open(&input.file, request)
-        .and_then(|mut frames| frames.next_frame())
-        .and_then(|frame| {
-            frame.ok_or_else(|| MediaError::Decode {
-                reason: "it has no picture".to_owned(),
-            })
-        });
-    Ok(frame.map_err(|error| invalid(format!("the input {}: {error}", media.blob)))?)
 }
 
 /// How many patches high and wide the Model sees an image of `size`.

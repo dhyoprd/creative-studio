@@ -10,6 +10,10 @@
 mod catalog;
 mod depth;
 mod depth_anything;
+mod onnx;
+mod pictures;
+mod sface;
+mod yunet;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -29,8 +33,8 @@ use studio_core::{
 use tokio::sync::watch;
 
 use crate::weights::{Lease, Store};
-use catalog::Build;
 pub(crate) use catalog::manifests;
+use catalog::{Build, Network};
 #[cfg(feature = "test-provider")]
 pub(crate) use depth_anything::Shape;
 use depth_anything::Stopped;
@@ -40,6 +44,11 @@ pub const PROVIDER: &str = "local";
 /// Depth Anything V2-Small as its publisher released it, in 32-bit floats:
 /// `Capability::DepthEstimation` of an image.
 pub const DEPTH_ANYTHING_V2_SMALL: &str = "local/depth-anything-v2-small";
+/// YuNet as OpenCV publishes it, with a free input size:
+/// `Capability::FaceDetection` of an image or a video.
+pub const YUNET: &str = "local/yunet";
+/// SFace as OpenCV publishes it: `Capability::FaceEmbedding`.
+pub const SFACE: &str = "local/sface";
 
 /// How long a poll waits for a Job to finish before it says how far it is.
 const POLL: Duration = Duration::from_millis(50);
@@ -265,10 +274,19 @@ impl Task {
         let weights = self.weights()?;
         let _slot = self.wait_for_slot()?;
         self.workspace.phases.enter(JobPhase::Running);
-        match &self.request {
-            JobRequest::DepthEstimation { media } => depth::estimate(self, &weights, media),
-            other => {
-                Err(JobFailure::other(format!("nothing here runs {}", other.capability())).into())
+        match (self.build.network, &self.request) {
+            (Network::DepthAnything(shape), JobRequest::DepthEstimation { media }) => {
+                depth::estimate(self, &weights, shape, media)
+            }
+            (Network::YuNet, JobRequest::FaceDetection { media }) => {
+                yunet::detect(self, &weights, media)
+            }
+            (Network::SFace, JobRequest::FaceEmbedding { crop, landmarks }) => {
+                sface::embed(self, &weights, crop, landmarks)
+            }
+            (_, other) => {
+                let reason = format!("this Model does no {}", other.capability());
+                Err(JobFailure::other(reason).into())
             }
         }
     }

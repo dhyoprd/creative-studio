@@ -2,13 +2,15 @@
 //! machine as from their real source.
 
 use std::ops::ControlFlow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use studio_core::{EndpointDescriptor, EndpointId, Provider, WeightManifest, WeightStore};
+use studio_core::{
+    EndpointDescriptor, EndpointId, FaceLandmarks, Point, Provider, WeightManifest, WeightStore,
+};
 use studio_ml::ProvidersConfig;
-use studio_ml::local::LocalProvider;
-use studio_ml::loopback::Loopback;
+use studio_ml::local::{LocalProvider, YUNET};
+use studio_ml::loopback::{Loopback, Recording};
 use studio_ml::weights::fixtures::{self, DEPTH};
 use studio_ml::weights::{Store, StoreConfig, catalog};
 use tempfile::TempDir;
@@ -50,13 +52,39 @@ impl Local {
 
     /// With the weights of [`DEPTH`], downloaded and checked.
     pub fn with_depth() -> Local {
-        let host = Loopback::replay([fixtures::host()]);
+        Local::with(&depth_manifest(), fixtures::host())
+    }
+
+    /// With the weights of [`FACE`].
+    pub fn with_face_embedding() -> Local {
+        Local::with(&fixtures::face_manifest(), fixtures::host())
+    }
+
+    /// With YuNet's real weights.
+    pub fn with_face_detection() -> Local {
+        let file = ml_fixture("yunet/face_detection_yunet_2026may.onnx");
+        Local::with_file(YUNET, &file)
+    }
+
+    /// With the weights users get for the Endpoint `id`, which are in `file`.
+    pub fn with_file(id: &str, file: &Path) -> Local {
+        let mut manifests = catalog().into_iter();
+        let manifest = manifests.find(|manifest| manifest.endpoint.0 == id);
+        let manifest = manifest.expect("a Model users get");
+        let source = manifest.files[0].source.clone();
+        let bytes = std::fs::read(file).expect("read the weights");
+        Local::with(&manifest, fixtures::serving([(source, bytes)]))
+    }
+
+    /// With the weights of `manifest`, downloaded from `host` and checked.
+    fn with(manifest: &WeightManifest, host: Recording) -> Local {
+        let host = Loopback::replay([host]);
         let local = Local::from_host(Some(host.port()));
         // The store blocks, which a test's async runtime doesn't allow.
         let downloaded = std::thread::scope(|scope| {
             let download = || {
                 let go_on = &mut |_| ControlFlow::Continue(());
-                local.weights.download(&depth_manifest(), go_on)
+                local.weights.download(manifest, go_on)
             };
             scope.spawn(download).join().expect("no panic")
         });
@@ -85,7 +113,26 @@ pub fn endpoint(provider: &dyn Provider, id: &str) -> EndpointDescriptor {
 
 /// `studio-ml`'s fixture `depth/<name>`.
 pub fn depth_fixture(name: &str) -> PathBuf {
+    ml_fixture("depth").join(name)
+}
+
+/// `studio-ml`'s fixture `path`.
+pub fn ml_fixture(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../studio-ml/tests/fixtures/depth")
-        .join(name)
+        .join("../studio-ml/tests/fixtures")
+        .join(path)
+}
+
+/// Where the face in the photo `rembrandt.png` has its landmarks, as OpenCV's
+/// own `FaceDetectorYN` finds them with the same weights.
+pub fn rembrandts_landmarks() -> FaceLandmarks {
+    let points = [
+        [113.725_41, 110.935_196],
+        [138.937_16, 110.486_48],
+        [128.923_93, 126.296_43],
+        [115.097_046, 139.220_29],
+        [137.825_8, 138.562_36],
+    ];
+    let relative = points.map(|[x, y]| Point::new(x / 256.0, y / 288.0).expect("numbers"));
+    relative.into()
 }

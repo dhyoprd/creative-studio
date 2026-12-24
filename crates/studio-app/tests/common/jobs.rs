@@ -216,18 +216,21 @@ pub async fn failure(
     }
 }
 
-/// The output files of a Job that must have succeeded.
-pub fn outputs(statuses: &[JobStatus]) -> Vec<PathBuf> {
+/// What a Job that must have succeeded made.
+pub fn made(statuses: &[JobStatus]) -> &[JobOutput] {
     match statuses.last() {
-        Some(JobStatus::Succeeded { outputs }) => outputs
-            .iter()
-            .filter_map(|output| match output {
-                JobOutput::File(file) => Some(file.clone()),
-                JobOutput::Value(_) => None,
-            })
-            .collect(),
+        Some(JobStatus::Succeeded { outputs }) => outputs,
         other => panic!("expected success, got {other:?}"),
     }
+}
+
+/// The output files of a Job that must have succeeded.
+pub fn outputs(statuses: &[JobStatus]) -> Vec<PathBuf> {
+    let files = made(statuses).iter().filter_map(|output| match output {
+        JobOutput::File(file) => Some(file.clone()),
+        JobOutput::Value(_) => None,
+    });
+    files.collect()
 }
 
 /// Every frame of `file`, decoded in `format`, and what the reader probed.

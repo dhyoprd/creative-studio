@@ -2,9 +2,10 @@
 //! with the `test-provider` feature has them, and the id of each of their
 //! Endpoints begins with `test/`, by which CI's release gate looks for them.
 //! No Model can be made of [`OPEN`] and [`RESTRICTED`]: they are sound files
-//! that hold nothing. [`DEPTH`] runs, on noise.
+//! that hold nothing. [`DEPTH`] and [`FACE`] run, on noise.
 
 pub(crate) mod depth;
+mod face;
 
 use std::collections::BTreeMap;
 
@@ -25,6 +26,9 @@ pub const RESTRICTED: &str = "test/restricted-weights";
 /// Depth Anything V2 with few and random numbers, which the local Provider
 /// serves.
 pub const DEPTH: &str = "test/depth-anything-v2-noise";
+
+/// A small Model that stands in for SFace, which the local Provider serves.
+pub const FACE: &str = "test/sface-noise";
 
 fn open_licence() -> Licence {
     Licence {
@@ -50,7 +54,22 @@ pub fn depth_manifest() -> WeightManifest {
     }
 }
 
-/// The manifests of [`OPEN`], [`RESTRICTED`] and [`DEPTH`].
+/// The manifest of [`FACE`].
+pub fn face_manifest() -> WeightManifest {
+    WeightManifest {
+        endpoint: EndpointId(FACE.to_owned()),
+        model: ModelId("test-sface".to_owned()),
+        files: vec![file(
+            "face.onnx",
+            WeightFormat::Onnx,
+            "26dc9981aabb3d3b8faf525e6416dc17e265f55075745ee165f8bc56bb97779d",
+            &open_licence(),
+            OutputRights::Commercial,
+        )],
+    }
+}
+
+/// The manifests of [`OPEN`], [`RESTRICTED`], [`DEPTH`] and [`FACE`].
 pub fn manifests() -> Vec<WeightManifest> {
     let open = open_licence();
     let restricted = Licence {
@@ -94,6 +113,7 @@ pub fn manifests() -> Vec<WeightManifest> {
             ],
         },
         depth_manifest(),
+        face_manifest(),
     ]
 }
 
@@ -123,6 +143,7 @@ pub fn bytes(name: &str) -> Vec<u8> {
         "identity.onnx" => onnx(),
         "empty.gguf" => gguf(),
         "depth.safetensors" => depth::file(&depth::SHAPE),
+        "face.onnx" => face::file(),
         _ => panic!("no fixture weights are called {name}"),
     }
 }

@@ -3,3 +3,4 @@ transformers==5.27.1
 safetensors==0.8.0
 numpy==2.5.5
 pillow==13.0.0
+opencv-python-headless==5.1.0.95
