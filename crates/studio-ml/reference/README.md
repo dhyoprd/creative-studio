@@ -34,16 +34,28 @@ venv/bin/python -I crates/studio-ml/reference/depth_anything_v2.py make \
 `crates/studio-app/tests/local_depth.rs` then compares.
 
 To check the real weights, after a change of the network or of candle's version:
-make a depth map in the app, then
+download the file that `crates/studio-ml/src/local/catalog.rs` names, make the
+publisher's map outside this repo, and compare:
 
 ```sh
-venv/bin/python -I crates/studio-ml/reference/depth_anything_v2.py check \
-    model.safetensors <the image> <our depth map>
+venv/bin/python -I crates/studio-ml/reference/depth_anything_v2.py make \
+    model.safetensors <an image> <the publisher's map>
+DEPTH_WEIGHTS=<model.safetensors> DEPTH_IMAGE=<the image> \
+    DEPTH_EXPECTED=<the publisher's map> \
+    cargo test --release -p studio-app --test local_depth -- --ignored --nocapture
 ```
 
-The Model's inputs are made differently for an image larger than the Model sees
-it: our reader shrinks it bilinearly, and the script by its own way. So compare
-with an image whose shorter side is 518 pixels or less.
+Give full paths. The Model's inputs are made differently for an image larger than
+the Model sees it: our reader shrinks it bilinearly, and the script by its own
+way. So compare with an image whose shorter side is 518 pixels or less.
+
+On 2026-12-24, on an M4, in grey levels of 255:
+
+| Image | Off on average | At most | Took |
+| --- | --- | --- | --- |
+| `tests/fixtures/rembrandt.png`, 256 × 288 | 0.0003 | 1 | 0.8 s |
+| `lighthouse.png` of `studio-app`'s fixtures, shrunk to 896 × 504 | 0.0001 | 1 | 1.4 s |
+| the same at its own 1280 × 720, too large to be compared | 0.23 | 8 | 1.4 s |
 
 ## Faces
 
