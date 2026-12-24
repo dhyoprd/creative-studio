@@ -34,6 +34,8 @@ pub enum Capability {
     FaceDetection,
     /// What tells one face from others.
     FaceEmbedding,
+    /// How the people in each Frame hold themselves, as a Pose Track.
+    PoseEstimation,
 }
 
 impl fmt::Display for Capability {
@@ -45,6 +47,7 @@ impl fmt::Display for Capability {
             Capability::DepthEstimation => "depth_estimation",
             Capability::FaceDetection => "face_detection",
             Capability::FaceEmbedding => "face_embedding",
+            Capability::PoseEstimation => "pose_estimation",
         })
     }
 }

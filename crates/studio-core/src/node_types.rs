@@ -56,12 +56,15 @@ pub enum PortType {
     /// ([`NodeTypeDescriptor::output_of`]). It may be wired to any media
     /// input, and compile checks the wire once the type is known.
     Frames,
+    /// A Pose Track. It flows by value and is not media, so no Output Node
+    /// can deliver it.
+    PoseTrack,
 }
 
 impl PortType {
     /// Whether a value of this type is media.
     pub fn is_media(self) -> bool {
-        !matches!(self, PortType::Text)
+        !matches!(self, PortType::Text | PortType::PoseTrack)
     }
 
     /// Whether an output of type `from` may feed an input of this type.
@@ -81,6 +84,7 @@ impl fmt::Display for PortType {
             PortType::Video => "video",
             PortType::Audio => "audio",
             PortType::Frames => "frames",
+            PortType::PoseTrack => "pose track",
         })
     }
 }

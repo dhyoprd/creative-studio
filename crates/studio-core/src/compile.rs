@@ -912,7 +912,8 @@ impl<'a> Compiler<'a> {
             Capability::TextToImage
             | Capability::DepthEstimation
             | Capability::FaceDetection
-            | Capability::FaceEmbedding => None,
+            | Capability::FaceEmbedding
+            | Capability::PoseEstimation => None,
         };
         let edit_rate = edit_rate.map(ParamValue::EditRate);
         params.extend(edit_rate.map(|rate| (EDIT_RATE_PARAM.to_owned(), rate)));
@@ -1055,7 +1056,7 @@ fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
         // As large as the media it is of.
         Capability::DepthEstimation => None,
         // They make no picture.
-        Capability::FaceDetection | Capability::FaceEmbedding => None,
+        Capability::FaceDetection | Capability::FaceEmbedding | Capability::PoseEstimation => None,
     }
 }
 
@@ -1086,7 +1087,7 @@ fn kind(port: PortType) -> Option<MediaKind> {
         PortType::Image => Some(MediaKind::Image),
         PortType::Video => Some(MediaKind::Video),
         PortType::Audio => Some(MediaKind::Audio),
-        PortType::Text | PortType::Frames => None,
+        PortType::Text | PortType::Frames | PortType::PoseTrack => None,
     }
 }
 

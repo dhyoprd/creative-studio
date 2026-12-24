@@ -11,6 +11,7 @@ use studio_core::{
     MediaSpec, Point, Value,
 };
 
+use super::boxes::{Found, distinct};
 use super::pictures::{Pictures, invalid};
 use super::{NoResult, Task, onnx};
 use crate::weights::Lease;
@@ -80,17 +81,9 @@ struct YuNet {
     picture: Vec<f32>,
 }
 
-/// A face as the Model says it, in pixels.
-struct Candidate {
-    score: f32,
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
-    /// x and y of the right eye, the left eye, the nose, and the right and the
-    /// left corner of the mouth.
-    landmarks: [[f32; 2]; 5],
-}
+/// x and y of the right eye, the left eye, the nose, and the right and the
+/// left corner of the mouth, in pixels.
+type Landmarks = [[f32; 2]; 5];
 
 impl YuNet {
     /// The faces in `picture`, the surest first.
@@ -119,27 +112,19 @@ impl YuNet {
                 let stride = stride as f32;
                 let at = &boxes[anchor * 4..][..4];
                 let centre = [(place[0] + at[0]) * stride, (place[1] + at[1]) * stride];
-                let half = [at[2].exp() * stride / 2.0, at[3].exp() * stride / 2.0];
+                let size = [at[2].exp() * stride, at[3].exp() * stride];
                 let points = &points[anchor * 10..][..10];
-                candidates.push(Candidate {
-                    score,
-                    left: centre[0] - half[0],
-                    top: centre[1] - half[1],
-                    right: centre[0] + half[0],
-                    bottom: centre[1] + half[1],
-                    landmarks: std::array::from_fn(|i| {
-                        [0, 1].map(|axis| (points[2 * i + axis] + place[axis]) * stride)
-                    }),
+                let landmarks: Landmarks = std::array::from_fn(|i| {
+                    [0, 1].map(|axis| (points[2 * i + axis] + place[axis]) * stride)
                 });
+                candidates.push(Found::around(centre, size, score, landmarks));
             }
         }
         let (width, height) = (width as f32, height as f32);
         // The picture ends before what was added to it does.
-        candidates.retain(|face| {
-            face.right > 0.0 && face.bottom > 0.0 && face.left < width && face.top < height
-        });
-        let kept = distinct(candidates).into_iter();
-        let faces = kept.filter_map(|face| face.within(width, height));
+        candidates.retain(|face| face.is_in(width, height));
+        let kept = distinct(candidates, OVERLAP).into_iter();
+        let faces = kept.filter_map(|face| within(&face, width, height));
         Ok(faces.take(Faces::MOST_IN_FRAME).collect())
     }
 
@@ -160,87 +145,41 @@ impl YuNet {
     }
 }
 
-impl Candidate {
-    fn area(&self) -> f32 {
-        (self.right - self.left) * (self.bottom - self.top)
-    }
-
-    /// How much this and `other` share, of all they cover together.
-    fn overlap(&self, other: &Candidate) -> f32 {
-        let width = self.right.min(other.right) - self.left.max(other.left);
-        let height = self.bottom.min(other.bottom) - self.top.max(other.top);
-        let shared = width.max(0.0) * height.max(0.0);
-        shared / (self.area() + other.area() - shared)
-    }
-
-    /// Relative to a picture of `width` × `height`. `None` if the Model gave
-    /// something that is no number.
-    fn within(&self, width: f32, height: f32) -> Option<Face> {
-        let point = |[x, y]: [f32; 2]| Point::new(x / width, y / height);
-        let [right_eye, left_eye, nose, right_mouth, left_mouth] = self.landmarks.map(point);
-        Some(Face {
-            top_left: point([self.left, self.top])?,
-            bottom_right: point([self.right, self.bottom])?,
-            landmarks: FaceLandmarks {
-                right_eye: right_eye?,
-                left_eye: left_eye?,
-                nose: nose?,
-                right_mouth: right_mouth?,
-                left_mouth: left_mouth?,
-            },
-            confidence: Confidence::new(self.score)?,
-        })
-    }
-}
-
-/// The surest of `candidates` first, without those that are most likely one
-/// of the surer faces again.
-fn distinct(mut candidates: Vec<Candidate>) -> Vec<Candidate> {
-    candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
-    let mut kept: Vec<Candidate> = Vec::new();
-    for candidate in candidates {
-        if kept.iter().all(|face| face.overlap(&candidate) <= OVERLAP) {
-            kept.push(candidate);
-        }
-    }
-    kept
+/// `found` relative to a picture of `width` × `height`. `None` if the Model
+/// gave something that is no number.
+fn within(found: &Found<Landmarks>, width: f32, height: f32) -> Option<Face> {
+    let point = |[x, y]: [f32; 2]| Point::new(x / width, y / height);
+    let [right_eye, left_eye, nose, right_mouth, left_mouth] = found.with.map(point);
+    Some(Face {
+        top_left: point([found.left, found.top])?,
+        bottom_right: point([found.right, found.bottom])?,
+        landmarks: FaceLandmarks {
+            right_eye: right_eye?,
+            left_eye: left_eye?,
+            nose: nose?,
+            right_mouth: right_mouth?,
+            left_mouth: left_mouth?,
+        },
+        confidence: Confidence::new(found.score)?,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn square(score: f32, left: f32, side: f32) -> Candidate {
-        Candidate {
-            score,
-            left,
-            top: 0.0,
-            right: left + side,
-            bottom: side,
-            landmarks: [[left, 0.0]; 5],
-        }
-    }
-
-    #[test]
-    fn of_boxes_that_share_much_only_the_surest_is_a_face() {
-        // The second shares a third of what it and the first cover, the third
-        // a quarter.
-        let found = distinct(vec![
-            square(0.7, 5.0, 10.0),
-            square(0.9, 0.0, 10.0),
-            square(0.8, 6.0, 10.0),
-        ]);
-
-        let scores: Vec<_> = found.iter().map(|face| face.score).collect();
-        assert_eq!(scores, [0.9, 0.8]);
-    }
-
     #[test]
     fn a_face_beyond_the_edge_keeps_its_place_and_no_number_is_no_face() {
-        let face = square(0.9, -25.0, 50.0).within(100.0, 200.0).unwrap();
+        let square = |left: f32| {
+            let landmarks = [[left, 0.0]; 5];
+            let found = Found::around([left + 25.0, 25.0], [50.0, 50.0], 0.9, landmarks);
+            within(&found, 100.0, 200.0)
+        };
+
+        let face = square(-25.0).unwrap();
 
         assert_eq!(face.top_left, Point::new(-0.25, 0.0).unwrap());
         assert_eq!(face.bottom_right, Point::new(0.25, 0.25).unwrap());
-        assert_eq!(square(0.9, f32::NAN, 50.0).within(100.0, 200.0), None);
+        assert_eq!(square(f32::NAN), None);
     }
 }

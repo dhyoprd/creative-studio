@@ -94,6 +94,12 @@ pub enum JobRequest {
         /// finds it.
         landmarks: FaceLandmarks,
     },
+    /// How the people in each Frame of `media`, an image or a video, hold
+    /// themselves. The one output is a [`Value::PoseTrack`].
+    PoseEstimation {
+        /// By reference, as every input is.
+        media: MediaRef,
+    },
 }
 
 impl JobRequest {
@@ -106,6 +112,7 @@ impl JobRequest {
             JobRequest::DepthEstimation { .. } => Capability::DepthEstimation,
             JobRequest::FaceDetection { .. } => Capability::FaceDetection,
             JobRequest::FaceEmbedding { .. } => Capability::FaceEmbedding,
+            JobRequest::PoseEstimation { .. } => Capability::PoseEstimation,
         }
     }
 
@@ -115,9 +122,9 @@ impl JobRequest {
         match self {
             JobRequest::TextToVideo { .. } | JobRequest::TextToImage { .. } => Vec::new(),
             JobRequest::ImageToVideo { first_image, .. } => vec![first_image],
-            JobRequest::DepthEstimation { media } | JobRequest::FaceDetection { media } => {
-                vec![media]
-            }
+            JobRequest::DepthEstimation { media }
+            | JobRequest::FaceDetection { media }
+            | JobRequest::PoseEstimation { media } => vec![media],
             JobRequest::FaceEmbedding { crop, .. } => vec![crop],
         }
     }

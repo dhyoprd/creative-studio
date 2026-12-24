@@ -41,7 +41,7 @@ use crate::map_frames::{FrameIo, map_frames};
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
 use crate::model::ProjectId;
 use crate::models::WeightNews;
-use crate::node_types::{NodeRegistry, NodeTypeDescriptor, PortDecl};
+use crate::node_types::{NodeRegistry, NodeTypeDescriptor, PortDecl, PortType};
 use crate::pool::WorkerPool;
 use crate::preview::PreviewSink;
 use crate::pricing::Estimate;
@@ -511,7 +511,8 @@ fn unfilled_port<'a>(descriptor: &'a NodeTypeDescriptor, outputs: &Values) -> Op
         .outputs
         .iter()
         .find(|port| !match outputs.get(&port.name) {
-            Some(Value::Text(_)) => !port.ty.is_media(),
+            Some(Value::Text(_)) => port.ty == PortType::Text,
+            Some(Value::PoseTrack(_)) => port.ty == PortType::PoseTrack,
             Some(Value::Media(_)) => port.ty.is_media(),
             Some(Value::Faces(_) | Value::FaceEmbedding(_)) | None => false,
         })

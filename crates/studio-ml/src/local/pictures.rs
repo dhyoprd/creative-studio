@@ -66,3 +66,29 @@ fn unreadable(media: &MediaRef, error: &MediaError) -> JobFailure {
 pub(super) fn invalid(reason: impl Into<String>) -> JobFailure {
     JobFailure::new(FailureKind::InvalidRequest, reason)
 }
+
+/// The colour of `picture` at (`x`, `y`), whole numbers of which are the middles
+/// of pixels, between those of the four pixels around it. Beyond its edge it is
+/// black.
+pub(super) fn blend(picture: &Frame, [x, y]: [f64; 2]) -> [f32; 3] {
+    let (left, top) = (x.floor(), y.floor());
+    let (right_share, bottom_share) = (x - left, y - top);
+    let mut colour = [0.0; 3];
+    for (column, row, share) in [
+        (left, top, (1.0 - right_share) * (1.0 - bottom_share)),
+        (left + 1.0, top, right_share * (1.0 - bottom_share)),
+        (left, top + 1.0, (1.0 - right_share) * bottom_share),
+        (left + 1.0, top + 1.0, right_share * bottom_share),
+    ] {
+        let within = (0.0..f64::from(picture.width)).contains(&column)
+            && (0.0..f64::from(picture.height)).contains(&row);
+        if within {
+            let pixel = 3 * (row as usize * picture.width as usize + column as usize);
+            for (sum, &sample) in colour.iter_mut().zip(&picture.data[pixel..pixel + 3]) {
+                *sum += share * f64::from(sample);
+            }
+        }
+    }
+    // Whole levels, as the pictures it learnt from had.
+    colour.map(|sum| sum.round() as f32)
+}

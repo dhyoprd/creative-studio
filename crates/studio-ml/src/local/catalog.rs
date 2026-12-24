@@ -9,7 +9,7 @@ use studio_core::{
 
 use super::depth_anything::Shape;
 use super::picture::{Working, ZImage};
-use super::{DEPTH_ANYTHING_V2_SMALL, PROVIDER, SFACE, YUNET, Z_IMAGE_TURBO_BF16, z_image};
+use super::{DEPTH_ANYTHING_V2_SMALL, DWPOSE, PROVIDER, SFACE, YUNET, Z_IMAGE_TURBO_BF16, z_image};
 #[cfg(feature = "test-provider")]
 use crate::weights::fixtures;
 
@@ -27,6 +27,7 @@ pub(super) enum Network {
     /// On ONNX Runtime. The file says its sizes itself.
     YuNet,
     SFace,
+    DwPose,
 }
 
 /// Every build this Provider can serve. Those of the fixture weights are among
@@ -37,6 +38,7 @@ pub(super) fn builds() -> Vec<Build> {
         z_image_turbo(),
         face_detection(yunet()),
         face_embedding(sface()),
+        pose_estimation(dwpose_l()),
         #[cfg(feature = "test-provider")]
         depth(fixtures::depth_manifest(), fixtures::depth::SHAPE),
         #[cfg(feature = "test-provider")]
@@ -53,6 +55,7 @@ pub(crate) fn manifests() -> Vec<WeightManifest> {
         z_image_turbo_bf16(),
         yunet(),
         sface(),
+        dwpose_l(),
     ]
 }
 
@@ -140,6 +143,55 @@ fn sface() -> WeightManifest {
             output_rights: OutputRights::Commercial,
             converted_from: None,
         }],
+    }
+}
+
+/// The files DWPose's own code names, for the people and for their poses, as
+/// they are at the commit the URLs name in the repository its README links.
+/// Their sizes and SHA-256 are those Hugging Face lists for them, read on
+/// 2026-12-24 from <https://huggingface.co/api/models/yzd-v/DWPose?blobs=true>.
+///
+/// The licence is the one that repository gives for all of them, and
+/// <https://github.com/IDEA-Research/DWPose> for its code. The detector is
+/// YOLOX-L, which Megvii publishes under the same one:
+/// <https://github.com/Megvii-BaseDetection/YOLOX/blob/main/LICENSE>.
+///
+/// The pose Model learnt from COCO-WholeBody, among others. The README of
+/// <https://github.com/jin-s13/COCO-WholeBody> says that the dataset is "ONLY
+/// for research and non-commercial use" (read on 2026-12-24). The publisher of
+/// the weights says nothing of that.
+fn dwpose_l() -> WeightManifest {
+    // What may be done with a Pose Track. The Endpoint says the same.
+    let output_rights = OutputRights::Commercial;
+    let file = |name: &str, size, sha256| WeightFile {
+        name: name.to_owned(),
+        source: format!(
+            "https://huggingface.co/yzd-v/DWPose/resolve/\
+             1a7144101628d69ee7a3768d1ee3a094070dc388/{name}"
+        ),
+        size,
+        sha256: WeightHash::from_hex(sha256).expect("a hash"),
+        format: WeightFormat::Onnx,
+        licence: apache(),
+        output_rights,
+        converted_from: None,
+    };
+    WeightManifest {
+        endpoint: EndpointId(DWPOSE.to_owned()),
+        model: ModelId("dwpose-l".to_owned()),
+        // In the order they are used.
+        files: vec![
+            file(
+                "yolox_l.onnx",
+                216_746_733,
+                "7860ae79de6c89a3c1eb72ae9a2756c0ccfbe04b7791bb5880afabd97855a411",
+            ),
+            file(
+                "dw-ll_ucoco_384.onnx",
+                134_399_116,
+                "724f4ff2439ed61afb86fb8a1951ec39c6220682803b4a8bd4f598cd913b1843",
+            ),
+        ],
     }
 }
 
@@ -422,6 +474,14 @@ fn face_embedding(manifest: WeightManifest) -> Build {
     on_any_cpu(manifest, Network::SFace, capability, crops, typical)
 }
 
+/// The Endpoint of a DWPose build, for images and videos.
+fn pose_estimation(manifest: WeightManifest) -> Build {
+    let typical = 60.0;
+    let media = vec![MediaKind::Image, MediaKind::Video];
+    let capability = Capability::PoseEstimation;
+    on_any_cpu(manifest, Network::DwPose, capability, media, typical)
+}
+
 /// The Endpoint of a build that is free and runs on any CPU. A Job takes it
 /// about `typical` seconds.
 fn on_any_cpu(
@@ -431,6 +491,11 @@ fn on_any_cpu(
     inputs: Vec<MediaKind>,
     typical: f32,
 ) -> Build {
+    let is_commercial = |file: &WeightFile| file.output_rights == OutputRights::Commercial;
+    let output_rights = match manifest.files.iter().all(is_commercial) {
+        true => OutputRights::Commercial,
+        false => OutputRights::NonCommercial,
+    };
     let endpoint = EndpointDescriptor {
         local: true,
         limits: Limits {
@@ -441,7 +506,7 @@ fn on_any_cpu(
         // with one of each nothing depends on it.
         quality: 0.5,
         typical_latency_secs: Some(typical),
-        output_rights: Some(OutputRights::Commercial),
+        output_rights: Some(output_rights),
         // It runs on the user's own machine, so there are no Provider's terms.
         usage_terms: Some(UsageTerms::Commercial),
         // Two CPUs round differently, so the last digit of a result may

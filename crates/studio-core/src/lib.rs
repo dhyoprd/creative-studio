@@ -39,6 +39,7 @@ mod node_types;
 mod playback;
 mod playbacks;
 mod pool;
+mod poses;
 mod positions;
 mod preview;
 mod pricing;
@@ -106,6 +107,7 @@ pub use playback::{
     PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink,
     PlaybackSource, PlaybackStopReason,
 };
+pub use poses::{Keypoint, Pose, PoseTrack, PosesInFrame};
 pub use positions::{Confidence, Coordinate, Point};
 pub use preview::{FrameStreamId, PreviewSink};
 pub use pricing::{Estimate, Extent, Price, PriceUnit, ResolutionPrice};

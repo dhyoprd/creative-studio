@@ -8,10 +8,12 @@
 //! memory. On a CPU a Job lets go of it at the end: loading takes a fraction
 //! of the time a Model then works there, and its memory is everybody's.
 
+mod boxes;
 mod catalog;
 mod depth;
 mod depth_anything;
 mod devices;
+mod dwpose;
 mod onnx;
 mod picture;
 mod pictures;
@@ -63,6 +65,9 @@ pub const DEPTH_ANYTHING_V2_SMALL: &str = "local/depth-anything-v2-small";
 pub const YUNET: &str = "local/yunet";
 /// SFace as OpenCV publishes it: `Capability::FaceEmbedding`.
 pub const SFACE: &str = "local/sface";
+/// DWPose-l as its publisher released it for ONNX, with its person detector:
+/// `Capability::PoseEstimation` of an image or a video.
+pub const DWPOSE: &str = "local/dwpose-l";
 /// Z-Image-Turbo in the 16-bit floats it was trained in:
 /// `Capability::TextToImage` on a GPU.
 pub const Z_IMAGE_TURBO_BF16: &str = "local/z-image-turbo-bf16";
@@ -374,6 +379,9 @@ impl Task {
             }
             (Network::SFace, JobRequest::FaceEmbedding { crop, landmarks }) => {
                 sface::embed(self, &weights, crop, landmarks)
+            }
+            (Network::DwPose, JobRequest::PoseEstimation { media }) => {
+                dwpose::estimate(self, &weights, media)
             }
             (_, other) => {
                 Err(JobFailure::other(format!("nothing here runs {}", other.capability())).into())

@@ -18,6 +18,7 @@ use crate::job_layer::JobOrder;
 use crate::jobs::{FailureKind, JobId, JobPhase, JobRequest};
 use crate::media::{Frame, FrameRequest, MediaKind, MediaSpec};
 use crate::node_types::{PortDecl, PortType};
+use crate::poses::PoseTrack;
 use crate::preview::FrameStreamId;
 use crate::pricing::Estimate;
 use crate::providers::EndpointId;
@@ -51,6 +52,7 @@ pub enum Value {
     /// What tells one face from others. No port carries it, and the cache
     /// never writes it to disk.
     FaceEmbedding(FaceEmbedding),
+    PoseTrack(PoseTrack),
 }
 
 impl Value {
@@ -75,6 +77,7 @@ impl Value {
         let media = match self {
             Value::Text(_) => return ty == PortType::Text,
             Value::Media(media) => media,
+            Value::PoseTrack(_) => return ty == PortType::PoseTrack,
             Value::Faces(_) | Value::FaceEmbedding(_) => return false,
         };
         ty.accepts(match media.spec.kind() {
@@ -320,14 +323,18 @@ mod tests {
                 PortType::Video,
                 PortType::Audio,
                 PortType::Frames,
+                PortType::PoseTrack,
             ];
-            ports.map(|port| value.fits(port))
+            let fits = ports.map(|port| value.fits(port));
+            fits.map(u8::from)
         };
 
         let text = Value::Text("made".to_owned());
-        assert_eq!(fitted(text), [true, false, false, false, false]);
-        assert_eq!(fitted(media(still)), [false, true, false, false, true]);
-        assert_eq!(fitted(media(video)), [false, false, true, false, true]);
-        assert_eq!(fitted(media(audio)), [false, false, false, true, false]);
+        assert_eq!(fitted(text), [1, 0, 0, 0, 0, 0]);
+        assert_eq!(fitted(media(still)), [0, 1, 0, 0, 1, 0]);
+        assert_eq!(fitted(media(video)), [0, 0, 1, 0, 1, 0]);
+        assert_eq!(fitted(media(audio)), [0, 0, 0, 1, 0, 0]);
+        let poses = Value::PoseTrack(PoseTrack::new(vec![]).unwrap());
+        assert_eq!(fitted(poses), [0, 0, 0, 0, 0, 1]);
     }
 }

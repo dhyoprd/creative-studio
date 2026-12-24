@@ -12,7 +12,7 @@ use studio_core::{
     FaceEmbedding, FaceLandmarks, Frame, JobFailure, JobOutput, MediaRef, MediaSpec, Value,
 };
 
-use super::pictures::{Pictures, invalid};
+use super::pictures::{Pictures, blend, invalid};
 use super::{NoResult, Task, onnx};
 use crate::weights::Lease;
 
@@ -124,31 +124,6 @@ impl Turn {
 
 fn middle(points: &[[f64; 2]; 5]) -> [f64; 2] {
     [0, 1].map(|axis| points.iter().map(|point| point[axis]).sum::<f64>() / 5.0)
-}
-
-/// The colour of `crop` at (`x`, `y`), whole numbers of which are the middles
-/// of pixels, between those of the four pixels around it.
-fn blend(crop: &Frame, [x, y]: [f64; 2]) -> [f32; 3] {
-    let (left, top) = (x.floor(), y.floor());
-    let (right_share, bottom_share) = (x - left, y - top);
-    let mut colour = [0.0; 3];
-    for (column, row, share) in [
-        (left, top, (1.0 - right_share) * (1.0 - bottom_share)),
-        (left + 1.0, top, right_share * (1.0 - bottom_share)),
-        (left, top + 1.0, (1.0 - right_share) * bottom_share),
-        (left + 1.0, top + 1.0, right_share * bottom_share),
-    ] {
-        let within = (0.0..f64::from(crop.width)).contains(&column)
-            && (0.0..f64::from(crop.height)).contains(&row);
-        if within {
-            let pixel = 3 * (row as usize * crop.width as usize + column as usize);
-            for (sum, &sample) in colour.iter_mut().zip(&crop.data[pixel..pixel + 3]) {
-                *sum += share * f64::from(sample);
-            }
-        }
-    }
-    // Whole levels, as the pictures it learnt from had.
-    colour.map(|sum| sum.round() as f32)
 }
 
 #[cfg(test)]

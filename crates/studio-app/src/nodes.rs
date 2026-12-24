@@ -34,6 +34,10 @@ pub const IMAGE_TO_VIDEO: &str = "image_to_video";
 /// nearer.
 pub const DEPTH_MAP: &str = "depth_map";
 
+/// A generic Job Node for `Capability::PoseEstimation`: the Pose Track of the
+/// image or video on its `media` input, on its `poses` output.
+pub const POSE: &str = "pose";
+
 /// A test build's per-frame Node: the media on its `frames` input with red
 /// kept and green and blue halved, on its `video` output.
 pub const TEST_TINT: &str = "test_tint";
@@ -64,6 +68,7 @@ pub fn node_types() -> NodeRegistry {
             depth_map(),
             Arc::new(JobNode::new(depth_map_request, &["depth"])),
         ),
+        (pose(), Arc::new(JobNode::new(pose_request, &["poses"]))),
     ];
     if studio_ml::HAS_TEST_PROVIDER {
         types.push((test_tint(), Arc::new(TestTint)));
@@ -150,6 +155,18 @@ fn depth_map() -> NodeTypeDescriptor {
         params: BTreeMap::new(),
         cost: CostClass::Expensive,
         capability: Some(Capability::DepthEstimation),
+    }
+}
+
+fn pose() -> NodeTypeDescriptor {
+    NodeTypeDescriptor {
+        id: NodeTypeId::new(POSE),
+        version: NodeVersion::Native(1),
+        inputs: vec![PortDecl::new("media", PortType::Frames)],
+        outputs: vec![PortDecl::new("poses", PortType::PoseTrack)],
+        params: BTreeMap::new(),
+        cost: CostClass::Expensive,
+        capability: Some(Capability::PoseEstimation),
     }
 }
 
@@ -274,6 +291,15 @@ fn depth_map_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, E
     let node = Generation { ctx, inputs };
     Ok(JobRequest::DepthEstimation {
         media: node.image("image")?,
+    })
+}
+
+/// The Pose Node's Job: its image or video, by reference.
+fn pose_request(_: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
+    let media = inputs.get("media").and_then(Value::as_media);
+    let media = media.ok_or_else(|| ExecError::failed("the Pose Node has no media"))?;
+    Ok(JobRequest::PoseEstimation {
+        media: media.clone(),
     })
 }
 
