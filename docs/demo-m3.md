@@ -61,7 +61,7 @@ Click the **Shot** preset and select **Shot 1**.
 
 1. With **Add Node**, add **Prompt**, **Text to image** and **Image to video**.
 2. Give the Prompt a text, such as `A lighthouse at dusk, waves against the rocks`.
-3. On **Image to video**, set `resolution` to `720p`, leave `duration` at `4`, and tick **Output Node**.
+3. On **Text to image**, set `resolution` to `1080p`. A computer that can run Z-Image-Turbo itself (step 7) makes at most 720p, so this has fal make the still on any machine. On **Image to video**, set `resolution` to `720p`, leave `duration` at `4`, and tick **Output Node**.
 4. Wire the Prompt's `text` to the `prompt` of both others, and the still's `image` to the video's `first_image`.
 
 The Node Graph's toolbar reads **Estimated cost $0.13** and **New cost $0.13**. Each generation Node names its Endpoint and its cost. Select one, and the Inspector's **Routing** section says more:
@@ -114,13 +114,16 @@ Select **Shot 1**. The toolbar reads **Estimated cost $0.13** and **New cost $0.
 4. Back in Shot 2, the depth map **Goes to local/depth-anything-v2-small** and costs nothing. Click **Run**. After a few seconds the Shot has a Take, a grey picture in which what is nearest is white, and it shows in the Preview Viewport.
 5. Select **Shot 1**: its Nodes no longer compile offline, as they go to fal. Its Take still plays.
 
-**A still with Z-Image-Turbo, on your own GPU.** *Not in this build: it comes with [#127](https://github.com/dhyoprd/creative-studio/issues/127), and this part is to be completed then.* It is a download of 32.8 GB and needs about 15 GiB of GPU memory on Metal and 16.4 GiB with CUDA, so a Mac with 16 GB can't run it. It costs nothing.
+**A still with Z-Image-Turbo, on your own GPU.** Turn the network on again and add **Shot 3**, with a **Prompt** that feeds a **Text to image**. Set its `resolution` to `720p` and tick **Output Node**.
 
-Turn the network on again, and choose **Anywhere**.
+- *A GPU that is too small.* The Node doesn't compile, and the Inspector says what `local/z-image-turbo-bf16` needs and what this machine has. That is all there is to see: a Mac with 16 GB is among these. It needs 14.9 GiB of GPU memory on Metal and 16.4 GiB on CUDA, and the CUDA figure is reckoned, not measured. For an NVIDIA GPU, add `--features studio-ml/cuda` to the launch command.
+- *One that is large enough.* Under **File → Settings…**, **Models**, download `local/z-image-turbo-bf16`: 32.8 GB. Turn the network off and click **Run**. The Preview Viewport shows the picture come along every other step, and the Shot gets its Take. It costs nothing, and took about five minutes on an M4 in a trial with random numbers. Nobody has run the real weights yet; that is [#138](https://github.com/dhyoprd/creative-studio/issues/138).
+
+Turn the network on again if it is off, and choose **Anywhere**.
 
 ## 8. See what it all cost
 
-Open the **Jobs** panel. At the top it reads **Spent $0.13 of a budget of $0.50**, and below that how much of it Providers reported ($0.00) and how much is estimated ($0.13). There are three rows, newest first:
+Open the **Jobs** panel. At the top it reads **Spent $0.13 of a budget of $0.50**, and below that how much of it Providers reported ($0.00) and how much is estimated ($0.13). There are three rows, newest first (four with a still of your own GPU):
 
 - the depth map: **Succeeded**, **Free**
 - the video: **Succeeded**, **$0.12 estimated**
@@ -141,5 +144,5 @@ To take the key away again, click **Clear** in **File → Settings…**, and **C
 - [ ] 5: after quitting and reopening, the same Job goes on to **Succeeded**, and fal's dashboard has one request for it.
 - [ ] 6: Shot 1 gets its Take from the cache, and another Run is free.
 - [ ] 7: with the network off, the depth map becomes a Take.
-- [ ] 7: with the network off, Z-Image-Turbo makes a still on the local GPU (needs #127).
+- [ ] 7: with the network off, Z-Image-Turbo makes a still on the local GPU, or is ruled out with the memory it needs.
 - [ ] 8: the Jobs panel shows $0.13 of $0.50, and fal billed about as much.
