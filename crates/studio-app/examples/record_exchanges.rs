@@ -20,6 +20,15 @@
 //! on ElevenLabs whose exchanges are recorded, for each key that is set, and says
 //! what they cost at most before it sends anything.
 //!
+//! The Endpoints on fal that no recording comes from run once each with:
+//!
+//! ```text
+//! FAL_KEY=... cargo run -p studio-app --example record_exchanges -- --rest <folder>
+//! ```
+//!
+//! That costs money too. Their exchanges are written under `<folder>`, to look
+//! at and not for the tests: what was made, and what fal says it billed.
+//!
 //! An engine like the app's makes the checks, and the shipped adapters
 //! everything else, through a recorder on this machine that passes the calls
 //! on. The recorder takes out keys, account ids and signed URLs before
@@ -29,7 +38,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use studio_app::AppConfig;
 use studio_core::api::{Command, Reply, Request};
@@ -120,6 +129,14 @@ enum What {
     Depth,
     /// Half a second of sound.
     Sound,
+    /// A still of the smallest size that Seedream makes.
+    Seedream,
+    /// Four seconds at 720p from text, on Veo.
+    Veo,
+    /// Two seconds at 480p from text, on Wan.
+    Wan,
+    /// Two seconds at 480p from [`PICTURE`], on Wan.
+    WanAnimation,
 }
 
 impl What {
@@ -130,53 +147,79 @@ impl What {
             What::Animation => "fal-ai/veo3.1/lite/image-to-video",
             What::Depth => "fal-ai/depth-anything-video",
             What::Sound => "elevenlabs/text-to-sound-v3",
+            What::Seedream => "fal-ai/bytedance/seedream/v4.5/text-to-image",
+            What::Veo => "fal-ai/veo3.1/lite",
+            What::Wan => "alibaba/wan-3.0/text-to-video",
+            What::WanAnimation => "alibaba/wan-3.0/image-to-video",
         }
     }
 
     /// Who makes it.
     fn maker(self) -> &'static Maker {
         match self {
-            What::Still | What::Video | What::Animation | What::Depth => &MAKERS[0],
             What::Sound => &MAKERS[1],
+            _ => &MAKERS[0],
         }
     }
 
     /// How long what it makes is, in seconds.
     fn duration(self) -> Rational {
         match self {
-            What::Still => Rational::ZERO,
+            What::Still | What::Seedream => Rational::ZERO,
             What::Video | What::Depth => Rational::whole(1),
-            What::Animation => Rational::whole(4),
+            What::Wan | What::WanAnimation => Rational::whole(2),
+            What::Animation | What::Veo => Rational::whole(4),
             What::Sound => Rational::new(1, 2).expect("half a second"),
         }
     }
 
+    /// The file it is made from, under this crate's folder.
+    fn source(self) -> Option<&'static str> {
+        match self {
+            What::Animation | What::WanAnimation => Some(PICTURE),
+            What::Depth => Some(FOOTAGE),
+            _ => None,
+        }
+    }
+
+    /// The size of its Frames, and its Resolution if one is asked for.
+    fn size(self) -> (Format, Option<Resolution>) {
+        let (width, height, resolution) = match self {
+            What::Still => (SIDE, SIDE, None),
+            What::Seedream => (1920, 1920, Resolution::new(1920)),
+            What::Animation | What::Veo => (1280, 720, Resolution::new(720)),
+            What::Video | What::Wan | What::WanAnimation => (853, 480, Resolution::new(480)),
+            What::Depth | What::Sound => (1, 1, None),
+        };
+        (Format::new(width, height).expect("a size"), resolution)
+    }
+
     fn request(self, prompt: &str, inputs: &[JobInput]) -> JobRequest {
-        let format = |width, height| Format::new(width, height).expect("a size");
         let rate = EditRate::new(24, 1).expect("a rate");
         let (prompt, seed) = (prompt.to_owned(), 0);
         let duration = self.duration();
+        let (frame_size, resolution) = self.size();
         match self {
-            What::Still => JobRequest::TextToImage {
+            What::Still | What::Seedream => JobRequest::TextToImage {
                 prompt,
-                frame_size: format(SIDE, SIDE),
-                resolution: None,
+                frame_size,
+                resolution,
                 seed,
             },
-            What::Video => JobRequest::TextToVideo {
+            What::Video | What::Veo | What::Wan => JobRequest::TextToVideo {
                 prompt,
                 duration,
-                frame_size: format(853, 480),
-                resolution: Resolution::new(480),
+                frame_size,
+                resolution,
                 rate,
                 seed,
             },
-            What::Animation => JobRequest::ImageToVideo {
+            What::Animation | What::WanAnimation => JobRequest::ImageToVideo {
                 first_image: inputs[0].media.clone(),
                 prompt,
                 duration,
-                frame_size: format(1280, 720),
-                resolution: Resolution::new(720),
+                frame_size,
+                resolution,
                 rate,
                 seed,
             },
@@ -203,10 +246,8 @@ impl What {
             ..Extent::default()
         };
         match self {
-            What::Still | What::Sound => price.amount,
-            What::Video => price.estimate(&made, Resolution::new(480)).usd,
-            What::Animation => price.estimate(&made, Resolution::new(720)).usd,
-            What::Depth => price.estimate(&made, None).usd,
+            What::Still | What::Seedream | What::Sound => price.amount,
+            _ => price.estimate(&made, self.size().1).usd,
         }
     }
 }
@@ -299,6 +340,35 @@ const MADE: &[Made] = &[
     },
 ];
 
+/// The Endpoints that nothing in [`MADE`] is made on, once each, for as little
+/// as they take. They are run to see that they work and what they cost.
+const REST: &[Made] = &[
+    Made {
+        what: What::Seedream,
+        recording: "seedream",
+        prompt: "A lighthouse at dusk",
+        cancel: Cancel::Late,
+    },
+    Made {
+        what: What::Veo,
+        recording: "veo_from_text",
+        prompt: "A lighthouse at dusk",
+        cancel: Cancel::Late,
+    },
+    Made {
+        what: What::Wan,
+        recording: "wan_from_text",
+        prompt: "A lighthouse at dusk",
+        cancel: Cancel::Late,
+    },
+    Made {
+        what: What::WanAnimation,
+        recording: "wan_from_picture",
+        prompt: "A lighthouse at dusk",
+        cancel: Cancel::Late,
+    },
+];
+
 /// How long to wait between two polls of a Job.
 const PACE: Duration = Duration::from_millis(200);
 /// How long a Job may take.
@@ -307,11 +377,14 @@ const PATIENCE: Duration = Duration::from_secs(900);
 fn main() -> ExitCode {
     let folder = Recording::folder();
     let mut failed = false;
-    let paid = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+    let arguments: Vec<_> = std::env::args().skip(1).collect();
+    let arguments: Vec<_> = arguments.iter().map(String::as_str).collect();
+    let paid = match arguments.as_slice() {
         [] => false,
-        [flag] if flag == "--paid" => true,
+        ["--paid"] => true,
+        ["--rest", folder] => return run_the_rest(Path::new(folder)),
         _ => {
-            eprintln!("usage: record_exchanges [--paid]");
+            eprintln!("usage: record_exchanges [--paid | --rest <folder>]");
             return ExitCode::FAILURE;
         }
     };
@@ -319,7 +392,7 @@ fn main() -> ExitCode {
     for maker in MAKERS {
         match std::env::var(maker.variable).ok().filter(|_| paid) {
             Some(key) => {
-                println!("{}", what_it_costs(maker));
+                println!("{}", what_it_costs(MADE, maker));
                 paid_keys.push((maker.provider, key));
             }
             None => println!(
@@ -367,6 +440,28 @@ fn main() -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// Makes what is in [`REST`] and writes the exchanges under `folder`.
+fn run_the_rest(folder: &Path) -> ExitCode {
+    let maker = &MAKERS[0];
+    let Ok(key) = std::env::var(maker.variable) else {
+        eprintln!("it needs {}", maker.variable);
+        return ExitCode::FAILURE;
+    };
+    println!("{}", what_it_costs(REST, maker));
+    let mut code = ExitCode::SUCCESS;
+    for made in REST {
+        let (name, started) = (made.what.endpoint(), Instant::now());
+        match record_made(made, &key, &ProvidersConfig::default(), folder, PACE) {
+            Ok(()) => println!("{name}: made in {} s", started.elapsed().as_secs()),
+            Err(error) => {
+                eprintln!("{name}: {error}");
+                code = ExitCode::FAILURE;
+            }
+        }
+    }
+    code
 }
 
 /// Plays `scenario` with `key` and writes its recording under `folder`. The
@@ -467,9 +562,9 @@ fn serving(
     providers.find_map(serves).expect("an Endpoint")
 }
 
-/// What [`MADE`] costs at most on `maker`: fal may bill what was cancelled as
+/// What `made` costs at most on `maker`: fal may bill what was cancelled as
 /// any other.
-fn what_it_costs(maker: &Maker) -> String {
+fn what_it_costs(made: &[Made], maker: &Maker) -> String {
     let mut lines = String::new();
     let mut all = 0;
     for (what, name) in [
@@ -478,11 +573,18 @@ fn what_it_costs(maker: &Maker) -> String {
         (What::Animation, "video of 4 seconds at 720p from a picture"),
         (What::Depth, "depth map of 1 second of video"),
         (What::Sound, "sound of half a second"),
+        (What::Seedream, "still of 1920 by 1920"),
+        (What::Veo, "video of 4 seconds at 720p"),
+        (What::Wan, "video of 2 seconds at 480p"),
+        (
+            What::WanAnimation,
+            "video of 2 seconds at 480p from a picture",
+        ),
     ] {
-        if what.maker().provider != maker.provider {
+        let count = made.iter().filter(|made| made.what == what).count() as u64;
+        if count == 0 || what.maker().provider != maker.provider {
             continue;
         }
-        let count = MADE.iter().filter(|made| made.what == what).count() as u64;
         let (each, endpoint) = (what.cost(), what.endpoint());
         all += each.as_nanos() * count;
         lines += &format!("making {count} {name} with {endpoint}, for ${each} each at most\n");
@@ -527,7 +629,7 @@ fn record_made(
     match wanted.what {
         What::Sound => leave_out_the_sound(&mut recording),
         What::Depth => leave_out_the_copy(&mut recording),
-        What::Still | What::Video | What::Animation => {}
+        _ => {}
     }
     recording
         .save(folder, wanted.recording)
@@ -577,11 +679,8 @@ async fn make(
 ) -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
     let sinks = Arc::new(Sinks::default());
-    let inputs = match wanted.what {
-        What::Animation => vec![input(PICTURE)?],
-        What::Depth => vec![input(FOOTAGE)?],
-        What::Still | What::Video | What::Sound => Vec::new(),
-    };
+    let inputs = wanted.what.source().map(input);
+    let inputs: Vec<_> = inputs.into_iter().collect::<Result<_, _>>()?;
     let request = wanted.what.request(wanted.prompt, &inputs);
     let workspace = JobWorkspace {
         dir: dir.path().to_owned(),
@@ -640,6 +739,9 @@ async fn make(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
+    use serde_json::{Value, json};
     use studio_ml::loopback::{Fault, Loopback, Source, scan_recordings};
 
     use super::*;
@@ -739,7 +841,7 @@ mod tests {
     #[test]
     fn what_it_costs_is_said_for_the_worst_case() {
         assert_eq!(
-            what_it_costs(&MAKERS[0]),
+            what_it_costs(MADE, &MAKERS[0]),
             "making 3 stills of 256 by 256 with fal-ai/z-image/turbo, for $0.005 each at most\n\
              making 1 video of 1 second at 480p with \
              xai/grok-imagine-video/v1.5/lite/text-to-video, for $0.02 each at most\n\
@@ -750,11 +852,140 @@ mod tests {
              that is $0.195 in all on fal"
         );
         assert_eq!(
-            what_it_costs(&MAKERS[1]),
+            what_it_costs(MADE, &MAKERS[1]),
             "making 1 sound of half a second with elevenlabs/text-to-sound-v3, for $0.008 each at \
              most\n\
              that is $0.008 in all on ElevenLabs"
         );
+        assert_eq!(
+            what_it_costs(REST, &MAKERS[0]),
+            "making 1 still of 1920 by 1920 with fal-ai/bytedance/seedream/v4.5/text-to-image, \
+             for $0.04 each at most\n\
+             making 1 video of 4 seconds at 720p with fal-ai/veo3.1/lite, for $0.12 each at \
+             most\n\
+             making 1 video of 2 seconds at 480p with alibaba/wan-3.0/text-to-video, for $0.10 \
+             each at most\n\
+             making 1 video of 2 seconds at 480p from a picture with \
+             alibaba/wan-3.0/image-to-video, for $0.10 each at most\n\
+             that is $0.36 in all on fal"
+        );
+    }
+
+    #[test]
+    fn every_cloud_endpoint_is_run_by_one_of_the_two_flags() {
+        let run: BTreeSet<_> = MADE
+            .iter()
+            .chain(REST)
+            .map(|made| made.what.endpoint().to_owned())
+            .collect();
+        let key = ProviderKey::parse(KEY).unwrap();
+        let mut offered = BTreeSet::new();
+        for what in [What::Still, What::Sound] {
+            let (provider, _) = serving(what, key.clone(), &ProvidersConfig::default());
+            offered.extend(
+                provider
+                    .endpoints()
+                    .into_iter()
+                    .map(|endpoint| endpoint.id.0),
+            );
+        }
+        assert_eq!(run, offered);
+    }
+
+    /// No recording of these is kept, so the answers are those of others in
+    /// their place.
+    #[test]
+    fn the_rest_are_asked_for_at_their_cheapest_and_what_comes_is_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        for (made, (like, theirs, input)) in REST.iter().zip([
+            (
+                "fal/still_made",
+                What::Still,
+                json!({
+                    "prompt": "A lighthouse at dusk",
+                    "image_size": { "width": 1920, "height": 1920 },
+                    "seed": 0,
+                    "num_images": 1,
+                    "max_images": 1,
+                }),
+            ),
+            (
+                "fal/video_made",
+                What::Video,
+                json!({
+                    "prompt": "A lighthouse at dusk",
+                    "aspect_ratio": "16:9",
+                    "duration": "4s",
+                    "resolution": "720p",
+                    "generate_audio": false,
+                    "auto_fix": false,
+                    "seed": 0,
+                }),
+            ),
+            ("fal/video_made", What::Video, wan(None)),
+            (
+                "fal/picture_animated",
+                What::Animation,
+                wan(Some(
+                    "https://v3b.fal.media/files/b/scrubbed0001/scrubbed0002.png",
+                )),
+            ),
+        ]) {
+            let vendor = Loopback::replay([in_place_of(like, theirs, made.what, &input)]);
+
+            record_made(
+                made,
+                KEY,
+                &passing_on_to(&vendor),
+                folder.path(),
+                Duration::ZERO,
+            )
+            .unwrap();
+
+            assert!(
+                folder
+                    .path()
+                    .join(format!("{}.json", made.recording))
+                    .exists()
+            );
+        }
+    }
+
+    /// The recording `name`, of `theirs`, as if `ours` had been asked for
+    /// with `input`.
+    fn in_place_of(name: &str, theirs: What, ours: What, input: &Value) -> Recording {
+        // fal names a request by the first two parts of its Endpoint.
+        let requests = |what: What| {
+            let mut parts = what.endpoint().split('/');
+            let (owner, app) = (parts.next().unwrap(), parts.next().unwrap());
+            format!("{owner}/{app}/requests")
+        };
+        let recording = serde_json::to_string(&Recording::load(name)).unwrap();
+        let recording = recording
+            .replace(theirs.endpoint(), ours.endpoint())
+            .replace(&requests(theirs), &requests(ours));
+        let mut recording: Recording = serde_json::from_str(&recording).unwrap();
+        let submission = recording
+            .exchanges
+            .iter_mut()
+            .find(|exchange| exchange.request.url.ends_with(ours.endpoint()));
+        submission.unwrap().request.body = Some(Body::Json(input.clone()));
+        recording
+    }
+
+    fn wan(picture: Option<&str>) -> Value {
+        let mut input = json!({
+            "prompt": "A lighthouse at dusk",
+            "aspect_ratio": "16:9",
+            "duration": 2,
+            "resolution": "480p",
+            "audio": false,
+            "seed": 0,
+        });
+        if let Some(picture) = picture {
+            input["start_image_url"] = picture.into();
+        }
+        input
     }
 
     #[test]
