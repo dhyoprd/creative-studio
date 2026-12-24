@@ -1,5 +1,5 @@
 //! The Inspector: the selected Node's params, whether it is an Output Node,
-//! the Endpoint it is pinned to and, for a generation Node, a re-roll; and
+//! for a generation Node its Routing and a re-roll; and
 //! the selected Shot's Takes, of which it selects one. It
 //! draws what the project holds and hands back what the user asked for as
 //! [`Edit`]s; it sends nothing itself and holds no project data.
@@ -9,20 +9,24 @@
 
 use std::collections::BTreeMap;
 
-use egui::{Id, RichText, Role, TextEdit, Ui, WidgetInfo};
+use egui::{RichText, Role, Ui, WidgetInfo};
 use studio_core::api::Command;
 use studio_core::{
-    Asset, AssetId, Capability, EditRate, EndpointDescriptor, EndpointId, Format, Node, NodeId,
-    NodePin, NodeTypeDescriptor, ParamKind, ParamValue, Project, ProjectId, Rational, Resolution,
-    ResolutionChoice, Shot, ShotId, TakeId, Usd,
+    Asset, AssetId, Capability, EditRate, EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM, Format,
+    ModelId, Node, NodeId, NodeTypeDescriptor, ParamKind, ParamValue, Project, ProjectId,
+    RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Shot, ShotId, TakeId,
 };
 
-use crate::compiled::dollars;
+use crate::compiled::Compiled;
+use crate::drafts::{Drafts, Entry};
 use crate::node_graph::type_title;
 use crate::selection::Selection;
 use crate::{Panel, timeline};
 
 mod clip;
+mod routing;
+
+pub(crate) use routing::Choices;
 
 /// A change the user made to the selected Node, or to the Shot's selected
 /// Take.
@@ -42,6 +46,12 @@ pub(crate) enum Edit {
     Pin {
         node: NodeId,
         endpoint: Option<EndpointId>,
+    },
+    /// Pins the Node to the best Endpoint of a Model.
+    PinModel {
+        node: NodeId,
+        model: ModelId,
+        allow_other_models: bool,
     },
     Reroll(NodeId),
     /// Makes this Take the one the Shot's Clips follow.
@@ -71,6 +81,17 @@ impl Edit {
                 node,
                 endpoint,
             },
+            Edit::PinModel {
+                node,
+                model,
+                allow_other_models,
+            } => Command::SetNodeRouting {
+                project,
+                shot,
+                node,
+                model: Some(model),
+                allow_other_models,
+            },
             Edit::Reroll(node) => Command::Reroll {
                 project,
                 shot,
@@ -91,6 +112,8 @@ pub(crate) struct Outcome {
     pub(crate) edits: Vec<Edit>,
     /// Changes to the selected Clip, which the Timeline shows too.
     pub(crate) timeline: Vec<timeline::Edit>,
+    /// The user wants the project's settings, where its Routing Policy is.
+    pub(crate) project_settings: bool,
     /// Why something the user typed was refused before it was ever sent.
     pub(crate) refused: Option<String>,
 }
@@ -122,27 +145,20 @@ fn takes(ui: &mut Ui, shot: &Shot, out: &mut Outcome) {
 /// The Endpoints that serve each Capability, as the engine listed them.
 pub(crate) type Endpoints = BTreeMap<Capability, Vec<EndpointDescriptor>>;
 
-/// What is typed into a box that has not yet let go.
-#[derive(Debug)]
-struct Draft {
-    id: Id,
-    text: String,
+/// What the panel is drawn from, besides the project itself.
+#[derive(Clone, Copy)]
+pub(crate) struct Shown<'a> {
+    pub(crate) types: &'a [NodeTypeDescriptor],
+    /// What compile last said of the selected Shot's graph.
+    pub(crate) compiled: Option<&'a Compiled>,
+    /// What a Node of that Shot may be pinned to, as last asked.
+    pub(crate) choices: Option<&'a Choices>,
 }
 
 /// The panel's own state: what it is in the middle of, never project data.
 #[derive(Debug, Default)]
 pub(crate) struct InspectorPanel {
-    draft: Option<Draft>,
-}
-
-/// How a box takes its text.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Entry {
-    /// Free text, over several lines.
-    Prose,
-    /// A short value, all of which is selected when the box is entered so
-    /// that typing replaces it.
-    Value,
+    drafts: Drafts,
 }
 
 impl InspectorPanel {
@@ -152,8 +168,7 @@ impl InspectorPanel {
         ui: &mut Ui,
         project: &Project,
         selection: Selection,
-        types: &[NodeTypeDescriptor],
-        endpoints: &Endpoints,
+        shown: Shown<'_>,
     ) -> Outcome {
         let mut out = Outcome::default();
         let clip = selection.clip_in(project);
@@ -167,7 +182,7 @@ impl InspectorPanel {
             Some(shot) => {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if let Some(node) = selected {
-                        self.node(ui, project, node, types, endpoints, &mut out);
+                        self.node(ui, project, node, shown, &mut out);
                         ui.separator();
                     }
                     takes(ui, shot, &mut out);
@@ -183,12 +198,7 @@ impl InspectorPanel {
                 }
             },
         }
-        // A box that is no longer drawn, or has let go, keeps nothing.
-        if let Some(draft) = &self.draft
-            && !ui.memory(|memory| memory.has_focus(draft.id))
-        {
-            self.draft = None;
-        }
+        self.drafts.settle(ui);
         out
     }
 
@@ -197,11 +207,11 @@ impl InspectorPanel {
         ui: &mut Ui,
         project: &Project,
         node: &Node,
-        types: &[NodeTypeDescriptor],
-        endpoints: &Endpoints,
+        shown: Shown<'_>,
         out: &mut Outcome,
     ) {
-        let declared = types.iter().find(|t| t.id == node.node_type);
+        let choices = shown.choices.filter(|choices| choices.node == node.id);
+        let declared = shown.types.iter().find(|t| t.id == node.node_type);
         ui.label(
             RichText::new(format!(
                 "{} (Node {})",
@@ -216,17 +226,16 @@ impl InspectorPanel {
             return;
         };
         for (name, default) in &declared.params {
-            self.param(ui, project, node, name, default, out);
+            self.param(ui, project, node, name, default, choices, out);
+            if name == RESOLUTION_PARAM {
+                made_at(ui, node.id, shown.compiled);
+            }
         }
         ui.separator();
         self.output(ui, node, out);
-        if let Some(capability) = declared.capability {
-            self.pin(
-                ui,
-                node,
-                endpoints.get(&capability).map_or(&[], Vec::as_slice),
-                out,
-            );
+        if declared.capability.is_some() {
+            ui.separator();
+            routing::show(ui, project, node, shown.compiled, choices, out);
             if ui.button("Re-roll").clicked() {
                 out.edits.push(Edit::Reroll(node.id));
             }
@@ -243,55 +252,6 @@ impl InspectorPanel {
         }
     }
 
-    /// The menu that pins the Node to one of the Endpoints that serve its
-    /// Capability, or leaves Routing to choose.
-    fn pin(&mut self, ui: &mut Ui, node: &Node, serving: &[EndpointDescriptor], out: &mut Outcome) {
-        ui.horizontal(|ui| {
-            ui.label("Endpoint");
-            let shown = match &node.pin {
-                None => "Routed automatically".to_owned(),
-                Some(NodePin::Endpoint(endpoint)) => endpoint.0.clone(),
-                Some(NodePin::Model { model }) => format!("Best of {}", model.0),
-            };
-            let pinned = match &node.pin {
-                Some(NodePin::Endpoint(endpoint)) => Some(endpoint),
-                Some(NodePin::Model { .. }) | None => None,
-            };
-            let menu = egui::ComboBox::from_id_salt(("pin", node.id))
-                .selected_text(shown)
-                .show_ui(ui, |ui| {
-                    let automatic = ui.selectable_label(node.pin.is_none(), "Routed automatically");
-                    if automatic.clicked() && node.pin.is_some() {
-                        out.edits.push(Edit::Pin {
-                            node: node.id,
-                            endpoint: None,
-                        });
-                    }
-                    for endpoint in serving {
-                        let chosen = pinned == Some(&endpoint.id);
-                        let text = format!(
-                            "{} · {} · {}",
-                            endpoint.id,
-                            if endpoint.local { "local" } else { "cloud" },
-                            dollars(Usd::from_f32(endpoint.est_cost_usd)),
-                        );
-                        let item = ui.selectable_label(chosen, text);
-                        let name = format!("Pin {}", endpoint.id);
-                        item.widget_info(|| WidgetInfo::labeled(Role::Button, true, name.clone()));
-                        if item.clicked() && !chosen {
-                            out.edits.push(Edit::Pin {
-                                node: node.id,
-                                endpoint: Some(endpoint.id.clone()),
-                            });
-                        }
-                    }
-                });
-            // Named without the Endpoint it shows, as a screen reader should say it.
-            menu.response
-                .widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, "Pinned Endpoint"));
-        });
-    }
-
     fn param(
         &mut self,
         ui: &mut Ui,
@@ -299,6 +259,7 @@ impl InspectorPanel {
         node: &Node,
         name: &str,
         default: &ParamValue,
+        choices: Option<&Choices>,
         out: &mut Outcome,
     ) {
         let set = node.params.get(name);
@@ -331,16 +292,20 @@ impl InspectorPanel {
                     change = Some(Some(ParamValue::Asset(chosen)));
                 }
             }
+            ParamValue::Resolution(current) => {
+                let picked = routing::resolution_menu(ui, node.id, name, &label, *current, choices);
+                change = picked.map(Some);
+            }
             ParamValue::Text(text) => {
                 let id = ui.make_persistent_id(("param", node.id, name));
-                if let Some(typed) = self.text_box(ui, id, &label, text, Entry::Prose) {
+                if let Some(typed) = self.drafts.text_box(ui, id, &label, text, Entry::Prose) {
                     change = Some(Some(ParamValue::Text(typed)));
                 }
             }
             scalar => {
                 let id = ui.make_persistent_id(("param", node.id, name));
                 let shown = format_param(scalar);
-                if let Some(typed) = self.text_box(ui, id, &label, &shown, Entry::Value) {
+                if let Some(typed) = self.drafts.text_box(ui, id, &label, &shown, Entry::Value) {
                     match parse_param(scalar.kind(), &typed) {
                         Ok(parsed) => change = Some(Some(parsed)),
                         Err(why) => out.refused = Some(format!("{name}: {why}")),
@@ -356,50 +321,13 @@ impl InspectorPanel {
             });
         }
     }
+}
 
-    /// A box showing `current` until it is typed into. What was typed is
-    /// returned once the box lets go, if it differs from `current`.
-    fn text_box(
-        &mut self,
-        ui: &mut Ui,
-        id: Id,
-        label: &str,
-        current: &str,
-        kind: Entry,
-    ) -> Option<String> {
-        let mut text = match &self.draft {
-            Some(draft) if draft.id == id => draft.text.clone(),
-            _ => current.to_owned(),
-        };
-        let edit = match kind {
-            Entry::Prose => TextEdit::multiline(&mut text).desired_rows(3),
-            Entry::Value => TextEdit::singleline(&mut text),
-        };
-        let response = ui.add(edit.id(id).desired_width(f32::INFINITY));
-        let role = match kind {
-            Entry::Prose => Role::MultilineTextInput,
-            Entry::Value => Role::TextInput,
-        };
-        response.widget_info(|| WidgetInfo::labeled(role, true, label));
-        if response.gained_focus() && kind == Entry::Value {
-            let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-            let all = egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(text.chars().count()),
-            );
-            state.cursor.set_char_range(Some(all));
-            state.store(ui.ctx(), id);
-        }
-        if response.changed() {
-            self.draft = Some(Draft { id, text });
-            return None;
-        }
-        if response.lost_focus()
-            && let Some(draft) = self.draft.take_if(|draft| draft.id == id)
-        {
-            return (draft.text != current).then_some(draft.text);
-        }
-        None
+/// The size the Node's Job makes now, which `auto` leaves open.
+fn made_at(ui: &mut Ui, node: NodeId, compiled: Option<&Compiled>) {
+    let routed = compiled.and_then(|compiled| compiled.node(node));
+    if let Some(size) = routed.and_then(|routed| routed.params.get(FRAME_SIZE_PARAM)) {
+        ui.weak(format!("Made at {} now", format_param(size)));
     }
 }
 

@@ -505,16 +505,48 @@ impl CompileError {
         nodes.dedup();
         nodes
     }
+
+    /// The Endpoints that were ruled out, if this problem lists them.
+    pub fn rejected(&self) -> &[Rejection] {
+        match self {
+            CompileError::NoEligibleEndpoint { rejected, .. }
+            | CompileError::PinnedModelRuledOut { rejected, .. } => rejected,
+            _ => &[],
+        }
+    }
+
+    /// The problem in one sentence, without the Endpoints that were ruled
+    /// out, for a client that lists [`CompileError::rejected`] itself.
+    pub fn in_short(&self) -> String {
+        match self {
+            CompileError::NoEligibleEndpoint {
+                node, capability, ..
+            } if !self.rejected().is_empty() => all_ruled_out(*node, *capability),
+            CompileError::PinnedModelRuledOut { node, model, .. }
+                if !self.rejected().is_empty() =>
+            {
+                model_all_ruled_out(*node, model)
+            }
+            other => other.to_string(),
+        }
+    }
+}
+
+fn all_ruled_out(node: NodeId, capability: Capability) -> String {
+    format!("every Endpoint that offers {capability} is ruled out for Node {node}")
+}
+
+fn model_all_ruled_out(node: NodeId, model: &ModelId) -> String {
+    let model = &model.0;
+    format!("Node {node} is pinned to the Model {model}, whose Endpoints are all ruled out")
 }
 
 fn no_eligible_endpoint(node: NodeId, capability: Capability, rejected: &[Rejection]) -> String {
     if rejected.is_empty() {
         return format!("no Endpoint offers {capability} for Node {node}");
     }
-    format!(
-        "every Endpoint that offers {capability} is ruled out for Node {node}: {}",
-        reasons(rejected)
-    )
+    let short = all_ruled_out(node, capability);
+    format!("{short}: {}", reasons(rejected))
 }
 
 fn pinned_model_ruled_out(
@@ -523,16 +555,14 @@ fn pinned_model_ruled_out(
     capability: Capability,
     rejected: &[Rejection],
 ) -> String {
-    let model = &model.0;
     if rejected.is_empty() {
         return format!(
-            "Node {node} is pinned to the Model {model}, of which no Endpoint offers {capability}"
+            "Node {node} is pinned to the Model {}, of which no Endpoint offers {capability}",
+            model.0
         );
     }
-    format!(
-        "Node {node} is pinned to the Model {model}, whose Endpoints are all ruled out: {}",
-        reasons(rejected)
-    )
+    let short = model_all_ruled_out(node, model);
+    format!("{short}: {}", reasons(rejected))
 }
 
 fn reasons(rejected: &[Rejection]) -> String {
@@ -2648,6 +2678,36 @@ mod tests {
             }
         }
         assert!(worked > 10 && refused > 10, "{worked} and {refused}");
+    }
+
+    #[test]
+    fn a_problem_in_short_is_the_whole_without_the_endpoints_ruled_out() {
+        let rejected = vec![Rejection {
+            endpoint: EndpointId("a".to_owned()),
+            reason: RejectionReason::OutOfReach {
+                reach: Reach::LocalOnly,
+            },
+        }];
+        let (node, capability) = (NodeId(2), T2V);
+        let none_left = |rejected| CompileError::NoEligibleEndpoint {
+            node,
+            capability,
+            rejected,
+        };
+        let model_ruled_out = CompileError::PinnedModelRuledOut {
+            node,
+            model: model("wan"),
+            capability,
+            rejected: rejected.clone(),
+        };
+
+        for error in [none_left(rejected.clone()), model_ruled_out] {
+            assert_eq!(error.rejected(), rejected);
+            let list = format!("{}: {}", error.in_short(), rejected[0]);
+            assert_eq!(error.to_string(), list);
+        }
+        let nothing_offers = none_left(Vec::new());
+        assert_eq!(nothing_offers.in_short(), nothing_offers.to_string());
     }
 
     #[test]

@@ -33,6 +33,7 @@ use studio_core::{
 use super::Send;
 use crate::client::Ticket;
 use crate::node_graph::ERROR;
+use crate::words::{ended, sentence};
 
 #[derive(Default)]
 pub(super) struct ProvidersPage {
@@ -487,19 +488,6 @@ fn waiting(ui: &mut Ui, what: &str) {
 /// What didn't happen, and the engine's reason.
 fn told(what: &str, error: &Error) -> String {
     format!("{what}: {}", ended(&error.to_string()))
-}
-
-/// `text` with a full stop, if it has none.
-fn ended(text: &str) -> String {
-    let stop = if text.ends_with('.') { "" } else { "." };
-    format!("{text}{stop}")
-}
-
-/// `text` with a capital and a full stop.
-fn sentence(text: &str) -> String {
-    let mut rest = text.chars();
-    let first = rest.next().into_iter().flat_map(char::to_uppercase);
-    ended(&first.chain(rest).collect::<String>())
 }
 
 #[cfg(test)]

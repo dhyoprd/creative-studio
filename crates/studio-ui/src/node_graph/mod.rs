@@ -10,8 +10,8 @@ mod view;
 use egui::{Color32, RichText, Ui};
 use studio_core::api::{Command, RunOutcome};
 use studio_core::{
-    AssetId, EditorPosition, NodeEditor, NodeId, NodeTypeDescriptor, NodeTypeId, ParamValue,
-    PortRef, PortType, Project, ProjectId, ShotId,
+    AssetId, CompileWarning, EditorPosition, NodeEditor, NodeId, NodeTypeDescriptor, NodeTypeId,
+    ParamValue, PortRef, PortType, Project, ProjectId, ShotId,
 };
 
 use crate::Panel;
@@ -202,6 +202,12 @@ impl NodeGraphPanel {
 /// The colour of what compile says is wrong.
 pub(crate) const ERROR: Color32 = Color32::from_rgb(0xE5, 0x6B, 0x6B);
 
+/// A warning of compile, in its words. The sign says it is one, not only the
+/// colour.
+pub(crate) fn warning(ui: &mut Ui, warning: &CompileWarning) -> egui::Response {
+    ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {warning}"))
+}
+
 /// The buttons that Run the Shot, Run only the selected Node and cancel, and
 /// how the latest Run of this Shot is going.
 fn run_controls(
@@ -250,7 +256,8 @@ fn run_controls(
     }
 }
 
-/// What a Run of the whole graph would cost, in the panel's header.
+/// What a Run of the whole graph would cost, and what it would add to what is
+/// already paid for, in the panel's header.
 fn run_cost(ui: &mut Ui, compiled: &Compiled) {
     match compiled.full_cost() {
         Some(cost) => {
@@ -258,6 +265,12 @@ fn run_cost(ui: &mut Ui, compiled: &Compiled) {
                 RichText::new(format!("Estimated cost {}", estimated(cost)))
                     .text_style(egui::TextStyle::Monospace),
             );
+            if let Some(new_cost) = compiled.new_cost() {
+                ui.label(
+                    RichText::new(format!("New cost {}", estimated(new_cost)))
+                        .text_style(egui::TextStyle::Monospace),
+                );
+            }
         }
         None => {
             ui.weak("Estimated cost unknown until the graph compiles");

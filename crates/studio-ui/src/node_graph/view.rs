@@ -17,12 +17,14 @@ use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 use studio_core::api::NodeOutcome;
 use studio_core::{
-    Asset, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodeTypeDescriptor, PortDecl,
-    PortRef, PortType, Shot, ShotId,
+    Asset, CompileWarning, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodeTypeDescriptor,
+    PortDecl, PortRef, PortType, Shot, ShotId,
 };
 
-use super::{ERROR, Edit, Outcome, node_type_buttons, port_color, position_of, type_title};
-use crate::compiled::{Compiled, estimated};
+use super::{
+    ERROR, Edit, Outcome, node_type_buttons, port_color, position_of, type_title, warning,
+};
+use crate::compiled::{Compiled, NewCost, estimated};
 use crate::runs::{NodeState, Tracked};
 use crate::selection::Selection;
 
@@ -516,15 +518,7 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
                 ui.weak("This Node type is not registered");
             }
             if let Some(compiled) = self.compiled {
-                if let Some(endpoint) = compiled.endpoint_of(drawn.node) {
-                    ui.label(&endpoint.id.0);
-                }
-                if let Some(cost) = compiled.cost_of(drawn.node) {
-                    ui.label(RichText::new(estimated(cost)).text_style(egui::TextStyle::Monospace));
-                }
-                for error in compiled.errors_of(drawn.node) {
-                    ui.colored_label(ERROR, error.to_string());
-                }
+                routing(ui, compiled, drawn.node);
             }
             if let Some(state) = self.run.and_then(|run| run.node(drawn.node)) {
                 run_state(ui, state);
@@ -669,6 +663,42 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
         }
     }
 }
+
+/// What compile says of a Node: the Endpoint its Job goes to, what that would
+/// add to what is paid for, what to know of it, and why it doesn't compile.
+fn routing(ui: &mut Ui, compiled: &Compiled, node: NodeId) {
+    if let Some(endpoint) = compiled.endpoint_of(node) {
+        ui.label(&endpoint.id.0);
+    }
+    if let Some(cost) = compiled.new_cost_of(node) {
+        let cost = match cost {
+            NewCost::Cached => "cached".to_owned(),
+            NewCost::InFlight => "being made".to_owned(),
+            NewCost::Costs(cost) => estimated(cost),
+        };
+        ui.label(RichText::new(cost).text_style(egui::TextStyle::Monospace));
+    }
+    let warnings = compiled.node(node).map_or(&[][..], |node| &node.warnings);
+    for each in warnings {
+        // The Inspector says it: the pin is as the user chose, and all is well.
+        if !matches!(each, CompileWarning::PinAgainstScore { .. }) {
+            warning(ui, each);
+        }
+    }
+    for error in compiled.errors_of(node) {
+        let ruled_out = error.rejected().len();
+        if ruled_out <= FEW_REASONS {
+            ui.colored_label(ERROR, error.to_string());
+        } else {
+            let text = format!("{}. The Inspector says why.", error.in_short());
+            ui.colored_label(ERROR, text);
+        }
+    }
+}
+
+/// With more Endpoints ruled out than this, a Node leaves the reasons to the
+/// Inspector.
+const FEW_REASONS: usize = 2;
 
 /// What a Run says of a Node: how far along it is, or how it ended.
 fn run_state(ui: &mut Ui, state: &NodeState) {

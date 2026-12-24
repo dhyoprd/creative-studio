@@ -6,8 +6,8 @@
 use std::collections::BTreeSet;
 
 use studio_core::{
-    CompileError, DagNode, EndpointDescriptor, Estimate, ExecutionDag, NodeGraph, NodeId, ShotId,
-    Usd,
+    CompileError, DagNode, EndpointDescriptor, Estimate, ExecutionDag, NodeGraph, NodeId, Reuse,
+    ShotId, Usd,
 };
 
 /// The compile query's answer for one Shot.
@@ -19,16 +19,26 @@ pub(crate) struct Compiled {
 
 #[derive(Debug, Clone)]
 enum Outcome {
-    Routed(ExecutionDag),
+    Routed { dag: ExecutionDag, reuse: Reuse },
     Invalid(Vec<CompileError>),
 }
 
+/// What a Run would add for a Node's Job to what is already paid for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum NewCost {
+    /// Nothing: its result is cached.
+    Cached,
+    /// Nothing: a Run under way is making its result.
+    InFlight,
+    Costs(Estimate),
+}
+
 impl Compiled {
-    /// A Node Graph that compiled to `dag`.
-    pub(crate) fn routed(dag: ExecutionDag) -> Compiled {
+    /// A Node Graph that compiled to `dag`, of which `reuse` is made already.
+    pub(crate) fn routed(dag: ExecutionDag, reuse: Reuse) -> Compiled {
         Compiled {
             shot: dag.shot,
-            outcome: Outcome::Routed(dag),
+            outcome: Outcome::Routed { dag, reuse },
         }
     }
 
@@ -50,14 +60,25 @@ impl Compiled {
         self.node(node)?.endpoint.as_ref()
     }
 
-    /// What the Job of `node` would cost, if it has one.
-    pub(crate) fn cost_of(&self, node: NodeId) -> Option<Estimate> {
-        self.node(node)?.cost
+    /// What a Run would add for the Job of `node`, if it has one.
+    pub(crate) fn new_cost_of(&self, node: NodeId) -> Option<NewCost> {
+        let cost = self.node(node)?.cost?;
+        let Outcome::Routed { reuse, .. } = &self.outcome else {
+            return None;
+        };
+        Some(if reuse.cached.contains(&node) {
+            NewCost::Cached
+        } else if reuse.in_flight.contains(&node) {
+            NewCost::InFlight
+        } else {
+            NewCost::Costs(cost)
+        })
     }
 
-    fn node(&self, node: NodeId) -> Option<&DagNode> {
+    /// What `node` compiled to, if the graph compiles.
+    pub(crate) fn node(&self, node: NodeId) -> Option<&DagNode> {
         match &self.outcome {
-            Outcome::Routed(dag) => dag.nodes.iter().find(|n| n.id == node),
+            Outcome::Routed { dag, .. } => dag.nodes.iter().find(|n| n.id == node),
             Outcome::Invalid(_) => None,
         }
     }
@@ -66,7 +87,16 @@ impl Compiled {
     /// Unknown while the graph doesn't compile.
     pub(crate) fn full_cost(&self) -> Option<Estimate> {
         match &self.outcome {
-            Outcome::Routed(dag) => Some(dag.cost),
+            Outcome::Routed { dag, .. } => Some(dag.cost),
+            Outcome::Invalid(_) => None,
+        }
+    }
+
+    /// What a Run of the whole graph would add to what is already paid for.
+    /// Unknown while the graph doesn't compile.
+    pub(crate) fn new_cost(&self) -> Option<Estimate> {
+        match &self.outcome {
+            Outcome::Routed { reuse, .. } => Some(reuse.new_cost),
             Outcome::Invalid(_) => None,
         }
     }
@@ -91,7 +121,7 @@ impl Compiled {
 
     fn errors(&self) -> &[CompileError] {
         match &self.outcome {
-            Outcome::Routed(_) => &[],
+            Outcome::Routed { .. } => &[],
             Outcome::Invalid(errors) => errors,
         }
     }
