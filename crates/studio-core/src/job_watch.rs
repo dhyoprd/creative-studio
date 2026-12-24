@@ -23,6 +23,7 @@ use crate::ledger::{JobChange, JobEnd, JobRecordId};
 use crate::live_jobs::{LiveJob, LiveJobs};
 use crate::media::{Frame, MediaReader, MediaWriter};
 use crate::model::ProjectId;
+use crate::money::Usd;
 use crate::node_types::{CostClass, PortDecl};
 use crate::preview::{FrameStreamId, PreviewSink};
 use crate::providers::{Provider, ProviderError};
@@ -76,12 +77,18 @@ impl LedgerEntry {
         }
     }
 
-    /// Writes `change` as [`LedgerEntry::write`] does, for the Job `live`. If
-    /// that was given up, its end is preceded by the request to cancel it: a
-    /// Job can stop before whoever asks its Provider has written that.
+    /// Writes `change` as [`LedgerEntry::write`] does, for the Job `live`. Its
+    /// end is preceded by what its Provider charged for it and, if it was
+    /// given up, by the request to cancel it: a Job can stop before whoever
+    /// asks its Provider has written that.
     pub(crate) fn write_for(&self, live: &LiveJob, change: JobChange) -> bool {
-        if matches!(change, JobChange::Ended(_)) && live.is_cancelled() {
-            self.write(JobChange::CancelRequested);
+        if matches!(change, JobChange::Ended(_)) {
+            if live.is_cancelled() {
+                self.write(JobChange::CancelRequested);
+            }
+            if let Some(usd) = live.charged() {
+                self.write(JobChange::Charged(usd));
+            }
         }
         self.write(change)
     }
@@ -139,6 +146,16 @@ impl PhaseSink for Reports {
     fn enter(&self, phase: JobPhase) {
         if let Some(job) = self.job.upgrade() {
             job.phase(phase);
+        }
+    }
+
+    fn charged(&self, usd: f64) {
+        let Some(job) = self.job.upgrade() else {
+            return;
+        };
+        match Usd::charged(usd) {
+            Some(usd) => job.charge(usd),
+            None => tracing::warn!(usd, "a Provider reported an unusable cost for a Job"),
         }
     }
 }

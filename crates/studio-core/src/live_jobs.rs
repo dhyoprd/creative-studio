@@ -22,6 +22,7 @@ use crate::exec::{ExecError, Values};
 use crate::jobs::{CancelSignal, JobFailure, JobId, JobPhase};
 use crate::ledger::{JobRecord, JobRecordId, JobState};
 use crate::model::ProjectId;
+use crate::money::Usd;
 use crate::preview::FrameStreamId;
 use crate::time::Rational;
 
@@ -61,6 +62,8 @@ struct Audience {
     project_closed: bool,
     /// Why the Provider could not be asked to cancel the Job.
     cancel_trouble: Option<JobFailure>,
+    /// What the Provider reported that the Job cost.
+    charged: Option<Usd>,
 }
 
 impl Audience {
@@ -240,6 +243,16 @@ impl LiveJob {
         let _ = self.cancelled.subscribe().wait_for(|&is| is).await;
     }
 
+    /// The Provider reported that the Job cost `usd`.
+    pub(crate) fn charge(&self, usd: Usd) {
+        self.audience().charged = Some(usd);
+    }
+
+    /// What the Provider last reported that the Job cost, if it has.
+    pub(crate) fn charged(&self) -> Option<Usd> {
+        self.audience().charged
+    }
+
     /// Why the Provider could not be asked to cancel the Job, if it couldn't.
     pub(crate) fn cancel_trouble(&self) -> Option<JobFailure> {
         self.audience().cancel_trouble.clone()
@@ -302,15 +315,20 @@ struct Registry {
 }
 
 impl Registry {
+    /// Whether `job` isn't over yet.
+    fn is_live(&self, job: &Arc<LiveJob>) -> bool {
+        self.jobs.iter().any(|live| Arc::ptr_eq(live, job))
+    }
+
     /// Whether a project that closes has to wait for `job`: its submission is
     /// not answered yet, its Provider is yet to be asked to cancel it, or it
     /// is about to be over.
     fn is_unsettled(&self, job: &Arc<LiveJob>) -> bool {
-        let live = self.jobs.iter().any(|live| Arc::ptr_eq(live, job));
         let is_asked = || job.cancel_asked.load(Ordering::SeqCst);
-        live && (job.is_left()
-            || !job.submitted.load(Ordering::SeqCst)
-            || (job.is_cancelled() && !is_asked()))
+        self.is_live(job)
+            && (job.is_left()
+                || !job.submitted.load(Ordering::SeqCst)
+                || (job.is_cancelled() && !is_asked()))
     }
 }
 
@@ -416,10 +434,12 @@ impl LiveJobs {
             let of_closed = |job: &&Arc<LiveJob>| job.project.is_some_and(is_closed);
             jobs.iter().filter(of_closed).cloned().collect()
         };
-        // A Run cancelled just before gives its Job up only as it leaves.
-        self.wait(until, |_| {
+        // A Run cancelled just before gives its Job up only as it leaves. It
+        // needn't leave a Job that is over.
+        self.wait(until, |registry| {
             let is_heard = |job: &Arc<LiveJob>| !job.audience().listeners.is_empty();
-            jobs.iter().any(|job| is_heard(job) && !wanted(&job.key))
+            let mut live = jobs.iter().filter(|job| registry.is_live(job));
+            live.any(|job| is_heard(job) && !wanted(&job.key))
         });
         for job in &jobs {
             job.audience().project_closed = true;
@@ -447,5 +467,81 @@ impl LiveJobs {
     fn registry(&self) -> MutexGuard<'_, Registry> {
         // Every update is a single push, removal or insert.
         self.registry.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+
+    use super::*;
+    use crate::blobs::BlobHash;
+
+    const PROJECT: ProjectId = ProjectId(1);
+    /// Longer than any of these tests waits for anything.
+    const PATIENCE: Duration = Duration::from_secs(60);
+
+    /// A submitted Job of [`PROJECT`] and its one listener.
+    fn a_heard_job(jobs: &LiveJobs) -> (Arc<LiveJob>, ListenerId, Receiver<Update>) {
+        let key = CacheKey(BlobHash::of(b"a Node"));
+        let blobs = BlobStore::new("nowhere".into());
+        let job = Arc::new(LiveJob::new(Some(PROJECT), key, blobs, true, false));
+        let (to, updates) = mpsc::channel();
+        let listener = job.listen(to).unwrap();
+        assert!(jobs.admit(&job));
+        jobs.submitted(&job);
+        (job, listener, updates)
+    }
+
+    /// Closes [`PROJECT`] on a thread of its own, which says so once it has.
+    /// Returns when it has found the Job heard, and waits for that to change.
+    fn close_while_heard(jobs: &Arc<LiveJobs>) -> Receiver<()> {
+        let (waits, waiting) = mpsc::channel();
+        let (closes, closed) = mpsc::channel();
+        let jobs = jobs.clone();
+        std::thread::spawn(move || {
+            // Asked of a Job that is heard, with the registry locked: whatever
+            // needs that lock next comes after the wait began.
+            jobs.leave(PROJECT, PATIENCE, |_| {
+                let _ = waits.send(());
+                false
+            });
+            let _ = closes.send(());
+        });
+        waiting.recv_timeout(PATIENCE).unwrap();
+        closed
+    }
+
+    #[test]
+    fn a_closing_project_no_longer_waits_for_a_job_that_ends_meanwhile() {
+        let jobs = Arc::new(LiveJobs::default());
+        // Its listener hears that it is over, and never leaves.
+        let (job, _, _updates) = a_heard_job(&jobs);
+        let closed = close_while_heard(&jobs);
+
+        jobs.end(&job, Ok(Values::new()));
+
+        assert_eq!(closed.recv_timeout(PATIENCE / 6), Ok(()));
+    }
+
+    #[test]
+    fn a_closing_project_waits_until_a_job_it_gives_up_is_over() {
+        let jobs = Arc::new(LiveJobs::default());
+        let (job, listener, _updates) = a_heard_job(&jobs);
+        let closed = close_while_heard(&jobs);
+        let still_waits = || {
+            let waited = closed.recv_timeout(Duration::from_millis(50));
+            assert_eq!(waited, Err(RecvTimeoutError::Timeout));
+        };
+
+        still_waits();
+        jobs.stop_listening(&job, listener, true);
+        assert!(job.is_cancelled(), "its Run was cancelled first");
+        still_waits();
+        jobs.cancel_asked(&job, None);
+        still_waits();
+        jobs.end(&job, Err(ExecError::Cancelled));
+
+        assert_eq!(closed.recv_timeout(PATIENCE / 6), Ok(()));
     }
 }

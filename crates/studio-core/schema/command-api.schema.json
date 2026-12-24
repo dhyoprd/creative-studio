@@ -2025,6 +2025,33 @@
           "type": "object"
         },
         {
+          "description": "The Run, or one Job of it, would pass the project's budget. Nothing\nwas submitted. No acceptance covers it: only a higher budget does.",
+          "properties": {
+            "budget": {
+              "$ref": "#/$defs/Usd"
+            },
+            "error": {
+              "const": "over_budget",
+              "type": "string"
+            },
+            "new_cost": {
+              "$ref": "#/$defs/Estimate",
+              "description": "What the Run or the Job would add to that."
+            },
+            "spent": {
+              "$ref": "#/$defs/Spend",
+              "description": "What the project has spent, or set aside for its Jobs."
+            }
+          },
+          "required": [
+            "error",
+            "budget",
+            "spent",
+            "new_cost"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The project has no Export with this id in progress: it finished, is\npast the point of being cancelled, or there never was one.",
           "properties": {
             "error": {
@@ -5448,6 +5475,17 @@
         {
           "description": "Every Job in the project's ledger, oldest first.",
           "properties": {
+            "budget": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Usd"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The most the project may spend, if its Routing Policy sets a\nbudget."
+            },
             "jobs": {
               "items": {
                 "$ref": "#/$defs/JobRecord"
@@ -7176,7 +7214,7 @@
           "type": "object"
         },
         {
-          "description": "Compiles the Shot's Node Graph as of now and Runs it. Its events\nfollow, from `run_started` to `run_finished`; a Run that completes\nthe Output Nodes yields a Take, which becomes the selected Take.\n\nA Run that would spend above the project's confirm threshold, send the\nuser's media to an Endpoint for the first time or repeat a Job whose\nfate is unknown is refused with `acceptance_required`, which lists all\nit needs, and submits nothing. What is cached or already being made\nneeds nothing.",
+          "description": "Compiles the Shot's Node Graph as of now and Runs it. Its events\nfollow, from `run_started` to `run_finished`; a Run that completes\nthe Output Nodes yields a Take, which becomes the selected Take.\n\nA Run that would spend above the project's confirm threshold, send the\nuser's media to an Endpoint for the first time or repeat a Job whose\nfate is unknown is refused with `acceptance_required`, which lists all\nit needs, and submits nothing. What is cached or already being made\nneeds nothing.\n\nOne that would pass the project's budget is refused before that, with\n`over_budget`, and no `acceptance` covers it. A Job that would, once\nthe Run is under way, isn't submitted, and its Node fails.",
           "properties": {
             "method": {
               "const": "run",
@@ -8017,7 +8055,7 @@
               "type": "null"
             }
           ],
-          "description": "The most the project may spend in all. Routing doesn't look at it."
+          "description": "The most the project may spend in all, counted as [`Spend`] does. A\nRun whose new cost would pass it is refused, whatever its user agreed\nto, and so is each Job as it is about to be submitted. Only a higher\nbudget lets them go on. It may be set below what is spent already, and\nwhat costs nothing runs whatever the budget.\n\nWhere a cost is known only as a minimum, that minimum counts, and the\nbudget must have more left than that. Such a Job can still pass the\nbudget, by as much as it turns out to cost more.\n\nRouting doesn't look at it.\n\n[`Spend`]: crate::Spend"
         },
         "commercial_only": {
           "description": "Whether to use only Endpoints whose output is known to be free for\npaid work: by the Model's licence and by its Provider's terms, without\nexceptions.",

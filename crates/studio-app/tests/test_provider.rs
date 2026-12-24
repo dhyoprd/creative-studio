@@ -17,8 +17,8 @@ use studio_core::{
 use studio_media::Writer;
 use studio_ml::TestProviderConfig;
 use studio_ml::test_provider::{
-    ANALYSE_MARKER, Frames, InputStamp, LOSE_ANSWER_MARKER, PREVIEW_MARKER, Stamp, TestProvider,
-    read_input_stamp, read_stamp,
+    ANALYSE_MARKER, FAIL_MARKER, Frames, InputStamp, LOSE_ANSWER_MARKER, PREVIEW_MARKER, Stamp,
+    TestProvider, charge_marker, read_input_stamp, read_stamp,
 };
 
 fn request(width: u32, height: u32, seed: u64) -> JobRequest {
@@ -269,6 +269,23 @@ async fn it_honours_a_cancel_without_waiting_out_its_latency() {
 
     assert!(one.is_empty() && other.is_empty());
     assert!(started.elapsed() < Duration::from_secs(30));
+}
+
+#[tokio::test]
+async fn a_marker_scripts_what_a_job_says_it_cost_however_it_ends() {
+    let provider = provider(Duration::ZERO, 0);
+    let endpoint = provider.endpoints().remove(0);
+    let charged = async |marker: &str| {
+        let workspace = Workspace::new();
+        run(&provider, &endpoint, &scripted(marker), &workspace).await;
+        workspace.reported.charges()
+    };
+
+    assert_eq!(charged(&charge_marker(0.07)).await, [0.07]);
+    let failing = format!("{}{FAIL_MARKER}", charge_marker(0.0));
+    assert_eq!(charged(&failing).await, [0.0]);
+    assert_eq!(charged(&charge_marker(-1.5)).await, [-1.5], "as it is");
+    assert!(charged("").await.is_empty(), "it says nothing unasked");
 }
 
 #[tokio::test]

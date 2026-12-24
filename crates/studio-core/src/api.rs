@@ -19,6 +19,7 @@ use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::{FailureKind, JobId, JobPhase};
 use crate::ledger::{JobRecord, JobRecordId, Spend};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
+use crate::money::Usd;
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
 use crate::playback::{PlaybackSource, PlaybackStopReason};
 use crate::preview::FrameStreamId;
@@ -380,6 +381,10 @@ pub enum Command {
     /// fate is unknown is refused with `acceptance_required`, which lists all
     /// it needs, and submits nothing. What is cached or already being made
     /// needs nothing.
+    ///
+    /// One that would pass the project's budget is refused before that, with
+    /// `over_budget`, and no `acceptance` covers it. A Job that would, once
+    /// the Run is under way, isn't submitted, and its Node fails.
     Run {
         project: ProjectId,
         shot: ShotId,
@@ -675,6 +680,10 @@ pub enum Reply {
     Jobs {
         jobs: Vec<JobRecord>,
         spend: Spend,
+        /// The most the project may spend, if its Routing Policy sets a
+        /// budget.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        budget: Option<Usd>,
     },
     /// The Run started; its events follow.
     RunStarted {

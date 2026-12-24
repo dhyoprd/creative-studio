@@ -21,7 +21,8 @@ use studio_core::{
     JobStatus, JobWorkspace, MediaError, MediaReader, MediaSpec, NodeRegistry, NodeTypeDescriptor,
     NodeTypeId, NodeVersion, PortDecl, PortType, Price, PriceUnit, ProjectId, Provider,
     ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational, Reuse, Revision,
-    RunAcceptance, RunId, RunNeed, Services, ShotId, Spend, Take, Usd, Values, VideoSpec,
+    RoutingPolicy, RunAcceptance, RunId, RunNeed, Services, ShotId, Spend, Take, Usd, Values,
+    VideoSpec,
 };
 use tempfile::TempDir;
 
@@ -85,6 +86,8 @@ struct Cloud {
     signals: Mutex<Vec<CancelSignal>>,
     /// Called once a request has arrived and before it is answered.
     received: Mutex<Option<Hook>>,
+    /// What the next polls report that their Job cost.
+    charges: Mutex<Vec<f64>>,
 }
 
 impl Cloud {
@@ -106,11 +109,17 @@ impl Cloud {
             cancelled: Mutex::default(),
             signals: Mutex::default(),
             received: Mutex::default(),
+            charges: Mutex::default(),
         })
     }
 
     fn now(&self, standing: Standing) {
         *self.standing.lock().unwrap() = standing;
+    }
+
+    /// The next poll reports each of `charges`, and later ones none.
+    fn charge(&self, charges: &[f64]) {
+        *self.charges.lock().unwrap() = charges.to_vec();
     }
 
     fn answer(&self, answers: impl IntoIterator<Item = Answer>) {
@@ -216,6 +225,11 @@ impl Provider for Adapter {
             let polls = self.0.polls.fetch_add(1, Ordering::SeqCst);
             let own = self.0.own.lock().unwrap().get(&job.id).cloned();
             let standing = own.unwrap_or_else(|| self.0.standing.lock().unwrap().clone());
+            // Read after `standing`, so that charges set before it are reported
+            // by the poll that ends the Job at the latest.
+            for usd in std::mem::take(&mut *self.0.charges.lock().unwrap()) {
+                workspace.phases.charged(usd);
+            }
             match standing {
                 // Always news, so that whoever starts to listen hears it.
                 Standing::Running => Ok(JobStatus::Running {
@@ -507,6 +521,27 @@ impl Film<'_> {
         }
     }
 
+    /// Starts a Run that has to be refused, and returns why.
+    fn refused(&self, acceptance: Option<RunAcceptance>) -> Error {
+        let command = Command::Run {
+            project: self.project,
+            shot: self.shot,
+            targets: None,
+            acceptance,
+        };
+        self.app.engine.request(Request::new(command)).unwrap_err()
+    }
+
+    fn set_budget(&self, budget: Option<Usd>) {
+        self.app.send(Command::SetRoutingPolicy {
+            project: self.project,
+            policy: RoutingPolicy {
+                budget,
+                ..RoutingPolicy::default()
+            },
+        });
+    }
+
     fn cancel(&self, run: RunId) {
         let project = self.project;
         let reply = self.app.send(Command::CancelRun { project, run });
@@ -557,7 +592,7 @@ impl Film<'_> {
     fn jobs(&self) -> (Vec<JobRecord>, Spend) {
         let project = self.project;
         match self.app.send(Command::ListJobs { project }) {
-            Reply::Jobs { jobs, spend } => (jobs, spend),
+            Reply::Jobs { jobs, spend, .. } => (jobs, spend),
             other => panic!("expected Jobs, got {other:?}"),
         }
     }
@@ -808,6 +843,141 @@ fn closing_a_project_stops_waiting_without_cancelling() {
     assert_eq!(cloud.submissions(), 1);
 }
 
+#[test]
+fn closing_just_as_a_job_ends_keeps_its_end_and_its_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    cloud.charge(&[0.07]);
+    cloud.now(Standing::Done);
+    film.run();
+    // The ledger has it now, and whoever waits for the Job is yet to be told.
+    let ended = app.hear_state(JobState::Succeeded);
+
+    film.close();
+
+    let reopened = app.open(&film.bundle);
+    assert_eq!(reopened.job(), ended);
+    assert_eq!(ended.actual_cost_usd, Some(Usd::from_cents(7)));
+    let again = reopened.run();
+    assert_eq!(app.outcome_of(again), RunOutcome::Succeeded);
+    assert_eq!(cloud.submissions(), 1, "its result is cached");
+}
+
+/// The refusal of one more Job, where `budget` is set and `spent` is spent.
+fn no_room(budget: Usd, spent: Spend) -> Error {
+    Error::OverBudget {
+        budget,
+        spent,
+        new_cost: Estimate::exactly(EST_COST),
+    }
+}
+
+fn estimated(usd: Usd) -> Spend {
+    Spend {
+        estimated: Estimate::exactly(usd),
+        ..Spend::default()
+    }
+}
+
+#[test]
+fn a_resumed_job_counts_once_against_the_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let bundle = leave_a_job(&cloud, dir.path());
+    let app = App::new(&cloud);
+    let film = app.open(&bundle);
+    // Less than it is estimated to cost, but it was submitted already.
+    film.set_budget(Some(Usd::from_cents(20)));
+    cloud.now(Standing::Done);
+    app.hear_state(JobState::Succeeded);
+    assert_eq!(film.jobs().1, estimated(EST_COST));
+    film.reroll();
+
+    // A cent short of room for a second one, and then not.
+    let short = Usd::from_cents(99);
+    film.set_budget(Some(short));
+    assert_eq!(film.refused(None), no_room(short, estimated(EST_COST)));
+    film.set_budget(Some(Usd::from_cents(100)));
+    let run = film.run();
+
+    assert_eq!(app.outcome_of(run), RunOutcome::Succeeded);
+    assert_eq!(film.jobs().1, estimated(Usd::from_cents(100)));
+    assert_eq!(cloud.submissions(), 2);
+}
+
+#[test]
+fn a_job_of_unknown_fate_keeps_its_place_in_the_budget_once_dismissed() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    film.set_budget(Some(EST_COST));
+    cloud.now(Standing::Forgotten);
+    film.run();
+    app.run_outcome();
+    let lost = film.job();
+    assert_eq!(lost.state, JobState::Unknown);
+    let over = no_room(EST_COST, estimated(EST_COST));
+
+    // It is refused outright, before it asks whether to repeat the Job.
+    assert_eq!(film.refused(None), over);
+    let agreed = RunAcceptance {
+        max_cost_usd: Some(Usd::from_cents(100_000)),
+        ..RunAcceptance::default()
+    };
+    assert_eq!(film.refused(Some(agreed)), over);
+    film.dismiss_job(lost.id).unwrap();
+
+    assert_eq!(film.refused(None), over);
+    assert_eq!(film.jobs().1, estimated(EST_COST));
+    assert_eq!(cloud.submissions(), 1);
+}
+
+#[test]
+fn a_reported_cost_makes_the_room_that_the_estimate_took() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    // Room for one estimate and a half.
+    let budget = Usd::from_cents(75);
+    film.set_budget(Some(budget));
+    cloud.now(Standing::Done);
+    for charged in [0.10, 0.20] {
+        cloud.charge(&[charged]);
+        assert_eq!(app.outcome_of(film.run()), RunOutcome::Succeeded);
+        film.reroll();
+    }
+
+    let spent = Spend {
+        actual_usd: Usd::from_cents(30),
+        ..Spend::default()
+    };
+    assert_eq!(film.refused(None), no_room(budget, spent));
+    assert_eq!(cloud.submissions(), 2);
+}
+
+#[test]
+fn a_budget_below_what_is_spent_stops_all_but_what_is_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    cloud.now(Standing::Done);
+    assert_eq!(app.outcome_of(film.run()), RunOutcome::Succeeded);
+
+    let little = Usd::from_cents(1);
+    film.set_budget(Some(little));
+
+    // Its result is cached, so it costs nothing.
+    assert_eq!(app.outcome_of(film.run()), RunOutcome::Succeeded);
+    film.reroll();
+    assert_eq!(film.refused(None), no_room(little, estimated(EST_COST)));
+    assert_eq!(cloud.submissions(), 1);
+}
+
 /// Closes the project that submitted a Job while another project's Run waits
 /// for it, then goes on with that other project.
 fn outlast_its_project(then: fn(&App, &Cloud, &Film<'_>)) {
@@ -949,6 +1119,123 @@ fn a_poll_that_fails_in_passing_costs_the_run_nothing() {
     assert_eq!(app.run_outcome().1, RunOutcome::Succeeded);
     assert_eq!(film.job().error, None);
     assert_eq!(cloud.submissions(), 1);
+}
+
+/// What a Job that `ends` so counts as in the spend, if its Provider reports
+/// each of `charges` for it.
+fn spend_after(charges: &[f64], ends: Standing, state: JobState) -> (Option<Usd>, Spend) {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    // Before it runs, so that its first poll ends it.
+    cloud.charge(charges);
+    cloud.now(ends);
+    film.run();
+    app.run_outcome();
+    let job = film.job();
+    assert_eq!(job.state, state);
+    (job.actual_cost_usd, film.jobs().1)
+}
+
+#[test]
+fn what_a_provider_charged_counts_instead_of_the_estimate_however_the_job_ended() {
+    let refused = JobFailure::new(FailureKind::RefusedContent, "flagged");
+    let expired = JobFailure::new(FailureKind::Expired, "deleted");
+    let reported = |usd| {
+        (
+            Some(usd),
+            Spend {
+                actual_usd: usd,
+                ..Spend::default()
+            },
+        )
+    };
+    let cases = [
+        (Standing::Done, JobState::Succeeded),
+        (Standing::Failed(refused), JobState::Failed),
+        (Standing::Cancelled, JobState::Cancelled),
+        (Standing::Unreachable(expired), JobState::Expired),
+        (Standing::Forgotten, JobState::Unknown),
+    ];
+    for (ends, state) in cases {
+        let charged = spend_after(&[0.07], ends.clone(), state);
+        assert_eq!(charged, reported(Usd::from_cents(7)), "{state:?}");
+        let free = spend_after(&[0.0], ends, state);
+        assert_eq!(free, reported(Usd::ZERO), "{state:?}");
+    }
+    let corrected = spend_after(&[0.02, 0.05], Standing::Done, JobState::Succeeded);
+    assert_eq!(corrected, reported(Usd::from_cents(5)));
+}
+
+#[test]
+fn an_unusable_report_leaves_the_estimate_standing() {
+    let estimated = Spend {
+        estimated: Estimate::exactly(EST_COST),
+        ..Spend::default()
+    };
+    for unusable in [-0.05, f64::NAN, f64::INFINITY, 1e9] {
+        let counted = spend_after(&[unusable], Standing::Done, JobState::Succeeded);
+        assert_eq!(counted, (None, estimated), "{unusable}");
+    }
+    let (usable, _) = spend_after(&[0.05, -1.0], Standing::Done, JobState::Succeeded);
+    assert_eq!(usable, Some(Usd::from_cents(5)), "the usable one stands");
+}
+
+#[test]
+fn a_charge_reported_before_a_poll_that_fails_is_not_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    app.run_until_submitted(&film);
+    cloud.charge(&[0.07]);
+    let trouble = JobFailure::new(FailureKind::Unavailable, "503");
+    cloud.now(Standing::Unreachable(trouble));
+
+    let waiting = app.hear_of_job("waiting", |job| job.error.is_some());
+
+    // The Job isn't over, so it still counts as its estimate.
+    assert_eq!(
+        (waiting.state, waiting.actual_cost_usd),
+        (JobState::Submitted, None)
+    );
+    assert_eq!(film.jobs().1.estimated, Estimate::exactly(EST_COST));
+    cloud.now(Standing::Done);
+    app.run_outcome();
+    let done = film.job();
+    assert_eq!(done.state, JobState::Succeeded);
+    assert_eq!(done.actual_cost_usd, Some(Usd::from_cents(7)));
+    let spend = film.jobs().1;
+    assert_eq!(
+        (spend.actual_usd, spend.estimated),
+        (Usd::from_cents(7), Estimate::default())
+    );
+}
+
+#[test]
+fn a_resumed_jobs_charge_is_recorded_and_outlives_the_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let bundle = leave_a_job(&cloud, dir.path());
+    cloud.charge(&[0.07]);
+    cloud.now(Standing::Done);
+    let app = App::new(&cloud);
+    let film = app.open(&bundle);
+
+    let done = app.hear_state(JobState::Succeeded);
+
+    let charged = Usd::from_cents(7);
+    assert_eq!(done.actual_cost_usd, Some(charged));
+    assert_eq!(film.jobs().1.actual_usd, charged);
+    app.engine.shutdown();
+    let next = App::new(&cloud);
+    let film = next.open(&bundle);
+    assert_eq!(film.job(), done);
+    assert_eq!(
+        (film.jobs().1.actual_usd, cloud.submissions()),
+        (charged, 1)
+    );
 }
 
 #[test]
@@ -1337,6 +1624,10 @@ fn the_run_left_with_a_shared_job_gets_its_result() {
     let film = app.create(dir.path(), "film");
     let first = app.run_until_submitted(&film);
     let second = film.run();
+    app.hear(
+        "joined",
+        |e| matches!(e, Event::NodeProgress { run, .. } if *run == second),
+    );
 
     film.cancel(first);
     assert_eq!(app.outcome_of(first), RunOutcome::Cancelled);

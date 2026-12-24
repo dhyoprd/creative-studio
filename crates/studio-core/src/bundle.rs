@@ -777,7 +777,7 @@ impl Bundle {
             .execute(
                 "UPDATE job SET state = ?2, handle = coalesce(?3, handle), submitted_at = ?4,
                                 finished_at = ?5, error = ?6, cancel_requested_at = ?7,
-                                dismissed = ?8
+                                dismissed = ?8, actual_cost = ?9
                  WHERE id = ?1",
                 params![
                     stored(id.0)?,
@@ -791,6 +791,10 @@ impl Bundle {
                         .map(|t| stored(t.0))
                         .transpose()?,
                     record.dismissed,
+                    record
+                        .actual_cost_usd
+                        .map(|usd| stored(usd.as_nanos()))
+                        .transpose()?,
                 ],
             )
             .map_err(Error::storage)?;

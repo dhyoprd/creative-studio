@@ -190,9 +190,10 @@ impl JobLayer {
         let entry = match recorded.transpose() {
             Ok(entry) => entry,
             Err(error) => {
-                let error = ExecError::failed(format!(
-                    "cannot record the Job, so it was not sent: {error}"
-                ));
+                let error = ExecError::failed(match error {
+                    Error::OverBudget { .. } => format!("its Job was not submitted: {error}"),
+                    error => format!("cannot record the Job, so it was not sent: {error}"),
+                });
                 self.live.end(&live, Err(error.clone()));
                 return Err(error);
             }
