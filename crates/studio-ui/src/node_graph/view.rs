@@ -529,6 +529,10 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
                     ui.label(format!("Fell back to {}", fallback.ran_on));
                 }
             }
+            // Last, as they may be long, and what is short is looked for most.
+            if let Some(compiled) = self.compiled {
+                remarks(ui, compiled, drawn.node);
+            }
             if let Some(commenting) = self
                 .commenting
                 .as_mut()
@@ -670,8 +674,8 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
     }
 }
 
-/// What compile says of a Node: the Endpoint its Job goes to, what that would
-/// add to what is paid for, what to know of it, and why it doesn't compile.
+/// Where compile sends the Job of a Node, and what that would add to what is
+/// paid for.
 fn routing(ui: &mut Ui, compiled: &Compiled, node: NodeId) {
     if let Some(endpoint) = compiled.endpoint_of(node) {
         ui.label(&endpoint.id.0);
@@ -684,6 +688,10 @@ fn routing(ui: &mut Ui, compiled: &Compiled, node: NodeId) {
         };
         ui.label(RichText::new(cost).text_style(TextStyle::Monospace));
     }
+}
+
+/// What to know of how a Node compiles, and why it doesn't.
+fn remarks(ui: &mut Ui, compiled: &Compiled, node: NodeId) {
     let warnings = compiled.node(node).map_or(&[][..], |node| &node.warnings);
     for each in warnings {
         // The Inspector says it: the pin is as the user chose, and all is well.
@@ -823,6 +831,7 @@ mod tests {
         assert_legible_everywhere(|ui| {
             for compiled in [&warned, &cached, &refused] {
                 routing(ui, compiled, NodeId(1));
+                remarks(ui, compiled, NodeId(1));
             }
             for state in &states {
                 run_state(ui, state);
