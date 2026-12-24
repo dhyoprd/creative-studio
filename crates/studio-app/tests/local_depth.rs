@@ -358,10 +358,20 @@ fn walk(studio: &mut dyn Studio, bundles: &Path) {
     }
 
     let events = run_shot(studio, project, shot);
-    let NodeOutcome::Failed { reason, failure } = outcome(&events, depth) else {
+    let NodeOutcome::Failed {
+        reason,
+        failure,
+        tried,
+        missed,
+    } = outcome(&events, depth)
+    else {
         panic!("it ran without its weights: {events:#?}");
     };
     assert_eq!(*failure, Some(FailureKind::NotDownloaded));
+    assert!(
+        tried.is_empty() && missed.is_empty(),
+        "it goes nowhere else"
+    );
     assert!(reason.contains(DEPTH), "{reason}");
 
     send(
