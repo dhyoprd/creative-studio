@@ -41,6 +41,7 @@ fn half_a_cent() -> Usd {
 fn media_consent() -> RunNeed {
     RunNeed::MediaConsent {
         endpoint: EndpointId(IMAGE_TO_VIDEO_ENDPOINT.to_owned()),
+        terms: None,
     }
 }
 
