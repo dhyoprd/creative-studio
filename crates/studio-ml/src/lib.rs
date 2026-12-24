@@ -215,6 +215,24 @@ mod tests {
     }
 
     #[test]
+    fn a_model_is_rated_the_same_here_and_in_the_cloud() {
+        let endpoints: Vec<_> = default_providers()
+            .iter()
+            .flat_map(|p| p.endpoints())
+            .collect();
+        let of = |model: &str, local| {
+            let mut endpoints = endpoints.iter();
+            let endpoint = endpoints.find(|e| e.model.0 == model && e.local == local);
+            endpoint.unwrap_or_else(|| panic!("no Endpoint of {model}, local: {local}"))
+        };
+
+        let (here, there) = (of("z-image-turbo", true), of("z-image-turbo", false));
+
+        assert_eq!(here.quality, there.quality);
+        assert!(here.quality > 0.0);
+    }
+
+    #[test]
     fn every_local_endpoint_has_its_weights_in_the_catalog() {
         let manifests = weights::catalog();
         let endpoints = default_providers()
