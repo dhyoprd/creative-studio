@@ -72,6 +72,18 @@ fn recipe(encoding: &VideoEncoding) -> Recipe {
                 ("row-mt", "1"),
             ],
         },
+        // Without `row-mt`, which lets the threads decide some of the bytes.
+        VideoCodec::Vp9Fine => Recipe {
+            encoder: "libvpx-vp9",
+            muxer: "webm",
+            pixel_format: AV_PIX_FMT_YUV420P,
+            options: &[
+                ("deadline", "good"),
+                ("cpu-used", "5"),
+                ("crf", "12"),
+                ("b", "0"),
+            ],
+        },
     }
 }
 
@@ -503,10 +515,19 @@ mod tests {
     /// of cores.
     #[test]
     fn ffv1_bytes_are_the_same_on_any_number_of_threads() {
+        same_on_any_number_of_threads(VideoCodec::Ffv1);
+    }
+
+    #[test]
+    fn fine_vp9_bytes_are_the_same_on_any_number_of_threads() {
+        same_on_any_number_of_threads(VideoCodec::Vp9Fine);
+    }
+
+    fn same_on_any_number_of_threads(codec: VideoCodec) {
         let dir = tempfile::tempdir().unwrap();
         for (width, height) in [(171, 96), (855, 480), (1920, 1080)] {
             let encoding = VideoEncoding {
-                codec: VideoCodec::Ffv1,
+                codec,
                 width,
                 height,
                 frame_rate: Rational::whole(24),

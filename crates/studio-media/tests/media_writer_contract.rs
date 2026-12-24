@@ -211,7 +211,11 @@ fn a_webm_lasts_exactly_its_frames_however_many_there_are() {
 
 #[test]
 fn av1_and_vp9_write_webm_that_decodes_close_to_the_frames() {
-    for (codec, name) in [(VideoCodec::Av1, "av1"), (VideoCodec::Vp9, "vp9")] {
+    for (codec, name, most) in [
+        (VideoCodec::Av1, "av1", 6.0),
+        (VideoCodec::Vp9, "vp9", 6.0),
+        (VideoCodec::Vp9Fine, "vp9", 1.5),
+    ] {
         let (_dir, file) = temp("lossy.webm");
         let written: Vec<Frame> = (0..FRAMES).map(smooth).collect();
 
@@ -232,14 +236,17 @@ fn av1_and_vp9_write_webm_that_decodes_close_to_the_frames() {
                 .map(|(a, b)| u64::from(a.abs_diff(*b)))
                 .sum();
             let mean = error as f64 / luma as f64;
-            assert!(mean < 6.0, "{name} frame {index}: mean luma error {mean}");
+            assert!(
+                mean < most,
+                "{codec:?} frame {index}: mean luma error {mean}"
+            );
         }
     }
 }
 
 #[test]
 fn rgb_frames_encode_to_av1_and_vp9_too() {
-    for codec in [VideoCodec::Av1, VideoCodec::Vp9] {
+    for codec in [VideoCodec::Av1, VideoCodec::Vp9, VideoCodec::Vp9Fine] {
         let (_dir, file) = temp("rgb.webm");
         let format = PixelFormat::Rgba8;
 

@@ -322,6 +322,11 @@ pub enum VideoCodec {
     Av1,
     /// VP9 in WebM, for Export.
     Vp9,
+    /// VP9 in WebM that is hard to tell from what was written, for a Provider
+    /// to work from. It is several times larger than [`VideoCodec::Vp9`], and
+    /// not lossless: Providers take no format that is. The same Frames give
+    /// the same bytes, however many threads there are.
+    Vp9Fine,
 }
 
 /// What a [`MediaSink`] writes: one video stream of same-size Frames in one
