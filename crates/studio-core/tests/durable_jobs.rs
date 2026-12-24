@@ -1966,6 +1966,10 @@ fn a_local_job_is_told_to_stop_once_no_run_needs_it() {
     let film = app.create(dir.path(), "film");
     let first = app.run_until_submitted(&film);
     let second = film.run();
+    app.hear(
+        "joined",
+        |e| matches!(e, Event::NodeProgress { run, .. } if *run == second),
+    );
     cloud.answer_cancels([CancelAnswer::Honours]);
 
     film.cancel(first);
