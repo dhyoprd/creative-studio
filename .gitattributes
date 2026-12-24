@@ -13,3 +13,4 @@ third_party/onnxruntime/versions.env text eol=lf
 crates/studio-ml/tests/fixtures/*.png binary
 crates/studio-ml/tests/fixtures/depth/*.png binary
 crates/studio-ml/tests/fixtures/yunet/*.onnx binary
+crates/studio-ml/tests/fixtures/z_image/* binary

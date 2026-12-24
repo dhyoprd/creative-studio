@@ -14,12 +14,13 @@
 use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use studio_core::{
-    FailureKind, Frame, FrameRequest, FrameStream, JobFailure, JobOutput, JobPhase, MediaError,
-    MediaRef, MediaSpec, PixelFormat, VideoCodec, VideoEncoding, VideoSpec, size_in_words,
+    Frame, JobFailure, JobOutput, JobPhase, MediaError, MediaRef, MediaSpec, PixelFormat,
+    VideoCodec, VideoEncoding, VideoSpec, size_in_words,
 };
 
 use super::depth_anything::{DepthAnything, PATCH, Shape, resize};
 use super::kept_depths::{self, KeptDepths};
+use super::pictures::{Pictures, invalid};
 use super::{NoResult, Stopped, Task};
 use crate::weights::Lease;
 
@@ -46,11 +47,9 @@ pub(super) fn estimate(
     if let MediaSpec::Video(video) = &media.spec {
         require_space(task, video, seen)?;
     }
-    let mut source = Source::open(task, media, seen)?;
-    let first = source.next()?.ok_or_else(|| {
-        let reason = "it has no picture".to_owned();
-        source.failed(MediaError::Decode { reason })
-    })?;
+    let most = ((seen.1 * PATCH) as u32, (seen.0 * PATCH) as u32);
+    let mut source = Pictures::open(task, media, most)?;
+    let first = source.next()?.ok_or_else(|| source.none())?;
     task.go_on()?;
 
     let file = &task.build.manifest.files[0].name;
@@ -125,7 +124,7 @@ impl Estimator<'_> {
         &self,
         video: &VideoSpec,
         first: Frame,
-        mut source: Source<'_>,
+        mut source: Pictures<'_>,
     ) -> Result<Vec<JobOutput>, NoResult> {
         let task = self.task;
         let not_kept =
@@ -214,52 +213,8 @@ impl Estimator<'_> {
     }
 }
 
-fn invalid(reason: impl Into<String>) -> JobFailure {
-    JobFailure::new(FailureKind::InvalidRequest, reason)
-}
-
 fn not_written(error: MediaError) -> JobFailure {
     JobFailure::other(format!("cannot write the depth map: {error}"))
-}
-
-/// The Frames of the input, no larger than the Model sees them.
-struct Source<'a> {
-    media: &'a MediaRef,
-    frames: Box<dyn FrameStream>,
-}
-
-impl<'a> Source<'a> {
-    /// `media` in `task`'s workspace, at up to `rows` × `columns` patches.
-    fn open(
-        task: &Task,
-        media: &'a MediaRef,
-        (rows, columns): (usize, usize),
-    ) -> Result<Source<'a>, JobFailure> {
-        let mut inputs = task.workspace.inputs.iter();
-        let input = inputs
-            .find(|input| input.media == *media)
-            .ok_or_else(|| invalid(format!("the workspace lacks the input {}", media.blob)))?;
-        let request = FrameRequest {
-            // Without alpha: what is transparent has the depth of its colours.
-            format: PixelFormat::Rgb8,
-            max_size: Some(((columns * PATCH) as u32, (rows * PATCH) as u32)),
-        };
-        let frames = task.workspace.media_reader.open(&input.file, request);
-        let frames = frames.map_err(|error| unreadable(media, error))?;
-        Ok(Source { media, frames })
-    }
-
-    fn next(&mut self) -> Result<Option<Frame>, JobFailure> {
-        self.frames.next_frame().map_err(|error| self.failed(error))
-    }
-
-    fn failed(&self, error: MediaError) -> JobFailure {
-        unreadable(self.media, error)
-    }
-}
-
-fn unreadable(media: &MediaRef, error: MediaError) -> JobFailure {
-    invalid(format!("the input {}: {error}", media.blob))
 }
 
 /// How many patches high and wide the Model sees an image of `size`.

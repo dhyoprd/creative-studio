@@ -2,7 +2,8 @@
 //! [`CacheKey`], so the same inputs are never computed, or paid for, twice.
 //! Cheap outputs stay in memory for as long as their project is open.
 //! Expensive ones persist to the per-user disk cache, which every project
-//! shares and which can be deleted at any time.
+//! shares and which can be deleted at any time. What identifies a person
+//! stays in memory, whatever it cost.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -117,10 +118,11 @@ impl NodeCache {
 
     /// Keeps `outputs`, whose media is in the project's blobs, under `key`.
     /// Expensive outputs the disk cache can't take stay in memory instead,
-    /// so the open project still doesn't pay for them twice. Returns whether
-    /// they are on disk.
+    /// so the open project still doesn't pay for them twice. So do those that
+    /// identify a person, which no other project may find and which go when
+    /// this one is closed. Returns whether they are on disk.
     pub(crate) fn put(&self, key: CacheKey, cost: CostClass, outputs: &NodeOutputs) -> bool {
-        if cost == CostClass::Expensive {
+        if cost == CostClass::Expensive && !identify_a_person(&outputs.values) {
             match self.disk.store(&key, outputs, &self.blobs) {
                 Ok(()) => return true,
                 Err(error) => tracing::warn!(
@@ -150,6 +152,12 @@ pub(crate) fn copy_media(outputs: &Values, from: &BlobStore, into: &BlobStore) -
         }
     }
     Ok(())
+}
+
+/// Whether any of `outputs` is biometric data (ADR-0006).
+fn identify_a_person(outputs: &Values) -> bool {
+    let biometric = |value: &Value| matches!(value, Value::FaceEmbedding(_));
+    outputs.values().any(biometric)
 }
 
 /// The blobs `outputs` reference.
@@ -274,7 +282,42 @@ fn found<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::faces::{FaceEmbedding, Faces};
     use crate::fallback::tests::to;
+
+    #[test]
+    fn a_face_embedding_is_never_on_disk_and_goes_with_its_open_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |project: &str| {
+            let blobs = BlobStore::new(dir.path().join(project));
+            NodeCache::new(Arc::default(), dir.path().join("cache"), blobs)
+        };
+        let kept = |cache: &NodeCache, of: &str, value| {
+            let key = CacheKey(BlobHash::of(of.as_bytes()));
+            let outputs = NodeOutputs {
+                values: Values::from([("found".to_owned(), value)]),
+                fallbacks: Fallbacks::new(),
+            };
+            let on_disk = cache.put(key, CostClass::Expensive, &outputs);
+            let found = cache.get(&key, CostClass::Expensive).unwrap();
+            let tier = if on_disk { Tier::Disk } else { Tier::Memory };
+            assert_eq!(found, Some((tier, outputs)));
+            (key, on_disk)
+        };
+        let project = open("a");
+        let embedding = FaceEmbedding::new(&[0.6, 0.8]).unwrap();
+
+        let (key, on_disk) = kept(&project, "whose", Value::FaceEmbedding(embedding));
+
+        assert!(!on_disk);
+        assert!(!dir.path().join("cache").exists());
+        for other in [open("a"), open("b")] {
+            assert_eq!(other.get(&key, CostClass::Expensive).unwrap(), None);
+        }
+        // Where faces are says not whose they are.
+        let (_, on_disk) = kept(&project, "where", Value::Faces(Faces::new(vec![]).unwrap()));
+        assert!(on_disk);
+    }
 
     /// Entries are shared with engines from before there were fallbacks, and
     /// theirs with this one.

@@ -265,9 +265,10 @@ impl Watch {
     /// The ledger has its last state before any listener is told.
     pub(crate) async fn see_through(self, jobs: Arc<LiveJobs>) {
         let (live, entry) = (self.live.clone(), self.entry.clone());
+        let (provider, handle) = (self.provider.clone(), self.handle.clone());
         let cancelling = Cancelling {
-            provider: self.provider.clone(),
-            handle: self.handle.clone(),
+            provider: provider.clone(),
+            handle: handle.clone(),
             live: live.clone(),
             entry: entry.clone(),
         };
@@ -294,6 +295,7 @@ impl Watch {
             }
         }
         cancelling.abort();
+        provider.forget(&handle);
         jobs.end(&live, result);
     }
 

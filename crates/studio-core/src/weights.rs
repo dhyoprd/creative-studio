@@ -122,9 +122,19 @@ pub struct Licence {
     pub permissive: bool,
 }
 
-/// What a file the project converted itself was made from.
+/// Who converted a file that isn't its Model's publisher's own, and what from
+/// (ADR-0023).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct ConvertedFrom {
+    /// Who did, and with what, such as "leejet with stable-diffusion.cpp".
+    pub by: String,
+    /// The publisher's files it was made from.
+    pub files: Vec<OriginalFile>,
+}
+
+/// A file of a Model's publisher that another was made from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct OriginalFile {
     pub source: String,
     pub sha256: WeightHash,
 }
@@ -144,7 +154,7 @@ pub struct WeightFile {
     pub licence: Licence,
     /// What may be done with what the Model makes from it.
     pub output_rights: OutputRights,
-    /// Given for a conversion of ours, what it was made from.
+    /// Given if somebody else than its publisher made the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub converted_from: Option<ConvertedFrom>,
 }

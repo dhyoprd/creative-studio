@@ -11,6 +11,7 @@ use studio_app::{Launch, Mode, ServerConfig, desktop, models_cli};
 use studio_render::TextureRegistry;
 
 fn main() -> ExitCode {
+    disable_telemetry();
     let mut args = std::env::args_os().skip(1).peekable();
     if args.next_if(|first| first == "models").is_some() {
         return models_cli::run(args);
@@ -47,6 +48,15 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Keeps Microsoft's ONNX Runtime, which a local Model may load later, from
+/// sending telemetry (ADR-0035). Only its environment can tell it.
+#[expect(unsafe_code)]
+fn disable_telemetry() {
+    // SAFETY: `main` calls this before anything else, so no other thread runs
+    // that could read the environment meanwhile.
+    unsafe { std::env::set_var("ORT_DISABLE_TELEMETRY", "1") };
 }
 
 /// Serves until Ctrl-C, or SIGTERM on Unix. The first line on stdout is the address, for scripts.

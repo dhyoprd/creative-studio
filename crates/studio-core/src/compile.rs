@@ -938,7 +938,9 @@ impl<'a> Compiler<'a> {
             Capability::TextToVideo | Capability::ImageToVideo => Some(self.project.edit_rate),
             Capability::TextToImage
             | Capability::TextToSoundEffect
-            | Capability::DepthEstimation => None,
+            | Capability::DepthEstimation
+            | Capability::FaceDetection
+            | Capability::FaceEmbedding => None,
         };
         let edit_rate = edit_rate.map(ParamValue::EditRate);
         params.extend(edit_rate.map(|rate| (EDIT_RATE_PARAM.to_owned(), rate)));
@@ -1083,6 +1085,8 @@ fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
         Capability::TextToSoundEffect => None,
         // As large as the media it is of.
         Capability::DepthEstimation => None,
+        // They make no picture.
+        Capability::FaceDetection | Capability::FaceEmbedding => None,
     }
 }
 

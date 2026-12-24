@@ -47,12 +47,17 @@ fn open_in<'a>(root: TestRoot) -> UiHarness<'a> {
     ui
 }
 
-/// How the engine says `endpoint` stands.
-fn status(ui: &UiHarness, endpoint: &str) -> ModelStatus {
+/// Every Model the page lists.
+fn listed(ui: &UiHarness) -> Vec<ModelStatus> {
     let Ok(Reply::Models { models }) = ui.root.send(Command::ListModels) else {
         panic!("expected Models");
     };
-    let mut models = models.into_iter();
+    models
+}
+
+/// How the engine says `endpoint` stands.
+fn status(ui: &UiHarness, endpoint: &str) -> ModelStatus {
+    let mut models = listed(ui).into_iter();
     let found = models.find(|status| status.manifest.endpoint == id(endpoint));
     found.expect("the Model is listed")
 }
@@ -228,11 +233,18 @@ fn a_model_in_use_cannot_be_deleted_and_the_page_says_why() {
     download(&mut ui, OPEN);
     let (verify, delete) = (format!("Verify {OPEN}"), format!("Delete {OPEN}"));
 
-    // Nothing announces it, and a question may be open as it begins.
+    // Nothing announces it: the page finds out by looking.
+    let in_use = "In use on this machine, so it can't be verified or deleted until that is over.";
+    let job = lease(ui.root.dir(), &host);
+    wait(&mut ui, "the reason", |ui| ui.has(in_use));
+    drop(job);
+    wait(&mut ui, "the end of it", |ui| ui.is_enabled(&delete));
+
+    // A question may be open as it begins. The page has just looked, so it
+    // doesn't again, and withdraw the question, before that is answered.
     click(&mut ui, &delete);
     let job = lease(ui.root.dir(), &host);
     click(&mut ui, &format!("Delete {OPEN} for good"));
-    let in_use = "In use on this machine, so it can't be verified or deleted until that is over.";
     wait(&mut ui, "the reason", |ui| ui.has(in_use));
     assert!(!ui.is_enabled(&verify) && !ui.is_enabled(&delete));
     let refused = ui.root.send(Command::DeleteModel { endpoint: id(OPEN) });
@@ -427,7 +439,8 @@ fn the_keyboard_alone_downloads_cancels_and_deletes_a_model() {
     let mut ui = models(&host);
     host.script("", [Fault::Pause(100_000, LONG)]);
     let download = format!("Download {OPEN}");
-    for _ in 0..10 {
+    // A Model not downloaded has its licence, its files and its download.
+    for _ in 0..3 * listed(&ui).len() {
         if focused(&ui, &download) {
             break;
         }
