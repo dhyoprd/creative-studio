@@ -339,24 +339,39 @@ fn a_fallback_names_the_endpoint_that_ran_and_the_one_that_failed_says_why() {
     assert!(ui.mentions(&fell_back), "the Node says so too");
 }
 
-#[test]
-fn a_node_shows_the_phase_its_job_is_in() {
-    let root = TestRoot::with_config(|config| {
-        config.providers.test_provider.latency = Duration::from_secs(2);
-        config.providers.test_provider.progress_steps = 2;
-    });
+/// Opens the film in `root` at its Node Graph, and starts a Run of it.
+fn run_in_view<'a>(root: TestRoot) -> UiHarness<'a> {
     let film = film(&root, |_| {});
     let mut ui = open_jobs(root, &film.bundle);
     ui.click("Shot");
     ui.click("Lighthouse");
-    let project = ui.engine_project().0;
-    ui.root.run(project, film.shot, None).unwrap();
+    ui.click("Run");
+    ui
+}
 
-    ui.wait_until("the Job to be queued", |ui| ui.has("Queued"));
+#[test]
+fn a_node_whose_provider_says_nothing_shows_only_that_it_was_submitted() {
+    let mut ui = run_in_view(waits_forever());
+
+    ui.wait_until("the Job", |ui| ui.has("Submitted"));
+
     assert!(!ui.mentions("%"), "nobody has reported progress");
-    ui.wait_until("the Model to run", |ui| ui.has("50%"));
-    assert!(!ui.has("Queued"));
-    ui.wait_until("the Run to succeed", |ui| ui.has("Run succeeded"));
+}
+
+#[test]
+fn a_node_shows_its_phase_and_the_progress_its_provider_reports() {
+    // It reports a thousandth more ten times a second, so it is far from done
+    // however long this takes to look.
+    let mut ui = run_in_view(TestRoot::with_config(|config| {
+        config.providers.test_provider.latency = Duration::from_secs(100);
+        config.providers.test_provider.progress_steps = 999;
+    }));
+
+    ui.wait_until("progress", |ui| ui.mentions("%"));
+    assert!(ui.mentions("Running "), "with what it is doing");
+
+    ui.click("Cancel");
+    ui.wait_until("the Run to end", |ui| ui.has("Run cancelled"));
     assert!(!ui.mentions("%"));
 }
 

@@ -183,7 +183,7 @@ fn slow_root(latency: Duration, steps: u32) -> TestRoot {
 
 #[test]
 fn a_node_shows_its_progress_while_the_run_is_under_way() {
-    let mut ui = UiHarness::restored_in(slow_root(Duration::from_millis(300), 3), None);
+    let mut ui = UiHarness::restored_in(slow_root(Duration::from_secs(3), 59), None);
     open_shot(&mut ui, |_| {});
 
     ui.click("Run");
