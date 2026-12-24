@@ -7,9 +7,6 @@
 //!
 //! Each step waits for an event, or for a request to arrive, and never for a
 //! time. What an answer must wait for is behind a [`Gate`].
-//!
-//! One step is still to come, marked with GAP where it belongs: Quality and
-//! Economy choose different Endpoints, and undo restores the choice (#121).
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -35,14 +32,19 @@ use studio_ml::weights::fixtures;
 
 use super::elevenlabs::{ENDPOINT as SOUNDS, PROMPT as SOUND_PROMPT};
 use super::fal::{
-    ANIMATION_ENDPOINT as FAL_ANIMATIONS, ENDPOINT as FAL_STILLS, PROMPT, SIDE, fetched_from,
-    picture, recordings, say, start_from,
+    ANIMATION_ENDPOINT as FAL_ANIMATIONS, BETTER_ANIMATION_ENDPOINT as FAL_BETTER_ANIMATIONS,
+    BETTER_ENDPOINT as FAL_BETTER_STILLS, ENDPOINT as FAL_STILLS, PROMPT, fetched_from, picture,
+    recordings, say, size, start_from,
 };
 use super::film::Film;
 use super::local::depth_manifest;
 use super::secrecy::{KEY, NEW_KEY, set};
 use super::shot::{outcomes, submitted, yielded};
 use super::studio::Studio;
+
+/// The project's Format. Every Endpoint of fal's makes its shape. It is small,
+/// so that nothing here takes long.
+const FORMAT: (u32, u32) = (256, 144);
 
 /// What the other stills are of, one for each step that has fal make one.
 const DAWN: &str = "A lighthouse at dawn";
@@ -82,6 +84,7 @@ pub fn vendor() -> Loopback {
         unreachable!("as many as were named");
     };
     start_from(from_still, &fetched_from(opening));
+    size(opening, FORMAT);
     for (still, prompt) in [
         (dawn, DAWN),
         (noon, NOON),
@@ -89,6 +92,7 @@ pub fn vendor() -> Loopback {
         (storm, STORM),
     ] {
         say(still, prompt);
+        size(still, FORMAT);
     }
     // fal only takes note of a cancel, as it does for a request that runs.
     let noted = Recording::load("fal/still_cancelled_running").exchanges;
@@ -115,7 +119,7 @@ pub fn run(stage: &mut dyn Stage, vendor: &Loopback) -> String {
     let bundle = bundles.join("Lighthouse.studio");
 
     let mut studio = heard.by(stage.client());
-    let mut film = Film::new(&mut studio, &bundles, 24, (SIDE, SIDE));
+    let mut film = Film::new(&mut studio, &bundles, 24, FORMAT);
     let project = film.project;
     let graph = no_key_then_a_key(&mut film, vendor);
     one_list_and_a_free_re_run(&mut film, vendor, &graph);
@@ -462,15 +466,40 @@ fn no_key_then_a_key(film: &mut Film<'_>, vendor: &Loopback) -> Graph {
 
     let node = |id| dag.nodes.iter().find(|node| node.id == id).unwrap();
     assert_eq!(endpoint_of(node(still)), FAL_STILLS);
-    // 256 by 256 pixels, at $0.005 for a million.
-    assert_eq!(node(still).cost, Some(exactly("0.00032768")));
+    // 256 by 144 pixels, at $0.005 for a million.
+    assert_eq!(node(still).cost, Some(exactly("0.00018432")));
     assert_eq!(endpoint_of(node(video)), FAL_ANIMATIONS);
     // Four seconds at $0.03.
     assert_eq!(node(video).cost, Some(exactly("0.12")));
-    assert_eq!(reuse.new_cost, exactly("0.12032768"));
+    assert_eq!(reuse.new_cost, exactly("0.12018432"));
+
+    step("Quality chooses other Endpoints than Economy, until it is undone");
+    set_policy(
+        film,
+        RoutingPolicy {
+            preset: RoutingPreset::Quality,
+            ..on_fal()
+        },
+    );
+    let better = [
+        (still, FAL_BETTER_STILLS, "0.04"),
+        // Four seconds at $0.10.
+        (video, FAL_BETTER_ANIMATIONS, "0.40"),
+    ];
+    for (node, endpoint, cost) in better {
+        let node = compiled(film, node);
+        assert_eq!(
+            (endpoint_of(&node), node.cost),
+            (endpoint, Some(exactly(cost)))
+        );
+    }
+    let project = film.project;
+    film.send(Command::Undo { project });
+    let (dag_before, reuse_before) = (dag, reuse);
+    let (dag, reuse) = compile(film).expect("it did before");
+    assert_eq!(dag.nodes, dag_before.nodes);
+    assert_eq!(reuse.new_cost, reuse_before.new_cost);
     assert_eq!(vendor.requests().len(), 0, "compile asks nobody");
-    // GAP #121: under Quality this Shot goes to other Endpoints, at other
-    // costs, and undo brings the ones above back.
     Graph {
         shot: film.shot,
         prompt,
@@ -503,7 +532,7 @@ fn one_list_and_a_free_re_run(film: &mut Film<'_>, vendor: &Loopback, graph: &Gr
         panic!("it started without asking");
     };
 
-    assert_eq!(new_cost, exactly("0.24032768"));
+    assert_eq!(new_cost, exactly("0.24018432"));
     let [cost, consent] = &needs[..] else {
         panic!("expected two needs, got {needs:?}");
     };
@@ -722,7 +751,7 @@ fn budget(film: &mut Film<'_>, vendor: &Loopback) -> (ShotId, NodeId) {
     let over = Error::OverBudget {
         budget,
         spent,
-        new_cost: exactly("0.00032768"),
+        new_cost: exactly("0.00018432"),
     };
     assert_eq!(refused, Err(over));
     assert_eq!(submissions(vendor, DAWN), 0);
@@ -903,7 +932,7 @@ fn offline(film: &mut Film<'_>, vendor: &Loopback) {
     new_shot(film, "Depth");
     let prompt = film.add("prompt", [text(PROMPT)]);
     // The Model on fixture weights makes no larger ones.
-    let still = film.add("text_to_image", [at_resolution(128)]);
+    let still = film.add("text_to_image", [at_resolution(72)]);
     film.connect((prompt, "text"), (still, "prompt"));
     let depth = film.add("depth_map", []);
     film.connect((still, "image"), (depth, "image"));

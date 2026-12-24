@@ -23,6 +23,8 @@ pub const BETTER_ENDPOINT: &str = "fal-ai/bytedance/seedream/v4.5/text-to-image"
 pub const VIDEO_ENDPOINT: &str = "xai/grok-imagine-video/v1.5/lite/text-to-video";
 /// Its image-to-video Endpoint.
 pub const ANIMATION_ENDPOINT: &str = "fal-ai/veo3.1/lite/image-to-video";
+/// Its other image-to-video Endpoint, which is better and dearer.
+pub const BETTER_ANIMATION_ENDPOINT: &str = "alibaba/wan-3.0/image-to-video";
 /// The prompt of `fal/still_made`, `fal/video_made` and
 /// `fal/picture_animated`.
 pub const PROMPT: &str = "A lighthouse at dusk";
@@ -143,6 +145,18 @@ pub fn say(recording: &mut Recording, prompt: &str) {
             && let Some(asked) = input.get_mut("prompt")
         {
             *asked = prompt.into();
+        }
+    }
+}
+
+/// Has every still in `recording` asked for at this size. The answer is the
+/// recorded one, whose picture is a square.
+pub fn size(recording: &mut Recording, (width, height): (u32, u32)) {
+    for exchange in &mut recording.exchanges {
+        if let Some(Body::Json(input)) = &mut exchange.request.body
+            && let Some(size) = input.get_mut("image_size")
+        {
+            *size = serde_json::json!({ "width": width, "height": height });
         }
     }
 }
