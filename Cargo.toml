@@ -31,6 +31,8 @@ studio-ui = { path = "crates/studio-ui" }
 egui = "0.38.0"
 eframe = { version = "0.38.0", default-features = false, features = [
     "accesskit",
+    # Without it, Copy and Paste reach no other app.
+    "clipboard",
     "default_fonts",
     "persistence",
     "wayland",

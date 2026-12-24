@@ -32,6 +32,7 @@ use crate::projection::Projection;
 use crate::recent::RecentProjects;
 use crate::runs::Runs;
 use crate::selection::Selection;
+use crate::settings::Settings;
 use crate::storyboard::{Edit, StoryboardPanel};
 use crate::timeline::{self, TimelinePanel};
 use crate::viewport::{Previews, Viewport};
@@ -44,6 +45,8 @@ const LAYOUT: &str = "workspace_layout";
 /// Where eframe keeps the recent projects.
 const RECENT: &str = "recent_projects";
 
+/// What opens the settings on macOS, and in many apps elsewhere.
+const SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
 const REDO: KeyboardShortcut = KeyboardShortcut::new(
     Modifiers {
@@ -83,6 +86,7 @@ enum Intent {
     OpenProject,
     OpenRecent(PathBuf),
     CloseProject,
+    OpenSettings,
     Undo,
     Redo,
     /// Pick media files to import.
@@ -131,6 +135,8 @@ pub struct Workspace {
     /// The last thing that went wrong, until the user dismisses it.
     notice: Option<String>,
     new_project: Option<NewProject>,
+    /// The user's own settings, which no project has a part in.
+    settings: Settings,
 }
 
 impl Workspace {
@@ -167,6 +173,7 @@ impl Workspace {
             viewport: Viewport::new(previews, cc.wgpu_render_state.clone(), &cc.egui_ctx),
             notice: None,
             new_project: None,
+            settings: Settings::new(),
         }
     }
 
@@ -215,7 +222,8 @@ impl Workspace {
     /// Closes the open project through the API and returns once the engine
     /// has applied everything sent. A Script still being typed is saved
     /// first, and a project whose opening is still under way is closed as
-    /// soon as it opens.
+    /// soon as it opens. A Provider Key being saved or cleared is waited for
+    /// too, but a check of one is not.
     pub fn shutdown(&mut self) {
         let draft = self.open.as_mut().and_then(|open| {
             let typed = open.storyboard.take_script_draft()?;
@@ -229,11 +237,15 @@ impl Workspace {
         loop {
             self.close_project();
             for incoming in self.client.poll() {
-                if let Incoming::Replied(answer) = incoming {
-                    self.replied(answer.request, answer.result);
+                match incoming {
+                    Incoming::Replied(answer) => self.replied(answer.request, answer.result),
+                    Incoming::Aside { ticket, result } => self.settings.answered(ticket, *result),
+                    Incoming::Event(_) | Incoming::Engine(_) => {}
                 }
             }
-            if (!self.client.is_busy() && self.open.is_none()) || Instant::now() > deadline {
+            let done =
+                !self.client.is_busy() && self.open.is_none() && !self.settings.is_changing();
+            if done || Instant::now() > deadline {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -247,7 +259,9 @@ impl Workspace {
         for incoming in self.client.poll() {
             match incoming {
                 Incoming::Replied(answer) => self.replied(answer.request, answer.result),
+                Incoming::Aside { ticket, result } => self.settings.answered(ticket, *result),
                 Incoming::Event(event) => self.event(&event),
+                Incoming::Engine(event) => self.settings.event(&event),
             }
         }
         if let Some(open) = &mut self.open
@@ -615,6 +629,9 @@ impl Workspace {
             }
             Intent::OpenRecent(path) => self.open_bundle(path),
             Intent::CloseProject => self.close_project(),
+            Intent::OpenSettings => {
+                (self.settings).summon(&mut |command| self.client.send_aside(Request::new(command)))
+            }
             Intent::Undo => self.edit(|project| Command::Undo { project }),
             Intent::Redo => self.edit(|project| Command::Redo { project }),
             Intent::ImportFromDialog => {
@@ -865,6 +882,16 @@ impl Workspace {
                     intents.push(Intent::CloseProject);
                     ui.close();
                 }
+                ui.separator();
+                let shortcut = ui.ctx().format_shortcut(&SETTINGS);
+                let settings = ui
+                    .add(egui::Button::new("Settings…").shortcut_text(shortcut))
+                    // Named without its shortcut, as a screen reader should say it.
+                    .accessible_name("Settings…");
+                if settings.clicked() {
+                    intents.push(Intent::OpenSettings);
+                    ui.close();
+                }
             });
             // Not "Edit", which is already a preset.
             ui.menu_button("History", |ui| {
@@ -895,9 +922,12 @@ impl Workspace {
         });
     }
 
-    /// Undo, redo and delete from the keyboard, unless a text box is taking
-    /// keys.
+    /// The settings from the keyboard; and undo, redo and delete, unless a
+    /// text box is taking keys.
     fn shortcuts(&self, ctx: &egui::Context, intents: &mut Vec<Intent>) {
+        if ctx.input_mut(|input| input.consume_shortcut(&SETTINGS)) {
+            intents.push(Intent::OpenSettings);
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -1023,6 +1053,10 @@ impl eframe::App for Workspace {
         for command in export_commands {
             self.client.send(Request::new(command));
         }
+
+        (self.settings).show(&ctx, &mut |command| {
+            self.client.send_aside(Request::new(command))
+        });
 
         // Whatever arrives from here on is taken, and drawn, by the next
         // frame: the client wakes the UI for it.
