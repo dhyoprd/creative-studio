@@ -58,6 +58,12 @@ struct Row {
     typed: Typed,
     changing: Option<(Asked, Change)>,
     checking: Option<Asked>,
+    /// The user is being asked whether to clear the key, which many Providers
+    /// show only once.
+    asks_to_clear: bool,
+    /// The control to give the keyboard to once it is drawn, as the one that
+    /// had it is gone.
+    focus: Option<Control>,
     /// What went wrong with the last thing the user asked for here.
     trouble: Option<String>,
 }
@@ -93,11 +99,23 @@ impl Typed {
     }
 }
 
+/// A control of a row that the keyboard is moved to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Control {
+    Field,
+    Clear,
+    Keep,
+}
+
 /// What the user did in a row.
 enum Act {
     Save,
     Check,
+    /// Clear the key, once they are sure.
+    AskToClear,
     Clear,
+    /// Not clear it after all.
+    Keep,
     /// Ask the store once more.
     Ask,
 }
@@ -119,7 +137,7 @@ impl ProvidersPage {
         let heard = self.heard;
         match self.row(&status.provider) {
             Some(row) => {
-                row.status = status.clone();
+                row.update(status.clone());
                 row.heard = heard;
             }
             None => self.rows.push(Row::new(status.clone(), heard)),
@@ -164,6 +182,24 @@ impl ProvidersPage {
 
     pub(super) fn is_changing(&self) -> bool {
         self.rows.iter().any(|row| row.changing.is_some())
+    }
+
+    /// Takes the page as left: nothing typed or asked is still there when the
+    /// user comes back.
+    pub(super) fn leave(&mut self) {
+        self.keep_keys();
+        self.forget_typed();
+    }
+
+    /// Clears no key the user is being asked about, and says whether there
+    /// was one.
+    pub(super) fn keep_keys(&mut self) -> bool {
+        let mut any = false;
+        for row in self.rows.iter_mut().filter(|row| row.asks_to_clear) {
+            row.keep();
+            any = true;
+        }
+        any
     }
 
     /// Empties every field, and says whether there was anything in one.
@@ -243,6 +279,8 @@ impl Row {
             typed: Typed::default(),
             changing: None,
             checking: None,
+            asks_to_clear: false,
+            focus: None,
             trouble: None,
         }
     }
@@ -257,8 +295,14 @@ impl Row {
     /// subscription has told newer since.
     fn apply(&mut self, asked: Asked, status: ProviderStatus) {
         if self.heard <= asked.heard {
-            self.status = status;
+            self.update(status);
         }
+    }
+
+    fn update(&mut self, status: ProviderStatus) {
+        // The question is about the key there was, and not the next one.
+        self.asks_to_clear &= matches!(status.key, KeyStatus::Set { .. });
+        self.status = status;
     }
 
     /// Draws the Provider, sending what the user asks of it. Returns whether
@@ -294,7 +338,14 @@ impl Row {
                     ));
                 }
             },
+            Some(Act::AskToClear) => {
+                self.asks_to_clear = true;
+                self.focus = Some(Control::Keep);
+            }
+            Some(Act::Keep) => self.keep(),
             Some(Act::Clear) => {
+                self.asks_to_clear = false;
+                self.focus = Some(Control::Field);
                 let clear = Command::ClearProviderKey { provider };
                 self.changing = Some((ask(clear), Change::Clear));
                 self.trouble = None;
@@ -306,6 +357,11 @@ impl Row {
         }
         ui.ctx().request_repaint();
         false
+    }
+
+    fn keep(&mut self) {
+        self.asks_to_clear = false;
+        self.focus = Some(Control::Clear);
     }
 
     fn contents(&mut self, ui: &mut Ui) -> Option<Act> {
@@ -354,6 +410,21 @@ impl Row {
             if named(ui, idle, "Check", &format!("Check the {name} key")).clicked() {
                 act = Some(Act::Check);
             }
+        } else if self.asks_to_clear && source.is_some() {
+            ui.label("Clear this key? You can't get it back from here.");
+            ui.horizontal(|ui| {
+                let keep = named(ui, true, "Keep", &format!("Keep the {name} key"));
+                if self.focus.take_if(|to| *to == Control::Keep).is_some() {
+                    keep.request_focus();
+                }
+                if keep.clicked() {
+                    act = Some(Act::Keep);
+                }
+                let clear = format!("Clear the {name} key for good");
+                if named(ui, idle, "Clear", &clear).clicked() {
+                    act = Some(Act::Clear);
+                }
+            });
         } else {
             ui.horizontal(|ui| {
                 let field = Self::field(ui, &mut self.typed, name);
@@ -368,13 +439,18 @@ impl Row {
                     if named(ui, idle, "Check", &format!("Check the {name} key")).clicked() {
                         act = Some(Act::Check);
                     }
-                    if named(ui, idle, "Clear", &format!("Clear the {name} key")).clicked() {
-                        act = Some(Act::Clear);
+                    let clear = named(ui, idle, "Clear", &format!("Clear the {name} key"));
+                    if self.focus.take_if(|to| *to == Control::Clear).is_some() {
+                        clear.request_focus();
+                    }
+                    if clear.clicked() {
+                        act = Some(Act::AskToClear);
                     }
                 }
                 // Enter gives the focus away, and a button that is disabled or
                 // gone loses it. Tab would then start over from the menus.
-                if entered || matches!(act, Some(Act::Save | Act::Clear)) {
+                let to_field = self.focus.take_if(|to| *to == Control::Field).is_some();
+                if entered || to_field || matches!(act, Some(Act::Save)) {
                     field.request_focus();
                 }
             });
@@ -625,5 +701,30 @@ mod tests {
             assert_eq!(typed.take().is_ok(), text == "not-a-real-key");
             assert_eq!(typed.0, "");
         }
+    }
+
+    #[test]
+    fn leaving_the_page_takes_back_the_question_and_what_was_typed() {
+        let mut page = listed(set(None));
+        fal(&mut page).asks_to_clear = true;
+        fal(&mut page).typed = Typed("half".to_owned());
+
+        page.leave();
+
+        assert!(!fal(&mut page).asks_to_clear);
+        assert_eq!(fal(&mut page).typed.0, "");
+    }
+
+    #[test]
+    fn the_question_goes_with_the_key_it_is_about() {
+        let mut page = listed(set(None));
+        fal(&mut page).asks_to_clear = true;
+
+        told_of(&mut page, set(Some(KeyCheck::Works)));
+        assert!(fal(&mut page).asks_to_clear, "it is the same key");
+        told_of(&mut page, KeyStatus::Missing);
+        told_of(&mut page, set(None));
+
+        assert!(!fal(&mut page).asks_to_clear);
     }
 }

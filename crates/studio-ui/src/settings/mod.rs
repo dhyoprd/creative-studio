@@ -77,7 +77,9 @@ impl Settings {
 
     pub(crate) fn show(&mut self, ctx: &Context, send: &mut Send<'_>) {
         if self.window.escaped(ctx) {
-            if self.providers.forget_typed() {
+            if self.providers.keep_keys() {
+                // The answer to its question, and no more.
+            } else if self.providers.forget_typed() {
                 // The keyboard stays with this window.
                 self.window.summon();
             } else {
@@ -110,6 +112,6 @@ impl Settings {
 
     fn close(&mut self) {
         self.window.close();
-        self.providers.forget_typed();
+        self.providers.leave();
     }
 }
