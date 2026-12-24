@@ -598,7 +598,8 @@ const VIDEO_DEPTH_FRAMES: u64 = 2400;
 
 /// <https://fal.ai/models/fal-ai/depth-anything-video/api>. A grey map is
 /// brighter where it is nearer: fal doesn't say so of this Model, but its
-/// example is, and so is what the publisher's own code writes.
+/// example is, and so is what the publisher's own code writes. Both take the
+/// nearest and the farthest of the whole video for white and black.
 fn video_depth_input(request: &JobRequest) -> Result<Value, ProviderError> {
     let JobRequest::DepthEstimation { .. } = request else {
         return Err(not_offered(request));
