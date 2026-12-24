@@ -23,6 +23,10 @@ pub struct Price {
     /// The resolutions whose unit costs something else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by_resolution: Vec<ResolutionPrice>,
+    /// For a Job whose length is left to the Model, if that has a price of
+    /// its own. Otherwise it costs as much as the Endpoint's longest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub any_length: Option<Usd>,
     /// The day it was last compared with what the Provider itself says.
     pub checked: Date,
     /// What the Provider lists now for what `amount` is known to be the price
@@ -88,6 +92,7 @@ impl Price {
             amount,
             per,
             by_resolution: Vec::new(),
+            any_length: None,
             checked,
             in_doubt: None,
         }

@@ -3,6 +3,7 @@
 
 #![allow(dead_code)] // each integration test binary uses a different part of it
 
+pub mod elevenlabs;
 pub mod fal;
 pub mod film;
 pub mod headless;
