@@ -60,6 +60,10 @@ pub(super) struct Rows {
     top: Option<(JobRecordId, f32)>,
     /// A row to bring into view.
     reveal: Option<JobRecordId>,
+    /// The row brought into view in this frame.
+    revealed: Option<JobRecordId>,
+    /// Whether a row drawn in this frame is not as high as was thought.
+    moved: bool,
 }
 
 impl Rows {
@@ -82,13 +86,15 @@ impl Rows {
 
     /// Where to scroll to before drawing, if not to where the list is.
     pub(super) fn scroll_to(&mut self, stack: &Stack) -> Option<f32> {
+        self.moved = false;
+        self.revealed = self.reveal.take();
         let mut to = self.offset;
         if let Some((id, above)) = self.top
             && let Some(at) = stack.position(id)
         {
             to = stack.span(at).0 + above;
         }
-        if let Some(at) = self.reveal.take().and_then(|id| stack.position(id)) {
+        if let Some(at) = self.revealed.and_then(|id| stack.position(id)) {
             let (top, bottom) = stack.span(at);
             to = to.max(bottom - self.view).min(top);
         }
@@ -98,13 +104,19 @@ impl Rows {
     /// A row was drawn, and is `height` high. Says whether that is news.
     pub(super) fn measured(&mut self, id: JobRecordId, height: f32) -> bool {
         let was = self.heights.insert(id, height);
-        (was.unwrap_or(USUAL) - height).abs() > 0.5
+        let moved = (was.unwrap_or(USUAL) - height).abs() > 0.5;
+        self.moved |= moved;
+        moved
     }
 
     /// The list was drawn, scrolled by `offset`, in a view of height `view`.
     pub(super) fn drawn(&mut self, stack: &Stack, offset: f32, view: f32) {
         self.offset = offset;
         self.view = view;
+        if self.moved {
+            // What was brought into view may be out of it again.
+            self.reveal = self.reveal.or(self.revealed);
+        }
         self.top = (offset > 0.5)
             .then(|| stack.bottoms.partition_point(|&end| end <= offset))
             .and_then(|at| Some((*stack.ids.get(at)?, offset - stack.span(at).0)));
@@ -183,6 +195,24 @@ mod tests {
         assert_eq!(rows.scroll_to(&stack), Some(USUAL * 9.0));
         rows.reveal(JobRecordId(86));
         assert_eq!(rows.scroll_to(&stack), Some(USUAL * 11.0));
+    }
+
+    #[test]
+    fn a_revealed_row_stays_in_view_while_those_around_it_are_measured() {
+        let mut rows = Rows::default();
+        let before = stack(&mut rows, 100);
+        rows.drawn(&before, 0.0, USUAL * 2.0);
+        rows.reveal(JobRecordId(1));
+        let end = USUAL * 98.0;
+        assert_eq!(rows.scroll_to(&before), Some(end));
+        rows.measured(JobRecordId(2), USUAL * 3.0);
+        rows.drawn(&before, end, USUAL * 2.0);
+
+        let taller = stack(&mut rows, 100);
+        assert_eq!(rows.scroll_to(&taller), Some(USUAL * 100.0));
+        rows.drawn(&taller, USUAL * 100.0, USUAL * 2.0);
+
+        assert_eq!(rows.reveal, None, "all is measured, so it is done");
     }
 
     #[test]

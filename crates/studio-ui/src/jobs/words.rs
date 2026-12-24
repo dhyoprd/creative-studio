@@ -61,13 +61,18 @@ pub(super) fn cost(job: &JobRecord) -> String {
         return format!("{} reported", dollars(actual));
     }
     let counted = Spend::of(std::slice::from_ref(job)).estimated;
-    if job.est_cost == Estimate::default() {
+    if is_free(job) {
         "Free".to_owned()
     } else if counted == Estimate::default() {
         "Not billed".to_owned()
     } else {
         format!("{} estimated", estimated(counted))
     }
+}
+
+/// Whether nobody expected `job` to cost anything, as one on this machine.
+fn is_free(job: &JobRecord) -> bool {
+    job.est_cost == Estimate::default()
 }
 
 /// The Shot a Job is for.
@@ -89,9 +94,14 @@ pub(super) fn about(job: &JobRecord, asked: bool) -> Option<String> {
             let waits = kind.map_or_else(String::new, |kind| {
                 format!(" It can't be asked for now: {kind}.")
             });
+            let billed = if is_free(job) {
+                ""
+            } else {
+                ", and it may be billed"
+            };
             format!(
-                "Cancel asked for. Until its Provider has answered, it may still finish, and \
-                 it may be billed.{waits}"
+                "Cancel asked for. Until its Provider has answered, it may still \
+                 finish{billed}.{waits}"
             )
         }
         JobState::Submitted => {
@@ -101,7 +111,9 @@ pub(super) fn about(job: &JobRecord, asked: bool) -> Option<String> {
             "It finished before the cancel reached its Provider.".to_owned()
         }
         JobState::Failed => format!("It failed: {}.", kind?),
-        JobState::Cancelled if job.actual_cost_usd.is_none() && job.submitted_at.is_some() => {
+        JobState::Cancelled
+            if job.actual_cost_usd.is_none() && job.submitted_at.is_some() && !is_free(job) =>
+        {
             "Its Provider may bill what ran until then, so the estimate counts as spent.".to_owned()
         }
         JobState::Expired => "It finished, but its Provider no longer has the output.".to_owned(),
@@ -263,6 +275,12 @@ mod tests {
         one.state = JobState::Cancelled;
         assert_eq!(state(&one, false), "Cancelled");
         assert!(about(&one, false).unwrap().contains("counts as spent"));
+
+        let mut free = job(2, JobState::Submitted);
+        free.est_cost = Estimate::default();
+        assert!(!about(&free, true).unwrap().contains("billed"));
+        free.state = JobState::Cancelled;
+        assert_eq!(about(&free, false), None);
 
         one.state = JobState::Succeeded;
         assert_eq!(state(&one, false), "Succeeded");

@@ -624,6 +624,44 @@ mod tests {
     }
 
     #[test]
+    fn the_keyboard_steps_through_the_list_and_takes_the_view_along() {
+        let mut window = Window::of(many(20_000));
+        let focus = |window: &Window| window.ctx.memory(|memory| memory.focused());
+        let newest = row_id(JobRecordId(20_000));
+        (window.ctx).memory_mut(|memory| memory.request_focus(newest));
+        window.frame(Vec::new());
+        window.frame(Vec::new());
+        let mut press = |key| {
+            let event = egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            window.frame(vec![event]);
+            // The view follows, and the row there is measured.
+            window.frame(Vec::new());
+            window.frame(Vec::new());
+            let texts = window.frame(Vec::new());
+            let job = window.panel.selected.expect("it selects as it goes");
+            assert_eq!(focus(&window), Some(row_id(job)));
+            assert!(
+                at(&texts, &format!("test/{}", job.0)).is_some(),
+                "out of view"
+            );
+            job.0
+        };
+
+        assert_eq!(press(Key::ArrowDown), 19_999);
+        assert_eq!(press(Key::ArrowDown), 19_998);
+        assert_eq!(press(Key::ArrowUp), 19_999);
+        assert_eq!(press(Key::End), 1);
+        assert_eq!(press(Key::ArrowUp), 2);
+        assert_eq!(press(Key::Home), 20_000);
+    }
+
+    #[test]
     fn a_list_at_its_top_shows_a_new_job_on_top() {
         let mut window = Window::of(many(200));
 
