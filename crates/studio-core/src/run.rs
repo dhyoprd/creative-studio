@@ -1,9 +1,10 @@
 //! Runs (ADR-0006, ADR-0019): executing a Shot's Execution DAG off the
 //! project's writer. Executors run synchronously on a CPU worker pool, and
-//! Nodes that wait on Provider Jobs run on a separate, bounded pool, so a
-//! slow Job never starves CPU work. A Node whose key is cached is not run
-//! again (ADR-0006). A Run that completes the Shot's Output Nodes yields a
-//! Take, which goes back through the writer as its own change.
+//! Nodes that wait on Provider Jobs run on a separate, bounded pool for each
+//! Provider, so a slow Job starves neither CPU work nor another Provider's. A
+//! Node whose key is cached is not run again (ADR-0006). A Run that completes
+//! the Shot's Output Nodes yields a Take, which goes back through the writer
+//! as its own change.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -31,6 +32,7 @@ use crate::fallback::{
 use crate::graph::NodeId;
 use crate::in_flight::{InFlight, NodeResult, StopFlag, Stopped, Ticket, Update};
 use crate::job_layer::{JobLayer, JobOrder};
+use crate::job_slots::{JobSlots, MOST_JOBS};
 use crate::job_watch::{JobHome, JobProject};
 use crate::jobs::JobId;
 use crate::ledger::{JobRecord, Unfinished};
@@ -38,11 +40,12 @@ use crate::live_jobs::LiveJob;
 use crate::map_frames::{FrameIo, map_frames};
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
 use crate::model::ProjectId;
+use crate::models::WeightNews;
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, PortDecl};
 use crate::pool::WorkerPool;
 use crate::preview::PreviewSink;
 use crate::pricing::Estimate;
-use crate::providers::EndpointId;
+use crate::providers::{EndpointId, ProviderId};
 use crate::reuse::{Reuse, Standing};
 use crate::services::Services;
 use crate::storyboard::ShotId;
@@ -66,8 +69,10 @@ impl fmt::Display for RunId {
 pub struct Workers {
     /// Threads for executors that compute: everything but Job waits.
     pub cpu: usize,
-    /// Threads for Nodes waiting on Provider Jobs (ADR-0019). It bounds how
-    /// many Jobs one engine waits on at once.
+    /// The most threads, for each Provider, for Nodes waiting on its Jobs
+    /// (ADR-0019), started as they are needed. It bounds how many Jobs of one
+    /// Provider an engine waits on at once, those that wait for a slot
+    /// included.
     pub job_waits: usize,
 }
 
@@ -75,7 +80,7 @@ impl Default for Workers {
     fn default() -> Workers {
         Workers {
             cpu: std::thread::available_parallelism().map_or(4, |n| n.get()),
-            job_waits: 16,
+            job_waits: MOST_JOBS as usize,
         }
     }
 }
@@ -93,7 +98,8 @@ pub(crate) struct TakeMedia {
 /// The engine's Run machinery: its worker pools and Job layer.
 pub(crate) struct Runner {
     cpu: WorkerPool,
-    job_waits: WorkerPool,
+    /// One for each Provider.
+    job_waits: BTreeMap<ProviderId, WorkerPool>,
     jobs: Arc<JobLayer>,
     in_flight: InFlight,
     live: LiveRuns,
@@ -102,11 +108,25 @@ pub(crate) struct Runner {
 }
 
 impl Runner {
-    pub(crate) fn new(services: &Services) -> std::io::Result<Runner> {
+    /// The machinery over `services`, which gives each Provider as many Jobs
+    /// at once as `slots` lets it, and tells `weights` when a Job has
+    /// downloaded some.
+    pub(crate) fn new(
+        services: &Services,
+        slots: Arc<JobSlots>,
+        weights: WeightNews,
+    ) -> std::io::Result<Runner> {
+        let providers = services.providers.providers().iter();
+        let job_waits = providers.map(|provider| {
+            let id = provider.id();
+            let pool =
+                WorkerPool::new(&format!("studio-job-{}", id.0), services.workers.job_waits)?;
+            Ok((id, pool))
+        });
         Ok(Runner {
             cpu: WorkerPool::new("studio-exec", services.workers.cpu)?,
-            job_waits: WorkerPool::new("studio-job-wait", services.workers.job_waits)?,
-            jobs: Arc::new(JobLayer::new(services)?),
+            job_waits: job_waits.collect::<std::io::Result<_>>()?,
+            jobs: Arc::new(JobLayer::new(services, slots, weights)?),
             in_flight: InFlight::default(),
             live: LiveRuns::default(),
             services: services.clone(),
@@ -399,7 +419,7 @@ impl NodeEnv {
                     error,
                     cause: Cause::Barred(Box::new(WhyMissed::NeedsAcceptance { new_cost, needs })),
                 },
-                Refusal::Unreadable(_) => error.into(),
+                Refusal::Unreadable(_) | Refusal::Forgotten(_) => error.into(),
             }
         })?;
         if let (Some(standby), Some(endpoint)) = (&self.standby, &node.endpoint)
@@ -971,11 +991,10 @@ impl Coordinator {
                 .land(node.key, &execution, result, &env.home.blobs);
         };
         // A Node with a routed Endpoint waits on a Job (ADR-0019).
-        if self.dag.nodes[i].endpoint.is_some() {
-            self.runner.job_waits.spawn(work);
-        } else {
-            self.runner.cpu.spawn(work);
-        }
+        let endpoint = self.dag.nodes[i].endpoint.as_ref();
+        let waits = endpoint.and_then(|endpoint| self.runner.job_waits.get(&endpoint.provider));
+        // Without its Provider the Node fails at once.
+        waits.unwrap_or(&self.runner.cpu).spawn(work);
     }
 
     /// The Take of a Run whose every Node finished, kept through the writer,
@@ -1045,10 +1064,18 @@ impl NodeHarness {
     /// A harness over `services`, ingesting Job outputs into `blobs`, an
     /// existing folder.
     pub fn new(services: &Services, blobs: &Path) -> std::io::Result<NodeHarness> {
+        let slots = JobSlots::new(
+            services.job_limits_file.clone(),
+            services.providers.providers(),
+        );
         Ok(NodeHarness {
             node_types: services.node_types.clone(),
             env: NodeEnv {
-                jobs: Arc::new(JobLayer::new(services)?),
+                jobs: Arc::new(JobLayer::new(
+                    services,
+                    Arc::new(slots),
+                    WeightNews::to_nobody(services),
+                )?),
                 home: JobHome {
                     blobs: BlobStore::new(blobs.to_owned()),
                     project: None,

@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -180,7 +181,9 @@ pub enum FailureKind {
     Expired,
     /// The Model doesn't fit in the device's memory.
     OutOfMemory,
-    /// The Model's weights are not on this machine.
+    /// The Model's weights are not on this machine, and the Job could not
+    /// download them or may not. Another Endpoint is no answer to that
+    /// without asking: it could take the user's media elsewhere.
     NotDownloaded,
 }
 
@@ -330,6 +333,13 @@ pub trait PhaseSink: Send + Sync {
     /// is negative, no number or absurdly high is ignored.
     fn charged(&self, usd: f64) {
         let _ = usd;
+    }
+
+    /// The Provider said "not now", and to ask again in `wait`, such as in a
+    /// `Retry-After` header. Report it before the submission or poll returns
+    /// its [`FailureKind::Overloaded`]. It is believed up to a minute.
+    fn asked_to_wait(&self, wait: Duration) {
+        let _ = wait;
     }
 }
 

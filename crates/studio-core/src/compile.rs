@@ -28,6 +28,7 @@ use crate::routing::{
 };
 use crate::storyboard::ShotId;
 use crate::time::Rational;
+use crate::weights::size_in_words;
 
 /// The resolved param compile gives each generation Node: the frame size its
 /// Endpoint renders, in the aspect and at the resolution chosen. It is the
@@ -295,6 +296,9 @@ pub enum CompileWarning {
     /// now, and nothing about the Node has changed since, there is no such
     /// warning: a Run finds that result, and makes no new one.
     Rerouted { last: EndpointId, cost: Estimate },
+    /// The Endpoint's weights, `size` bytes in all, aren't on this machine. A
+    /// new result needs them first.
+    FirstDownload { size: u64 },
 }
 
 impl fmt::Display for CompileWarning {
@@ -332,6 +336,11 @@ impl fmt::Display for CompileWarning {
                 f,
                 "its last result came from {last}, not from the Endpoint chosen now, \
                  whose Job costs {cost}"
+            ),
+            CompileWarning::FirstDownload { size } => write!(
+                f,
+                "a new result needs the Model first, a download of {}",
+                size_in_words(*size)
             ),
         }
     }
@@ -1278,9 +1287,12 @@ mod tests {
     use crate::pricing::{Price, PriceUnit};
     use crate::providers::{ProviderId, Retirement};
     use crate::routing::tests::{circumstances, endpoint};
-    use crate::routing::{KeyGap, Reach, RejectionReason, RoutingPolicy, RoutingPreset};
+    use crate::routing::{
+        KeyGap, NoDownload, Reach, RejectionReason, RoutingPolicy, RoutingPreset,
+    };
     use crate::storyboard::{Shot, Slot, Storyboard};
     use crate::time::Rational;
+    use crate::weights::EndpointWeights;
 
     const SHOT: ShotId = ShotId(7);
 
@@ -2572,8 +2584,17 @@ mod tests {
             limited(coarse, of("coarse", "veo", "open", 5)),
             of("keyless", "sora", "keyless", 5),
             retired,
+            EndpointDescriptor {
+                local: true,
+                ..of("weightless", "ltx", "open", 1)
+            },
         ];
         let mut circumstances = circumstances();
+        circumstances.weights = vec![EndpointWeights {
+            endpoint: EndpointId("weightless".to_owned()),
+            size: 5_000,
+            downloaded: false,
+        }];
         let keyless = ProviderId("keyless".to_owned());
         circumstances.without_key.insert(keyless, KeyGap::Missing);
         let policies = [
@@ -2599,10 +2620,13 @@ mod tests {
         let mut project = project(graph);
 
         let (mut worked, mut refused) = (0, 0);
-        for (policy, resolution) in policies
+        let mut without_weights = BTreeMap::new();
+        for ((policy, resolution), downloads_weights) in policies
             .iter()
             .flat_map(|policy| [None, Some(resolution(720))].map(|named| (policy, named)))
+            .flat_map(|asked| [true, false].map(|may| (asked, may)))
         {
+            circumstances.downloads_weights = downloads_weights;
             project.routing_policy = policy.clone();
             let named = resolution.map(ResolutionChoice::Named);
             let graph = project.storyboard.graph_mut(SHOT).unwrap();
@@ -2621,7 +2645,7 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(choices.len(), endpoints.len());
-                assert_eq!(models.len(), 3);
+                assert_eq!(models.len(), 4);
                 // What compile makes of `node` with this pin.
                 let pinned = |pin| {
                     let mut project = project.clone();
@@ -2640,6 +2664,14 @@ mod tests {
                 };
                 for choice in choices {
                     let id = choice.endpoint.id.clone();
+                    if id.0 == "weightless" {
+                        let why = choice.ruled_out.iter().find_map(|reason| match reason {
+                            RejectionReason::WeightsMissing { why, .. } => Some(*why),
+                            _ => None,
+                        });
+                        let offline = policy.reach == Reach::Offline;
+                        without_weights.insert((offline, downloads_weights), why);
+                    }
                     match pinned(NodePin::Endpoint(id.clone())) {
                         Ok(dag_node) => {
                             worked += 1;
@@ -2680,6 +2712,14 @@ mod tests {
             }
         }
         assert!(worked > 10 && refused > 10, "{worked} and {refused}");
+        // Being offline is said first: an engine that may download wouldn't.
+        let expected = BTreeMap::from([
+            ((false, true), None),
+            ((false, false), Some(NoDownload::NotAllowedHere)),
+            ((true, true), Some(NoDownload::Offline)),
+            ((true, false), Some(NoDownload::Offline)),
+        ]);
+        assert_eq!(without_weights, expected);
     }
 
     #[test]

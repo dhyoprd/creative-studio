@@ -76,6 +76,7 @@ pub struct Call {
     key: Option<(KeyHeader, ProviderKey)>,
     timeout: Duration,
     limit: usize,
+    waits_out_busy: bool,
 }
 
 /// A complete answer with a 2xx status.
@@ -154,6 +155,7 @@ impl Call {
             key: None,
             timeout: DEFAULT_TIMEOUT,
             limit: DEFAULT_LIMIT,
+            waits_out_busy: true,
         })
     }
 
@@ -186,6 +188,13 @@ impl Call {
         self
     }
 
+    /// Hands a "not now" to the caller at once, who knows what else it is
+    /// about than this call.
+    pub fn busy_is_final(mut self) -> Call {
+        self.waits_out_busy = false;
+        self
+    }
+
     /// How long to wait before sending this again after `error`, if it may be
     /// sent again. `wait` is how long unless the host says.
     fn retry(&self, error: &HttpError, wait: Duration) -> Option<Duration> {
@@ -194,7 +203,7 @@ impl Call {
             HttpError::Unanswered { .. } => self.method.is_idempotent().then_some(wait),
             HttpError::Refused(refusal) => {
                 let again = match refusal.status {
-                    429 => true,
+                    429 => self.waits_out_busy,
                     502..=504 => self.method.is_idempotent(),
                     _ => false,
                 };

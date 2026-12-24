@@ -21,22 +21,27 @@ pub struct AppConfig {
     /// The per-user file that remembers which Endpoints may be sent the
     /// user's media.
     pub consents_file: PathBuf,
+    /// The per-user file that remembers how many Jobs each Provider runs at
+    /// once.
+    pub job_limits_file: PathBuf,
     /// How `studio-ml`'s Providers are set up.
     pub providers: ProvidersConfig,
 }
 
 impl AppConfig {
     /// Caching in `cache_dir`, with every Provider set up by default. Keys
-    /// are kept in memory, and weights and consents beside the cache, so a
-    /// test or demo never touches the user's own; [`Launch::from_args`] picks
-    /// where the app keeps them.
+    /// are kept in memory, and weights, consents and Job limits beside the
+    /// cache, so a test or demo never touches the user's own;
+    /// [`Launch::from_args`] picks where the app keeps them.
     pub fn new(cache_dir: PathBuf) -> AppConfig {
         AppConfig {
             models: StoreConfig {
                 dir: cache_dir.with_file_name("models"),
                 licences_file: cache_dir.with_file_name(LICENCES_FILE),
+                jobs_download: true,
             },
             consents_file: cache_dir.with_file_name(CONSENTS_FILE),
+            job_limits_file: cache_dir.with_file_name(JOB_LIMITS_FILE),
             cache_dir,
             keys: KeyStorage::Memory,
             providers: ProvidersConfig::default(),
@@ -76,6 +81,10 @@ const LICENCES_FILE: &str = "accepted-licences.json";
 /// media.
 const CONSENTS_FILE: &str = "consents.json";
 
+/// The name of the file that remembers how many Jobs each Provider runs at
+/// once.
+const JOB_LIMITS_FILE: &str = "job-limits.json";
+
 /// What one run of `studio-app` serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
@@ -94,12 +103,15 @@ pub struct Launch {
 
 impl Launch {
     /// Reads `[--headless [--port <n>] [--token-file <path>]
-    /// [--keys-file <path>]] [--cache-dir <path>] [--models-dir <path>]
-    /// [--licenses-file <path>] [--consents-file <path>]`, and in a build with the test Provider, `[--test-provider-latency-ms <n>]
-    /// [--test-provider-progress-steps <n>] [--test-loopback-port <n>]
-    /// [--test-provider-cloud] [--test-provider-metered]
-    /// [--test-provider-other-model]`, `--test-loopback-port` to send what is for a
-    /// cloud Provider to this machine. Without `--headless` it is the
+    /// [--keys-file <path>] [--allow-model-downloads]] [--cache-dir <path>]
+    /// [--models-dir <path>] [--licenses-file <path>] [--consents-file <path>]
+    /// [--job-limits-file <path>]`, and in a build with the test Provider,
+    /// `[--test-provider-latency-ms <n>] [--test-provider-progress-steps <n>]
+    /// [--test-loopback-port <n>] [--test-provider-cloud]
+    /// [--test-provider-metered] [--test-provider-other-model]`,
+    /// `--test-loopback-port` to send what is for a cloud Provider to this
+    /// machine. A headless engine downloads weights for a Job only with
+    /// `--allow-model-downloads`. Without `--headless` it is the
     /// desktop workspace, which takes no server flags. The keys file is kept
     /// beside the token file by default.
     pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
@@ -107,16 +119,21 @@ impl Launch {
         let (mut cache_dir, mut port) = (None, None);
         let (mut token_file, mut keys_file) = (None, None);
         let (mut models_dir, mut licences_file) = (None, None);
-        let mut consents_file = None;
+        let (mut consents_file, mut job_limits_file) = (None, None);
+        let mut allow_model_downloads = false;
         let mut providers = ProvidersConfig::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             let mut value = |flag: &str| args.next().ok_or_else(|| format!("{flag} needs a value"));
             match arg.to_str() {
                 Some("--headless") => headless = true,
+                Some("--allow-model-downloads") => allow_model_downloads = true,
                 Some(flag @ "--cache-dir") => cache_dir = Some(PathBuf::from(value(flag)?)),
                 Some(flag @ "--consents-file") => {
                     consents_file = Some(PathBuf::from(value(flag)?));
+                }
+                Some(flag @ "--job-limits-file") => {
+                    job_limits_file = Some(PathBuf::from(value(flag)?));
                 }
                 Some(flag @ "--models-dir") => models_dir = Some(PathBuf::from(value(flag)?)),
                 Some(flag @ "--licenses-file") => {
@@ -160,15 +177,25 @@ impl Launch {
         if !headless && (port.is_some() || token_file.is_some() || keys_file.is_some()) {
             return Err("--port, --token-file and --keys-file need --headless".to_owned());
         }
+        if !headless && allow_model_downloads {
+            return Err("--allow-model-downloads needs --headless: the desktop always may".into());
+        }
         let cache_dir = match cache_dir {
             Some(dir) => dir,
             None => user_dir(UserDir::Cache)
                 .ok_or("no platform cache directory could be found; pass --cache-dir <path>")?,
         };
-        let models = weight_store(models_dir, licences_file)?;
+        let models = StoreConfig {
+            jobs_download: !headless || allow_model_downloads,
+            ..weight_store(models_dir, licences_file)?
+        };
         let consents_file = match consents_file {
             Some(file) => file,
             None => config_file(CONSENTS_FILE, "--consents-file")?,
+        };
+        let job_limits_file = match job_limits_file {
+            Some(file) => file,
+            None => config_file(JOB_LIMITS_FILE, "--job-limits-file")?,
         };
         let (mode, keys) = if headless {
             let token_file = match token_file {
@@ -194,6 +221,7 @@ impl Launch {
                 models,
                 keys,
                 consents_file,
+                job_limits_file,
                 providers,
             },
             mode,
@@ -202,6 +230,7 @@ impl Launch {
 }
 
 /// Where the weights of local Models are kept, unless flags say otherwise.
+/// No Job downloads any.
 pub(crate) fn weight_store(
     models_dir: Option<PathBuf>,
     licences_file: Option<PathBuf>,
@@ -217,6 +246,7 @@ pub(crate) fn weight_store(
             Some(file) => file,
             None => config_file(LICENCES_FILE, "--licenses-file")?,
         },
+        jobs_download: false,
     })
 }
 
@@ -310,6 +340,8 @@ mod tests {
             "/tmp/k",
             "--consents-file",
             "/tmp/consents",
+            "--job-limits-file",
+            "/tmp/limits",
             "--port",
             "0",
             "--models-dir",
@@ -323,6 +355,7 @@ mod tests {
         let models = StoreConfig {
             dir: PathBuf::from("/tmp/m"),
             licences_file: PathBuf::from("/tmp/l"),
+            jobs_download: false,
         };
         assert_eq!(launch.app.models, models);
         let server = ServerConfig {
@@ -335,6 +368,7 @@ mod tests {
             KeyStorage::EnvironmentThenFile(PathBuf::from("/tmp/k"))
         );
         assert_eq!(launch.app.consents_file, PathBuf::from("/tmp/consents"));
+        assert_eq!(launch.app.job_limits_file, PathBuf::from("/tmp/limits"));
         assert_eq!(launch.app.providers, ProvidersConfig::default());
     }
 
@@ -358,7 +392,7 @@ mod tests {
     /// They are the user's, whichever mode the engine runs in, and wherever a
     /// headless one is told to keep its token.
     #[test]
-    fn licences_and_consents_are_kept_together_in_the_users_config_folder() {
+    fn what_the_user_chose_is_kept_together_in_their_config_folder() {
         let desktop = launch(&[]).unwrap().app;
         let headless = launch(&["--headless", "--token-file", "/tmp/private/engine.token"]);
         let default = launch(&["--headless"]).unwrap();
@@ -372,6 +406,17 @@ mod tests {
         assert_eq!(default.app.consents_file, consents);
         let licences = desktop.models.licences_file;
         assert_eq!(licences.parent(), consents.parent());
+        assert_eq!(desktop.job_limits_file.parent(), consents.parent());
+    }
+
+    #[test]
+    fn only_a_headless_engine_has_to_be_told_that_its_jobs_may_download() {
+        let may = |args: &[&str]| launch(args).map(|launch| launch.app.models.jobs_download);
+
+        assert_eq!(may(&[]), Ok(true));
+        assert_eq!(may(&["--headless"]), Ok(false));
+        assert_eq!(may(&["--headless", "--allow-model-downloads"]), Ok(true));
+        assert!(may(&["--allow-model-downloads"]).is_err());
     }
 
     /// Whatever empties the cache must not take gigabytes of weights with it.

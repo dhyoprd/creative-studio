@@ -26,6 +26,7 @@ use crate::model::{ProjectId, Revision, State};
 use crate::node_types::NodeRegistry;
 use crate::playback::{PlaybackPlan, PlaybackRequest};
 use crate::providers::{Capability, ProviderRegistry};
+use crate::routing::weights_for;
 use crate::routing::{Circumstances, RoutingPolicy};
 use crate::run::TakeMedia;
 use crate::storyboard::ShotId;
@@ -614,6 +615,7 @@ impl Writer {
                 let project = &self.state.project;
                 Ok(Reply::Endpoints {
                     rejected: Some(rejected(project, capability, endpoints, &circumstances)),
+                    weights: weights_for(&circumstances.weights, capability, endpoints),
                     endpoints: endpoints
                         .iter()
                         .filter(|endpoint| endpoint.offers(capability))

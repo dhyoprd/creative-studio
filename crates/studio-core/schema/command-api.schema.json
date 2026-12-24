@@ -842,6 +842,25 @@
             "cost"
           ],
           "type": "object"
+        },
+        {
+          "description": "The Endpoint's weights, `size` bytes in all, aren't on this machine. A\nnew result needs them first.",
+          "properties": {
+            "size": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "warning": {
+              "const": "first_download",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "size"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1435,6 +1454,13 @@
           "description": "Whether the Endpoint runs on this machine.",
           "type": "boolean"
         },
+        "media_terms": {
+          "description": "For one that isn't on this machine, what becomes of media it is sent:\nhow long its Provider keeps it, and who else can open it. The user is\ntold before they agree to send any. `None` if nobody has checked.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "model": {
           "$ref": "#/$defs/ModelId"
         },
@@ -1529,11 +1555,35 @@
       "description": "An Endpoint's id: one Model on one Provider, such as `test/text-to-video`.",
       "type": "string"
     },
+    "EndpointWeights": {
+      "description": "Whether the weights of a local Endpoint are on this machine.",
+      "properties": {
+        "downloaded": {
+          "description": "Whether every file is there. If not, the first Job downloads what is\nmissing.",
+          "type": "boolean"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/EndpointId"
+        },
+        "size": {
+          "description": "The size of all their files, in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "endpoint",
+        "size",
+        "downloaded"
+      ],
+      "type": "object"
+    },
     "EngineEvent": {
       "description": "A notification about the engine itself rather than any project: to\nconnections that sent `subscribe_engine`, and in process to\n[`Engine::subscribe_engine`](crate::Engine::subscribe_engine). Each event\nholds the whole new state of its subject, so a client that missed one only\nasks for the list again.",
       "oneOf": [
         {
-          "description": "A Provider's key was set, cleared or checked.",
+          "description": "A Provider's key was set, cleared or checked, or its Job limit changed.",
           "properties": {
             "event": {
               "const": "provider_updated",
@@ -2547,7 +2597,7 @@
           "type": "object"
         },
         {
-          "description": "Reading or writing the bundle failed.",
+          "description": "Reading or writing the bundle, or a file of the user's settings, failed.",
           "properties": {
             "error": {
               "const": "storage",
@@ -3277,7 +3327,7 @@
         },
         {
           "const": "not_downloaded",
-          "description": "The Model's weights are not on this machine.",
+          "description": "The Model's weights are not on this machine, and the Job could not\ndownload them or may not. Another Endpoint is no answer to that\nwithout asking: it could take the user's media elsewhere.",
           "type": "string"
         }
       ]
@@ -3406,6 +3456,25 @@
       "description": "A Job's id, as the Provider that runs it assigned it.",
       "type": "string"
     },
+    "JobLimit": {
+      "description": "How many of a Provider's Jobs run at once.",
+      "properties": {
+        "chosen": {
+          "description": "Whether the user chose it. Otherwise it is what the Provider allows its\nsmallest account.",
+          "type": "boolean"
+        },
+        "max": {
+          "description": "The most at once. The engine goes below it for a while after the\nProvider said that it has too much to do.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max"
+      ],
+      "type": "object"
+    },
     "JobPhase": {
       "description": "What a Job is doing. Not every Job goes through every phase, and only\n[`JobPhase::Saving`] has a fixed place: it is the last.",
       "oneOf": [
@@ -3492,7 +3561,7 @@
               "type": "null"
             }
           ],
-          "description": "Why it ended without a result or, for a `submitted` Job, why its\nProvider can't be asked about it, or to cancel it, for now: it waits,\nand carries on once it can."
+          "description": "Why it ended without a result or, for a `submitted` Job, why its\nProvider can't be asked about it, or to cancel it, for now: it waits,\nand carries on once it can. For a `submitting` one it is why the\nProvider didn't take it, until it is sent again."
         },
         "est_cost": {
           "$ref": "#/$defs/Estimate",
@@ -4317,6 +4386,21 @@
         }
       ]
     },
+    "NoDownload": {
+      "description": "Why weights that are missing aren't downloaded for a Job.",
+      "oneOf": [
+        {
+          "const": "offline",
+          "description": "The policy's `reach` is offline.",
+          "type": "string"
+        },
+        {
+          "const": "not_allowed_here",
+          "description": "It is a headless engine that wasn't told it may.",
+          "type": "string"
+        }
+      ]
+    },
     "Node": {
       "description": "One operation in a Node Graph.",
       "properties": {
@@ -5084,8 +5168,19 @@
       "writeOnly": true
     },
     "ProviderStatus": {
-      "description": "A Provider as clients see it: which one, and whether its key is set.",
+      "description": "A Provider as clients see it: which one, whether its key is set, and how\nmany Jobs it is given at once.",
       "properties": {
+        "job_limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How many of its Jobs run at once. Without it there is no limit."
+        },
         "key": {
           "$ref": "#/$defs/KeyStatus"
         },
@@ -5335,6 +5430,29 @@
             "filter",
             "needs",
             "has"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It runs on this machine, whose store lacks its weights of `size` bytes.\nThey won't be downloaded for a Job, because of `why`.",
+          "properties": {
+            "filter": {
+              "const": "weights_missing",
+              "type": "string"
+            },
+            "size": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "why": {
+              "$ref": "#/$defs/NoDownload"
+            }
+          },
+          "required": [
+            "filter",
+            "size",
+            "why"
           ],
           "type": "object"
         },
@@ -5688,6 +5806,13 @@
             "reply": {
               "const": "endpoints",
               "type": "string"
+            },
+            "weights": {
+              "description": "Whether the weights of those that run on this machine are there.\nOne that needs none, or runs elsewhere, isn't among them.",
+              "items": {
+                "$ref": "#/$defs/EndpointWeights"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -6056,7 +6181,7 @@
           "type": "object"
         },
         {
-          "description": "A Provider's key was set, cleared or checked. This is how it stands\nnow.",
+          "description": "A Provider's key was set, cleared or checked, or its Job limit changed.\nThis is how it stands now.",
           "properties": {
             "reply": {
               "const": "provider_updated",
@@ -7530,7 +7655,7 @@
           "type": "object"
         },
         {
-          "description": "Compiles the Shot's Node Graph as of now and Runs it. Its events\nfollow, from `run_started` to `run_finished`; a Run that completes\nthe Output Nodes yields a Take, which becomes the selected Take.\n\nA Run that would spend above the project's confirm threshold, send the\nuser's media to an Endpoint for the first time or repeat a Job whose\nfate is unknown is refused with `acceptance_required`, which lists all\nit needs, and submits nothing. What is cached or already being made\nneeds nothing.\n\nOne that would pass the project's budget is refused before that, with\n`over_budget`, and no `acceptance` covers it. A Job that would, once\nthe Run is under way, isn't submitted, and its Node fails.",
+          "description": "Compiles the Shot's Node Graph as of now and Runs it. Its events\nfollow, from `run_started` to `run_finished`; a Run that completes\nthe Output Nodes yields a Take, which becomes the selected Take.\n\nA Run that would spend above the project's confirm threshold, send the\nuser's media to an Endpoint for the first time, download a Model's\nweights or repeat a Job whose fate is unknown is refused with\n`acceptance_required`, which lists all it needs, and submits nothing.\nWhat is cached or already being made needs nothing.\n\nOne that would pass the project's budget is refused before that, with\n`over_budget`, and no `acceptance` covers it. A Job that would, once\nthe Run is under way, isn't submitted, and its Node fails.",
           "properties": {
             "method": {
               "const": "run",
@@ -8008,7 +8133,7 @@
           "type": "object"
         },
         {
-          "description": "Lists every Provider, whether its Provider Key is set and from where,\nand what the last check of it found. No reply ever holds a key.",
+          "description": "Lists every Provider, whether its Provider Key is set and from where,\nwhat the last check of it found, and how many Jobs it runs at once. No\nreply ever holds a key.",
           "properties": {
             "method": {
               "const": "list_providers",
@@ -8085,6 +8210,39 @@
             },
             "params": {
               "properties": {
+                "provider": {
+                  "$ref": "#/$defs/ProviderId"
+                }
+              },
+              "required": [
+                "provider"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Lets `provider` run `max` Jobs of this user at once, from 1 to 64, or\nwithout it as many as the Provider allows its smallest account. It\ntakes effect at once, but stops no Job. The others wait in the phase\n`waiting_for_slot`. It is remembered for this user, in every project;\nanother engine of theirs that is running hears of it at its next start.",
+          "properties": {
+            "method": {
+              "const": "set_provider_job_limit",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "max": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
                 "provider": {
                   "$ref": "#/$defs/ProviderId"
                 }
@@ -8510,11 +8668,62 @@
             "need": {
               "const": "media_consent",
               "type": "string"
+            },
+            "terms": {
+              "description": "What becomes of the media there, for the user to know: the\nEndpoint's `media_terms`.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
             "need",
             "endpoint"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The weights in `manifest`, `size` bytes in all, aren't on this machine\nand would be downloaded: which files, from where, under which licence\nand with which rights to what the Model makes. Agreeing is remembered\nfor this user, for these very files, until they are deleted.",
+          "properties": {
+            "manifest": {
+              "$ref": "#/$defs/WeightManifest"
+            },
+            "need": {
+              "const": "download",
+              "type": "string"
+            },
+            "size": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "need",
+            "manifest",
+            "size"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`licence` has conditions, and files that would be downloaded for\n`endpoint` come under it. Accepting it is remembered for this user,\nfor these very files.",
+          "properties": {
+            "endpoint": {
+              "$ref": "#/$defs/EndpointId"
+            },
+            "licence": {
+              "$ref": "#/$defs/Licence"
+            },
+            "need": {
+              "const": "accept_licence",
+              "type": "string"
+            }
+          },
+          "required": [
+            "need",
+            "endpoint",
+            "licence"
           ],
           "type": "object"
         },

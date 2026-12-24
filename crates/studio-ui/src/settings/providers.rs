@@ -369,6 +369,7 @@ impl Row {
             provider,
             name,
             key,
+            job_limit: _,
         } = &self.status;
         ui.label(RichText::new(name).strong());
         let source = match key {
@@ -577,6 +578,7 @@ mod tests {
             provider: ProviderId(provider.to_owned()),
             name: provider.to_owned(),
             key,
+            job_limit: None,
         }
     }
 

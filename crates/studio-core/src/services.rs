@@ -17,6 +17,7 @@ use crate::preview::{FrameStreamId, PreviewSink};
 use crate::providers::{ProviderFuture, ProviderId, ProviderRegistry};
 use crate::run::Workers;
 use crate::secrets::{KeyCheck, KeyChecker, KeySource, ProviderKey, SecretError, SecretStore};
+use crate::weights::ConsentGap;
 use crate::weights::{ModelStatus, WeightError, WeightManifest, WeightStore, WeightWatch};
 
 /// The engine's injected dependencies, built only by `studio-app`, whose
@@ -31,6 +32,10 @@ pub struct Services {
     /// media, in every project. It need not exist. Without it, or with one
     /// that can't be read, they are asked again.
     pub consents_file: PathBuf,
+    /// The file that remembers how many Jobs the user lets each Provider run
+    /// at once. It need not exist. Without it, or with one that can't be
+    /// read, each runs as many as it allows its smallest account.
+    pub job_limits_file: PathBuf,
     /// Every registered Node type. Compile reads this immutable snapshot.
     pub node_types: Arc<NodeRegistry>,
     /// Every Provider and its Endpoints, for Routing and Jobs (ADR-0004).
@@ -67,6 +72,7 @@ impl Services {
     pub fn bare(cache_dir: PathBuf) -> Services {
         Services {
             consents_file: cache_dir.join("consents.json"),
+            job_limits_file: cache_dir.join("job-limits.json"),
             cache_dir,
             node_types: Arc::default(),
             providers: Arc::default(),
@@ -89,6 +95,7 @@ impl fmt::Debug for Services {
         f.debug_struct("Services")
             .field("cache_dir", &self.cache_dir)
             .field("consents_file", &self.consents_file)
+            .field("job_limits_file", &self.job_limits_file)
             .field("node_types", &self.node_types)
             .field("providers", &self.providers)
             .field("workers", &self.workers)
@@ -207,7 +214,7 @@ impl KeyChecker for NoSecrets {
 
 /// The weight store of [`Services::bare`]: its catalog is empty, so nobody
 /// has a manifest to ask it about.
-struct NoWeights;
+pub(crate) struct NoWeights;
 
 impl NoWeights {
     fn not_downloaded(manifest: &WeightManifest) -> Result<(), WeightError> {
@@ -224,6 +231,22 @@ impl WeightStore for NoWeights {
 
     fn status(&self, manifest: &WeightManifest) -> ModelStatus {
         unreachable!("no catalog lists {}", manifest.endpoint)
+    }
+
+    fn is_downloaded(&self, _: &WeightManifest) -> bool {
+        false
+    }
+
+    fn lets_jobs_download(&self) -> bool {
+        false
+    }
+
+    fn consent_gap(&self, _: &WeightManifest) -> ConsentGap {
+        ConsentGap::default()
+    }
+
+    fn agree_to_download(&self, manifest: &WeightManifest) -> Result<(), WeightError> {
+        Self::not_downloaded(manifest)
     }
 
     fn accept_licences(&self, manifest: &WeightManifest) -> Result<(), WeightError> {

@@ -44,7 +44,7 @@ pub(super) fn estimate(
     let depth = model.depth(&picture(&image, seen)?, || {
         task.go_on().map_err(|_| Stopped::Cancelled)?;
         done += 1;
-        task.progress(done as f32 / shape.steps() as f32);
+        task.model_progress(done as f32 / shape.steps() as f32);
         Ok(())
     })?;
     let depth = depth.upsample_bilinear2d(height as usize, width as usize, true)?;

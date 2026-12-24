@@ -107,6 +107,11 @@ pub struct EndpointDescriptor {
     /// What its Provider's terms allow. `None` if nobody has checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_terms: Option<UsageTerms>,
+    /// For one that isn't on this machine, what becomes of media it is sent:
+    /// how long its Provider keeps it, and who else can open it. The user is
+    /// told before they agree to send any. `None` if nobody has checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_terms: Option<String>,
     /// Whether it takes a Node's seed.
     #[serde(default)]
     pub takes_seed: bool,
@@ -190,6 +195,7 @@ impl EndpointDescriptor {
             typical_latency_secs: None,
             output_rights: None,
             usage_terms: None,
+            media_terms: None,
             takes_seed: false,
             reproducible: false,
             retirement: None,
@@ -278,6 +284,12 @@ pub trait Provider: Send + Sync {
     /// in this process can't: there, its handles name an
     /// [`ProviderError::UnknownJob`].
     fn can_resume(&self) -> bool;
+    /// How many Jobs it runs at once for an account of its smallest kind that
+    /// can pay, which the engine keeps to unless the user says otherwise.
+    /// `None` if it has no such limit.
+    fn jobs_at_once(&self) -> Option<u32> {
+        None
+    }
     /// Starts a Job for `request` on `endpoint`, one of this Provider's,
     /// working from the inputs in `workspace`.
     fn submit<'a>(

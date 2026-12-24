@@ -93,7 +93,11 @@ fn list(engine: &Engine, capability: Capability) -> Result<Vec<EndpointDescripto
         Reply::Endpoints {
             endpoints,
             rejected: None,
-        } => Ok(endpoints),
+            weights,
+        } => {
+            assert_eq!(weights, [], "there is no store");
+            Ok(endpoints)
+        }
         other => panic!("expected Endpoints, got {other:?}"),
     }
 }
@@ -177,7 +181,9 @@ fn a_projects_policy_says_which_endpoints_are_ruled_out_and_why() {
         Reply::Endpoints {
             endpoints,
             rejected: Some(rejected),
+            weights,
         } => {
+            assert_eq!(weights, []);
             let listed: Vec<_> = endpoints.into_iter().map(|e| e.id.0).collect();
             assert_eq!(listed, ["retired", "wide", "narrow", "cloud"]);
             rejected

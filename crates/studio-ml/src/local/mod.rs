@@ -11,9 +11,11 @@ mod catalog;
 mod depth;
 mod depth_anything;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
+use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
@@ -22,7 +24,7 @@ use std::time::Duration;
 use studio_core::{
     CancelOutcome, CancelSignal, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobId,
     JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, Provider, ProviderError,
-    ProviderFuture, ProviderId, WeightError,
+    ProviderFuture, ProviderId, WeightError, WeightProgress, WeightStore,
 };
 use tokio::sync::watch;
 
@@ -41,6 +43,9 @@ pub const DEPTH_ANYTHING_V2_SMALL: &str = "local/depth-anything-v2-small";
 
 /// How long a poll waits for a Job to finish before it says how far it is.
 const POLL: Duration = Duration::from_millis(50);
+/// How much of a Job's progress its download counts for, if it has one. It
+/// takes far longer than the Model then does.
+const DOWNLOAD_SHARE: f32 = 0.9;
 /// How often a Job that waits for another looks up.
 const TICK: Duration = Duration::from_millis(10);
 
@@ -132,6 +137,7 @@ impl LocalProvider {
             workspace: workspace.clone(),
             output: workspace.dir.join(&id.0),
             tell: tell.clone(),
+            before_model: Cell::new(0.0),
         };
         let working = tokio::task::spawn_blocking(move || task.run());
         tokio::spawn(async move {
@@ -177,6 +183,13 @@ impl Provider for LocalProvider {
     /// Its Jobs run in this process and go with it.
     fn can_resume(&self) -> bool {
         false
+    }
+
+    /// The engine is to hold none back: a Job that downloads its weights
+    /// would keep one waiting whose weights are here. They take turns once
+    /// they have them.
+    fn jobs_at_once(&self) -> Option<u32> {
+        None
     }
 
     fn submit<'a>(
@@ -242,6 +255,8 @@ struct Task {
     /// Where its output goes, but for the extension.
     output: PathBuf,
     tell: watch::Sender<JobStatus>,
+    /// The progress it had made when its Model could start.
+    before_model: Cell<f32>,
 }
 
 impl Task {
@@ -266,11 +281,20 @@ impl Task {
     }
 
     /// The Model's weights, held for as long as the Job runs. Every Job on
-    /// this machine gets them here, and fails here if they are missing.
+    /// this machine gets them here. If they are missing it downloads them, or
+    /// fails if that isn't allowed or agreed to.
     fn weights(&self) -> Result<Lease, NoResult> {
-        let opened = self
-            .weights
-            .open(&self.build.manifest, &self.workspace.cancel);
+        let (store, manifest) = (&self.weights, &self.build.manifest);
+        let open = || store.open(manifest, &self.workspace.cancel);
+        let opened = match open() {
+            Err(WeightError::NotDownloaded { .. })
+                if store.lets_jobs_download() && store.consent_gap(manifest).is_closed() =>
+            {
+                self.download()?;
+                open()
+            }
+            opened => opened,
+        };
         opened.map_err(|error| match error {
             WeightError::Cancelled => NoResult::Cancelled,
             // It names the Endpoint, and says how to get them.
@@ -279,6 +303,40 @@ impl Task {
             }
             _ => JobFailure::other(error.to_string()).into(),
         })
+    }
+
+    /// Downloads the Model's weights, or waits for whoever is doing that and
+    /// carries on if they stop. What it has when the Job is cancelled is kept
+    /// for the next one.
+    fn download(&self) -> Result<(), NoResult> {
+        let mut highest = None;
+        let mut watch = |WeightProgress { done, total }: WeightProgress| {
+            if highest.is_none() {
+                self.workspace.phases.enter(JobPhase::DownloadingWeights);
+            }
+            // A file that has to start afresh takes nothing back.
+            let share = DOWNLOAD_SHARE * done as f32 / total.max(1) as f32;
+            let progress = highest.map_or(share, |highest: f32| highest.max(share));
+            if highest != Some(progress) {
+                highest = Some(progress);
+                self.progress(progress);
+            }
+            match self.workspace.cancel.is_cancelled() {
+                true => ControlFlow::Break(()),
+                false => ControlFlow::Continue(()),
+            }
+        };
+        let downloaded = self.weights.download(&self.build.manifest, &mut watch);
+        downloaded.map_err(|error| match error {
+            WeightError::Cancelled => NoResult::Cancelled,
+            error => JobFailure::new(
+                FailureKind::NotDownloaded,
+                format!("the Model's weights could not be downloaded: {error}"),
+            )
+            .into(),
+        })?;
+        self.before_model.set(highest.unwrap_or(0.0));
+        Ok(())
     }
 
     /// Waits until no other Job's Model is at work.
@@ -307,6 +365,12 @@ impl Task {
             true => Err(NoResult::Cancelled),
             false => Ok(()),
         }
+    }
+
+    /// Says that the Model is `progress` of the way through its work.
+    fn model_progress(&self, progress: f32) {
+        let before = self.before_model.get();
+        self.progress(before + (1.0 - before) * progress);
     }
 
     /// Says that the Job is `progress` of the way through.

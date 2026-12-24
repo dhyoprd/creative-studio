@@ -46,6 +46,7 @@ fn half_a_cent() -> Usd {
 fn media_consent() -> RunNeed {
     RunNeed::MediaConsent {
         endpoint: EndpointId(IMAGE_TO_VIDEO_ENDPOINT.to_owned()),
+        terms: None,
     }
 }
 
@@ -478,7 +479,10 @@ fn what_was_agreed_for_one_endpoint_does_not_cover_the_one_a_later_run_goes_to()
 
     let (needs, agreed) = pin(METERED_IMAGE_TO_VIDEO_ENDPOINT);
     let endpoint = EndpointId(METERED_IMAGE_TO_VIDEO_ENDPOINT.to_owned());
-    let other = vec![RunNeed::MediaConsent { endpoint }];
+    let other = vec![RunNeed::MediaConsent {
+        endpoint,
+        terms: None,
+    }];
     assert_eq!(needs, other);
     assert!(
         matches!(&agreed, Err(Error::AcceptanceRequired { needs, .. }) if *needs == other),
