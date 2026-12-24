@@ -22,6 +22,7 @@ pub use config::{AppConfig, DEFAULT_PORT, KeyStorage, Launch, Mode, ServerConfig
 use std::sync::Arc;
 
 use studio_media::{Decoding, Reader, SystemClock, Writer};
+use studio_ml::ProvidersConfig;
 use studio_ml::weights::{self, Store};
 use studio_render::{Renderer, TextureRegistry};
 
@@ -29,6 +30,10 @@ use studio_core::{
     Engine, FrameSubscriptionHost, Machine, MediaReader, MediaWriter, ProviderRegistry, Services,
     Workers,
 };
+
+/// The name of the file in the cache folder that has what fal's adapter
+/// remembers of the user's media at fal.
+const FAL_LINKS_FILE: &str = "fal-links.json";
 
 /// Builds the engine's `Services` from engine implementations of the core
 /// traits: the M1 Node types, every Provider `studio-ml` offers,
@@ -77,7 +82,13 @@ pub fn build_services_with_playback_clock(
     let keyed = studio_ml::keyed_providers();
     let secrets = secrets::open(&config.keys, &keyed);
     let key_checker = studio_ml::key_checker(&config.providers, secrets.keys.clone());
-    let providers = studio_ml::providers(&config.providers, secrets.keys);
+    let providers = studio_ml::providers(
+        &ProvidersConfig {
+            fal_links_file: Some(config.cache_dir.join(FAL_LINKS_FILE)),
+            ..config.providers.clone()
+        },
+        secrets.keys,
+    );
     let weights = Store::new(config.models.clone(), weights::catalog(), &config.providers);
     Ok(Services {
         cache_dir: config.cache_dir.clone(),
