@@ -84,7 +84,10 @@ impl Storage {
         workspace: &JobWorkspace,
     ) -> Result<String, ProviderError> {
         let content_type = content_type(input)?;
-        let unreadable = |error| unsupported(format!("its picture can't be read: {error}"));
+        let unreadable = |error| {
+            let reason = format!("the picture can't be read: {error}");
+            ProviderError::Failed(JobFailure::new(FailureKind::InvalidRequest, reason))
+        };
         let length = tokio::fs::metadata(&input.file)
             .await
             .map_err(unreadable)?
