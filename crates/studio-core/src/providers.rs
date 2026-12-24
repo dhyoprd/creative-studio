@@ -4,7 +4,7 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -277,8 +277,20 @@ impl ProviderError {
 pub trait Provider: Send + Sync {
     /// This Provider's id, which its Endpoints name as their Provider.
     fn id(&self) -> ProviderId;
-    /// The Endpoints this Provider serves.
+    /// The Endpoints this Provider serves, with the prices and retirements
+    /// that are last known.
     fn endpoints(&self) -> Vec<EndpointDescriptor>;
+    /// Whether it is time to [`Provider::refresh`]. It is quick, and never so
+    /// for one whose prices don't change under a release.
+    fn is_refresh_due(&self) -> bool {
+        false
+    }
+    /// Asks the Provider what its Endpoints cost now and which of them it
+    /// retires, and says whether that is news. [`Provider::endpoints`] says it
+    /// from then on. If the Provider doesn't answer, nothing changes.
+    fn refresh(&self) -> ProviderFuture<'_, bool> {
+        Box::pin(async { false })
+    }
     /// Whether another instance of this Provider, such as after a restart,
     /// can carry on with a Job from its handle alone. One that runs its Jobs
     /// in this process can't: there, its handles name an
@@ -331,19 +343,41 @@ pub struct KeyedProvider {
 #[derive(Clone, Default)]
 pub struct ProviderRegistry {
     providers: Vec<Arc<dyn Provider>>,
-    endpoints: Vec<EndpointDescriptor>,
+    /// Replaced whole, so that whoever goes by them has them all of one time.
+    endpoints: Arc<RwLock<Arc<[EndpointDescriptor]>>>,
     keyed: Vec<KeyedProvider>,
 }
 
 impl ProviderRegistry {
-    /// The registry of `providers`, with their Endpoints read once now.
+    /// The registry of `providers`, with their Endpoints as they are now. None
+    /// is ever added, and only what one costs and when it retires changes.
     pub fn new(providers: Vec<Arc<dyn Provider>>) -> ProviderRegistry {
         let endpoints = providers.iter().flat_map(|p| p.endpoints()).collect();
         ProviderRegistry {
             providers,
-            endpoints,
+            endpoints: Arc::new(RwLock::new(endpoints)),
             keyed: Vec::new(),
         }
+    }
+
+    /// Takes over what the Endpoints of `provider` cost now and when they
+    /// retire. Whatever else it says of them is not for it to change.
+    pub(crate) fn take_terms_of(&self, provider: &dyn Provider) {
+        let (id, news) = (provider.id(), provider.endpoints());
+        let mut endpoints = self
+            .endpoints
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let updated = endpoints.iter().cloned().map(|mut endpoint| {
+            let new = news.iter().find(|new| new.id == endpoint.id);
+            if let Some(new) = new.filter(|_| endpoint.provider == id) {
+                endpoint.est_cost_usd = new.est_cost_usd;
+                endpoint.price = new.price.clone();
+                endpoint.retirement = new.retirement.clone();
+            }
+            endpoint
+        });
+        *endpoints = updated.collect();
     }
 
     /// The same registry, with `keyed` as the Providers that take a key. One
@@ -353,9 +387,13 @@ impl ProviderRegistry {
         self
     }
 
-    /// Every Endpoint of every Provider, in registration order.
-    pub fn endpoints(&self) -> &[EndpointDescriptor] {
-        &self.endpoints
+    /// Every Endpoint of every Provider, in registration order, as they are
+    /// known now.
+    pub fn endpoints(&self) -> Arc<[EndpointDescriptor]> {
+        self.endpoints
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Every registered Provider, for the Job layer to submit to.
@@ -372,7 +410,7 @@ impl ProviderRegistry {
 impl fmt::Debug for ProviderRegistry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProviderRegistry")
-            .field("endpoints", &self.endpoints)
+            .field("endpoints", &self.endpoints())
             .finish()
     }
 }

@@ -19,9 +19,10 @@ use crate::graph::{Node, NodeGraph, NodeId, NodePin, ParamKind, ParamValue, Port
 use crate::ledger::LastResult;
 use crate::media::MediaKind;
 use crate::model::{Format, Project, Revision};
+use crate::money::Usd;
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortType};
 use crate::pricing::{Estimate, Extent};
-use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId};
+use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId, ProviderId};
 use crate::routing::{
     Circumstances, EndpointChoice, ModelChoice, Rejection, RejectionReason, Routed, Router,
     RoutingError,
@@ -299,6 +300,24 @@ pub enum CompileWarning {
     /// The Endpoint's weights, `size` bytes in all, aren't on this machine. A
     /// new result needs them first.
     FirstDownload { size: u64 },
+    /// `provider` lists so much more for the Endpoint than was known that it
+    /// may be a mistake. By that the Job would cost `listed`, and not `known`,
+    /// so its cost is only a minimum.
+    PriceInDoubt {
+        provider: ProviderId,
+        known: Usd,
+        listed: Usd,
+    },
+}
+
+/// That `provider` lists more than was known, for a Job that would cost
+/// `listed` by that.
+pub(crate) fn price_in_doubt(provider: &ProviderId, known: Usd, listed: Usd) -> String {
+    format!(
+        "{} lists a far higher price than this app knows: the Job would cost ${listed}, \
+         not ${known}",
+        provider.0
+    )
 }
 
 impl fmt::Display for CompileWarning {
@@ -342,6 +361,11 @@ impl fmt::Display for CompileWarning {
                 "a new result needs the Model first, a download of {}",
                 size_in_words(*size)
             ),
+            CompileWarning::PriceInDoubt {
+                provider,
+                known,
+                listed,
+            } => f.write_str(&price_in_doubt(provider, *known, *listed)),
         }
     }
 }

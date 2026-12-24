@@ -861,6 +861,31 @@
             "size"
           ],
           "type": "object"
+        },
+        {
+          "description": "`provider` lists so much more for the Endpoint than was known that it\nmay be a mistake. By that the Job would cost `listed`, and not `known`,\nso its cost is only a minimum.",
+          "properties": {
+            "known": {
+              "$ref": "#/$defs/Usd"
+            },
+            "listed": {
+              "$ref": "#/$defs/Usd"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            },
+            "warning": {
+              "const": "price_in_doubt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "provider",
+            "known",
+            "listed"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1583,7 +1608,7 @@
       "description": "A notification about the engine itself rather than any project: to\nconnections that sent `subscribe_engine`, and in process to\n[`Engine::subscribe_engine`](crate::Engine::subscribe_engine). Each event\nholds the whole new state of its subject, so a client that missed one only\nasks for the list again.",
       "oneOf": [
         {
-          "description": "A Provider's key was set, cleared or checked, or its Job limit changed.",
+          "description": "A Provider's key was set, cleared or checked, its Job limit changed, or\nit has other prices or retires other Endpoints than was known.",
           "properties": {
             "event": {
               "const": "provider_updated",
@@ -2636,7 +2661,7 @@
       "description": "What something is expected to cost.",
       "properties": {
         "minimum": {
-          "description": "Whether it will cost at least `usd`, because the length of what it\nworks from isn't known yet, and not about `usd`.",
+          "description": "Whether it will cost at least `usd`, because the length of what it\nworks from isn't known yet or the price is in doubt, and not about\n`usd`.",
           "type": "boolean"
         },
         "usd": {
@@ -5047,7 +5072,18 @@
         },
         "checked": {
           "$ref": "#/$defs/Date",
-          "description": "The day it was last compared with the Provider's own page."
+          "description": "The day it was last compared with what the Provider itself says."
+        },
+        "in_doubt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the Provider lists now for what `amount` is known to be the price\nof, if that is so much more that it may be a mistake. Until a release\nhas looked, a Job costs at least what this says."
         },
         "per": {
           "$ref": "#/$defs/PriceUnit"
@@ -5386,6 +5422,23 @@
             "filter",
             "provider",
             "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its Provider takes a Provider Key, and rejected the one that is set when\nit was last checked.",
+          "properties": {
+            "filter": {
+              "const": "key_rejected",
+              "type": "string"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            }
+          },
+          "required": [
+            "filter",
+            "provider"
           ],
           "type": "object"
         },
@@ -8656,6 +8709,35 @@
           "required": [
             "need",
             "node"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`provider` lists so much more for the Endpoint of `node` than was known\nthat it may be a mistake. By that its Job would cost `listed`, and not\n`known`. It is asked for in place of `open_cost`, and says as little\nabout what is billed in the end.",
+          "properties": {
+            "known": {
+              "$ref": "#/$defs/Usd"
+            },
+            "listed": {
+              "$ref": "#/$defs/Usd"
+            },
+            "need": {
+              "const": "price_in_doubt",
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            }
+          },
+          "required": [
+            "need",
+            "node",
+            "provider",
+            "known",
+            "listed"
           ],
           "type": "object"
         },

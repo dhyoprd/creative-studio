@@ -148,7 +148,7 @@ impl JobLayer {
     ///
     /// A Job waits here for a slot of its Provider first. Only one that is
     /// submitted has to pass `may_submit`, just before, when that wait is over,
-    /// and then the project's budget.
+    /// and then the project's budget. Both go by what the Job costs by then.
     pub(crate) fn run(
         &self,
         mut order: JobOrder<'_>,
@@ -156,7 +156,6 @@ impl JobLayer {
         may_submit: impl Fn(&DagNode) -> Result<(), JobError>,
         supervisor: &dyn Supervisor,
     ) -> Result<NodeOutputs, JobError> {
-        let est_cost = order.est_cost();
         let making = [order.live.take(), self.making(&order.node.key)];
         for live in making.into_iter().flatten() {
             if let Some(joined) = self.join(&live, order.asks, home, supervisor) {
@@ -181,6 +180,14 @@ impl JobLayer {
                 }
             }
         };
+        let repriced = self.repriced(&order);
+        let node = repriced.as_ref().unwrap_or(order.node);
+        let order = JobOrder {
+            node,
+            endpoint: node.endpoint.as_ref().unwrap_or(order.endpoint),
+            ..order
+        };
+        let est_cost = order.est_cost();
         let endpoint = order.endpoint.id.clone();
         let live = Arc::new(LiveJob::new(
             home.project.as_ref().map(|project| project.id),
@@ -249,6 +256,22 @@ impl JobLayer {
         self.runtime()
             .spawn(submission.carry_out(self.live.clone()));
         self.wait(&live, listener, &news, supervisor)
+    }
+
+    /// The Node of `order` with what its Job costs now, if its Provider has
+    /// changed the price since it was compiled.
+    fn repriced(&self, order: &JobOrder<'_>) -> Option<DagNode> {
+        let ask = order.asks?.0.get(&order.node.id)?;
+        let endpoints = self.providers.endpoints();
+        let now = endpoints.iter().find(|e| e.id == order.endpoint.id)?;
+        if now.price == order.endpoint.price && now.est_cost_usd == order.endpoint.est_cost_usd {
+            return None;
+        }
+        Some(DagNode {
+            cost: Some(now.quote(&ask.wishes).ok()?.cost),
+            endpoint: Some(now.clone()),
+            ..order.node.clone()
+        })
     }
 
     /// The outputs of `live`, once it has made them, for `home`. `None` if it

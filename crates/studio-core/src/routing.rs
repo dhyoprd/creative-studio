@@ -124,7 +124,8 @@ pub struct Circumstances {
     pub today: Date,
     /// What local Endpoints can run on.
     pub machine: Machine,
-    /// The Providers that take a Provider Key and have none to use.
+    /// The Providers that take a Provider Key and have none that is known to be
+    /// of use.
     pub without_key: BTreeMap<ProviderId, KeyGap>,
     /// The local Endpoints whose weights the store keeps, and whether they are
     /// there.
@@ -153,6 +154,8 @@ pub enum KeyGap {
     Missing,
     /// The store that would have it can't be used, for `reason`.
     Unavailable { reason: String },
+    /// The Provider didn't accept it when it was last checked.
+    Rejected,
 }
 
 /// An Endpoint that offers the Capability asked for, but was ruled out.
@@ -214,6 +217,10 @@ pub enum RejectionReason {
         provider: ProviderId,
         reason: String,
     },
+    /// Its Provider takes a Provider Key, and rejected the one that is set when
+    /// it was last checked.
+    #[error("the Provider {} rejected its key", provider.0)]
+    KeyRejected { provider: ProviderId },
     /// What the Node asks for goes past one of its limits.
     #[error("{unmet}")]
     LimitUnmet { unmet: LimitUnmet },
@@ -274,6 +281,7 @@ impl RejectionReason {
             RejectionReason::Retired { .. }
             | RejectionReason::KeyMissing { .. }
             | RejectionReason::KeyUnavailable { .. }
+            | RejectionReason::KeyRejected { .. }
             | RejectionReason::LimitUnmet { .. }
             | RejectionReason::NoDevice { .. }
             | RejectionReason::WeightsMissing { .. } => false,
@@ -432,11 +440,12 @@ impl<'a> Router<'a> {
         });
         Ok(Routed {
             endpoint: endpoint.clone(),
-            quote,
             warnings: stands_in
                 .into_iter()
                 .chain(self.first_download(endpoint))
+                .chain(doubt(endpoint, &quote))
                 .collect(),
+            quote,
             rejected,
         })
     }
@@ -564,6 +573,7 @@ impl<'a> Router<'a> {
             });
         }
         warnings.extend(self.first_download(endpoint));
+        warnings.extend(doubt(endpoint, &quote));
         Routed {
             endpoint: endpoint.clone(),
             quote,
@@ -729,6 +739,9 @@ impl<'a> Router<'a> {
                     reason: reason.clone(),
                 })
             }
+            Some(KeyGap::Rejected) if !endpoint.local => {
+                Err(RejectionReason::KeyRejected { provider })
+            }
             _ => Ok(()),
         }
     }
@@ -801,6 +814,16 @@ impl RoutingPreset {
             },
         }
     }
+}
+
+/// Whether what a Job on `endpoint` costs is in doubt, by its `quote`.
+fn doubt(endpoint: &EndpointDescriptor, quote: &Quote) -> Option<CompileWarning> {
+    let known = quote.cost.usd;
+    Some(CompileWarning::PriceInDoubt {
+        provider: endpoint.provider.clone(),
+        known,
+        listed: endpoint.price.as_ref()?.doubted(known)?,
+    })
 }
 
 /// The candidates, best first.
