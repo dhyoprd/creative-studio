@@ -121,7 +121,7 @@ impl<'a> UiHarness<'a> {
         let previews = root.previews.clone();
         let gpu = shared_device().expect("a GPU device; CI has a software one");
         let renderer = WgpuTestRenderer::from_setup(desktop::wgpu_setup(gpu.clone()));
-        let mut harness = Harness::builder()
+        let harness = Harness::builder()
             .with_size(WINDOW)
             .renderer(renderer)
             .build_eframe(|cc| {
@@ -130,7 +130,6 @@ impl<'a> UiHarness<'a> {
                 cc.storage = storage.map(|storage| storage as &dyn eframe::Storage);
                 Workspace::new(cc, engine, previews, Box::new(dialogs.clone()))
             });
-        harness.run();
         let mut ui = UiHarness {
             root,
             dialogs,
