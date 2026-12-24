@@ -2,18 +2,14 @@
 //! without a Provider Key to a Model on this machine. It comes after M1's and
 //! M2's steps (`scenario`), on the same engine and folders, and like them is
 //! written once, for an engine in this process and for the real `studio-app
-//! --headless`: a [`Stage`] says which. fal and the host of the weights are a
-//! server on this machine, which the real adapters talk to.
+//! --headless`: a [`Stage`] says which. fal, ElevenLabs and the host of the
+//! weights are a server on this machine, which the real adapters talk to.
 //!
 //! Each step waits for an event, or for a request to arrive, and never for a
 //! time. What an answer must wait for is behind a [`Gate`].
 //!
-//! Some steps are still to come, each marked with GAP where it belongs:
-//!
-//! - #121: Quality and Economy choose different Endpoints, and undo restores
-//!   the choice.
-//! - #123: a sound effect is an audio Asset, and is refused on the Timeline.
-//! - #127: the still made offline comes from fixture weights.
+//! One step is still to come, marked with GAP where it belongs: Quality and
+//! Economy choose different Endpoints, and undo restores the choice (#121).
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -23,27 +19,28 @@ use std::time::{Duration, Instant};
 
 use studio_core::api::{Command, EngineEvent, Event, NodeOutcome, Reply, Request, RunOutcome};
 use studio_core::{
-    Capability, CompileError, DagNode, EncodedFrame, EndpointId, Error, Estimate, ExecutionDag,
-    FailureKind, FrameOptions, FrameStreamId, JobRecord, JobState, MediaKind, ModelId, ModelState,
-    NodeId, ParamValue, ProjectId, ProviderId, Rational, Reach, Rejection, RejectionReason,
-    Resolution, ResolutionChoice, Reuse, RoutingPolicy, RoutingPreset, RunAcceptance, RunNeed,
-    ShotId, Take, Usd,
+    Capability, ClipSource, CompileError, DagNode, EncodedFrame, EndpointId, Error, Estimate,
+    ExecutionDag, FailureKind, FrameOptions, FrameStreamId, JobRecord, JobState, MediaKind,
+    ModelId, ModelState, NodeId, OutputRights, ParamValue, ProjectId, ProviderId, Rational, Reach,
+    Rejection, RejectionReason, Resolution, ResolutionChoice, Reuse, RoutingPolicy, RoutingPreset,
+    RunAcceptance, RunNeed, ShotId, Take, TrackKind, UsageTerms, Usd, WeightManifest,
 };
 use studio_ml::loopback::{Fault, Gate, Loopback, Received, Recording};
 use studio_ml::test_provider::{
     IMAGE_TO_VIDEO_ENDPOINT as ANIMATIONS, METERED_IMAGE_TO_VIDEO_ENDPOINT as OTHER_ANIMATIONS,
-    METERED_TEXT_TO_IMAGE_ENDPOINT as OTHER_STILLS, MODEL, PREVIEW_MARKER,
-    TEXT_TO_IMAGE_ENDPOINT as STILLS, fail_marker, only_on,
+    METERED_TEXT_TO_IMAGE_ENDPOINT as OTHER_STILLS, MODEL, TEXT_TO_IMAGE_ENDPOINT as STILLS,
+    fail_marker, only_on,
 };
 use studio_ml::weights::fixtures;
 
+use super::elevenlabs::{ENDPOINT as SOUNDS, PROMPT as SOUND_PROMPT};
 use super::fal::{
     ANIMATION_ENDPOINT as FAL_ANIMATIONS, ENDPOINT as FAL_STILLS, PROMPT, SIDE, fetched_from,
     picture, recordings, say, start_from,
 };
 use super::film::Film;
 use super::local::depth_manifest;
-use super::secrecy::{KEY, set};
+use super::secrecy::{KEY, NEW_KEY, set};
 use super::shot::{outcomes, submitted, yielded};
 use super::studio::Studio;
 
@@ -71,11 +68,12 @@ pub trait Stage {
 
     /// Stops the engine, wherever its Jobs are, and starts another on the same
     /// folders. That one also has the test Provider's metered Endpoints, and
-    /// may download weights for a Job.
-    fn restart(&mut self);
+    /// may download weights for a Job. With `z_image` it also makes stills by
+    /// itself, on fixture weights.
+    fn restart(&mut self, z_image: bool);
 }
 
-/// Stands in for fal and for the host of the weights.
+/// Stands in for fal, for ElevenLabs and for the host of the weights.
 pub fn vendor() -> Loopback {
     let still = "fal/still_made";
     let animated = "fal/picture_animated";
@@ -98,6 +96,7 @@ pub fn vendor() -> Loopback {
     let mut answers = unwanted.exchanges.iter_mut();
     let answer = answers.find(|e| e.request.method == "PUT").unwrap();
     answer.response = noted.unwrap().response;
+    recordings.push(Recording::load("elevenlabs/sound_made"));
     recordings.push(fixtures::host());
     Loopback::replay(recordings)
 }
@@ -109,7 +108,7 @@ pub fn vendor() -> Loopback {
 pub fn run(stage: &mut dyn Stage, vendor: &Loopback) -> String {
     let heard = Heard::default();
     assert_eq!(vendor.requests().len(), 0, "M1 and M2 need nobody");
-    stage.restart();
+    stage.restart(false);
     // M1's project is in the folder above, by the same name.
     let bundles = stage.bundles().join("m3");
     std::fs::create_dir_all(&bundles).unwrap();
@@ -126,19 +125,24 @@ pub fn run(stage: &mut dyn Stage, vendor: &Loopback) -> String {
     let queued = budget(&mut film, vendor);
     let sent = stop_with_two_jobs_out(&mut film, vendor, queued);
     drop(studio);
-    stage.restart();
+    stage.restart(true);
 
     let mut studio = heard.by(stage.client());
     let mut film = reopen(&mut studio, &bundle, project);
     resumed_and_unknown(&mut film, vendor, queued, sent);
-    // GAP #123: a Sound effect Node makes an audio Asset, on ElevenLabs. The
-    // Take holds it, and placing it on the Timeline is refused.
+    a_sound(&mut film, vendor);
     offline(&mut film, vendor);
 
+    // The adapters' HTTP client sends every request here, whatever its host, so
+    // these are all the hosts it was to reach. That nothing goes around that
+    // client is not shown by this. `acceptance.rs` has the log of every
+    // connection for the engine in its own process, but a headless one logs
+    // none, so there it rests on the above.
     let hosts: BTreeSet<_> = (vendor.requests().iter())
         .map(|request| request.url.host_str().unwrap().to_owned())
         .collect();
     let known = [
+        "api.elevenlabs.io",
         "queue.fal.run",
         "rest.fal.ai",
         "v3b.fal.media",
@@ -262,7 +266,11 @@ fn seconds(seconds: i64) -> (&'static str, ParamValue) {
 }
 
 fn at_720p() -> (&'static str, ParamValue) {
-    let resolution = Resolution::new(720).unwrap();
+    at_resolution(720)
+}
+
+fn at_resolution(short_side: u32) -> (&'static str, ParamValue) {
+    let resolution = Resolution::new(short_side).unwrap();
     let named = ResolutionChoice::Named(resolution);
     ("resolution", ParamValue::Resolution(named))
 }
@@ -566,7 +574,7 @@ fn pins_and_policies(film: &mut Film<'_>, graph: &Graph) {
     }
 
     // All that these Nodes can go to is for commercial use, so it changes
-    // nothing. Reasons against others are in `studio-core`'s own tests.
+    // nothing. It does for `a_sound`.
     set_policy(
         film,
         RoutingPolicy {
@@ -576,7 +584,8 @@ fn pins_and_policies(film: &mut Film<'_>, graph: &Graph) {
     );
     let still = compiled(film, node);
     assert_eq!(endpoint_of(&still), FAL_STILLS);
-    assert_eq!(still.rejected, []);
+    let of_rights = |r: &Rejection| matches!(r.reason, RejectionReason::NotCommercial { .. });
+    assert!(!still.rejected.iter().any(of_rights), "{still:?}");
 
     let cap = usd("0.10");
     set_policy(
@@ -778,6 +787,8 @@ fn resumed_and_unknown(
     (sent, lost): (ShotId, NodeId),
 ) {
     step("the next engine: the queued Job goes on, and the other is unknown");
+    // Its own stills cost nothing, so they would be preferred.
+    set_policy(film, on_fal());
     film.shot = queued;
     let deadline = Instant::now() + PATIENCE;
     while jobs(film)[0].state != JobState::Succeeded {
@@ -804,11 +815,82 @@ fn resumed_and_unknown(
     assert_eq!(submissions(vendor, NOON), 1);
 }
 
-/// A still and its depth map, made on this machine. The Model for depth is
-/// downloaded once, from the vendor, while that is allowed.
-///
-/// GAP #127: the still, and its Preview, are the test Provider's. They are to
-/// be those of the Model for stills on its fixture weights, downloaded too.
+/// ElevenLabs makes a sound, unless the project is for commercial use only.
+/// The sound is an Asset and a Take, and has no place on the Timeline.
+fn a_sound(film: &mut Film<'_>, vendor: &Loopback) {
+    step("a sound effect: not for commercial use only, and not on the Timeline");
+    film.send(set(studio_ml::ELEVENLABS, NEW_KEY));
+    new_shot(film, "Foghorn");
+    let prompt = film.add("prompt", [text(SOUND_PROMPT)]);
+    let half = Rational::new(1, 2).unwrap();
+    let sound = film.add("sound_effect", [("duration", ParamValue::Rational(half))]);
+    film.connect((prompt, "text"), (sound, "prompt"));
+    film.set_output(sound);
+    set_policy(
+        film,
+        RoutingPolicy {
+            commercial_only: true,
+            ..economy()
+        },
+    );
+
+    let errors = compile(film).expect_err("its Provider restricts that");
+
+    let [CompileError::NoEligibleEndpoint { node, rejected, .. }] = &errors[..] else {
+        panic!("expected one error, got {errors:?}");
+    };
+    assert_eq!(*node, sound);
+    let restricted = |r: &Rejection| {
+        r.endpoint == id(SOUNDS)
+            && matches!(
+                &r.reason,
+                RejectionReason::NotCommercial {
+                    rights: Some(OutputRights::Commercial),
+                    terms: Some(UsageTerms::Restricted { .. }),
+                }
+            )
+    };
+    assert!(rejected.iter().any(restricted), "{rejected:?}");
+
+    set_policy(film, economy());
+    let node = compiled(film, sound);
+    assert_eq!(endpoint_of(&node), SOUNDS);
+    // Half a second at $0.008.
+    assert_eq!(node.cost, Some(exactly("0.004")));
+    film.start(None).unwrap();
+    let events = finish(film);
+
+    let take = yielded(&events);
+    let kept = takes(film);
+    assert_eq!(kept.iter().map(|t| t.id).collect::<Vec<_>>(), [take]);
+    assert_eq!(kinds(film, &kept[0]), [MediaKind::Audio]);
+    let asset = kept[0].outputs[0].asset;
+    let (project, shot) = (film.project, film.shot);
+    let kind = TrackKind::Video;
+    let Reply::TrackAdded { track, .. } = film.send(Command::AddTrack { project, kind }) else {
+        panic!("expected TrackAdded");
+    };
+    let mut place = |source| {
+        film.studio.request(Request::new(Command::PlaceClip {
+            project,
+            track,
+            source,
+            start: Rational::ZERO,
+            in_point: Rational::ZERO,
+            out_point: half,
+        }))
+    };
+    let of_asset = place(ClipSource::Asset { asset });
+    assert_eq!(of_asset, Err(Error::AssetIsAudio { asset }));
+    let pinned_take = None;
+    let of_shot = place(ClipSource::Shot { shot, pinned_take });
+    assert_eq!(of_shot, Err(Error::TakeIsAudioOnly { shot, take }));
+
+    run_again_for_free(film, vendor);
+}
+
+/// A still and its depth map, made on this machine by two Models whose
+/// weights are downloaded once, from the vendor, while that is allowed.
 ///
 /// The fixture weights under a restricted licence can't take part. They are
 /// sound files that hold no Model, so no Endpoint runs on them. That a Run
@@ -819,30 +901,38 @@ fn offline(film: &mut Film<'_>, vendor: &Loopback) {
     let reach = |reach| RoutingPolicy { reach, ..economy() };
     set_policy(film, reach(Reach::LocalOnly));
     new_shot(film, "Depth");
-    let (_, still) = add_still(film, &format!("{PROMPT} {PREVIEW_MARKER}"));
+    let prompt = film.add("prompt", [text(PROMPT)]);
+    // The Model on fixture weights makes no larger ones.
+    let still = film.add("text_to_image", [at_resolution(128)]);
+    film.connect((prompt, "text"), (still, "prompt"));
     let depth = film.add("depth_map", []);
     film.connect((still, "image"), (depth, "image"));
     film.pin(depth, fixtures::DEPTH);
     film.set_output(still);
     film.set_output(depth);
+    assert_eq!(endpoint_of(&compiled(film, still)), fixtures::Z_IMAGE);
     let Err(Error::AcceptanceRequired { needs, .. }) = film.start(None) else {
         panic!("it would download weights unasked");
     };
-    let manifest = depth_manifest();
-    let size = manifest.size();
-    let endpoint = manifest.endpoint.clone();
-    assert_eq!(needs, [RunNeed::Download { manifest, size }]);
-    film.studio.watch_engine();
-    film.send(Command::DownloadModel {
-        endpoint: endpoint.clone(),
-        accept_licences: false,
+    let manifests = [fixtures::z_image_manifest(), depth_manifest()];
+    let downloads = manifests.clone().map(|manifest| {
+        let size = manifest.size();
+        RunNeed::Download { manifest, size }
     });
-    loop {
-        if let EngineEvent::ModelUpdated { status } = film.studio.next_engine_event()
-            && status.manifest.endpoint == endpoint
-            && status.state == ModelState::Downloaded
-        {
-            break;
+    assert_eq!(needs, downloads);
+    film.studio.watch_engine();
+    for WeightManifest { endpoint, .. } in manifests {
+        film.send(Command::DownloadModel {
+            endpoint: endpoint.clone(),
+            accept_licences: false,
+        });
+        loop {
+            if let EngineEvent::ModelUpdated { status } = film.studio.next_engine_event()
+                && status.manifest.endpoint == endpoint
+                && status.state == ModelState::Downloaded
+            {
+                break;
+            }
         }
     }
     let asked = vendor.requests().len();
@@ -852,7 +942,11 @@ fn offline(film: &mut Film<'_>, vendor: &Loopback) {
     let events = finish(film);
 
     let take = yielded(&events);
-    assert_eq!(outcomes(&events)[&depth], NodeOutcome::Executed);
+    for node in [still, depth] {
+        assert_eq!(outcomes(&events)[&node], NodeOutcome::Executed);
+    }
+    let ran_on: BTreeSet<_> = jobs(film).into_iter().map(|job| job.ran_on).collect();
+    assert_eq!(ran_on, [fixtures::Z_IMAGE, fixtures::DEPTH].map(id).into());
     let previewed = |event: &Event| matches!(event, Event::Preview { node, .. } if *node == still);
     assert!(events.iter().any(previewed), "{events:#?}");
     let kept = takes(film);

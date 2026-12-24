@@ -44,10 +44,11 @@ impl m3_scenario::Stage for Here {
         self.root().bundles().to_owned()
     }
 
-    fn restart(&mut self) {
+    fn restart(&mut self, z_image: bool) {
         let configure = |config: &mut AppConfig| {
             config.providers.loopback_port = Some(self.vendor);
             config.providers.test_provider.metered = true;
+            config.providers.test_z_image = z_image;
         };
         let root = self.root.take().expect("an engine runs");
         self.root = Some(root.restart_with(configure));
@@ -79,7 +80,7 @@ impl m3_scenario::Stage for Apart {
         self.engine().bundles()
     }
 
-    fn restart(&mut self) {
+    fn restart(&mut self, z_image: bool) {
         let dir = self.engine.take().expect("an engine runs").stop();
         let log = dir.path().join(LOG);
         let log = File::options().create(true).append(true).open(log);
@@ -87,6 +88,7 @@ impl m3_scenario::Stage for Apart {
             process
                 .args(["--test-loopback-port", &self.vendor])
                 .args(["--test-provider-metered", "--allow-model-downloads"])
+                .args(z_image.then_some("--test-z-image"))
                 .stderr(log.expect("a file for the log"));
         }));
     }
