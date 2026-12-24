@@ -21,6 +21,7 @@ mod storyboard;
 mod timecode;
 mod timeline;
 mod viewport;
+mod weights;
 mod workspace;
 
 pub use client::{Answer, Client, Incoming, Ticket};

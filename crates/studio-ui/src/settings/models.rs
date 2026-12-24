@@ -15,17 +15,18 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use egui::{CollapsingHeader, Id, ProgressBar, Response, RichText, Ui};
+use egui::{Id, ProgressBar, Response, RichText, Ui};
 use studio_core::api::{Command, EngineEvent, Reply};
 use studio_core::{
-    EndpointId, Error, Licence, ModelId, ModelState, ModelStatus, OutputRights, WeightFailure,
-    WeightManifest, size_in_words as size,
+    EndpointId, Error, ModelId, ModelState, ModelStatus, WeightFailure, WeightManifest,
+    size_in_words as size,
 };
 
 use super::Send;
 use super::parts::{Asked, ended, named, told, waiting};
 use crate::client::Ticket;
 use crate::node_graph::ERROR;
+use crate::weights::{allowed, files, hosts, licences, terms};
 
 /// How old the list may get while the page is on screen.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -424,13 +425,7 @@ impl Row {
             hosts(&self.status.manifest),
         ));
         if self.question != Some(Question::Licence) {
-            for (licence, rights) in licences(&self.status.manifest) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Licence:");
-                    ui.hyperlink_to(&licence.name, &licence.url);
-                    ui.label(allowed(rights));
-                });
-            }
+            terms(ui, &self.status.manifest);
         }
         files(ui, &self.status.manifest);
         self.standing(ui);
@@ -742,65 +737,6 @@ fn progress(ui: &mut Ui, what: &str, done: u64, total: u64, speed: &str) {
     ui.add(ProgressBar::new(part as f32).desired_height(6.0));
 }
 
-/// What the licence of a Model says of what it makes.
-fn allowed(rights: OutputRights) -> &'static str {
-    match rights {
-        OutputRights::Commercial => "What it makes may be used for anything, paid work included.",
-        OutputRights::NonCommercial => {
-            "What it makes may not be used for anything that earns money."
-        }
-    }
-}
-
-/// The licences of the files, with what each allows, each once.
-fn licences(manifest: &WeightManifest) -> Vec<(&Licence, OutputRights)> {
-    let mut all = Vec::new();
-    for file in &manifest.files {
-        let licence = (&file.licence, file.output_rights);
-        if !all.contains(&licence) {
-            all.push(licence);
-        }
-    }
-    all
-}
-
-/// The hosts the files come from, each once.
-fn hosts(manifest: &WeightManifest) -> String {
-    let mut all: Vec<&str> = Vec::new();
-    for file in &manifest.files {
-        let rest = file.source.split_once("://").map_or("", |(_, rest)| rest);
-        let host = rest.split('/').next().unwrap_or_default();
-        if !all.contains(&host) {
-            all.push(host);
-        }
-    }
-    all.join(" and ")
-}
-
-/// Every file, for whoever wants to know.
-fn files(ui: &mut Ui, manifest: &WeightManifest) {
-    let shown = CollapsingHeader::new("Files").show(ui, |ui| {
-        for file in &manifest.files {
-            ui.label(format!(
-                "{}, {}, {}",
-                file.name,
-                size(file.size),
-                file.format
-            ));
-            ui.weak(format!("From {}", file.source));
-            ui.weak(format!("SHA-256 {}", file.sha256));
-            if let Some(from) = &file.converted_from {
-                ui.weak(format!(
-                    "Converted by us from {}, SHA-256 {}",
-                    from.source, from.sha256
-                ));
-            }
-        }
-    });
-    let name = format!("Files of {}", manifest.endpoint);
-    shown.header_response.accessible_name(name);
-}
-
 /// How fast a download has been these last seconds.
 #[derive(Default)]
 struct Speed {
@@ -916,7 +852,7 @@ impl Focus {
 
 #[cfg(test)]
 mod tests {
-    use studio_core::{WeightFile, WeightFormat, WeightHash};
+    use studio_core::{Licence, OutputRights, WeightFile, WeightFormat, WeightHash};
 
     use super::*;
 
