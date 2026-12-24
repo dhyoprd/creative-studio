@@ -297,8 +297,9 @@ fn z_image_turbo_q4_k() -> WeightManifest {
 /// parts, and what computing takes beside them for a picture of 1280 × 720.
 ///
 /// On a Mac that was measured with candle 0.11.1 on an M4, as what Metal had
-/// allocated at most, with a network of the real sizes, fewer blocks and made
-/// up numbers. How many blocks there are made no difference.
+/// allocated at most, with a network of the real sizes and made up numbers.
+/// With all 30 blocks Q8_0 had 6.59 GB of weights and took 1.74 GB for a step
+/// and a preview. The table is with two, which took no less.
 ///
 /// |                                | bf16    | quantized |
 /// | ------------------------------ | ------- | --------- |
