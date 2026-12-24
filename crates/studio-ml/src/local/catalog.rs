@@ -84,8 +84,8 @@ fn depth(manifest: WeightManifest, network: Shape) -> Build {
             inputs: vec![MediaKind::Image, MediaKind::Video],
             ..Limits::default()
         },
-        // Nobody has rated depth Models against each other yet, and with one
-        // of them nothing depends on it.
+        // No board rates depth Models. Those on fal are rated against this,
+        // by what their papers say of both.
         quality: 0.5,
         // Measured on an M-series Mac: one image, loading included. A video
         // takes about as long for each Frame, which this can't say.

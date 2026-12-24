@@ -1,0 +1,535 @@
+{
+  "source": {
+    "kind": "documentation",
+    "pages": [
+      "https://fal.ai/docs/documentation/model-apis/inference/queue",
+      "https://fal.ai/docs/api-reference/inference-api/queue/submit-path",
+      "https://fal.ai/docs/api-reference/inference-api/queue/result",
+      "https://fal.ai/docs/api-reference/inference-api/queue/cancel",
+      "https://fal.ai/models/fal-ai/depth-anything-video/api",
+      "https://fal.ai/docs/documentation/model-apis/errors",
+      "https://fal.ai/docs/documentation/model-apis/request-errors"
+    ],
+    "read_on": "2026-12-24"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "model": "VDA-Small",
+            "colormap": "grayscale",
+            "resolution": "auto",
+            "max_frames": 2400,
+            "side_by_side": false,
+            "include_raw_depths": false,
+            "video_url": "https://v3b.fal.media/files/b/scrubbed0021/scrubbed0022.webm"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000011"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000011",
+            "response_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000011",
+            "status_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000011/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000011/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000011/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "COMPLETED",
+            "request_id": "00000000-0000-4000-8000-000000000011",
+            "response_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000011",
+            "status_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000011/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000011/cancel",
+            "logs": null,
+            "metrics": {
+              "inference_time": 21.4
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000011",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000011"
+        },
+        "body": {
+          "json": {
+            "video": {
+              "url": "https://v3b.fal.media/files/b/scrubbed0041/scrubbed0042.mp4",
+              "content_type": "video/mp4",
+              "file_name": "scrubbed0042.mp4",
+              "file_size": 2216
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://v3b.fal.media/files/b/scrubbed0041/scrubbed0042.mp4"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "video/mp4"
+        },
+        "body": {
+          "bytes": "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAQFbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+kAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAA1R0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+kAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAEAAAAAwAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPpAAAH0gABAAAAAALMbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAB1MAAAdU5VxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAACd21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAjdzdGJsAAAAv3N0c2QAAAAAAAAAAQAAAK9hdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAEAAMABIAAAASAAAAAAAAAABDExhdmMgbGlieDI2NAAAAAAAAAAAAAAAAAAAAAAAAAAAGP//AAAANWF2Y0MBZAAK/+EAF2dkAAqscgREewEQAAA+kAAOpgDxIlhGAQAHaOhDgjLIsP34+AAAAAAQcGFzcAAAAAEAAAABAAAAFGJ0cnQAAAAAAAAjjgAAAAAAAAAYc3R0cwAAAAAAAAABAAAAHgAAA+kAAAAUc3RzcwAAAAAAAAABAAAAAQAAAIhjdHRzAAAAAAAAAA8AAAABAAAH0gAAAAEAACcaAAAAAQAAD6QAAAADAAAAAAAAAAQAAAPpAAAAAQAAJxoAAAABAAAPpAAAAAMAAAAAAAAABAAAA+kAAAABAAAnGgAAAAEAAA+kAAAAAwAAAAAAAAAEAAAD6QAAAAEAAAu7AAAAAQAAA+kAAAAcc3RzYwAAAAAAAAABAAAAAQAAAB4AAAABAAAAjHN0c3oAAAAAAAAAAAAAAB4AAALgAAAADwAAAAwAAAAMAAAADAAAAAwAAAAMAAAADAAAAAwAAAAMAAAAGAAAAAwAAAANAAAADQAAAA0AAAANAAAADQAAAA0AAAANAAAAGAAAAAwAAAANAAAADQAAAA0AAAANAAAADQAAAA0AAAANAAAAGQAAAA0AAAAUc3RjbwAAAAAAAAABAAAENQAAAD11ZHRhAAAANW1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAACGlsc3QAAAAIZnJlZQAABHttZGF0AAACsAYF//+s3EXpvebZSLeWLNgg2SPu73gyNjQgLSBjb3JlIDE2NSByMzIyMiBiMzU2MDVhIC0gSC4yNjQvTVBFRy00IEFWQyBjb2RlYyAtIENvcHlsZWZ0IDIwMDMtMjAyNSAtIGh0dHA6Ly93d3cudmlkZW9sYW4ub3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTEgcmVmPTE2IGRlYmxvY2s9MTowOjAgYW5hbHlzZT0weDM6MHgxMzMgbWU9dW1oIHN1Ym1lPTEwIHBzeT0xIHBzeV9yZD0xLjAwOjAuMDAgbWl4ZWRfcmVmPTEgbWVfcmFuZ2U9MjQgY2hyb21hX21lPTEgdHJlbGxpcz0yIDh4OGRjdD0xIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PS0yIHRocmVhZHM9MSBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTggYl9weXJhbWlkPTIgYl9hZGFwdD0yIGJfYmlhcz0wIGRpcmVjdD0zIHdlaWdodGI9MSBvcGVuX2dvcD0wIHdlaWdodHA9MiBrZXlpbnQ9MjUwIGtleWludF9taW49MjUgc2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjX2xvb2thaGVhZD02MCByYz1jcmYgbWJ0cmVlPTEgY3JmPTE4LjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MToxLjAwAIAAAAAoZYiBAC/ynO/xv2wKVDzbLAzSAj1e001qyfjOT1FDWQ/PN1BzGlMi1wAAAAtBmgkt0DYr//M/sAAAAAhBnhCHE384IQAAAAgBnhgmiM9JwAAAAAgBnhhGiM9JwQAAAAgBnhhmiM9JwQAAAAgBnhitSM9JwQAAAAgBnhjNSM9JwQAAAAgBnhjtSM9JwAAAAAgBnhkNSM9JwAAAABRBmhpJdQIECAtE6BsoGgBJ/+R1oQAAAAhBniGlxN84IAAAAAkBnilFojP/ScAAAAAJAZ4pZaIz/0nBAAAACQGeKYWiM/9JwQAAAAkBninMkjP/ScEAAAAJAZ4p7JIz/0nAAAAACQGeKgySM/9JwAAAAAkBnioskjP/ScEAAAAUQZorafUCBAgLa0ToGygaAARXAVsAAAAIQZ4yxLE3OCAAAAAJAZ46ZKiM/0nBAAAACQGeOoSojP9JwAAAAAkBnjqkqIz/ScEAAAAJAZ467NIz/0nBAAAACQGeOwzSM/9JwAAAAAkBnjss0jP/ScEAAAAJAZ47TNIz/0nAAAAAFUGaO6idQIECAtra0ToYoUAAEZ8CNwAAAAkBnkOE8jP/ScE="
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "model": "VDA-Small",
+            "colormap": "grayscale",
+            "resolution": "auto",
+            "max_frames": 2400,
+            "side_by_side": false,
+            "include_raw_depths": false,
+            "video_url": "https://v3b.fal.media/files/b/scrubbed0023/scrubbed0024.webm"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000012"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000012",
+            "response_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000012",
+            "status_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000012/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000012/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "PUT",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000012/cancel",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "OK"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000012/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "COMPLETED",
+            "request_id": "00000000-0000-4000-8000-000000000012",
+            "response_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000012",
+            "status_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000012/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000012/cancel",
+            "logs": null,
+            "metrics": {
+              "inference_time": 21.4
+            },
+            "error": "The request was cancelled by the client.",
+            "error_type": "client_cancelled"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000012",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 499,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000012"
+        },
+        "body": {
+          "json": {
+            "detail": "The request was cancelled by the client.",
+            "error_type": "client_cancelled"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "model": "VDA-Small",
+            "colormap": "grayscale",
+            "resolution": "auto",
+            "max_frames": 2400,
+            "side_by_side": false,
+            "include_raw_depths": false,
+            "video_url": "https://v3b.fal.media/files/b/scrubbed0025/scrubbed0026.webm"
+          }
+        }
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "request_id": null,
+            "error": "The queue has fal_max_queue_length requests or more."
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "model": "VDA-Small",
+            "colormap": "grayscale",
+            "resolution": "auto",
+            "max_frames": 2400,
+            "side_by_side": false,
+            "include_raw_depths": false,
+            "video_url": "https://v3b.fal.media/files/b/scrubbed0027/scrubbed0028.webm"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000014"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000014",
+            "response_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000014",
+            "status_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000014/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000014/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000014/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "COMPLETED",
+            "request_id": "00000000-0000-4000-8000-000000000014",
+            "response_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000014",
+            "status_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000014/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000014/cancel",
+            "logs": null,
+            "metrics": {
+              "inference_time": 21.4
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000014",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 422,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000014"
+        },
+        "body": {
+          "json": {
+            "detail": [
+              {
+                "loc": [
+                  "body",
+                  "video_url"
+                ],
+                "msg": "The content could not be processed because it contained material flagged by a content checker.",
+                "type": "content_policy_violation",
+                "url": "https://docs.fal.ai/errors#content_policy_violation"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "model": "VDA-Small",
+            "colormap": "grayscale",
+            "resolution": "auto",
+            "max_frames": 2400,
+            "side_by_side": false,
+            "include_raw_depths": false,
+            "video_url": "https://v3b.fal.media/files/b/scrubbed0029/scrubbed0030.webm"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000015"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000015",
+            "response_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000015",
+            "status_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000015/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000015/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000015/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "COMPLETED",
+            "request_id": "00000000-0000-4000-8000-000000000015",
+            "response_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000015",
+            "status_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000015/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000015/cancel",
+            "logs": null,
+            "metrics": {
+              "inference_time": 21.4
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000015",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 422,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000015"
+        },
+        "body": {
+          "json": {
+            "detail": [
+              {
+                "loc": [
+                  "body"
+                ],
+                "msg": "The model did not generate the expected output for this prompt.",
+                "type": "no_media_generated",
+                "url": "https://docs.fal.ai/errors#no_media_generated"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "model": "VDA-Small",
+            "colormap": "grayscale",
+            "resolution": "auto",
+            "max_frames": 2400,
+            "side_by_side": false,
+            "include_raw_depths": false,
+            "video_url": "https://v3b.fal.media/files/b/scrubbed0031/scrubbed0032.webm"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000016"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000016",
+            "response_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000016",
+            "status_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000016/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000016/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000016/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "COMPLETED",
+            "request_id": "00000000-0000-4000-8000-000000000016",
+            "response_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000016",
+            "status_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000016/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000016/cancel",
+            "logs": null,
+            "metrics": {
+              "inference_time": 21.4
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/depth-anything-video/requests/00000000-0000-4000-8000-000000000016",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000016"
+        },
+        "body": {
+          "json": {
+            "detail": "The request does not exist."
+          }
+        }
+      }
+    }
+  ]
+}

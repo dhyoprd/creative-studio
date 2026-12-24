@@ -19,6 +19,8 @@ use serde_json::Value;
 use studio_core::{CancelOutcome, FailureKind, JobFailure, JobHandle, JobId, ProviderError};
 
 use super::client::Client;
+use super::depth::Source;
+use super::models::{Takes, model};
 use super::unix_now;
 use crate::http::{Answer, HttpError, Refusal};
 
@@ -45,6 +47,8 @@ pub(super) struct Queued {
     pub model: String,
     /// When it was submitted, in seconds since 1970, if the handle says so.
     pub submitted_at: Option<u64>,
+    /// The video it makes the depth map of, if it does.
+    pub source: Option<Source>,
     /// Its owner and app, without the rest of its path.
     app: String,
     id: String,
@@ -60,6 +64,9 @@ struct State {
     /// earliest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     submitted_at: Option<u64>,
+    /// For a depth map, what it is the map of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<Source>,
 }
 
 /// How a request stands.
@@ -103,8 +110,20 @@ impl Queued {
     pub fn of(handle: &JobHandle) -> Option<Queued> {
         let state: State = handle.state()?;
         let queued = Queued::new(&state.model, &handle.id.0)?;
+        let most = match model(&state.model).map(|model| &model.takes) {
+            Some(Takes::VideoToMap { frames, .. }) => Some(*frames),
+            _ => None,
+        };
+        let is_sound = match (&state.source, most) {
+            (Some(source), Some(most)) => source.is_sound(most),
+            (source, most) => source.is_none() && most.is_none(),
+        };
+        if !is_sound {
+            return None;
+        }
         Some(Queued {
             submitted_at: state.submitted_at,
+            source: state.source,
             ..queued
         })
     }
@@ -123,6 +142,7 @@ impl Queued {
         Some(Queued {
             model: model.to_owned(),
             submitted_at: None,
+            source: None,
             app: format!("{owner}/{app}"),
             id: id.to_owned(),
         })
@@ -142,8 +162,14 @@ impl Queued {
 }
 
 impl Queue<'_> {
-    /// Submits a request for `model` to make something of `input`, once.
-    pub async fn submit(&self, model: &str, input: &Value) -> Result<JobHandle, ProviderError> {
+    /// Submits a request for `model` to make something of `input`, once. Its
+    /// handle keeps `source`, the video it is to make the depth map of.
+    pub async fn submit(
+        &self,
+        model: &str,
+        input: &Value,
+        source: Option<Source>,
+    ) -> Result<JobHandle, ProviderError> {
         #[derive(Deserialize)]
         struct Submitted {
             request_id: String,
@@ -164,6 +190,7 @@ impl Queue<'_> {
                 let state = State {
                     model: model.to_owned(),
                     submitted_at,
+                    source,
                 };
                 JobHandle::new(JobId(request_id), state)
             })

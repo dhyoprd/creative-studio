@@ -10,18 +10,18 @@ use studio_core::{
     UsageTerms, Usd,
 };
 
-use super::storage::MEDIA_TERMS;
+use super::storage::{MEDIA_TERMS, VIDEO_TERMS};
 use crate::FAL;
 
 /// One Model on fal.
 pub(super) struct Model {
     /// Its Endpoint. The id is fal's own, which is also where to submit.
     pub endpoint: fn() -> EndpointDescriptor,
-    /// The input that asks for `request`, but for its picture, or why the
-    /// Model can't take it.
+    /// The input that asks for `request`, but for its media, or why the Model
+    /// can't take it.
     pub input: fn(&JobRequest) -> Result<Value, ProviderError>,
-    /// The picture it works from, if it does.
-    pub picture: Option<Picture>,
+    /// What it works from.
+    pub takes: Takes,
     /// Whether the units fal says it billed are certainly those of the
     /// Endpoint's price, at one price for all of them. If not, what a Job
     /// cost isn't reported, and it counts as what it was estimated to cost.
@@ -53,19 +53,30 @@ const fn listed(nanos: u64, unit: &'static str) -> Listed {
     }
 }
 
-/// How a Model takes a picture.
-pub(super) struct Picture {
-    /// The field of its input that takes the link to it.
-    pub field: &'static str,
-    /// The largest one, in bytes, if fal says.
-    pub largest: Option<u64>,
+/// What a Model works from, and how it takes it.
+pub(super) enum Takes {
+    /// What its input says, and no media.
+    Words,
+    Picture {
+        /// The field of its input that takes the link to it.
+        field: &'static str,
+        /// The largest one, in bytes, if fal says.
+        largest: Option<u64>,
+    },
+    /// A video to make the depth map of, as [`super::depth`] does.
+    VideoToMap {
+        /// The field of its input that takes the link to it.
+        field: &'static str,
+        /// The most Frames it maps.
+        frames: u64,
+    },
 }
 
 pub(super) const MODELS: &[Model] = &[
     Model {
         endpoint: z_image_turbo,
         input: z_image_turbo_input,
-        picture: None,
+        takes: Takes::Words,
         // <https://fal.ai/pricing.md>: "$0.005 per megapixels".
         bills_by_price: true,
         listed: listed(5_000_000, "megapixels"),
@@ -73,7 +84,7 @@ pub(super) const MODELS: &[Model] = &[
     Model {
         endpoint: seedream,
         input: seedream_input,
-        picture: None,
+        takes: Takes::Words,
         // One picture is one unit.
         bills_by_price: true,
         listed: listed(40_000_000, "images"),
@@ -81,44 +92,55 @@ pub(super) const MODELS: &[Model] = &[
     Model {
         endpoint: veo_lite_from_text,
         input: veo_lite_input,
-        picture: None,
+        takes: Takes::Words,
         bills_by_price: false,
         listed: listed(50_000_000, "seconds"),
     },
     Model {
         endpoint: veo_lite_from_image,
         input: veo_lite_input,
-        picture: Some(Picture {
+        takes: Takes::Picture {
             field: "image_url",
             // "Input images up to 8MB in size", at the strictest.
             largest: Some(8_000_000),
-        }),
+        },
         bills_by_price: false,
         listed: listed(50_000_000, "seconds"),
     },
     Model {
         endpoint: grok_lite,
         input: grok_lite_input,
-        picture: None,
+        takes: Takes::Words,
         bills_by_price: false,
         listed: listed(10_000_000, "units"),
     },
     Model {
         endpoint: wan_from_text,
         input: wan_input,
-        picture: None,
+        takes: Takes::Words,
         bills_by_price: false,
         listed: listed(50_000_000, "seconds"),
     },
     Model {
         endpoint: wan_from_image,
         input: wan_input,
-        picture: Some(Picture {
+        takes: Takes::Picture {
             field: "start_image_url",
             largest: None,
-        }),
+        },
         bills_by_price: false,
         listed: listed(50_000_000, "seconds"),
+    },
+    Model {
+        endpoint: video_depth,
+        input: video_depth_input,
+        takes: Takes::VideoToMap {
+            field: "video_url",
+            frames: VIDEO_DEPTH_FRAMES,
+        },
+        // Nobody says what fal makes of a part of a second.
+        bills_by_price: false,
+        listed: listed(40_000_000, "seconds"),
     },
 ];
 
@@ -526,6 +548,71 @@ fn wan_input(request: &JobRequest) -> Result<Value, ProviderError> {
     }))
 }
 
+/// Video Depth Anything Small, which maps the depth of a video.
+///
+/// - Price: <https://fal.ai/models/fal-ai/depth-anything-video> says "Your
+///   request will cost $0.04 per second of video", and not how a part of a
+///   second is billed, so it counts as a whole one.
+/// - Limits: "Max frames to process (max 2400)", on the page's `/llms.txt`.
+///   It cuts off what is over that without a word. A video larger than 1080p
+///   is mapped at that size, and the map enlarged.
+/// - Use: the page says "commercial".
+/// - Rights: fal runs the Large Model unless told otherwise. That one and
+///   Base are CC-BY-NC-4.0, and only Small is Apache-2.0,
+///   <https://github.com/DepthAnything/Video-Depth-Anything>.
+/// - Nobody says that the same video always gives the same map.
+fn video_depth() -> EndpointDescriptor {
+    EndpointDescriptor {
+        // No board rates depth Models. Its paper has it err and flicker less
+        // over videos than Depth Anything V2 Large, let alone the Small that
+        // runs on this machine (temporal error 0.703 and 1.140, table 1 of
+        // <https://arxiv.org/abs/2501.12375>). So it is better than that one,
+        // and by how much is a guess.
+        quality: 0.6,
+        // Four seconds.
+        est_cost_usd: 0.16,
+        price: Some(Price::new(
+            Usd::from_nanos(40_000_000),
+            PriceUnit::StartedSecond,
+            CHECKED,
+        )),
+        limits: Limits {
+            inputs: vec![MediaKind::Video],
+            source_frames: Some(VIDEO_DEPTH_FRAMES),
+            ..Limits::default()
+        },
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Commercial),
+        media_terms: Some(VIDEO_TERMS.to_owned()),
+        ..EndpointDescriptor::new(
+            "fal-ai/depth-anything-video",
+            FAL,
+            "video-depth-anything-small",
+            "2026-12-24",
+            &[Capability::DepthEstimation],
+        )
+    }
+}
+
+const VIDEO_DEPTH_FRAMES: u64 = 2400;
+
+/// <https://fal.ai/models/fal-ai/depth-anything-video/api>. A grey map is
+/// brighter where it is nearer: fal doesn't say so of this Model, but its
+/// example is, and so is what the publisher's own code writes.
+fn video_depth_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let JobRequest::DepthEstimation { .. } = request else {
+        return Err(not_offered(request));
+    };
+    Ok(json!({
+        "model": "VDA-Small",
+        "colormap": "grayscale",
+        "resolution": "auto",
+        "max_frames": VIDEO_DEPTH_FRAMES,
+        "side_by_side": false,
+        "include_raw_depths": false,
+    }))
+}
+
 /// What the unit costs at `short_side`, in billionths of a dollar.
 fn at(short_side: u32, nanos: u64) -> ResolutionPrice {
     ResolutionPrice {
@@ -672,10 +759,14 @@ mod tests {
             assert!(endpoint.output_rights.is_some(), "{id}");
             assert!(endpoint.usage_terms.is_some(), "{id}");
             assert!(!endpoint.local, "{id}");
-            let pictured = endpoint.offers(Capability::ImageToVideo);
-            assert_eq!(model.picture.is_some(), pictured, "{id}");
-            assert_eq!(endpoint.media_terms.is_some(), pictured, "{id}");
-            assert_eq!(endpoint.limits.inputs.is_empty(), !pictured, "{id}");
+            let (inputs, frames) = match model.takes {
+                Takes::Words => (vec![], None),
+                Takes::Picture { .. } => (vec![MediaKind::Image], None),
+                Takes::VideoToMap { frames, .. } => (vec![MediaKind::Video], Some(frames)),
+            };
+            assert_eq!(endpoint.media_terms.is_some(), !inputs.is_empty(), "{id}");
+            assert_eq!(endpoint.limits.inputs, inputs, "{id}");
+            assert_eq!(endpoint.limits.source_frames, frames, "{id}");
             // One price for all units, or what they came to isn't known.
             let price = endpoint.price.unwrap();
             assert!(
@@ -698,6 +789,7 @@ mod tests {
             let made = studio_core::Extent {
                 frame_size: Format::new(1080, 1920).ok(),
                 duration: Some(Rational::whole(4)),
+                ..Default::default()
             };
             let offering = endpoints.iter().filter(|e| e.offers(capability));
             let price = |e: &EndpointDescriptor| {
@@ -827,6 +919,35 @@ mod tests {
         assert_eq!(cost(wan_from_text(), 5, 720), cents(50));
         assert_eq!(cost(wan_from_image(), 2, 480), cents(10));
         assert_eq!(cost(wan_from_text(), 30, 1080), cents(600));
+    }
+
+    /// The Large Model, fal's default, has other rights.
+    #[test]
+    fn a_map_is_asked_of_the_small_model_in_greys_and_priced_by_started_seconds() {
+        let request = JobRequest::DepthEstimation {
+            media: MediaRef {
+                blob: BlobHash::of(b"a video"),
+                spec: MediaSpec::Image(ImageSpec {
+                    width: 1280,
+                    height: 720,
+                    codec: "png".to_owned(),
+                }),
+            },
+        };
+
+        let input = video_depth_input(&request).unwrap();
+        assert_eq!(input["model"], "VDA-Small");
+        assert_eq!(input["colormap"], "grayscale");
+        assert!(video_depth_input(&still(1280, 720)).is_err());
+
+        let of = |num, den| studio_core::Extent {
+            duration: Some(Rational::new(num, den).unwrap()),
+            ..Default::default()
+        };
+        let price = video_depth().price.unwrap();
+        // fal's own example has 145 Frames at 24 a second.
+        assert_eq!(price.estimate(&of(145, 24), None).usd, Usd::from_cents(28));
+        assert_eq!(price.estimate(&of(6, 1), None).usd, Usd::from_cents(24));
     }
 
     #[test]

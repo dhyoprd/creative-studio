@@ -13,6 +13,7 @@ use common::elevenlabs::{self, elevenlabs, sound, sound_of};
 use common::fal::{self, animation, fal, still, video};
 use common::jobs::{Workspace, decode, failure, finish, media, outputs, run, submit_and_finish};
 use common::local::{Local, depth_fixture};
+use common::secrecy::KEY;
 use studio_core::{
     BlobHash, CancelOutcome, EditRate, EndpointDescriptor, EndpointId, FailureKind, Format,
     JobHandle, JobId, JobPhase, JobRequest, JobStatus, MediaReader, MediaSpec, PixelFormat,
@@ -152,7 +153,7 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
             assert!(duration.is_none_or(|asked| made.unwrap() >= asked));
             return;
         }
-        JobRequest::DepthEstimation { .. } => panic!("no vendor makes depth maps yet"),
+        JobRequest::DepthEstimation { media } => return is_the_map_of(&media.spec, made),
     };
     let (width, height) = made.size().expect("a picture");
     let asked = f64::from(frame_size.width()) / f64::from(frame_size.height());
@@ -691,6 +692,35 @@ fn fal_animating() -> Subject {
     subject
 }
 
+/// fal by its Endpoint for the depth maps of videos. Its Jobs differ in
+/// nothing but the video.
+fn fal_mapping() -> Subject {
+    let mapping = fal::mapping();
+    let provider = fal::fal_from(&mapping.config, Some(KEY));
+    let depth = |at: usize| fal::depth_of(&mapping.videos[at]);
+    let kinds = [
+        Some(FailureKind::Overloaded),
+        Some(FailureKind::RefusedContent),
+        None,
+        Some(FailureKind::Expired),
+    ];
+    let failing = kinds.into_iter().enumerate();
+    let failing = failing.map(|(at, kind)| (depth(at + 3), kind)).collect();
+    let (request, others, cancelled) = (depth(0), vec![depth(1)], depth(2));
+    Subject {
+        fresh: fal::fal_from(&mapping.config, Some(KEY)),
+        endpoint: common::local::endpoint(&*provider, fal::DEPTH_ENDPOINT),
+        provider,
+        request,
+        cancelled,
+        others,
+        files: mapping.videos,
+        failing,
+        kept: Some(mapping.dir),
+        hosts: Some(mapping.hosts),
+    }
+}
+
 /// ElevenLabs by its Endpoint for sound effects, which answers a request with
 /// the sound itself.
 fn elevenlabs_sounds() -> Subject {
@@ -794,4 +824,6 @@ contract_suite!(fal_making_stills, fal_stills());
 contract_suite!(fal_making_videos, fal_filming());
 contract_suite!(fal_animating_a_picture, fal_animating());
 input_suite!(fal_given_a_picture, fal_animating());
+contract_suite!(fal_mapping_a_video, fal_mapping());
+input_suite!(fal_given_a_video, fal_mapping());
 contract_suite!(elevenlabs_making_sounds, elevenlabs_sounds());
