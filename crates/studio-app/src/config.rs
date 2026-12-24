@@ -85,6 +85,10 @@ const CONSENTS_FILE: &str = "consents.json";
 /// once.
 const JOB_LIMITS_FILE: &str = "job-limits.json";
 
+/// The name of the file in the cache folder that has what fal last said its
+/// Models cost.
+const FAL_TERMS_FILE: &str = "fal-terms.json";
+
 /// What one run of `studio-app` serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
@@ -105,13 +109,15 @@ impl Launch {
     /// Reads `[--headless [--port <n>] [--token-file <path>]
     /// [--keys-file <path>] [--allow-model-downloads]] [--cache-dir <path>]
     /// [--models-dir <path>] [--licenses-file <path>] [--consents-file <path>]
-    /// [--job-limits-file <path>]`, and in a build with the test Provider,
+    /// [--job-limits-file <path>] [--no-price-refresh]`, and in a build with the test Provider,
     /// `[--test-provider-latency-ms <n>] [--test-provider-progress-steps <n>]
     /// [--test-loopback-port <n>] [--test-provider-cloud]
     /// [--test-provider-metered] [--test-provider-other-model]`,
     /// `--test-loopback-port` to send what is for a cloud Provider to this
     /// machine. A headless engine downloads weights for a Job only with
-    /// `--allow-model-downloads`. Without `--headless` it is the
+    /// `--allow-model-downloads`. With `--no-price-refresh`, cloud Providers
+    /// aren't asked what they charge now, and the prices last known are gone
+    /// by. Without `--headless` it is the
     /// desktop workspace, which takes no server flags. The keys file is kept
     /// beside the token file by default.
     pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
@@ -121,6 +127,7 @@ impl Launch {
         let (mut models_dir, mut licences_file) = (None, None);
         let (mut consents_file, mut job_limits_file) = (None, None);
         let mut allow_model_downloads = false;
+        let mut refresh_prices = true;
         let mut providers = ProvidersConfig::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -128,6 +135,7 @@ impl Launch {
             match arg.to_str() {
                 Some("--headless") => headless = true,
                 Some("--allow-model-downloads") => allow_model_downloads = true,
+                Some("--no-price-refresh") => refresh_prices = false,
                 Some(flag @ "--cache-dir") => cache_dir = Some(PathBuf::from(value(flag)?)),
                 Some(flag @ "--consents-file") => {
                     consents_file = Some(PathBuf::from(value(flag)?));
@@ -215,6 +223,7 @@ impl Launch {
         } else {
             (Mode::Desktop, KeyStorage::CredentialStore)
         };
+        let terms_file = cache_dir.join(FAL_TERMS_FILE);
         Ok(Launch {
             app: AppConfig {
                 cache_dir,
@@ -222,7 +231,11 @@ impl Launch {
                 keys,
                 consents_file,
                 job_limits_file,
-                providers,
+                providers: ProvidersConfig {
+                    fal_terms_file: Some(terms_file),
+                    refresh_prices,
+                    ..providers
+                },
             },
             mode,
         })
@@ -369,7 +382,12 @@ mod tests {
         );
         assert_eq!(launch.app.consents_file, PathBuf::from("/tmp/consents"));
         assert_eq!(launch.app.job_limits_file, PathBuf::from("/tmp/limits"));
-        assert_eq!(launch.app.providers, ProvidersConfig::default());
+        let providers = ProvidersConfig {
+            fal_terms_file: Some(PathBuf::from("/tmp/c/fal-terms.json")),
+            refresh_prices: true,
+            ..ProvidersConfig::default()
+        };
+        assert_eq!(launch.app.providers, providers);
     }
 
     #[test]

@@ -26,14 +26,39 @@ pub(super) struct Model {
     /// Endpoint's price, at one price for all of them. If not, what a Job
     /// cost isn't reported, and it counts as what it was estimated to cost.
     pub bills_by_price: bool,
+    /// What fal lists as its base price, by which a later one is read.
+    pub listed: Listed,
+}
+
+impl Model {
+    /// fal's own name for it.
+    pub fn id(&self) -> String {
+        (self.endpoint)().id.0
+    }
+}
+
+/// The "base price per billing unit" of a Model, which its own page has in its
+/// data and `v1/models/pricing` answers with. It needn't be a price that a Job
+/// here is billed: Veo's is the one with sound.
+pub(super) struct Listed {
+    pub amount: Usd,
+    /// In fal's words.
+    pub unit: &'static str,
+}
+
+const fn listed(nanos: u64, unit: &'static str) -> Listed {
+    Listed {
+        amount: Usd::from_nanos(nanos),
+        unit,
+    }
 }
 
 /// How a Model takes a picture.
 pub(super) struct Picture {
     /// The field of its input that takes the link to it.
     pub field: &'static str,
-    /// The largest one, in bytes.
-    pub largest: u64,
+    /// The largest one, in bytes, if fal says.
+    pub largest: Option<u64>,
 }
 
 pub(super) const MODELS: &[Model] = &[
@@ -43,12 +68,22 @@ pub(super) const MODELS: &[Model] = &[
         picture: None,
         // <https://fal.ai/pricing.md>: "$0.005 per megapixels".
         bills_by_price: true,
+        listed: listed(5_000_000, "megapixels"),
+    },
+    Model {
+        endpoint: seedream,
+        input: seedream_input,
+        picture: None,
+        // One picture is one unit.
+        bills_by_price: true,
+        listed: listed(40_000_000, "images"),
     },
     Model {
         endpoint: veo_lite_from_text,
         input: veo_lite_input,
         picture: None,
         bills_by_price: false,
+        listed: listed(50_000_000, "seconds"),
     },
     Model {
         endpoint: veo_lite_from_image,
@@ -56,15 +91,34 @@ pub(super) const MODELS: &[Model] = &[
         picture: Some(Picture {
             field: "image_url",
             // "Input images up to 8MB in size", at the strictest.
-            largest: 8_000_000,
+            largest: Some(8_000_000),
         }),
         bills_by_price: false,
+        listed: listed(50_000_000, "seconds"),
     },
     Model {
         endpoint: grok_lite,
         input: grok_lite_input,
         picture: None,
         bills_by_price: false,
+        listed: listed(10_000_000, "units"),
+    },
+    Model {
+        endpoint: wan_from_text,
+        input: wan_input,
+        picture: None,
+        bills_by_price: false,
+        listed: listed(50_000_000, "seconds"),
+    },
+    Model {
+        endpoint: wan_from_image,
+        input: wan_input,
+        picture: Some(Picture {
+            field: "start_image_url",
+            largest: None,
+        }),
+        bills_by_price: false,
+        listed: listed(50_000_000, "seconds"),
     },
 ];
 
@@ -73,8 +127,21 @@ pub(super) fn model(id: &str) -> Option<&'static Model> {
     MODELS.iter().find(|model| (model.endpoint)().id.0 == id)
 }
 
+// How good each Model is goes by the boards of Artificial Analysis, where
+// people choose the better of two results without knowing whose they are. An
+// Endpoint's quality is how often its Model is expected to be chosen over one
+// rated 1000, which is `1 / (1 + 10^((1000 - rating) / 400))`. The ratings
+// were read on 2026-12-24, from
+// <https://artificialanalysis.ai/image/leaderboard/text-to-image>,
+// <https://artificialanalysis.ai/video/leaderboard/text-to-video> and
+// <https://artificialanalysis.ai/video/leaderboard/image-to-video>. They are of
+// the Models as their vendors serve them, some with sound.
+//
+// No page of fal's says how long a Model typically takes, so no Endpoint here
+// does.
+
 /// The day the pages of the Models below were read.
-const CHECKED: Date = Date::new(2026, 12, 23).expect("a day in December");
+const CHECKED: Date = Date::new(2026, 12, 24).expect("a day in December");
 
 /// Z-Image Turbo by Tongyi-MAI.
 ///
@@ -87,11 +154,10 @@ const CHECKED: Date = Date::new(2026, 12, 23).expect("a day in December");
 /// - Seed: "The same seed and the same prompt given to the same version of
 ///   the model will output the same image every time",
 ///   <https://fal.ai/models/fal-ai/z-image/turbo/api>.
-///
-/// Nobody has rated it yet, so its quality is 0: by itself, Routing chooses it
-/// over a rated Endpoint only where the cost counts for more.
 fn z_image_turbo() -> EndpointDescriptor {
     EndpointDescriptor {
+        // Rated 935.
+        quality: 0.41,
         // A vertical still of 1080 by 1920.
         est_cost_usd: 0.010_368,
         price: Some(Price::new(
@@ -146,6 +212,93 @@ fn z_image_turbo_input(request: &JobRequest) -> Result<Value, ProviderError> {
     }))
 }
 
+/// Seedream 4.5 by ByteDance.
+///
+/// - Price and use: <https://fal.ai/models/fal-ai/bytedance/seedream/v4.5/text-to-image>
+///   says "$0.04 per image" and "Commercial use permitted under partner
+///   agreement".
+/// - Limits: "Width and height must be between 1920 and 4096, or total number
+///   of pixels must be between 2560*1440 and 4096*4096",
+///   <https://fal.ai/models/fal-ai/bytedance/seedream/v4.5/text-to-image/api>.
+///   Any of these shapes at one of these resolutions meets both. It would take
+///   wider ones up to 32:15, but not at both.
+/// - It takes a seed. Nobody says that the same one gives the same picture.
+fn seedream() -> EndpointDescriptor {
+    let aspect =
+        |&(width, height): &(u32, u32)| Aspect::new(width, height).expect("a shape has two sides");
+    EndpointDescriptor {
+        // Rated 1030.
+        quality: 0.54,
+        est_cost_usd: 0.04,
+        price: Some(Price::new(
+            Usd::from_nanos(40_000_000),
+            PriceUnit::Job,
+            CHECKED,
+        )),
+        limits: Limits {
+            aspects: SEEDREAM_SHAPES.iter().map(aspect).collect(),
+            resolutions: vec![resolution(*SEEDREAM_SIDES.start()), resolution(2160)],
+            ..Limits::default()
+        },
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Commercial),
+        takes_seed: true,
+        ..EndpointDescriptor::new(
+            "fal-ai/bytedance/seedream/v4.5/text-to-image",
+            FAL,
+            "seedream-4.5",
+            "2026-12-24",
+            &[Capability::TextToImage],
+        )
+    }
+}
+
+const SEEDREAM_SHAPES: [(u32, u32); 9] = [
+    (9, 16),
+    (2, 3),
+    (3, 4),
+    (4, 5),
+    (1, 1),
+    (5, 4),
+    (4, 3),
+    (3, 2),
+    (16, 9),
+];
+
+/// How long each side of a picture may be, in pixels.
+const SEEDREAM_SIDES: RangeInclusive<u32> = 1920..=4096;
+
+/// The only number that costs more is that of the pictures.
+fn seedream_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let JobRequest::TextToImage {
+        prompt,
+        frame_size,
+        seed,
+        ..
+    } = request
+    else {
+        return Err(not_offered(request));
+    };
+    let (width, height) = (frame_size.width(), frame_size.height());
+    if ![width, height]
+        .iter()
+        .all(|side| SEEDREAM_SIDES.contains(side))
+    {
+        return Err(ProviderError::Unsupported {
+            reason: format!(
+                "it makes pictures with sides of 1920 to 4096 pixels, not {width}x{height}"
+            ),
+        });
+    }
+    Ok(json!({
+        "prompt": prompt,
+        "image_size": { "width": width, "height": height },
+        "seed": seed,
+        "num_images": 1,
+        "max_images": 1,
+    }))
+}
+
 /// Veo 3.1 Lite by Google, without sound.
 ///
 /// - Price and limits: <https://fal.ai/models/fal-ai/veo3.1/lite> and
@@ -156,10 +309,9 @@ fn z_image_turbo_input(request: &JobRequest) -> Result<Value, ProviderError> {
 ///   aspect ratios". A [`Price`] can't go by the audio, so none is asked for.
 /// - Use: both pages say "commercial".
 /// - It takes a seed. Nobody says that the same one gives the same video.
-///
-/// Unrated, as the stills are.
-fn veo_lite(id: &str, capability: Capability) -> EndpointDescriptor {
+fn veo_lite(id: &str, capability: Capability, quality: f32) -> EndpointDescriptor {
     EndpointDescriptor {
+        quality,
         // Eight seconds, vertical, at 720p.
         est_cost_usd: 0.24,
         price: Some(Price {
@@ -179,13 +331,16 @@ fn veo_lite(id: &str, capability: Capability) -> EndpointDescriptor {
 }
 
 fn veo_lite_from_text() -> EndpointDescriptor {
-    veo_lite("fal-ai/veo3.1/lite", Capability::TextToVideo)
+    // Rated 950.
+    veo_lite("fal-ai/veo3.1/lite", Capability::TextToVideo, 0.43)
 }
 
 fn veo_lite_from_image() -> EndpointDescriptor {
     let mut endpoint = veo_lite(
         "fal-ai/veo3.1/lite/image-to-video",
         Capability::ImageToVideo,
+        // Rated 933.
+        0.40,
     );
     endpoint.limits.inputs = vec![MediaKind::Image];
     endpoint.media_terms = Some(MEDIA_TERMS.to_owned());
@@ -230,10 +385,10 @@ fn veo_lite_input(request: &JobRequest) -> Result<Value, ProviderError> {
 ///   picture. A [`Price`] can't say that, so that one isn't offered.
 /// - Use: the page says "commercial".
 /// - It takes no seed.
-///
-/// Unrated, as the stills are.
 fn grok_lite() -> EndpointDescriptor {
     EndpointDescriptor {
+        // Rated 987.
+        quality: 0.48,
         // Six seconds at 720p.
         est_cost_usd: 0.18,
         price: Some(Price {
@@ -287,6 +442,86 @@ fn grok_lite_input(request: &JobRequest) -> Result<Value, ProviderError> {
         "duration": asked.seconds,
         "resolution": asked.resolution,
         "generate_audio": false,
+    }))
+}
+
+/// Wan 3.0 by Alibaba, without sound.
+///
+/// - Price: <https://fal.ai/models/alibaba/wan-3.0/text-to-video> and
+///   <https://fal.ai/models/alibaba/wan-3.0/image-to-video> say "For every
+///   second of video you generate, you will be charged $0.05 480p, $0.10 720p,
+///   or $0.20 1080p", and that this is "subject to change". Sound costs
+///   nothing more, and a Take has none.
+/// - Limits: the `/api` page of each. It doesn't say how large a picture may
+///   be.
+/// - Use: both pages say "Commercial use".
+/// - It takes a seed. Nobody says that the same one gives the same video.
+fn wan(id: &str, capability: Capability, quality: f32) -> EndpointDescriptor {
+    EndpointDescriptor {
+        quality,
+        // Five seconds at 720p, as in the pages' example.
+        est_cost_usd: 0.50,
+        price: Some(Price {
+            by_resolution: vec![at(480, 50_000_000), at(1080, 200_000_000)],
+            ..Price::new(
+                Usd::from_nanos(100_000_000),
+                PriceUnit::OutputSecond,
+                CHECKED,
+            )
+        }),
+        limits: WAN.limits(),
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Commercial),
+        takes_seed: true,
+        ..EndpointDescriptor::new(id, FAL, "wan-3.0", "2026-12-24", &[capability])
+    }
+}
+
+fn wan_from_text() -> EndpointDescriptor {
+    // Rated 1168.
+    wan(
+        "alibaba/wan-3.0/text-to-video",
+        Capability::TextToVideo,
+        0.72,
+    )
+}
+
+fn wan_from_image() -> EndpointDescriptor {
+    let mut endpoint = wan(
+        "alibaba/wan-3.0/image-to-video",
+        Capability::ImageToVideo,
+        // Rated 1107.
+        0.65,
+    );
+    endpoint.limits.inputs = vec![MediaKind::Image];
+    endpoint.media_terms = Some(MEDIA_TERMS.to_owned());
+    endpoint
+}
+
+const WAN: Videos = Videos {
+    shapes: &[(16, 9), (4, 3), (1, 1), (3, 4), (9, 16)],
+    resolutions: &[480, 720, 1080],
+    seconds: 2..=30,
+    step: 1,
+    longest_prompt: 20_000,
+};
+
+/// It rewrites the prompt unless told not to, which fal says "is likely to
+/// degrade generation quality". So that is left as it is.
+fn wan_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let (JobRequest::TextToVideo { seed, .. } | JobRequest::ImageToVideo { seed, .. }) = request
+    else {
+        return Err(not_offered(request));
+    };
+    let asked = WAN.asked(request)?;
+    Ok(json!({
+        "prompt": asked.prompt,
+        "aspect_ratio": asked.shape,
+        "duration": asked.seconds,
+        "resolution": asked.resolution,
+        "audio": false,
+        // "0-2,147,483,647".
+        "seed": seed % (1 << 31),
     }))
 }
 
@@ -431,6 +666,8 @@ mod tests {
             assert_eq!(endpoint.provider.0, FAL, "{id}");
             assert!(endpoint.price.is_some(), "{id}");
             assert!(endpoint.est_cost_usd > 0.0, "{id}");
+            assert!((0.01..1.0).contains(&endpoint.quality), "{id}");
+            assert!(model.listed.amount > Usd::default(), "{id}");
             assert!(endpoint.output_rights.is_some(), "{id}");
             assert!(endpoint.usage_terms.is_some(), "{id}");
             assert!(!endpoint.local, "{id}");
@@ -444,6 +681,41 @@ mod tests {
                 !model.bills_by_price || price.by_resolution.is_empty(),
                 "{id}"
             );
+        }
+    }
+
+    /// What #121 asks for: a choice of prices for whatever a Shot begins with,
+    /// and nothing that retires within 90 days of 2026-12-24.
+    #[test]
+    fn there_is_a_dear_and_a_cheap_model_for_each_capability_and_none_retires_soon() {
+        let endpoints: Vec<_> = MODELS.iter().map(|model| (model.endpoint)()).collect();
+        for (capability, resolution) in [
+            (Capability::TextToImage, 1920),
+            (Capability::ImageToVideo, 720),
+            (Capability::TextToVideo, 720),
+        ] {
+            let made = studio_core::Extent {
+                frame_size: Format::new(1080, 1920).ok(),
+                duration: Some(Rational::whole(4)),
+            };
+            let offering = endpoints.iter().filter(|e| e.offers(capability));
+            let price = |e: &EndpointDescriptor| {
+                let price = e.price.as_ref().unwrap();
+                price.estimate(&made, Resolution::new(resolution)).usd
+            };
+            let (best, others): (Vec<_>, Vec<_>) = offering.partition(|e| e.quality > 0.5);
+
+            assert_eq!(best.len(), 1, "{capability}");
+            assert!(!others.is_empty(), "{capability}");
+            assert!(
+                others.iter().all(|e| price(e) < price(best[0])),
+                "{capability}"
+            );
+        }
+        let soon = Date::new(2027, 3, 24).unwrap();
+        for endpoint in endpoints {
+            let on = endpoint.retirement.map(|retirement| retirement.on);
+            assert!(on.is_none_or(|on| on > soon), "{}", endpoint.id);
         }
     }
 
@@ -514,6 +786,21 @@ mod tests {
             "generate_audio": false,
         });
         assert_eq!(grok_lite_input(&wide), Ok(grok));
+
+        let mut long = video(Rational::whole(30), (720, 960), 720);
+        if let JobRequest::TextToVideo { seed, .. } = &mut long {
+            *seed = (1 << 31) + 7;
+        }
+        let wan = json!({
+            "prompt": "A lighthouse at dusk",
+            "aspect_ratio": "3:4",
+            "duration": 30,
+            "resolution": "720p",
+            "audio": false,
+            "seed": 7,
+        });
+        assert_eq!(wan_input(&long), Ok(wan.clone()));
+        assert_eq!(wan_input(&animated(long)), Ok(wan));
     }
 
     /// The prices of fal's own examples, and of the dearest video of each.
@@ -536,6 +823,9 @@ mod tests {
         assert_eq!(cost(grok_lite(), 5, 480), cents(10));
         assert_eq!(cost(grok_lite(), 6, 720), cents(18));
         assert_eq!(cost(grok_lite(), 15, 1080), cents(210));
+        assert_eq!(cost(wan_from_text(), 5, 720), cents(50));
+        assert_eq!(cost(wan_from_image(), 2, 480), cents(10));
+        assert_eq!(cost(wan_from_text(), 30, 1080), cents(600));
     }
 
     #[test]
@@ -580,6 +870,37 @@ mod tests {
                 "enable_prompt_expansion": false,
             })
         );
+        let input = seedream_input(&still(1920, 3413)).unwrap();
+        assert_eq!(
+            input,
+            json!({
+                "prompt": "A lighthouse at dusk",
+                "image_size": { "width": 1920, "height": 3413 },
+                "seed": 7,
+                "num_images": 1,
+                "max_images": 1,
+            })
+        );
+    }
+
+    #[test]
+    fn every_still_that_fits_seedreams_limits_is_one_it_makes() {
+        let limits = seedream().limits;
+        for aspect in &limits.aspects {
+            for resolution in &limits.resolutions {
+                let short = resolution.short_side();
+                let (w, h) = (aspect.width(), aspect.height());
+                let long = |a: u32, b: u32| (short * a + b / 2) / b;
+                let size = if w < h {
+                    (short, long(h, w))
+                } else {
+                    (long(w, h), short)
+                };
+                assert!(seedream_input(&still(size.0, size.1)).is_ok(), "{size:?}");
+                assert!(size.0 * size.1 >= 2560 * 1440, "{size:?}");
+            }
+        }
+        assert!(seedream_input(&still(1080, 1920)).is_err());
     }
 
     #[test]
