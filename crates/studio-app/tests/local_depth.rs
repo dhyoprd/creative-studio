@@ -1189,3 +1189,32 @@ fn a_headless_engine_that_was_not_told_it_may_download_rules_the_endpoint_out() 
     let events = bench.run(&[]);
     assert_eq!(bench.outcome(&events), NodeOutcome::Executed);
 }
+
+/// `studio-ml/reference/README.md` says how to run it.
+#[tokio::test]
+#[ignore = "needs the real weights, which are too large for CI"]
+async fn with_its_real_weights_it_makes_the_publishers_map() {
+    let file = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
+    let image = file("DEPTH_IMAGE");
+    let (_, expected) = decode(&file("DEPTH_EXPECTED"), PixelFormat::Rgba8);
+    let local = Local::with_files(DEPTH_ANYTHING_V2_SMALL, &[&file("DEPTH_WEIGHTS")]);
+    let provider = local.provider();
+    let workspace = Workspace::with_inputs(&[&image]);
+    let endpoint = endpoint(&*provider, DEPTH_ANYTHING_V2_SMALL);
+
+    let began = Instant::now();
+    let statuses = run(&*provider, &endpoint, &depth_of(&image), &workspace).await;
+    let took = began.elapsed();
+
+    let [made] = outputs(&statuses).try_into().expect("one map");
+    let made = greys(&decode(&made, PixelFormat::Rgba8).1[0]);
+    let expected = greys(&expected[0]);
+    assert_eq!(made.len(), expected.len());
+    let off = made.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b));
+    let (most, all) = off.fold((0, 0), |(most, all), off| {
+        (most.max(off), all + u64::from(off))
+    });
+    let average = all as f64 / made.len() as f64;
+    println!("off by {average:.4} levels on average, {most} at most, in {took:?}");
+    assert!(most <= 1, "{most}");
+}
