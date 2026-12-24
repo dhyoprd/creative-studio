@@ -454,7 +454,7 @@ fn the_threshold_is_for_all_of_what_the_run_costs() {
         only_on(ENDPOINT, &nothing)
     ));
 
-    assert_eq!(billed, [first.clone()]);
+    assert_eq!(billed, std::slice::from_ref(&first));
     assert_eq!(never_taken, [first.clone(), second.clone()]);
     assert_eq!(reported_free, [first, second]);
 }

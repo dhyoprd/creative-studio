@@ -451,7 +451,6 @@ fn execute(
     run: RunId,
     node: &DagNode,
     attempt: &Attempt,
-    live: Option<Arc<LiveJob>>,
     inputs: &Values,
     supervisor: &dyn Supervisor,
 ) -> Result<Values, ExecError> {
@@ -471,7 +470,6 @@ fn execute(
         run,
         node,
         outputs: &descriptor.outputs,
-        live,
         attempt,
         env,
         supervisor,
@@ -524,15 +522,13 @@ fn execute_somewhere(
         let mut fallbacks = inputs.fallbacks.clone();
         let fell_back = fallback.is_some();
         fallbacks.extend(fallback.map(|fallback| (node.key, fallback)));
-        let attempt = Attempt::new(fallbacks, tries.paid());
-        let live = live.take();
+        let attempt = Attempt::new(fallbacks, tries.paid(), live.take());
         let made = execute(
             node_types,
             env,
             run,
             going,
             &attempt,
-            live,
             &inputs.values,
             supervisor,
         );
@@ -1075,7 +1071,7 @@ impl NodeHarness {
     ) -> Result<Values, ExecError> {
         let (run, attempt) = (
             RunId(0),
-            Attempt::new(Fallbacks::new(), Estimate::default()),
+            Attempt::new(Fallbacks::new(), Estimate::default(), None),
         );
         execute(
             &self.node_types,
@@ -1083,7 +1079,6 @@ impl NodeHarness {
             run,
             node,
             &attempt,
-            None,
             inputs,
             cancel,
         )

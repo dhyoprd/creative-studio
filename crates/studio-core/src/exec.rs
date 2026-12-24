@@ -4,7 +4,6 @@
 //! core's Job layer.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use schemars::JsonSchema;
@@ -16,7 +15,6 @@ use crate::fallback::{Attempt, Fallback};
 use crate::graph::ParamValue;
 use crate::job_layer::JobOrder;
 use crate::jobs::{FailureKind, JobId, JobPhase, JobRequest};
-use crate::live_jobs::LiveJob;
 use crate::media::{Frame, FrameRequest, MediaKind, MediaSpec};
 use crate::node_types::{PortDecl, PortType};
 use crate::preview::FrameStreamId;
@@ -160,9 +158,6 @@ pub struct ExecCtx<'a> {
     pub node: &'a DagNode,
     /// The output ports of the Node's type.
     pub(crate) outputs: &'a [PortDecl],
-    /// The Job that was already making the Node's outputs when its execution
-    /// began, such as one resumed after a restart.
-    pub(crate) live: Option<Arc<LiveJob>>,
     /// This go at running the Node, which hears how its Job ends.
     pub(crate) attempt: &'a Attempt,
     pub(crate) env: &'a NodeEnv,
@@ -236,7 +231,7 @@ impl ExecCtx<'_> {
             asks: self.env.asks(),
             request,
             ports: ports.iter().map(port).collect::<Result<_, _>>()?,
-            live: self.live.clone(),
+            live: self.attempt.live.clone(),
         };
         let paid = self.attempt.paid;
         let result = self.env.run_job(order, paid, self.supervisor);

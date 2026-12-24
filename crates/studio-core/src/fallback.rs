@@ -18,6 +18,7 @@ use crate::fitting::{Wishes, short_side};
 use crate::graph::{NodeId, NodePin, ParamValue};
 use crate::jobs::{FailureKind, JobFailure};
 use crate::ledger::Spend;
+use crate::live_jobs::LiveJob;
 use crate::model::Format;
 use crate::money::Usd;
 use crate::pricing::{Estimate, Extent};
@@ -355,14 +356,18 @@ pub(crate) struct Attempt {
     pub(crate) fallbacks: Fallbacks,
     /// What the Node's failed Jobs cost the Run so far.
     pub(crate) paid: Estimate,
+    /// The Job that was already making the Node's outputs when its execution
+    /// began, such as one resumed after a restart.
+    pub(crate) live: Option<Arc<LiveJob>>,
     came_to: Mutex<Option<Result<Fallbacks, Cause>>>,
 }
 
 impl Attempt {
-    pub(crate) fn new(fallbacks: Fallbacks, paid: Estimate) -> Attempt {
+    pub(crate) fn new(fallbacks: Fallbacks, paid: Estimate, live: Option<Arc<LiveJob>>) -> Attempt {
         Attempt {
             fallbacks,
             paid,
+            live,
             came_to: Mutex::default(),
         }
     }

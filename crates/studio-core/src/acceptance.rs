@@ -291,15 +291,15 @@ impl Clearance {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// What no Job has cost yet.
-    const FREE: Estimate = Estimate::exactly(Usd::ZERO);
     use crate::blobs::BlobHash;
     use crate::model::Revision;
     use crate::node_types::{NodeTypeId, NodeVersion};
     use crate::providers::EndpointDescriptor;
     use crate::reuse::Standing;
     use crate::storyboard::ShotId;
+
+    /// What no Job has cost yet.
+    const FREE: Estimate = Estimate::exactly(Usd::ZERO);
 
     const FLUX: &str = "fal/flux";
     const KLING: &str = "fal/kling";
