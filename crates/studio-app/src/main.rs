@@ -101,6 +101,9 @@ async fn stop_signal() -> std::io::Result<()> {
 /// no `log` records, and it stops at INFO, whatever the environment asks for.
 /// Before changing either, leave tungstenite's records out.
 /// `tests/provider_keys.rs` fails once a key can be logged.
+///
+/// The desktop's log stops at INFO too, and must: at TRACE egui-winit logs
+/// each key pressed, so also those of a Provider Key typed into Settings.
 fn start_logging(mode: &Mode) {
     let logs = tracing_subscriber::fmt().with_writer(std::io::stderr);
     match mode {
