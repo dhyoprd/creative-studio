@@ -275,6 +275,27 @@ fn a_verification_says_what_it_found_and_offers_to_download_again() {
     assert_eq!(status(&ui, OPEN).last_failure, None);
 }
 
+#[test]
+fn a_question_that_is_withdrawn_does_not_take_the_keyboard_back() {
+    let host = host();
+    let mut ui = models(&host);
+    download(&mut ui, OPEN);
+    let delete = format!("Delete {OPEN}");
+    click(&mut ui, &delete);
+    ui.harness.get_by_label("Providers").focus();
+    ui.settle();
+
+    let job = lease(ui.root.dir(), &host);
+    wait(&mut ui, "the end of the question", |ui| {
+        ui.mentions("In use on this machine")
+    });
+    drop(job);
+    wait(&mut ui, "the end of its use", |ui| ui.is_enabled(&delete));
+
+    assert!(!ui.mentions("That frees"));
+    assert!(focused(&ui, "Providers"));
+}
+
 /// A disk with as much room as a test says.
 struct SmallDisk(AtomicU64);
 
@@ -377,7 +398,7 @@ fn a_download_of_another_program_is_shown_and_left_alone() {
     });
     click(&mut ui, &format!("Cancel the download of {OPEN}"));
     wait(&mut ui, "the refusal", |ui| ui.mentions("Not cancelled: "));
-    assert!(ui.mentions("Cancel it where it was started."));
+    assert!(ui.mentions("a Run or another program is downloading it. Cancel it there."));
 
     pull.join().unwrap().unwrap();
     wait_until_downloaded(&mut ui, OPEN);

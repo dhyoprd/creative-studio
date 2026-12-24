@@ -680,12 +680,12 @@ impl Act {
             Act::Verify => "Not verified",
             Act::Delete => "Not deleted",
         };
+        if let Error::ModelDownloadNotRunning { .. } = error {
+            return format!("{what}: a Run or another program is downloading it. Cancel it there.");
+        }
         let what = told(what, error);
         match error {
             Error::WeightsFailed { failure, .. } => format!("{what} {}", advice(failure)),
-            Error::ModelDownloadNotRunning { .. } => {
-                format!("{what} Cancel it where it was started.")
-            }
             _ => what,
         }
     }
@@ -901,7 +901,13 @@ impl Focus {
         let now = buttons.usable().find(|(_, button)| button.has_focus());
         if let Some((control, button)) = now {
             self.on = Some((*control, button.id));
-        } else if let Some((control, id)) = self.on {
+        } else {
+            let Some((control, id)) = self.on else {
+                // It wasn't in this row, so nothing here may take it: a
+                // question can also end because of what the engine announced.
+                self.next = None;
+                return;
+            };
             let gone = !buttons.usable().any(|(_, button)| button.id == id);
             if focused.is_some_and(|focused| focused != id) {
                 // The user went elsewhere.
