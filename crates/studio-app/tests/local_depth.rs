@@ -29,6 +29,7 @@ use studio_core::{
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::local::DEPTH_ANYTHING_V2_SMALL;
 use studio_ml::loopback::{Fault, Loopback};
+use studio_ml::weights::catalog;
 use studio_ml::weights::fixtures::{self, DEPTH};
 
 /// How much of a download comes before it is held up.
@@ -257,6 +258,50 @@ async fn a_download_that_fails_says_why_and_is_no_reason_to_go_elsewhere() {
     );
     assert!(failed.reason.contains("SHA-256"), "{failed}");
     assert_eq!(received(&local), 0, "a wrong file isn't kept");
+}
+
+/// Two local Models, one of which is on the disk. The source of the other
+/// takes its request and says nothing more.
+#[tokio::test]
+async fn a_download_holds_up_no_job_whose_weights_are_there() {
+    let mut manifests = catalog().into_iter();
+    let missing = manifests.find(|manifest| manifest.endpoint.0 == DEPTH_ANYTHING_V2_SMALL);
+    let missing = missing.expect("the Model users get");
+    let source = missing.files[0].source.clone();
+    let host = Loopback::replay([
+        fixtures::host(),
+        fixtures::serving([(source.clone(), Vec::new())]),
+    ]);
+    host.script(&source, [Fault::Delay(Duration::from_secs(60))]);
+    let local = Local::agreed(&host);
+    local.weights.agree_to_download(&missing).unwrap();
+    let provider = local.provider();
+    let image = depth_fixture("image.png");
+    let request = depth_of(&image);
+    let there = endpoint(&*provider, DEPTH);
+    let first = Workspace::with_inputs(&[&image]);
+    let statuses = run(&*provider, &there, &request, &first).await;
+    assert_eq!(
+        outputs(&statuses).len(),
+        1,
+        "it has its weights from now on"
+    );
+
+    let downloads = Workspace::with_inputs(&[&image]);
+    let elsewhere = endpoint(&*provider, DEPTH_ANYTHING_V2_SMALL);
+    let submitted = provider.submit(&elsewhere, &request, &downloads.workspace);
+    let downloading = submitted.await.expect("submit");
+    until("asked for the weights", || host.requests().len() == 2).await;
+    let works = Workspace::with_inputs(&[&image]);
+    let statuses = run(&*provider, &there, &request, &works).await;
+
+    assert_eq!(outputs(&statuses).len(), 1);
+    assert!(!works.reported.phases().contains(&JobPhase::WaitingForSlot));
+    let still = provider.poll(&downloading, &downloads.workspace).await;
+    assert!(matches!(still, Ok(JobStatus::Running { .. })), "{still:?}");
+    assert_eq!(downloads.reported.phases(), [JobPhase::DownloadingWeights]);
+    let cancelled = provider.cancel(&downloading).await;
+    assert_eq!(cancelled, Ok(CancelOutcome::Honoured));
 }
 
 /// The real reader, which does something else first.
