@@ -76,8 +76,9 @@ pub struct Node {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<NodePin>,
     /// Whether another Model may stand in for the one it is pinned to, if none
-    /// of that Model's Endpoints is eligible. It counts for nothing while the
-    /// Node is pinned to an Endpoint.
+    /// of that Model's Endpoints is eligible, and for the one its Job was to
+    /// go to, pinned or not, if that Model's Endpoints fail during a Run. It
+    /// counts for nothing while the Node is pinned to an Endpoint.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_other_models: bool,
     /// The seed a generation Node asks its Endpoint for. It is part of the

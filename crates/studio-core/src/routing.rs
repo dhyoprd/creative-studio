@@ -345,6 +345,14 @@ struct Candidate<'a> {
     overridden: Vec<RejectionReason>,
 }
 
+/// Where a Job may go once the Endpoint chosen for it has failed.
+pub(crate) struct StandIns<'a> {
+    /// Those no filter rules out, best first.
+    pub(crate) ranked: Vec<(&'a EndpointDescriptor, Quote)>,
+    /// Those one did, by id.
+    pub(crate) rejected: Vec<Rejection>,
+}
+
 /// Chooses among `endpoints` by one project's policy.
 #[derive(Clone, Copy)]
 pub(crate) struct Router<'a> {
@@ -407,6 +415,31 @@ impl<'a> Router<'a> {
     /// by id.
     pub(crate) fn rejected(&self, capability: Capability, wishes: &Wishes) -> Vec<Rejection> {
         self.sort_out(capability, wishes, |_| false).1
+    }
+
+    /// The Endpoints that could take a Job for `capability` now that another
+    /// has failed it, those of `model` before all others and none that
+    /// `is_done` with. No pin wins over a rule here.
+    pub(crate) fn stand_ins(
+        &self,
+        capability: Capability,
+        wishes: &Wishes,
+        model: &ModelId,
+        is_done: impl Fn(&EndpointId) -> bool,
+    ) -> StandIns<'a> {
+        let (mut eligible, mut rejected) = self.sort_out(capability, wishes, |_| false);
+        eligible.retain(|candidate| !is_done(&candidate.endpoint.id));
+        rejected.retain(|rejection| !is_done(&rejection.endpoint));
+        let (own, others): (Vec<_>, Vec<_>) = eligible
+            .into_iter()
+            .partition(|candidate| candidate.endpoint.model == *model);
+        let ranked = [own, others]
+            .into_iter()
+            .flat_map(|candidates| ranked(self.policy.preset, candidates));
+        StandIns {
+            ranked: ranked.map(|c| (c.endpoint, c.quote)).collect(),
+            rejected,
+        }
     }
 
     fn pinned(

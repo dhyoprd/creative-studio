@@ -15,6 +15,7 @@ mod error;
 mod events;
 mod exec;
 mod export;
+mod fallback;
 mod fitting;
 mod frame_subscriptions;
 mod frames;
@@ -69,6 +70,7 @@ pub use export::{
     ExportCodec, ExportControl, ExportError, ExportId, ExportPlan, ExportRecord, ExportSettings,
     PlannedClip, SessionHost,
 };
+pub use fallback::{ChangedParam, FailedTry, Fallback, MissedFallback, TakeFallback, WhyMissed};
 pub use fitting::{Aspect, Durations, Fitted, LimitUnmet, Limits, ResolutionChoice, Wishes};
 pub use frames::{
     DEFAULT_JPEG_QUALITY, EncodedFrame, FRAME_FORMAT_VERSION, FRAME_HEADER_LEN, FrameError,

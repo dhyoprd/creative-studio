@@ -2,7 +2,8 @@
 //! one for each Capability, render procedural frames, so the whole path runs
 //! with no keys, network or GPU. Compiled only with the `test-provider`
 //! feature. With [`TestProviderConfig::metered`] it serves three more, with
-//! limits, and prices of every other unit. With
+//! limits, and prices of every other unit, and with
+//! [`TestProviderConfig::other_model`] one of another Model. With
 //! [`TestProviderConfig::cloud`] they all pass for cloud ones.
 //!
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
@@ -18,7 +19,7 @@
 //! [`refuse_marker`], loses its answer with [`LOSE_ANSWER_MARKER`], shows a
 //! Preview with [`PREVIEW_MARKER`], reports a value with [`ANALYSE_MARKER`]
 //! and reports what it cost with a [`charge_marker`]. Otherwise it says
-//! nothing of its cost.
+//! nothing of its cost. Inside [`only_on`] they count on one Endpoint alone.
 
 mod frames;
 
@@ -34,7 +35,7 @@ use studio_core::{
     Aspect, BlobHash, CancelOutcome, CancelSignal, Capability, Date, Durations, EndpointDescriptor,
     FailureKind, FrameRequest, JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase,
     JobRequest, JobStatus, JobWorkspace, Limits, MediaError, MediaKind, MediaReader, MediaRef,
-    OutputRights, PixelFormat, Price, PriceUnit, Provider, ProviderError, ProviderFuture,
+    ModelId, OutputRights, PixelFormat, Price, PriceUnit, Provider, ProviderError, ProviderFuture,
     ProviderId, Rational, Resolution, ResolutionPrice, UsageTerms, Usd, Value,
 };
 
@@ -59,7 +60,12 @@ pub const METERED_TEXT_TO_IMAGE_ENDPOINT: &str = "test/metered-text-to-image";
 /// A metered Endpoint for `Capability::ImageToVideo`: any shape and size, in
 /// half seconds from 1 to 3, for $1.50 a megapixel for each second.
 pub const METERED_IMAGE_TO_VIDEO_ENDPOINT: &str = "test/metered-image-to-video";
-/// The procedural Model behind them.
+/// An Endpoint of [`OTHER_MODEL`] for `Capability::TextToVideo`, which makes
+/// whatever it is asked for, for $0.02.
+pub const OTHER_MODEL_ENDPOINT: &str = "test/other-model-text-to-video";
+/// The Model of [`OTHER_MODEL_ENDPOINT`], which renders the same frames.
+pub const OTHER_MODEL: &str = "test-procedural-other";
+/// The procedural Model behind the others.
 pub const MODEL: &str = "test-procedural";
 /// The Model's fixed hash. Bump it whenever the frames for the same request change.
 pub const MODEL_HASH: &str = "test-procedural-1";
@@ -105,17 +111,44 @@ pub fn charge_marker(usd: f64) -> String {
     format!("{CHARGE_MARKER}{usd}]")
 }
 
-/// What the prompt's [`charge_marker`] says, if it has one.
-fn charge(request: &JobRequest) -> Option<f64> {
-    let (_, marked) = prompt(request).split_once(CHARGE_MARKER)?;
+/// How [`only_on`] starts and ends.
+const ONLY_ON: &str = "[test-provider:only-on:";
+const ONLY_ON_END: &str = "[test-provider:only-on-end]";
+
+/// `markers`, for a prompt, that count only for a Job on `endpoint`, so that
+/// one Endpoint can fail where another doesn't.
+pub fn only_on(endpoint: &str, markers: &str) -> String {
+    format!("{ONLY_ON}{endpoint}]{markers}{ONLY_ON_END}")
+}
+
+/// `prompt` as a Job on `endpoint` is scripted by it: without what is for
+/// another Endpoint.
+fn script(prompt: &str, endpoint: &str) -> String {
+    let mut parts = prompt.split(ONLY_ON);
+    let mut script = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let (scoped, rest) = part.split_once(ONLY_ON_END).unwrap_or((part, ""));
+        if let Some((on, markers)) = scoped.split_once(']')
+            && on == endpoint
+        {
+            script.push_str(markers);
+        }
+        script.push_str(rest);
+    }
+    script
+}
+
+/// What the script's [`charge_marker`] says, if it has one.
+fn charge(script: &str) -> Option<f64> {
+    let (_, marked) = script.split_once(CHARGE_MARKER)?;
     marked.split_once(']')?.0.parse().ok()
 }
 
-/// The kind whose marker, as `marker` spells it, is in the prompt.
-fn scripted(request: &JobRequest, marker: fn(FailureKind) -> String) -> Option<JobFailure> {
+/// The kind whose marker, as `marker` spells it, is in the script.
+fn scripted(script: &str, marker: fn(FailureKind) -> String) -> Option<JobFailure> {
     FailureKind::ALL
         .into_iter()
-        .find(|&kind| prompt(request).contains(&marker(kind)))
+        .find(|&kind| script.contains(&marker(kind)))
         .map(|kind| JobFailure::new(kind, format!("the prompt holds {}", marker(kind))))
 }
 
@@ -140,13 +173,13 @@ pub struct TestProvider {
     jobs: Mutex<HashMap<JobId, Arc<Job>>>,
 }
 
-/// What a Job renders, which is also its handle's state.
-type Work = (JobRequest, Option<u64>);
+/// What a Job does, which is also its handle's state: its request, the digest
+/// of its inputs if there are any, and its script.
+type Work = (JobRequest, Option<u64>, String);
 
 /// One Job this instance knows.
 #[derive(Debug)]
 struct Job {
-    /// The request, and the digest of the inputs if there are any.
     work: Work,
     /// Set by [`Provider::cancel`].
     cancelled: CancelSignal,
@@ -218,7 +251,8 @@ impl TestProvider {
             });
         }
         Frames::new(request)?;
-        if let Some(refused) = scripted(request, refuse_marker) {
+        let script = script(prompt(request), &endpoint.id.0);
+        if let Some(refused) = scripted(&script, refuse_marker) {
             return Err(ProviderError::Failed(refused));
         }
         let given = |media: &MediaRef| workspace.inputs.iter().any(|input| input.media == *media);
@@ -236,14 +270,14 @@ impl TestProvider {
         if workspace.cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
-        if prompt(request).contains(LOSE_ANSWER_MARKER) {
+        if script.contains(LOSE_ANSWER_MARKER) {
             return Err(ProviderError::Unanswered {
                 reason: format!("the prompt holds {LOSE_ANSWER_MARKER}"),
             });
         }
         let number = self.next_job.fetch_add(1, Ordering::Relaxed);
         let id = JobId(format!("test-{:08x}-{number}", self.instance));
-        let work: Work = (request.clone(), digest);
+        let work: Work = (request.clone(), digest, script);
         self.jobs()
             .insert(id.clone(), Arc::new(Job::new(work.clone())));
         Ok(if self.can_resume() {
@@ -296,7 +330,7 @@ impl TestProvider {
             }
         }
         let outcome = progress.finish().await;
-        if let Some(usd) = charge(&job.work.0) {
+        if let Some(usd) = charge(&job.work.2) {
             workspace.phases.charged(usd);
         }
         Ok(outcome)
@@ -342,9 +376,9 @@ impl Job {
     }
 
     fn scripted_failure(&self) -> Option<JobFailure> {
-        let (request, _) = &self.work;
-        scripted(request, fail_marker).or_else(|| {
-            prompt(request)
+        let (_, _, script) = &self.work;
+        scripted(script, fail_marker).or_else(|| {
+            script
                 .contains(FAIL_MARKER)
                 .then(|| JobFailure::other(format!("the prompt holds {FAIL_MARKER}")))
         })
@@ -406,7 +440,7 @@ fn read(input: &JobInput, reader: &dyn MediaReader, digest: u64) -> Result<u64, 
 /// Renders the Job into `file`, through the workspace's writer, with the
 /// extension of what it makes added.
 fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
-    let (request, digest) = &job.work;
+    let (request, digest, script) = &job.work;
     let mut generated = match Frames::new(request) {
         Ok(generated) => generated,
         Err(error) => return JobStatus::Failed(JobFailure::other(error.to_string())),
@@ -414,7 +448,7 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
     if let Some(digest) = digest {
         generated = generated.made_from(*digest);
     }
-    if prompt(request).contains(PREVIEW_MARKER) {
+    if script.contains(PREVIEW_MARKER) {
         let stream = workspace.previews.open_stream();
         workspace.previews.push(stream, &generated.frame(0));
     }
@@ -447,7 +481,7 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
     match written {
         Ok(true) => {
             let mut outputs = vec![JobOutput::File(file)];
-            if prompt(request).contains(ANALYSE_MARKER) {
+            if script.contains(ANALYSE_MARKER) {
                 let found = format!("{} frames", generated.len());
                 outputs.push(JobOutput::Value(Value::Text(found)));
             }
@@ -543,6 +577,13 @@ impl Provider for TestProvider {
         ];
         if self.config.metered {
             endpoints.extend(metered());
+        }
+        if self.config.other_model {
+            endpoints.push(EndpointDescriptor {
+                model: ModelId(OTHER_MODEL.to_owned()),
+                price: Some(Price::new(Usd::from_cents(2), PriceUnit::Job, PRICED_ON)),
+                ..endpoint(OTHER_MODEL_ENDPOINT, Capability::TextToVideo)
+            });
         }
         for endpoint in &mut endpoints {
             endpoint.local = !self.config.cloud;
