@@ -4,6 +4,7 @@
 #![allow(dead_code)] // each integration test binary uses a different part of it
 
 pub mod fal;
+pub mod film;
 pub mod headless;
 pub mod jobs;
 pub mod local;
@@ -12,6 +13,7 @@ pub mod secrecy;
 pub mod shot;
 pub mod studio;
 pub mod ui;
+pub mod weights;
 pub mod wire;
 
 use std::path::{Path, PathBuf};

@@ -1,27 +1,39 @@
-//! fal, a cloud Provider (ADR-0004). [`queue`] speaks its queue API and
-//! [`models`] has what it offers.
+//! fal, a cloud Provider (ADR-0004). [`queue`] speaks its queue API,
+//! [`models`] has what it offers, and [`storage`] gets the user's media
+//! there.
 //!
 //! What a Job has made is fal's to keep, so this holds nothing about any Job:
 //! every poll and cancel goes by the handle alone, in this engine or the next.
+//! All it remembers is what [`links`] has, which it can do without.
 
+mod client;
+mod links;
 mod models;
 mod queue;
+mod storage;
 
+use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 use studio_core::{
-    CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobOutput, JobPhase,
-    JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, Price, Provider, ProviderError,
-    ProviderFuture, ProviderId,
+    BlobHash, CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobOutput,
+    JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, PhaseSink, Price, Provider,
+    ProviderError, ProviderFuture, ProviderId, ProviderKey,
 };
+use tokio::time::timeout;
 
 use crate::FAL;
 use crate::fetch::{FetchError, fetch};
 use crate::http::{Http, KeyHeader, Refusal};
 use crate::key_check::{KeyQuestion, read_key};
+use client::Client;
+use links::{Links, MediaId};
 use queue::{Ended, Outcome, Queue, Queued, Standing};
+use storage::Storage;
 
 /// How fal takes a key.
 /// <https://fal.ai/docs/api-reference/platform-apis/authentication>
@@ -59,33 +71,49 @@ fn read_refusal(refusal: &Refusal) -> Option<KeyCheck> {
     }
 }
 
-/// The largest file taken from fal. A PNG of 4 megapixels, the most any of
-/// its Models here makes, has at most 32 million bytes of pixels, at 16 bits
-/// a channel.
-const LARGEST_OUTPUT: u64 = 64 << 20;
+/// "Every new account starts with a concurrency limit of 2", and what is over
+/// it waits in fal's queue.
+/// <https://fal.ai/docs/documentation/model-apis/concurrency-limits>, read
+/// 2026-12-23.
+const JOBS_AT_ONCE: u32 = 2;
+
+/// How long after a Job is given up its upload may still go on.
+const NOTICED: Duration = Duration::from_millis(50);
 
 /// The adapter.
 pub(crate) struct Fal {
     http: Http,
     keys: Arc<dyn KeyReader>,
+    storage: Storage,
 }
 
 impl Fal {
-    pub fn new(http: Http, keys: Arc<dyn KeyReader>) -> Fal {
-        Fal { http, keys }
+    /// One that remembers in `links_file`, if it is given one, what fal has
+    /// of the user's media.
+    pub fn new(http: Http, keys: Arc<dyn KeyReader>, links_file: Option<PathBuf>) -> Fal {
+        Fal {
+            http,
+            keys,
+            storage: Storage::new(Links::new(links_file)),
+        }
     }
 
-    /// fal's queue, with the key as it is now. fal lets some Models be used
-    /// without one, which is not for a Job: it would be nobody's.
-    async fn queue(&self) -> Result<Queue<'_>, ProviderError> {
+    /// fal, with the key as it is now, for a Job that reports to `phases`.
+    /// fal lets some Models be used without a key, which is not for a Job: it
+    /// would be nobody's.
+    async fn client<'a>(
+        &'a self,
+        phases: Option<&'a dyn PhaseSink>,
+    ) -> Result<Client<'a>, ProviderError> {
         let no_key = |reason| ProviderError::Failed(JobFailure::new(FailureKind::BadKey, reason));
         let key = read_key(&self.keys, &self.id())
             .await
             .map_err(|error| no_key(format!("the fal Provider Key can't be read: {error}")))?
             .ok_or_else(|| no_key("no fal Provider Key is set".to_owned()))?;
-        Ok(Queue {
+        Ok(Client {
             http: &self.http,
             key,
+            phases,
         })
     }
 
@@ -99,12 +127,26 @@ impl Fal {
         let model = models::model(&id.0).ok_or_else(|| ProviderError::UnknownEndpoint {
             endpoint: id.clone(),
         })?;
-        let input = (model.input)(request)?;
-        let queue = self.queue().await?;
+        let mut input = (model.input)(request)?;
+        let client = self.client(Some(&*workspace.phases)).await?;
+        for media in request.inputs() {
+            let (Some(picture), Some(given)) = (
+                &model.picture,
+                workspace.inputs.iter().find(|given| given.media == *media),
+            ) else {
+                return Err(ProviderError::Unsupported {
+                    reason: "it can't be given this picture".to_owned(),
+                });
+            };
+            let link = self
+                .storage
+                .link(&client, given, picture.largest, workspace);
+            input[picture.field] = unless_cancelled(workspace, link).await?.into();
+        }
         if workspace.cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
-        queue.submit(&id.0, &input).await
+        Queue(client).submit(&id.0, &input).await
     }
 
     async fn poll_job(
@@ -118,14 +160,16 @@ impl Fal {
             Ok(JobStatus::Running { progress: 0.0 })
         };
         let queued = known(handle)?;
-        let queue = self.queue().await?;
+        let queue = Queue(self.client(Some(&*workspace.phases)).await?);
         let error = match queue.standing(&queued).await? {
             Standing::Waiting => return running(JobPhase::Queued),
             Standing::Running => return running(JobPhase::Running),
             Standing::Over(error) => error,
         };
         let Outcome { ended, headers } = queue.result(&queued, error).await?;
-        let price = models::model(&queued.model).and_then(|model| (model.endpoint)().price);
+        let price = models::model(&queued.model)
+            .filter(|model| model.bills_by_price)
+            .and_then(|model| (model.endpoint)().price);
         if let Some(usd) = price.and_then(|price| billed(&headers, &price)) {
             workspace.phases.charged(usd);
         }
@@ -133,7 +177,10 @@ impl Fal {
             Ended::NotYet => running(JobPhase::Running),
             Ended::Failed(failure) => Ok(JobStatus::Failed(failure)),
             Ended::Cancelled => Ok(JobStatus::Cancelled),
-            Ended::Made(output) => self.save(handle, &output, workspace).await,
+            Ended::Made(output) => {
+                let key = &queue.0.key;
+                self.save(handle, &queued, &output, key, workspace).await
+            }
         }
     }
 
@@ -141,20 +188,30 @@ impl Fal {
     async fn save(
         &self,
         handle: &JobHandle,
+        queued: &Queued,
         made: &[u8],
+        key: &ProviderKey,
         workspace: &JobWorkspace,
     ) -> Result<JobStatus, ProviderError> {
-        let url = match output(made) {
-            Ok(url) => url,
+        let (url, output) = match output(made) {
+            Ok(found) => found,
             Err(failure) => return Ok(JobStatus::Failed(failure)),
         };
         workspace.phases.enter(JobPhase::Saving);
         let file = workspace.dir.join(&handle.id.0);
         let words = |error: &FetchError| format!("the output can't be fetched: {error}");
-        match fetch(&self.http, &url, &file, LARGEST_OUTPUT).await {
-            Ok(()) => Ok(JobStatus::Succeeded {
-                outputs: vec![JobOutput::File(file)],
-            }),
+        match fetch(&self.http, &url, &file, output.largest).await {
+            Ok(()) => {
+                if let (true, Some(made)) = (output.is_picture, queued.submitted_at)
+                    && let Some(content) = hash(&file).await
+                {
+                    let media = MediaId::new(key, &content);
+                    self.storage.made(media, url, made).await;
+                }
+                Ok(JobStatus::Succeeded {
+                    outputs: vec![JobOutput::File(file)],
+                })
+            }
             // The Job is paid for, and its output still there.
             Err(error @ FetchError::Interrupted(_)) => Err(ProviderError::Failed(JobFailure::new(
                 FailureKind::Unavailable,
@@ -188,6 +245,10 @@ impl Provider for Fal {
         true
     }
 
+    fn jobs_at_once(&self) -> Option<u32> {
+        Some(JOBS_AT_ONCE)
+    }
+
     fn submit<'a>(
         &'a self,
         endpoint: &'a EndpointDescriptor,
@@ -211,7 +272,7 @@ impl Provider for Fal {
     ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
         Box::pin(async move {
             let queued = known(job)?;
-            self.queue().await?.cancel(&queued).await
+            Queue(self.client(None).await?).cancel(&queued).await
         })
     }
 }
@@ -223,20 +284,78 @@ fn known(handle: &JobHandle) -> Result<Queued, ProviderError> {
     })
 }
 
-/// The URL of the picture in `body`, the output of one of fal's image
-/// Models, or why it is none to use.
-fn output(body: &[u8]) -> Result<String, JobFailure> {
-    let output: Value = serde_json::from_slice(body).unwrap_or_default();
+/// What comes of `work`, unless nobody wants the Job any more before it is
+/// done. Then it is dropped where it is.
+async fn unless_cancelled<T>(
+    workspace: &JobWorkspace,
+    work: impl Future<Output = Result<T, ProviderError>>,
+) -> Result<T, ProviderError> {
+    let mut work = pin!(work);
+    while !workspace.cancel.is_cancelled() {
+        if let Ok(done) = timeout(NOTICED, work.as_mut()).await {
+            return done;
+        }
+    }
+    Err(ProviderError::Cancelled)
+}
+
+/// Where in its answer a Model says what it made.
+struct Output {
+    /// A JSON pointer to the URL.
+    at: &'static str,
+    /// The largest file that is taken, in bytes.
+    largest: u64,
+    /// Whether another Job here can work from it.
+    is_picture: bool,
+}
+
+/// fal's Models answer in one of these forms.
+///
+/// A PNG of 4 megapixels, the most any of its Models here makes, has at most
+/// 32 million bytes of pixels, at 16 bits a channel. The longest video is 15
+/// seconds, and fits at 280 megabits a second, several times what a vendor
+/// spends on 1080p.
+const OUTPUTS: [Output; 2] = [
+    Output {
+        at: "/images/0/url",
+        largest: 64 << 20,
+        is_picture: true,
+    },
+    Output {
+        at: "/video/url",
+        largest: 512 << 20,
+        is_picture: false,
+    },
+];
+
+/// The URL of what a Model made, from its answer in `body`, or why there is
+/// none to use.
+fn output(body: &[u8]) -> Result<(String, &'static Output), JobFailure> {
+    let answer: Value = serde_json::from_slice(body).unwrap_or_default();
     // "Images flagged as unsafe are returned as black images."
-    if output["has_nsfw_concepts"][0] == true {
+    if answer["has_nsfw_concepts"][0] == true {
         return Err(JobFailure::new(
             FailureKind::RefusedContent,
             "fal's safety checker blacked the picture out",
         ));
     }
-    let url = output["images"][0]["url"].as_str();
-    url.map(str::to_owned)
-        .ok_or_else(|| JobFailure::other("fal's answer names no picture"))
+    let found = OUTPUTS.iter().find_map(|output| {
+        let url = answer.pointer(output.at)?.as_str()?;
+        Some((url.to_owned(), output))
+    });
+    found.ok_or_else(|| JobFailure::other("fal's answer names nothing that it made"))
+}
+
+/// The content of `file`, if it can be read.
+async fn hash(file: &Path) -> Option<BlobHash> {
+    let bytes = tokio::fs::read(file).await.ok()?;
+    Some(BlobHash::of(&bytes))
+}
+
+/// Seconds since 1970.
+fn unix_now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.unwrap_or_default().as_secs()
 }
 
 /// What a request cost in US dollars by `headers`, those of its result, at
@@ -284,15 +403,27 @@ mod tests {
                 r#"{{ "images": [{{ "url": "https://v3b.fal.media/files/a.png" }}],
                       "has_nsfw_concepts": {flagged} }}"#
             );
-            output(body.as_bytes()).map_err(|failure| failure.kind)
+            let found = output(body.as_bytes()).map(|(url, _)| url);
+            found.map_err(|failure| failure.kind)
         };
         let url = "https://v3b.fal.media/files/a.png".to_owned();
 
         assert_eq!(made("[false]"), Ok(url.clone()));
         assert_eq!(made("[]"), Ok(url));
         assert_eq!(made("[true]"), Err(Some(FailureKind::RefusedContent)));
-        for body in ["", "{}", r#"{ "images": [] }"#] {
+        for body in ["", "{}", r#"{ "images": [] }"#, r#"{ "video": null }"#] {
             assert!(output(body.as_bytes()).is_err(), "{body}");
         }
+    }
+
+    #[test]
+    fn a_video_is_found_and_may_be_larger_than_a_picture() {
+        let body = br#"{ "video": { "url": "https://v3b.fal.media/files/a.mp4" } }"#;
+
+        let (url, found) = output(body).unwrap();
+
+        assert_eq!(url, "https://v3b.fal.media/files/a.mp4");
+        assert!(!found.is_picture);
+        assert!(found.largest > OUTPUTS[0].largest);
     }
 }

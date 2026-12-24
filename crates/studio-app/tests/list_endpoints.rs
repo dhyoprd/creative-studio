@@ -39,7 +39,9 @@ fn walk(studio: &mut dyn Studio) {
         let [endpoint] = served.as_slice() else {
             panic!("the test Provider serves {capability} once: {served:?}");
         };
-        assert_eq!(weights, [], "the test Provider needs none");
+        let mut weights = weights.iter().map(|weights| &weights.endpoint);
+        let ours = weights.find(|id| **id == endpoint.id);
+        assert_eq!(ours, None, "the test Provider needs none");
         assert_eq!(endpoint.id.0, id);
         assert!(endpoint.offers(capability));
         assert!(endpoint.local);

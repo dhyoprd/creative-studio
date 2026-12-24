@@ -75,7 +75,7 @@ pub enum JobState {
 
 impl JobState {
     /// Whether the Job may still come to stand elsewhere.
-    pub(crate) fn is_going(self) -> bool {
+    pub fn is_going(self) -> bool {
         matches!(self, JobState::Submitting | JobState::Submitted)
     }
 
@@ -160,7 +160,8 @@ pub struct JobRecord {
     pub finished_at: Option<Timestamp>,
     /// Why it ended without a result or, for a `submitted` Job, why its
     /// Provider can't be asked about it, or to cancel it, for now: it waits,
-    /// and carries on once it can.
+    /// and carries on once it can. For a `submitting` one it is why the
+    /// Provider didn't take it, until it is sent again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<JobFailure>,
     /// Whether the user dismissed it: an `unknown` Job that asks for no more
@@ -198,7 +199,7 @@ impl JobRecord {
                 self.submitted_at = Some(at);
             }
             JobChange::Waiting(reason) => {
-                if self.state != JobState::Submitted {
+                if !self.state.is_going() {
                     return false;
                 }
                 self.error = reason.clone();
@@ -247,8 +248,9 @@ pub struct Spend {
 }
 
 impl Spend {
-    /// What `jobs` cost together.
-    pub(crate) fn of(jobs: &[JobRecord]) -> Spend {
+    /// What `jobs` cost together. For all Jobs of a project, it is what the
+    /// engine holds against the budget.
+    pub fn of(jobs: &[JobRecord]) -> Spend {
         let mut spend = Spend::default();
         for job in jobs {
             match job.actual_cost_usd {
@@ -356,7 +358,9 @@ pub(crate) enum JobChange {
     /// The Provider took it, and this handle finds it again.
     Submitted(JobHandle),
     /// Its Provider can't be asked about it, or to cancel it, for this reason
-    /// or, with none, can be again.
+    /// or, with none, can be again. Of a Job not submitted yet, this says that
+    /// the Provider certainly didn't take it and it isn't being sent or, with
+    /// none, that it is about to be sent again.
     Waiting(Option<JobFailure>),
     /// It was given up, so its Provider is asked to cancel it.
     CancelRequested,
@@ -403,6 +407,10 @@ impl Unfinished {
         let closed = || JobFailure::other("the app closed");
         if self.local && can_resume != Some(true) {
             // It stopped with the engine, and cost nothing.
+            return AfterRestart::End(JobEnd::Failed(closed()));
+        }
+        if self.record.state == JobState::Submitting && self.record.error.is_some() {
+            // It was waiting to be sent again, so there is no Job.
             return AfterRestart::End(JobEnd::Failed(closed()));
         }
         let Some(handle) = self.handle.clone() else {
@@ -526,13 +534,13 @@ mod tests {
     }
 
     #[test]
-    fn only_a_submitted_job_waits_and_it_stays_submitted() {
+    fn only_a_job_that_is_going_waits_and_it_stays_as_it_is() {
         for state in STATES {
             let mut job = record(state);
 
             let waits = job.apply(&JobChange::Waiting(Some(why())), Timestamp(5));
 
-            assert_eq!(waits, state == JobState::Submitted, "{state:?}");
+            assert_eq!(waits, state.is_going(), "{state:?}");
             assert_eq!(job.state, state);
             assert_eq!(job.error.is_some(), waits);
         }
@@ -608,6 +616,10 @@ mod tests {
         assert_eq!(cloud(JobState::Submitting, Some(false)), unknown);
         assert_eq!(cloud(JobState::Submitting, None), unknown);
         assert_eq!(local(JobState::Submitting, Some(true)), unknown);
+        // The Provider said no, and it was not sent again.
+        let mut refused = left(JobState::Submitting, false);
+        refused.record.error = Some(why());
+        assert_eq!(refused.after_restart(Some(true), false), failed);
         // The Provider has the Job.
         assert_eq!(cloud(JobState::Submitted, Some(true)), resume);
         assert_eq!(local(JobState::Submitted, Some(true)), resume);

@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -145,7 +146,7 @@ impl JobHandle {
 pub enum JobPhase {
     /// Waiting for one of the Jobs its Provider runs at once to finish.
     WaitingForSlot,
-    /// Waiting for this machine's GPU.
+    /// Waiting for its turn on the GPU or the CPU of this machine.
     WaitingForDevice,
     /// Downloading the Model's weights.
     DownloadingWeights,
@@ -332,6 +333,13 @@ pub trait PhaseSink: Send + Sync {
     /// is negative, no number or absurdly high is ignored.
     fn charged(&self, usd: f64) {
         let _ = usd;
+    }
+
+    /// The Provider said "not now", and to ask again in `wait`, such as in a
+    /// `Retry-After` header. Report it before the submission or poll returns
+    /// its [`FailureKind::Overloaded`]. It is believed up to a minute.
+    fn asked_to_wait(&self, wait: Duration) {
+        let _ = wait;
     }
 }
 

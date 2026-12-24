@@ -142,6 +142,7 @@ fn status(key: KeyStatus) -> ProviderStatus {
         provider: cloud(),
         name: "Cloud".to_owned(),
         key,
+        job_limit: None,
     }
 }
 

@@ -12,17 +12,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use egui::{RichText, TextEdit, Ui};
+use egui::text::LayoutJob;
+use egui::{Align, FontSelection, RichText, TextEdit, TextStyle, Ui};
 use egui_snarl::ui::{PinInfo, SnarlPin, SnarlStyle, SnarlViewer, SnarlWidget};
 use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 use studio_core::api::NodeOutcome;
 use studio_core::{
-    Asset, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodeTypeDescriptor, PortDecl,
-    PortRef, PortType, Shot, ShotId,
+    Asset, CompileWarning, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodeTypeDescriptor,
+    PortDecl, PortRef, PortType, Shot, ShotId,
 };
 
-use super::{ERROR, Edit, Outcome, node_type_buttons, port_color, position_of, type_title};
-use crate::compiled::{Compiled, estimated};
+use super::{Edit, Outcome, node_type_buttons, port_color, position_of, type_title, warning};
+use crate::compiled::{Compiled, NewCost, estimated};
+use crate::legible;
+use crate::outside::{BRIEF, excerpt};
 use crate::runs::{NodeState, Tracked};
 use crate::selection::Selection;
 
@@ -516,18 +519,19 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
                 ui.weak("This Node type is not registered");
             }
             if let Some(compiled) = self.compiled {
-                if let Some(endpoint) = compiled.endpoint_of(drawn.node) {
-                    ui.label(&endpoint.id.0);
+                routing(ui, compiled, drawn.node);
+            }
+            if let Some(run) = self.run {
+                if let Some(state) = run.node(drawn.node) {
+                    run_state(ui, state);
                 }
-                if let Some(cost) = compiled.cost_of(drawn.node) {
-                    ui.label(RichText::new(estimated(cost)).text_style(egui::TextStyle::Monospace));
-                }
-                for error in compiled.errors_of(drawn.node) {
-                    ui.colored_label(ERROR, error.to_string());
+                if let Some(fallback) = run.fallback(drawn.node) {
+                    ui.label(format!("Fell back to {}", fallback.ran_on));
                 }
             }
-            if let Some(state) = self.run.and_then(|run| run.node(drawn.node)) {
-                run_state(ui, state);
+            // Last, as they may be long, and what is short is looked for most.
+            if let Some(compiled) = self.compiled {
+                remarks(ui, compiled, drawn.node);
             }
             if let Some(commenting) = self
                 .commenting
@@ -670,31 +674,82 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
     }
 }
 
+/// Where compile sends the Job of a Node, and what that would add to what is
+/// paid for.
+fn routing(ui: &mut Ui, compiled: &Compiled, node: NodeId) {
+    if let Some(endpoint) = compiled.endpoint_of(node) {
+        ui.label(&endpoint.id.0);
+    }
+    if let Some(cost) = compiled.new_cost_of(node) {
+        let cost = match cost {
+            NewCost::Cached => "cached".to_owned(),
+            NewCost::InFlight => "being made".to_owned(),
+            NewCost::Costs(cost) => estimated(cost),
+        };
+        ui.label(RichText::new(cost).text_style(TextStyle::Monospace));
+    }
+}
+
+/// What to know of how a Node compiles, and why it doesn't.
+fn remarks(ui: &mut Ui, compiled: &Compiled, node: NodeId) {
+    let warnings = compiled.node(node).map_or(&[][..], |node| &node.warnings);
+    for each in warnings {
+        // The Inspector says it: the pin is as the user chose, and all is well.
+        if !matches!(each, CompileWarning::PinAgainstScore { .. }) {
+            warning(ui, each);
+        }
+    }
+    for error in compiled.errors_of(node) {
+        let ruled_out = error.rejected().len();
+        if ruled_out <= FEW_REASONS {
+            ui.colored_label(legible::error(ui.visuals()), error.to_string());
+        } else {
+            let text = format!("{}. The Inspector says why.", error.in_short());
+            ui.colored_label(legible::error(ui.visuals()), text);
+        }
+    }
+}
+
+/// With more Endpoints ruled out than this, a Node leaves the reasons to the
+/// Inspector.
+const FEW_REASONS: usize = 2;
+
 /// What a Run says of a Node: how far along it is, or how it ended.
 fn run_state(ui: &mut Ui, state: &NodeState) {
     match state {
-        NodeState::Progress(progress) => {
-            ui.label(
-                RichText::new(format!("{}%", (progress * 100.0).round()))
-                    .text_style(egui::TextStyle::Monospace),
-            );
+        NodeState::UnderWay(at) => {
+            // One text, for a screen reader to read as one.
+            let mut text = LayoutJob::default();
+            let mut add = |part: RichText| {
+                part.append_to(&mut text, ui.style(), FontSelection::Default, Align::Center);
+            };
+            add(RichText::new(at.doing()));
+            if let Some(percent) = at.percent() {
+                add(RichText::new(format!(" {percent}%")).text_style(TextStyle::Monospace));
+            }
+            ui.label(text);
         }
         NodeState::Done(NodeOutcome::Executed) => {
-            ui.colored_label(EXECUTED, "Executed");
+            ui.colored_label(legible::legible(EXECUTED, ui.visuals()), "Executed");
         }
         NodeState::Done(NodeOutcome::MemoryHit) => {
-            ui.colored_label(CACHED, "Cache hit (memory)");
+            ui.colored_label(legible::legible(CACHED, ui.visuals()), "Cache hit (memory)");
         }
         NodeState::Done(NodeOutcome::DiskHit) => {
-            ui.colored_label(CACHED, "Cache hit (disk)");
+            ui.colored_label(legible::legible(CACHED, ui.visuals()), "Cache hit (disk)");
         }
-        NodeState::Done(NodeOutcome::Failed { reason, .. }) => {
-            ui.colored_label(ERROR, "Failed");
-            // A long reason wraps instead of widening the Node.
-            ui.colored_label(ERROR, reason);
+        NodeState::Done(NodeOutcome::Failed { reason, missed, .. }) => {
+            ui.colored_label(legible::error(ui.visuals()), "Failed");
+            // A long reason wraps instead of widening the Node, and one from
+            // a Provider may be longer than any Node should be.
+            ui.colored_label(legible::error(ui.visuals()), excerpt(reason, BRIEF));
+            // The best of the Endpoints it could have gone to.
+            if let Some(missed) = missed.first() {
+                ui.label(excerpt(&format!("Not tried: {missed}"), BRIEF));
+            }
         }
         NodeState::Done(NodeOutcome::Skipped) => {
-            ui.weak("Skipped");
+            ui.label("Skipped");
         }
     }
 }
@@ -725,4 +780,62 @@ const SELECTED: egui::Color32 = egui::Color32::from_rgb(0xF2, 0xC9, 0x4C);
 fn pin_of(ty: PortType) -> PinInfo {
     let colour = port_color(ty);
     PinInfo::circle().with_fill(colour).with_wire_color(colour)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compiled::tests::one_node;
+    use crate::legible::tests::assert_legible_everywhere;
+    use crate::runs::UnderWay;
+    use studio_core::{Capability, CompileError, EndpointId, Reach, Rejection, RejectionReason};
+
+    #[test]
+    fn a_node_is_legible_with_all_that_it_can_say_at_once() {
+        let one = EndpointId("test/one".to_owned());
+        let warned = one_node(
+            vec![CompileWarning::PinAgainstPolicy {
+                rule: RejectionReason::OutOfReach {
+                    reach: Reach::LocalOnly,
+                },
+            }],
+            false,
+        );
+        let cached = one_node(Vec::new(), true);
+        let refused = CompileError::NoEligibleEndpoint {
+            node: NodeId(1),
+            capability: Capability::TextToVideo,
+            rejected: vec![Rejection {
+                endpoint: one,
+                reason: RejectionReason::OutOfReach {
+                    reach: Reach::LocalOnly,
+                },
+            }],
+        };
+        let refused = Compiled::invalid(ShotId(1), vec![refused]);
+        let failed = NodeOutcome::Failed {
+            reason: "503".to_owned(),
+            failure: None,
+            tried: Vec::new(),
+            missed: Vec::new(),
+        };
+        let states = [
+            NodeState::UnderWay(UnderWay::default()),
+            NodeState::Done(NodeOutcome::Executed),
+            NodeState::Done(NodeOutcome::MemoryHit),
+            NodeState::Done(NodeOutcome::DiskHit),
+            NodeState::Done(NodeOutcome::Skipped),
+            NodeState::Done(failed),
+        ];
+
+        assert_legible_everywhere(|ui| {
+            for compiled in [&warned, &cached, &refused] {
+                routing(ui, compiled, NodeId(1));
+                remarks(ui, compiled, NodeId(1));
+            }
+            for state in &states {
+                run_state(ui, state);
+            }
+        });
+    }
 }

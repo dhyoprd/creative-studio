@@ -44,7 +44,7 @@ impl Headless {
             process.env_remove(provider.key_variable);
         }
         process
-            .arg("--headless")
+            .args(["--headless", "--cpu-only"])
             .args(["--port", "0"])
             .arg("--token-file")
             .arg(dir.path().join("engine.token"))
@@ -56,6 +56,8 @@ impl Headless {
             .arg(dir.path().join("accepted-licences.json"))
             .arg("--consents-file")
             .arg(dir.path().join("consents.json"))
+            .arg("--job-limits-file")
+            .arg(dir.path().join("job-limits.json"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
