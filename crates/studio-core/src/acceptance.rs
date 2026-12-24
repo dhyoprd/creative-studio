@@ -16,13 +16,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::compile::{CacheKey, DagNode, ExecutionDag};
+use crate::compile::{CacheKey, DagNode, ExecutionDag, price_in_doubt};
 use crate::error::Error;
 use crate::graph::NodeId;
 use crate::ledger::JobRecordId;
 use crate::money::Usd;
 use crate::pricing::Estimate;
-use crate::providers::EndpointId;
+use crate::providers::{EndpointId, ProviderId};
 use crate::reuse::Reuse;
 use crate::weights::{
     ConsentGap, Licence, WeightError, WeightManifest, WeightStore, size_in_words,
@@ -45,6 +45,16 @@ pub enum RunNeed {
     /// made. So no amount can be promised to cover it, whatever the threshold
     /// or the accepted maximum.
     OpenCost { node: NodeId },
+    /// `provider` lists so much more for the Endpoint of `node` than was known
+    /// that it may be a mistake. By that its Job would cost `listed`, and not
+    /// `known`. It is asked for in place of `open_cost`, and says as little
+    /// about what is billed in the end.
+    PriceInDoubt {
+        node: NodeId,
+        provider: ProviderId,
+        known: Usd,
+        listed: Usd,
+    },
     /// `endpoint`, which isn't on this machine, would be sent the user's
     /// media for the first time: images, video or audio that they imported,
     /// or that was made from such. Agreeing is remembered for this user, in
@@ -101,6 +111,15 @@ pub(crate) fn in_words(new_cost: Estimate, needs: &[RunNeed]) -> String {
         RunNeed::OpenCost { node } => {
             format!("what Node {node} will cost can't be known beforehand")
         }
+        RunNeed::PriceInDoubt {
+            node,
+            provider,
+            known,
+            listed,
+        } => format!(
+            "what Node {node} will cost is in doubt, as {}",
+            price_in_doubt(provider, *known, *listed)
+        ),
         RunNeed::MediaConsent { endpoint, terms } => {
             let terms = terms.as_ref().map(|terms| format!(" ({terms})"));
             let terms = terms.unwrap_or_default();
@@ -248,9 +267,18 @@ impl Terms {
             need(RunNeed::Cost { above });
         }
         for node in nodes {
-            if node.cost.is_some_and(|cost| cost.minimum) {
-                need(RunNeed::OpenCost { node: node.id });
-            }
+            let Some(cost) = node.cost.filter(|cost| cost.minimum) else {
+                continue;
+            };
+            let doubted = node.endpoint.as_ref().and_then(|endpoint| {
+                Some(RunNeed::PriceInDoubt {
+                    node: node.id,
+                    provider: endpoint.provider.clone(),
+                    known: cost.usd,
+                    listed: endpoint.price.as_ref()?.doubted(cost.usd)?,
+                })
+            });
+            need(doubted.unwrap_or(RunNeed::OpenCost { node: node.id }));
         }
         for node in nodes {
             if let Some(endpoint) = &node.endpoint

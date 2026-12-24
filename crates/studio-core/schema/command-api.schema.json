@@ -90,7 +90,8 @@
           "enum": [
             "text_to_video",
             "text_to_image",
-            "image_to_video"
+            "image_to_video",
+            "text_to_sound_effect"
           ],
           "type": "string"
         },
@@ -861,6 +862,31 @@
             "size"
           ],
           "type": "object"
+        },
+        {
+          "description": "`provider` lists so much more for the Endpoint than was known that it\nmay be a mistake. By that the Job would cost `listed`, and not `known`,\nso its cost is only a minimum.",
+          "properties": {
+            "known": {
+              "$ref": "#/$defs/Usd"
+            },
+            "listed": {
+              "$ref": "#/$defs/Usd"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            },
+            "warning": {
+              "const": "price_in_doubt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "provider",
+            "known",
+            "listed"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1583,7 +1609,7 @@
       "description": "A notification about the engine itself rather than any project: to\nconnections that sent `subscribe_engine`, and in process to\n[`Engine::subscribe_engine`](crate::Engine::subscribe_engine). Each event\nholds the whole new state of its subject, so a client that missed one only\nasks for the list again.",
       "oneOf": [
         {
-          "description": "A Provider's key was set, cleared or checked, or its Job limit changed.",
+          "description": "A Provider's key was set, cleared or checked, its Job limit changed, or\nit has other prices or retires other Endpoints than was known.",
           "properties": {
             "event": {
               "const": "provider_updated",
@@ -2636,7 +2662,7 @@
       "description": "What something is expected to cost.",
       "properties": {
         "minimum": {
-          "description": "Whether it will cost at least `usd`, because the length of what it\nworks from isn't known yet, and not about `usd`.",
+          "description": "Whether it will cost at least `usd`, because the length of what it\nworks from isn't known yet or the price is in doubt, and not about\n`usd`.",
           "type": "boolean"
         },
         "usd": {
@@ -3485,7 +3511,7 @@
         },
         {
           "const": "waiting_for_device",
-          "description": "Waiting for this machine's GPU.",
+          "description": "Waiting for its turn on the GPU or the CPU of this machine.",
           "type": "string"
         },
         {
@@ -5038,6 +5064,17 @@
           "$ref": "#/$defs/Usd",
           "description": "For each unit, at every resolution `by_resolution` doesn't name."
         },
+        "any_length": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a Job whose length is left to the Model, if that has a price of\nits own. Otherwise it costs as much as the Endpoint's longest."
+        },
         "by_resolution": {
           "description": "The resolutions whose unit costs something else.",
           "items": {
@@ -5047,7 +5084,18 @@
         },
         "checked": {
           "$ref": "#/$defs/Date",
-          "description": "The day it was last compared with the Provider's own page."
+          "description": "The day it was last compared with what the Provider itself says."
+        },
+        "in_doubt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usd"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the Provider lists now for what `amount` is known to be the price\nof, if that is so much more that it may be a mistake. Until a release\nhas looked, a Job costs at least what this says."
         },
         "per": {
           "$ref": "#/$defs/PriceUnit"
@@ -5390,6 +5438,23 @@
           "type": "object"
         },
         {
+          "description": "Its Provider takes a Provider Key, and rejected the one that is set when\nit was last checked.",
+          "properties": {
+            "filter": {
+              "const": "key_rejected",
+              "type": "string"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            }
+          },
+          "required": [
+            "filter",
+            "provider"
+          ],
+          "type": "object"
+        },
+        {
           "description": "What the Node asks for goes past one of its limits.",
           "properties": {
             "filter": {
@@ -5422,6 +5487,13 @@
             "needs": {
               "items": {
                 "$ref": "#/$defs/DeviceNeed"
+              },
+              "type": "array"
+            },
+            "unavailable": {
+              "description": "Why the machine has no device at all of a tier among `needs`.",
+              "items": {
+                "$ref": "#/$defs/UnavailableTier"
               },
               "type": "array"
             }
@@ -8660,6 +8732,35 @@
           "type": "object"
         },
         {
+          "description": "`provider` lists so much more for the Endpoint of `node` than was known\nthat it may be a mistake. By that its Job would cost `listed`, and not\n`known`. It is asked for in place of `open_cost`, and says as little\nabout what is billed in the end.",
+          "properties": {
+            "known": {
+              "$ref": "#/$defs/Usd"
+            },
+            "listed": {
+              "$ref": "#/$defs/Usd"
+            },
+            "need": {
+              "const": "price_in_doubt",
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            }
+          },
+          "required": [
+            "need",
+            "node",
+            "provider",
+            "known",
+            "listed"
+          ],
+          "type": "object"
+        },
+        {
           "description": "`endpoint`, which isn't on this machine, would be sent the user's\nmedia for the first time: images, video or audio that they imported,\nor that was made from such. Agreeing is remembered for this user, in\nevery project.",
           "properties": {
             "endpoint": {
@@ -9094,6 +9195,23 @@
         }
       ]
     },
+    "UnavailableTier": {
+      "description": "A tier this machine can't run Models on.",
+      "properties": {
+        "reason": {
+          "description": "Why not, for people to read. It carries on \"Metal isn't available: \".",
+          "type": "string"
+        },
+        "tier": {
+          "$ref": "#/$defs/DeviceTier"
+        }
+      },
+      "required": [
+        "tier",
+        "reason"
+      ],
+      "type": "object"
+    },
     "UsageTerms": {
       "description": "What a Provider's terms allow of an Endpoint (ADR-0027).",
       "oneOf": [
@@ -9393,6 +9511,11 @@
         {
           "const": "onnx",
           "description": "One file with all of its tensors inside, using only the operators\nONNX Runtime brings.",
+          "type": "string"
+        },
+        {
+          "const": "tokenizer",
+          "description": "How a Model's prompts become numbers: the JSON file of Hugging Face's\n`tokenizers`. It holds no weights, but the Model is not the same\nwithout it, so it is pinned with them.",
           "type": "string"
         }
       ]

@@ -16,7 +16,7 @@ use crate::compile::CompileWarning;
 use crate::date::Date;
 use crate::fitting::{LimitUnmet, Wishes};
 use crate::graph::NodePin;
-use crate::machine::{ComputeDevice, DeviceNeed, Machine};
+use crate::machine::{ComputeDevice, DeviceNeed, Machine, UnavailableTier};
 use crate::money::Usd;
 use crate::pricing::Estimate;
 use crate::providers::{
@@ -124,7 +124,8 @@ pub struct Circumstances {
     pub today: Date,
     /// What local Endpoints can run on.
     pub machine: Machine,
-    /// The Providers that take a Provider Key and have none to use.
+    /// The Providers that take a Provider Key and have none that is known to be
+    /// of use.
     pub without_key: BTreeMap<ProviderId, KeyGap>,
     /// The local Endpoints whose weights the store keeps, and whether they are
     /// there.
@@ -153,6 +154,8 @@ pub enum KeyGap {
     Missing,
     /// The store that would have it can't be used, for `reason`.
     Unavailable { reason: String },
+    /// The Provider didn't accept it when it was last checked.
+    Rejected,
 }
 
 /// An Endpoint that offers the Capability asked for, but was ruled out.
@@ -214,14 +217,26 @@ pub enum RejectionReason {
         provider: ProviderId,
         reason: String,
     },
+    /// Its Provider takes a Provider Key, and rejected the one that is set when
+    /// it was last checked.
+    #[error("the Provider {} rejected its key", provider.0)]
+    KeyRejected { provider: ProviderId },
     /// What the Node asks for goes past one of its limits.
     #[error("{unmet}")]
     LimitUnmet { unmet: LimitUnmet },
     /// It runs on this machine, which has none of the devices it `needs`.
-    #[error("it needs {}, and this machine has {}", any_of(needs), all_of(has))]
+    #[error(
+        "it needs {}, and this machine has {}{}",
+        any_of(needs),
+        all_of(has),
+        without(unavailable)
+    )]
     NoDevice {
         needs: Vec<DeviceNeed>,
         has: Vec<ComputeDevice>,
+        /// Why the machine has no device at all of a tier among `needs`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unavailable: Vec<UnavailableTier>,
     },
     /// It runs on this machine, whose store lacks its weights of `size` bytes.
     /// They won't be downloaded for a Job, because of `why`.
@@ -274,6 +289,7 @@ impl RejectionReason {
             RejectionReason::Retired { .. }
             | RejectionReason::KeyMissing { .. }
             | RejectionReason::KeyUnavailable { .. }
+            | RejectionReason::KeyRejected { .. }
             | RejectionReason::LimitUnmet { .. }
             | RejectionReason::NoDevice { .. }
             | RejectionReason::WeightsMissing { .. } => false,
@@ -334,6 +350,12 @@ fn all_of(devices: &[ComputeDevice]) -> String {
         true => "none".to_owned(),
         false => devices.join(", "),
     }
+}
+
+fn without(tiers: &[UnavailableTier]) -> String {
+    let why =
+        |lacks: &UnavailableTier| format!("; {} isn't available: {}", lacks.tier, lacks.reason);
+    tiers.iter().map(why).collect()
 }
 
 /// Why no Endpoint could be chosen.
@@ -432,11 +454,12 @@ impl<'a> Router<'a> {
         });
         Ok(Routed {
             endpoint: endpoint.clone(),
-            quote,
             warnings: stands_in
                 .into_iter()
                 .chain(self.first_download(endpoint))
+                .chain(doubt(endpoint, &quote))
                 .collect(),
+            quote,
             rejected,
         })
     }
@@ -564,6 +587,7 @@ impl<'a> Router<'a> {
             });
         }
         warnings.extend(self.first_download(endpoint));
+        warnings.extend(doubt(endpoint, &quote));
         Routed {
             endpoint: endpoint.clone(),
             quote,
@@ -729,6 +753,9 @@ impl<'a> Router<'a> {
                     reason: reason.clone(),
                 })
             }
+            Some(KeyGap::Rejected) if !endpoint.local => {
+                Err(RejectionReason::KeyRejected { provider })
+            }
             _ => Ok(()),
         }
     }
@@ -741,6 +768,7 @@ impl<'a> Router<'a> {
         Err(RejectionReason::NoDevice {
             needs: endpoint.devices.clone(),
             has: machine.devices.clone(),
+            unavailable: machine.lacks(&endpoint.devices),
         })
     }
 
@@ -801,6 +829,16 @@ impl RoutingPreset {
             },
         }
     }
+}
+
+/// Whether what a Job on `endpoint` costs is in doubt, by its `quote`.
+fn doubt(endpoint: &EndpointDescriptor, quote: &Quote) -> Option<CompileWarning> {
+    let known = quote.cost.usd;
+    Some(CompileWarning::PriceInDoubt {
+        provider: endpoint.provider.clone(),
+        known,
+        listed: endpoint.price.as_ref()?.doubted(known)?,
+    })
 }
 
 /// The candidates, best first.
@@ -1189,6 +1227,7 @@ pub(crate) mod tests {
                 },
                 ComputeDevice { tier, vram_bytes },
             ],
+            unavailable: Vec::new(),
         };
         let needing = |devices: &[DeviceNeed]| EndpointDescriptor {
             devices: devices.to_vec(),
@@ -1204,6 +1243,7 @@ pub(crate) mod tests {
             let no_device = RejectionReason::NoDevice {
                 needs: endpoint.devices.clone(),
                 has: machine.devices.clone(),
+                unavailable: Vec::new(),
             };
             match ruled_out(endpoint, &policy, machine, &wishes()) {
                 None => true,
@@ -1232,6 +1272,45 @@ pub(crate) mod tests {
         assert_eq!(
             why.to_string(),
             "it needs Metal with 12.0 GiB or CUDA with 10.0 GiB, and this machine has CPU"
+        );
+    }
+
+    #[test]
+    fn an_endpoint_without_its_device_says_why_the_machine_lacks_it() {
+        let lacks = |tier, reason: &str| UnavailableTier {
+            tier,
+            reason: reason.to_owned(),
+        };
+        let cuda = lacks(DeviceTier::Cuda, "this build leaves it out");
+        let machine = Machine {
+            unavailable: vec![lacks(DeviceTier::Metal, "that takes a Mac"), cuda.clone()],
+            ..Machine::default()
+        };
+        let needs = vec![DeviceNeed {
+            tier: DeviceTier::Cuda,
+            vram_bytes: None,
+        }];
+        let gpu_only = EndpointDescriptor {
+            devices: needs.clone(),
+            ..on_this_machine(cloud("image", 0.5, 0, 30.0))
+        };
+        let has = machine.devices.clone();
+
+        let why = ruled_out(&gpu_only, &RoutingPolicy::default(), machine, &wishes()).unwrap();
+
+        assert_eq!(
+            why.to_string(),
+            "it needs CUDA, and this machine has CPU; CUDA isn't available: this build leaves it out"
+        );
+        let unavailable = vec![cuda];
+        assert_eq!(
+            why,
+            RejectionReason::NoDevice {
+                needs,
+                has,
+                unavailable
+            },
+            "nothing about the tiers it doesn't need"
         );
     }
 
@@ -1710,7 +1789,11 @@ pub(crate) mod tests {
         let has = Machine::default().devices;
         assert_eq!(
             refused(gpu_only, &any, &now),
-            RejectionReason::NoDevice { needs, has }
+            RejectionReason::NoDevice {
+                needs,
+                has,
+                unavailable: Vec::new()
+            }
         );
     }
 

@@ -9,6 +9,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use common::elevenlabs::{self, elevenlabs, sound, sound_of};
 use common::fal::{self, animation, fal, still, video};
 use common::jobs::{Workspace, decode, failure, finish, media, outputs, run, submit_and_finish};
 use common::local::{Local, depth_fixture};
@@ -18,7 +19,8 @@ use studio_core::{
     Provider, ProviderError, Rational,
 };
 use studio_media::{Decoding, Reader};
-use studio_ml::loopback::Loopback;
+use studio_ml::loopback::{Loopback, Recording};
+use studio_ml::weights::fixtures;
 
 /// A Provider under test, with requests it must fulfil and ones it must fail.
 pub struct Subject {
@@ -142,6 +144,15 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
             frame_size,
             ..
         } => (frame_size, Some(duration)),
+        JobRequest::TextToSoundEffect { duration, .. } => {
+            let MediaSpec::Audio(sound) = made else {
+                panic!("{request:?} made {made:?}");
+            };
+            // Compressed sound comes in blocks of some hundredths of a second.
+            let made = sound.duration.checked_add(Rational::new(1, 10).unwrap());
+            assert!(duration.is_none_or(|asked| made.unwrap() >= asked));
+            return;
+        }
         JobRequest::DepthEstimation { .. } => panic!("no vendor makes depth maps yet"),
     };
     let (width, height) = made.size().expect("a picture");
@@ -178,6 +189,7 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
             rate,
             ..
         } => (*frame_size, Some((duration, rate))),
+        JobRequest::TextToSoundEffect { .. } => panic!("no Provider here makes sound itself"),
     };
     assert_eq!(made.size(), Some((frame_size.width(), frame_size.height())));
     match (made, time) {
@@ -354,9 +366,12 @@ async fn a_cancelled_workspace_stops_the_submission(subject: Subject) {
     );
 }
 
-/// The content of each frame of `file`. A vendor's video is too large to keep
-/// several of decoded.
+/// The content of each frame of `file`, or of the whole of it if it holds
+/// only sound. A vendor's video is too large to keep several of decoded.
 fn frames(file: &Path) -> Vec<BlobHash> {
+    if let MediaSpec::Audio(_) = media(file).spec {
+        return vec![media(file).blob];
+    }
     let (_, frames) = decode(file, PixelFormat::Rgb8);
     frames
         .iter()
@@ -665,6 +680,42 @@ fn fal_animating() -> Subject {
     subject
 }
 
+/// ElevenLabs by its Endpoint for sound effects, which answers a request with
+/// the sound itself.
+fn elevenlabs_sounds() -> Subject {
+    let recordings = ["elevenlabs/sound_made", "elevenlabs/sounds_more"];
+    let hosts = Loopback::replay(recordings.map(Recording::load));
+    let provider = elevenlabs(hosts.port());
+    let failing = [
+        ("with a bad key", FailureKind::BadKey),
+        ("with a limited key", FailureKind::BadKey),
+        ("without credit", FailureKind::NoCredit),
+        ("on another plan", FailureKind::NoCredit),
+        ("too many", FailureKind::Overloaded),
+        ("that is gone", FailureKind::Unavailable),
+        ("in maintenance", FailureKind::Unavailable),
+        ("that goes on and on", FailureKind::InvalidRequest),
+        ("that is no prompt", FailureKind::InvalidRequest),
+    ];
+    Subject {
+        fresh: elevenlabs(hosts.port()),
+        endpoint: elevenlabs::endpoint(&*provider),
+        provider,
+        request: sound(elevenlabs::PROMPT),
+        cancelled: sound("A foghorn nobody waits for"),
+        others: vec![
+            sound("A foghorn at dawn"),
+            sound_of(elevenlabs::PROMPT, Some(Rational::whole(1))),
+        ],
+        files: Vec::new(),
+        failing: failing
+            .map(|(why, kind)| (sound(&format!("A foghorn {why}")), Some(kind)))
+            .into(),
+        kept: None,
+        hosts: Some(hosts),
+    }
+}
+
 /// The test Provider by its Image-to-video Endpoint.
 fn animating(forgetful: bool) -> Subject {
     let mut subject = test_provider(forgetful, |prompt, seed| {
@@ -681,7 +732,7 @@ fn animating(forgetful: bool) -> Subject {
 fn mapping_depth() -> Subject {
     let local = Local::with_depth();
     let provider = local.provider();
-    let id = studio_ml::weights::fixtures::DEPTH;
+    let id = fixtures::DEPTH;
     let depth = |file: &Path| JobRequest::DepthEstimation { media: media(file) };
     let (image, other) = (depth_fixture("image.png"), fixture("quadrants.jpg"));
     let video = fixture("counter-vp9.webm");
@@ -694,6 +745,29 @@ fn mapping_depth() -> Subject {
         others: vec![depth(&other)],
         failing: vec![(depth(&video), Some(FailureKind::InvalidRequest))],
         files: vec![image, other, video],
+        hosts: None,
+        kept: Some(local.dir),
+    }
+}
+
+/// The local Provider by its Endpoint for pictures, on fixture weights too.
+fn making_pictures() -> Subject {
+    let local = Local::with(&fixtures::z_image_manifest());
+    let provider = local.provider();
+    let picture = text_to_image("A lighthouse at dusk", 7);
+    Subject {
+        fresh: local.provider(),
+        endpoint: common::local::endpoint(&*provider, fixtures::Z_IMAGE),
+        provider,
+        request: picture.clone(),
+        cancelled: picture,
+        others: vec![
+            text_to_image("A lighthouse at dusk", 8),
+            text_to_image("A lighthouse at dawn", 7),
+        ],
+        // It has no input to fail on, and refuses no prompt.
+        failing: Vec::new(),
+        files: Vec::new(),
         hosts: None,
         kept: Some(local.dir),
     }
@@ -719,7 +793,9 @@ input_suite!(the_test_provider_given_an_image, animating(false));
 input_suite!(the_forgetful_test_provider_given_an_image, animating(true));
 contract_suite!(the_local_provider_mapping_depth, mapping_depth());
 input_suite!(the_local_provider_given_an_image, mapping_depth());
+contract_suite!(the_local_provider_making_pictures, making_pictures());
 contract_suite!(fal_making_stills, fal_stills());
 contract_suite!(fal_making_videos, fal_filming());
 contract_suite!(fal_animating_a_picture, fal_animating());
 input_suite!(fal_given_a_picture, fal_animating());
+contract_suite!(elevenlabs_making_sounds, elevenlabs_sounds());

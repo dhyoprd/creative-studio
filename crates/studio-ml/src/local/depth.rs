@@ -13,8 +13,8 @@ use studio_core::{
     MediaRef, MediaSpec, PixelFormat,
 };
 
-use super::depth_anything::{DepthAnything, PATCH, Shape, Stopped, resize};
-use super::{NoResult, Task};
+use super::depth_anything::{DepthAnything, PATCH, Shape, resize};
+use super::{NoResult, Stopped, Task};
 use crate::weights::Lease;
 
 /// The mean and the spread of each colour in the pictures the Model learnt
@@ -25,10 +25,10 @@ const SPREAD: [f32; 3] = [0.229, 0.224, 0.225];
 /// Makes the depth map of the image `media`, one of `task`'s inputs.
 pub(super) fn estimate(
     task: &Task,
+    shape: Shape,
     weights: &Lease,
     media: &MediaRef,
 ) -> Result<Vec<JobOutput>, NoResult> {
-    let shape = task.build.network;
     let MediaSpec::Image(ImageSpec { width, height, .. }) = media.spec else {
         return Err(invalid("it makes the depth map of an image only").into());
     };

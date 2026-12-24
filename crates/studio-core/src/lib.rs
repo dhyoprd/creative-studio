@@ -39,6 +39,7 @@ mod playback;
 mod playbacks;
 mod pool;
 mod preview;
+mod price_watch;
 mod pricing;
 mod provider_keys;
 mod providers;
@@ -88,7 +89,7 @@ pub use jobs::{
     JobPhase, JobRequest, JobStatus, JobWorkspace, PhaseSink,
 };
 pub use ledger::{JobRecord, JobRecordId, JobState, Spend, Timestamp};
-pub use machine::{ComputeDevice, DeviceNeed, DeviceTier, Machine};
+pub use machine::{ComputeDevice, DeviceNeed, DeviceTier, Machine, UnavailableTier};
 pub use media::{
     AudioSpec, ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError,
     MediaKind, MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, PlaybackStream,

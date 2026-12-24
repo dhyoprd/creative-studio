@@ -12,14 +12,16 @@
 //! Every call it makes is free, unless it is told that it may spend money:
 //!
 //! ```text
-//! FAL_KEY=... cargo run -p studio-app --example record_exchanges -- --paid
+//! FAL_KEY=... ELEVENLABS_API_KEY=... \
+//!     cargo run -p studio-app --example record_exchanges -- --paid
 //! ```
 //!
-//! That also makes the few stills and videos on fal whose exchanges are
-//! recorded, and says what they cost at most before it sends anything.
+//! That also makes the few stills and videos on fal and the sound effect on
+//! ElevenLabs whose exchanges are recorded, for each key that is set, and says
+//! what they cost at most before it sends anything.
 //!
-//! An engine like the app's makes the checks, and the shipped adapter the
-//! stills and videos, through a recorder on this machine that passes the calls
+//! An engine like the app's makes the checks, and the shipped adapters
+//! everything else, through a recorder on this machine that passes the calls
 //! on. The recorder takes out keys, account ids and signed URLs before
 //! anything is written, and refuses to write what still looks like a secret.
 //! Read the diff all the same before you commit it.
@@ -39,7 +41,8 @@ use studio_core::{
 };
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::ProvidersConfig;
-use studio_ml::loopback::{Recorder, Recording};
+use studio_ml::local::Devices;
+use studio_ml::loopback::{Body, Recorder, Recording};
 use studio_ml::weights::{Store, StoreConfig};
 
 /// One recording of a check of one key. It is free.
@@ -92,7 +95,7 @@ const SCENARIOS: &[Scenario] = &[
     },
 ];
 
-/// One recording of something made on fal, which costs money.
+/// One recording of something made, which costs money.
 struct Made {
     recording: &'static str,
     what: What,
@@ -112,6 +115,8 @@ enum What {
     /// Four seconds of video at 720p that start from [`PICTURE`], which is
     /// uploaded first.
     Animation,
+    /// Half a second of sound.
+    Sound,
 }
 
 impl What {
@@ -120,15 +125,25 @@ impl What {
             What::Still => "fal-ai/z-image/turbo",
             What::Video => "xai/grok-imagine-video/v1.5/lite/text-to-video",
             What::Animation => "fal-ai/veo3.1/lite/image-to-video",
+            What::Sound => "elevenlabs/text-to-sound-v3",
+        }
+    }
+
+    /// Who makes it.
+    fn maker(self) -> &'static Maker {
+        match self {
+            What::Still | What::Video | What::Animation => &MAKERS[0],
+            What::Sound => &MAKERS[1],
         }
     }
 
     /// How long what it makes is, in seconds.
-    fn seconds(self) -> i64 {
+    fn duration(self) -> Rational {
         match self {
-            What::Still => 0,
-            What::Video => 1,
-            What::Animation => 4,
+            What::Still => Rational::ZERO,
+            What::Video => Rational::whole(1),
+            What::Animation => Rational::whole(4),
+            What::Sound => Rational::new(1, 2).expect("half a second"),
         }
     }
 
@@ -136,7 +151,7 @@ impl What {
         let format = |width, height| Format::new(width, height).expect("a size");
         let rate = EditRate::new(24, 1).expect("a rate");
         let (prompt, seed) = (prompt.to_owned(), 0);
-        let duration = Rational::whole(self.seconds());
+        let duration = self.duration();
         match self {
             What::Still => JobRequest::TextToImage {
                 prompt,
@@ -161,26 +176,52 @@ impl What {
                 rate,
                 seed,
             },
+            What::Sound => JobRequest::TextToSoundEffect {
+                prompt,
+                duration: Some(duration),
+                seed,
+            },
         }
     }
 
-    /// The most that fal can bill for one: it may bill a started megapixel as
-    /// a whole one.
+    /// The most that can be billed for one: fal may bill a started megapixel
+    /// as a whole one, and ElevenLabs a started second.
     fn cost(self) -> Usd {
         let key = ProviderKey::parse("none").expect("a key");
-        let (_, endpoint) = fal(self, key, &ProvidersConfig::default());
+        let (_, endpoint) = serving(self, key, &ProvidersConfig::default());
         let price = endpoint.price.expect("a price");
         let made = Extent {
             frame_size: None,
-            duration: Some(Rational::whole(self.seconds())),
+            duration: Some(self.duration()),
         };
         match self {
-            What::Still => price.amount,
+            What::Still | What::Sound => price.amount,
             What::Video => price.estimate(&made, Resolution::new(480)).usd,
             What::Animation => price.estimate(&made, Resolution::new(720)).usd,
         }
     }
 }
+
+/// A Provider that makes what costs money.
+struct Maker {
+    provider: &'static str,
+    name: &'static str,
+    /// The environment variable with its key.
+    variable: &'static str,
+}
+
+const MAKERS: &[Maker] = &[
+    Maker {
+        provider: studio_ml::FAL,
+        name: "fal",
+        variable: "FAL_KEY",
+    },
+    Maker {
+        provider: studio_ml::ELEVENLABS,
+        name: "ElevenLabs",
+        variable: "ELEVENLABS_API_KEY",
+    },
+];
 
 /// When to cancel a Job.
 #[derive(Clone, Copy, PartialEq)]
@@ -196,6 +237,8 @@ enum Cancel {
 
 /// The picture to animate, under this crate's folder. It was drawn for this.
 const PICTURE: &str = "tests/fixtures/lighthouse.png";
+/// Half a second of a plain tone as an MP3, in Base64.
+const TONE: &str = include_str!("../tests/fixtures/tone.mp3.base64");
 /// The size of the stills, along both sides: small, as the recording has the
 /// file in it.
 const SIDE: u32 = 256;
@@ -231,6 +274,12 @@ const MADE: &[Made] = &[
         prompt: "A lighthouse at dusk",
         cancel: Cancel::Late,
     },
+    Made {
+        what: What::Sound,
+        recording: "elevenlabs/sound_made",
+        prompt: "A foghorn over calm water",
+        cancel: Cancel::Late,
+    },
 ];
 
 /// How long to wait between two polls of a Job.
@@ -249,11 +298,17 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let paid_key = std::env::var("FAL_KEY").ok().filter(|_| paid);
-    match &paid_key {
-        Some(_) => println!("{}", what_it_costs()),
-        None => {
-            println!("the stills and videos on fal: left as they are; they need FAL_KEY and --paid")
+    let mut paid_keys = Vec::new();
+    for maker in MAKERS {
+        match std::env::var(maker.variable).ok().filter(|_| paid) {
+            Some(key) => {
+                println!("{}", what_it_costs(maker));
+                paid_keys.push((maker.provider, key));
+            }
+            None => println!(
+                "what is made on {}: left as it is; it needs {} and --paid",
+                maker.name, maker.variable
+            ),
         }
     }
     for scenario in SCENARIOS {
@@ -276,9 +331,12 @@ fn main() -> ExitCode {
             }
         }
     }
-    for made in paid_key.iter().flat_map(|_| MADE) {
+    for made in MADE {
         let name = made.recording;
-        let key = paid_key.as_deref().unwrap_or_default();
+        let maker = made.what.maker().provider;
+        let Some((_, key)) = paid_keys.iter().find(|(provider, _)| *provider == maker) else {
+            continue;
+        };
         match record_made(made, key, &ProvidersConfig::default(), &folder, PACE) {
             Ok(()) => println!("{name}: recorded"),
             Err(error) => {
@@ -339,12 +397,13 @@ fn record(
         .map_err(|error| error.to_string())
 }
 
-/// The user, for the adapter alone, with nothing but this key of fal's.
-struct OneKey(ProviderKey);
+/// The user, for one adapter alone, with nothing but this key of that
+/// Provider's.
+struct OneKey(&'static str, ProviderKey);
 
 impl KeyReader for OneKey {
     fn read(&self, provider: &ProviderId) -> Result<Option<ProviderKey>, SecretError> {
-        Ok((provider.0 == studio_ml::FAL).then(|| self.0.clone()))
+        Ok((provider.0 == self.0).then(|| self.1.clone()))
     }
 }
 
@@ -366,9 +425,9 @@ impl PreviewSink for Sinks {
     fn push(&self, _: FrameStreamId, _: &Frame) {}
 }
 
-/// fal's adapter and its Endpoint for `what`, with `key`. The requests go on
-/// to `hosts`.
-fn fal(
+/// The adapter that makes `what` and its Endpoint for that, with `key`. The
+/// requests go on to `hosts`.
+fn serving(
     what: What,
     key: ProviderKey,
     hosts: &ProvidersConfig,
@@ -385,29 +444,37 @@ fn fal(
         jobs_download: false,
     };
     let weights = Arc::new(Store::new(nowhere, Vec::new(), hosts));
-    let mut providers = studio_ml::providers(hosts, Arc::new(OneKey(key)), weights).into_iter();
-    providers.find_map(serves).expect("an Endpoint of fal's")
+    let keys = Arc::new(OneKey(what.maker().provider, key));
+    let devices = Devices::cpu_only();
+    let mut providers = studio_ml::providers(hosts, keys, weights, devices).into_iter();
+    providers.find_map(serves).expect("an Endpoint")
 }
 
-/// What [`MADE`] costs at most: fal may bill what was cancelled as any other.
-fn what_it_costs() -> String {
+/// What [`MADE`] costs at most on `maker`: fal may bill what was cancelled as
+/// any other.
+fn what_it_costs(maker: &Maker) -> String {
     let mut lines = String::new();
     let mut all = 0;
     for (what, name) in [
         (What::Still, "stills of 256 by 256"),
         (What::Video, "video of 1 second at 480p"),
         (What::Animation, "video of 4 seconds at 720p from a picture"),
+        (What::Sound, "sound of half a second"),
     ] {
+        if what.maker().provider != maker.provider {
+            continue;
+        }
         let count = MADE.iter().filter(|made| made.what == what).count() as u64;
         let (each, endpoint) = (what.cost(), what.endpoint());
         all += each.as_nanos() * count;
         lines += &format!("making {count} {name} with {endpoint}, for ${each} each at most\n");
     }
-    format!("{lines}that is ${} in all", Usd::from_nanos(all))
+    let all = Usd::from_nanos(all);
+    format!("{lines}that is ${all} in all on {}", maker.name)
 }
 
 /// Makes `wanted` with `key`, polling it every `pace`, and writes its
-/// recording under `folder`. The requests go on to fal as `hosts` says.
+/// recording under `folder`. The requests go on to its maker as `hosts` says.
 fn record_made(
     wanted: &Made,
     key: &str,
@@ -421,14 +488,14 @@ fn record_made(
         loopback_port: Some(recorder.port()),
         ..ProvidersConfig::default()
     };
-    let (provider, endpoint) = fal(wanted.what, key.clone(), &through_it);
+    let (provider, endpoint) = serving(wanted.what, key.clone(), &through_it);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
     let made = runtime.block_on(async {
         let making = make(wanted, &*provider, &endpoint, pace);
-        let gave_up = |_| Err("fal took too long".to_owned());
+        let gave_up = |_| Err(format!("{} took too long", wanted.what.maker().name));
         tokio::time::timeout(PATIENCE, making)
             .await
             .unwrap_or_else(gave_up)
@@ -439,9 +506,23 @@ fn record_made(
     let mut recording = recording.map_err(|error| error.to_string())?;
     // The same news twice is of no use to a test.
     recording.exchanges.dedup();
+    if wanted.what == What::Sound {
+        leave_out_the_sound(&mut recording);
+    }
     recording
         .save(folder, wanted.recording)
         .map_err(|error| error.to_string())
+}
+
+/// Puts [`TONE`] in place of the sound in `recording`. ElevenLabs' terms don't
+/// let anyone share a sound by itself, and the recordings are public.
+/// <https://elevenlabs.io/sound-effects-terms>
+fn leave_out_the_sound(recording: &mut Recording) {
+    for exchange in &mut recording.exchanges {
+        if let Some(sound @ Body::Bytes(_)) = &mut exchange.response.body {
+            *sound = Body::Bytes(TONE.trim_end().to_owned());
+        }
+    }
 }
 
 /// [`PICTURE`], as a Job is given it.
@@ -468,7 +549,7 @@ async fn make(
     let sinks = Arc::new(Sinks::default());
     let inputs = match wanted.what {
         What::Animation => vec![picture()?],
-        What::Still | What::Video => Vec::new(),
+        What::Still | What::Video | What::Sound => Vec::new(),
     };
     let request = wanted.what.request(wanted.prompt, &inputs);
     let workspace = JobWorkspace {
@@ -528,7 +609,7 @@ async fn make(
 
 #[cfg(test)]
 mod tests {
-    use studio_ml::loopback::{Body, Fault, Loopback, Source, scan_recordings};
+    use studio_ml::loopback::{Fault, Loopback, Source, scan_recordings};
 
     use super::*;
 
@@ -578,6 +659,29 @@ mod tests {
         assert!(found.is_empty(), "{found:#?}");
     }
 
+    #[test]
+    fn a_sound_of_elevenlabs_is_not_written_down() {
+        let folder = tempfile::tempdir().unwrap();
+        let sound = MADE.iter().find(|made| made.what == What::Sound).unwrap();
+        let mut theirs = Recording::load(sound.recording);
+        theirs.exchanges[0].response.body = Some(Body::Bytes("/+NoZWFy".to_owned()));
+        let vendor = Loopback::replay([theirs]);
+
+        record_made(
+            sound,
+            KEY,
+            &passing_on_to(&vendor),
+            folder.path(),
+            Duration::ZERO,
+        )
+        .unwrap();
+
+        let file = folder.path().join(format!("{}.json", sound.recording));
+        let written: Recording = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let tone = Recording::load(sound.recording);
+        assert_eq!(written.exchanges, tone.exchanges);
+    }
+
     /// One that was too late to cancel is no recording of a cancelled one.
     #[test]
     fn a_still_that_goes_otherwise_leaves_its_recording_alone() {
@@ -604,13 +708,19 @@ mod tests {
     #[test]
     fn what_it_costs_is_said_for_the_worst_case() {
         assert_eq!(
-            what_it_costs(),
+            what_it_costs(&MAKERS[0]),
             "making 3 stills of 256 by 256 with fal-ai/z-image/turbo, for $0.005 each at most\n\
              making 1 video of 1 second at 480p with \
              xai/grok-imagine-video/v1.5/lite/text-to-video, for $0.02 each at most\n\
              making 1 video of 4 seconds at 720p from a picture with \
              fal-ai/veo3.1/lite/image-to-video, for $0.12 each at most\n\
-             that is $0.155 in all"
+             that is $0.155 in all on fal"
+        );
+        assert_eq!(
+            what_it_costs(&MAKERS[1]),
+            "making 1 sound of half a second with elevenlabs/text-to-sound-v3, for $0.008 each at \
+             most\n\
+             that is $0.008 in all on ElevenLabs"
         );
     }
 

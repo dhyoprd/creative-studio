@@ -38,6 +38,16 @@ fn until(client: &Client, mut done: impl FnMut(&[Incoming]) -> bool) -> Vec<Inco
     panic!("the client never received what it waited for; got {got:#?}");
 }
 
+/// Waits until the client has woken its UI, which it does just after what it
+/// wakes it for can be received.
+fn until_woken(wakes: &AtomicUsize) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while wakes.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the client never woke its UI");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn replies(got: &[Incoming]) -> usize {
     got.iter()
         .filter(|incoming| matches!(incoming, Incoming::Replied(_)))
@@ -122,7 +132,7 @@ fn a_reply_wakes_the_ui() {
     client.send(Request::new(Command::ListOpenProjects));
     until(&client, |got| replies(got) == 1);
 
-    assert!(wakes.load(Ordering::SeqCst) > 0);
+    until_woken(&wakes);
 }
 
 #[test]
@@ -135,7 +145,7 @@ fn an_event_from_somewhere_else_wakes_the_ui() {
     root.create_scene(project, "The door").unwrap();
 
     until(&client, |got| !got.is_empty());
-    assert!(wakes.load(Ordering::SeqCst) > 0);
+    until_woken(&wakes);
 }
 
 #[test]

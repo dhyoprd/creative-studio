@@ -65,6 +65,7 @@ pub fn node_types() -> NodeRegistry {
             Arc::new(JobNode::new(depth_map_request, &["depth"])),
         ),
     ];
+    types.extend(studio_audio::node_types());
     if studio_ml::HAS_TEST_PROVIDER {
         types.push((test_tint(), Arc::new(TestTint)));
     }

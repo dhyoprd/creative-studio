@@ -66,6 +66,14 @@ pub enum JobRequest {
         rate: EditRate,
         seed: u64,
     },
+    /// A sound effect from a text prompt.
+    TextToSoundEffect {
+        prompt: String,
+        /// Seconds. Without them the Model decides, by the prompt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration: Option<Rational>,
+        seed: u64,
+    },
     /// The depth Control Map of `media`: media of the same kind and size, in
     /// greys that are brighter the nearer what they stand for is. Depth is
     /// relative. The nearest of the whole input is white and the farthest is
@@ -83,6 +91,7 @@ impl JobRequest {
             JobRequest::TextToVideo { .. } => Capability::TextToVideo,
             JobRequest::TextToImage { .. } => Capability::TextToImage,
             JobRequest::ImageToVideo { .. } => Capability::ImageToVideo,
+            JobRequest::TextToSoundEffect { .. } => Capability::TextToSoundEffect,
             JobRequest::DepthEstimation { .. } => Capability::DepthEstimation,
         }
     }
@@ -91,7 +100,9 @@ impl JobRequest {
     /// each in the Job's [`JobWorkspace`] as a [`JobInput`].
     pub fn inputs(&self) -> Vec<&MediaRef> {
         match self {
-            JobRequest::TextToVideo { .. } | JobRequest::TextToImage { .. } => Vec::new(),
+            JobRequest::TextToVideo { .. }
+            | JobRequest::TextToImage { .. }
+            | JobRequest::TextToSoundEffect { .. } => Vec::new(),
             JobRequest::ImageToVideo { first_image, .. } => vec![first_image],
             JobRequest::DepthEstimation { media } => vec![media],
         }
@@ -146,7 +157,7 @@ impl JobHandle {
 pub enum JobPhase {
     /// Waiting for one of the Jobs its Provider runs at once to finish.
     WaitingForSlot,
-    /// Waiting for this machine's GPU.
+    /// Waiting for its turn on the GPU or the CPU of this machine.
     WaitingForDevice,
     /// Downloading the Model's weights.
     DownloadingWeights,
@@ -451,6 +462,39 @@ mod tests {
         assert_eq!(serde_json::from_value::<JobRequest>(json).unwrap(), request);
         assert_eq!(Resolution::new(720).unwrap().to_string(), "720p");
         assert_eq!(Resolution::new(0), None);
+    }
+
+    #[test]
+    fn a_sound_effect_may_be_as_long_as_the_model_likes() {
+        let request = |duration| JobRequest::TextToSoundEffect {
+            prompt: "A foghorn".into(),
+            duration,
+            seed: 7,
+        };
+        let half = Rational::new(1, 2).unwrap();
+
+        for (request, json) in [
+            (
+                request(None),
+                serde_json::json!({
+                    "capability": "text_to_sound_effect",
+                    "prompt": "A foghorn",
+                    "seed": 7
+                }),
+            ),
+            (
+                request(Some(half)),
+                serde_json::json!({
+                    "capability": "text_to_sound_effect",
+                    "prompt": "A foghorn",
+                    "duration": { "num": 1, "den": 2 },
+                    "seed": 7
+                }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&request).unwrap(), json);
+            assert_eq!(serde_json::from_value::<JobRequest>(json).unwrap(), request);
+        }
     }
 
     #[test]

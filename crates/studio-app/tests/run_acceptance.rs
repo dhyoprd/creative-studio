@@ -28,6 +28,7 @@ use studio_core::{
     PortType, ProjectId, Rational, Reach, RejectionReason, RoutingPolicy, RunAcceptance, RunNeed,
     ShotId, Spend, TakeId, Usd, Value, Values,
 };
+use studio_ml::local::Z_IMAGE_TURBO_BF16;
 use studio_ml::test_provider::{
     EST_COST_USD, IMAGE_TO_VIDEO_ENDPOINT, LOSE_ANSWER_MARKER, METERED_IMAGE_TO_VIDEO_ENDPOINT,
     METERED_TEXT_TO_VIDEO_ENDPOINT, MODEL, charge_marker,
@@ -674,7 +675,7 @@ fn with_touch_up_and_describe() -> NodeRegistry {
 #[test]
 fn media_derived_from_an_import_asks_however_indirectly_and_no_other() {
     let root = TestRoot::with_services(|services| {
-        let mut config = AppConfig::new(services.cache_dir.clone());
+        let mut config = common::config(services.cache_dir.clone());
         cloud(&mut config);
         let in_the_cloud = studio_app::build_services(&config).unwrap();
         services.providers = in_the_cloud.providers;
@@ -684,7 +685,9 @@ fn media_derived_from_an_import_asks_however_indirectly_and_no_other() {
     let mut bench = Bench::new(&mut studio, root.bundles(), "Lighthouse");
     let endpoints = root.engine.services().providers.endpoints();
     for capability in [Capability::TextToImage, Capability::ImageToVideo] {
-        let mut offering = endpoints.iter().filter(|e| e.offers(capability));
+        // Nothing goes to the local one, for want of a GPU.
+        let offering = endpoints.iter().filter(|e| e.offers(capability));
+        let mut offering = offering.filter(|e| e.id.0 != Z_IMAGE_TURBO_BF16);
         assert!(offering.clone().next().is_some());
         assert!(offering.all(|e| !e.local), "{capability} is in the cloud");
     }
