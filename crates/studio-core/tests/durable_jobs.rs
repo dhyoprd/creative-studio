@@ -52,6 +52,8 @@ enum CancelAnswer {
     Honours,
     /// The cancel itself fails.
     Fails(FailureKind),
+    /// Never comes.
+    Hangs,
 }
 
 /// How the cloud answers every poll.
@@ -286,6 +288,7 @@ impl Provider for Adapter {
                 own.insert(job.id.clone(), Standing::Cancelled);
                 Ok(CancelOutcome::Honoured)
             }
+            Some(CancelAnswer::Hangs) => return Box::pin(std::future::pending()),
             Some(CancelAnswer::Fails(kind)) => {
                 Err(ProviderError::Failed(JobFailure::new(kind, "not asked")))
             }
@@ -1892,9 +1895,40 @@ fn a_run_cancelled_just_before_its_project_closes_still_cancels_its_job() {
     film.cancel(run);
     film.close();
 
-    assert_eq!(cloud.cancelled(), ["job-1"]);
-    let job = app.open(&film.bundle).job();
-    assert_eq!(job.state, JobState::Cancelled);
+    // The Provider was asked by now, unless the machine is too slow for that.
+    // Then the ledger says that it has to be, which only a Run could have it
+    // say, and the project asks once it is open again.
+    let reopened = app.open(&film.bundle);
+    assert!(reopened.job().cancel_requested_at.is_some());
+    until("cancelled", || reopened.job().state == JobState::Cancelled);
+    let asked = cloud.cancelled();
+    assert!(!asked.is_empty());
+    assert!(asked.iter().all(|job| job == "job-1"), "{asked:?}");
+    assert_eq!(cloud.submissions(), 1);
+}
+
+/// The ledger refused the request at first, and the Provider doesn't answer.
+#[test]
+fn a_cancel_unanswered_as_its_project_closes_is_in_the_ledger_and_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let bundle = an_idle_project(&cloud, dir.path());
+    sabotage(&bundle, REFUSE_THE_FIRST_CANCEL);
+    let app = App::new(&cloud);
+    let film = app.open(&bundle);
+    let run = app.run_until_submitted(&film);
+    cloud.answer_cancels([CancelAnswer::Hangs, CancelAnswer::Honours]);
+    film.cancel(run);
+    until("asked", || cloud.cancelled() == ["job-1"]);
+    assert_eq!(film.job().cancel_requested_at, None);
+
+    film.close();
+
+    let reopened = app.open(&bundle);
+    assert!(reopened.job().cancel_requested_at.is_some());
+    until("cancelled", || reopened.job().state == JobState::Cancelled);
+    assert_eq!(cloud.cancelled(), ["job-1"; 2]);
+    assert_eq!(cloud.submissions(), 1);
 }
 
 #[test]

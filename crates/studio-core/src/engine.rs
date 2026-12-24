@@ -1076,7 +1076,7 @@ impl Inner {
             .stop_project(project, PlaybackStopReason::ProjectClosed);
         let runner = lock(&self.runner).clone();
         if let Some(runner) = runner {
-            runner.close_project(project);
+            runner.close_project(project, &open.writer.client());
         }
         open.writer.close();
     }

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use crate::api::NodeOutcome;
 use crate::blobs::BlobStore;
 use crate::compile::CacheKey;
-use crate::exec::Supervisor;
+use crate::exec::{GivesUp, Supervisor};
 use crate::fallback::{Fallback, NodeFailure, NodeOutputs};
 use crate::jobs::{JobId, JobPhase};
 use crate::preview::FrameStreamId;
@@ -70,7 +70,7 @@ struct Listener {
 /// One execution, and who listens to it.
 #[derive(Default)]
 pub(crate) struct Execution {
-    audience: Mutex<Audience>,
+    audience: Arc<Mutex<Audience>>,
 }
 
 #[derive(Default)]
@@ -104,6 +104,11 @@ impl Audience {
             });
         }
         self.stopped
+    }
+
+    /// Whether the Job of the executor is to be cancelled with it.
+    fn gives_up_its_job(&mut self) -> bool {
+        self.stopped() == Some(Stopped::Cancelled)
     }
 
     /// Adds `listener`, or hands it back if the execution is to stop.
@@ -224,9 +229,13 @@ impl InFlight {
 
 impl Execution {
     fn audience(&self) -> MutexGuard<'_, Audience> {
-        // As above: no update can panic half-way.
-        self.audience.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.audience)
     }
+}
+
+fn lock(audience: &Mutex<Audience>) -> MutexGuard<'_, Audience> {
+    // As above: no update can panic half-way.
+    audience.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Supervisor for Execution {
@@ -235,7 +244,12 @@ impl Supervisor for Execution {
     }
 
     fn gives_up_its_job(&self) -> bool {
-        self.audience().stopped() == Some(Stopped::Cancelled)
+        self.audience().gives_up_its_job()
+    }
+
+    fn gives_up(&self) -> GivesUp {
+        let audience = self.audience.clone();
+        Box::new(move || lock(&audience).gives_up_its_job())
     }
 
     fn fell_back(&self, fallback: &Fallback, cost: Estimate) {
@@ -371,9 +385,12 @@ mod tests {
             let execution = started.unwrap();
 
             first.set(reasons[0]).unwrap();
-            assert!(!execution.is_cancelled(), "the other Run wants it");
+            let asked_later = execution.gives_up();
+            assert!(!asked_later(), "the other Run wants it");
+            assert!(!execution.is_cancelled());
             second.set(reasons[1]).unwrap();
 
+            assert_eq!(asked_later(), gives_up, "{reasons:?}");
             assert_eq!(execution.gives_up_its_job(), gives_up, "{reasons:?}");
             assert!(execution.is_cancelled());
         }

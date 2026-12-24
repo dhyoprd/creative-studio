@@ -234,12 +234,12 @@ impl Runner {
     }
 
     /// Ends the Runs of `project`, which is closing, and stops waiting on its
-    /// Jobs without cancelling them. Its writer must still be running, to
-    /// record what the Jobs come to meanwhile.
-    pub(crate) fn close_project(&self, project: ProjectId) {
+    /// Jobs, cancelling only those of Runs cancelled before. Its `writer` must
+    /// still be running, to record what the Jobs come to meanwhile.
+    pub(crate) fn close_project(&self, project: ProjectId, writer: &WriterClient) {
         self.live.close_project(project);
         self.jobs
-            .leave(project, |key| self.in_flight.is_wanted(key));
+            .leave(project, writer, |key| self.in_flight.is_wanted(key));
     }
 
     /// Whether a new Run would join what already makes what `key` names: an
