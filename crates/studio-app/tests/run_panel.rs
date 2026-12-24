@@ -13,7 +13,7 @@ use common::shot::{Shot, VIDEO_NAME, outcomes, root_with_video_name, submitted};
 use common::ui::UiHarness;
 use egui_kittest::kittest::Queryable;
 use studio_core::api::{Command, NodeOutcome};
-use studio_core::{NodeId, Take, TakeId};
+use studio_core::{NodeId, RoutingPolicy, Take, TakeId, Usd};
 use studio_ml::test_provider::FAIL_MARKER;
 
 /// What a project of one Shot "Lighthouse" holds.
@@ -114,6 +114,63 @@ fn a_failed_node_and_the_node_it_starves_are_marked_as_such() {
     assert_eq!(painted(&ui, "Skipped"), 1, "the Node fed by its video");
     assert!(ui.mentions(FAIL_MARKER), "the reason is shown");
     assert!(takes(&ui).0.is_empty(), "a failed Run yields no Take");
+}
+
+/// Until the UI can ask (#135), it says what the Run needed.
+#[test]
+fn a_run_that_needs_acceptance_says_why_and_can_be_started_again() {
+    let mut ui = UiHarness::open();
+    let ask_above = |ui: &UiHarness, confirm_threshold| {
+        let project = ui.engine_project().0;
+        let policy = RoutingPolicy {
+            confirm_threshold,
+            ..RoutingPolicy::default()
+        };
+        let set = Command::SetRoutingPolicy { project, policy };
+        ui.root.apply(set).unwrap();
+    };
+    open_shot(&mut ui, |_| {});
+    ask_above(&ui, Usd::ZERO);
+    ui.harness.run_ok();
+
+    ui.click("Run");
+    ui.wait_until("the reason", |ui| ui.mentions("$0.01, above $0.00"));
+
+    assert!(ui.mentions("was not started and nothing was spent"));
+    assert!(takes(&ui).0.is_empty());
+    ask_above(&ui, Usd::from_cents(1));
+    ui.harness.run_ok();
+    ui.click("Run");
+    ui.wait_until("the Run to succeed", |ui| ui.has("Run succeeded"));
+}
+
+/// Until the UI can set the budget, it says what stands in the way.
+#[test]
+fn a_run_over_the_budget_says_why_and_can_be_started_again() {
+    let mut ui = UiHarness::open();
+    let set_budget = |ui: &UiHarness, budget| {
+        let project = ui.engine_project().0;
+        let policy = RoutingPolicy {
+            budget: Some(budget),
+            ..RoutingPolicy::default()
+        };
+        let set = Command::SetRoutingPolicy { project, policy };
+        ui.root.apply(set).unwrap();
+    };
+    open_shot(&mut ui, |_| {});
+    set_budget(&ui, Usd::ZERO);
+    ui.harness.run_ok();
+
+    ui.click("Run");
+    ui.wait_until("the reason", |ui| ui.mentions("budget of $0.00"));
+
+    assert!(ui.mentions("was not started and nothing was spent"));
+    assert!(ui.mentions("Only a higher budget allows it"));
+    assert!(takes(&ui).0.is_empty());
+    set_budget(&ui, Usd::from_cents(1));
+    ui.harness.run_ok();
+    ui.click("Run");
+    ui.wait_until("the Run to succeed", |ui| ui.has("Run succeeded"));
 }
 
 /// A root whose Jobs take `latency` between each of `steps` progress reports.

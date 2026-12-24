@@ -333,7 +333,10 @@ fn only_connections_that_ask_are_sent_engine_events() {
 
     never_asked.request(Request::new(set("fal", KEY))).unwrap();
 
-    let EngineEvent::ProviderUpdated { status } = asked.next_engine_event();
+    let event = asked.next_engine_event();
+    let EngineEvent::ProviderUpdated { status } = event else {
+        panic!("expected ProviderUpdated, got {event:?}");
+    };
     assert_eq!(status.provider, id("fal"));
     // The event was published before the setter's reply, so by the reply to
     // a later request it would have arrived.

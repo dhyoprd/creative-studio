@@ -17,6 +17,7 @@ pub mod loopback;
 pub mod onnx_runtime;
 #[cfg(feature = "test-provider")]
 pub mod test_provider;
+pub mod weights;
 
 /// Whether this build has the test Provider: the `test-provider` feature.
 pub const HAS_TEST_PROVIDER: bool = cfg!(feature = "test-provider");
@@ -69,6 +70,9 @@ pub struct TestProviderConfig {
     /// Capability, which have prices and limits like a vendor's. Routing then
     /// finds two of each.
     pub metered: bool,
+    /// Whether its Endpoints say that they aren't on this machine, as a cloud
+    /// Provider's do. Nothing leaves it all the same.
+    pub cloud: bool,
 }
 
 /// What tells a good key of each of [`keyed_providers`] from a bad one.
@@ -161,5 +165,14 @@ mod tests {
     fn without_the_feature_there_is_no_test_provider() {
         assert_eq!(text_to_video_endpoints(), []);
         assert!(default_providers().is_empty());
+    }
+
+    #[cfg(not(feature = "test-provider"))]
+    #[test]
+    fn without_the_feature_there_are_no_fixture_weights() {
+        let endpoints = weights::catalog().into_iter().map(|m| m.endpoint.0);
+        let fixtures: Vec<_> = endpoints.filter(|id| id.starts_with("test/")).collect();
+
+        assert!(fixtures.is_empty(), "{fixtures:?}");
     }
 }

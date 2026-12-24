@@ -182,6 +182,7 @@ fn run(poll: Poll) -> Vec<Event> {
             project,
             shot,
             targets: None,
+            acceptance: None,
         },
     );
     let mut seen = Vec::new();

@@ -13,7 +13,7 @@ use crate::error::Error;
 use crate::fitting::ResolutionChoice;
 use crate::model::{EditRate, Format};
 use crate::node_types::NodeTypeId;
-use crate::providers::EndpointId;
+use crate::providers::{EndpointId, ModelId};
 use crate::time::Rational;
 
 /// A Node's id within its Node Graph. Ids are never reused, even after a
@@ -71,9 +71,15 @@ pub struct Node {
     /// Whether this is an Output Node, whose media becomes the Take's Assets.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub output: bool,
-    /// The Endpoint this Node is pinned to, which Routing then always chooses.
+    /// What this Node is pinned to, which Routing then keeps to whatever the
+    /// project's Routing Policy prefers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pin: Option<EndpointId>,
+    pub pin: Option<NodePin>,
+    /// Whether another Model may stand in for the one it is pinned to, if none
+    /// of that Model's Endpoints is eligible. It counts for nothing while the
+    /// Node is pinned to an Endpoint.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_other_models: bool,
     /// The seed a generation Node asks its Endpoint for. It is part of the
     /// cache key, so only changing it gets a new result (ADR-0006).
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -83,6 +89,18 @@ pub struct Node {
     /// Execution DAG or what a Run costs (ADR-0006).
     #[serde(default, skip_serializing_if = "NodeEditor::is_default")]
     pub editor: NodeEditor,
+}
+
+/// What a Node is pinned to, so that a look the user likes stays: one of the
+/// two, never both. In JSON an Endpoint is its id alone, and a Model is
+/// `{"model": "wan-2.2"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum NodePin {
+    /// This Endpoint and no other.
+    Endpoint(EndpointId),
+    /// The best of this Model's Endpoints.
+    Model { model: ModelId },
 }
 
 fn is_zero(seed: &u64) -> bool {
@@ -361,14 +379,19 @@ impl NodeGraph {
         Ok(std::mem::replace(&mut self.node_mut(node)?.output, output))
     }
 
-    /// Pins a Node to an Endpoint, or with `None` unpins it, returning the
-    /// old pin.
-    pub(crate) fn pin(
+    /// Sets a Node's pin and whether other Models are allowed, returning what
+    /// both were.
+    pub(crate) fn set_routing(
         &mut self,
         node: NodeId,
-        endpoint: Option<EndpointId>,
-    ) -> Result<Option<EndpointId>, Error> {
-        Ok(std::mem::replace(&mut self.node_mut(node)?.pin, endpoint))
+        pin: Option<NodePin>,
+        allow_other_models: bool,
+    ) -> Result<(Option<NodePin>, bool), Error> {
+        let node = self.node_mut(node)?;
+        Ok((
+            std::mem::replace(&mut node.pin, pin),
+            std::mem::replace(&mut node.allow_other_models, allow_other_models),
+        ))
     }
 
     /// Sets a Node's seed, returning what it was.
@@ -422,6 +445,7 @@ impl Node {
             params: BTreeMap::new(),
             output: false,
             pin: None,
+            allow_other_models: false,
             seed: 0,
             editor: NodeEditor::default(),
         }
@@ -431,6 +455,34 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project from before Nodes could be pinned to a Model holds the id.
+    #[test]
+    fn a_pin_to_an_endpoint_is_stored_as_its_id_and_one_to_a_model_names_it() {
+        let mut node = Node::new(NodeId(1), NodeTypeId::new("text_to_video"));
+        let plain = r#"{"id":1,"node_type":"text_to_video"}"#;
+        assert_eq!(serde_json::to_string(&node).unwrap(), plain);
+
+        for (pin, others, stored) in [
+            (
+                NodePin::Endpoint(EndpointId("fal/wan".to_owned())),
+                false,
+                r#"{"id":1,"node_type":"text_to_video","pin":"fal/wan"}"#,
+            ),
+            (
+                NodePin::Model {
+                    model: ModelId("wan-2.2".to_owned()),
+                },
+                true,
+                r#"{"id":1,"node_type":"text_to_video","pin":{"model":"wan-2.2"},"allow_other_models":true}"#,
+            ),
+        ] {
+            node.pin = Some(pin);
+            node.allow_other_models = others;
+            assert_eq!(serde_json::to_string(&node).unwrap(), stored);
+            assert_eq!(serde_json::from_str::<Node>(stored).unwrap(), node);
+        }
+    }
 
     #[test]
     fn an_empty_graph_is_stored_as_an_empty_document_and_ids_are_never_reused() {

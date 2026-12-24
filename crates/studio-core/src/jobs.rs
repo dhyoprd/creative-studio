@@ -299,11 +299,24 @@ impl CancelSignal {
     }
 }
 
-/// Where a Job says which phase it is in.
+/// Where a Provider reports what it learns about a Job while it runs, beside
+/// the statuses its polls answer with: the phase it is in, and what it cost.
 pub trait PhaseSink: Send + Sync {
     /// The Job is in `phase` from now on. Entering the same one again says
     /// nothing new.
     fn enter(&self, phase: JobPhase);
+
+    /// The Provider charged `usd` US dollars for the Job, all told, whether it
+    /// succeeds or not. Nothing is a charge too: `0.0` says that the Job was
+    /// free. Without a report, the Job counts as what it was estimated to
+    /// cost.
+    ///
+    /// Report it before the poll that says how the Job ended returns, and
+    /// just as the Provider gave it. The last usable report stands: one that
+    /// is negative, no number or absurdly high is ignored.
+    fn charged(&self, usd: f64) {
+        let _ = usd;
+    }
 }
 
 /// Media a Job works from.
@@ -333,7 +346,8 @@ pub struct JobWorkspace {
     /// Where the Job shows Frames of work in progress. Each one pushed is
     /// announced as its Node's Preview.
     pub previews: Arc<dyn PreviewSink>,
-    /// Where the Job says which phase it is in, from its submission on.
+    /// Where the Provider reports the Job's phase, from its submission on,
+    /// and what it cost.
     pub phases: Arc<dyn PhaseSink>,
     /// Set once nobody wants the Job any more. A submission still under way
     /// stops with [`ProviderError::Cancelled`] if the request was not sent

@@ -580,6 +580,16 @@ impl Workspace {
                     );
                 format!("{what} was refused: Clip {clip} on the Timeline uses {name}.")
             }
+            // Until a dialog can ask, the user is told what it would ask.
+            Error::AcceptanceRequired { .. } => format!(
+                "{what} was not started and nothing was spent: {error}. \
+                 This window can't ask for that yet."
+            ),
+            // Nor can it set the budget.
+            Error::OverBudget { .. } => format!(
+                "{what} was not started and nothing was spent: {error}. \
+                 Only a higher budget allows it, and this window can't change that yet."
+            ),
             error => format!("{what} failed: {error}."),
         }
     }
@@ -674,6 +684,7 @@ impl Workspace {
             project,
             shot,
             targets,
+            acceptance: None,
         };
         self.client.send(Request::new(command));
     }
@@ -1110,6 +1121,7 @@ fn action_name(command: &Command) -> &'static str {
         Command::SetParam { .. } => "Setting the param",
         Command::SetOutputNode { .. } => "Marking the Output Node",
         Command::PinEndpoint { .. } => "Pinning the Endpoint",
+        Command::SetNodeRouting { .. } => "Setting the Node's Routing",
         Command::Reroll { .. } => "Re-rolling the Node",
         Command::SetNodeEditor { .. } => "Saving the Node layout",
         Command::ListNodeTypes => "Listing the Node types",

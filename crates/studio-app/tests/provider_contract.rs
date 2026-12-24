@@ -492,6 +492,7 @@ fn test_provider(forgetful: bool, request: fn(&str, u64) -> JobRequest) -> Subje
             progress_steps: 3,
             forgetful,
             metered: false,
+            cloud: false,
         }))
     };
     let provider = instance();

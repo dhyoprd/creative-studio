@@ -215,8 +215,11 @@ jobs:
       # does, and no normal dependency of studio-app may turn it on. The same
       # feature is all that lets an adapter be pointed at another host over
       # plain HTTP. studio-ml's own tests check that without it the setting
-      # changes nothing, and the last command that the app refuses the flag: a
-      # test build would take it, and complain about the port instead.
+      # changes nothing, and the second command that the app refuses the flag: a
+      # test build would take it, and complain about the port instead. The last
+      # one looks for fixture weights among the local Models, whose Endpoints
+      # all begin with `test/` (crates/studio-app/tests/models.rs finds them in
+      # a test build).
       - name: Release builds leave out the test Provider
         shell: bash
         run: |
@@ -229,6 +232,12 @@ jobs:
           echo "$said"
           if ! grep -qF -- "--test-loopback-port needs a build with the test Provider" <<<"$said"; then
             echo "a release build of studio-app could be pointed at another host" >&2
+            exit 1
+          fi
+          models=$(cargo run -p studio-app --bin studio-app --frozen -- models list --models-dir target/no-models --licenses-file target/no-licences.json)
+          echo "$models"
+          if grep -qF "test/" <<<"$models"; then
+            echo "a release build of studio-app offers fixture weights" >&2
             exit 1
           fi
 

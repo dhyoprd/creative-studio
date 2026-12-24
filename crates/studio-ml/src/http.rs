@@ -12,8 +12,11 @@
 //! - A call that isn't idempotent, such as one that submits a Job, is sent
 //!   again only if it certainly didn't reach the Provider, or was told "not
 //!   now".
+//! - [`Http::send`] holds a whole answer in memory. [`Http::open`] hands over
+//!   the body as it arrives, for files too large for that.
 
 use std::fmt;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -40,6 +43,9 @@ const DEFAULT_LIMIT: usize = 4 * 1024 * 1024;
 /// How much of a refusal's body is kept.
 const REFUSAL_LIMIT: usize = 64 * 1024;
 const MAX_REDIRECTS: usize = 5;
+/// How long an [`Opened`] answer may go without a byte before it counts as
+/// dropped.
+const STALLED: Duration = Duration::from_secs(30);
 
 /// The client. Clones share its connections.
 #[derive(Clone, Default)]
@@ -78,6 +84,16 @@ pub struct Answer {
     pub status: u16,
     pub headers: HeaderMap,
     pub body: Vec<u8>,
+}
+
+/// An answer with a 2xx status whose body is still to come.
+pub struct Opened {
+    pub status: u16,
+    pub headers: HeaderMap,
+    response: Response,
+    host: String,
+    /// When the last of the body arrived.
+    heard: Instant,
 }
 
 /// An answer that says no.
@@ -235,38 +251,44 @@ impl Http {
 
     /// Sends `call`, again where that is safe, and returns its whole answer.
     pub async fn send(&self, call: &Call) -> Result<Answer, HttpError> {
-        let deadline = Instant::now() + call.timeout;
-        let mut wait = FIRST_WAIT;
-        let mut attempt = 1;
+        let mut attempts = Attempts::at(call);
         loop {
-            let answer = timeout_at(deadline, self.attempt(call)).await;
-            let error = match answer {
-                Ok(Ok(answer)) => return Ok(answer),
-                Ok(Err(error)) => error,
-                Err(_) => {
-                    return Err(HttpError::Unanswered {
-                        host: host(&call.url),
-                        reason: TOO_SLOW,
-                    });
-                }
+            let answer = async {
+                let (host, response) = self.follow(call).await?;
+                read(call, host, response).await
             };
-            let pause = match call.retry(&error, wait) {
-                Some(pause) if attempt < ATTEMPTS && Instant::now() + pause < deadline => pause,
-                _ => return Err(error),
-            };
-            sleep(pause).await;
-            wait *= 2;
-            attempt += 1;
+            match attempts.once(answer).await {
+                Ok(answer) => return Ok(answer),
+                Err(error) => attempts.wait_after(error).await?,
+            }
         }
     }
 
-    /// Sends `call` once, following its redirects, and reads the answer.
-    async fn attempt(&self, call: &Call) -> Result<Answer, HttpError> {
+    /// Sends `call`, again where that is safe, and returns its answer as soon
+    /// as it begins. The call's timeout is for that; its limit is the
+    /// caller's to keep, and so is what to do about a body that breaks off.
+    pub async fn open(&self, call: &Call) -> Result<Opened, HttpError> {
+        let mut attempts = Attempts::at(call);
+        loop {
+            let answer = async {
+                let (host, response) = self.follow(call).await?;
+                open(call, host, response).await
+            };
+            match attempts.once(answer).await {
+                Ok(opened) => return Ok(opened),
+                Err(error) => attempts.wait_after(error).await?,
+            }
+        }
+    }
+
+    /// Sends `call` once, following its redirects, and returns the answer and
+    /// the host it is from.
+    async fn follow(&self, call: &Call) -> Result<(String, Response), HttpError> {
         let mut url = call.url.clone();
         for _ in 0..=MAX_REDIRECTS {
             let response = self.request(call, &url).await?;
             if !is_redirect(response.status()) {
-                return read(call, host(&url), response).await;
+                return Ok((host(&url), response));
             }
             let target = response
                 .headers()
@@ -336,7 +358,7 @@ impl Http {
         let builder = Client::builder()
             .user_agent("creative-studio")
             .connect_timeout(CONNECT_TIMEOUT)
-            // `attempt` follows them, as reqwest would send a key that isn't
+            // `follow` follows them, as reqwest would send a key that isn't
             // in the `Authorization` header on to another host.
             .redirect(redirect::Policy::none());
         #[cfg(feature = "test-provider")]
@@ -402,6 +424,83 @@ impl Http {
     }
 }
 
+/// The attempts at one call, and how long is left for them.
+struct Attempts<'a> {
+    call: &'a Call,
+    deadline: Instant,
+    /// How long to wait before the next one, unless the host says.
+    wait: Duration,
+    made: u32,
+}
+
+impl Attempts<'_> {
+    fn at(call: &Call) -> Attempts<'_> {
+        Attempts {
+            call,
+            deadline: Instant::now() + call.timeout,
+            wait: FIRST_WAIT,
+            made: 0,
+        }
+    }
+
+    /// What comes of one attempt, if it is in time.
+    async fn once<T>(
+        &mut self,
+        attempt: impl Future<Output = Result<T, HttpError>>,
+    ) -> Result<T, Failed> {
+        self.made += 1;
+        match timeout_at(self.deadline, attempt).await {
+            Ok(Ok(answer)) => Ok(answer),
+            Ok(Err(error)) => Err(Failed::Attempt(error)),
+            Err(_) => Err(Failed::OutOfTime),
+        }
+    }
+
+    /// Waits until the call may be sent again after `failed`, or returns why
+    /// it may not.
+    async fn wait_after(&mut self, failed: Failed) -> Result<(), HttpError> {
+        let error = match failed {
+            Failed::Attempt(error) => error,
+            Failed::OutOfTime => {
+                return Err(HttpError::Unanswered {
+                    host: host(&self.call.url),
+                    reason: TOO_SLOW,
+                });
+            }
+        };
+        match self.call.retry(&error, self.wait) {
+            Some(pause) if self.made < ATTEMPTS && Instant::now() + pause < self.deadline => {
+                sleep(pause).await;
+                self.wait *= 2;
+                Ok(())
+            }
+            _ => Err(error),
+        }
+    }
+}
+
+/// How one attempt failed.
+enum Failed {
+    Attempt(HttpError),
+    /// The call's time is up.
+    OutOfTime,
+}
+
+/// The answer in `response`, which `host` gave to `call`, with its body still
+/// to come.
+async fn open(call: &Call, host: String, mut response: Response) -> Result<Opened, HttpError> {
+    if !response.status().is_success() {
+        return Err(refused(call, host, response).await);
+    }
+    Ok(Opened {
+        status: response.status().as_u16(),
+        headers: std::mem::take(response.headers_mut()),
+        response,
+        host,
+        heard: Instant::now(),
+    })
+}
+
 /// The answer in `response`, which `host` gave to `call`.
 async fn read(call: &Call, host: String, mut response: Response) -> Result<Answer, HttpError> {
     let status = response.status();
@@ -413,6 +512,11 @@ async fn read(call: &Call, host: String, mut response: Response) -> Result<Answe
             body,
         });
     }
+    Err(refused(call, host, response).await)
+}
+
+/// What `response`, with which `host` refused `call`, says.
+async fn refused(call: &Call, host: String, mut response: Response) -> HttpError {
     let retry_after = response
         .headers()
         .get(RETRY_AFTER)
@@ -428,12 +532,29 @@ async fn read(call: &Call, host: String, mut response: Response) -> Result<Answe
         }
     }
     let body = call.without_key(String::from_utf8_lossy(&body).into_owned());
-    Err(HttpError::Refused(Refusal {
+    HttpError::Refused(Refusal {
         host,
-        status: status.as_u16(),
+        status: response.status().as_u16(),
         retry_after,
         body,
-    }))
+    })
+}
+
+impl Opened {
+    /// The next of the body, or none once it is complete. Dropping the future
+    /// loses nothing, so a caller can stop waiting and ask again.
+    pub async fn chunk(&mut self) -> Result<Option<impl Deref<Target = [u8]> + use<>>, HttpError> {
+        let unanswered = |reason| HttpError::Unanswered {
+            host: self.host.clone(),
+            reason,
+        };
+        let chunk = timeout_at(self.heard + STALLED, self.response.chunk())
+            .await
+            .map_err(|_| unanswered(TOO_SLOW))?
+            .map_err(|_| unanswered(CUT_SHORT))?;
+        self.heard = Instant::now();
+        Ok(chunk)
+    }
 }
 
 /// The whole body of `response`, if it is `limit` bytes long at most.
@@ -446,7 +567,7 @@ async fn read_up_to(
     loop {
         let chunk = response.chunk().await.map_err(|_| HttpError::Unanswered {
             host: host.to_owned(),
-            reason: "the answer was cut short",
+            reason: CUT_SHORT,
         })?;
         let Some(chunk) = chunk else {
             return Ok(body);
@@ -474,6 +595,7 @@ fn host(url: &Url) -> String {
 }
 
 const TOO_SLOW: &str = "it took too long";
+const CUT_SHORT: &str = "the answer was cut short";
 
 /// What went wrong, in words of our own: a library's may quote the URL.
 fn reason(error: &reqwest::Error) -> &'static str {

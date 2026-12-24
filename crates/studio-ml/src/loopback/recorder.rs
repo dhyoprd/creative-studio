@@ -147,5 +147,6 @@ fn pass_on(runtime: &Runtime, http: &Http, received: Received, passed: &Mutex<Pa
         headers,
         body,
         sent,
+        pause: None,
     }
 }

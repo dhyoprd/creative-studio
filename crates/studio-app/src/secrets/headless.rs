@@ -167,6 +167,12 @@ impl SecretStore for HeadlessStore {
         Ok(self.keys()?.contains_key(provider).then(path))
     }
 
+    /// It reads one small file, which the operator can edit while the engine
+    /// runs.
+    fn answers_at_once(&self) -> bool {
+        true
+    }
+
     /// The operator can edit the file while the engine runs. A variable stays
     /// as it was when the engine started, so it needs no mark.
     fn mark(&self, provider: &ProviderId) -> Option<KeyMark> {

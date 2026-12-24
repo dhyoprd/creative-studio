@@ -7,9 +7,11 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
+use crate::acceptance::{RunAcceptance, Terms};
 use crate::api::{Command, EngineEvent, Event, OpenProject, Reply, Request};
 use crate::bundle::Bundle;
 use crate::compile::ExecutionDag;
+use crate::consents::Consents;
 use crate::date::Date;
 use crate::edit::Change;
 use crate::error::Error;
@@ -20,17 +22,19 @@ use crate::frames::{FrameOptions, FrameSubscription};
 use crate::graph::{Connection, NodeId};
 use crate::ledger::{JobChange, JobRecordId};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
+use crate::models::Models;
 use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
 use crate::playbacks::Playbacks;
 use crate::preview::FrameStreamId;
 use crate::provider_keys::ProviderKeys;
+use crate::reuse::Reuse;
 use crate::routing::{Circumstances, RoutingPolicy};
 use crate::run::{RunId, Runner, reuse};
 use crate::services::Services;
 use crate::storyboard::{ShotId, Slot, Storyboard};
 use crate::time::Rational;
 use crate::timeline::Timeline;
-use crate::writer::{ProjectOp, WriterClient, WriterHandle};
+use crate::writer::{Compiled, ProjectOp, ShotLedger, WriterClient, WriterHandle};
 
 /// The studio engine: the open projects of one session and their writers.
 /// The in-process client of the Command/Event API; clones share one engine.
@@ -50,6 +54,8 @@ struct Inner {
     session: Mutex<()>,
     projects: Mutex<BTreeMap<ProjectId, OpenBundle>>,
     next_project: AtomicU64,
+    /// What the user agreed to for good.
+    consents: Consents,
     /// The Run machinery, made by the first Run.
     runner: Mutex<Option<Arc<Runner>>>,
     /// The Exports that can be cancelled, even once their project is closed.
@@ -59,6 +65,7 @@ struct Inner {
     /// The frame subscriptions in progress, which end with their playback.
     frames: Arc<FrameSubscriptions>,
     provider_keys: ProviderKeys,
+    models: Models,
 }
 
 struct OpenBundle {
@@ -80,8 +87,10 @@ impl Engine {
             services.key_checker.clone(),
             engine_events.clone(),
         );
+        let models = Models::new(services.weights.clone(), engine_events.clone());
         Engine {
             inner: Arc::new(Inner {
+                consents: Consents::new(services.consents_file.clone()),
                 services,
                 events,
                 engine_events,
@@ -93,6 +102,7 @@ impl Engine {
                 playbacks,
                 frames,
                 provider_keys,
+                models,
             }),
         }
     }
@@ -310,12 +320,26 @@ impl Engine {
                     endpoint,
                 },
             ),
+            Command::SetNodeRouting {
+                project,
+                shot,
+                node,
+                model,
+                allow_other_models,
+            } => self.change(
+                project,
+                expect,
+                Change::SetNodeRouting {
+                    shot,
+                    node,
+                    model,
+                    allow_other_models,
+                },
+            ),
             Command::Compile { project, shot } => {
                 let writer = self.writer(project)?;
-                let dag = self.compile(&writer, expect, shot)?;
-                let runner = lock(&self.inner.runner).clone();
-                let services = &self.inner.services;
-                let reuse = reuse(&dag, services, &writer, runner.as_deref());
+                let Compiled { dag, .. } = self.compile(&writer, expect, shot)?;
+                let reuse = self.reuse(&dag, &writer);
                 Ok(Reply::Compiled { dag, reuse })
             }
             Command::Reroll {
@@ -436,7 +460,11 @@ impl Engine {
                 project,
                 shot,
                 targets,
-            } => self.run(project, expect, shot, targets.as_deref()),
+                acceptance,
+            } => {
+                let acceptance = acceptance.unwrap_or_default();
+                self.run(project, expect, shot, targets.as_deref(), acceptance)
+            }
             Command::CancelRun { project, run } => self.cancel_run(project, expect, run),
             Command::CancelJob { project, job } => self.cancel_job(project, expect, job),
             Command::DismissJob { project, job } => {
@@ -531,6 +559,34 @@ impl Engine {
                 let status = self.inner.provider_keys.check(&provider, runner.jobs())?;
                 Ok(Reply::ProviderUpdated { status })
             }
+            Command::ListModels => {
+                expects_no_revision(expect, "list_models")?;
+                let models = self.inner.models.list();
+                Ok(Reply::Models { models })
+            }
+            Command::DownloadModel {
+                endpoint,
+                accept_licences,
+            } => {
+                expects_no_revision(expect, "download_model")?;
+                let status = self.inner.models.download(&endpoint, accept_licences)?;
+                Ok(Reply::ModelUpdated { status })
+            }
+            Command::CancelModelDownload { endpoint } => {
+                expects_no_revision(expect, "cancel_model_download")?;
+                self.inner.models.cancel_download(&endpoint)?;
+                Ok(Reply::ModelDownloadCancelRequested { endpoint })
+            }
+            Command::VerifyModel { endpoint } => {
+                expects_no_revision(expect, "verify_model")?;
+                let status = self.inner.models.verify(&endpoint)?;
+                Ok(Reply::ModelUpdated { status })
+            }
+            Command::DeleteModel { endpoint } => {
+                expects_no_revision(expect, "delete_model")?;
+                let status = self.inner.models.delete(&endpoint)?;
+                Ok(Reply::ModelUpdated { status })
+            }
         }
     }
 
@@ -540,7 +596,7 @@ impl Engine {
         writer: &WriterClient,
         expect: Option<Revision>,
         shot: ShotId,
-    ) -> Result<ExecutionDag, Error> {
+    ) -> Result<Compiled, Error> {
         let services = &self.inner.services;
         writer.compile(
             expect,
@@ -551,32 +607,62 @@ impl Engine {
         )
     }
 
+    /// What a Run of `dag`, a Shot of `writer`'s project, needn't make again,
+    /// and what it would newly cost: what compile replies with, and what a
+    /// Run is held to.
+    fn reuse(&self, dag: &ExecutionDag, writer: &WriterClient) -> Reuse {
+        let runner = lock(&self.inner.runner).clone();
+        reuse(dag, &self.inner.services, writer, runner.as_deref())
+    }
+
     /// What Routing goes by at this moment.
     fn circumstances(&self) -> Circumstances {
         Circumstances {
             today: Date::of(SystemTime::now()),
             machine: self.inner.services.machine.clone(),
+            without_key: self.inner.provider_keys.gaps(),
         }
     }
 
     /// Compiles the Shot's Node Graph on its writer and starts a Run of it,
-    /// or with `targets` of them and what feeds them.
+    /// or with `targets` of them and what feeds them, unless it would pass
+    /// the project's budget or needs more than its `acceptance` covers.
     fn run(
         &self,
         project: ProjectId,
         expect: Option<Revision>,
         shot: ShotId,
         targets: Option<&[NodeId]>,
+        acceptance: RunAcceptance,
     ) -> Result<Reply, Error> {
         let writer = self.writer(project)?;
-        let plan = self.compile(&writer, expect, shot)?.plan(targets)?;
+        self.inner.provider_keys.ask_again();
+        let Compiled { dag, policy } = self.compile(&writer, expect, shot)?;
+        let plan = dag.plan(targets)?;
+        // Read first: a Job submitted in between is then left out, and not
+        // counted twice. Each of the Run's Jobs is held to the budget again.
+        let spent = policy.budget.map(|_| writer.spend()).transpose()?;
+        let reuse = self.reuse(&plan.dag, &writer);
+        if let (Some(budget), Some(spent)) = (policy.budget, spent) {
+            spent.hold_to(budget, reuse.new_cost)?;
+        }
+        let ledger = ShotLedger {
+            writer: writer.clone(),
+            shot,
+        };
+        let consented = self.inner.consents.media();
+        let terms = Terms::new(policy.confirm_threshold, acceptance, consented);
+        let clearance = terms.admit(&plan.dag, &reuse, &ledger)?;
+        let new_consents = clearance.new_consents().to_vec();
         let cannot_run = |error: std::io::Error| Error::Internal {
             message: format!("cannot start the Run: {error}"),
         };
         let runner = self.inner.runner().map_err(cannot_run)?;
         let run = runner
-            .start(project, plan, writer, self.inner.events.clone())
+            .start(project, plan, clearance, writer, self.inner.events.clone())
             .map_err(cannot_run)?;
+        // Only now: a Run that never started was no use of the consent.
+        self.inner.consents.add_media(&new_consents);
         Ok(Reply::RunStarted { run })
     }
 
@@ -814,8 +900,10 @@ impl Engine {
             .ok_or(Error::ProjectNotOpen { project })
     }
 
-    /// Closes every open project, applying the requests already sent to each.
+    /// Closes every open project, applying the requests already sent to each,
+    /// and stops the downloads of weights, which keep what they have.
     pub fn shutdown(&self) {
+        self.inner.models.stop();
         let _session = lock(&self.inner.session);
         self.inner.close_all();
     }

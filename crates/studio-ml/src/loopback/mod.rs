@@ -16,6 +16,10 @@
 //! assert_eq!(vendor.requests().len(), 3);
 //! ```
 //!
+//! An exchange whose recorded answer has the header `accept-ranges: bytes` is
+//! replayed the way a file host serves a file: a request for a range of it
+//! gets that range, unless its `if-range` names another `etag`.
+//!
 //! Dropping the [`Loopback`] fails the test if any request matched no
 //! recording. The [`Recorder`] makes the recordings.
 
@@ -55,6 +59,11 @@ pub enum Fault {
     Truncate(usize),
     /// Sends a body as long as the recorded one, with a byte changed.
     Corrupt,
+    /// Sends this many bytes of the body, and the rest after this long.
+    Pause(usize, Duration),
+    /// Sends the recorded body over and over without saying how long it is,
+    /// until the client hangs up.
+    Endless,
 }
 
 impl Fault {
@@ -173,7 +182,7 @@ impl State {
             };
             return (Duration::ZERO, answer(&reply, |_| {}, usize::MAX));
         };
-        let recorded = &self.exchanges[at].response;
+        let recorded = &ranged(&self.exchanges[at].response, &received);
         let fault = self
             .faults
             .iter()
@@ -186,6 +195,17 @@ impl State {
             Some(Fault::Drop) => Reaction::Drop,
             Some(Fault::Truncate(sent)) => answer(recorded, |_| {}, sent),
             Some(Fault::Corrupt) => answer(recorded, corrupt, usize::MAX),
+            Some(Fault::Pause(at, wait)) => {
+                let mut whole = answer(recorded, |_| {}, usize::MAX);
+                if let Reaction::Answer { pause, .. } = &mut whole {
+                    *pause = Some((at, wait));
+                }
+                whole
+            }
+            Some(Fault::Endless) => Reaction::Endless {
+                status: recorded.status,
+                body: recorded.body.as_ref().map(Body::bytes).unwrap_or_default(),
+            },
             None | Some(Fault::Delay(_)) => {
                 if let Some(Fault::Delay(wait)) = fault {
                     delay = wait;
@@ -207,6 +227,40 @@ fn answer(reply: &Reply, change: impl FnOnce(&mut [u8]), sent: usize) -> Reactio
         headers: reply.headers.clone().into_iter().collect(),
         body,
         sent,
+        pause: None,
+    }
+}
+
+/// `reply`, or the part of it that `received` asks for if it is a file whose
+/// host serves parts.
+fn ranged(reply: &Reply, received: &Received) -> Reply {
+    let says = |name: &str| reply.headers.get(name).map(String::as_str);
+    let start = received
+        .header("range")
+        .and_then(|range| range.strip_prefix("bytes="))
+        .and_then(|range| range.strip_suffix('-'))
+        .and_then(|start| start.parse::<usize>().ok());
+    let current = received
+        .header("if-range")
+        .is_none_or(|etag| says("etag") == Some(etag));
+    let (Some(start), true, Some("bytes")) = (start, current, says("accept-ranges")) else {
+        return reply.clone();
+    };
+    let body = reply.body.as_ref().map(Body::bytes).unwrap_or_default();
+    let (status, range, part) = match body.get(start..) {
+        Some(part) if !part.is_empty() => (
+            206,
+            format!("bytes {start}-{}/{}", body.len() - 1, body.len()),
+            Body::of(part),
+        ),
+        _ => (416, format!("bytes */{}", body.len()), None),
+    };
+    let mut headers = reply.headers.clone();
+    headers.insert("content-range".to_owned(), range);
+    Reply {
+        status,
+        headers,
+        body: part,
     }
 }
 
