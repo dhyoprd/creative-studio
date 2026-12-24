@@ -79,6 +79,10 @@ pub enum WeightFormat {
     /// One file with all of its tensors inside, using only the operators
     /// ONNX Runtime brings.
     Onnx,
+    /// How a Model's prompts become numbers: the JSON file of Hugging Face's
+    /// `tokenizers`. It holds no weights, but the Model is not the same
+    /// without it, so it is pinned with them.
+    Tokenizer,
 }
 
 impl WeightFormat {
@@ -88,6 +92,7 @@ impl WeightFormat {
             WeightFormat::Safetensors => "safetensors",
             WeightFormat::Gguf => "gguf",
             WeightFormat::Onnx => "onnx",
+            WeightFormat::Tokenizer => "json",
         }
     }
 }
@@ -98,6 +103,7 @@ impl fmt::Display for WeightFormat {
             WeightFormat::Safetensors => "safetensors",
             WeightFormat::Gguf => "GGUF",
             WeightFormat::Onnx => "ONNX",
+            WeightFormat::Tokenizer => "tokenizer JSON",
         })
     }
 }

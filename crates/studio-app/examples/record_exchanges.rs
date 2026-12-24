@@ -41,6 +41,7 @@ use studio_core::{
 };
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::ProvidersConfig;
+use studio_ml::local::Devices;
 use studio_ml::loopback::{Body, Recorder, Recording};
 use studio_ml::weights::{Store, StoreConfig};
 
@@ -444,7 +445,8 @@ fn serving(
     };
     let weights = Arc::new(Store::new(nowhere, Vec::new(), hosts));
     let keys = Arc::new(OneKey(what.maker().provider, key));
-    let mut providers = studio_ml::providers(hosts, keys, weights).into_iter();
+    let devices = Devices::cpu_only();
+    let mut providers = studio_ml::providers(hosts, keys, weights, devices).into_iter();
     providers.find_map(serves).expect("an Endpoint")
 }
 

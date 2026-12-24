@@ -18,3 +18,11 @@ The architecture spec gives `studio-ml` local DiTs (Wan, HunyuanVideo, Flux), Co
 - No v1 port carries a Latent. Denoising and VAE decoding happen inside one Job, and live preview sends decoded preview Frames through `PreviewSink`.
 - A local Job covers a Node's whole input, read through `MediaReader` and written through `MediaWriter`. `studio-ml` keeps one GPU queue per device and keeps Models resident in an LRU under a VRAM budget.
 - Segmentation and matting (SAM 2.1, BiRefNet) are left to `studio-editing`. Temporally stable video depth and learned line maps come after v1 or route to fal.
+
+## Z-Image-Turbo's bf16 build, 2026-12-24
+
+- **It needs a large GPU.** The publisher's files are 32.8 GB, of which 20.5 GB are left in bf16. The text encoder, the transformer and the decoder take turns on the device if they must, so the most that is needed at once is a part and what it computes with: 14.9 GiB on Metal and 16.4 GiB on CUDA, for the largest picture. macOS lets the GPU of a Mac with 16 GB use 11.8 GiB, so this build is ruled out there. The figure for Metal comes from measurements with random numbers in a network of the real sizes, and that for CUDA is reckoned from candle's code. The real weights have to confirm both (#138).
+- **Its pictures are at most 720p.** candle's convolution on Metal needs 4 GiB in one piece for a picture of 1280 × 720, and rounds up to powers of two, so the next size needs 8. Decoding in tiles would raise this.
+- **It is put together from candle's blocks.** candle has the whole Model, but tells the transformer another time than the publisher does, and the difference is large. Our tests compare each part with the publisher's own pipeline on random weights (`crates/studio-ml/reference`).
+- **A busy device is a phase.** Jobs wait for it in the order they came, for as long as it takes. An engine can be told to use the CPU only (`--cpu-only`), which rules out what needs more.
+- **CUDA is a cargo feature**, `cuda`, off by default. It needs NVIDIA's compiler to build, and the driver to start.

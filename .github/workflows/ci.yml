@@ -199,11 +199,6 @@ jobs:
             cargo run -p studio-ml --example yunet --frozen -- coreml
           fi
 
-      # No runner has an NVIDIA GPU, so the feature is only compiled.
-      - name: The cuda feature compiles
-        if: runner.os == 'Linux'
-        run: cargo clippy -p studio-ml --all-targets --features cuda --frozen -- -D warnings
-
       # The scripted demo client: one command, a fresh headless engine, a WebM.
       - name: M1 demo
         shell: bash
@@ -244,3 +239,41 @@ jobs:
 
       - name: cargo-deny (licenses, bans, advisories, sources)
         run: cargo deny --frozen check
+
+  # ADR-0009: the cuda feature is off by default, and no other job builds it.
+  # candle compiles its kernels with NVIDIA's nvcc. No runner has an NVIDIA
+  # GPU, so nothing of it runs, and nothing is linked: that would take another
+  # gigabyte of NVIDIA's libraries.
+  cuda:
+    name: CUDA (build only)
+    runs-on: ubuntu-24.04
+    env:
+      CUDA_HOME: /usr/local/cuda-13.4
+      # The oldest GPUs with bf16 (Ampere). Without it the build asks a GPU.
+      CUDA_COMPUTE_CAP: "80"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Only the compiler and its headers, from NVIDIA's own repository. 13.4
+      # is the newest version that cudarc 0.19.10 knows.
+      - name: Install nvcc
+        run: |
+          curl -fsSLo cuda-keyring.deb https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          echo "d2a6b11c096396d868758b86dab1823b25e14d70333f1dfa74da5ddaf6a06dba  cuda-keyring.deb" | sha256sum -c
+          sudo dpkg -i cuda-keyring.deb
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cuda-nvcc-13-4
+          # cudarc asks the nvcc on the PATH for its version.
+          echo "$CUDA_HOME/bin" >> "$GITHUB_PATH"
+          "$CUDA_HOME/bin/nvcc" --version
+
+      - name: Build
+        run: cargo build -p studio-ml --features cuda --locked
+
+      - name: Clippy
+        run: cargo clippy -p studio-ml --all-targets --features cuda --locked -- -D warnings

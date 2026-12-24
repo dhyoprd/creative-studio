@@ -43,3 +43,34 @@ venv/bin/python -I crates/studio-ml/reference/depth_anything_v2.py check \
 The Model's inputs are made differently for an image larger than the Model sees
 it: our reader shrinks it bilinearly, and the script by its own way. So compare
 with an image whose shorter side is 518 pixels or less.
+
+## Z-Image-Turbo
+
+`z_image.py` runs `diffusers`' `ZImagePipeline`, to which the publisher's model
+card points, on the fixture weights. Their folder also gets our own noise of the
+seed 7, as PyTorch makes other noise of a seed. The script needs the template of
+a prompt too, which is in the publisher's `tokenizer/tokenizer_config.json`:
+
+```sh
+cargo run -p studio-ml --features test-provider --example fixture_weights -- weights
+venv/bin/python -I crates/studio-ml/reference/z_image.py make \
+    weights tokenizer_config.json crates/studio-ml/tests/fixtures/z_image
+```
+
+`reference.safetensors` holds what goes in and out of each part, for the tests in
+`src/local/z_image.rs`. `expected.png` is the picture, for
+`crates/studio-app/tests/local_picture.rs`. Both were made in 32 bits on a CPU.
+How far ours may be from them depends on what computes:
+
+| | Numbers | Picture (of 255) | Measured on an M4 |
+| --- | --- | --- | --- |
+| CPU, 32 bits | 0.001 % | 1 level | 0.0002 %, 1 level |
+| Metal, 32 bits | 0.001 % | 1 level | 0.0002 %, 1 level |
+| Metal, bf16 | 3 % | 5 levels | 1.5 %, 3 levels |
+
+The publisher's own pipeline is 1.8 % and 2 levels from itself when it computes
+in bf16 on a CPU. A Job computes in bf16 on a GPU and in 32 bits on a CPU.
+Nothing was measured on CUDA.
+
+The real weights have not been run (#138). `z_image.py tokens` prints how the
+publisher's real `tokenizer.json` reads the prompts of the tests.

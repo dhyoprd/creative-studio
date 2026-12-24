@@ -20,6 +20,7 @@ use studio_core::{
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Loopback, Recording};
+use studio_ml::weights::fixtures;
 
 /// A Provider under test, with requests it must fulfil and ones it must fail.
 pub struct Subject {
@@ -731,7 +732,7 @@ fn animating(forgetful: bool) -> Subject {
 fn mapping_depth() -> Subject {
     let local = Local::with_depth();
     let provider = local.provider();
-    let id = studio_ml::weights::fixtures::DEPTH;
+    let id = fixtures::DEPTH;
     let depth = |file: &Path| JobRequest::DepthEstimation { media: media(file) };
     let (image, other) = (depth_fixture("image.png"), fixture("quadrants.jpg"));
     let video = fixture("counter-vp9.webm");
@@ -744,6 +745,29 @@ fn mapping_depth() -> Subject {
         others: vec![depth(&other)],
         failing: vec![(depth(&video), Some(FailureKind::InvalidRequest))],
         files: vec![image, other, video],
+        hosts: None,
+        kept: Some(local.dir),
+    }
+}
+
+/// The local Provider by its Endpoint for pictures, on fixture weights too.
+fn making_pictures() -> Subject {
+    let local = Local::with(&fixtures::z_image_manifest());
+    let provider = local.provider();
+    let picture = text_to_image("A lighthouse at dusk", 7);
+    Subject {
+        fresh: local.provider(),
+        endpoint: common::local::endpoint(&*provider, fixtures::Z_IMAGE),
+        provider,
+        request: picture.clone(),
+        cancelled: picture,
+        others: vec![
+            text_to_image("A lighthouse at dusk", 8),
+            text_to_image("A lighthouse at dawn", 7),
+        ],
+        // It has no input to fail on, and refuses no prompt.
+        failing: Vec::new(),
+        files: Vec::new(),
         hosts: None,
         kept: Some(local.dir),
     }
@@ -769,6 +793,7 @@ input_suite!(the_test_provider_given_an_image, animating(false));
 input_suite!(the_forgetful_test_provider_given_an_image, animating(true));
 contract_suite!(the_local_provider_mapping_depth, mapping_depth());
 input_suite!(the_local_provider_given_an_image, mapping_depth());
+contract_suite!(the_local_provider_making_pictures, making_pictures());
 contract_suite!(fal_making_stills, fal_stills());
 contract_suite!(fal_making_videos, fal_filming());
 contract_suite!(fal_animating_a_picture, fal_animating());
