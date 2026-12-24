@@ -1477,6 +1477,20 @@ mod tests {
                 &[],
                 None,
             ),
+            node_type(
+                "pose",
+                &[("media", PortType::Frames)],
+                &[("poses", PortType::PoseTrack)],
+                &[],
+                Some(Capability::PoseEstimation),
+            ),
+            node_type(
+                "smooth",
+                &[("poses", PortType::PoseTrack)],
+                &[("poses", PortType::PoseTrack)],
+                &[],
+                None,
+            ),
         ] {
             registry
                 .register(descriptor, std::sync::Arc::new(crate::run::tests::NoOp))
@@ -2493,6 +2507,48 @@ mod tests {
 
         assert_eq!(dag.nodes.len(), 3);
         assert_eq!(dag.est_cost_usd, 0.25);
+    }
+
+    /// It feeds what takes one, and is no Output Node's deliverable.
+    #[test]
+    fn a_pose_track_is_not_media() {
+        let posed = |then: &str, input: &str, is_output| {
+            let mut graph = Graph::default();
+            let prompt = graph.add("prompt");
+            let video = graph.add("text_to_video");
+            let pose = graph.add("pose");
+            let after = graph.add(then);
+            graph.connect(prompt, "text", video, "prompt");
+            graph.connect(video, "video", pose, "media");
+            graph.connect(pose, "poses", after, input);
+            if is_output {
+                graph.output(pose);
+            }
+            let endpoints = [
+                endpoint("t2v", &[T2V]),
+                endpoint("dwpose", &[Capability::PoseEstimation]),
+            ];
+            (pose, after, compile_with(graph, &endpoints))
+        };
+
+        let (.., fed) = posed("smooth", "poses", false);
+        let (pose, _, delivered) = posed("smooth", "poses", true);
+        let (from, to, tinted) = posed("tint", "frames", false);
+
+        assert_eq!(fed.unwrap().nodes.len(), 4);
+        assert_eq!(
+            errors(delivered),
+            [CompileError::OutputNodeNotMedia { node: pose }]
+        );
+        assert_eq!(
+            errors(tinted),
+            [CompileError::MistypedConnection {
+                from: PortRef::new(from, "poses"),
+                from_type: PortType::PoseTrack,
+                to: PortRef::new(to, "frames"),
+                to_type: PortType::Frames,
+            }]
+        );
     }
 
     #[test]

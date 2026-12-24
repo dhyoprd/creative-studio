@@ -113,8 +113,7 @@ fn people(detector: &mut Session, picture: &Frame) -> Result<Vec<Found<()>>, NoR
         let across = SIDE / stride;
         for (index, anchor) in anchors.by_ref().take(across * across).enumerate() {
             let score = anchor[4] * anchor[5];
-            // Also if it is no number.
-            if !(score > LEAST) {
+            if score.is_nan() || score <= LEAST {
                 continue;
             }
             let place = [(index % across) as f32, (index / across) as f32];
@@ -216,10 +215,7 @@ fn pose(model: &mut Session, picture: &Frame, person: &Found<()>) -> Result<Pose
         let (row, as_sure) = likeliest(&rows[index * down..][..down]);
         let place = view.place([column, row].map(|at| at as f64 / PLACES as f64));
         Some(Keypoint {
-            at: Point::new(
-                (place[0] / size[0]) as f32,
-                (place[1] / size[1]) as f32,
-            )?,
+            at: Point::new((place[0] / size[0]) as f32, (place[1] / size[1]) as f32)?,
             confidence: Confidence::new(sure.min(as_sure))?,
         })
     };
@@ -232,9 +228,13 @@ fn pose(model: &mut Session, picture: &Frame, person: &Found<()>) -> Result<Pose
 /// The first largest of `numbers`: where it is, and what.
 fn likeliest(numbers: &[f32]) -> (usize, f32) {
     let first = (0, f32::NEG_INFINITY);
-    let mut all = numbers.iter().copied().enumerate();
+    let all = numbers.iter().copied().enumerate();
     all.fold(first, |best, (at, number)| {
         // One that is no number is kept, to be found out.
-        if number > best.1 || number.is_nan() { (at, number) } else { best }
+        if number > best.1 || number.is_nan() {
+            (at, number)
+        } else {
+            best
+        }
     })
 }

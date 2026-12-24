@@ -63,11 +63,14 @@ mod tests {
 
     #[test]
     fn of_boxes_that_share_much_only_the_surest_is_kept() {
-        let square = |score, left| Found::around([left + 5.0, 5.0], [10.0, 10.0], score, ());
+        let square = |score, left: f32| Found::around([left + 5.0, 5.0], [10.0, 10.0], score, ());
 
         // The second shares a third of what it and the first cover, the third
         // a quarter.
-        let found = distinct(vec![square(0.7, 5.0), square(0.9, 0.0), square(0.8, 6.0)], 0.3);
+        let found = distinct(
+            vec![square(0.7, 5.0), square(0.9, 0.0), square(0.8, 6.0)],
+            0.3,
+        );
 
         let scores: Vec<_> = found.iter().map(|found| found.score).collect();
         assert_eq!(scores, [0.9, 0.8]);

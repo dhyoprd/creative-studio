@@ -17,8 +17,8 @@ use common::jobs::{
 use common::local::{Local, depth_fixture, ml_fixture, rembrandts_landmarks};
 use studio_core::{
     BlobHash, CancelOutcome, EditRate, EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind,
-    Format, JobHandle, JobId, JobOutput, JobPhase, JobRequest, JobStatus, MediaReader, MediaSpec,
-    PixelFormat, Provider, ProviderError, Rational, Value,
+    Format, JobHandle, JobId, JobOutput, JobPhase, JobRequest, JobStatus, MediaReader, MediaRef,
+    MediaSpec, PixelFormat, Provider, ProviderError, Rational, Value,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Loopback, Recording};
@@ -164,7 +164,8 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
         }
         JobRequest::DepthEstimation { .. }
         | JobRequest::FaceDetection { .. }
-        | JobRequest::FaceEmbedding { .. } => panic!("no vendor does this yet: {request:?}"),
+        | JobRequest::FaceEmbedding { .. }
+        | JobRequest::PoseEstimation { .. } => panic!("no vendor does this yet: {request:?}"),
     };
     let (width, height) = made.size().expect("a picture");
     let asked = f64::from(frame_size.width()) / f64::from(frame_size.height());
@@ -200,7 +201,9 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
             rate,
             ..
         } => (*frame_size, Some((duration, rate))),
-        JobRequest::FaceDetection { .. } | JobRequest::FaceEmbedding { .. } => {
+        JobRequest::FaceDetection { .. }
+        | JobRequest::FaceEmbedding { .. }
+        | JobRequest::PoseEstimation { .. } => {
             panic!("{request:?} makes no media")
         }
         JobRequest::TextToSoundEffect { .. } => panic!("no Provider here makes sound itself"),
@@ -223,18 +226,27 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
 fn value_is_as_asked(value: &Value, request: &JobRequest) {
     match (value, request) {
         (Value::Faces(faces), JobRequest::FaceDetection { media }) => {
-            let frames = match &media.spec {
-                MediaSpec::Video(video) => video.frames,
-                _ => 1,
-            };
             let times: Vec<_> = faces.frames().iter().map(|frame| frame.pts).collect();
-            assert_eq!(times.len() as u64, frames);
-            assert_eq!(times[0], Rational::ZERO);
-            assert!(times.is_sorted_by(|a, b| a < b), "{times:?}");
+            is_one_for_each_frame(&times, media);
         }
         (Value::FaceEmbedding(_), JobRequest::FaceEmbedding { .. }) => {}
+        (Value::PoseTrack(track), JobRequest::PoseEstimation { media }) => {
+            let times: Vec<_> = track.frames().iter().map(|frame| frame.pts).collect();
+            is_one_for_each_frame(&times, media);
+        }
         _ => panic!("{request:?} found {value:?}"),
     }
+}
+
+/// Whether `times` are those of the Frames of `media`, in order.
+fn is_one_for_each_frame(times: &[Rational], media: &MediaRef) {
+    let frames = match &media.spec {
+        MediaSpec::Video(video) => video.frames,
+        _ => 1,
+    };
+    assert_eq!(times.len() as u64, frames);
+    assert_eq!(times[0], Rational::ZERO);
+    assert!(times.is_sorted_by(|a, b| a < b), "{times:?}");
 }
 
 async fn says_its_phases_and_saves_last(subject: Subject) {

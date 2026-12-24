@@ -161,7 +161,8 @@ fn prompt(request: &JobRequest) -> &str {
         // It has none, and no Endpoint here takes it.
         JobRequest::DepthEstimation { .. }
         | JobRequest::FaceDetection { .. }
-        | JobRequest::FaceEmbedding { .. } => "",
+        | JobRequest::FaceEmbedding { .. }
+        | JobRequest::PoseEstimation { .. } => "",
     }
 }
 

@@ -109,6 +109,11 @@
           "const": "face_embedding",
           "description": "What tells one face from others.",
           "type": "string"
+        },
+        {
+          "const": "pose_estimation",
+          "description": "How the people in each Frame hold themselves, as a Pose Track.",
+          "type": "string"
         }
       ]
     },
@@ -5063,6 +5068,11 @@
         {
           "const": "frames",
           "description": "Video or Image. An input of it takes either, lifted Frame by Frame.\nAn output of it is media whose type isn't known yet: an Asset\nsource's, until its Asset is set\n([`NodeTypeDescriptor::output_of`]). It may be wired to any media\ninput, and compile checks the wire once the type is known.",
+          "type": "string"
+        },
+        {
+          "const": "pose_track",
+          "description": "A Pose Track. It flows by value and is not media, so no Output Node\ncan deliver it.",
           "type": "string"
         }
       ]

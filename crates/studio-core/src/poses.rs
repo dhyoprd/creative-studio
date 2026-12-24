@@ -238,8 +238,7 @@ mod tests {
 
         let json = serde_json::to_string(&track).unwrap();
 
-        let start =
-            r#"[{"pts":{"num":0,"den":1},"people":[{"body":[[0,0,0],[1000,-1000,1000],"#;
+        let start = r#"[{"pts":{"num":0,"den":1},"people":[{"body":[[0,0,0],[1000,-1000,1000],"#;
         assert!(json.starts_with(start), "{json}");
         assert!(json.contains(r#""right_hand":[[112000,-112000,112000],"#));
         assert!(json.ends_with(r#"{"pts":{"num":0,"den":1},"people":[]}]"#));
