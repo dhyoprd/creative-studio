@@ -98,6 +98,17 @@ fn animate(film: &mut Film<'_>, prompt: NodeId, image: (NodeId, &str)) -> NodeId
     video
 }
 
+/// Waits until a Job of the Run fetches what it made.
+fn wait_until_saving(film: &mut Film<'_>) {
+    loop {
+        if let Event::NodeProgress { phase, .. } = film.studio.next_event()
+            && phase == Some(JobPhase::Saving)
+        {
+            return;
+        }
+    }
+}
+
 fn text() -> (&'static str, ParamValue) {
     ("text", ParamValue::Text(PROMPT.to_owned()))
 }
@@ -307,8 +318,7 @@ fn a_run_cancelled_while_its_video_comes_ends_at_once_and_wastes_nothing() {
         film.pin(video, VIDEO_ENDPOINT);
         film.set_output(video);
         let run = film.start(None).unwrap();
-        let saving = |event: &Event| matches!(event, Event::NodeProgress { phase, .. } if *phase == Some(JobPhase::Saving));
-        while !saving(&film.studio.next_event()) {}
+        wait_until_saving(&mut film);
         let since = Instant::now();
 
         let project = film.project;
@@ -340,13 +350,7 @@ fn closing_the_project_does_not_wait_for_a_video_to_come() {
         film.pin(video, VIDEO_ENDPOINT);
         film.set_output(video);
         film.start(None).unwrap();
-        loop {
-            if let Event::NodeProgress { phase, .. } = film.studio.next_event()
-                && phase == Some(JobPhase::Saving)
-            {
-                break;
-            }
-        }
+        wait_until_saving(&mut film);
         let since = Instant::now();
 
         let project = film.project;

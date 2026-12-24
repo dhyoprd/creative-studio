@@ -30,10 +30,9 @@ pub struct AppConfig {
 
 impl AppConfig {
     /// Caching in `cache_dir`, with every Provider set up by default. Keys
-    /// are kept in memory, and weights, consents and
-    /// Job limits beside the cache, so a
-    /// test or demo never touches the user's own; [`Launch::from_args`] picks
-    /// where the app keeps them.
+    /// are kept in memory, and weights, consents and Job limits beside the
+    /// cache, so a test or demo never touches the user's own;
+    /// [`Launch::from_args`] picks where the app keeps them.
     pub fn new(cache_dir: PathBuf) -> AppConfig {
         AppConfig {
             models: StoreConfig {
@@ -105,8 +104,9 @@ impl Launch {
     /// Reads `[--headless [--port <n>] [--token-file <path>]
     /// [--keys-file <path>]] [--cache-dir <path>] [--models-dir <path>]
     /// [--licenses-file <path>] [--consents-file <path>]
-    /// [--job-limits-file <path>]`, and in a build with the test Provider, `[--test-provider-latency-ms <n>]
-    /// [--test-provider-progress-steps <n>] [--test-loopback-port <n>]
+    /// [--job-limits-file <path>]`, and in a build with the test Provider,
+    /// `[--test-provider-latency-ms <n>] [--test-provider-progress-steps <n>]
+    /// [--test-loopback-port <n>]
     /// [--test-provider-cloud]`, `--test-loopback-port` to send what is for a
     /// cloud Provider to this machine. Without `--headless` it is the
     /// desktop workspace, which takes no server flags. The keys file is kept

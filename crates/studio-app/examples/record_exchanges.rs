@@ -20,8 +20,9 @@
 //!
 //! An engine like the app's makes the checks, and the shipped adapter the
 //! stills and videos, through a recorder on this machine that passes the calls
-//! on. The recorder takes out keys, account ids and signed URLs before anything is written, and refuses to write what still
-//! looks like a secret. Read the diff all the same before you commit it.
+//! on. The recorder takes out keys, account ids and signed URLs before
+//! anything is written, and refuses to write what still looks like a secret.
+//! Read the diff all the same before you commit it.
 
 use std::path::Path;
 use std::process::ExitCode;
