@@ -206,16 +206,15 @@ fn all_of(id: &str) -> u64 {
     files.iter().map(|file| file.size).sum()
 }
 
+/// About what the numbers of the decoder take in 32 bits.
+const DECODER: u64 = 44_000;
+
 /// Room for the largest part of the build `id`, its transformer with the
-/// decoder, but not for that of the next larger one. The decoder has 16 bits
-/// for a number in its file, and 32 on a CPU.
+/// decoder, but not for that of the next larger one.
 fn room_for(id: &str) -> u64 {
     let files = picture_manifest(id).files;
-    let size = |part: &str| {
-        let mut files = files.iter();
-        files.find(|file| file.name.starts_with(part)).unwrap().size
-    };
-    size("transformer") + 2 * size("vae")
+    let mut transformers = files.iter().filter(|f| f.name.starts_with("transformer"));
+    transformers.next().unwrap().size + DECODER
 }
 
 /// Prefers this machine, and lets the cloud in.

@@ -156,7 +156,7 @@ mod tests {
     fn a_quantized_tensor_stays_so_and_can_be_had_as_plain_numbers() {
         let weights = opened(1.0, CancelSignal::default()).unwrap();
         let block = weights.pp("layers").pp(0);
-        let name = "attention.out.weight";
+        let name = "feed_forward.w2.weight";
         let shape = block.opened.info(&block.full(name)).unwrap().shape.clone();
 
         let kept = Gguf::get(&block, shape.clone(), name).unwrap();
