@@ -3,14 +3,15 @@
 //!
 //! candle computes a convolution of 3 × 3 from a copy of its input with nine
 //! numbers for each, and on Metal rounds that up to a power of two: for a
-//! picture of 1280 × 720 it is 8 GiB in one piece. Here a convolution is made
+//! picture of 1280 × 720 it is 4 GiB in one piece. Here a convolution is made
 //! a strip of rows at a time, each with the rows next to it that it looks at.
 //! That is the same arithmetic. Everything else still sees the whole picture:
 //! a norm's mean is over all of it, and in the middle each place looks at
-//! every other.
+//! every other. What a layer no longer needs is let go before the next step,
+//! as at full size each of candle's copies in 32 bits is 1 GiB.
 
-use candle_core::{Module, Result, Tensor};
-use candle_nn::{Conv2d, Conv2dConfig, GroupNorm, Linear, VarBuilder, group_norm, linear};
+use candle_core::{DType, Module, Result, Tensor};
+use candle_nn::{Conv2d, Conv2dConfig, Linear, VarBuilder, linear};
 use candle_transformers::models::z_image::vae::VaeConfig;
 
 /// The most bytes that candle's copy of a strip takes. A power of two, so that
@@ -69,9 +70,48 @@ impl Module for Conv {
     }
 }
 
+/// candle's `GroupNorm`, step by step the same, but without keeping every step
+/// until the last is done.
+#[derive(Debug, Clone)]
+struct Norm {
+    groups: usize,
+    weight: Tensor,
+    bias: Tensor,
+}
+
+impl Norm {
+    fn new(groups: usize, channels: usize, weights: VarBuilder<'_>) -> Result<Norm> {
+        // As one number for each channel of a picture.
+        let get = |name| weights.get(channels, name)?.reshape((1, channels, 1, 1));
+        Ok(Norm {
+            groups,
+            weight: get("weight")?,
+            bias: get("bias")?,
+        })
+    }
+}
+
+impl Module for Norm {
+    fn forward(&self, picture: &Tensor) -> Result<Tensor> {
+        let (one, channels, height, width) = picture.dims4()?;
+        let of_group = channels / self.groups * height * width;
+        // 16 bits are too few for sums over a picture.
+        let mut x = picture
+            .reshape((one, self.groups, of_group))?
+            .to_dtype(DType::F32)?;
+        let mean = (x.sum_keepdim(2)? / of_group as f64)?;
+        x = x.broadcast_sub(&mean)?;
+        let spread = (x.sqr()?.sum_keepdim(2)? / of_group as f64)?;
+        x = x.broadcast_div(&(spread + EPS)?.sqrt()?)?;
+        x = x.to_dtype(picture.dtype())?.reshape(picture.shape())?;
+        x = x.broadcast_mul(&self.weight)?;
+        x.broadcast_add(&self.bias)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Resnet {
-    norms: [GroupNorm; 2],
+    norms: [Norm; 2],
     convs: [Conv; 2],
     shortcut: Option<Conv>,
 }
@@ -85,8 +125,8 @@ impl Resnet {
     ) -> Result<Resnet> {
         Ok(Resnet {
             norms: [
-                group_norm(groups, from, EPS, weights.pp("norm1"))?,
-                group_norm(groups, to, EPS, weights.pp("norm2"))?,
+                Norm::new(groups, from, weights.pp("norm1"))?,
+                Norm::new(groups, to, weights.pp("norm2"))?,
             ],
             convs: [
                 Conv::new((from, to), 3, strip, weights.pp("conv1"))?,
@@ -109,7 +149,9 @@ impl Module for Resnet {
     fn forward(&self, x: &Tensor) -> Result<Tensor> {
         let mut made = x.clone();
         for (norm, conv) in self.norms.iter().zip(&self.convs) {
-            made = made.apply(norm)?.silu()?.apply(conv)?;
+            made = made.apply(norm)?;
+            made = made.silu()?;
+            made = made.apply(conv)?;
         }
         match &self.shortcut {
             Some(shortcut) => x.apply(shortcut)? + made,
@@ -121,7 +163,7 @@ impl Module for Resnet {
 /// Every place of the picture looks at every other.
 #[derive(Debug, Clone)]
 struct Attention {
-    norm: GroupNorm,
+    norm: Norm,
     q: Linear,
     k: Linear,
     v: Linear,
@@ -132,7 +174,7 @@ impl Attention {
     fn new(channels: usize, groups: usize, weights: VarBuilder<'_>) -> Result<Attention> {
         let linear = |weights| linear(channels, channels, weights);
         Ok(Attention {
-            norm: group_norm(groups, channels, EPS, weights.pp("group_norm"))?,
+            norm: Norm::new(groups, channels, weights.pp("group_norm"))?,
             q: linear(weights.pp("to_q"))?,
             k: linear(weights.pp("to_k"))?,
             v: linear(weights.pp("to_v"))?,
@@ -163,16 +205,17 @@ struct Up {
     larger: Option<Conv>,
 }
 
-impl Module for Up {
-    fn forward(&self, x: &Tensor) -> Result<Tensor> {
-        let mut x = x.clone();
+impl Up {
+    /// It takes the picture, so that nobody keeps it.
+    fn forward(&self, mut x: Tensor) -> Result<Tensor> {
         for resnet in &self.resnets {
             x = x.apply(resnet)?;
         }
         match &self.larger {
             Some(conv) => {
                 let (_, _, height, width) = x.dims4()?;
-                x.upsample_nearest2d(height * 2, width * 2)?.apply(conv)
+                x = x.upsample_nearest2d(height * 2, width * 2)?;
+                x.apply(conv)
             }
             None => Ok(x),
         }
@@ -186,7 +229,7 @@ pub(super) struct Decoder {
     first: Conv,
     middle: (Resnet, Attention, Resnet),
     ups: Vec<Up>,
-    norm: GroupNorm,
+    norm: Norm,
     last: Conv,
 }
 
@@ -234,7 +277,7 @@ impl Decoder {
                 Attention::new(widest, groups, middle.pp("attentions").pp(0))?,
                 resnet(1)?,
             ),
-            norm: group_norm(groups, narrowest, EPS, weights.pp("conv_norm_out"))?,
+            norm: Norm::new(groups, narrowest, weights.pp("conv_norm_out"))?,
             last: conv((narrowest, config.out_channels), "conv_out")?,
         })
     }
@@ -246,9 +289,11 @@ impl Module for Decoder {
         let mut x = x.apply(&self.first)?.apply(before)?;
         x = x.apply(attention)?.apply(after)?;
         for up in &self.ups {
-            x = x.apply(up)?;
+            x = up.forward(x)?;
         }
-        x.apply(&self.norm)?.silu()?.apply(&self.last)
+        x = x.apply(&self.norm)?;
+        x = x.silu()?;
+        x.apply(&self.last)
     }
 }
 

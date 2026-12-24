@@ -294,7 +294,31 @@ fn z_image_turbo_q4_k() -> WeightManifest {
 }
 
 /// What a build of Z-Image-Turbo takes of a device's memory: the bytes of its
-/// parts, and what computing takes beside them.
+/// parts, and what computing takes beside them for a picture of 1280 × 720.
+///
+/// On a Mac that was measured with candle 0.11.1 on an M4, as what Metal had
+/// allocated at most, with a network of the real sizes, fewer blocks and made
+/// up numbers. How many blocks there are made no difference.
+///
+/// |                                | bf16    | quantized |
+/// | ------------------------------ | ------- | --------- |
+/// | a prompt of 512 tokens         | 0.10 GB | 0.19 GB   |
+/// | all steps with their previews  | 1.57 GB | 1.81 GB   |
+/// | decoding, in bf16 in any build | 5.33 GB | 5.33 GB   |
+///
+/// To each comes 2 GB for what isn't the Model's: the app's own Preview, other
+/// programs, and the desktop, which all share what Metal says a Mac's GPU
+/// should use at most.
+///
+/// Nobody has measured an NVIDIA GPU yet. For that it is reckoned from candle's
+/// code, which gives back memory at once and rounds nothing:
+///
+/// - A step in bf16: attention without a kernel of its own keeps 30 heads ×
+///   4128² × 2 bytes, 1.0 GB, up to three times, and all else takes less than
+///   one more. Quantized, it takes 5 heads at a time in 32 bits, 0.34 GB each.
+/// - Decoding: at most the 5.33 GB that it takes on a Mac, where candle rounds
+///   the same buffers up to powers of two.
+/// - 1 GB more for the driver, the kernels and the desktop.
 struct Memory {
     text_encoder: u64,
     transformer: u64,
@@ -311,14 +335,14 @@ const BF16: Memory = Memory {
     text_encoder: 8_044_936_192,
     transformer: 24_619_634_944 / 2,
     on_metal: Working {
-        text: 1_000_000_000,
-        steps: 3_500_000_000,
-        decoding: 13_000_000_000,
+        text: 2_200_000_000,
+        steps: 3_600_000_000,
+        decoding: 7_400_000_000,
     },
     on_cuda: Working {
         text: 2_000_000_000,
         steps: 5_100_000_000,
-        decoding: 9_000_000_000,
+        decoding: 6_400_000_000,
     },
 };
 
@@ -326,10 +350,17 @@ const BF16: Memory = Memory {
 const Q8_0: Memory = Memory {
     text_encoder: 4_274_448_384,
     transformer: 6_577_410_304,
-    on_metal: BF16.on_metal,
-    on_cuda: BF16.on_cuda,
+    on_metal: Working {
+        steps: 3_900_000_000,
+        ..BF16.on_metal
+    },
+    on_cuda: Working {
+        steps: 3_100_000_000,
+        ..BF16.on_cuda
+    },
 };
 
+/// The same work with smaller weights.
 const Q4_K: Memory = Memory {
     text_encoder: 2_491_323_904,
     transformer: 3_864_219_904,

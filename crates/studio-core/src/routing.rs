@@ -1807,6 +1807,143 @@ pub(crate) mod tests {
         );
     }
 
+    /// The Endpoints of `Z` for `machine`, of `gib` each, and Routing's
+    /// `answer` about them: three builds on this machine that score the better
+    /// the smaller they are, and one in the cloud.
+    fn among_builds<T>(gib: u64, preset: RoutingPreset, answer: impl Fn(&Router<'_>) -> T) -> T {
+        let need = |gib: u64| DeviceNeed {
+            tier: DeviceTier::Metal,
+            vram_bytes: Some(gib << 30),
+        };
+        let build = |id: &str, quality, gib| EndpointDescriptor {
+            model: model("z"),
+            devices: vec![need(gib)],
+            ..on_this_machine(cloud(id, quality, 0, 300.0 * (1.0 - quality)))
+        };
+        // Neither by id nor by score nor as listed is the largest the first.
+        let endpoints = [
+            build("b-half", 0.5, 10),
+            build("c-full", 0.1, 15),
+            build("a-quarter", 0.9, 6),
+            EndpointDescriptor {
+                model: model("z"),
+                ..cloud("cloud", 0.2, 1, 10.0)
+            },
+        ];
+        let sizes = [("a-quarter", 6), ("b-half", 11), ("c-full", 33)];
+        let circumstances = Circumstances {
+            machine: Machine {
+                devices: vec![ComputeDevice {
+                    tier: DeviceTier::Metal,
+                    vram_bytes: Some(gib << 30),
+                }],
+                unavailable: Vec::new(),
+            },
+            weights: sizes
+                .map(|(build, size)| EndpointWeights {
+                    endpoint: id(build),
+                    size: size << 30,
+                    downloaded: build == "a-quarter",
+                })
+                .into(),
+            ..circumstances()
+        };
+        answer(&Router {
+            policy: &RoutingPolicy {
+                preset,
+                ..RoutingPolicy::default()
+            },
+            endpoints: &endpoints,
+            circumstances: &circumstances,
+        })
+    }
+
+    const PRESETS: [RoutingPreset; 4] = [
+        RoutingPreset::Quality,
+        RoutingPreset::Balanced,
+        RoutingPreset::Economy,
+        RoutingPreset::Local,
+    ];
+
+    /// Not even its quality, its speed or weights that are there already make
+    /// a smaller build win.
+    #[test]
+    fn the_largest_build_that_fits_is_chosen_and_each_other_says_why_not() {
+        for preset in PRESETS {
+            for (gib, chosen, too_large) in [
+                (16, "c-full", vec![]),
+                (12, "b-half", vec!["c-full"]),
+                (8, "a-quarter", vec!["b-half", "c-full"]),
+            ] {
+                let routed = among_builds(gib, preset, |router| {
+                    router.route(T2V, None, false, &wishes()).unwrap()
+                });
+                assert_eq!(routed.endpoint.id, id(chosen), "{preset:?} with {gib} GiB");
+                let ruled_out: Vec<_> = routed.rejected.iter().map(|r| &*r.endpoint.0).collect();
+                assert_eq!(ruled_out, too_large);
+                for rejection in &routed.rejected {
+                    let reason = &rejection.reason;
+                    assert!(matches!(reason, RejectionReason::NoDevice { .. }));
+                    assert!(reason.to_string().contains(&format!("{gib}.0 GiB")));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_next_smaller_build_stands_in_for_one_that_failed() {
+        let stand_ins = |done: &[&str]| {
+            among_builds(16, RoutingPreset::Economy, |router| {
+                let is_done = |id: &EndpointId| done.contains(&&*id.0);
+                let ranked = router
+                    .stand_ins(T2V, &wishes(), &model("z"), is_done)
+                    .ranked;
+                let ids = ranked.iter().map(|(endpoint, _)| endpoint.id.0.clone());
+                ids.collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(stand_ins(&["c-full"]), ["b-half", "a-quarter", "cloud"]);
+        assert_eq!(stand_ins(&["c-full", "b-half"]), ["a-quarter", "cloud"]);
+    }
+
+    /// The builds only change places among themselves: another Model that
+    /// scores better than any of them still comes first.
+    #[test]
+    fn how_large_a_build_is_says_nothing_about_other_models() {
+        let local = |id: &str, model_id: &str, quality| EndpointDescriptor {
+            model: model(model_id),
+            ..on_this_machine(cloud(id, quality, 0, 30.0))
+        };
+        let endpoints = [
+            local("large", "z", 0.1),
+            local("small", "z", 0.5),
+            local("other", "o", 0.4),
+            local("best", "p", 0.9),
+        ];
+        let sizes = [("large", 9), ("small", 5), ("other", 7), ("best", 1)];
+        let circumstances = Circumstances {
+            weights: sizes
+                .map(|(build, size)| EndpointWeights {
+                    endpoint: id(build),
+                    size,
+                    downloaded: true,
+                })
+                .into(),
+            ..circumstances()
+        };
+        let router = Router {
+            policy: &RoutingPolicy::default(),
+            endpoints: &endpoints,
+            circumstances: &circumstances,
+        };
+        let stand_ins = router.stand_ins(T2V, &wishes(), &model("none"), |_| false);
+        let ranked = stand_ins.ranked.iter().map(|(e, _)| &*e.id.0);
+        assert_eq!(
+            ranked.collect::<Vec<_>>(),
+            ["best", "large", "other", "small"]
+        );
+    }
+
     #[test]
     fn missing_weights_are_downloaded_unless_the_project_is_offline_or_the_engine_may_not() {
         let model = || on_this_machine(cloud("pinned", 0.5, 0, 30.0));

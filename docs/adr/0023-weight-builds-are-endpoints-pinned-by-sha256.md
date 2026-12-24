@@ -26,3 +26,9 @@ The publisher of Depth Anything V2-Small now offers a safetensors file of its ow
 A Run that would download weights is refused once with each manifest: its files, their size, source, licence and output rights. A licence that isn't permissive is a separate thing to accept. What the user agrees to is remembered for them, outside any project, in the file that also remembers accepted licences: the SHA-256, licence and output rights of each file, not the Model's name, so new weights ask again. Deleting a Model ends the consent to download it, but not the acceptance of its licence.
 
 A headless engine downloads for a Job only when started with `--allow-model-downloads`. Without it, an Endpoint whose weights are missing is ruled out there, also for a pin. `studio-app models pull` and the Download Model command always work.
+
+## Z-Image-Turbo's GGUF files, 2026-12-24
+
+- **The transformer is a reviewed community conversion.** Its publisher has no GGUF files. We pin those of [`leejet/Z-Image-Turbo-GGUF`](https://huggingface.co/leejet/Z-Image-Turbo-GGUF), by the author of stable-diffusion.cpp, with the publisher's files they were made from. The review can be repeated with `crates/studio-ml/reference/z_image_gguf.py`: it compares all names and shapes, quantizes a sample of every tensor from the publisher's numbers with ggml, and found no byte that differs.
+- **The text encoder is its own publisher's file.** Z-Image-Turbo's is Qwen3-4B, by the SHA-256 of all files it uses, and Qwen has GGUF files of that. The Q8_0 build has it in Q8_0, and the Q4_K build in Q4_K_M.
+- **The quantized path is a module of ours** in `studio-ml`, as candle's `z_image` has none. It asks for weights the way candle's own quantized Models do, so that it can go there.
