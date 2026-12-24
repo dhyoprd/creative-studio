@@ -32,10 +32,12 @@ pub(crate) struct ProviderKeys {
     /// What the store last said of each Provider it was asked about: why it has
     /// no key to use, or `None` if it has one that wasn't rejected. Compile
     /// goes by it, for it runs at every edit, and a store may be slow or ask
-    /// the user to unlock it.  None of it outlasts the next Run, not even a
-    /// failure: `ask_again` forgets it all, so that Run hears of a store
-    /// unlocked since, or of a key changed outside the engine. Setting,
-    /// clearing or checking a key and listing the Providers ask again too.
+    /// the user to unlock it.
+    ///
+    /// None of it outlasts the next Run, not even a failure: `ask_again`
+    /// forgets it all, so that Run hears of a store unlocked since, or of a key
+    /// changed outside the engine. Setting, clearing or checking a key and
+    /// listing the Providers ask again too.
     gaps: Mutex<BTreeMap<ProviderId, Option<KeyGap>>>,
 }
 
