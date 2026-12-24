@@ -77,8 +77,12 @@ pub fn build_services_with_playback_clock(
     let keyed = studio_ml::keyed_providers();
     let secrets = secrets::open(&config.keys, &keyed);
     let key_checker = studio_ml::key_checker(&config.providers, secrets.keys.clone());
-    let providers = studio_ml::providers(&config.providers, secrets.keys);
-    let weights = Store::new(config.models.clone(), weights::catalog(), &config.providers);
+    let weights = Arc::new(Store::new(
+        config.models.clone(),
+        weights::catalog(),
+        &config.providers,
+    ));
+    let providers = studio_ml::providers(&config.providers, secrets.keys, weights.clone());
     Ok(Services {
         cache_dir: config.cache_dir.clone(),
         consents_file: config.consents_file.clone(),
@@ -91,7 +95,7 @@ pub fn build_services_with_playback_clock(
         frame_streams,
         secrets: secrets.store,
         key_checker,
-        weights: Arc::new(weights),
+        weights,
         workers: Workers::default(),
         // Only its CPU, until something detects more.
         machine: Machine::default(),

@@ -28,6 +28,8 @@ pub enum Capability {
     TextToVideo,
     TextToImage,
     ImageToVideo,
+    /// How near each part of a picture is, as a depth Control Map.
+    DepthEstimation,
 }
 
 impl fmt::Display for Capability {
@@ -36,6 +38,7 @@ impl fmt::Display for Capability {
             Capability::TextToVideo => "text_to_video",
             Capability::TextToImage => "text_to_image",
             Capability::ImageToVideo => "image_to_video",
+            Capability::DepthEstimation => "depth_estimation",
         })
     }
 }
