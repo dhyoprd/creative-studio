@@ -66,6 +66,14 @@ pub enum JobRequest {
         rate: EditRate,
         seed: u64,
     },
+    /// The depth Control Map of `media`: media of the same kind and size, in
+    /// greys that are brighter the nearer what they stand for is. Depth is
+    /// relative. The nearest of the whole input is white and the farthest is
+    /// black, so greys of two maps can't be compared.
+    DepthEstimation {
+        /// By reference, as every input is.
+        media: MediaRef,
+    },
 }
 
 impl JobRequest {
@@ -75,6 +83,7 @@ impl JobRequest {
             JobRequest::TextToVideo { .. } => Capability::TextToVideo,
             JobRequest::TextToImage { .. } => Capability::TextToImage,
             JobRequest::ImageToVideo { .. } => Capability::ImageToVideo,
+            JobRequest::DepthEstimation { .. } => Capability::DepthEstimation,
         }
     }
 
@@ -84,6 +93,7 @@ impl JobRequest {
         match self {
             JobRequest::TextToVideo { .. } | JobRequest::TextToImage { .. } => Vec::new(),
             JobRequest::ImageToVideo { first_image, .. } => vec![first_image],
+            JobRequest::DepthEstimation { media } => vec![media],
         }
     }
 }
@@ -171,11 +181,15 @@ pub enum FailureKind {
     Expired,
     /// The Model doesn't fit in the device's memory.
     OutOfMemory,
+    /// The Model's weights are not on this machine, and the Job could not
+    /// download them or may not. Another Endpoint is no answer to that
+    /// without asking: it could take the user's media elsewhere.
+    NotDownloaded,
 }
 
 impl FailureKind {
     /// Every kind.
-    pub const ALL: [FailureKind; 8] = [
+    pub const ALL: [FailureKind; 9] = [
         FailureKind::Unavailable,
         FailureKind::Overloaded,
         FailureKind::RefusedContent,
@@ -184,6 +198,7 @@ impl FailureKind {
         FailureKind::NoCredit,
         FailureKind::Expired,
         FailureKind::OutOfMemory,
+        FailureKind::NotDownloaded,
     ];
 }
 
@@ -198,6 +213,7 @@ impl fmt::Display for FailureKind {
             FailureKind::NoCredit => "the Provider account has no credit",
             FailureKind::Expired => "the output has expired",
             FailureKind::OutOfMemory => "the device ran out of memory",
+            FailureKind::NotDownloaded => "the Model is not downloaded",
         })
     }
 }
@@ -472,6 +488,36 @@ mod tests {
                 "frame_size": { "width": 1080, "height": 1920 },
                 "rate": { "num": 24, "den": 1 },
                 "seed": 7
+            })
+        );
+        assert_eq!(request.inputs(), [&still]);
+        assert_eq!(serde_json::from_value::<JobRequest>(json).unwrap(), request);
+    }
+
+    #[test]
+    fn a_depth_request_names_the_media_it_is_of() {
+        let still = MediaRef {
+            blob: BlobHash::of(b"a still"),
+            spec: MediaSpec::Image(ImageSpec {
+                width: 2,
+                height: 2,
+                codec: "png".to_owned(),
+            }),
+        };
+        let request = JobRequest::DepthEstimation {
+            media: still.clone(),
+        };
+
+        let json = serde_json::to_value(&request).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "capability": "depth_estimation",
+                "media": {
+                    "blob": BlobHash::of(b"a still").to_hex(),
+                    "spec": { "kind": "image", "width": 2, "height": 2, "codec": "png" }
+                }
             })
         );
         assert_eq!(request.inputs(), [&still]);

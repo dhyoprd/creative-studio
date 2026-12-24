@@ -28,6 +28,8 @@ pub enum Capability {
     TextToVideo,
     TextToImage,
     ImageToVideo,
+    /// How near each part of a picture is, as a depth Control Map.
+    DepthEstimation,
 }
 
 impl fmt::Display for Capability {
@@ -36,6 +38,7 @@ impl fmt::Display for Capability {
             Capability::TextToVideo => "text_to_video",
             Capability::TextToImage => "text_to_image",
             Capability::ImageToVideo => "image_to_video",
+            Capability::DepthEstimation => "depth_estimation",
         })
     }
 }
@@ -231,7 +234,7 @@ pub type ProviderFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// that the Provider made no Job, so nothing was billed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProviderError {
-    /// The Endpoint isn't one this Provider serves.
+    /// The Endpoint isn't one this Provider serves, such as one it retired.
     #[error("this Provider has no Endpoint {endpoint}")]
     UnknownEndpoint { endpoint: EndpointId },
     /// The Endpoint can't fulfil this request.
@@ -260,8 +263,8 @@ impl ProviderError {
         match self {
             ProviderError::Unsupported { .. } => Some(FailureKind::InvalidRequest),
             ProviderError::Failed(failure) => failure.kind,
-            ProviderError::UnknownEndpoint { .. }
-            | ProviderError::UnknownJob { .. }
+            ProviderError::UnknownEndpoint { .. } => Some(FailureKind::Unavailable),
+            ProviderError::UnknownJob { .. }
             | ProviderError::Cancelled
             | ProviderError::Unanswered { .. } => None,
         }

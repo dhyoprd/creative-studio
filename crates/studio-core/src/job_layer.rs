@@ -14,14 +14,16 @@ use crate::blobs::BlobStore;
 use crate::cache::copy_media;
 use crate::compile::{CacheKey, DagNode};
 use crate::error::Error;
-use crate::exec::{ExecError, MediaRef, Supervisor, Values};
+use crate::exec::{ExecError, MediaRef, Supervisor};
+use crate::fallback::{Asks, Cause, Fallbacks, JobError, NodeOutputs, WhyMissed};
 use crate::job_cancel::CLOSING_PATIENCE;
 use crate::job_slots::{JobSlots, Slot};
 use crate::job_watch::{Desk, JobHome, JobProject, LedgerEntry, Watch, Workspace, blocking};
 use crate::jobs::{FailureKind, JobFailure, JobHandle, JobInput, JobPhase, JobRequest};
 use crate::ledger::{AfterRestart, JobChange, JobEnd, JobRecord, NewJob, Unfinished};
-use crate::live_jobs::{ListenerId, LiveJob, LiveJobs, Update};
+use crate::live_jobs::{ListenerId, LiveJob, LiveJobs, Placed, Update};
 use crate::model::ProjectId;
+use crate::models::WeightNews;
 use crate::money::Usd;
 use crate::node_types::PortDecl;
 use crate::pricing::Estimate;
@@ -54,8 +56,12 @@ pub(crate) struct JobLayer {
 /// What a Node asks of the Job layer.
 pub(crate) struct JobOrder<'a> {
     pub(crate) node: &'a DagNode,
-    /// The Endpoint Routing chose for the Node.
+    /// The Endpoint the Node's Job is to go to.
     pub(crate) endpoint: &'a EndpointDescriptor,
+    /// Those behind the result, that of this very Job included.
+    pub(crate) fallbacks: &'a Fallbacks,
+    /// What the Run's Nodes asked for, if that limits which Job it may join.
+    pub(crate) asks: Option<&'a Asks>,
     pub(crate) request: JobRequest,
     /// Where the Node puts the Job's outputs, in order.
     pub(crate) ports: Vec<PortDecl>,
@@ -65,7 +71,7 @@ pub(crate) struct JobOrder<'a> {
 }
 
 impl JobOrder<'_> {
-    /// What compile estimated the Job to cost.
+    /// What the Job is estimated to cost.
     fn est_cost(&self) -> Estimate {
         // Compile costs every Node it routes. One made by hand may lack it.
         let typical = || Estimate::exactly(Usd::from_f32(self.endpoint.est_cost_usd));
@@ -99,8 +105,13 @@ enum Turn {
 
 impl JobLayer {
     /// A Job layer over the Providers, media and previews of `services`, which
-    /// gives each Provider as many Jobs at once as `slots` lets it.
-    pub(crate) fn new(services: &Services, slots: Arc<JobSlots>) -> std::io::Result<JobLayer> {
+    /// gives each Provider as many Jobs at once as `slots` lets it, and tells
+    /// `weights` when a Job has downloaded some.
+    pub(crate) fn new(
+        services: &Services,
+        slots: Arc<JobSlots>,
+        weights: WeightNews,
+    ) -> std::io::Result<JobLayer> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("studio-jobs")
@@ -114,6 +125,7 @@ impl JobLayer {
                 media_reader: services.media_reader.clone(),
                 media_writer: services.media_writer.clone(),
                 previews: services.previews.clone(),
+                weights,
             },
             live: Arc::default(),
             slots,
@@ -135,19 +147,19 @@ impl JobLayer {
     /// is cancelled at its Provider, and what it makes anyway is cached.
     ///
     /// A Job waits here for a slot of its Provider first. Only one that is
-    /// submitted has to pass `may_submit`, just before, when that wait is over.
+    /// submitted has to pass `may_submit`, just before, when that wait is over,
+    /// and then the project's budget.
     pub(crate) fn run(
         &self,
-        order: JobOrder<'_>,
+        mut order: JobOrder<'_>,
         home: &JobHome,
-        may_submit: impl Fn(&DagNode) -> Result<(), ExecError>,
+        may_submit: impl Fn(&DagNode) -> Result<(), JobError>,
         supervisor: &dyn Supervisor,
-    ) -> Result<Values, ExecError> {
+    ) -> Result<NodeOutputs, JobError> {
         let est_cost = order.est_cost();
-        let key = order.node.key;
-        let making = [order.live, self.making(&key)];
+        let making = [order.live.take(), self.making(&order.node.key)];
         for live in making.into_iter().flatten() {
-            if let Some(joined) = self.join(&live, home, supervisor) {
+            if let Some(joined) = self.join(&live, order.asks, home, supervisor) {
                 return joined;
             }
         }
@@ -160,34 +172,40 @@ impl JobLayer {
         })?;
         let inputs = inputs(&home.blobs, order.request.inputs())?;
         let slot = loop {
-            match self.turn(&order.endpoint.provider, &key, supervisor)? {
+            match self.turn(&order, supervisor)? {
                 Turn::Slot(slot) => break slot,
                 Turn::Made(live) => {
-                    if let Some(joined) = self.join(&live, home, supervisor) {
+                    if let Some(joined) = self.join(&live, order.asks, home, supervisor) {
                         return joined;
                     }
                 }
             }
         };
+        let endpoint = order.endpoint.id.clone();
         let live = Arc::new(LiveJob::new(
             home.project.as_ref().map(|project| project.id),
             order.node.key,
+            Placed {
+                endpoint: order.endpoint.id.clone(),
+                est_cost,
+                fallbacks: order.fallbacks.clone(),
+            },
             home.blobs.clone(),
             provider.can_resume() || order.endpoint.local,
             order.endpoint.local,
         ));
-        let workspace =
-            Workspace::new(&self.desk, &home.blobs, &live, inputs).map_err(|error| {
+        let workspace = Workspace::new(&self.desk, &home.blobs, &live, Some(endpoint), inputs)
+            .map_err(|error| {
                 ExecError::failed(format!("cannot make the Job a workspace: {error}"))
             })?;
         let (updates, news) = mpsc::channel();
         let listener = live.listen(updates).expect("nobody gave the new Job up");
         if supervisor.is_cancelled() {
-            return Err(ExecError::Cancelled);
+            return Err(ExecError::Cancelled.into());
         }
         may_submit(order.node)?;
         if !self.live.admit(&live) {
-            return Err(ExecError::failed("the project was closed"));
+            return Err(ExecError::failed("the project was closed").into());
         }
         let recorded = home.project.as_ref().map(|project| {
             let job = NewJob {
@@ -195,6 +213,7 @@ impl JobLayer {
                 node: Some(order.node.id),
                 key: order.node.key,
                 endpoint: order.endpoint.clone(),
+                fallbacks: order.fallbacks.clone(),
                 est_cost,
                 request: order.request.clone(),
                 ports: order.ports.clone(),
@@ -208,10 +227,7 @@ impl JobLayer {
         let entry = match recorded.transpose() {
             Ok(entry) => entry,
             Err(error) => {
-                let error = ExecError::failed(match error {
-                    Error::OverBudget { .. } => format!("its Job was not submitted: {error}"),
-                    error => format!("cannot record the Job, so it was not sent: {error}"),
-                });
+                let error = unrecorded(error);
                 self.live.end(&live, Err(error.clone()));
                 return Err(error);
             }
@@ -236,37 +252,44 @@ impl JobLayer {
     }
 
     /// The outputs of `live`, once it has made them, for `home`. `None` if it
-    /// was given up: such a Job is not joined.
+    /// can't be joined: it was given up, or `asks` don't take where it went.
     fn join(
         &self,
         live: &LiveJob,
+        asks: Option<&Asks>,
         home: &JobHome,
         supervisor: &dyn Supervisor,
-    ) -> Option<Result<Values, ExecError>> {
+    ) -> Option<Result<NodeOutputs, JobError>> {
+        if !takes(asks, live) {
+            return None;
+        }
         let (updates, news) = mpsc::channel();
         let listener = live.listen(updates)?;
+        if live.is_submitted() {
+            // It won't be announced again.
+            fell_back(live, supervisor);
+        }
         let outputs = self.wait(live, listener, &news, supervisor);
-        Some(outputs.and_then(|outputs| {
+        Some(outputs.map_err(JobError::joined).and_then(|outputs| {
             // The Job may be another project's.
-            copy_media(&outputs, &live.blobs, &home.blobs).map_err(|error| {
+            copy_media(&outputs.values, &live.blobs, &home.blobs).map_err(|error| {
                 ExecError::failed(format!("cannot take the Job's result: {error}"))
             })?;
             Ok(outputs)
         }))
     }
 
-    /// Waits for a slot of `provider`, telling `supervisor` if there is none
-    /// at once, or until it is cancelled. Nothing knows of the Job yet. If
-    /// another Job turns up that makes the result `key`, such as one that
-    /// is resumed as its project opens, there is nothing to wait for.
-    fn turn(
-        &self,
-        provider: &ProviderId,
-        key: &CacheKey,
-        supervisor: &dyn Supervisor,
-    ) -> Result<Turn, ExecError> {
+    /// Waits for a slot of the Provider that `order` goes to, telling
+    /// `supervisor` if there is none at once, or until it is cancelled.
+    /// Nothing knows of the Job yet. If another one turns up that makes the
+    /// same and can be joined, such as one that is resumed as its project
+    /// opens, there is nothing to wait for.
+    fn turn(&self, order: &JobOrder<'_>, supervisor: &dyn Supervisor) -> Result<Turn, ExecError> {
         let waits = || supervisor.progress(0.0, Some(JobPhase::WaitingForSlot));
-        let made = || self.making(key).filter(|live| !live.is_cancelled());
+        let made = || {
+            let live = self.making(&order.node.key);
+            live.filter(|live| !live.is_cancelled() && takes(order.asks, live))
+        };
         let not_needed = async {
             loop {
                 if supervisor.is_cancelled() {
@@ -283,7 +306,7 @@ impl JobLayer {
                 biased;
                 other = not_needed => other,
                 // One may have turned up since the last look.
-                slot = self.slots.take(provider, waits) => Ok(match made() {
+                slot = self.slots.take(&order.endpoint.provider, waits) => Ok(match made() {
                     Some(live) => Turn::Made(live),
                     None => Turn::Slot(slot),
                 }),
@@ -299,21 +322,27 @@ impl JobLayer {
         listener: ListenerId,
         news: &Receiver<Update>,
         supervisor: &dyn Supervisor,
-    ) -> Result<Values, ExecError> {
+    ) -> Result<NodeOutputs, JobError> {
         loop {
             if supervisor.is_cancelled() {
                 let gives_up = supervisor.gives_up_its_job();
                 self.live.stop_listening(live, listener, gives_up);
-                return Err(ExecError::Cancelled);
+                return Err(ExecError::Cancelled.into());
             }
             match news.recv_timeout(CANCEL_CHECK) {
-                Ok(Update::Submitted(job)) => supervisor.submitted(&job),
+                Ok(Update::Submitted(job)) => {
+                    fell_back(live, supervisor);
+                    supervisor.submitted(&job, &live.order.endpoint);
+                }
                 Ok(Update::Progress(progress, phase)) => supervisor.progress(progress, phase),
                 Ok(Update::Previewed(stream, pts)) => supervisor.previewed(stream, pts),
-                Ok(Update::Over(result)) => return result,
+                Ok(Update::Over(result)) => {
+                    let fallbacks = live.order.fallbacks.clone();
+                    return result.map(|values| NodeOutputs { values, fallbacks });
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(ExecError::failed("the Job stopped without a result"));
+                    return Err(ExecError::failed("the Job stopped without a result").into());
                 }
             }
         }
@@ -348,7 +377,9 @@ impl JobLayer {
             };
             let provider = self.provider(&job.provider);
             let can_resume = provider.as_ref().map(|provider| provider.can_resume());
-            let cached = project.cache.is_on_disk(&job.record.key);
+            // By another Endpoint, it isn't what this Job made.
+            let made = project.cache.on_disk(&job.record.key);
+            let cached = made.is_some_and(|fallbacks| fallbacks == job.fallbacks);
             let handle = match job.after_restart(can_resume, cached) {
                 AfterRestart::Resume(handle) => handle,
                 AfterRestart::Wait(reason) => {
@@ -364,7 +395,19 @@ impl JobLayer {
                 unreachable!("only a Provider that is here resumes a Job");
             };
             let (id, key) = (Some(project.id), job.record.key);
-            let live = Arc::new(LiveJob::new(id, key, blobs.clone(), true, job.local));
+            let placed = Placed {
+                endpoint: job.record.ran_on.clone(),
+                est_cost: job.record.est_cost,
+                fallbacks: job.fallbacks,
+            };
+            let live = Arc::new(LiveJob::new(
+                id,
+                key,
+                placed,
+                blobs.clone(),
+                true,
+                job.local,
+            ));
             live.recorded(job.record.id);
             self.live.admit(&live);
             self.live.submitted(&live);
@@ -442,8 +485,19 @@ impl Submission {
         let handle = match self.submit().await {
             Ok(handle) => handle,
             Err(error) => {
-                let (end, error) = refused(&error);
+                let (end, refused) = refused(&error);
+                let (on, local) = (&self.endpoint.id, self.endpoint.local);
+                let error = match (&error, &end) {
+                    // There is no Job, for certain, and so no bill.
+                    (
+                        ProviderError::Failed(_) | ProviderError::UnknownEndpoint { .. },
+                        JobEnd::Failed(why),
+                    ) => JobError::ended(refused, why, on, local, Estimate::default()),
+                    _ => refused.into(),
+                };
                 self.write(JobChange::Ended(end)).await;
+                // Before its Node may wait for a slot of another Provider.
+                self.slot.give_back();
                 return jobs.end(&self.live, Err(error));
             }
         };
@@ -592,6 +646,41 @@ fn safe_to_retry(error: &ProviderError) -> Option<&JobFailure> {
             },
         ) => Some(failure),
         _ => None,
+    }
+}
+
+/// Whether a Node of a Run that asked for `asks` takes what `live` makes.
+fn takes(asks: Option<&Asks>, live: &LiveJob) -> bool {
+    asks.is_none_or(|asks| asks.take(&live.order.fallbacks))
+}
+
+/// Tells `supervisor` that `live`, which its Provider has taken, went to
+/// another Endpoint than the one compiled, if it did.
+fn fell_back(live: &LiveJob, supervisor: &dyn Supervisor) {
+    if let Some(fallback) = live.fallback() {
+        supervisor.fell_back(fallback, live.order.est_cost);
+    }
+}
+
+/// Why a Job that the ledger didn't take, for `error`, was not submitted.
+fn unrecorded(error: Error) -> JobError {
+    match error {
+        Error::OverBudget {
+            budget,
+            spent,
+            new_cost,
+        } => JobError {
+            error: ExecError::failed(format!("its Job was not submitted: {error}")),
+            cause: Cause::Barred(Box::new(WhyMissed::OverBudget {
+                budget,
+                spent,
+                new_cost,
+            })),
+        },
+        error => {
+            let reason = format!("cannot record the Job, so it was not sent: {error}");
+            ExecError::failed(reason).into()
+        }
     }
 }
 
@@ -747,7 +836,11 @@ mod tests {
             blobs: BlobStore::new(dir.to_owned()),
             project: None,
         };
-        (JobLayer::new(&services, slots(&services)).unwrap(), home)
+        let weights = WeightNews::to_nobody(&services);
+        (
+            JobLayer::new(&services, slots(&services), weights).unwrap(),
+            home,
+        )
     }
 
     /// A Node that `slow` makes.
@@ -771,10 +864,14 @@ mod tests {
         }
     }
 
+    static NONE: Fallbacks = Fallbacks::new();
+
     fn order(node: &DagNode) -> JobOrder<'_> {
         JobOrder {
             node,
             endpoint: node.endpoint.as_ref().unwrap(),
+            fallbacks: &NONE,
+            asks: None,
             request: JobRequest::TextToVideo {
                 prompt: "a lighthouse".to_owned(),
                 duration: Rational::whole(1),
@@ -801,7 +898,7 @@ mod tests {
             cancelled.store(true, Ordering::SeqCst);
             run.join().unwrap()
         });
-        assert_eq!(result, Err(ExecError::Cancelled));
+        assert_eq!(result, Err(ExecError::Cancelled.into()));
 
         until("given up on", || layer.making(&node.key).is_none());
         assert_eq!(slow.cancelled.available_permits(), 0, "there is no handle");
@@ -821,7 +918,7 @@ mod tests {
         let asked = Semaphore::new(0);
         let refuse = |_: &DagNode| {
             asked.add_permits(1);
-            Err(ExecError::failed("not agreed to"))
+            Err(ExecError::failed("not agreed to").into())
         };
         let (first, second) = (AtomicBool::new(false), AtomicBool::new(false));
         std::thread::scope(|scope| {
@@ -832,13 +929,13 @@ mod tests {
             until("joined", || making.listeners() == 2);
             // Once the first has left, only the second keeps the Job.
             first.store(true, Ordering::SeqCst);
-            assert_eq!(submitting.join().unwrap(), Err(ExecError::Cancelled));
+            assert_eq!(submitting.join().unwrap(), Err(ExecError::Cancelled.into()));
             let kept = layer
                 .making(&node.key)
                 .is_some_and(|job| !job.is_cancelled());
             assert!(kept, "the second joined it");
             second.store(true, Ordering::SeqCst);
-            assert_eq!(joining.join().unwrap(), Err(ExecError::Cancelled));
+            assert_eq!(joining.join().unwrap(), Err(ExecError::Cancelled.into()));
         });
         assert_eq!(asked.available_permits(), 0);
         let live = layer.making(&node.key);
@@ -850,7 +947,7 @@ mod tests {
         };
         let result = layer.run(after, &home, refuse, &AtomicBool::new(false));
 
-        assert_eq!(result, Err(ExecError::failed("not agreed to")));
+        assert_eq!(result, Err(ExecError::failed("not agreed to").into()));
         assert_eq!(asked.available_permits(), 1);
         assert_eq!(slow.sent.available_permits(), 1, "no other Job was sent");
     }
@@ -867,7 +964,7 @@ mod tests {
         let asked = Semaphore::new(0);
         let refuse = |_: &DagNode| {
             asked.add_permits(1);
-            Err(ExecError::failed("not agreed to"))
+            Err(ExecError::failed("not agreed to").into())
         };
 
         let result = std::thread::scope(|scope| {
@@ -880,7 +977,7 @@ mod tests {
             run.join().unwrap()
         });
 
-        assert_eq!(result, Err(ExecError::failed("not agreed to")));
+        assert_eq!(result, Err(ExecError::failed("not agreed to").into()));
         assert_eq!(asked.available_permits(), 1);
         assert_eq!(slow.sent.available_permits(), 0);
         assert!(layer.making(&node.key).is_none());

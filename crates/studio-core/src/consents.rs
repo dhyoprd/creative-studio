@@ -51,6 +51,12 @@ impl Consents {
         // Read again: another engine may have added to it. Should both write
         // at once, the one that is lost is asked for again.
         let mut given = self.given();
+        if endpoints
+            .iter()
+            .all(|endpoint| given.media.contains(endpoint))
+        {
+            return;
+        }
         given.media.extend(endpoints.iter().cloned());
         if let Err(error) = self.write(&given) {
             tracing::warn!(

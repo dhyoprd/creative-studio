@@ -15,6 +15,8 @@ use crate::error::Error;
 use crate::events::EventBus;
 use crate::jobs::CancelSignal;
 use crate::providers::EndpointId;
+use crate::services::Services;
+use crate::weights::EndpointWeights;
 use crate::weights::{
     ModelState, ModelStatus, WeightError, WeightFailure, WeightManifest, WeightProgress,
     WeightStore, WeightWatch,
@@ -28,6 +30,28 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 pub(crate) struct Models {
     desk: Arc<Desk>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// Publishes how Models stand after a Job downloaded weights itself. How far
+/// it is meanwhile is the Job's progress.
+#[derive(Clone)]
+pub(crate) struct WeightNews(Arc<Desk>);
+
+impl WeightNews {
+    /// For Jobs outside any engine, whose Models nobody watches.
+    pub(crate) fn to_nobody(services: &Services) -> WeightNews {
+        Models::new(services.weights.clone(), EventBus::default()).news()
+    }
+
+    /// A Job stopped downloading the weights of `endpoint`, with or without
+    /// having them all.
+    pub(crate) fn download_over(&self, endpoint: &EndpointId) {
+        let mut manifests = self.0.store.manifests().iter();
+        if let Some(manifest) = manifests.find(|m| m.endpoint == *endpoint) {
+            let _publishing = self.0.publishing();
+            self.0.publish_sharers(manifest);
+        }
+    }
 }
 
 /// What the threads share.
@@ -95,6 +119,34 @@ impl Models {
         }
         self.start(manifest, Task::Download)?;
         Ok(self.desk.status(manifest))
+    }
+
+    /// Whether the weights of each local Endpoint are there. It is quick.
+    pub(crate) fn presence(&self) -> Vec<EndpointWeights> {
+        let store = &self.desk.store;
+        let manifests = store.manifests().iter();
+        manifests
+            .map(|manifest| EndpointWeights {
+                endpoint: manifest.endpoint.clone(),
+                size: manifest.size(),
+                downloaded: store.is_downloaded(manifest),
+            })
+            .collect()
+    }
+
+    /// Remembers that the user agrees to Jobs downloading `manifest`, and
+    /// accepts its licences.
+    pub(crate) fn agree_to(&self, manifest: &WeightManifest) -> Result<(), Error> {
+        let store = &self.desk.store;
+        store
+            .agree_to_download(manifest)
+            .and_then(|()| store.accept_licences(manifest))
+            .map_err(|error| refused(&manifest.endpoint, error))
+    }
+
+    /// Where to say that a Job's own download is over.
+    pub(crate) fn news(&self) -> WeightNews {
+        WeightNews(self.desk.clone())
     }
 
     /// Asks this engine's download of `endpoint` to stop.

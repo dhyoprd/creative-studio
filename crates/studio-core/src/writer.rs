@@ -13,11 +13,12 @@ use crate::asset;
 use crate::blobs::BlobStore;
 use crate::bundle::Bundle;
 use crate::cache::MemoryCache;
-use crate::compile::{CacheKey, DagNode, ExecutionDag, compile, rejected};
+use crate::compile::{CacheKey, DagNode, ExecutionDag, compile_asking, rejected};
 use crate::edit::{Change, Edit, Report};
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::export::{Export, ExportPlan, ExportRecord, ExportSettings, destination};
+use crate::fallback::{Asks, TakeFallback};
 use crate::graph::NodeId;
 use crate::ledger::{JobChange, JobRecord, JobRecordId, JobState, NewJob, Spend, Timestamp};
 use crate::media::MediaReader;
@@ -25,6 +26,7 @@ use crate::model::{ProjectId, Revision, State};
 use crate::node_types::NodeRegistry;
 use crate::playback::{PlaybackPlan, PlaybackRequest};
 use crate::providers::{Capability, ProviderRegistry};
+use crate::routing::weights_for;
 use crate::routing::{Circumstances, RoutingPolicy};
 use crate::run::TakeMedia;
 use crate::storyboard::ShotId;
@@ -72,6 +74,7 @@ enum Work {
         shot: ShotId,
         compiled_at: Revision,
         media: Vec<TakeMedia>,
+        fallbacks: Vec<TakeFallback>,
     },
     /// Compiles a Shot's Node Graph as of the current revision, against the
     /// registries current when the request was made.
@@ -129,6 +132,8 @@ enum Done {
 /// was compiled, so that both are of one revision.
 pub(crate) struct Compiled {
     pub(crate) dag: ExecutionDag,
+    /// What its Nodes asked Routing for.
+    pub(crate) asks: Asks,
     pub(crate) policy: RoutingPolicy,
 }
 
@@ -252,6 +257,14 @@ impl WriterClient {
         }
     }
 
+    /// The project's Routing Policy as it stands.
+    pub(crate) fn routing_policy(&self) -> Result<RoutingPolicy, Error> {
+        match self.request(None, ProjectOp::Snapshot)? {
+            Reply::Snapshot { snapshot } => Ok(snapshot.project.routing_policy),
+            _ => Err(unexpected()),
+        }
+    }
+
     /// Plans an Export as `settings` say and gives it its id.
     pub(crate) fn plan_export(
         &self,
@@ -333,17 +346,20 @@ impl WriterClient {
     }
 
     /// Keeps a Run's result as the selected Take of `shot`: the Take that
-    /// already holds it, or a new one with an Asset for each of its media.
+    /// already holds it, or a new one with an Asset for each of its media
+    /// and the `fallbacks` behind them.
     pub(crate) fn keep_take(
         &self,
         shot: ShotId,
         compiled_at: Revision,
         media: Vec<TakeMedia>,
+        fallbacks: Vec<TakeFallback>,
     ) -> Result<TakeId, Error> {
         let work = Work::KeepTake {
             shot,
             compiled_at,
             media,
+            fallbacks,
         };
         match self.send(None, work)? {
             Done::Take(take) => Ok(take),
@@ -427,7 +443,11 @@ impl Writer {
                 shot,
                 compiled_at,
                 media,
-            } => self.keep_take(shot, compiled_at, media).map(Done::Take),
+                fallbacks,
+            } => {
+                let take = self.keep_take(shot, compiled_at, media, fallbacks);
+                take.map(Done::Take)
+            }
             Work::Compile {
                 shot,
                 node_types,
@@ -435,7 +455,7 @@ impl Writer {
                 circumstances,
             } => {
                 let project = &self.state.project;
-                let mut dag = compile(
+                let (mut dag, asks) = compile_asking(
                     project,
                     shot,
                     self.revision,
@@ -443,9 +463,9 @@ impl Writer {
                     providers.endpoints(),
                     &circumstances,
                 )?;
-                dag.warn_of_reroutes(&self.bundle.last_endpoints(shot)?);
+                dag.warn_of_reroutes(&self.bundle.last_results(shot)?, &asks);
                 let policy = project.routing_policy.clone();
-                Ok(Done::Compiled(Box::new(Compiled { dag, policy })))
+                Ok(Done::Compiled(Box::new(Compiled { dag, asks, policy })))
             }
             Work::UnknownJobs { shot, node, key } => {
                 let jobs = self.bundle.unknown_jobs(shot, node, &key)?;
@@ -533,6 +553,7 @@ impl Writer {
         shot: ShotId,
         compiled_at: Revision,
         media: Vec<TakeMedia>,
+        fallbacks: Vec<TakeFallback>,
     ) -> Result<TakeId, Error> {
         let project = &self.state.project;
         let target = project
@@ -549,6 +570,7 @@ impl Writer {
             shot,
             compiled_at,
             media,
+            fallbacks,
         })?;
         match added {
             (_, Some(Report::Take(take))) => Ok(take),
@@ -585,6 +607,7 @@ impl Writer {
                 let project = &self.state.project;
                 Ok(Reply::Endpoints {
                     rejected: Some(rejected(project, capability, endpoints, &circumstances)),
+                    weights: weights_for(&circumstances.weights, capability, endpoints),
                     endpoints: endpoints
                         .iter()
                         .filter(|endpoint| endpoint.offers(capability))
@@ -842,6 +865,7 @@ mod tests {
             node: None,
             key: CacheKey(BlobHash::of(&number.to_le_bytes())),
             endpoint: EndpointDescriptor::new("fake/video", "fake", "fake", "fake-1", &[]),
+            fallbacks: Default::default(),
             est_cost: Estimate::exactly(Usd::from_cents(10)),
             request: JobRequest::TextToVideo {
                 prompt: "a lighthouse".to_owned(),

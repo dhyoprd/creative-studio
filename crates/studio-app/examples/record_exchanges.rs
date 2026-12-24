@@ -40,6 +40,7 @@ use studio_core::{
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::ProvidersConfig;
 use studio_ml::loopback::{Recorder, Recording};
+use studio_ml::weights::{Store, StoreConfig};
 
 /// One recording of a check of one key. It is free.
 struct Scenario {
@@ -377,7 +378,14 @@ fn fal(
         let endpoint = endpoints.find(|endpoint| endpoint.id.0 == what.endpoint())?;
         Some((provider, endpoint))
     };
-    let mut providers = studio_ml::providers(hosts, Arc::new(OneKey(key))).into_iter();
+    // It asks for no Model of this machine, so nothing makes the folder.
+    let nowhere = StoreConfig {
+        dir: "no-models".into(),
+        licences_file: "no-licences.json".into(),
+        jobs_download: false,
+    };
+    let weights = Arc::new(Store::new(nowhere, Vec::new(), hosts));
+    let mut providers = studio_ml::providers(hosts, Arc::new(OneKey(key)), weights).into_iter();
     providers.find_map(serves).expect("an Endpoint of fal's")
 }
 

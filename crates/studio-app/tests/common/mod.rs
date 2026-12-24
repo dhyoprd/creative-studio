@@ -7,6 +7,7 @@ pub mod fal;
 pub mod film;
 pub mod headless;
 pub mod jobs;
+pub mod local;
 pub mod scenario;
 pub mod secrecy;
 pub mod shot;

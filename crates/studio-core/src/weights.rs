@@ -168,6 +168,49 @@ impl WeightManifest {
     }
 }
 
+/// Whether the weights of a local Endpoint are on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EndpointWeights {
+    pub endpoint: EndpointId,
+    /// The size of all their files, in bytes.
+    pub size: u64,
+    /// Whether every file is there. If not, the first Job downloads what is
+    /// missing.
+    pub downloaded: bool,
+}
+
+/// What the user has yet to agree to before a Job may download a Model's
+/// weights.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConsentGap {
+    /// The download itself.
+    pub download: bool,
+    /// The licences that need accepting, each once.
+    pub licences: Vec<Licence>,
+}
+
+impl ConsentGap {
+    /// Whether they agreed to everything.
+    pub fn is_closed(&self) -> bool {
+        !self.download && self.licences.is_empty()
+    }
+}
+
+/// `bytes` as people read it, in powers of ten as disks are sold.
+pub fn size_in_words(bytes: u64) -> String {
+    let mut rest = bytes as f64;
+    for unit in ["B", "kB", "MB"] {
+        if rest < 999.5 {
+            return match unit {
+                "B" => format!("{bytes} B"),
+                _ => format!("{rest:.0} {unit}"),
+            };
+        }
+        rest /= 1000.0;
+    }
+    format!("{rest:.1} GB")
+}
+
 /// Where a local Model's weights are at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -308,6 +351,24 @@ pub trait WeightStore: Send + Sync {
     /// [`ModelStatus::last_failure`].
     fn status(&self, manifest: &WeightManifest) -> ModelStatus;
 
+    /// Whether every file of `manifest` is there. Every compile asks, so it is
+    /// quick and reads no file. It looks at the disk each time, and so is
+    /// right whoever downloaded or deleted something. A store that can't be
+    /// read has nothing.
+    fn is_downloaded(&self, manifest: &WeightManifest) -> bool;
+
+    /// Whether a Job may download weights here, if its user agreed.
+    fn lets_jobs_download(&self) -> bool;
+
+    /// What the user has yet to agree to before a Job may download
+    /// `manifest`. If what they agreed to can't be read, that is everything.
+    fn consent_gap(&self, manifest: &WeightManifest) -> ConsentGap;
+
+    /// Remembers that the user agrees to Jobs downloading `manifest`: each of
+    /// its very files, under its licence and with its output rights. Licences
+    /// that need accepting are not covered. Deleting the files ends it.
+    fn agree_to_download(&self, manifest: &WeightManifest) -> Result<(), WeightError>;
+
     /// Remembers that the user accepts every licence of `manifest` that needs
     /// it, each for the very file it comes with.
     fn accept_licences(&self, manifest: &WeightManifest) -> Result<(), WeightError>;
@@ -350,5 +411,19 @@ mod tests {
         assert_eq!(serde_json::to_value(hash).unwrap(), ABC);
         assert_eq!(WeightHash::from_hex(&ABC.to_uppercase()), None);
         assert_eq!(WeightHash::from_hex(&ABC[1..]), None);
+    }
+
+    #[test]
+    fn sizes_are_short() {
+        for (bytes, words) in [
+            (0, "0 B"),
+            (999, "999 B"),
+            (1_000, "1 kB"),
+            (999_999, "1 MB"),
+            (99_173_660, "99 MB"),
+            (12_345_678_900, "12.3 GB"),
+        ] {
+            assert_eq!(size_in_words(bytes), words);
+        }
     }
 }

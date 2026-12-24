@@ -37,14 +37,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use studio_core::{
-    CancelSignal, ModelState, ModelStatus, WeightError, WeightFailure, WeightFile, WeightHash,
-    WeightManifest, WeightStore, WeightWatch,
+    CancelSignal, ConsentGap, Licence, ModelState, ModelStatus, WeightError, WeightFailure,
+    WeightFile, WeightHash, WeightManifest, WeightStore, WeightWatch,
 };
 
 pub use disk::Disk;
 
 use crate::ProvidersConfig;
 use crate::http::Http;
+use crate::local;
 use disk::ThisDisk;
 use download::Download;
 use format::Flaw;
@@ -58,11 +59,11 @@ use pulse::{Pulse, TICK};
 pub fn catalog() -> Vec<WeightManifest> {
     #[cfg(feature = "test-provider")]
     {
-        fixtures::manifests()
+        [local::manifests(), fixtures::manifests()].concat()
     }
     #[cfg(not(feature = "test-provider"))]
     {
-        Vec::new()
+        local::manifests()
     }
 }
 
@@ -72,8 +73,11 @@ pub struct StoreConfig {
     /// The folder of the weights: this user's own, and no cache that
     /// something may empty.
     pub dir: PathBuf,
-    /// The file that remembers which licences the user accepted.
+    /// The file that remembers which licences the user accepted, and what
+    /// Jobs may download.
     pub licences_file: PathBuf,
+    /// Whether Jobs may download weights at all, once the user agreed.
+    pub jobs_download: bool,
 }
 
 /// The weight store. Any number of them, in any number of processes, can
@@ -83,6 +87,7 @@ pub struct Store {
     manifests: Vec<WeightManifest>,
     locks: Locks,
     acceptances: Acceptances,
+    jobs_download: bool,
     providers: ProvidersConfig,
     disk: Arc<dyn Disk>,
 }
@@ -121,6 +126,7 @@ impl Store {
             acceptances: Acceptances {
                 file: config.licences_file,
             },
+            jobs_download: config.jobs_download,
             providers: providers.clone(),
             disk: Arc::new(ThisDisk),
         }
@@ -380,20 +386,35 @@ impl WeightStore for Store {
     }
 
     fn status(&self, manifest: &WeightManifest) -> ModelStatus {
-        self.look(manifest).unwrap_or_else(|error| {
-            let needing = manifest.files.iter().map(|file| &file.licence);
-            ModelStatus {
-                manifest: manifest.clone(),
-                state: ModelState::NotDownloaded,
-                disk_use: 0,
-                in_use: false,
-                licences_to_accept: needing
-                    .filter(|licence| !licence.permissive)
-                    .cloned()
-                    .collect(),
-                last_failure: Some(store_failure(error)),
-            }
+        self.look(manifest).unwrap_or_else(|error| ModelStatus {
+            manifest: manifest.clone(),
+            state: ModelState::NotDownloaded,
+            disk_use: 0,
+            in_use: false,
+            licences_to_accept: licences_with_conditions(manifest),
+            last_failure: Some(store_failure(error)),
         })
+    }
+
+    fn is_downloaded(&self, manifest: &WeightManifest) -> bool {
+        self.has_all(manifest).unwrap_or(false)
+    }
+
+    fn lets_jobs_download(&self) -> bool {
+        self.jobs_download
+    }
+
+    fn consent_gap(&self, manifest: &WeightManifest) -> ConsentGap {
+        self.acceptances
+            .gap(manifest)
+            .unwrap_or_else(|_| ConsentGap {
+                download: true,
+                licences: licences_with_conditions(manifest),
+            })
+    }
+
+    fn agree_to_download(&self, manifest: &WeightManifest) -> Result<(), WeightError> {
+        self.acceptances.agree(manifest).map_err(store)
     }
 
     fn accept_licences(&self, manifest: &WeightManifest) -> Result<(), WeightError> {
@@ -494,6 +515,7 @@ impl WeightStore for Store {
 
     fn delete(&self, manifest: &WeightManifest) -> Result<(), WeightError> {
         let mut there = self.removable(manifest).map_err(store)?;
+        let unwanted = there.clone();
         // Without a trace of it on disk there is nothing to lock either.
         there.retain(|file| {
             let hash = &file.sha256;
@@ -503,12 +525,25 @@ impl WeightStore for Store {
         let _downloads = downloads.ok_or(WeightError::Busy)?;
         let uses = self.alone(&there, Purpose::Use).map_err(store)?;
         let _uses = uses.ok_or(WeightError::InUse)?;
+        // First, so that no Job fetches again what the user is rid of.
+        self.acceptances.disagree(&unwanted).map_err(store)?;
         for file in there {
             partial::discard(&self.partial_path(&file.sha256)).map_err(store)?;
             remove_read_only(&self.complete_path(&file.sha256)).map_err(store)?;
         }
         Ok(())
     }
+}
+
+/// The licences of `manifest` that need accepting, accepted or not, each once.
+fn licences_with_conditions(manifest: &WeightManifest) -> Vec<Licence> {
+    let mut licences = Vec::new();
+    for WeightFile { licence, .. } in &manifest.files {
+        if !licence.permissive && !licences.contains(licence) {
+            licences.push(licence.clone());
+        }
+    }
+    licences
 }
 
 /// Why reading a file ended early: it couldn't be read, or the watch broke.

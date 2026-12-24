@@ -14,6 +14,7 @@ use crate::asset::AssetId;
 use crate::compile::ExecutionDag;
 use crate::error::Error;
 use crate::export::{ExportCodec, ExportId, ExportRecord};
+use crate::fallback::{FailedTry, Fallback, MissedFallback};
 use crate::frames::DEFAULT_JPEG_QUALITY;
 use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::{FailureKind, JobId, JobPhase};
@@ -23,6 +24,7 @@ use crate::money::Usd;
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
 use crate::playback::{PlaybackSource, PlaybackStopReason};
 use crate::preview::FrameStreamId;
+use crate::pricing::Estimate;
 use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId, ProviderId};
 use crate::reuse::Reuse;
 use crate::routing::{Rejection, RoutingPolicy};
@@ -32,6 +34,7 @@ use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
 use crate::time::{Rational, TimeRange};
 use crate::timeline::{ClipId, ClipSource, TrackId, TrackKind};
+use crate::weights::EndpointWeights;
 use crate::weights::ModelStatus;
 
 /// One request: a command plus, optionally, the revision its client expects
@@ -219,7 +222,9 @@ pub enum Command {
     ///
     /// With `allow_other_models`, the best Endpoint of the other Models is
     /// chosen if none of the pinned Model's is eligible, with a warning.
-    /// Without a `model` that changes nothing at compile.
+    /// Without a `model` that changes nothing at compile. Either way it also
+    /// lets a Job go to another Model if every Endpoint of its own fails
+    /// while it runs.
     SetNodeRouting {
         project: ProjectId,
         shot: ShotId,
@@ -377,10 +382,10 @@ pub enum Command {
     /// the Output Nodes yields a Take, which becomes the selected Take.
     ///
     /// A Run that would spend above the project's confirm threshold, send the
-    /// user's media to an Endpoint for the first time or repeat a Job whose
-    /// fate is unknown is refused with `acceptance_required`, which lists all
-    /// it needs, and submits nothing. What is cached or already being made
-    /// needs nothing.
+    /// user's media to an Endpoint for the first time, download a Model's
+    /// weights or repeat a Job whose fate is unknown is refused with
+    /// `acceptance_required`, which lists all it needs, and submits nothing.
+    /// What is cached or already being made needs nothing.
     ///
     /// One that would pass the project's budget is refused before that, with
     /// `over_budget`, and no `acceptance` covers it. A Job that would, once
@@ -680,6 +685,10 @@ pub enum Reply {
         /// asked about.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rejected: Option<Vec<Rejection>>,
+        /// Whether the weights of those that run on this machine are there.
+        /// One that needs none, or runs elsewhere, isn't among them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        weights: Vec<EndpointWeights>,
     },
     /// A Shot's Takes, oldest first.
     Takes {
@@ -827,7 +836,20 @@ pub enum Event {
         shot: ShotId,
         est_cost_usd: f32,
     },
-    /// A Node submitted a Job to `endpoint`.
+    /// The Job of a Node went to another Endpoint than the one compiled for
+    /// it, `fallback` says why, and what it is estimated to cost there. Its
+    /// Provider has taken it, so every Run waiting for the Node hears this.
+    /// Should that Endpoint fail too, another of these follows. A cached
+    /// result announces none: its Take says what is behind it.
+    FallbackUsed {
+        project: ProjectId,
+        run: RunId,
+        node: NodeId,
+        fallback: Box<Fallback>,
+        cost: Estimate,
+    },
+    /// A Node submitted a Job to `endpoint`: the one compiled, unless a
+    /// `fallback_used` came just before.
     JobSubmitted {
         project: ProjectId,
         run: RunId,
@@ -926,6 +948,7 @@ impl Event {
             Event::Changed { project, .. }
             | Event::TakeSelected { project, .. }
             | Event::RunStarted { project, .. }
+            | Event::FallbackUsed { project, .. }
             | Event::JobSubmitted { project, .. }
             | Event::JobUpdated { project, .. }
             | Event::NodeProgress { project, .. }
@@ -983,6 +1006,14 @@ pub enum NodeOutcome {
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failure: Option<FailureKind>,
+        /// The Endpoints that failed its Job and might not have failed
+        /// another, in order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tried: Vec<FailedTry>,
+        /// Those its Job could have gone to next, best first, and then those
+        /// it couldn't. To let it, agree to what they need and run it again.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        missed: Vec<MissedFallback>,
     },
     /// A Node it depends on failed, so it never ran.
     Skipped,

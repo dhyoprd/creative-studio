@@ -318,7 +318,7 @@ pub enum Error {
 }
 
 /// Why `budget` has no room for `new_cost`, in words.
-fn over_budget(budget: Usd, spent: &Spend, new_cost: Estimate) -> String {
+pub(crate) fn over_budget(budget: Usd, spent: &Spend, new_cost: Estimate) -> String {
     let words = |cost: Estimate| {
         let at_least = if cost.minimum { "at least " } else { "" };
         format!("{at_least}${}", cost.usd)

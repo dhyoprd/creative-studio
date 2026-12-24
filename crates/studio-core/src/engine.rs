@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::SystemTime;
 
 use crate::acceptance::{RunAcceptance, Terms};
@@ -17,6 +17,7 @@ use crate::edit::Change;
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::export::{ExportId, ExportSettings, LiveExports};
+use crate::fallback::{Asks, Host, Standby};
 use crate::frame_subscriptions::FrameSubscriptions;
 use crate::frames::{FrameOptions, FrameSubscription};
 use crate::graph::{Connection, NodeId};
@@ -28,7 +29,9 @@ use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
 use crate::playbacks::Playbacks;
 use crate::preview::FrameStreamId;
 use crate::provider_keys::ProviderKeys;
+use crate::providers::EndpointId;
 use crate::reuse::Reuse;
+use crate::routing::weights_for;
 use crate::routing::{Circumstances, RoutingPolicy};
 use crate::run::{RunId, Runner, reuse};
 use crate::services::Services;
@@ -76,6 +79,32 @@ struct OpenBundle {
     /// The bundle's canonical path, which identifies it however it was named.
     identity: PathBuf,
     writer: WriterHandle,
+}
+
+impl Inner {
+    /// What Routing goes by at this moment.
+    fn circumstances(&self) -> Circumstances {
+        Circumstances {
+            today: Date::of(SystemTime::now()),
+            machine: self.services.machine.clone(),
+            without_key: self.provider_keys.gaps(),
+            weights: self.models.presence(),
+            downloads_weights: self.services.weights.lets_jobs_download(),
+        }
+    }
+}
+
+/// The engine as its Runs see it, which must not keep it.
+impl Host for Weak<Inner> {
+    fn circumstances(&self) -> Option<Circumstances> {
+        self.upgrade().map(|inner| inner.circumstances())
+    }
+
+    fn remember_consent(&self, endpoint: &EndpointId) {
+        if let Some(inner) = self.upgrade() {
+            inner.consents.add_media(std::slice::from_ref(endpoint));
+        }
+    }
 }
 
 impl Engine {
@@ -347,8 +376,8 @@ impl Engine {
             ),
             Command::Compile { project, shot } => {
                 let writer = self.writer(project)?;
-                let Compiled { dag, .. } = self.compile(&writer, expect, shot)?;
-                let reuse = self.reuse(&dag, &writer);
+                let Compiled { dag, asks, .. } = self.compile(&writer, expect, shot)?;
+                let reuse = self.reuse(&dag, &asks, &writer);
                 Ok(Reply::Compiled { dag, reuse })
             }
             Command::Reroll {
@@ -381,7 +410,7 @@ impl Engine {
                 let op = ProjectOp::ListEndpoints {
                     capability,
                     providers: self.inner.services.providers.clone(),
-                    circumstances: self.circumstances(),
+                    circumstances: self.inner.circumstances(),
                 };
                 self.to_writer(project, expect, op)
             }
@@ -390,9 +419,11 @@ impl Engine {
                 project: None,
             } => {
                 expects_no_revision(expect, "list_endpoints")?;
-                let endpoints = self.inner.services.providers.endpoints().iter();
+                let endpoints = self.inner.services.providers.endpoints();
                 Ok(Reply::Endpoints {
+                    weights: weights_for(&self.inner.models.presence(), capability, endpoints),
                     endpoints: endpoints
+                        .iter()
                         .filter(|e| e.offers(capability))
                         .cloned()
                         .collect(),
@@ -617,25 +648,16 @@ impl Engine {
             shot,
             services.node_types.clone(),
             services.providers.clone(),
-            self.circumstances(),
+            self.inner.circumstances(),
         )
     }
 
     /// What a Run of `dag`, a Shot of `writer`'s project, needn't make again,
     /// and what it would newly cost: what compile replies with, and what a
     /// Run is held to.
-    fn reuse(&self, dag: &ExecutionDag, writer: &WriterClient) -> Reuse {
+    fn reuse(&self, dag: &ExecutionDag, asks: &Asks, writer: &WriterClient) -> Reuse {
         let runner = lock(&self.inner.runner).clone();
-        reuse(dag, &self.inner.services, writer, runner.as_deref())
-    }
-
-    /// What Routing goes by at this moment.
-    fn circumstances(&self) -> Circumstances {
-        Circumstances {
-            today: Date::of(SystemTime::now()),
-            machine: self.inner.services.machine.clone(),
-            without_key: self.inner.provider_keys.gaps(),
-        }
+        reuse(dag, asks, &self.inner.services, writer, runner.as_deref())
     }
 
     /// Compiles the Shot's Node Graph on its writer and starts a Run of it,
@@ -651,12 +673,12 @@ impl Engine {
     ) -> Result<Reply, Error> {
         let writer = self.writer(project)?;
         self.inner.provider_keys.ask_again();
-        let Compiled { dag, policy } = self.compile(&writer, expect, shot)?;
+        let Compiled { dag, asks, policy } = self.compile(&writer, expect, shot)?;
         let plan = dag.plan(targets)?;
         // Read first: a Job submitted in between is then left out, and not
         // counted twice. Each of the Run's Jobs is held to the budget again.
         let spent = policy.budget.map(|_| writer.spend()).transpose()?;
-        let reuse = self.reuse(&plan.dag, &writer);
+        let reuse = self.reuse(&plan.dag, &asks, &writer);
         if let (Some(budget), Some(spent)) = (policy.budget, spent) {
             spent.hold_to(budget, reuse.new_cost)?;
         }
@@ -665,15 +687,28 @@ impl Engine {
             shot,
         };
         let consented = self.inner.consents.media();
-        let terms = Terms::new(policy.confirm_threshold, acceptance, consented);
+        let weights = self.inner.services.weights.clone();
+        let terms = Terms::new(policy.confirm_threshold, acceptance, consented, weights);
         let clearance = terms.admit(&plan.dag, &reuse, &ledger)?;
         let new_consents = clearance.new_consents().to_vec();
         let cannot_run = |error: std::io::Error| Error::Internal {
             message: format!("cannot start the Run: {error}"),
         };
         let runner = self.inner.runner().map_err(cannot_run)?;
+        // Before it starts, as its Jobs download only what the store knows was
+        // agreed to.
+        for manifest in clearance.agreed_weights() {
+            self.inner.models.agree_to(manifest)?;
+        }
+        let standby = Standby {
+            asks,
+            providers: self.inner.services.providers.clone(),
+            writer: writer.clone(),
+            host: Arc::new(Arc::downgrade(&self.inner)),
+        };
+        let events = self.inner.events.clone();
         let run = runner
-            .start(project, plan, clearance, writer, self.inner.events.clone())
+            .start(project, plan, clearance, standby, writer, events)
             .map_err(cannot_run)?;
         // Only now: a Run that never started was no use of the consent.
         self.inner.consents.add_media(&new_consents);
@@ -966,7 +1001,11 @@ impl Inner {
         if let Some(runner) = &*runner {
             return Ok(runner.clone());
         }
-        let made = Arc::new(Runner::new(&self.services, self.slots.clone())?);
+        let made = Arc::new(Runner::new(
+            &self.services,
+            self.slots.clone(),
+            self.models.news(),
+        )?);
         *runner = Some(made.clone());
         Ok(made)
     }

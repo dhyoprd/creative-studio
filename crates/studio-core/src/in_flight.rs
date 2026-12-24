@@ -10,9 +10,12 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use crate::api::NodeOutcome;
 use crate::blobs::BlobStore;
 use crate::compile::CacheKey;
-use crate::exec::{ExecError, Supervisor, Values};
+use crate::exec::Supervisor;
+use crate::fallback::{Fallback, NodeFailure, NodeOutputs};
 use crate::jobs::{JobId, JobPhase};
 use crate::preview::FrameStreamId;
+use crate::pricing::Estimate;
+use crate::providers::EndpointId;
 use crate::time::Rational;
 
 /// What stopped a Run before it was over.
@@ -27,12 +30,15 @@ pub(crate) enum Stopped {
 pub(crate) type StopFlag = Arc<OnceLock<Stopped>>;
 
 /// How a Node's execution ended.
-pub(crate) type NodeResult = Result<(NodeOutcome, Values), ExecError>;
+pub(crate) type NodeResult = Result<(NodeOutcome, NodeOutputs), NodeFailure>;
 
 /// What a listener hears about an execution.
 pub(crate) enum Update {
-    /// It submitted a Job. Only one listener hears this.
-    Submitted(JobId),
+    /// Its Job went to another Endpoint than the one compiled, where it is
+    /// estimated to cost this much.
+    FellBack(Box<Fallback>, Estimate),
+    /// It submitted a Job, to this Endpoint. Only one listener hears this.
+    Submitted(JobId, EndpointId),
     /// Its Job is this far through, from 0 to 1, and in this phase if its
     /// Provider has said so.
     Progress(f32, Option<JobPhase>),
@@ -70,6 +76,8 @@ pub(crate) struct Execution {
 #[derive(Default)]
 struct Audience {
     listeners: Vec<Listener>,
+    /// How its Job last fell back, for whoever joins later.
+    fell_back: Option<(Fallback, Estimate)>,
     /// Set once the executor was to stop, which it is for good.
     stopped: Option<Stopped>,
 }
@@ -102,6 +110,9 @@ impl Audience {
     fn admit(&mut self, listener: Listener) -> Result<(), Listener> {
         if self.stopped().is_some() {
             return Err(listener);
+        }
+        if let Some((fallback, cost)) = &self.fell_back {
+            (listener.tell)(Update::FellBack(Box::new(fallback.clone()), *cost));
         }
         self.listeners.push(listener);
         Ok(())
@@ -227,9 +238,22 @@ impl Supervisor for Execution {
         self.audience().stopped() == Some(Stopped::Cancelled)
     }
 
-    fn submitted(&self, job: &JobId) {
+    fn fell_back(&self, fallback: &Fallback, cost: Estimate) {
+        let mut audience = self.audience();
+        let told = audience.fell_back.as_ref();
+        if told.is_some_and(|(told, _)| told == fallback) {
+            // Heard both as it joined the Job and as that was submitted.
+            return;
+        }
+        audience.fell_back = Some((fallback.clone(), cost));
+        for listener in &audience.listeners {
+            (listener.tell)(Update::FellBack(Box::new(fallback.clone()), cost));
+        }
+    }
+
+    fn submitted(&self, job: &JobId, endpoint: &EndpointId) {
         if let Some(listener) = self.audience().wanting().next() {
-            (listener.tell)(Update::Submitted(job.clone()));
+            (listener.tell)(Update::Submitted(job.clone(), endpoint.clone()));
         }
     }
 
@@ -284,7 +308,7 @@ mod tests {
 
         assert!(next.is_some(), "a new execution, which hits the cache");
         // The one before it still tells its own listeners.
-        let result = Err(crate::exec::ExecError::failed("late"));
+        let result = Err(crate::exec::ExecError::failed("late").into());
         let blobs = BlobStore::new(std::path::PathBuf::new());
         in_flight.land(key(), &execution, result, &blobs);
         assert!(matches!(first.try_recv(), Ok(Update::Landed { .. })));
@@ -314,7 +338,7 @@ mod tests {
         assert!(in_flight.is_wanted(&key()));
 
         let blobs = BlobStore::new(std::path::PathBuf::new());
-        let result = Err(ExecError::failed("no"));
+        let result = Err(crate::exec::ExecError::failed("no").into());
         in_flight.land(key(), &started.unwrap(), result, &blobs);
 
         assert!(!in_flight.is_wanted(&key()));

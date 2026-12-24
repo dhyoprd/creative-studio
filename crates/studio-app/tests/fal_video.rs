@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use common::fal::{
     ANIMATION_ENDPOINT, ENDPOINT, PROMPT, SIDE, VIDEO_ENDPOINT, animation, animations, fal,
-    file_at, picture, start_from, still_and_animation, uploaded_to, video,
+    fal_from, file_at, picture, start_from, still_and_animation, uploaded_to, video,
 };
 use common::film::Film;
 use common::headless::Headless;
@@ -23,8 +23,8 @@ use common::{TestRoot, files_under};
 use studio_core::api::{Command, Event, Reply, Request, RunOutcome};
 use studio_core::{
     BlobHash, EndpointDescriptor, EndpointId, Error, FailureKind, JobHandle, JobPhase, JobState,
-    KeyReader, MediaSpec, NodeId, ParamValue, Provider, ProviderError, ProviderId, ProviderKey,
-    Rational, Resolution, ResolutionChoice, RunAcceptance, RunNeed, SecretError, Usd,
+    MediaSpec, NodeId, ParamValue, Provider, ProviderError, Rational, Resolution, ResolutionChoice,
+    RunAcceptance, RunNeed, Usd,
 };
 use studio_ml::ProvidersConfig;
 use studio_ml::loopback::{Body, Fault, Loopback, Received, Recording, Reply as Answer};
@@ -381,14 +381,6 @@ async fn submit_in(
         .await
 }
 
-struct OneKey(&'static str);
-
-impl KeyReader for OneKey {
-    fn read(&self, _: &ProviderId) -> Result<Option<ProviderKey>, SecretError> {
-        Ok(Some(ProviderKey::parse(self.0).unwrap()))
-    }
-}
-
 /// An adapter that remembers links in `file`, for a user with `key`.
 fn remembering(vendor: &Loopback, file: &Path, key: &'static str) -> Arc<dyn Provider> {
     let config = ProvidersConfig {
@@ -396,8 +388,7 @@ fn remembering(vendor: &Loopback, file: &Path, key: &'static str) -> Arc<dyn Pro
         fal_links_file: Some(file.to_owned()),
         ..ProvidersConfig::default()
     };
-    let mut providers = studio_ml::providers(&config, Arc::new(OneKey(key))).into_iter();
-    providers.find(|p| p.id().0 == studio_ml::FAL).unwrap()
+    fal_from(&config, Some(key))
 }
 
 #[tokio::test]
