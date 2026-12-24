@@ -1,0 +1,196 @@
+{
+  "source": {
+    "kind": "documentation",
+    "pages": [
+      "https://fal.ai/docs/documentation/model-apis/inference/queue",
+      "https://fal.ai/docs/api-reference/inference-api/queue/submit-path",
+      "https://fal.ai/docs/api-reference/inference-api/queue/result",
+      "https://fal.ai/docs/api-reference/inference-api/queue/cancel",
+      "https://fal.ai/docs/documentation/model-apis/request-errors"
+    ],
+    "read_on": "2026-12-23"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/z-image/turbo",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "prompt": "A lighthouse somebody gives up",
+            "image_size": {
+              "width": 256,
+              "height": 256
+            },
+            "seed": 0,
+            "num_images": 1,
+            "output_format": "png",
+            "enable_prompt_expansion": false
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000001"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "response_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001",
+            "status_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 202,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "response_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001",
+            "status_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 202,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "IN_PROGRESS",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "response_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001",
+            "status_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001/cancel",
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "PUT",
+        "url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001/cancel",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 202,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "CANCELLATION_REQUESTED"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 202,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "IN_PROGRESS",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "response_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001",
+            "status_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001/cancel",
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "COMPLETED",
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "response_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001",
+            "status_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001/cancel",
+            "logs": null,
+            "metrics": {
+              "inference_time": 1.82
+            },
+            "error": "The request was cancelled by the client.",
+            "error_type": "client_cancelled"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000001",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 499,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000001"
+        },
+        "body": {
+          "json": {
+            "detail": "The request was cancelled by the client.",
+            "error_type": "client_cancelled"
+          }
+        }
+      }
+    }
+  ]
+}
