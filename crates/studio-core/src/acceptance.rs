@@ -1,8 +1,9 @@
 //! Run acceptance: what a Run needs its user to agree to before it starts,
 //! and what they agreed to. A Run that would spend above the project's
 //! threshold, send the user's media somewhere for the first time, download a
-//! Model or repeat a Job that may already have been billed is refused once, with everything it
-//! needs, and the client sends it again with a [`RunAcceptance`].
+//! Model or repeat a Job that may already have been billed is refused once,
+//! with everything it needs, and the client sends it again with a
+//! [`RunAcceptance`].
 //!
 //! The same rules hold for each Job as it is about to be submitted, because
 //! what a Run was let start on can change under it: a cached result turns out
@@ -23,7 +24,9 @@ use crate::money::Usd;
 use crate::pricing::Estimate;
 use crate::providers::EndpointId;
 use crate::reuse::Reuse;
-use crate::weights::{ConsentGap, Licence, WeightManifest, WeightStore, size_in_words};
+use crate::weights::{
+    ConsentGap, Licence, WeightError, WeightManifest, WeightStore, size_in_words,
+};
 
 /// One thing a Run needs its user to agree to. More kinds may join; a client
 /// that meets one it doesn't know can't agree to it for its user.
@@ -138,6 +141,17 @@ impl Weights {
         let manifest = manifests.find(|manifest| manifest.endpoint == *endpoint)?;
         let is_there = self.0.is_downloaded(manifest);
         (!is_there).then(|| (manifest, self.0.consent_gap(manifest)))
+    }
+
+    /// Remembers that the user agreed to what a Job of `node` would download.
+    fn agree(&self, node: &DagNode) -> Result<(), WeightError> {
+        match self.to_download(node) {
+            Some((manifest, gap)) if !gap.is_closed() => {
+                self.0.agree_to_download(manifest)?;
+                self.0.accept_licences(manifest)
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -324,6 +338,10 @@ impl Clearance {
         if !unmet.is_empty() {
             return Err(in_words(cost, &unmet));
         }
+        // A download that was agreed to, but wasn't needed when the Run
+        // started, isn't remembered yet, and the Job goes by that.
+        let agreed = self.terms.weights.agree(node);
+        agreed.map_err(|error| format!("cannot remember what was agreed to: {error}"))?;
         counted.keys.insert(node.key);
         counted.cost = cost;
         Ok(())
@@ -341,9 +359,7 @@ mod tests {
     use crate::reuse::Standing;
     use crate::services::NoWeights;
     use crate::storyboard::ShotId;
-    use crate::weights::{
-        ModelStatus, WeightError, WeightFile, WeightFormat, WeightHash, WeightWatch,
-    };
+    use crate::weights::{ModelStatus, WeightFile, WeightFormat, WeightHash, WeightWatch};
 
     const FLUX: &str = "fal/flux";
     const KLING: &str = "fal/kling";
@@ -465,6 +481,8 @@ mod tests {
         manifest: WeightManifest,
         downloaded: bool,
         gap: ConsentGap,
+        /// What it was told that the user agrees to.
+        told: Mutex<Vec<&'static str>>,
     }
 
     impl WeightStore for OneModel {
@@ -489,11 +507,13 @@ mod tests {
         }
 
         fn agree_to_download(&self, _: &WeightManifest) -> Result<(), WeightError> {
-            unreachable!("only the engine records it")
+            self.told.lock().unwrap().push("download");
+            Ok(())
         }
 
         fn accept_licences(&self, _: &WeightManifest) -> Result<(), WeightError> {
-            unreachable!("only the engine records it")
+            self.told.lock().unwrap().push("licences");
+            Ok(())
         }
 
         fn download(&self, _: &WeightManifest, _: &mut WeightWatch) -> Result<(), WeightError> {
@@ -547,6 +567,7 @@ mod tests {
                 manifest: weights(build),
                 downloaded,
                 gap: gap.clone(),
+                told: Mutex::default(),
             };
             let none = Ledger(Vec::new());
             let admitted =
@@ -590,27 +611,37 @@ mod tests {
         assert_eq!(admit(1, false, &open, &[1, 2], &[]), Ok(vec![]), "cached");
     }
 
+    /// Such as when a cached result turns out to be damaged.
     #[test]
-    fn a_download_that_came_up_later_stops_the_job_with_words_for_it() {
+    fn a_download_that_comes_up_later_needs_consent_too_which_is_then_remembered() {
         let nodes = [node(1, DEPTH, Estimate::default())];
-        let store = OneModel {
+        let store = Arc::new(OneModel {
             manifest: weights(1),
             downloaded: false,
             gap: ConsentGap {
                 download: true,
                 licences: Vec::new(),
             },
-        };
+            told: Mutex::default(),
+        });
         let none = Ledger(Vec::new());
-        let accepted = RunAcceptance::default();
-        let cleared = admitted_with(Arc::new(store), &nodes, &[1], &none, accepted).unwrap();
+        let start = |accepted| admitted_with(store.clone(), &nodes, &[1], &none, accepted).unwrap();
+        let told = || store.told.lock().unwrap().clone();
 
-        let refused = cleared.check(&nodes[0], &none).unwrap_err();
+        let refused = start(RunAcceptance::default()).check(&nodes[0], &none);
 
-        assert_eq!(
-            refused,
-            "it would download 99 MB, the weights of local/depth"
-        );
+        let words = "it would download 99 MB, the weights of local/depth";
+        assert_eq!(refused, Err(words.to_owned()));
+        assert_eq!(told(), [""; 0]);
+
+        let download = RunNeed::Download {
+            manifest: weights(1),
+            size: 99_000_000,
+        };
+        let run = start(agreeing_to(&[download]));
+        assert!(run.agreed_weights().is_empty(), "nothing is missing yet");
+        assert_eq!(run.check(&nodes[0], &none), Ok(()));
+        assert_eq!(told(), ["download", "licences"]);
     }
 
     #[test]

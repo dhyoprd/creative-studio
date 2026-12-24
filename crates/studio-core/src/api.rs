@@ -379,9 +379,9 @@ pub enum Command {
     ///
     /// A Run that would spend above the project's confirm threshold, send the
     /// user's media to an Endpoint for the first time, download a Model's
-    /// weights or repeat a Job whose fate is unknown is refused with `acceptance_required`, which lists all
-    /// it needs, and submits nothing. What is cached or already being made
-    /// needs nothing.
+    /// weights or repeat a Job whose fate is unknown is refused with
+    /// `acceptance_required`, which lists all it needs, and submits nothing.
+    /// What is cached or already being made needs nothing.
     ///
     /// One that would pass the project's budget is refused before that, with
     /// `over_budget`, and no `acceptance` covers it. A Job that would, once
