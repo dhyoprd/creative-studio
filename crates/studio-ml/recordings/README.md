@@ -47,6 +47,17 @@ FAL_KEY=... ELEVENLABS_API_KEY=... \
 
 Without one of the keys, what is made there is left alone.
 
+Four Endpoints on fal have no recording here, as they answer like the others.
+To see that they work and what they cost, each makes one thing with
+`--rest <folder>`, for $0.36 at most in all: a still on Seedream ($0.04), four
+seconds of video from text on Veo ($0.12), and two seconds on Wan from text and
+two from the picture ($0.10 each). The exchanges are written to that folder,
+which should be outside the repository.
+
+```sh
+FAL_KEY=... cargo run -p studio-app --example record_exchanges -- --rest <folder>
+```
+
 `fal/still_cancelled` needs a request that is cancelled while it still waits,
 and `fal/still_cancelled_running` one that is cancelled while it runs. fal may
 be too quick for either. Then the command says so and leaves the recording as
