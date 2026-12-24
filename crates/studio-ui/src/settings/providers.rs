@@ -33,7 +33,7 @@ use studio_core::{
 use super::Send;
 use super::parts::{Asked, named, told, waiting};
 use crate::client::Ticket;
-use crate::legible;
+use crate::legible::{self, aside};
 use crate::words::{ended, sentence};
 
 #[derive(Default)]
@@ -367,7 +367,7 @@ impl Row {
         ui.label(RichText::new(name).strong());
         let source = match key {
             KeyStatus::NotNeeded => {
-                ui.weak("Takes no key.");
+                aside(ui, "Takes no key.");
                 return None;
             }
             KeyStatus::Unavailable { reason } => {
@@ -400,7 +400,7 @@ impl Row {
                 provider: provider.clone(),
                 variable: variable.clone(),
             };
-            ui.weak(sentence(&overridden.to_string()));
+            aside(ui, sentence(&overridden.to_string()));
             if named(ui, idle, "Check", &format!("Check the {name} key")).clicked() {
                 act = Some(Act::Check);
             }
@@ -501,7 +501,10 @@ impl Change {
 fn found(ui: &mut Ui, name: &str, check: Option<&KeyCheck>) {
     let warn = ui.visuals().warn_fg_color;
     match check {
-        None => ui.weak("Not checked since Creative Studio started or the key was set."),
+        None => aside(
+            ui,
+            "Not checked since Creative Studio started or the key was set.",
+        ),
         Some(KeyCheck::Works) => ui.label(format!(
             "Accepted: {name} accepts this key. That says nothing about your credit there."
         )),

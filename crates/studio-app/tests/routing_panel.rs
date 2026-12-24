@@ -287,6 +287,16 @@ fn escape_drops_an_amount_half_written_and_then_closes_the_window() {
 }
 
 #[test]
+fn the_keyboard_brings_what_it_reaches_into_sight() {
+    let mut ui = video_selected(TestRoot::new());
+    ui.harness.set_size(egui::vec2(1280.0, 260.0));
+    open_policy(&mut ui);
+    let last = "Ask above, in dollars";
+    assert!(ui.rect(last).bottom() > 260.0, "it all fits");
+    ui.assert_keyboard_stays_in_sight(60, last);
+}
+
+#[test]
 fn the_budget_is_shown_with_what_was_billed_and_what_is_left_after_a_run() {
     let mut ui = video_selected(TestRoot::new());
     set_policy(&mut ui, |policy| policy.budget = Some(usd("1")));

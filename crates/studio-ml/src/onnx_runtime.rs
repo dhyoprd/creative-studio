@@ -17,6 +17,8 @@ use ort::session::builder::{AutoDevicePolicy, SessionBuilder};
 
 /// Set to `1`, it keeps ONNX Runtime from starting its telemetry.
 const DISABLE_TELEMETRY: &str = "ORT_DISABLE_TELEMETRY";
+/// The folder that holds the library, if it is not the program's own.
+const LIBRARY_DIR: &str = "ONNXRUNTIME_LIB_DIR";
 
 /// Why ONNX Runtime, or one of its device tiers, can't be used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -167,6 +169,15 @@ impl OnnxRuntime {
             .with_execution_providers([provider.error_on_failure()])
             .map_err(|error| unavailable(error.to_string()))
     }
+}
+
+/// The folder this program loads ONNX Runtime from: the one that
+/// `ONNXRUNTIME_LIB_DIR` names, as it does in development, or else the folder
+/// of the program itself.
+pub fn library_dir() -> PathBuf {
+    let named = env::var_os(LIBRARY_DIR).filter(|dir| !dir.is_empty());
+    let own = || env::current_exe().ok()?.parent().map(Path::to_owned);
+    named.map(PathBuf::from).or_else(own).unwrap_or_default()
 }
 
 /// Whether the environment turns telemetry off, by ONNX Runtime's own rule.

@@ -15,7 +15,7 @@ use std::time::Duration;
 use common::TestRoot;
 use common::ui::UiHarness;
 use common::weights::{damage, depth_shot, host, id, lease, manifest, store_in};
-use eframe::egui::{Key, OutputCommand, Role};
+use eframe::egui::{self, Key, OutputCommand, Role};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::{Command, Reply};
 use studio_core::{
@@ -47,12 +47,17 @@ fn open_in<'a>(root: TestRoot) -> UiHarness<'a> {
     ui
 }
 
-/// How the engine says `endpoint` stands.
-fn status(ui: &UiHarness, endpoint: &str) -> ModelStatus {
+/// Every Model the page lists.
+fn listed(ui: &UiHarness) -> Vec<ModelStatus> {
     let Ok(Reply::Models { models }) = ui.root.send(Command::ListModels) else {
         panic!("expected Models");
     };
-    let mut models = models.into_iter();
+    models
+}
+
+/// How the engine says `endpoint` stands.
+fn status(ui: &UiHarness, endpoint: &str) -> ModelStatus {
+    let mut models = listed(ui).into_iter();
     let found = models.find(|status| status.manifest.endpoint == id(endpoint));
     found.expect("the Model is listed")
 }
@@ -228,11 +233,18 @@ fn a_model_in_use_cannot_be_deleted_and_the_page_says_why() {
     download(&mut ui, OPEN);
     let (verify, delete) = (format!("Verify {OPEN}"), format!("Delete {OPEN}"));
 
-    // Nothing announces it, and a question may be open as it begins.
+    // Nothing announces it: the page finds out by looking.
+    let in_use = "In use on this machine, so it can't be verified or deleted until that is over.";
+    let job = lease(ui.root.dir(), &host);
+    wait(&mut ui, "the reason", |ui| ui.has(in_use));
+    drop(job);
+    wait(&mut ui, "the end of it", |ui| ui.is_enabled(&delete));
+
+    // A question may be open as it begins. The page has just looked, so it
+    // doesn't again, and withdraw the question, before that is answered.
     click(&mut ui, &delete);
     let job = lease(ui.root.dir(), &host);
     click(&mut ui, &format!("Delete {OPEN} for good"));
-    let in_use = "In use on this machine, so it can't be verified or deleted until that is over.";
     wait(&mut ui, "the reason", |ui| ui.has(in_use));
     assert!(!ui.is_enabled(&verify) && !ui.is_enabled(&delete));
     let refused = ui.root.send(Command::DeleteModel { endpoint: id(OPEN) });
@@ -427,8 +439,8 @@ fn the_keyboard_alone_downloads_cancels_and_deletes_a_model() {
     let mut ui = models(&host);
     host.script("", [Fault::Pause(100_000, LONG)]);
     let download = format!("Download {OPEN}");
-    // Past the tabs and every Model of the catalog before it.
-    for _ in 0..30 {
+    // A Model not downloaded has its licence, its files and its download.
+    for _ in 0..3 * listed(&ui).len() {
         if focused(&ui, &download) {
             break;
         }
@@ -550,4 +562,22 @@ fn the_page_and_a_run_ask_for_the_same_licences() {
     assert!(gap().download, "a Run asks before it downloads it again");
     assert_eq!(gap().licences, [], "but not for the licence again");
     assert_eq!(status(&ui, RESTRICTED).licences_to_accept, []);
+}
+
+/// On either page, onwards and back.
+#[test]
+fn the_keyboard_brings_what_it_reaches_into_sight() {
+    let mut ui = models(&host());
+    ui.harness.set_size(egui::vec2(1280.0, 200.0));
+    // The window moves with it.
+    ui.settle();
+    for (page, last) in [
+        ("Models", format!("Download {DEPTH}")),
+        ("Providers", "New ElevenLabs key".to_owned()),
+    ] {
+        ui.click(page);
+        ui.wait_until("the page", |ui| ui.has(&last));
+        assert!(ui.rect(&last).bottom() > 200.0, "{page} fits");
+        ui.assert_keyboard_stays_in_sight(40, &last);
+    }
 }

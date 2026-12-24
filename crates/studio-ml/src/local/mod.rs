@@ -14,11 +14,15 @@ mod depth;
 mod depth_anything;
 mod devices;
 mod gguf;
+mod onnx;
 mod picture;
+mod pictures;
 mod quantized;
 mod queue;
 mod residents;
+mod sface;
 mod tensors;
+mod yunet;
 mod z_image;
 
 use std::cell::Cell;
@@ -57,6 +61,11 @@ pub const PROVIDER: &str = "local";
 /// Depth Anything V2-Small as its publisher released it, in 32-bit floats:
 /// `Capability::DepthEstimation` of an image.
 pub const DEPTH_ANYTHING_V2_SMALL: &str = "local/depth-anything-v2-small";
+/// YuNet as OpenCV publishes it, with a free input size:
+/// `Capability::FaceDetection` of an image or a video.
+pub const YUNET: &str = "local/yunet";
+/// SFace as OpenCV publishes it: `Capability::FaceEmbedding`.
+pub const SFACE: &str = "local/sface";
 /// Z-Image-Turbo in the 16-bit floats it was trained in:
 /// `Capability::TextToImage` on a GPU.
 pub const Z_IMAGE_TURBO_BF16: &str = "local/z-image-turbo-bf16";
@@ -84,7 +93,7 @@ pub struct LocalProvider {
     jobs: Mutex<HashMap<JobId, Job>>,
 }
 
-/// A Job this instance runs, or ran.
+/// A Job this instance runs, or ran and wasn't told to forget.
 #[derive(Clone)]
 struct Job {
     cancel: CancelSignal,
@@ -252,6 +261,11 @@ impl Provider for LocalProvider {
     ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
         Box::pin(self.cancel_job(job))
     }
+
+    /// A Job that still runs goes with its thread.
+    fn forget(&self, job: &JobHandle) {
+        self.jobs().remove(&job.id);
+    }
 }
 
 /// Why a Job made nothing.
@@ -364,6 +378,12 @@ impl Task {
                     ..
                 },
             ) => picture::make(self, model, &weights, (prompt, *frame_size, *seed)),
+            (Network::YuNet, JobRequest::FaceDetection { media }) => {
+                yunet::detect(self, &weights, media)
+            }
+            (Network::SFace, JobRequest::FaceEmbedding { crop, landmarks }) => {
+                sface::embed(self, &weights, crop, landmarks)
+            }
             (_, other) => {
                 Err(JobFailure::other(format!("nothing here runs {}", other.capability())).into())
             }

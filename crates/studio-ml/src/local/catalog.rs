@@ -10,8 +10,8 @@ use studio_core::{
 use super::depth_anything::Shape;
 use super::picture::{Working, ZImage};
 use super::{
-    DEPTH_ANYTHING_V2_SMALL, PROVIDER, Z_IMAGE_TURBO_BF16, Z_IMAGE_TURBO_Q4_K, Z_IMAGE_TURBO_Q8_0,
-    z_image,
+    DEPTH_ANYTHING_V2_SMALL, PROVIDER, SFACE, YUNET, Z_IMAGE_TURBO_BF16, Z_IMAGE_TURBO_Q4_K,
+    Z_IMAGE_TURBO_Q8_0, z_image,
 };
 #[cfg(feature = "test-provider")]
 use crate::weights::fixtures;
@@ -27,22 +27,30 @@ pub(super) struct Build {
 pub(super) enum Network {
     Depth(Shape),
     ZImage(Box<ZImage>),
+    /// On ONNX Runtime. The file says its sizes itself.
+    YuNet,
+    SFace,
 }
 
 /// Every build this Provider can serve. Those of the fixture weights are among
 /// them only with the `test-provider` feature.
 pub(super) fn builds() -> Vec<Build> {
-    let mut builds = vec![
+    let builds = vec![
         depth(depth_anything_v2_small(), Shape::SMALL),
         z_image_turbo(z_image_turbo_bf16(), BF16),
         z_image_turbo(z_image_turbo_q8_0(), Q8_0),
         z_image_turbo(z_image_turbo_q4_k(), Q4_K),
+        face_detection(yunet()),
+        face_embedding(sface()),
     ];
     #[cfg(feature = "test-provider")]
-    {
-        builds.push(depth(fixtures::depth_manifest(), fixtures::depth::SHAPE));
-        builds.extend(fixtures::z_image_manifests().map(z_image_noise));
-    }
+    let builds = {
+        let mut all = builds;
+        all.push(depth(fixtures::depth_manifest(), fixtures::depth::SHAPE));
+        all.extend(fixtures::z_image_manifests().map(z_image_noise));
+        all.push(face_embedding(fixtures::face_manifest()));
+        all
+    };
     builds
 }
 
@@ -53,6 +61,8 @@ pub(crate) fn manifests() -> Vec<WeightManifest> {
         z_image_turbo_bf16(),
         z_image_turbo_q8_0(),
         z_image_turbo_q4_k(),
+        yunet(),
+        sface(),
     ]
 }
 
@@ -74,6 +84,68 @@ fn depth_anything_v2_small() -> WeightManifest {
             size: 99_173_660,
             sha256: WeightHash::from_hex(sha256).expect("a hash"),
             format: WeightFormat::Safetensors,
+            licence: apache(),
+            output_rights: OutputRights::Commercial,
+            converted_from: None,
+        }],
+    }
+}
+
+/// OpenCV's own ONNX file, from its model zoo at the commit the URL names. The
+/// size and the SHA-256 are those the zoo's Git LFS pointer gives, read on
+/// 2026-12-24 from
+/// <https://raw.githubusercontent.com/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/face_detection_yunet_2026may.onnx>.
+/// The licence is the one its folder gives, in `LICENSE` and `README.md`. Its
+/// copy on Hugging Face has only the older file, of a fixed input size.
+fn yunet() -> WeightManifest {
+    WeightManifest {
+        endpoint: EndpointId(YUNET.to_owned()),
+        model: ModelId("yunet".to_owned()),
+        files: vec![WeightFile {
+            name: "face_detection_yunet_2026may.onnx".to_owned(),
+            source: "https://media.githubusercontent.com/media/opencv/opencv_zoo/\
+                     48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/\
+                     face_detection_yunet_2026may.onnx"
+                .to_owned(),
+            size: 229_738,
+            sha256: WeightHash::from_hex(
+                "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0",
+            )
+            .expect("a hash"),
+            format: WeightFormat::Onnx,
+            licence: Licence {
+                id: "MIT".to_owned(),
+                name: "MIT License".to_owned(),
+                url: "https://github.com/opencv/opencv_zoo/blob/\
+                      48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/LICENSE"
+                    .to_owned(),
+                permissive: true,
+            },
+            output_rights: OutputRights::Commercial,
+            converted_from: None,
+        }],
+    }
+}
+
+/// OpenCV's own ONNX file too, with the facts from the same places on the same
+/// day:
+/// <https://raw.githubusercontent.com/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_recognition_sface/face_recognition_sface_2021dec.onnx>.
+fn sface() -> WeightManifest {
+    WeightManifest {
+        endpoint: EndpointId(SFACE.to_owned()),
+        model: ModelId("sface".to_owned()),
+        files: vec![WeightFile {
+            name: "face_recognition_sface_2021dec.onnx".to_owned(),
+            source: "https://media.githubusercontent.com/media/opencv/opencv_zoo/\
+                     48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_recognition_sface/\
+                     face_recognition_sface_2021dec.onnx"
+                .to_owned(),
+            size: 38_696_353,
+            sha256: WeightHash::from_hex(
+                "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+            )
+            .expect("a hash"),
+            format: WeightFormat::Onnx,
             licence: apache(),
             output_rights: OutputRights::Commercial,
             converted_from: None,
@@ -482,24 +554,64 @@ fn version(manifest: &WeightManifest) -> String {
     hashes.collect::<Vec<_>>().join("+")
 }
 
-/// The Endpoint of a Depth Anything V2 build: free, on any CPU, for images.
+/// The Endpoint of a Depth Anything V2 build, for images.
 fn depth(manifest: WeightManifest, network: Shape) -> Build {
+    let network = Network::Depth(network);
+    // Measured on an M-series Mac: one image, loading included.
+    let typical = 2.0;
+    let images = vec![MediaKind::Image];
+    on_any_cpu(
+        manifest,
+        network,
+        Capability::DepthEstimation,
+        images,
+        typical,
+    )
+}
+
+/// The Endpoint of a YuNet build, for images and videos.
+fn face_detection(manifest: WeightManifest) -> Build {
+    // Measured on an M-series Mac: four seconds of HD video. An image takes a
+    // twentieth of a second.
+    let typical = 2.0;
+    let media = vec![MediaKind::Image, MediaKind::Video];
+    let capability = Capability::FaceDetection;
+    on_any_cpu(manifest, Network::YuNet, capability, media, typical)
+}
+
+/// The Endpoint of an SFace build.
+fn face_embedding(manifest: WeightManifest) -> Build {
+    // Measured there too.
+    let typical = 0.1;
+    let crops = vec![MediaKind::Image];
+    let capability = Capability::FaceEmbedding;
+    on_any_cpu(manifest, Network::SFace, capability, crops, typical)
+}
+
+/// The Endpoint of a build that is free and runs on any CPU. A Job takes it
+/// about `typical` seconds.
+fn on_any_cpu(
+    manifest: WeightManifest,
+    network: Network,
+    capability: Capability,
+    inputs: Vec<MediaKind>,
+    typical: f32,
+) -> Build {
     let endpoint = EndpointDescriptor {
         local: true,
         limits: Limits {
-            inputs: vec![MediaKind::Image],
+            inputs,
             ..Limits::default()
         },
-        // Nobody has rated depth Models against each other yet, and with one
-        // of them nothing depends on it.
+        // Nobody has rated these Models against others of their kind yet, and
+        // with one of each nothing depends on it.
         quality: 0.5,
-        // Measured on an M-series Mac: one image, loading included.
-        typical_latency_secs: Some(2.0),
+        typical_latency_secs: Some(typical),
         output_rights: Some(OutputRights::Commercial),
         // It runs on the user's own machine, so there are no Provider's terms.
         usage_terms: Some(UsageTerms::Commercial),
-        // Two CPUs round differently, so a grey may differ by a level
-        // between them. The same machine repeats itself.
+        // Two CPUs round differently, so the last digit of a result may
+        // differ between them. The same machine repeats itself.
         reproducible: false,
         devices: vec![DeviceNeed {
             tier: DeviceTier::Cpu,
@@ -510,12 +622,12 @@ fn depth(manifest: WeightManifest, network: Shape) -> Build {
             PROVIDER,
             &manifest.model.0,
             &version(&manifest),
-            &[Capability::DepthEstimation],
+            &[capability],
         )
     };
     Build {
         endpoint,
         manifest,
-        network: Network::Depth(network),
+        network,
     }
 }

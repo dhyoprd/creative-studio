@@ -11,12 +11,14 @@ use std::sync::Arc;
 
 use common::elevenlabs::{self, elevenlabs, sound, sound_of};
 use common::fal::{self, animation, fal, still, video};
-use common::jobs::{Workspace, decode, failure, finish, media, outputs, run, submit_and_finish};
-use common::local::{Local, depth_fixture};
+use common::jobs::{
+    Workspace, decode, failure, finish, made, media, outputs, run, submit_and_finish,
+};
+use common::local::{Local, depth_fixture, ml_fixture, rembrandts_landmarks};
 use studio_core::{
-    BlobHash, CancelOutcome, EditRate, EndpointDescriptor, EndpointId, FailureKind, Format,
-    JobHandle, JobId, JobPhase, JobRequest, JobStatus, MediaReader, MediaSpec, PixelFormat,
-    Provider, ProviderError, Rational,
+    BlobHash, CancelOutcome, EditRate, EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind,
+    Format, JobHandle, JobId, JobOutput, JobPhase, JobRequest, JobStatus, MediaReader, MediaSpec,
+    PixelFormat, Provider, ProviderError, Rational, Value,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Loopback, Recording};
@@ -100,20 +102,27 @@ async fn reports_progress_from_zero_to_one_never_going_back(subject: Subject) {
     assert!(progress.windows(2).all(|w| w[0] <= w[1]), "{progress:?}");
 }
 
-async fn outputs_the_media_asked_for(subject: Subject) {
+async fn outputs_what_was_asked_for(subject: Subject) {
     let workspace = subject.workspace(&subject.request);
-    let outputs = outputs(
-        &run(
-            subject.provider.as_ref(),
-            &subject.endpoint,
-            &subject.request,
-            &workspace,
-        )
-        .await,
-    );
+    let statuses = run(
+        subject.provider.as_ref(),
+        &subject.endpoint,
+        &subject.request,
+        &workspace,
+    )
+    .await;
 
-    assert!(!outputs.is_empty());
-    for output in outputs {
+    let made = made(&statuses);
+    assert!(!made.is_empty());
+    for output in made {
+        let output = match output {
+            JobOutput::File(file) => file.clone(),
+            JobOutput::Value(value) => {
+                value_is_as_asked(value, &subject.request);
+                assert!(workspace.is_empty(), "a value is in no file");
+                continue;
+            }
+        };
         assert!(output.starts_with(workspace.dir()), "{}", output.display());
         assert!(
             subject.hosts.is_some() || workspace.writer.created().contains(&output),
@@ -153,7 +162,9 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
             assert!(duration.is_none_or(|asked| made.unwrap() >= asked));
             return;
         }
-        JobRequest::DepthEstimation { .. } => panic!("no vendor makes depth maps yet"),
+        JobRequest::DepthEstimation { .. }
+        | JobRequest::FaceDetection { .. }
+        | JobRequest::FaceEmbedding { .. } => panic!("no vendor does this yet: {request:?}"),
     };
     let (width, height) = made.size().expect("a picture");
     let asked = f64::from(frame_size.width()) / f64::from(frame_size.height());
@@ -189,6 +200,9 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
             rate,
             ..
         } => (*frame_size, Some((duration, rate))),
+        JobRequest::FaceDetection { .. } | JobRequest::FaceEmbedding { .. } => {
+            panic!("{request:?} makes no media")
+        }
         JobRequest::TextToSoundEffect { .. } => panic!("no Provider here makes sound itself"),
     };
     assert_eq!(made.size(), Some((frame_size.width(), frame_size.height())));
@@ -202,6 +216,24 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
             assert!(video.duration >= *duration, "{video:?}");
         }
         _ => panic!("{request:?} made {made:?}"),
+    }
+}
+
+/// Whether `value` is what `request` asks an analysis for.
+fn value_is_as_asked(value: &Value, request: &JobRequest) {
+    match (value, request) {
+        (Value::Faces(faces), JobRequest::FaceDetection { media }) => {
+            let frames = match &media.spec {
+                MediaSpec::Video(video) => video.frames,
+                _ => 1,
+            };
+            let times: Vec<_> = faces.frames().iter().map(|frame| frame.pts).collect();
+            assert_eq!(times.len() as u64, frames);
+            assert_eq!(times[0], Rational::ZERO);
+            assert!(times.is_sorted_by(|a, b| a < b), "{times:?}");
+        }
+        (Value::FaceEmbedding(_), JobRequest::FaceEmbedding { .. }) => {}
+        _ => panic!("{request:?} found {value:?}"),
     }
 }
 
@@ -379,36 +411,33 @@ fn frames(file: &Path) -> Vec<BlobHash> {
         .collect()
 }
 
-async fn the_same_request_gives_the_same_frames_and_any_change_others(subject: Subject) {
+async fn the_same_request_gives_the_same_result_and_any_change_another(subject: Subject) {
     let mut decoded = Vec::new();
     let requests = [&subject.request, &subject.request]
         .into_iter()
         .chain(&subject.others);
     for request in requests {
         let workspace = subject.workspace(request);
-        let outputs = outputs(
-            &run(
-                subject.provider.as_ref(),
-                &subject.endpoint,
-                request,
-                &workspace,
-            )
-            .await,
-        );
-        decoded.push(
-            outputs
-                .iter()
-                .map(|output| frames(output))
-                .collect::<Vec<_>>(),
-        );
+        let statuses = run(
+            subject.provider.as_ref(),
+            &subject.endpoint,
+            request,
+            &workspace,
+        )
+        .await;
+        let results = made(&statuses).iter().map(|output| match output {
+            JobOutput::File(file) => (frames(file), None),
+            JobOutput::Value(value) => (Vec::new(), Some(value.clone())),
+        });
+        decoded.push(results.collect::<Vec<_>>());
     }
 
     assert!(
         decoded[0] == decoded[1],
-        "the same request rendered differently"
+        "the same request gave another result"
     );
     for (other, frames) in subject.others.iter().zip(&decoded[2..]) {
-        assert!(&decoded[0] != frames, "{other:?} rendered the same");
+        assert!(&decoded[0] != frames, "{other:?} gave the same");
     }
 }
 
@@ -456,8 +485,8 @@ macro_rules! contract_suite {
             }
 
             #[tokio::test]
-            async fn outputs_the_media_asked_for() {
-                super::outputs_the_media_asked_for($subject).await;
+            async fn outputs_what_was_asked_for() {
+                super::outputs_what_was_asked_for($subject).await;
             }
 
             #[tokio::test]
@@ -490,8 +519,9 @@ macro_rules! contract_suite {
             }
 
             #[tokio::test]
-            async fn the_same_request_gives_the_same_frames_and_any_change_others() {
-                super::the_same_request_gives_the_same_frames_and_any_change_others($subject).await;
+            async fn the_same_request_gives_the_same_result_and_any_change_another() {
+                super::the_same_request_gives_the_same_result_and_any_change_another($subject)
+                    .await;
             }
 
             #[tokio::test]
@@ -750,6 +780,67 @@ fn mapping_depth() -> Subject {
     }
 }
 
+/// The local Provider by its Endpoint for the faces in an image or a video, on
+/// YuNet's real weights.
+fn detecting_faces() -> Subject {
+    let local = Local::with_face_detection();
+    let provider = local.provider();
+    let faces = |file: &Path| JobRequest::FaceDetection { media: media(file) };
+    let photo = ml_fixture("rembrandt.png");
+    let (nobody, video) = (fixture("quadrants.jpg"), fixture("counter-vp9.webm"));
+    let sound = fixture("tone.wav");
+    Subject {
+        fresh: local.provider(),
+        endpoint: common::local::endpoint(&*provider, studio_ml::local::YUNET),
+        provider,
+        request: faces(&photo),
+        cancelled: faces(&photo),
+        others: vec![faces(&nobody), faces(&video)],
+        failing: vec![(faces(&sound), Some(FailureKind::InvalidRequest))],
+        files: vec![photo, nobody, video, sound],
+        hosts: None,
+        kept: Some(local.dir),
+    }
+}
+
+/// The local Provider by its Endpoint for what tells a face from others, on
+/// fixture weights.
+fn embedding_faces() -> Subject {
+    let local = Local::with_face_embedding();
+    let provider = local.provider();
+    let embedding = |file: &Path, landmarks| JobRequest::FaceEmbedding {
+        crop: media(file),
+        landmarks,
+    };
+    let (photo, other) = (ml_fixture("rembrandt.png"), fixture("quadrants.jpg"));
+    let video = fixture("counter-vp9.webm");
+    let face = rembrandts_landmarks();
+    let tilted = FaceLandmarks {
+        nose: face.left_eye,
+        ..face
+    };
+    let nowhere = [face.nose; 5].into();
+    let id = studio_ml::weights::fixtures::FACE;
+    Subject {
+        fresh: local.provider(),
+        endpoint: common::local::endpoint(&*provider, id),
+        provider,
+        request: embedding(&photo, face),
+        cancelled: embedding(&photo, face),
+        others: vec![embedding(&other, face), embedding(&photo, tilted)],
+        failing: vec![
+            (embedding(&video, face), Some(FailureKind::InvalidRequest)),
+            (
+                embedding(&photo, nowhere),
+                Some(FailureKind::InvalidRequest),
+            ),
+        ],
+        files: vec![photo, other, video],
+        hosts: None,
+        kept: Some(local.dir),
+    }
+}
+
 /// The local Provider by its Endpoint for pictures with the build `id`, on
 /// fixture weights too.
 fn making_pictures(id: &str) -> Subject {
@@ -806,6 +897,13 @@ contract_suite!(
     the_local_provider_making_pictures_in_4_bits,
     making_pictures(fixtures::Z_IMAGE_Q4)
 );
+contract_suite!(the_local_provider_detecting_faces, detecting_faces());
+input_suite!(
+    the_local_provider_given_a_photo_to_find_faces_in,
+    detecting_faces()
+);
+contract_suite!(the_local_provider_embedding_faces, embedding_faces());
+input_suite!(the_local_provider_given_a_face_crop, embedding_faces());
 contract_suite!(fal_making_stills, fal_stills());
 contract_suite!(fal_making_videos, fal_filming());
 contract_suite!(fal_animating_a_picture, fal_animating());

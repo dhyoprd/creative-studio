@@ -2,12 +2,14 @@
 //! with the `test-provider` feature has them, and the id of each of their
 //! Endpoints begins with `test/`, by which CI's release gate looks for them.
 //! No Model can be made of [`OPEN`] and [`RESTRICTED`]: they are sound files
-//! that hold nothing. [`DEPTH`] and [`Z_IMAGES`] run, on noise.
+//! that hold nothing. [`DEPTH`], [`Z_IMAGES`] and [`FACE`] run, on noise.
 
 pub(crate) mod depth;
+mod face;
 pub(crate) mod z_image;
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -26,6 +28,9 @@ pub const RESTRICTED: &str = "test/restricted-weights";
 /// Depth Anything V2 with few and random numbers, which the local Provider
 /// serves.
 pub const DEPTH: &str = "test/depth-anything-v2-noise";
+
+/// A small Model that stands in for SFace, which the local Provider serves.
+pub const FACE: &str = "test/sface-noise";
 
 /// Z-Image-Turbo with few and random numbers, which the local Provider
 /// serves on a CPU.
@@ -55,6 +60,21 @@ pub fn depth_manifest() -> WeightManifest {
             "depth.safetensors",
             WeightFormat::Safetensors,
             "3fba5fdedde4025d43dd2878a32555b6c64f4624e00f615ed446eef6af0079fa",
+            &open_licence(),
+            OutputRights::Commercial,
+        )],
+    }
+}
+
+/// The manifest of [`FACE`].
+pub fn face_manifest() -> WeightManifest {
+    WeightManifest {
+        endpoint: EndpointId(FACE.to_owned()),
+        model: ModelId("test-sface".to_owned()),
+        files: vec![file(
+            "face.onnx",
+            WeightFormat::Onnx,
+            "26dc9981aabb3d3b8faf525e6416dc17e265f55075745ee165f8bc56bb97779d",
             &open_licence(),
             OutputRights::Commercial,
         )],
@@ -130,7 +150,8 @@ pub fn z_image_manifests() -> [WeightManifest; 3] {
     ]
 }
 
-/// The manifests of [`OPEN`], [`RESTRICTED`], [`DEPTH`] and [`Z_IMAGES`].
+/// The manifests of [`OPEN`], [`RESTRICTED`], [`DEPTH`], [`Z_IMAGES`] and
+/// [`FACE`].
 pub fn manifests() -> Vec<WeightManifest> {
     let open = open_licence();
     let restricted = Licence {
@@ -174,6 +195,7 @@ pub fn manifests() -> Vec<WeightManifest> {
             ],
         },
         depth_manifest(),
+        face_manifest(),
     ];
     all.extend(z_image_manifests());
     all
@@ -198,13 +220,22 @@ fn file(
     }
 }
 
-/// The bytes of the fixture file `name`.
+/// The bytes of the fixture file `name`. They are made once: a manifest asks
+/// for them each time, for their number, and some take a while to make.
 pub fn bytes(name: &str) -> Vec<u8> {
+    static MADE: Mutex<BTreeMap<String, Vec<u8>>> = Mutex::new(BTreeMap::new());
+    let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+    let bytes = made.entry(name.to_owned()).or_insert_with(|| make(name));
+    bytes.clone()
+}
+
+fn make(name: &str) -> Vec<u8> {
     match name {
         "noise.safetensors" => safetensors(300_000),
         "identity.onnx" => onnx(),
         "empty.gguf" => gguf(),
         "depth.safetensors" => depth::file(&depth::SHAPE),
+        "face.onnx" => face::file(),
         "tokenizer.json" => z_image::tokenizer(),
         "text_encoder.safetensors" => z_image::text_encoder(&z_image::shape()),
         "transformer.safetensors" => z_image::transformer(&z_image::shape()),

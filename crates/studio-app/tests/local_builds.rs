@@ -15,14 +15,15 @@ use common::shot::{outcomes, until_finished, yielded};
 use studio_core::api::{Command, Event, NodeOutcome, Reply};
 use studio_core::{
     CancelOutcome, CompileError, ComputeDevice, DeviceTier, EditRate, EndpointDescriptor,
-    EndpointId, Error, FailureKind, Fallback, Format, JobHandle, JobRequest, JobState, JobStatus,
-    JobWorkspace, MissedFallback, ModelId, NodeId, ParamValue, ProjectId, Provider, ProviderError,
-    ProviderFuture, ProviderId, ProviderRegistry, Reach, RejectionReason, RoutingPolicy,
-    RoutingPreset, RunAcceptance, RunNeed, ShotId, Usd, WhyMissed,
+    EndpointId, Error, FailureKind, Fallback, Format, JobHandle, JobRecord, JobRequest, JobState,
+    JobStatus, JobWorkspace, MissedFallback, ModelId, NodeId, ParamValue, ProjectId, Provider,
+    ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Reach, RejectionReason,
+    RoutingPolicy, RoutingPreset, RunAcceptance, RunNeed, ShotId, Usd, WhyMissed,
 };
 use studio_ml::TestProviderConfig;
 use studio_ml::local::{
-    Devices, Z_IMAGE_TURBO, Z_IMAGE_TURBO_BF16, Z_IMAGE_TURBO_Q4_K, Z_IMAGE_TURBO_Q8_0,
+    Devices, LocalProvider, Z_IMAGE_TURBO, Z_IMAGE_TURBO_BF16, Z_IMAGE_TURBO_Q4_K,
+    Z_IMAGE_TURBO_Q8_0,
 };
 use studio_ml::loopback::Loopback;
 use studio_ml::test_provider::{TEXT_TO_IMAGE_ENDPOINT, TestProvider};
@@ -82,12 +83,17 @@ impl Provider for Cloud {
     ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
         self.0.cancel(job)
     }
+
+    fn forget(&self, job: &JobHandle) {
+        self.0.forget(job);
+    }
 }
 
 /// A Shot with one still, in an engine that has the Model's builds on a CPU
 /// with `room` bytes of memory, and the same Model in the cloud.
 struct Bench {
     root: TestRoot,
+    here: Arc<LocalProvider>,
     /// Where its weights are, for as long as it runs.
     _local: Local,
     project: ProjectId,
@@ -97,17 +103,19 @@ struct Bench {
 
 impl Bench {
     fn new(local: Local, room: u64) -> Bench {
+        let devices = Devices::cpu_with_room(room);
+        let machine = devices.machine();
+        let here = local.provider_on(devices);
         let root = TestRoot::with_services(|services| {
-            let devices = Devices::cpu_with_room(room);
-            services.machine = devices.machine();
+            services.machine = machine;
             services.weights = local.weights.clone();
-            let providers: Vec<Arc<dyn Provider>> =
-                vec![local.provider_on(devices), Arc::new(Cloud::new())];
+            let providers: Vec<Arc<dyn Provider>> = vec![here.clone(), Arc::new(Cloud::new())];
             services.providers = Arc::new(ProviderRegistry::new(providers));
         });
         let (project, shot, still) = still(&root);
         Bench {
             root,
+            here,
             _local: local,
             project,
             shot,
@@ -137,15 +145,31 @@ impl Bench {
         }
     }
 
-    /// Where each Job went, and how it ended.
-    fn jobs(&self) -> Vec<(String, JobState)> {
+    fn ledger(&self) -> Vec<JobRecord> {
         let project = self.project;
         match self.root.send(Command::ListJobs { project }) {
-            Ok(Reply::Jobs { jobs, .. }) => {
-                let jobs = jobs.into_iter();
-                jobs.map(|job| (job.ran_on.0, job.state)).collect()
-            }
+            Ok(Reply::Jobs { jobs, .. }) => jobs,
             other => panic!("expected Jobs, got {other:?}"),
+        }
+    }
+
+    /// Where each Job went, and how it ended.
+    fn jobs(&self) -> Vec<(String, JobState)> {
+        let jobs = self.ledger().into_iter();
+        jobs.map(|job| (job.ran_on.0, job.state)).collect()
+    }
+
+    /// The Provider on this machine holds nothing of its Jobs any more,
+    /// however they ended. All of them were its.
+    fn assert_all_forgotten(&self) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for record in self.ledger() {
+            let job = record.job.expect("the Provider took it");
+            let asked = JobHandle::new(job.clone(), ());
+            // Of a Job it knows, it would say that it had ended already.
+            let answer = runtime.block_on(self.here.cancel(&asked));
+            let unknown = ProviderError::UnknownJob { job };
+            assert_eq!(answer, Err(unknown), "on {}", record.ran_on);
         }
     }
 
@@ -260,6 +284,7 @@ fn a_full_device_gets_the_next_smaller_build_and_everything_says_so() {
             .collect();
         went.push((Z_IMAGES[made_by].to_owned(), JobState::Succeeded));
         assert_eq!(bench.jobs(), went, "with {room} bytes");
+        bench.assert_all_forgotten();
         let fallback = bench.fallback_of_the_take();
         if made_by == 0 {
             assert_eq!(fallback, None);

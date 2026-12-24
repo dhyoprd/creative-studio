@@ -2,13 +2,15 @@
 //! machine as from their real source.
 
 use std::ops::ControlFlow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use studio_core::{EndpointDescriptor, EndpointId, Provider, WeightManifest, WeightStore};
+use studio_core::{
+    EndpointDescriptor, EndpointId, FaceLandmarks, Point, Provider, WeightManifest, WeightStore,
+};
 use studio_ml::ProvidersConfig;
-use studio_ml::local::{Devices, LocalProvider};
-use studio_ml::loopback::Loopback;
+use studio_ml::local::{Devices, LocalProvider, YUNET};
+use studio_ml::loopback::{Loopback, Recording};
 use studio_ml::weights::fixtures;
 use studio_ml::weights::{Store, StoreConfig, catalog};
 use tempfile::TempDir;
@@ -55,9 +57,35 @@ impl Local {
         Local::with(&depth_manifest())
     }
 
+    /// With the weights of [`FACE`].
+    pub fn with_face_embedding() -> Local {
+        Local::with(&fixtures::face_manifest())
+    }
+
+    /// With YuNet's real weights.
+    pub fn with_face_detection() -> Local {
+        let file = ml_fixture("yunet/face_detection_yunet_2026may.onnx");
+        Local::with_file(YUNET, &file)
+    }
+
+    /// With the weights users get for the Endpoint `id`, which are in `file`.
+    pub fn with_file(id: &str, file: &Path) -> Local {
+        let mut manifests = catalog().into_iter();
+        let manifest = manifests.find(|manifest| manifest.endpoint.0 == id);
+        let manifest = manifest.expect("a Model users get");
+        let source = manifest.files[0].source.clone();
+        let bytes = std::fs::read(file).expect("read the weights");
+        Local::with_from(&manifest, fixtures::serving([(source, bytes)]))
+    }
+
     /// With the weights in `manifest`, downloaded and checked.
     pub fn with(manifest: &WeightManifest) -> Local {
-        Local::served(&Loopback::replay([fixtures::host()]), [manifest])
+        Local::with_from(manifest, fixtures::host())
+    }
+
+    /// [`Local::with`], downloaded from `host`.
+    fn with_from(manifest: &WeightManifest, host: Recording) -> Local {
+        Local::served(&Loopback::replay([host]), [manifest])
     }
 
     /// With the weights in each of `manifests`, downloaded from `host` and
@@ -111,13 +139,31 @@ pub fn endpoint(provider: &dyn Provider, id: &str) -> EndpointDescriptor {
 
 /// `studio-ml`'s fixture `depth/<name>`.
 pub fn depth_fixture(name: &str) -> PathBuf {
-    fixture("depth", name)
+    ml_fixture("depth").join(name)
+}
+
+/// `studio-ml`'s fixture `path`.
+pub fn ml_fixture(path: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../studio-ml/tests/fixtures")
+        .join(path)
 }
 
 /// `studio-ml`'s fixture `<folder>/<name>`.
 pub fn fixture(folder: &str, name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../studio-ml/tests/fixtures")
-        .join(folder)
-        .join(name)
+    ml_fixture(folder).join(name)
+}
+
+/// Where the face in the photo `rembrandt.png` has its landmarks, as OpenCV's
+/// own `FaceDetectorYN` finds them with the same weights.
+pub fn rembrandts_landmarks() -> FaceLandmarks {
+    let points = [
+        [113.725_41, 110.935_196],
+        [138.937_16, 110.486_48],
+        [128.923_93, 126.296_43],
+        [115.097_046, 139.220_29],
+        [137.825_8, 138.562_36],
+    ];
+    let relative = points.map(|[x, y]| Point::new(x / 256.0, y / 288.0).expect("numbers"));
+    relative.into()
 }
