@@ -9,6 +9,7 @@ use common::headless::Headless;
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{Capability, Revision};
+use studio_ml::test_provider::PROVIDER;
 
 fn walk(studio: &mut dyn Studio) {
     for (capability, id) in [
@@ -30,14 +31,29 @@ fn walk(studio: &mut dyn Studio) {
             panic!("expected Endpoints, got {reply:?}");
         };
 
-        let [endpoint] = endpoints.as_slice() else {
-            panic!("the test Provider serves {capability} once: {endpoints:?}");
+        let served: Vec<_> = endpoints
+            .iter()
+            .filter(|endpoint| endpoint.provider.0 == PROVIDER)
+            .collect();
+        let [endpoint] = served.as_slice() else {
+            panic!("the test Provider serves {capability} once: {served:?}");
         };
         assert_eq!(endpoint.id.0, id);
         assert!(endpoint.offers(capability));
         assert!(endpoint.local);
         assert!(endpoint.est_cost_usd > 0.0);
     }
+
+    let stills = studio.request(Request::new(Command::ListEndpoints {
+        capability: Capability::TextToImage,
+        project: None,
+    }));
+    let Ok(Reply::Endpoints { endpoints, .. }) = stills else {
+        panic!("expected Endpoints, got {stills:?}");
+    };
+    let mut cloud = endpoints.iter().filter(|e| e.provider.0 == studio_ml::FAL);
+    let fal = cloud.next().expect("a text-to-image Endpoint on fal");
+    assert!(!fal.local && fal.price.is_some(), "{fal:?}");
 
     let refused = studio.request(
         Request::new(Command::ListEndpoints {
