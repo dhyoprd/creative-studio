@@ -20,10 +20,11 @@ use studio_core::api::{
     Snapshot,
 };
 use studio_core::{
-    CacheKey, Capability, Clip, ClipId, ClipSource, EditRate, EditorPosition, ExecutionDag,
-    ExportCodec, Format, Frame, FrameOptions, FrameRequest, FrameStreamId, MediaReader, MediaSpec,
-    NodeEditor, NodeId, NodeTypeId, ParamValue, PixelFormat, PlaybackSource, PlaybackStopReason,
-    PortRef, ProjectId, Rational, Revision, RunId, SceneId, ShotId, TakeId, TrackKind,
+    CacheKey, Capability, Clip, ClipId, ClipSource, EditRate, EditorPosition, EndpointDescriptor,
+    ExecutionDag, ExportCodec, Format, Frame, FrameOptions, FrameRequest, FrameStreamId,
+    MediaReader, MediaSpec, NodeEditor, NodeId, NodeTypeId, ParamValue, PixelFormat,
+    PlaybackSource, PlaybackStopReason, PortRef, ProjectId, Rational, Revision, RunId, SceneId,
+    ShotId, TakeId, TrackKind,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::test_provider::{self, FAIL_MARKER, Stamp, read_stamp};
@@ -767,11 +768,14 @@ impl<'a> Walk<'a> {
         let Reply::Endpoints { endpoints, .. } = reply else {
             panic!("expected Endpoints, got {reply:?}");
         };
-        assert_eq!(endpoints.len(), 1, "{endpoints:#?}");
-        let endpoint = &endpoints[0];
+        let offers = |endpoint: &EndpointDescriptor| endpoint.offers(Capability::TextToVideo);
+        assert!(endpoints.iter().all(offers), "{endpoints:#?}");
+        // The others are in the cloud.
+        let mut local = endpoints.iter().filter(|endpoint| endpoint.local);
+        let (Some(endpoint), None) = (local.next(), local.next()) else {
+            panic!("expected one local Endpoint among {endpoints:#?}");
+        };
         assert_eq!(endpoint.id.0, "test/text-to-video");
-        assert!(endpoint.offers(Capability::TextToVideo));
-        assert!(endpoint.local);
         assert!(endpoint.est_cost_usd > 0.0);
     }
 
