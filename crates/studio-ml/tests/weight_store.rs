@@ -231,7 +231,11 @@ fn the_fixtures_are_downloaded_once_and_kept_read_only_under_their_hash() {
         }
     }
     let requests = host.requests();
-    assert_eq!(requests.len(), 4, "one for each file");
+    let files = store
+        .manifests()
+        .iter()
+        .map(|manifest| manifest.files.len());
+    assert_eq!(requests.len(), files.sum::<usize>(), "one for each file");
     assert!(
         requests
             .iter()
