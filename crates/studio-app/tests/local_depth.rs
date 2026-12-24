@@ -701,6 +701,11 @@ struct Bench<'a> {
 
 impl<'a> Bench<'a> {
     fn new(studio: &'a mut dyn Studio, bundles: &Path) -> Bench<'a> {
+        Bench::of(studio, bundles, depth_fixture("image.png"))
+    }
+
+    /// One whose Node works from `path` instead.
+    fn of(studio: &'a mut dyn Studio, bundles: &Path, path: PathBuf) -> Bench<'a> {
         let created = send(
             studio,
             Command::CreateProject {
@@ -731,7 +736,6 @@ impl<'a> Bench<'a> {
         let Reply::ShotCreated { shot, .. } = created else {
             panic!("expected ShotCreated, got {created:?}");
         };
-        let path = depth_fixture("image.png");
         let imported = send(studio, Command::ImportMedia { project, path });
         let Reply::AssetImported { asset, .. } = imported else {
             panic!("expected AssetImported, got {imported:?}");
@@ -758,7 +762,7 @@ impl<'a> Bench<'a> {
                 project,
                 shot,
                 from: PortRef::new(image, "media"),
-                to: PortRef::new(depth, "image"),
+                to: PortRef::new(depth, "media"),
             },
             Command::SetOutputNode {
                 project,
@@ -917,6 +921,18 @@ impl<'a> Bench<'a> {
     /// Fails unless the Take of `events` is the map that the publisher's
     /// implementation makes.
     fn assert_made_the_map(&mut self, events: &[Event]) {
+        let made = self.made(events);
+        let near = |a: &[u8], b: &[u8]| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 1);
+        let (map, expected) = (
+            decode(&made, PixelFormat::Rgb8),
+            decode(&depth_fixture("expected.png"), PixelFormat::Rgb8),
+        );
+        assert_eq!(map.1[0].data.len(), expected.1[0].data.len());
+        assert!(near(&map.1[0].data, &expected.1[0].data));
+    }
+
+    /// The file of the Take of `events`.
+    fn made(&mut self, events: &[Event]) -> PathBuf {
         let Some(Event::RunFinished {
             outcome: RunOutcome::Succeeded,
             take: Some(take),
@@ -933,14 +949,7 @@ impl<'a> Bench<'a> {
         let take = takes.iter().find(|t| t.id == *take).expect("the Take");
         let assets = &snapshot.project.assets;
         let made = assets.iter().find(|a| a.id == take.outputs[0].asset);
-        let made = blob(&self.bundle, &made.expect("the map").blob.to_hex());
-        let near = |a: &[u8], b: &[u8]| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 1);
-        let (map, expected) = (
-            decode(&made, PixelFormat::Rgb8),
-            decode(&depth_fixture("expected.png"), PixelFormat::Rgb8),
-        );
-        assert_eq!(map.1[0].data.len(), expected.1[0].data.len());
-        assert!(near(&map.1[0].data, &expected.1[0].data));
+        blob(&self.bundle, &made.expect("the map").blob.to_hex())
     }
 }
 
@@ -1048,6 +1057,42 @@ fn the_first_run_of_a_depth_map_downloads_its_model_over_json_rpc() {
     let engine = Headless::start_with(dir, &flags);
 
     walk(&mut engine.client(), &engine.bundles(), &host);
+}
+
+/// The same Node takes a video, and its Take is the video of its maps.
+fn a_video_is_mapped_by_the_same_node(studio: &mut dyn Studio, bundles: &Path) {
+    let video = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../studio-media/tests/fixtures/counter-h264.mp4");
+    let mut bench = Bench::of(studio, bundles, video.clone());
+
+    let events = bench.run(&[download()]);
+
+    let (MediaSpec::Video(source), MediaSpec::Video(map)) =
+        (media(&video).spec, media(&bench.made(&events)).spec)
+    else {
+        panic!("the map of a video is one");
+    };
+    assert_eq!((map.width, map.height), (source.width, source.height));
+    assert_eq!((map.frames, map.duration), (source.frames, source.duration));
+}
+
+#[test]
+fn a_video_is_mapped_by_the_same_node_in_process() {
+    let host = Loopback::replay([fixtures::host()]);
+    let root = TestRoot::with_config(|config| config.providers.loopback_port = Some(host.port()));
+
+    a_video_is_mapped_by_the_same_node(&mut InProcess::new(&root.engine), root.bundles());
+}
+
+#[test]
+fn a_video_is_mapped_by_the_same_node_over_json_rpc() {
+    let host = Loopback::replay([fixtures::host()]);
+    let port = host.port().to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let flags = ["--test-loopback-port", &port, "--allow-model-downloads"];
+    let engine = Headless::start_with(dir, &flags);
+
+    a_video_is_mapped_by_the_same_node(&mut engine.client(), &engine.bundles());
 }
 
 #[test]
