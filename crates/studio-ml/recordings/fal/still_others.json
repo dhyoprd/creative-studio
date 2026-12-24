@@ -1,0 +1,254 @@
+{
+  "source": {
+    "kind": "documentation",
+    "pages": [
+      "https://fal.ai/docs/documentation/model-apis/inference/queue",
+      "https://fal.ai/docs/api-reference/inference-api/queue/submit-path",
+      "https://fal.ai/docs/api-reference/inference-api/queue/result",
+      "https://fal.ai/models/fal-ai/z-image/turbo/api"
+    ],
+    "read_on": "2026-12-23"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/z-image/turbo",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "prompt": "A lighthouse at dusk",
+            "image_size": {
+              "width": 256,
+              "height": 256
+            },
+            "seed": 1,
+            "num_images": 1,
+            "output_format": "png",
+            "enable_prompt_expansion": false
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000021"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000021",
+            "response_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000021",
+            "status_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000021/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000021/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000021/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "COMPLETED",
+            "request_id": "00000000-0000-4000-8000-000000000021",
+            "response_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000021",
+            "status_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000021/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000021/cancel",
+            "logs": null,
+            "metrics": {
+              "inference_time": 1.82
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000021",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000021",
+          "x-fal-billable-units": "1"
+        },
+        "body": {
+          "json": {
+            "images": [
+              {
+                "url": "https://v3b.fal.media/files/b/scrubbed0041/scrubbed0042.png",
+                "content_type": "image/png",
+                "file_name": "scrubbed0042.png",
+                "file_size": 569,
+                "width": 256,
+                "height": 256
+              }
+            ],
+            "timings": {
+              "inference": 1.82
+            },
+            "seed": 1,
+            "has_nsfw_concepts": [
+              false
+            ],
+            "prompt": "A lighthouse at dusk"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://v3b.fal.media/files/b/scrubbed0041/scrubbed0042.png"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "image/png"
+        },
+        "body": {
+          "bytes": "iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAIAAADTED8xAAACAElEQVR42u3TQQ0AAAjEsBOGMCQiizcaaFIFS5bqgbciAQYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABMIAKGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAbAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAGUAEDgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAABgADAAGAAOAAcAAYAAwABgADAAGAAOAAcAAYAAwABgADAAGAAOAAcAAYAAwABgADAAGAAOAAcAAYAAwABgADAAGAAOAAcAAYAAwABgADAAGAAOAAcAAYAAwAFwLELYWRVDoUpsAAAAASUVORK5CYII="
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/z-image/turbo",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "prompt": "A lighthouse at dawn",
+            "image_size": {
+              "width": 256,
+              "height": 256
+            },
+            "seed": 0,
+            "num_images": 1,
+            "output_format": "png",
+            "enable_prompt_expansion": false
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000022"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000022",
+            "response_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000022",
+            "status_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000022/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000022/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000022/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "COMPLETED",
+            "request_id": "00000000-0000-4000-8000-000000000022",
+            "response_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000022",
+            "status_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000022/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000022/cancel",
+            "logs": null,
+            "metrics": {
+              "inference_time": 1.82
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/z-image/requests/00000000-0000-4000-8000-000000000022",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000022",
+          "x-fal-billable-units": "1"
+        },
+        "body": {
+          "json": {
+            "images": [
+              {
+                "url": "https://v3b.fal.media/files/b/scrubbed0043/scrubbed0044.png",
+                "content_type": "image/png",
+                "file_name": "scrubbed0044.png",
+                "file_size": 570,
+                "width": 256,
+                "height": 256
+              }
+            ],
+            "timings": {
+              "inference": 1.82
+            },
+            "seed": 0,
+            "has_nsfw_concepts": [
+              false
+            ],
+            "prompt": "A lighthouse at dawn"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://v3b.fal.media/files/b/scrubbed0043/scrubbed0044.png"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "image/png"
+        },
+        "body": {
+          "bytes": "iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAIAAADTED8xAAACAUlEQVR42u3TQQ0AAAjEsPOvAjnIQQJvNNCkCpYs0wVvRQIMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA2AAFTAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMAAYAA4ABwABgADAAGAAMgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAADKACBgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAHAAGAAMAAYAAwABgADgAEwABgADAAGAAOAAcAAYAAwABgADAAGAAOAAcAAYAAwABgADAAGAAOAAcAAYAAwABgADAAGAAOAAcAAYAAwABgADAAGAAOAAcAAYAAwABgADAAGAAOAAcAAYAC4FrINIykBLUYcAAAAAElFTkSuQmCC"
+        }
+      }
+    }
+  ]
+}

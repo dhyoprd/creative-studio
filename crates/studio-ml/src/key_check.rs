@@ -44,21 +44,28 @@ impl KeyChecker for KeyChecks {
                     reason: format!("this build can't check a key of {}", provider.0),
                 }));
             };
-            let (keys, id) = (self.keys.clone(), provider.clone());
-            // Reading may ask the user to unlock their credential store.
-            let key = tokio::task::spawn_blocking(move || keys.read(&id))
-                .await
-                .unwrap_or_else(|_| {
-                    Err(SecretError::Unavailable {
-                        reason: "reading the Provider Key failed".to_owned(),
-                    })
-                })?;
-            match key {
+            match read_key(&self.keys, provider).await? {
                 Some(key) => Ok(Some(question.ask(&self.http, key).await)),
                 None => Ok(None),
             }
         })
     }
+}
+
+/// `provider`'s key, if there is one. Read it for each call, and not before.
+pub(crate) async fn read_key(
+    keys: &Arc<dyn KeyReader>,
+    provider: &ProviderId,
+) -> Result<Option<ProviderKey>, SecretError> {
+    let (keys, id) = (keys.clone(), provider.clone());
+    // Reading may ask the user to unlock their credential store.
+    tokio::task::spawn_blocking(move || keys.read(&id))
+        .await
+        .unwrap_or_else(|_| {
+            Err(SecretError::Unavailable {
+                reason: "reading the Provider Key failed".to_owned(),
+            })
+        })
 }
 
 impl KeyQuestion {

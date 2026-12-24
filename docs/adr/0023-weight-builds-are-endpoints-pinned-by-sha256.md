@@ -16,3 +16,7 @@ Each build of a Model's weights (bf16, GGUF Q8_0, GGUF Q4_K, INT8 ONNX) is its o
 - A local Endpoint whose weights aren't downloaded yet stays routable online. The `Compiled` event shows the download size, and downloading is a phase of the Job. In offline mode such Endpoints are filtered out.
 - Weights that aren't permissively licensed (e.g. Depth Anything V2-Large, InsightFace) may be listed. They are never defaults and need an explicit licence acceptance before download, and the commercial-rights-only Routing Policy filter excludes them.
 - The project takes on hosting and redistributing the conversions it makes, keeping each one's source, source hash and licence in the manifest. User-imported weights and LoRAs come after v1.
+
+## Correction, 2026-12-23
+
+The publisher of Depth Anything V2-Small now offers a safetensors file of its own, in [`depth-anything/Depth-Anything-V2-Small-hf`](https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf) under Apache-2.0. The catalog pins that file, so this Model needs no conversion or hosting by the project, and it is no longer an example of what "only files from the original publisher" would exclude. The decision stands for the other Models.

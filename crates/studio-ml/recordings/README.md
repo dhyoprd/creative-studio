@@ -16,7 +16,23 @@ FAL_KEY=... ELEVENLABS_API_KEY=... ELEVENLABS_RESTRICTED_KEY=... \
 ```
 
 `ELEVENLABS_RESTRICTED_KEY` is an ElevenLabs key without the User permission.
-Every call is free, and a recording whose variable isn't set is left alone.
+Every call of that command is free, and a recording whose variable isn't set
+is left alone.
+
+The stills on fal cost money, so they are recorded only with `--paid`. It
+makes three of 256 by 256 pixels, and first says what they cost at most:
+$0.005 each and $0.015 in all.
+
+```sh
+FAL_KEY=... cargo run -p studio-app --example record_exchanges -- --paid
+```
+
+`fal/still_cancelled` needs a request that is cancelled while it still waits,
+and `fal/still_cancelled_running` one that is cancelled while it runs. fal may
+be too quick for either. Then the command says so and leaves the recording as
+it is, and the still has been paid for. `fal/still_others` and
+`fal/still_failed` are always put together from the documentation: they are
+more stills of the same kind, and refusals nobody should have to provoke.
 
 The recorder takes out keys, account ids and signed URLs before it writes
 anything. `cargo test -p studio-ml --features test-provider --test recordings`,
