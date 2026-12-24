@@ -1,0 +1,193 @@
+//! A project with one Shot, whose Node Graph a test builds and Runs through
+//! the Command/Event API, in process or over JSON-RPC.
+
+use std::path::Path;
+
+use studio_core::api::{Command, Event, Reply, Request, RunOutcome};
+use studio_core::{
+    AssetId, BlobHash, EditRate, EndpointId, Error, Format, JobPhase, JobRecord, MediaKind,
+    MediaSpec, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId, RunAcceptance, RunId, ShotId,
+};
+
+use super::studio::Studio;
+
+pub struct Film<'a> {
+    pub studio: &'a mut dyn Studio,
+    pub project: ProjectId,
+    pub shot: ShotId,
+}
+
+impl<'a> Film<'a> {
+    /// A new project whose Shot has no Nodes yet.
+    pub fn new(
+        studio: &'a mut dyn Studio,
+        bundles: &Path,
+        frames_a_second: u32,
+        (width, height): (u32, u32),
+    ) -> Film<'a> {
+        let created = studio.request(Request::new(Command::CreateProject {
+            path: bundles.to_owned(),
+            name: "Lighthouse".to_owned(),
+            script: String::new(),
+            edit_rate: EditRate::new(frames_a_second, 1).unwrap(),
+            primary_format: Format::new(width, height).unwrap(),
+        }));
+        let Ok(Reply::Opened { project, .. }) = created else {
+            panic!("expected Opened, got {created:?}");
+        };
+        studio.watch(project);
+        let mut film = Film {
+            studio,
+            project,
+            shot: ShotId(0),
+        };
+        let created = film.send(Command::CreateShot {
+            project,
+            name: "Lighthouse".to_owned(),
+            scene: None,
+            index: None,
+        });
+        let Reply::ShotCreated { shot, .. } = created else {
+            panic!("expected ShotCreated, got {created:?}");
+        };
+        film.shot = shot;
+        film
+    }
+
+    pub fn send(&mut self, command: Command) -> Reply {
+        self.studio.request(Request::new(command)).unwrap()
+    }
+
+    pub fn import(&mut self, file: &Path) -> AssetId {
+        let (project, path) = (self.project, file.to_owned());
+        match self.send(Command::ImportMedia { project, path }) {
+            Reply::AssetImported { asset, .. } => asset,
+            other => panic!("expected AssetImported, got {other:?}"),
+        }
+    }
+
+    pub fn add<const N: usize>(
+        &mut self,
+        node_type: &str,
+        params: [(&str, ParamValue); N],
+    ) -> NodeId {
+        let added = self.send(Command::AddNode {
+            project: self.project,
+            shot: self.shot,
+            node_type: NodeTypeId::new(node_type),
+            params: params.map(|(name, value)| (name.to_owned(), value)).into(),
+        });
+        match added {
+            Reply::NodeAdded { node, .. } => node,
+            other => panic!("expected NodeAdded, got {other:?}"),
+        }
+    }
+
+    pub fn connect(&mut self, from: (NodeId, &str), to: (NodeId, &str)) {
+        self.send(Command::Connect {
+            project: self.project,
+            shot: self.shot,
+            from: PortRef::new(from.0, from.1),
+            to: PortRef::new(to.0, to.1),
+        });
+    }
+
+    pub fn pin(&mut self, node: NodeId, endpoint: &str) {
+        self.send(Command::PinEndpoint {
+            project: self.project,
+            shot: self.shot,
+            node,
+            endpoint: Some(EndpointId(endpoint.to_owned())),
+        });
+    }
+
+    pub fn set_output(&mut self, node: NodeId) {
+        self.send(Command::SetOutputNode {
+            project: self.project,
+            shot: self.shot,
+            node,
+            output: true,
+        });
+    }
+
+    /// Starts a Run of the Shot, which may be refused.
+    pub fn start(&mut self, acceptance: Option<RunAcceptance>) -> Result<RunId, Error> {
+        let started = self.studio.request(Request::new(Command::Run {
+            project: self.project,
+            shot: self.shot,
+            targets: None,
+            acceptance,
+        }))?;
+        match started {
+            Reply::RunStarted { run } => Ok(run),
+            other => panic!("expected RunStarted, got {other:?}"),
+        }
+    }
+
+    /// Runs the Shot, and returns how that ended.
+    pub fn run(&mut self) -> RunOutcome {
+        self.start(None).unwrap();
+        self.finish().0
+    }
+
+    /// Runs the Shot, which must fail, and returns every word about it.
+    pub fn run_in_vain(&mut self) -> String {
+        match self.run() {
+            outcome @ RunOutcome::Failed { .. } => format!("{outcome:?}"),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+    }
+
+    /// Waits for the end of the Run, and returns how it ended and the phases
+    /// each Node was in, one after another.
+    pub fn finish(&mut self) -> (RunOutcome, Vec<(NodeId, JobPhase)>) {
+        let mut phases = Vec::new();
+        loop {
+            match self.studio.next_event() {
+                Event::RunFinished { outcome, .. } => return (outcome, phases),
+                Event::NodeProgress {
+                    node,
+                    phase: Some(phase),
+                    ..
+                } if phases.last() != Some(&(node, phase)) => phases.push((node, phase)),
+                _ => {}
+            }
+        }
+    }
+
+    pub fn jobs(&mut self) -> Vec<JobRecord> {
+        let project = self.project;
+        match self.send(Command::ListJobs { project }) {
+            Reply::Jobs { jobs, .. } => jobs,
+            other => panic!("expected Jobs, got {other:?}"),
+        }
+    }
+
+    /// What every Asset is, and its content.
+    pub fn assets(&mut self) -> Vec<(MediaSpec, BlobHash)> {
+        let project = self.project;
+        match self.send(Command::Snapshot { project }) {
+            Reply::Snapshot { snapshot } => {
+                let assets = snapshot.project.assets.iter();
+                assets
+                    .map(|asset| (asset.spec.clone(), asset.blob))
+                    .collect()
+            }
+            other => panic!("expected Snapshot, got {other:?}"),
+        }
+    }
+
+    /// The kind and content of every Asset.
+    pub fn media(&mut self) -> Vec<(MediaKind, BlobHash)> {
+        let assets = self.assets().into_iter();
+        assets.map(|(spec, blob)| (spec.kind(), blob)).collect()
+    }
+
+    pub fn takes(&mut self) -> usize {
+        let (project, shot) = (self.project, self.shot);
+        match self.send(Command::ListTakes { project, shot }) {
+            Reply::Takes { takes, .. } => takes.len(),
+            other => panic!("expected Takes, got {other:?}"),
+        }
+    }
+}

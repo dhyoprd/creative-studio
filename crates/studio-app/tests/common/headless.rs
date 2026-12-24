@@ -56,6 +56,8 @@ impl Headless {
             .arg(dir.path().join("accepted-licences.json"))
             .arg("--consents-file")
             .arg(dir.path().join("consents.json"))
+            .arg("--job-limits-file")
+            .arg(dir.path().join("job-limits.json"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());

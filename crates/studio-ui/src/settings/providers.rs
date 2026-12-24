@@ -31,9 +31,10 @@ use studio_core::{
 };
 
 use super::Send;
-use super::parts::{Asked, ended, named, sentence, told, waiting};
+use super::parts::{Asked, named, told, waiting};
 use crate::client::Ticket;
-use crate::node_graph::ERROR;
+use crate::legible;
+use crate::words::{ended, sentence};
 
 #[derive(Default)]
 pub(super) struct ProvidersPage {
@@ -361,6 +362,7 @@ impl Row {
             provider,
             name,
             key,
+            job_limit: _,
         } = &self.status;
         ui.label(RichText::new(name).strong());
         let source = match key {
@@ -504,7 +506,7 @@ fn found(ui: &mut Ui, name: &str, check: Option<&KeyCheck>) {
             "Accepted: {name} accepts this key. That says nothing about your credit there."
         )),
         Some(KeyCheck::Rejected) => ui.colored_label(
-            ERROR,
+            legible::error(ui.visuals()),
             format!(
                 "Rejected: {name} doesn't accept this key. It is mistyped, revoked or expired."
             ),
@@ -550,6 +552,7 @@ mod tests {
             provider: ProviderId(provider.to_owned()),
             name: provider.to_owned(),
             key,
+            job_limit: None,
         }
     }
 

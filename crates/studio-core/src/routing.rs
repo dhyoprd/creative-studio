@@ -232,6 +232,36 @@ pub enum RejectionReason {
     OverJobCap { estimate: Estimate, cap: Usd },
 }
 
+/// An Endpoint that offers the Capability a Node asks for, as something to
+/// pin that Node to, given all it asks for now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct EndpointChoice {
+    pub endpoint: EndpointDescriptor,
+    /// What the Node's Job would cost there. `None` if what the Node asks for
+    /// goes past its limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Estimate>,
+    /// The rules of the Routing Policy that rule it out for a Node that isn't
+    /// pinned to it, and that a pin would win over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub against: Vec<RejectionReason>,
+    /// Every reason why it can't take the Node's Job, pin or no pin. A pin to
+    /// it works if there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ruled_out: Vec<RejectionReason>,
+}
+
+/// A Model that offers the Capability a Node asks for, as something to pin
+/// that Node to, given all it asks for now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelChoice {
+    pub model: ModelId,
+    /// The Endpoint a pin to the Model would choose now. `None` if none of
+    /// the Model's can take the Node's Job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<EndpointId>,
+}
+
 impl RejectionReason {
     /// Whether a pin wins over it: it says what the project would rather
     /// have, not what is possible.
@@ -417,6 +447,44 @@ impl<'a> Router<'a> {
         self.sort_out(capability, wishes, |_| false).1
     }
 
+    /// What a Node that asks for `capability` as `wishes` say may be pinned
+    /// to: the Endpoints that offer it and their Models, each by id.
+    pub(crate) fn choices(
+        &self,
+        capability: Capability,
+        wishes: &Wishes,
+    ) -> (Vec<EndpointChoice>, Vec<ModelChoice>) {
+        let offering = self.endpoints.iter().filter(|e| e.offers(capability));
+        let mut endpoints: Vec<EndpointChoice> = offering
+            .map(|endpoint| {
+                let (quote, reasons) = self.appraise(endpoint, wishes);
+                let (against, ruled_out) = reasons
+                    .into_iter()
+                    .partition(RejectionReason::yields_to_a_pin);
+                EndpointChoice {
+                    endpoint: endpoint.clone(),
+                    cost: quote.map(|quote| quote.cost),
+                    against,
+                    ruled_out,
+                }
+            })
+            .collect();
+        endpoints.sort_by(|a, b| a.endpoint.id.cmp(&b.endpoint.id));
+        let models: BTreeSet<&ModelId> = endpoints.iter().map(|e| &e.endpoint.model).collect();
+        let models = models.into_iter().map(|model| {
+            let pin = NodePin::Model {
+                model: model.clone(),
+            };
+            let routed = self.route(capability, Some(&pin), false, wishes);
+            ModelChoice {
+                model: model.clone(),
+                endpoint: routed.ok().map(|routed| routed.endpoint.id),
+            }
+        });
+        let models = models.collect();
+        (endpoints, models)
+    }
+
     /// The Endpoints that could take a Job for `capability` now that another
     /// has failed it, those of `model` before all others and none that
     /// `is_done` with. No pin wins over a rule here.
@@ -546,41 +614,58 @@ impl<'a> Router<'a> {
         (eligible, rejected)
     }
 
-    /// Asks each hard filter in turn. A new one is a variant of
-    /// [`RejectionReason`], a function below and a line here, in the same
-    /// order. What it needs to know of the moment goes in [`Circumstances`].
-    /// If a pin covers `endpoint`, those that yield to one rule nothing out,
-    /// and the candidate says which they were.
+    /// Whether `endpoint` can take what `wishes` ask. If a pin covers it, the
+    /// filters that yield to one rule nothing out, and the candidate says
+    /// which they were.
     fn judge<'e>(
         &self,
         endpoint: &'e EndpointDescriptor,
         wishes: &Wishes,
         pinned: bool,
     ) -> Result<Candidate<'e>, RejectionReason> {
-        let mut overridden = Vec::new();
-        let mut ask = |answer: Result<(), RejectionReason>| match answer {
-            Err(rule) if pinned && rule.yields_to_a_pin() => {
-                overridden.push(rule);
-                Ok(())
-            }
-            answer => answer,
-        };
-        ask(self.not_retired(endpoint))?;
-        ask(self.provider_allowed(endpoint))?;
-        ask(self.within_reach(endpoint))?;
-        ask(self.rights_allowed(endpoint))?;
-        ask(self.has_key(endpoint))?;
+        let (quote, reasons) = self.appraise(endpoint, wishes);
+        let yields = |reason: &RejectionReason| pinned && reason.yields_to_a_pin();
+        match (quote, reasons.iter().find(|reason| !yields(reason))) {
+            (Some(quote), None) => Ok(Candidate {
+                endpoint,
+                quote,
+                overridden: reasons,
+            }),
+            (_, Some(first)) => Err(first.clone()),
+            (None, None) => unreachable!("without a quote a limit is unmet, which never yields"),
+        }
+    }
+
+    /// Asks each hard filter in turn, and returns every one that rules
+    /// `endpoint` out, in that order, and what its Job costs if its limits
+    /// allow one. A new filter is a variant of [`RejectionReason`], a function
+    /// below and a line here, in the same order. What it needs to know of the
+    /// moment goes in [`Circumstances`].
+    fn appraise(
+        &self,
+        endpoint: &EndpointDescriptor,
+        wishes: &Wishes,
+    ) -> (Option<Quote>, Vec<RejectionReason>) {
         let quote = endpoint
             .quote(wishes)
-            .map_err(|unmet| RejectionReason::LimitUnmet { unmet })?;
-        ask(self.fits_machine(endpoint))?;
-        ask(self.can_have_weights(endpoint))?;
-        ask(self.within_job_cap(quote.cost))?;
-        Ok(Candidate {
-            endpoint,
-            quote,
-            overridden,
-        })
+            .map_err(|unmet| RejectionReason::LimitUnmet { unmet });
+        let (quote, unmet) = match quote {
+            Ok(quote) => (Some(quote), Ok(())),
+            Err(unmet) => (None, Err(unmet)),
+        };
+        let cost = quote.as_ref().map(|quote| quote.cost);
+        let answers = [
+            self.not_retired(endpoint),
+            self.provider_allowed(endpoint),
+            self.within_reach(endpoint),
+            self.rights_allowed(endpoint),
+            self.has_key(endpoint),
+            unmet,
+            self.fits_machine(endpoint),
+            self.can_have_weights(endpoint),
+            cost.map_or(Ok(()), |cost| self.within_job_cap(cost)),
+        ];
+        (quote, answers.into_iter().filter_map(Result::err).collect())
     }
 
     fn not_retired(&self, endpoint: &EndpointDescriptor) -> Result<(), RejectionReason> {

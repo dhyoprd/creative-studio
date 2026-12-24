@@ -16,12 +16,11 @@ use reqwest::Method;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use studio_core::{
-    CancelOutcome, FailureKind, JobFailure, JobHandle, JobId, ProviderError, ProviderKey,
-};
+use studio_core::{CancelOutcome, FailureKind, JobFailure, JobHandle, JobId, ProviderError};
 
-use super::KEY;
-use crate::http::{Answer, Call, Http, HttpError, Refusal};
+use super::client::Client;
+use super::unix_now;
+use crate::http::{Answer, HttpError, Refusal};
 
 const HOST: &str = "https://queue.fal.run";
 
@@ -34,10 +33,7 @@ const NO_FALLBACK: HeaderName = HeaderName::from_static("x-app-fal-disable-fallb
 const LONGEST_MESSAGE: usize = 500;
 
 /// The queue, for one call or a few in a row.
-pub(super) struct Queue<'a> {
-    pub http: &'a Http,
-    pub key: ProviderKey,
-}
+pub(super) struct Queue<'a>(pub Client<'a>);
 
 /// One request in fal's queue.
 ///
@@ -47,6 +43,8 @@ pub(super) struct Queue<'a> {
 pub(super) struct Queued {
     /// The Model's id at fal.
     pub model: String,
+    /// When it was submitted, in seconds since 1970, if the handle says so.
+    pub submitted_at: Option<u64>,
     /// Its owner and app, without the rest of its path.
     app: String,
     id: String,
@@ -58,6 +56,10 @@ pub(super) struct Queued {
 struct State {
     /// The Model's id at fal, such as `fal-ai/z-image/turbo`.
     model: String,
+    /// Seconds since 1970. What the request makes lives from then on at the
+    /// earliest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    submitted_at: Option<u64>,
 }
 
 /// How a request stands.
@@ -100,7 +102,11 @@ impl Queued {
     /// The request `handle` names, if it is one of fal's.
     pub fn of(handle: &JobHandle) -> Option<Queued> {
         let state: State = handle.state()?;
-        Queued::new(&state.model, &handle.id.0)
+        let queued = Queued::new(&state.model, &handle.id.0)?;
+        Some(Queued {
+            submitted_at: state.submitted_at,
+            ..queued
+        })
     }
 
     fn new(model: &str, id: &str) -> Option<Queued> {
@@ -116,6 +122,7 @@ impl Queued {
         let id = Some(id).filter(named).filter(|id| id.len() <= 128)?;
         Some(Queued {
             model: model.to_owned(),
+            submitted_at: None,
             app: format!("{owner}/{app}"),
             id: id.to_owned(),
         })
@@ -141,19 +148,24 @@ impl Queue<'_> {
         struct Submitted {
             request_id: String,
         }
+        let submitted_at = Some(unix_now());
         let call = self
+            .0
             .call(Method::POST, &format!("{HOST}/{model}"))
             .map_err(not_submitted)?
             .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
             .header(NO_FALLBACK, HeaderValue::from_static("true"))
             .body(input.to_string().into_bytes());
-        let answer = self.http.send(&call).await.map_err(not_submitted)?;
+        let answer = self.0.send(call).await.map_err(not_submitted)?;
         serde_json::from_slice(&answer.body)
             .ok()
             .filter(|Submitted { request_id }| Queued::new(model, request_id).is_some())
             .map(|Submitted { request_id }| {
-                let model = model.to_owned();
-                JobHandle::new(JobId(request_id), State { model })
+                let state = State {
+                    model: model.to_owned(),
+                    submitted_at,
+                };
+                JobHandle::new(JobId(request_id), state)
             })
             .ok_or_else(|| ProviderError::Unanswered {
                 reason: "fal took the request, but its answer names none".to_owned(),
@@ -268,11 +280,7 @@ impl Queue<'_> {
     }
 
     async fn ask(&self, method: Method, url: &str) -> Result<Answer, HttpError> {
-        self.http.send(&self.call(method, url)?).await
-    }
-
-    fn call(&self, method: Method, url: &str) -> Result<Call, HttpError> {
-        Ok(Call::new(method, url)?.key(KEY, self.key.clone()))
+        self.0.send(self.0.call(method, url)?).await
     }
 }
 
@@ -317,10 +325,12 @@ impl Said {
         )
     }
 
-    /// `ours`, and then fal's own words.
+    /// `ours`, and then fal's own words, without any link in them: it may be
+    /// to the user's media, for whoever has it to open.
     fn words(&self, ours: &str, status: u16) -> String {
         match &self.message {
             Some(message) => {
+                let message = without_links(message);
                 let mut said: String = message.chars().take(LONGEST_MESSAGE).collect();
                 if said.len() < message.len() {
                     said.push('…');
@@ -330,6 +340,21 @@ impl Said {
             None => format!("{ours} (status {status})"),
         }
     }
+}
+
+/// `text` with something else in place of each URL and each address on fal's
+/// file servers.
+fn without_links(text: &str) -> String {
+    let ends = |c: char| c.is_whitespace() || "\"'`<>()[]{},".contains(c);
+    text.split_inclusive(ends)
+        .map(|piece| {
+            let word = piece.trim_end_matches(ends);
+            match word.contains("://") || word.contains("fal.media") {
+                true => format!("[link]{}", &piece[word.len()..]),
+                false => piece.to_owned(),
+            }
+        })
+        .collect()
 }
 
 /// One of a Model's errors in a line: what it is about, unless that is the
@@ -467,7 +492,7 @@ fn not_allowed(said: &Said, status: u16) -> JobFailure {
 
 /// What it means that a call about a submitted request failed with `error`,
 /// which says nothing about the request itself.
-fn trouble(error: HttpError) -> ProviderError {
+pub(super) fn trouble(error: HttpError) -> ProviderError {
     let words = error.to_string();
     let failure = match &error {
         HttpError::Unreachable { .. } | HttpError::Unanswered { .. } => {
@@ -691,6 +716,30 @@ mod tests {
 
             assert_eq!(failure.kind, kind, "{body}");
             assert!(failure.reason.ends_with(words), "{failure}");
+        }
+    }
+
+    /// fal may quote the input it was given.
+    #[test]
+    fn a_link_in_fals_words_is_never_passed_on() {
+        for (said, passed_on) in [
+            (
+                "Could not load 'https://v3b.fal.media/files/b/a/image.png': timeout",
+                "Could not load '[link]': timeout",
+            ),
+            (
+                "(HTTPS://v3b.fal.media/files/b/a/image.png), v3b.fal.media/files/b/a",
+                "([link]), [link]",
+            ),
+            (
+                "Top up at fal.ai/dashboard/billing.",
+                "Top up at fal.ai/dashboard/billing.",
+            ),
+        ] {
+            assert_eq!(without_links(said), passed_on);
+            let refused = refusal(422, json!({ "detail": said }));
+            let words = Said::of(&refused).words("no", 422);
+            assert_eq!(words, format!("no. It says: {passed_on}"));
         }
     }
 

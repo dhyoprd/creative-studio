@@ -10,7 +10,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use common::TestRoot;
+use common::fal;
 use common::local::depth_fixture;
+use common::secrecy::{KEY, set};
 use common::ui::UiHarness;
 use common::weights::{host, id};
 use eframe::egui::{self, Key};
@@ -20,8 +22,8 @@ use studio_core::api::{Command, Reply};
 use studio_core::{
     AssetId, Capability, CostClass, EditRate, ExecCtx, ExecError, FailureKind, Format, JobNode,
     JobRecord, JobRequest, JobState, ModelState, NodeId, NodeTypeDescriptor, NodeTypeId,
-    NodeVersion, OutputRights, ParamValue, PortDecl, PortType, ProjectId, Rational, RoutingPolicy,
-    RoutingPreset, ShotId, Usd, Values, WeightManifest,
+    NodeVersion, OutputRights, ParamValue, PortDecl, PortType, ProjectId, Rational, Resolution,
+    ResolutionChoice, RoutingPolicy, RoutingPreset, ShotId, Usd, Values, WeightManifest,
 };
 use studio_ml::loopback::Loopback;
 use studio_ml::test_provider::{
@@ -590,6 +592,51 @@ fn every_need_is_agreed_to_by_itself_and_exactly_that_is_sent() {
     });
     ask(&mut ui, "Run");
     assert!(ui.is_enabled("Run for $0.01"), "there is nothing to tick");
+}
+
+/// The Provider's own words for what becomes of a picture, before it gets one.
+#[test]
+fn a_provider_says_what_becomes_of_the_media_it_is_sent() {
+    let vendor = Loopback::replay(fal::animations());
+    let port = vendor.port();
+    let root = TestRoot::with_config(|config| config.providers.loopback_port = Some(port));
+    root.apply_session(set("fal", KEY));
+    let mut ui = open(root, |bench| {
+        let prompt = bench.prompt("A lighthouse at dusk");
+        let picture = bench.source(bench.root.import(bench.project, fal::picture()));
+        let video = bench.add(
+            "image_to_video",
+            [
+                ("duration", ParamValue::Rational(Rational::whole(4))),
+                (
+                    "resolution",
+                    ParamValue::Resolution(ResolutionChoice::Named(Resolution::new(720).unwrap())),
+                ),
+            ],
+            &[
+                (picture, "media", "first_image"),
+                (prompt, "text", "prompt"),
+            ],
+        );
+        bench.output(video);
+        bench.pin(video, fal::ANIMATION_ENDPOINT);
+    });
+
+    ask(&mut ui, "Run");
+
+    assert!(ui.has("New cost: $0.12"));
+    let said =
+        "What becomes of them there: fal is asked to delete the uploaded file after 24 hours";
+    assert!(ui.mentions(said));
+    assert!(ui.mentions("for 90 days") && ui.mentions("open to anyone with the link to it."));
+    assert!(!ui.mentions("is not known here"));
+    tick(
+        &mut ui,
+        &format!("Send my media to {}", fal::ANIMATION_ENDPOINT),
+    );
+    ui.click(NO);
+    assert!(!is_asked(&ui) && jobs(&ui).is_empty());
+    assert!(vendor.requests().is_empty(), "fal heard nothing");
 }
 
 #[test]

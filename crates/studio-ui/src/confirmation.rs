@@ -27,6 +27,7 @@ use crate::node_graph::type_title;
 use crate::reach;
 use crate::runs::{NodeState, Phase, Tracked};
 use crate::weights::{allowed, files, hosts, licences, link, terms};
+use crate::words::ended;
 
 /// For how many seconds what is asked is there before it can be answered. The
 /// second click of a double click comes sooner.
@@ -345,7 +346,7 @@ impl Confirmation {
                     );
                 }
                 // Every field by name, so that a new one can't go unsaid.
-                RunNeed::MediaConsent { endpoint: _ } => media(ui, None),
+                RunNeed::MediaConsent { endpoint: _, terms } => media(ui, terms.as_deref()),
                 RunNeed::Download { manifest, .. } => {
                     ui.label(format!(
                         "From {}. The files stay on this disk, for all your projects, until you \
@@ -537,7 +538,7 @@ fn question(need: &RunNeed, named: &dyn Fn(NodeId) -> String) -> String {
         // The main button asks for it.
         RunNeed::Cost { above } => format!("Pay more than ${above}"),
         RunNeed::OpenCost { node } => format!("Pay whatever {} comes to", named(*node)),
-        RunNeed::MediaConsent { endpoint } => format!("Send my media to {endpoint}"),
+        RunNeed::MediaConsent { endpoint, .. } => format!("Send my media to {endpoint}"),
         RunNeed::Download { manifest, size: of } => {
             format!("Download {} for {}", size(*of), manifest.endpoint)
         }
@@ -559,7 +560,7 @@ fn media(ui: &mut Ui, terms: Option<&str>) {
     );
     ui.label(terms.map_or_else(
         || "What its Provider keeps of them is not known here. Its own terms say.".to_owned(),
-        |terms| format!("What becomes of them there: {terms}"),
+        |terms| format!("What becomes of them there: {}", ended(terms)),
     ));
 }
 
@@ -835,6 +836,7 @@ mod tests {
     fn only_the_best_stand_in_of_a_node_that_runs_is_asked_for() {
         let consent = |endpoint: &str| RunNeed::MediaConsent {
             endpoint: EndpointId(endpoint.to_owned()),
+            terms: None,
         };
         let other_model = MissedFallback {
             endpoint: EndpointId("other".to_owned()),
@@ -916,6 +918,7 @@ mod tests {
             RunNeed::OpenCost { node: NodeId(2) },
             RunNeed::MediaConsent {
                 endpoint: endpoint.clone(),
+                terms: Some("it is kept for a day".to_owned()),
             },
             RunNeed::Download {
                 size: manifest.size(),

@@ -8,18 +8,18 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
 use studio_core::{
     CancelOutcome, Capability, CompileWarning, ConsentGap, CostClass, EditRate, EndpointDescriptor,
     EndpointId, Engine, ExecCtx, FailureKind, Fallback, Format, JobFailure, JobHandle, JobId,
-    JobNode, JobOutput, JobRecord, JobRequest, JobState, JobStatus, JobWorkspace, Licence, ModelId,
-    ModelState, ModelStatus, NodeId, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion,
-    OutputRights, PortDecl, PortRef, PortType, ProjectId, Provider, ProviderError, ProviderFuture,
-    ProviderId, ProviderRegistry, Rational, Reuse, RunAcceptance, RunId, RunNeed, Services, ShotId,
-    Value, Values, WeightError, WeightFile, WeightFormat, WeightHash, WeightManifest, WeightStore,
-    WeightWatch, WhyMissed,
+    JobNode, JobOutput, JobPhase, JobRecord, JobRequest, JobState, JobStatus, JobWorkspace,
+    Licence, ModelId, ModelState, ModelStatus, NodeId, NodeRegistry, NodeTypeDescriptor,
+    NodeTypeId, NodeVersion, OutputRights, PortDecl, PortRef, PortType, ProjectId, Provider,
+    ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational, Reuse, RunAcceptance,
+    RunId, RunNeed, Services, ShotId, Value, Values, WeightError, WeightFile, WeightFormat,
+    WeightHash, WeightManifest, WeightStore, WeightWatch, WhyMissed,
 };
 
 /// How an Endpoint is doing. A Job hears how it is as it is polled.
@@ -34,7 +34,13 @@ enum Health {
     Gone,
     /// It takes Jobs, and can't be asked about them.
     Mute(FailureKind),
+    /// It turns every Job away, as it has too much to do. The last time core
+    /// tries, it asks to be left alone for a minute.
+    Full,
 }
+
+/// How often core sends a Job that is turned away.
+const ATTEMPTS: usize = 4;
 
 /// A Provider of several Endpoints of one Model, from the cheapest on. Each
 /// makes its own name.
@@ -183,22 +189,43 @@ impl WeightStore for Shelf {
 }
 
 /// The Provider as an engine holds it, so that several share one [`Fleet`].
-struct Line(Arc<Fleet>);
+struct Line {
+    fleet: Arc<Fleet>,
+    id: &'static str,
+    /// Its Endpoints among those of the `fleet`.
+    names: Vec<&'static str>,
+}
+
+impl Line {
+    /// All of `fleet` as one Provider.
+    fn whole(fleet: &Arc<Fleet>) -> Arc<dyn Provider> {
+        Line::of(fleet, "fleet", &fleet.names)
+    }
+
+    fn of(fleet: &Arc<Fleet>, id: &'static str, names: &[&'static str]) -> Arc<dyn Provider> {
+        Arc::new(Line {
+            fleet: fleet.clone(),
+            id,
+            names: names.to_vec(),
+        })
+    }
+}
 
 impl Provider for Line {
     fn id(&self) -> ProviderId {
-        ProviderId("fleet".to_owned())
+        ProviderId(self.id.to_owned())
     }
 
     fn endpoints(&self) -> Vec<EndpointDescriptor> {
-        let numbered = self.0.names.iter().zip(1u8..);
+        let numbered = self.fleet.names.iter().zip(1u8..);
         numbered
+            .filter(|(name, _)| self.names.contains(*name))
             .map(|(name, number)| EndpointDescriptor {
                 est_cost_usd: 0.01 * f32::from(number),
                 quality: 0.5,
                 ..EndpointDescriptor::new(
                     name,
-                    "fleet",
+                    self.id,
                     "ship",
                     "ship-1",
                     &[Capability::TextToVideo],
@@ -215,14 +242,25 @@ impl Provider for Line {
         &'a self,
         endpoint: &'a EndpointDescriptor,
         _: &'a JobRequest,
-        _: &'a JobWorkspace,
+        workspace: &'a JobWorkspace,
     ) -> ProviderFuture<'a, Result<JobHandle, ProviderError>> {
         Box::pin(async move {
-            let mut sent = self.0.sent.lock().unwrap();
+            let mut sent = self.fleet.sent.lock().unwrap();
             sent.push(endpoint.id.0.clone());
-            if let Health::Gone = self.0.health(&endpoint.id.0) {
-                let endpoint = endpoint.id.clone();
-                return Err(ProviderError::UnknownEndpoint { endpoint });
+            match self.fleet.health(&endpoint.id.0) {
+                Health::Gone => {
+                    let endpoint = endpoint.id.clone();
+                    return Err(ProviderError::UnknownEndpoint { endpoint });
+                }
+                Health::Full => {
+                    let here = sent.iter().filter(|name| **name == endpoint.id.0);
+                    if here.count() == ATTEMPTS {
+                        workspace.phases.asked_to_wait(Duration::from_secs(60));
+                    }
+                    let full = JobFailure::new(FailureKind::Overloaded, "scripted");
+                    return Err(ProviderError::Failed(full));
+                }
+                _ => {}
             }
             let id = JobId(format!("job-{}", sent.len()));
             Ok(JobHandle::new(id, endpoint.id.0.clone()))
@@ -235,19 +273,19 @@ impl Provider for Line {
         _: &'a JobWorkspace,
     ) -> ProviderFuture<'a, Result<JobStatus, ProviderError>> {
         Box::pin(async move {
-            if self.0.cancelled.lock().unwrap().contains(&job.id) {
+            if self.fleet.cancelled.lock().unwrap().contains(&job.id) {
                 return Ok(JobStatus::Cancelled);
             }
             let endpoint: String = job.state().expect("its own handle");
-            match self.0.health(&endpoint) {
+            match self.fleet.health(&endpoint) {
                 Health::Busy => {
-                    let asked = self.0.asked.fetch_add(1, Ordering::Relaxed);
+                    let asked = self.fleet.asked.fetch_add(1, Ordering::Relaxed);
                     let progress = f32::from(asked) / 256.0;
                     Ok(JobStatus::Running { progress })
                 }
                 Health::Fails(kind) => Ok(JobStatus::Failed(JobFailure::new(kind, "scripted"))),
                 Health::Mute(kind) => Err(ProviderError::Failed(JobFailure::new(kind, "scripted"))),
-                Health::Up | Health::Gone => Ok(JobStatus::Succeeded {
+                Health::Up | Health::Gone | Health::Full => Ok(JobStatus::Succeeded {
                     outputs: vec![JobOutput::Value(Value::Text(endpoint))],
                 }),
             }
@@ -258,7 +296,7 @@ impl Provider for Line {
         &'a self,
         job: &'a JobHandle,
     ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
-        self.0.cancelled.lock().unwrap().insert(job.id.clone());
+        self.fleet.cancelled.lock().unwrap().insert(job.id.clone());
         Box::pin(async { Ok(CancelOutcome::Honoured) })
     }
 }
@@ -321,6 +359,28 @@ impl App {
         App::on(engine, dir)
     }
 
+    /// The same with a Provider `near` that has the Endpoint "a", and `far`
+    /// that has "b". Each runs `at_once` Jobs.
+    fn with_two_providers(fleet: &Arc<Fleet>, at_once: u32, dir: &Path) -> App {
+        let app = App::on(App::engine_of_two(fleet, dir), dir);
+        for provider in ["near", "far"] {
+            app.send(Command::SetProviderJobLimit {
+                provider: ProviderId(provider.to_owned()),
+                max: Some(at_once),
+            });
+        }
+        app
+    }
+
+    fn engine_of_two(fleet: &Arc<Fleet>, dir: &Path) -> Engine {
+        let (near, far) = (["a"], ["b"]);
+        let providers = vec![Line::of(fleet, "near", &near), Line::of(fleet, "far", &far)];
+        Engine::new(Services {
+            providers: Arc::new(ProviderRegistry::new(providers)),
+            ..App::services(fleet, dir)
+        })
+    }
+
     fn on(engine: Engine, dir: &Path) -> App {
         let bundles = dir.join("bundles");
         std::fs::create_dir_all(&bundles).unwrap();
@@ -356,15 +416,19 @@ impl App {
     fn services(fleet: &Arc<Fleet>, dir: &Path) -> Services {
         Services {
             node_types: Arc::new(node_types()),
-            providers: Arc::new(ProviderRegistry::new(vec![Arc::new(Line(fleet.clone()))])),
+            providers: Arc::new(ProviderRegistry::new(vec![Line::whole(fleet)])),
             ..Services::bare(dir.join("cache"))
         }
     }
 
     /// The same project in another engine, once this one has stopped.
     fn restart(self, fleet: &Arc<Fleet>, dir: &Path) -> App {
+        self.restart_as(|| App::engine(fleet, dir))
+    }
+
+    fn restart_as(self, engine: impl FnOnce() -> Engine) -> App {
         self.engine.shutdown();
-        let engine = App::engine(fleet, dir);
+        let engine = engine();
         let events = engine.subscribe();
         let path = self.bundle.clone();
         let opened = engine.request(Request::new(Command::OpenProject { path }));
@@ -430,6 +494,25 @@ impl App {
         });
     }
 
+    /// Runs a new Shot whose `film` is no other's, on `endpoint` and nowhere
+    /// else.
+    fn start_another(&self, endpoint: &str) -> RunId {
+        let (project, shot) = (self.project, self.new_shot());
+        let node = self.add(shot, "film");
+        self.send(Command::Reroll {
+            project,
+            shot,
+            node,
+        });
+        self.send(Command::PinEndpoint {
+            project,
+            shot,
+            node,
+            endpoint: Some(EndpointId(endpoint.to_owned())),
+        });
+        self.start(shot)
+    }
+
     fn start(&self, shot: ShotId) -> RunId {
         self.start_agreeing(shot, &[])
     }
@@ -453,9 +536,11 @@ impl App {
     /// Every event up to the first that `is_last`.
     fn until(&self, is_last: impl Fn(&Event) -> bool) -> Vec<Event> {
         let mut seen = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !seen.last().is_some_and(&is_last) {
-            let event = self.events.recv_timeout(Duration::from_secs(60));
-            seen.push(event.unwrap_or_else(|_| panic!("nothing more came after {seen:#?}")));
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = self.events.recv_timeout(left);
+            seen.push(event.unwrap_or_else(|_| panic!("it never came after {seen:#?}")));
         }
         seen
     }
@@ -496,6 +581,16 @@ impl App {
 
 fn is_over(event: &Event, of: RunId) -> bool {
     matches!(event, Event::RunFinished { run, .. } if *run == of)
+}
+
+/// Whether the Job of `of` waits for a slot of its Provider.
+fn waits(event: &Event, of: RunId) -> bool {
+    matches!(event, Event::NodeProgress { run, phase, .. }
+        if *run == of && *phase == Some(JobPhase::WaitingForSlot))
+}
+
+fn is_sent(event: &Event, of: RunId) -> bool {
+    matches!(event, Event::JobSubmitted { run, .. } if *run == of)
 }
 
 fn fell_back(event: &Event, of: RunId) -> bool {
@@ -888,4 +983,113 @@ fn a_failed_download_sends_nothing_to_a_paid_endpoint() {
     };
     assert_eq!(*failure, Some(FailureKind::NotDownloaded));
     assert!(tried.is_empty() && missed.is_empty(), "{events:#?}");
+}
+
+/// Two Jobs that each hold a slot while they wait for the other's Provider
+/// would wait for ever.
+#[test]
+fn a_stand_in_waits_for_a_slot_of_its_own_provider_and_holds_none_of_the_first() {
+    let (fleet, dir) = (Fleet::new(&["a", "b"]), tempfile::tempdir().unwrap());
+    let app = App::with_two_providers(&fleet, 1, dir.path());
+    app.add(app.shot, "film");
+    fleet.set("a", DOWN);
+    fleet.set("b", Health::Busy);
+    let ahead = app.start_another("b");
+    app.until(|event| is_sent(event, ahead));
+
+    let run = app.start(app.shot);
+    let events = app.until(|event| waits(event, run));
+
+    assert_eq!(submitted(&events), ["a"], "it was tried first");
+    assert_eq!(
+        fallbacks(&events),
+        [] as [&Fallback; 0],
+        "nothing went there yet"
+    );
+    assert_eq!(app.ledger().len(), 2, "nothing knows of a Job that waits");
+    // Whoever is next at the first Provider needn't wait for that.
+    fleet.set("a", Health::Up);
+    let next = app.start_another("a");
+    let events = app.until(|event| is_over(event, next));
+    assert!(succeeded(&events), "{events:#?}");
+    assert!(
+        !events.iter().any(|event| waits(event, next)),
+        "{events:#?}"
+    );
+    assert_eq!(fleet.sent(), ["b", "a", "a"]);
+
+    fleet.set("b", Health::Up);
+    let events = app.until(|event| is_over(event, run));
+
+    assert!(succeeded(&events), "{events:#?}");
+    assert_eq!(fallbacks(&events).len(), 1);
+    assert_eq!(fleet.sent(), ["b", "a", "a", "b"]);
+}
+
+#[test]
+fn a_job_turned_away_to_the_end_falls_back_and_only_that_provider_is_left_alone() {
+    let (fleet, dir) = (Fleet::new(&["a", "b"]), tempfile::tempdir().unwrap());
+    let app = App::with_two_providers(&fleet, 2, dir.path());
+    app.add(app.shot, "film");
+    fleet.set("a", Health::Full);
+    fleet.set("b", Health::Busy);
+    let started = Instant::now();
+
+    let run = app.start(app.shot);
+    let events = app.until(|event| is_sent(event, run));
+
+    let [fallback] = fallbacks(&events)[..] else {
+        panic!("expected one fallback, got {events:#?}");
+    };
+    let [tried] = &fallback.tried[..] else {
+        panic!("expected one try, got {fallback:#?}");
+    };
+    assert_eq!(tried.error.kind, Some(FailureKind::Overloaded));
+    assert_eq!(fleet.sent(), ["a", "a", "a", "a", "b"]);
+    // The other Provider runs as many as before, and at once.
+    let beside = app.start_another("b");
+    let events = app.until(|event| is_sent(event, beside));
+    assert!(
+        !events.iter().any(|event| waits(event, beside)),
+        "{events:#?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(45), "nobody waited");
+    // The first one asked for a minute.
+    fleet.set("a", Health::Up);
+    let later = app.start_another("a");
+    app.until(|event| waits(event, later));
+    assert_eq!(fleet.sent().len(), 6);
+}
+
+/// The Job it finds as it waits is the one an earlier Run fell back to, and
+/// this one was pinned since.
+#[test]
+fn a_node_that_waits_for_a_slot_joins_no_job_that_its_pin_rules_out() {
+    let (fleet, dir) = (Fleet::new(&["a", "b"]), tempfile::tempdir().unwrap());
+    let app = App::with_two_providers(&fleet, 1, dir.path());
+    let film = app.add(app.shot, "film");
+    fleet.set("a", DOWN);
+    fleet.set("b", Health::Busy);
+    let run = app.start(app.shot);
+    app.until(|event| fell_back(event, run));
+    app.until(|event| is_sent(event, run));
+    let app = app.restart_as(|| App::engine_of_two(&fleet, dir.path()));
+    fleet.set("a", Health::Busy);
+    let ahead = app.start_another("a");
+    app.until(|event| is_sent(event, ahead));
+
+    app.pin(film, Some("a"));
+    let run = app.start(app.shot);
+    app.until(|event| waits(event, run));
+    fleet.set("b", Health::Up);
+    app.until(|event| {
+        matches!(event, Event::JobUpdated { job, .. }
+            if job.ran_on.0 == "b" && job.state == JobState::Succeeded)
+    });
+    fleet.set("a", Health::Up);
+    let events = app.until(|event| is_over(event, run));
+
+    assert!(succeeded(&events), "{events:#?}");
+    assert_eq!(fallbacks(&events), [] as [&Fallback; 0]);
+    assert_eq!(fleet.sent(), ["a", "b", "a", "a"], "it made its own");
 }

@@ -3,17 +3,18 @@
 //! project is a request to it, and what the panels show is the projection of
 //! the project the engine last reported.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use egui::{Key, KeyboardShortcut, Modifiers, RichText, TextStyle};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, UiResponse};
-use studio_core::api::{Command, Event, Reply, Request};
+use studio_core::api::{Command, EngineEvent, Event, Reply, Request};
 use studio_core::{
-    Capability, ClipId, Engine, Error, FrameStreamId, NodeId, NodeTypeDescriptor, Project,
-    ProjectId, Rational, Revision, RunAcceptance, ShotId,
+    Capability, ClipId, EndpointId, Engine, Error, FrameStreamId, ModelState, NodeId,
+    NodeTypeDescriptor, Project, ProjectId, Rational, Revision, RoutingPolicy, RunAcceptance,
+    ShotId, Timestamp,
 };
 use studio_render::TextureRegistry;
 
@@ -24,11 +25,14 @@ use crate::compiled::Compiled;
 use crate::confirmation::{self, Answer, Confirmation, StandIns};
 use crate::dialogs::Dialogs;
 use crate::fonts;
-use crate::inspector::{self, Endpoints, InspectorPanel};
+use crate::inspector::{self, Choices, Endpoints, InspectorPanel};
+use crate::jobs::{self, JobsPanel};
 use crate::layout::{Layout, Preset};
+use crate::legible;
 use crate::new_project::{Filled, NewProject};
 use crate::node_graph::{self, NodeGraphPanel, RunAction, Shown};
 use crate::playback::{PlaybackKey, PlaybackUi};
+use crate::project_settings::ProjectSettings;
 use crate::projection::Projection;
 use crate::recent::RecentProjects;
 use crate::runs::Runs;
@@ -71,6 +75,15 @@ struct Open {
     /// The Shot and revision compile was last asked about, so that it is
     /// asked once for each state of the graph.
     compile_asked: Option<(ShotId, Revision)>,
+    /// Compile has yet to answer, and is asked nothing more until it has.
+    compiling: bool,
+    /// How many times compile answered: what a Node may be pinned to is asked
+    /// again after each.
+    compiles: u64,
+    /// What the selected Node may be pinned to.
+    choices: Option<Choices>,
+    /// The Node that was last asked for, and after which compile.
+    choices_asked: Option<(ShotId, NodeId, u64)>,
     /// What the Runs of this project have previewed.
     previews: Previews,
     /// How the latest Run of the project went.
@@ -80,13 +93,45 @@ struct Open {
     /// What had the keyboard when a Run was asked for, and gets it back if
     /// the user declines.
     run_from: Option<egui::Id>,
+    /// Every Job of the project, and what they cost.
+    jobs: JobsPanel,
     /// Playback of the selected Shot's Take in the Preview Viewport.
     playback: PlaybackUi,
     /// The Export dialog and the Export it follows.
     export: crate::export::ExportDialog,
+    /// The project's own settings.
+    settings: ProjectSettings,
 }
 
 impl Open {
+    /// Takes in the answers to what this window asks to show the project's
+    /// Routing. Shot ids repeat from one project to the next, so an answer
+    /// about another project is not taken.
+    fn answered(&mut self, request: &Request, result: &Result<Reply, Error>) {
+        let id = self.projection.project_id();
+        match &request.command {
+            Command::Compile { project, .. } if *project == id => {
+                self.compiling = false;
+                self.compiles += 1;
+            }
+            &Command::ListNodeEndpoints {
+                project,
+                shot,
+                node,
+            } if project == id => {
+                if let Ok(Reply::NodeEndpoints { endpoints, models }) = result {
+                    self.choices = Some(Choices {
+                        shot,
+                        node,
+                        endpoints: endpoints.clone(),
+                        models: models.clone(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The Endpoints that could take over in a Run of `targets` of `shot`, or
     /// of all of it, if the last one failed for want of the user's agreement.
     fn stand_ins(&self, shot: ShotId, targets: Option<&[NodeId]>) -> Option<StandIns> {
@@ -106,6 +151,9 @@ enum Intent {
     OpenProject,
     OpenRecent(PathBuf),
     CloseProject,
+    /// Show the open project's own settings.
+    OpenProjectSettings,
+    /// Show the user's settings.
     OpenSettings,
     Undo,
     Redo,
@@ -122,6 +170,12 @@ enum Intent {
     /// A Run of a Shot, or of some of its Nodes, or the cancel of the one
     /// under way.
     Run(ShotId, RunAction),
+    /// The project's Routing Policy after each edit of it.
+    RoutingPolicy(Vec<RoutingPolicy>),
+    /// The cancel of a Job, or that the user has seen an `unknown` one.
+    Job(jobs::Ask),
+    /// List the Jobs again, after that failed.
+    ListJobs,
     /// Changes to the Timeline, made by one gesture.
     Timeline(Vec<timeline::Edit>),
     /// The Timeline playhead moved, to this time.
@@ -145,9 +199,11 @@ pub struct Workspace {
     /// Every Node type the engine has registered, which the Node Graph's
     /// add-Node menu lists.
     node_types: Vec<NodeTypeDescriptor>,
-    /// The Endpoints that serve each Capability a Node type asks for, which
-    /// the Inspector's pin list offers.
+    /// The Endpoints that serve each Capability a Node type asks for, whose
+    /// Providers a project's Routing Policy may allow.
     endpoints: Endpoints,
+    /// Whether each Model the engine told of is downloaded.
+    downloaded: BTreeMap<EndpointId, bool>,
     selection: Selection,
     /// Whether the Timeline has focus, which plays it in the viewport.
     timeline_focused: bool,
@@ -172,7 +228,7 @@ impl Workspace {
         let layout = cc
             .storage
             .and_then(|storage| eframe::get_value::<Layout>(storage, LAYOUT))
-            .filter(Layout::is_whole)
+            .and_then(Layout::completed)
             .unwrap_or_default();
         let recent = cc
             .storage
@@ -188,6 +244,7 @@ impl Workspace {
             open: None,
             node_types: Vec::new(),
             endpoints: Endpoints::new(),
+            downloaded: BTreeMap::new(),
             selection: Selection::Nothing,
             timeline_focused: false,
             viewport: Viewport::new(previews, cc.wgpu_render_state.clone(), &cc.egui_ctx),
@@ -281,7 +338,10 @@ impl Workspace {
                 Incoming::Replied(answer) => self.replied(answer.request, answer.result),
                 Incoming::Aside { ticket, result } => self.settings.answered(ticket, *result),
                 Incoming::Event(event) => self.event(&event),
-                Incoming::Engine(event) => self.settings.event(&event),
+                Incoming::Engine(event) => {
+                    self.settings.event(&event);
+                    self.engine_event(&event);
+                }
             }
         }
         if let Some(open) = &mut self.open
@@ -292,6 +352,7 @@ impl Workspace {
             }));
         }
         self.compile_selected();
+        self.ask_choices();
         self.sync_playback();
         let showing: Vec<_> = self
             .open
@@ -338,7 +399,8 @@ impl Workspace {
 
     /// Asks what compile makes of the selected Shot's graph, once for each
     /// state the graph is in, so that what is drawn on it is never older
-    /// than the project the window shows.
+    /// than the project the window shows. It waits for the answer before it
+    /// asks again.
     fn compile_selected(&mut self) {
         let Some(open) = &mut self.open else { return };
         let (Some(project), Some(revision), Some(shot)) = (
@@ -349,17 +411,67 @@ impl Workspace {
             return;
         };
         let asked = Some((shot, revision));
-        if !open.projection.is_current()
+        if open.compiling
+            || !open.projection.is_current()
             || project.storyboard.shot(shot).is_none()
             || open.compile_asked == asked
         {
             return;
         }
         open.compile_asked = asked;
+        open.compiling = true;
         self.client.send(Request::new(Command::Compile {
             project: open.projection.project_id(),
             shot,
         }));
+    }
+
+    /// Asks what the selected Node may be pinned to, once after each compile
+    /// of its Shot. A Node that asks for no Capability is not asked about.
+    fn ask_choices(&mut self) {
+        let Some(open) = &mut self.open else { return };
+        let (Some(project), Some(shot), Some(node)) = (
+            open.projection.project(),
+            self.selection.shot(),
+            self.selection.node(),
+        ) else {
+            return;
+        };
+        let compiled = open.compiled.as_ref().and_then(|c| c.of(shot));
+        let asked = Some((shot, node, open.compiles));
+        if open.compiling || compiled.is_none() || open.choices_asked == asked {
+            return;
+        }
+        let graph = project.storyboard.shot(shot).map(|shot| &shot.graph);
+        let routed = graph
+            .and_then(|graph| graph.node(node))
+            .and_then(|node| self.node_types.iter().find(|t| t.id == node.node_type))
+            .is_some_and(|node_type| node_type.capability.is_some());
+        if !routed {
+            return;
+        }
+        open.choices_asked = asked;
+        self.client.send(Request::new(Command::ListNodeEndpoints {
+            project: open.projection.project_id(),
+            shot,
+            node,
+        }));
+    }
+
+    /// Takes in what the engine says of itself, where that changes how a
+    /// graph is routed although no project changed.
+    fn engine_event(&mut self, event: &EngineEvent) {
+        let changed = match event {
+            EngineEvent::ProviderUpdated { .. } => true,
+            EngineEvent::ModelUpdated { status } => {
+                let now = matches!(status.state, ModelState::Downloaded);
+                let endpoint = status.manifest.endpoint.clone();
+                self.downloaded.insert(endpoint, now) != Some(now)
+            }
+        };
+        if changed && let Some(open) = &mut self.open {
+            open.compile_asked = None;
+        }
     }
 
     fn event(&mut self, event: &Event) {
@@ -373,6 +485,17 @@ impl Workspace {
         open.export.event(event);
         open.previews.event(event);
         open.runs.apply(event);
+        // What is cached, and where a Node last ran, changed with no new
+        // revision. The Jobs of a Run that goes on are heard of at its end.
+        let over = match event {
+            Event::RunFinished { .. } => true,
+            Event::JobUpdated { job, .. } => !job.state.is_going() && open.runs.active().is_none(),
+            _ => false,
+        };
+        if over {
+            open.compile_asked = None;
+        }
+        open.jobs.event(event);
         open.playback.event(event);
         if let Some(pts) = open.playback.timeline_position() {
             open.timeline.set_playhead(pts);
@@ -410,14 +533,19 @@ impl Workspace {
             }
             return;
         }
-        if let Command::ListJobs { project } = request.command {
-            if let Some(open) = &mut self.open
-                && open.projection.project_id() == project
-                && let Some(confirmation) = &mut open.confirmation
-            {
-                confirmation.told_spend(&result);
+        if let Some(open) = &mut self.open {
+            open.answered(&request, &result);
+        }
+        if let Command::ListJobs { project } = request.command
+            && let Some(open) = open_as(&mut self.open, project)
+            && let Some(confirmation) = &mut open.confirmation
+        {
+            confirmation.told_spend(&result);
+            // The dialog says that it couldn't be looked up. The Jobs panel
+            // has its list, which the engine's events keep right.
+            if result.is_err() && open.jobs.spend().is_some() {
+                return;
             }
-            return;
         }
         if is_playback_command(&request.command) {
             match &result {
@@ -425,6 +553,12 @@ impl Workspace {
                 Err(error) => self.refused(&request, error),
             }
             return;
+        }
+        if let Command::CancelJob { project, job } | Command::DismissJob { project, job } =
+            &request.command
+            && let Some(open) = open_as(&mut self.open, *project)
+        {
+            open.jobs.answered(*job);
         }
         match result {
             Ok(Reply::Opened {
@@ -446,13 +580,29 @@ impl Workspace {
                     timeline: TimelinePanel::default(),
                     compiled: None,
                     compile_asked: None,
+                    compiling: false,
+                    compiles: 0,
+                    choices: None,
+                    choices_asked: None,
                     previews: Previews::default(),
                     runs: Runs::default(),
                     confirmation: None,
                     run_from: None,
+                    jobs: JobsPanel::default(),
                     playback: PlaybackUi::new(),
                     export: crate::export::ExportDialog::new(),
+                    settings: ProjectSettings::new(),
                 });
+                // Once: from here on the engine's events say what changes.
+                self.client
+                    .send(Request::new(Command::ListJobs { project }));
+            }
+            Ok(Reply::Jobs { jobs, .. }) => {
+                if let Command::ListJobs { project } = request.command
+                    && let Some(open) = open_as(&mut self.open, project)
+                {
+                    open.jobs.listed(jobs);
+                }
             }
             Ok(Reply::Snapshot { snapshot }) => {
                 if let Some(open) = &mut self.open
@@ -496,13 +646,12 @@ impl Workspace {
             }
             Ok(Reply::Compiled { dag, reuse }) => {
                 if let Some(open) = open_for(&mut self.open, &request) {
-                    open.compiled = Some(Compiled::routed(dag, reuse.new_cost));
+                    open.compiled = Some(Compiled::routed(dag, reuse));
                 }
             }
             Ok(Reply::RunStarted { .. }) => {
                 if let Command::Run { project, .. } = request.command
-                    && let Some(open) = &mut self.open
-                    && open.projection.project_id() == project
+                    && let Some(open) = open_as(&mut self.open, project)
                 {
                     open.confirmation = None;
                     open.run_from = None;
@@ -597,6 +746,28 @@ impl Workspace {
             if matches!(error, Error::RunNotRunning { .. }) {
                 return;
             }
+        } else if let Command::ListNodeEndpoints { .. } = request.command
+            && matches!(
+                error,
+                Error::ShotNotFound { .. } | Error::NodeNotFound { .. }
+            )
+        {
+            // The Node was deleted before the question arrived, which the
+            // user never asked and needs no telling of.
+            return;
+        } else if let Command::ListJobs { project } = request.command {
+            // An answer about a project that was closed meanwhile is about
+            // nothing the window shows.
+            let Some(open) = open_as(&mut self.open, project) else {
+                return;
+            };
+            open.jobs.list_refused();
+        } else if let Command::CancelJob { .. } = request.command {
+            // Nor does a Job that ended before the cancel arrived: its row
+            // says how.
+            if matches!(error, Error::JobIsOver { .. }) {
+                return;
+            }
         } else if let Command::StartPlayback {
             project, source, ..
         } = &request.command
@@ -660,6 +831,9 @@ impl Workspace {
                 "{what} was not started and nothing was spent: {error}. \
                  Only a higher budget allows it: set it in File > Project Settings…"
             ),
+            Error::JobInUse { .. } => {
+                format!("{what} was refused: a Run in progress needs it. Cancel that Run instead.")
+            }
             error => format!("{what} failed: {error}."),
         }
     }
@@ -685,6 +859,11 @@ impl Workspace {
             }
             Intent::OpenRecent(path) => self.open_bundle(path),
             Intent::CloseProject => self.close_project(),
+            Intent::OpenProjectSettings => {
+                if let Some(open) = &mut self.open {
+                    open.settings.summon();
+                }
+            }
             Intent::OpenSettings => {
                 (self.settings).summon(&mut |command| self.client.send_aside(Request::new(command)))
             }
@@ -707,7 +886,21 @@ impl Workspace {
                     .into_iter()
                     .map(|edit| move |project| edit.command(project, shot)),
             ),
+            Intent::RoutingPolicy(policies) => self.edits(
+                policies
+                    .into_iter()
+                    .map(|policy| move |project| Command::SetRoutingPolicy { project, policy }),
+            ),
             Intent::Run(shot, action) => self.run(ctx, shot, action),
+            Intent::Job(ask) => self.job(ask),
+            Intent::ListJobs => {
+                if let Some(open) = &mut self.open {
+                    open.jobs.listing();
+                    let project = open.projection.project_id();
+                    self.client
+                        .send(Request::new(Command::ListJobs { project }));
+                }
+            }
             Intent::Timeline(edits) => self.edits(
                 edits
                     .into_iter()
@@ -821,6 +1014,17 @@ impl Workspace {
             }
         }
         ctx.request_repaint();
+    }
+
+    /// Asks for what the Jobs panel wants done with a Job. It changes nothing
+    /// of the project, so it expects no revision.
+    fn job(&mut self, ask: jobs::Ask) {
+        let Some(open) = &mut self.open else { return };
+        if open.jobs.asking(ask) {
+            self.notice = None;
+            let command = ask.command(open.projection.project_id());
+            self.client.send(Request::new(command));
+        }
     }
 
     /// Restarts the Timeline playing from its playhead when the user focuses
@@ -993,6 +1197,13 @@ impl Workspace {
                 });
                 ui.separator();
                 if ui
+                    .add_enabled(is_open, egui::Button::new("Project Settings…"))
+                    .clicked()
+                {
+                    intents.push(Intent::OpenProjectSettings);
+                    ui.close();
+                }
+                if ui
                     .add_enabled(is_open, egui::Button::new("Close Project"))
                     .clicked()
                 {
@@ -1039,15 +1250,16 @@ impl Workspace {
         });
     }
 
-    /// The settings from the keyboard; and undo, redo and delete, unless a
-    /// text box is taking keys.
+    /// The settings from the keyboard; undo and redo, unless a text box is
+    /// taking keys; and delete and playback, unless any widget is.
     fn shortcuts(&self, ctx: &egui::Context, intents: &mut Vec<Intent>) {
         if ctx.input_mut(|input| input.consume_shortcut(&SETTINGS)) {
             intents.push(Intent::OpenSettings);
         }
-        if ctx.egui_wants_keyboard_input() {
+        if ctx.text_edit_focused() {
             return;
         }
+        let taken = ctx.egui_wants_keyboard_input();
         let playback = self
             .open
             .as_ref()
@@ -1057,6 +1269,9 @@ impl Workspace {
                 intents.push(Intent::Redo);
             } else if input.consume_shortcut(&UNDO) {
                 intents.push(Intent::Undo);
+            }
+            if taken {
+                return;
             }
             // Deleting Nodes is the Node Graph's own, over its canvas.
             if let Selection::Clip(clip) = self.selection
@@ -1098,7 +1313,7 @@ impl Workspace {
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.colored_label(ui.visuals().warn_fg_color, notice);
+                        ui.colored_label(legible::warning(ui.visuals()), notice);
                         if ui.button("Dismiss").clicked() {
                             self.notice = None;
                         }
@@ -1149,7 +1364,6 @@ impl eframe::App for Workspace {
                 selection: self.selection,
                 recent: &self.recent,
                 node_types: &self.node_types,
-                endpoints: &self.endpoints,
                 viewport: &mut self.viewport,
                 settled,
                 intents: &mut intents,
@@ -1173,6 +1387,17 @@ impl eframe::App for Workspace {
             self.client.send(Request::new(command));
         }
 
+        if let Some(open) = &mut self.open
+            && let Some(project) = open.projection.project()
+        {
+            let outcome = open
+                .settings
+                .show(&ctx, project, &self.endpoints, open.jobs.spend());
+            if !outcome.policies.is_empty() {
+                intents.push(Intent::RoutingPolicy(outcome.policies));
+            }
+            intents.extend(outcome.refused.map(Intent::Refused));
+        }
         (self.settings).show(&ctx, &mut |command| {
             self.client.send_aside(Request::new(command))
         });
@@ -1243,8 +1468,19 @@ fn open_for<'a>(open: &'a mut Option<Open>, request: &Request) -> Option<&'a mut
     let Command::Compile { project, .. } = request.command else {
         return None;
     };
+    open_as(open, project)
+}
+
+/// The open project, if it is still `project`.
+fn open_as(open: &mut Option<Open>, project: ProjectId) -> Option<&mut Open> {
     open.as_mut()
         .filter(|open| open.projection.project_id() == project)
+}
+
+/// This machine's clock.
+fn now() -> Timestamp {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    Timestamp(since.map_or(0, |since| since.as_millis() as u64))
 }
 
 /// Whether `request` was a snapshot of `project`.
@@ -1280,11 +1516,13 @@ fn action_name(command: &Command) -> &'static str {
         Command::SetNodeEditor { .. } => "Saving the Node layout",
         Command::ListNodeTypes => "Listing the Node types",
         Command::ListEndpoints { .. } => "Listing the Endpoints",
+        Command::ListNodeEndpoints { .. } => "Listing what the Node can be pinned to",
         Command::Compile { .. } => "Compiling the Node Graph",
         Command::Run { .. } => "Running the Shot",
         Command::CancelRun { .. } => "Cancelling the Run",
         Command::CancelJob { .. } => "Cancelling the Job",
         Command::DismissJob { .. } => "Dismissing the Job",
+        Command::ListJobs { .. } => "Listing the Jobs",
         Command::ImportMedia { .. } => "Importing the media",
         Command::Undo { .. } => "Undo",
         Command::Redo { .. } => "Redo",
@@ -1323,7 +1561,6 @@ struct Panels<'a> {
     selection: Selection,
     recent: &'a RecentProjects,
     node_types: &'a [NodeTypeDescriptor],
-    endpoints: &'a Endpoints,
     viewport: &'a mut Viewport,
     /// Nothing is in flight, and what is shown is as new as what is known.
     settled: bool,
@@ -1381,13 +1618,17 @@ impl Behavior<Panel> for Panels<'_> {
             }
             (Panel::Inspector, Some(open)) => {
                 if let Some(project) = open.projection.project() {
-                    let outcome = open.inspector.show(
-                        ui,
-                        project,
-                        self.selection,
-                        self.node_types,
-                        self.endpoints,
-                    );
+                    let shot = self.selection.shot();
+                    let compiled = open.compiled.as_ref();
+                    let shown = inspector::Shown {
+                        types: self.node_types,
+                        compiled: compiled.and_then(|compiled| compiled.of(shot?)),
+                        choices: (open.choices.as_ref()).filter(|c| Some(c.shot) == shot),
+                    };
+                    let outcome = open.inspector.show(ui, project, self.selection, shown);
+                    if outcome.project_settings {
+                        self.intents.push(Intent::OpenProjectSettings);
+                    }
                     if let Some(shot) = self.selection.shot()
                         && !outcome.edits.is_empty()
                     {
@@ -1417,6 +1658,17 @@ impl Behavior<Panel> for Panels<'_> {
                         self.intents.push(Intent::Timeline(outcome.edits));
                     }
                     self.intents.extend(outcome.select.map(Intent::Select));
+                } else {
+                    ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
+                }
+            }
+            (Panel::Jobs, Some(open)) => {
+                if let Some(project) = open.projection.project() {
+                    let outcome = open.jobs.show(ui, project, now());
+                    self.intents.extend(outcome.ask.map(Intent::Job));
+                    self.intents.extend(outcome.select.map(Intent::Select));
+                    self.intents
+                        .extend(outcome.list.then_some(Intent::ListJobs));
                 } else {
                     ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
                 }

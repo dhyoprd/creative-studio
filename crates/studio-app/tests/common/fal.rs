@@ -1,17 +1,28 @@
 //! fal's adapter against a server on this machine that stands in for fal.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use studio_core::{Format, JobRequest, KeyReader, Provider, ProviderId, ProviderKey, SecretError};
+use studio_core::{
+    EditRate, Format, JobRequest, KeyReader, Provider, ProviderId, ProviderKey, Rational,
+    Resolution, SecretError,
+};
 use studio_ml::ProvidersConfig;
-use studio_ml::loopback::Recording;
+use studio_ml::loopback::{Asked, Body, Exchange, Recording, Reply};
 use studio_ml::weights::{Store, StoreConfig};
 
+use super::jobs::media;
 use super::secrecy::KEY;
 
 /// Its text-to-image Endpoint.
 pub const ENDPOINT: &str = "fal-ai/z-image/turbo";
-/// The prompt of `fal/still_made`.
+/// Its text-to-video Endpoint that costs the least.
+pub const VIDEO_ENDPOINT: &str = "xai/grok-imagine-video/v1.5/lite/text-to-video";
+/// Its image-to-video Endpoint.
+pub const ANIMATION_ENDPOINT: &str = "fal-ai/veo3.1/lite/image-to-video";
+/// The prompt of `fal/still_made`, `fal/video_made` and
+/// `fal/picture_animated`.
 pub const PROMPT: &str = "A lighthouse at dusk";
 /// The size of every recorded still, along both sides.
 pub const SIDE: u32 = 256;
@@ -51,14 +62,19 @@ pub fn fal_with(port: u16, key: Option<&'static str>) -> Arc<dyn Provider> {
         loopback_port: Some(port),
         ..ProvidersConfig::default()
     };
+    fal_from(&config, key)
+}
+
+/// The adapter as `config` has it, for a user who has set `key`.
+pub fn fal_from(config: &ProvidersConfig, key: Option<&'static str>) -> Arc<dyn Provider> {
     // fal's Models need no weights here, so nothing makes the folder.
     let nowhere = StoreConfig {
         dir: "no-models".into(),
         licences_file: "no-licences.json".into(),
         jobs_download: false,
     };
-    let weights = Store::new(nowhere, Vec::new(), &config);
-    studio_ml::providers(&config, Arc::new(OneKey(key)), Arc::new(weights))
+    let weights = Store::new(nowhere, Vec::new(), config);
+    studio_ml::providers(config, Arc::new(OneKey(key)), Arc::new(weights))
         .into_iter()
         .find(|provider| provider.id().0 == studio_ml::FAL)
         .expect("fal's adapter")
@@ -72,4 +88,97 @@ pub fn still(prompt: &str, seed: u64) -> JobRequest {
         resolution: None,
         seed,
     }
+}
+
+/// The picture of `fal/picture_animated`, a drawing of a lighthouse of 1280 by
+/// 720 pixels.
+pub fn picture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lighthouse.png")
+}
+
+/// A request for a second of video, as the recordings have them.
+pub fn video(prompt: &str) -> JobRequest {
+    JobRequest::TextToVideo {
+        prompt: prompt.to_owned(),
+        duration: Rational::whole(1),
+        frame_size: Format::new(853, 480).unwrap(),
+        resolution: Resolution::new(480),
+        rate: EditRate::new(24, 1).unwrap(),
+        seed: 0,
+    }
+}
+
+/// A request to animate `picture` for four seconds, as the recordings have
+/// them.
+pub fn animation(picture: &Path, prompt: &str, seed: u64) -> JobRequest {
+    JobRequest::ImageToVideo {
+        first_image: media(picture),
+        prompt: prompt.to_owned(),
+        duration: Rational::whole(4),
+        frame_size: Format::new(1280, 720).unwrap(),
+        resolution: Resolution::new(720),
+        rate: EditRate::new(24, 1).unwrap(),
+        seed,
+    }
+}
+
+/// Where the file that `recording` uploads is from then on.
+pub fn uploaded_to(recording: &Recording) -> String {
+    let answers = recording.exchanges.iter().map(|e| &e.response.body);
+    let mut url = answers.filter_map(|body| match body {
+        Some(Body::Json(json)) => json["file_url"].as_str(),
+        _ => None,
+    });
+    url.next().expect("an upload").to_owned()
+}
+
+/// Has every animation in `recording` start from what is at `url`.
+pub fn start_from(recording: &mut Recording, url: &str) {
+    for exchange in &mut recording.exchanges {
+        if let Some(Body::Json(input)) = &mut exchange.request.body
+            && let Some(image) = input.get_mut("image_url")
+        {
+            *image = url.into();
+        }
+    }
+}
+
+/// A file host that has `bytes` at `url`.
+pub fn file_at(url: &str, bytes: &[u8]) -> Exchange {
+    Exchange {
+        request: Asked {
+            method: "GET".to_owned(),
+            url: url.to_owned(),
+            key_header: None,
+            headers: BTreeMap::new(),
+            body: None,
+        },
+        response: Reply {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: Body::of(bytes),
+        },
+    }
+}
+
+/// Everything recorded about animating [`picture`], which is uploaded once
+/// and can be found there from then on.
+pub fn animations() -> Vec<Recording> {
+    let mut recordings = recordings(["fal/picture_animated", "fal/animations_more"]);
+    let url = uploaded_to(&recordings[0]);
+    start_from(&mut recordings[1], &url);
+    let picture = std::fs::read(picture()).unwrap();
+    recordings[1].exchanges.push(file_at(&url, &picture));
+    recordings
+}
+
+/// `fal/still_made`, and `fal/picture_animated` as it would have been with
+/// the still for its picture, by the still's own URL.
+pub fn still_and_animation() -> Vec<Recording> {
+    let mut recordings = recordings(["fal/still_made", "fal/picture_animated"]);
+    let still = |exchange: &&Exchange| exchange.request.url.contains("fal.media");
+    let still = recordings[0].exchanges.iter().find(still);
+    let url = still.expect("the still was fetched").request.url.clone();
+    start_from(&mut recordings[1], &url);
+    recordings
 }

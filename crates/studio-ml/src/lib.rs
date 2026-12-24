@@ -1,6 +1,7 @@
 //! Engine: Providers, Endpoints and local Models. Every Provider adapter
 //! lives here (ADR-0004); `studio-app` registers what [`providers`] returns.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -57,6 +58,11 @@ pub struct ProvidersConfig {
     /// the test Provider's feature nothing reads it, and every request goes
     /// to its own host over HTTPS.
     pub loopback_port: Option<u16>,
+    /// The per-user file in which fal's adapter remembers what fal's servers
+    /// have of the user's media, so as not to upload it again. It holds links
+    /// that open those media, and can be deleted at any time. Without one,
+    /// the adapter remembers only as long as it lives.
+    pub fal_links_file: Option<PathBuf>,
 }
 
 /// How the test Provider's Jobs behave over time.
@@ -106,7 +112,11 @@ pub fn providers(
     vec![
         #[cfg(feature = "test-provider")]
         Arc::new(test_provider::TestProvider::new(config.test_provider)),
-        Arc::new(fal::Fal::new(http::Http::new(config), keys)),
+        Arc::new(fal::Fal::new(
+            http::Http::new(config),
+            keys,
+            config.fal_links_file.clone(),
+        )),
         Arc::new(LocalProvider::new(weights)),
     ]
 }
@@ -139,11 +149,12 @@ mod tests {
         providers(&config, Arc::new(NoKeys), Arc::new(weights))
     }
 
+    /// Those of everyone but fal.
     fn text_to_video_endpoints() -> Vec<studio_core::EndpointDescriptor> {
         default_providers()
             .iter()
             .flat_map(|p| p.endpoints())
-            .filter(|e| e.offers(Capability::TextToVideo))
+            .filter(|e| e.offers(Capability::TextToVideo) && e.provider.0 != FAL)
             .collect()
     }
 

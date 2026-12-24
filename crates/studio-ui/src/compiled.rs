@@ -6,8 +6,8 @@
 use std::collections::BTreeSet;
 
 use studio_core::{
-    CompileError, DagNode, EndpointDescriptor, Estimate, ExecutionDag, NodeGraph, NodeId, ShotId,
-    Usd,
+    CompileError, DagNode, EndpointDescriptor, Estimate, ExecutionDag, NodeGraph, NodeId, Reuse,
+    ShotId, Usd,
 };
 
 /// The compile query's answer for one Shot.
@@ -19,21 +19,26 @@ pub(crate) struct Compiled {
 
 #[derive(Debug, Clone)]
 enum Outcome {
-    Routed {
-        dag: ExecutionDag,
-        /// What a Run would add to what is already paid for.
-        new_cost: Estimate,
-    },
+    Routed { dag: ExecutionDag, reuse: Reuse },
     Invalid(Vec<CompileError>),
 }
 
+/// What a Run would add for a Node's Job to what is already paid for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum NewCost {
+    /// Nothing: its result is cached.
+    Cached,
+    /// Nothing: a Run under way is making its result.
+    InFlight,
+    Costs(Estimate),
+}
+
 impl Compiled {
-    /// A Node Graph that compiled to `dag`, a Run of which would add
-    /// `new_cost` to what is already paid for.
-    pub(crate) fn routed(dag: ExecutionDag, new_cost: Estimate) -> Compiled {
+    /// A Node Graph that compiled to `dag`, of which `reuse` is made already.
+    pub(crate) fn routed(dag: ExecutionDag, reuse: Reuse) -> Compiled {
         Compiled {
             shot: dag.shot,
-            outcome: Outcome::Routed { dag, new_cost },
+            outcome: Outcome::Routed { dag, reuse },
         }
     }
 
@@ -55,12 +60,23 @@ impl Compiled {
         self.node(node)?.endpoint.as_ref()
     }
 
-    /// What the Job of `node` would cost, if it has one.
-    pub(crate) fn cost_of(&self, node: NodeId) -> Option<Estimate> {
-        self.node(node)?.cost
+    /// What a Run would add for the Job of `node`, if it has one.
+    pub(crate) fn new_cost_of(&self, node: NodeId) -> Option<NewCost> {
+        let cost = self.node(node)?.cost?;
+        let Outcome::Routed { reuse, .. } = &self.outcome else {
+            return None;
+        };
+        Some(if reuse.cached.contains(&node) {
+            NewCost::Cached
+        } else if reuse.in_flight.contains(&node) {
+            NewCost::InFlight
+        } else {
+            NewCost::Costs(cost)
+        })
     }
 
-    fn node(&self, node: NodeId) -> Option<&DagNode> {
+    /// What `node` compiled to, if the graph compiles.
+    pub(crate) fn node(&self, node: NodeId) -> Option<&DagNode> {
         match &self.outcome {
             Outcome::Routed { dag, .. } => dag.nodes.iter().find(|n| n.id == node),
             Outcome::Invalid(_) => None,
@@ -76,11 +92,11 @@ impl Compiled {
         }
     }
 
-    /// What a Run of the whole graph would add to what is already paid for,
-    /// as of when it was compiled.
+    /// What a Run of the whole graph would add to what is already paid for.
+    /// Unknown while the graph doesn't compile.
     pub(crate) fn new_cost(&self) -> Option<Estimate> {
         match &self.outcome {
-            Outcome::Routed { new_cost, .. } => Some(*new_cost),
+            Outcome::Routed { reuse, .. } => Some(reuse.new_cost),
             Outcome::Invalid(_) => None,
         }
     }
@@ -134,11 +150,54 @@ pub(crate) fn estimated(cost: Estimate) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use studio_core::{Node, NodeEditor, NodeTypeId};
+    use studio_core::{
+        BlobHash, CacheKey, Capability, CompileWarning, Node, NodeEditor, NodeTypeId, NodeVersion,
+        Revision,
+    };
 
-    fn graph_of(nodes: &[u64]) -> NodeGraph {
+    /// Shot 1, whose Node 1 goes to `test/one` for $0.10 with `warnings`, and
+    /// is cached or not.
+    pub(crate) fn one_node(warnings: Vec<CompileWarning>, cached: bool) -> Compiled {
+        let node = NodeId(1);
+        let video = &[Capability::TextToVideo];
+        let cost = Estimate::exactly(Usd::from_cents(10));
+        let routed = DagNode {
+            id: node,
+            node_type: NodeTypeId::new("text_to_video"),
+            version: NodeVersion::Native(1),
+            params: Default::default(),
+            assets: Default::default(),
+            seed: 0,
+            endpoint: Some(EndpointDescriptor::new(
+                "test/one", "test", "film", "1", video,
+            )),
+            cost: Some(cost),
+            takes_user_media: false,
+            makes_user_media: false,
+            warnings,
+            rejected: Vec::new(),
+            inputs: Vec::new(),
+            output: true,
+            key: CacheKey(BlobHash::of(b"one")),
+        };
+        let dag = ExecutionDag {
+            shot: ShotId(1),
+            revision: Revision(1),
+            nodes: vec![routed],
+            cost,
+            est_cost_usd: 0.1,
+        };
+        let reuse = Reuse {
+            cached: cached.then_some(node).into_iter().collect(),
+            in_flight: Vec::new(),
+            new_cost: cost,
+        };
+        Compiled::routed(dag, reuse)
+    }
+
+    pub(crate) fn graph_of(nodes: &[u64]) -> NodeGraph {
         let mut graph = NodeGraph::default();
         graph.nodes = nodes
             .iter()

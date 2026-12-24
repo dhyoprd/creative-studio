@@ -4,6 +4,7 @@ use egui::{Button, Response, Ui};
 use studio_core::Error;
 
 use crate::client::Ticket;
+use crate::words::ended;
 
 /// A request on its way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,17 +31,4 @@ pub(super) fn waiting(ui: &mut Ui, what: &str) {
 /// What didn't happen, and the engine's reason.
 pub(super) fn told(what: &str, error: &Error) -> String {
     format!("{what}: {}", ended(&error.to_string()))
-}
-
-/// `text` with a full stop, if it has none.
-pub(super) fn ended(text: &str) -> String {
-    let stop = if text.ends_with('.') { "" } else { "." };
-    format!("{text}{stop}")
-}
-
-/// `text` with a capital and a full stop.
-pub(super) fn sentence(text: &str) -> String {
-    let mut rest = text.chars();
-    let first = rest.next().into_iter().flat_map(char::to_uppercase);
-    ended(&first.chain(rest).collect::<String>())
 }

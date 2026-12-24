@@ -1,12 +1,19 @@
 //! The fixture weights, and what else on this machine may do to them.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
-use studio_core::{CancelSignal, EndpointId, WeightManifest};
+use studio_core::api::{Command, Reply};
+use studio_core::{
+    CancelSignal, EndpointId, NodeTypeId, ParamValue, PortRef, ProjectId, ShotId, WeightManifest,
+};
 use studio_ml::ProvidersConfig;
 use studio_ml::loopback::Loopback;
-use studio_ml::weights::fixtures::{self, OPEN};
+use studio_ml::weights::fixtures::{self, DEPTH, OPEN};
 use studio_ml::weights::{Lease, Store, StoreConfig, catalog};
+
+use super::TestRoot;
+use super::local::depth_fixture;
 
 pub fn id(endpoint: &str) -> EndpointId {
     EndpointId(endpoint.to_owned())
@@ -62,4 +69,50 @@ pub fn damage(path: &Path) {
         std::fs::set_permissions(path, permissions).unwrap();
     }
     std::fs::rename(copy, path).unwrap();
+}
+
+/// A Shot with a depth map of an image, made by the Model of the fixture
+/// weights.
+pub fn depth_shot(root: &TestRoot) -> ((ProjectId, ShotId), PathBuf) {
+    let (project, bundle, _) = root.create("Pilot", "");
+    let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+    let asset = root.import(project, depth_fixture("image.png"));
+    let add = |node_type: &str, params: BTreeMap<String, ParamValue>| {
+        let added = root.send(Command::AddNode {
+            project,
+            shot,
+            node_type: NodeTypeId::new(node_type),
+            params,
+        });
+        match added {
+            Ok(Reply::NodeAdded { node, .. }) => node,
+            other => panic!("expected NodeAdded, got {other:?}"),
+        }
+    };
+    let asset = [("asset".to_owned(), ParamValue::Asset(asset))];
+    let image = add("asset_source", asset.into());
+    let depth = add("depth_map", BTreeMap::new());
+    for command in [
+        Command::Connect {
+            project,
+            shot,
+            from: PortRef::new(image, "media"),
+            to: PortRef::new(depth, "image"),
+        },
+        Command::SetOutputNode {
+            project,
+            shot,
+            node: depth,
+            output: true,
+        },
+        Command::PinEndpoint {
+            project,
+            shot,
+            node: depth,
+            endpoint: Some(id(DEPTH)),
+        },
+    ] {
+        root.send(command).unwrap();
+    }
+    ((project, shot), bundle)
 }

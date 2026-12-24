@@ -23,6 +23,7 @@ mod graph;
 mod in_flight;
 mod job_cancel;
 mod job_layer;
+mod job_slots;
 mod job_watch;
 mod jobs;
 mod ledger;
@@ -81,6 +82,7 @@ pub use graph::{
     Connection, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodePin, ParamKind,
     ParamValue, PortRef,
 };
+pub use job_slots::JobLimit;
 pub use jobs::{
     CancelOutcome, CancelSignal, FailureKind, JobFailure, JobHandle, JobId, JobInput, JobOutput,
     JobPhase, JobRequest, JobStatus, JobWorkspace, PhaseSink,
@@ -109,8 +111,8 @@ pub use providers::{
 };
 pub use reuse::Reuse;
 pub use routing::{
-    Circumstances, KeyGap, NoDownload, Reach, Rejection, RejectionReason, RoutingPolicy,
-    RoutingPreset,
+    Circumstances, EndpointChoice, KeyGap, ModelChoice, NoDownload, Reach, Rejection,
+    RejectionReason, RoutingPolicy, RoutingPreset,
 };
 pub use run::{NodeHarness, RunId, Workers};
 pub use secrets::{

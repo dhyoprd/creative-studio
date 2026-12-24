@@ -4,7 +4,8 @@
 use egui::{RichText, Role, Ui, WidgetInfo};
 use studio_core::{Clip, ClipId, ClipSource, Project, Rational, Shot, TakeId};
 
-use super::{Entry, InspectorPanel, Outcome};
+use super::{InspectorPanel, Outcome};
+use crate::drafts::Entry;
 use crate::{timecode, timeline};
 
 impl InspectorPanel {
@@ -57,7 +58,7 @@ impl InspectorPanel {
         let id = ui.make_persistent_id(("clip", clip, name));
         let shown = timecode::format(current, project.edit_rate);
         let label = format!("Clip {}", name.to_lowercase());
-        let typed = self.text_box(ui, id, &label, &shown, Entry::Value)?;
+        let typed = self.drafts.text_box(ui, id, &label, &shown, Entry::Value)?;
         let parsed = timecode::parse(&typed, project.edit_rate);
         if parsed.is_none() {
             out.refused = Some(format!(

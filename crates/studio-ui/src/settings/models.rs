@@ -23,10 +23,11 @@ use studio_core::{
 };
 
 use super::Send;
-use super::parts::{Asked, ended, named, told, waiting};
+use super::parts::{Asked, named, told, waiting};
 use crate::client::Ticket;
 use crate::legible::{self, aside};
 use crate::weights::{allowed, files, hosts, licences, link, terms};
+use crate::words::ended;
 
 /// How old the list may get while the page is on screen.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -492,12 +493,9 @@ impl Row {
     /// What went wrong with it, and what the user can do about that.
     fn failures(&self, ui: &mut Ui) {
         let warn = legible::warning(ui.visuals());
+        let error = legible::error(ui.visuals());
         if let Some(failure) = &self.status.last_failure {
-            let color = if is_unsound(failure) {
-                legible::error(ui.visuals())
-            } else {
-                warn
-            };
+            let color = if is_unsound(failure) { error } else { warn };
             let failure = format!(
                 "Failed: {} {}",
                 ended(&failure.to_string()),

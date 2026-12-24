@@ -21,6 +21,7 @@ use crate::fallback::{Asks, Host, Standby};
 use crate::frame_subscriptions::FrameSubscriptions;
 use crate::frames::{FrameOptions, FrameSubscription};
 use crate::graph::{Connection, NodeId};
+use crate::job_slots::JobSlots;
 use crate::ledger::{JobChange, JobRecordId};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
 use crate::models::Models;
@@ -59,6 +60,8 @@ struct Inner {
     next_project: AtomicU64,
     /// What the user agreed to for good.
     consents: Consents,
+    /// How many Jobs run at each Provider at once.
+    slots: Arc<JobSlots>,
     /// The Run machinery, made by the first Run.
     runner: Mutex<Option<Arc<Runner>>>,
     /// The Exports that can be cancelled, even once their project is closed.
@@ -110,10 +113,15 @@ impl Engine {
         let frames = FrameSubscriptions::new(services.frame_streams.clone());
         let playbacks = Playbacks::new(events.clone(), frames.clone());
         let engine_events = EventBus::default();
+        let slots = Arc::new(JobSlots::new(
+            services.job_limits_file.clone(),
+            services.providers.providers(),
+        ));
         let provider_keys = ProviderKeys::new(
             services.providers.clone(),
             services.secrets.clone(),
             services.key_checker.clone(),
+            slots.clone(),
             engine_events.clone(),
         );
         let models = Models::new(services.weights.clone(), engine_events.clone());
@@ -126,6 +134,7 @@ impl Engine {
                 session: Mutex::new(()),
                 projects: Mutex::new(BTreeMap::new()),
                 next_project: AtomicU64::new(1),
+                slots,
                 runner: Mutex::new(None),
                 exports: Arc::default(),
                 playbacks,
@@ -421,6 +430,20 @@ impl Engine {
                     rejected: None,
                 })
             }
+            Command::ListNodeEndpoints {
+                project,
+                shot,
+                node,
+            } => {
+                let op = ProjectOp::ListNodeEndpoints {
+                    shot,
+                    node,
+                    node_types: self.inner.services.node_types.clone(),
+                    providers: self.inner.services.providers.clone(),
+                    circumstances: self.inner.circumstances(),
+                };
+                self.to_writer(project, expect, op)
+            }
             Command::ImportMedia { project, path } => {
                 self.to_writer(project, expect, ProjectOp::ImportMedia(path))
             }
@@ -588,6 +611,11 @@ impl Engine {
                     message: format!("cannot start the check: {error}"),
                 })?;
                 let status = self.inner.provider_keys.check(&provider, runner.jobs())?;
+                Ok(Reply::ProviderUpdated { status })
+            }
+            Command::SetProviderJobLimit { provider, max } => {
+                expects_no_revision(expect, "set_provider_job_limit")?;
+                let status = self.inner.provider_keys.limit_jobs(&provider, max)?;
                 Ok(Reply::ProviderUpdated { status })
             }
             Command::ListModels => {
@@ -987,7 +1015,11 @@ impl Inner {
         if let Some(runner) = &*runner {
             return Ok(runner.clone());
         }
-        let made = Arc::new(Runner::new(&self.services, self.models.news())?);
+        let made = Arc::new(Runner::new(
+            &self.services,
+            self.slots.clone(),
+            self.models.news(),
+        )?);
         *runner = Some(made.clone());
         Ok(made)
     }

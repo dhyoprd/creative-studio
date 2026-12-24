@@ -5,7 +5,6 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -14,15 +13,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use common::TestRoot;
-use common::local::depth_fixture;
 use common::ui::UiHarness;
-use common::weights::{damage, host, id, lease, manifest, store_in};
-use eframe::egui::{self, Key, Modifiers, OutputCommand, Role};
+use common::weights::{damage, depth_shot, host, id, lease, manifest, store_in};
+use eframe::egui::{self, Key, OutputCommand, Role};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::{Command, Reply};
 use studio_core::{
-    Error, ModelState, ModelStatus, NodeTypeId, ParamValue, PortRef, ProjectId, RunAcceptance,
-    RunId, RunNeed, ShotId, WeightFailure, WeightStore,
+    Error, ModelState, ModelStatus, ProjectId, RunAcceptance, RunId, RunNeed, ShotId,
+    WeightFailure, WeightStore,
 };
 use studio_ml::loopback::{Fault, Loopback};
 use studio_ml::weights::Disk;
@@ -459,53 +457,6 @@ fn the_keyboard_alone_downloads_cancels_and_deletes_a_model() {
 
 // ---- the page beside a Run ----
 
-/// A Shot with a depth map of an image, made by the Model of the fixture
-/// weights.
-fn depth_shot(ui: &UiHarness) -> (ProjectId, ShotId) {
-    let root = &ui.root;
-    let (project, ..) = root.create("Pilot", "");
-    let shot = root.create_shot(project, None, "Lighthouse").unwrap();
-    let asset = root.import(project, depth_fixture("image.png"));
-    let add = |node_type: &str, params: BTreeMap<String, ParamValue>| {
-        let added = root.send(Command::AddNode {
-            project,
-            shot,
-            node_type: NodeTypeId::new(node_type),
-            params,
-        });
-        match added {
-            Ok(Reply::NodeAdded { node, .. }) => node,
-            other => panic!("expected NodeAdded, got {other:?}"),
-        }
-    };
-    let asset = [("asset".to_owned(), ParamValue::Asset(asset))];
-    let image = add("asset_source", asset.into());
-    let depth = add("depth_map", BTreeMap::new());
-    for command in [
-        Command::Connect {
-            project,
-            shot,
-            from: PortRef::new(image, "media"),
-            to: PortRef::new(depth, "image"),
-        },
-        Command::SetOutputNode {
-            project,
-            shot,
-            node: depth,
-            output: true,
-        },
-        Command::PinEndpoint {
-            project,
-            shot,
-            node: depth,
-            endpoint: Some(id(DEPTH)),
-        },
-    ] {
-        root.send(command).unwrap();
-    }
-    (project, shot)
-}
-
 /// Runs `shot` with `items` agreed to.
 fn run(
     ui: &UiHarness,
@@ -543,7 +494,7 @@ fn a_runs_own_download_is_shown_and_deleting_it_makes_the_next_run_ask() {
     let host = host();
     host.script("", [Fault::Pause(10_000, LONG)]);
     let mut ui = models(&host);
-    let shot = depth_shot(&ui);
+    let (shot, _) = depth_shot(&ui.root);
     let needs = asks_to_download(run(&ui, shot, vec![]));
 
     let begun = run(&ui, shot, needs).unwrap();
@@ -614,22 +565,6 @@ fn the_keyboard_brings_what_it_reaches_into_sight() {
         ui.click(page);
         ui.wait_until("the page", |ui| ui.has(&last));
         assert!(ui.rect(&last).bottom() > 200.0, "{page} fits");
-        for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
-            let mut reached = Vec::new();
-            for _ in 0..40 {
-                ui.harness.key_press_modifiers(modifiers, Key::Tab);
-                ui.settle();
-                // It moves there.
-                ui.harness.run_steps(8);
-                // The bars between the panels have no names.
-                let Some((name, at)) = ui.focused() else {
-                    continue;
-                };
-                let screen = ui.harness.ctx.content_rect();
-                assert!(screen.contains_rect(at), "{modifiers:?}: {name} at {at:?}");
-                reached.push(name);
-            }
-            assert!(reached.contains(&last), "{modifiers:?}: {reached:?}");
-        }
+        ui.assert_keyboard_stays_in_sight(40, &last);
     }
 }

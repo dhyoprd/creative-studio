@@ -185,6 +185,13 @@ impl Provider for LocalProvider {
         false
     }
 
+    /// The engine is to hold none back: a Job that downloads its weights
+    /// would keep one waiting whose weights are here. They take turns once
+    /// they have them.
+    fn jobs_at_once(&self) -> Option<u32> {
+        None
+    }
+
     fn submit<'a>(
         &'a self,
         endpoint: &'a EndpointDescriptor,
