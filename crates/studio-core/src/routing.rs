@@ -517,7 +517,7 @@ impl<'a> Router<'a> {
             .partition(|candidate| candidate.endpoint.model == *model);
         let ranked = [own, others]
             .into_iter()
-            .flat_map(|candidates| ranked(self.policy.preset, candidates));
+            .flat_map(|candidates| self.ranked(candidates));
         StandIns {
             ranked: ranked.map(|c| (c.endpoint, c.quote)).collect(),
             rejected,
@@ -603,7 +603,40 @@ impl<'a> Router<'a> {
     }
 
     fn best<'c>(&self, candidates: Vec<Candidate<'c>>) -> Option<Candidate<'c>> {
-        ranked(self.policy.preset, candidates).into_iter().next()
+        self.ranked(candidates).into_iter().next()
+    }
+
+    /// The candidates, best first, as [`ranked`] has them, but for the builds
+    /// of one Model for this machine (ADR-0023): of those the largest comes
+    /// first, in the place of the best of them, whatever they score. A smaller
+    /// one makes less of the same Model, and is there for where a larger one
+    /// doesn't fit or runs out of memory.
+    fn ranked<'c>(&self, candidates: Vec<Candidate<'c>>) -> Vec<Candidate<'c>> {
+        let mut ranked = ranked(self.policy.preset, candidates);
+        // What a rule of the policy or the shape says counts for more.
+        let builds = |a: &Candidate<'_>, b: &Candidate<'_>| {
+            a.endpoint.local
+                && b.endpoint.local
+                && a.endpoint.model == b.endpoint.model
+                && a.overridden.len() == b.overridden.len()
+                && a.makes_a_wider_shape() == b.makes_a_wider_shape()
+        };
+        for first in 0..ranked.len() {
+            let size = |at: &usize| (self.build_size(ranked[*at].endpoint), Reverse(*at));
+            let of_one = (first..ranked.len()).filter(|&at| builds(&ranked[first], &ranked[at]));
+            if let Some(largest) = of_one.max_by_key(size) {
+                ranked.swap(first, largest);
+            }
+        }
+        ranked
+    }
+
+    /// How large a build of a Model for this machine is: the bytes of its
+    /// weights.
+    fn build_size(&self, endpoint: &EndpointDescriptor) -> u64 {
+        let mut weights = self.circumstances.weights.iter();
+        let of_it = weights.find(|weights| weights.endpoint == endpoint.id);
+        of_it.map_or(0, |weights| weights.size)
     }
 
     /// The Endpoints that offer `capability`: those that can take it, and

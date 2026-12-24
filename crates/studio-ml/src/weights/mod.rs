@@ -56,13 +56,13 @@ use pulse::{Pulse, TICK};
 
 /// The manifest of every local Endpoint this build offers. Those of the
 /// fixtures are among them only with the `test-provider` feature, and
-/// [`fixtures::Z_IMAGE`] not even then: it makes pictures for nothing, so
-/// routing would prefer it in tests that aren't about it.
+/// [`fixtures::Z_IMAGES`] not even then: they make pictures for nothing, so
+/// routing would prefer them in tests that aren't about them.
 pub fn catalog() -> Vec<WeightManifest> {
     #[cfg(feature = "test-provider")]
     {
         let mut fixtures = fixtures::manifests();
-        fixtures.retain(|manifest| manifest.endpoint.0 != fixtures::Z_IMAGE);
+        fixtures.retain(|manifest| !fixtures::Z_IMAGES.contains(&&*manifest.endpoint.0));
         [local::manifests(), fixtures].concat()
     }
     #[cfg(not(feature = "test-provider"))]

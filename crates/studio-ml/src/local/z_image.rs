@@ -3,9 +3,11 @@
 //! steps, and a decoder that makes pixels of it. It reads the tensors of the
 //! publisher's files by their own names.
 //!
-//! It is put together from the blocks of `candle-transformers`, and does two
-//! things otherwise than the whole Model there, to end up where the
-//! publisher's code does (`reference/z_image.py`):
+//! It is put together from the blocks of `candle-transformers`, or from those
+//! in `quantized.rs` if its weights are quantized. The decoder is our own, as
+//! candle's takes far more memory. It does two things otherwise than the whole
+//! Model of candle's, to end up where the publisher's code does
+//! (`reference/z_image.py`):
 //!
 //! - The publisher fills the prompt and the picture up to multiples of 32
 //!   tokens with a learnt filler that the rest looks at. candle hides the
@@ -21,12 +23,14 @@ use candle_transformers::models::z_image::transformer::{
     ADALN_EMBED_DIM, Config, FinalLayer, RopeEmbedder, SEQ_MULTI_OF, TimestepEmbedder,
     ZImageTransformerBlock, create_coordinate_grid, patchify, unpatchify,
 };
-use candle_transformers::models::z_image::vae::{Decoder, VaeConfig};
+use candle_transformers::models::z_image::vae::VaeConfig;
 use rand_chacha::ChaCha20Rng;
 use rand_chacha::rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
 
-use super::Stopped;
+use super::decoder::Decoder;
+use super::gguf::Gguf;
+use super::{Stopped, quantized};
 
 /// How many pixels a side one number of a latent picture stands for.
 pub(crate) const LATENT: usize = 8;
@@ -79,32 +83,86 @@ pub(crate) fn read(tokens: &[u32]) -> &[u32] {
     &tokens[..tokens.len().min(LONGEST_PROMPT)]
 }
 
+/// What a part of the network is loaded from.
+pub(crate) enum Weights {
+    /// The publisher's files, as numbers of the type that is computed in.
+    Plain(VarBuilder<'static>),
+    /// A GGUF file. Whatever is quantized in it, it is computed in 32 bits.
+    Quantized(Gguf),
+}
+
+impl Weights {
+    /// All of them as plain numbers.
+    fn plain(&self) -> VarBuilder<'static> {
+        match self {
+            Weights::Plain(weights) => weights.clone(),
+            Weights::Quantized(weights) => weights.plain(),
+        }
+    }
+}
+
 /// The language Model.
-pub(crate) struct TextEncoder(ZImageTextEncoder);
+pub(crate) enum TextEncoder {
+    Plain(ZImageTextEncoder),
+    Quantized(quantized::TextEncoder),
+}
 
 impl TextEncoder {
-    pub fn new(shape: &Shape, weights: &VarBuilder<'_>) -> candle_core::Result<TextEncoder> {
-        ZImageTextEncoder::new(&shape.text, weights.clone()).map(TextEncoder)
+    pub fn new(shape: &Shape, weights: &Weights) -> candle_core::Result<TextEncoder> {
+        Ok(match weights {
+            Weights::Plain(weights) => {
+                TextEncoder::Plain(ZImageTextEncoder::new(&shape.text, weights.clone())?)
+            }
+            Weights::Quantized(weights) => {
+                TextEncoder::Quantized(quantized::TextEncoder::new(&shape.text, weights)?)
+            }
+        })
     }
 
     /// What it makes of `tokens`: 1 × tokens × features.
     pub fn states(&self, tokens: &[u32], device: &Device) -> candle_core::Result<Tensor> {
-        self.0.forward(&Tensor::new(tokens, device)?.unsqueeze(0)?)
+        let tokens = Tensor::new(tokens, device)?.unsqueeze(0)?;
+        match self {
+            TextEncoder::Plain(encoder) => encoder.forward(&tokens),
+            TextEncoder::Quantized(encoder) => encoder.forward(&tokens),
+        }
+    }
+}
+
+/// One of the transformer's blocks.
+enum Block {
+    Plain(ZImageTransformerBlock),
+    Quantized(quantized::Block),
+}
+
+impl Block {
+    fn forward(
+        &self,
+        tokens: &Tensor,
+        (cos, sin): (&Tensor, &Tensor),
+        time: Option<&Tensor>,
+    ) -> candle_core::Result<Tensor> {
+        match self {
+            Block::Plain(block) => block.forward(tokens, None, cos, sin, time),
+            Block::Quantized(block) => block.forward(tokens, cos, sin, time),
+        }
     }
 }
 
 /// The transformer.
 pub(crate) struct Transformer {
     config: Config,
+    /// What it computes in.
+    dtype: DType,
     time: TimestepEmbedder,
     caption_norm: RmsNorm,
     caption: Linear,
     patches: Linear,
     caption_filler: Tensor,
     picture_filler: Tensor,
-    caption_blocks: Vec<ZImageTransformerBlock>,
-    picture_blocks: Vec<ZImageTransformerBlock>,
-    blocks: Vec<ZImageTransformerBlock>,
+    caption_blocks: Vec<Block>,
+    picture_blocks: Vec<Block>,
+    blocks: Vec<Block>,
     last: FinalLayer,
     positions: RopeEmbedder,
 }
@@ -116,30 +174,47 @@ pub(crate) struct Caption {
 }
 
 impl Transformer {
-    pub fn new(shape: &Shape, weights: &VarBuilder<'_>) -> candle_core::Result<Transformer> {
+    pub fn new(shape: &Shape, weights: &Weights) -> candle_core::Result<Transformer> {
         let config = shape.transformer.clone();
         let (dim, numbers) = (config.dim, patch_numbers(&config));
         let blocks = |name: &str, count: usize, timed: bool| {
             let blocks = (0..count).map(|i| {
-                let weights = weights.pp(name).pp(i);
-                ZImageTransformerBlock::new(&config, timed, weights)
+                Ok(match weights {
+                    Weights::Plain(weights) => {
+                        let weights = weights.pp(name).pp(i);
+                        Block::Plain(ZImageTransformerBlock::new(&config, timed, weights)?)
+                    }
+                    Weights::Quantized(weights) => {
+                        let weights = weights.pp(name).pp(i);
+                        Block::Quantized(quantized::Block::new(&config, timed, &weights)?)
+                    }
+                })
             });
             blocks.collect::<candle_core::Result<Vec<_>>>()
         };
+        // All but the blocks is small, and the same whatever they are.
+        let is_plain = matches!(weights, Weights::Plain(_));
+        let weights = weights.plain();
         let caption = weights.pp("cap_embedder");
-        // The one size of patches the Model has: 2 × 2, of one Frame.
-        let of_patches = |name: &str| weights.pp(name).pp("2-1");
+        // The publisher names the one size of patches the Model has, 2 × 2 of
+        // one Frame. GGUF files don't.
+        let of_patches = |name: &str| match is_plain {
+            true => weights.pp(format!("all_{name}")).pp("2-1"),
+            false => weights.pp(name),
+        };
+        // Nor do they say that there is one filler of each.
+        let filler = |name| weights.get_unchecked(name)?.reshape((1, dim));
         Ok(Transformer {
             time: TimestepEmbedder::new(dim.min(ADALN_EMBED_DIM), 1024, weights.pp("t_embedder"))?,
             caption_norm: rms_norm(config.cap_feat_dim, config.norm_eps, caption.pp(0))?,
             caption: linear(config.cap_feat_dim, dim, caption.pp(1))?,
-            patches: linear(numbers, dim, of_patches("all_x_embedder"))?,
-            caption_filler: weights.get((1, dim), "cap_pad_token")?,
-            picture_filler: weights.get((1, dim), "x_pad_token")?,
+            patches: linear(numbers, dim, of_patches("x_embedder"))?,
+            caption_filler: filler("cap_pad_token")?,
+            picture_filler: filler("x_pad_token")?,
             caption_blocks: blocks("context_refiner", config.n_refiner_layers, false)?,
             picture_blocks: blocks("noise_refiner", config.n_refiner_layers, true)?,
             blocks: blocks("layers", config.n_layers, true)?,
-            last: FinalLayer::new(dim, numbers, of_patches("all_final_layer"))?,
+            last: FinalLayer::new(dim, numbers, of_patches("final_layer"))?,
             positions: RopeEmbedder::new(
                 config.rope_theta,
                 config.axes_dims.clone(),
@@ -147,6 +222,7 @@ impl Transformer {
                 weights.device(),
                 weights.dtype(),
             )?,
+            dtype: weights.dtype(),
             config,
         })
     }
@@ -154,7 +230,8 @@ impl Transformer {
     /// The caption of a prompt the text encoder made `states` of. It doesn't
     /// depend on the time, so it is made once for all steps.
     pub fn caption(&self, states: &Tensor) -> candle_core::Result<Caption> {
-        let tokens = self.caption_norm.forward(states)?.apply(&self.caption)?;
+        let states = states.to_dtype(self.dtype)?;
+        let tokens = self.caption_norm.forward(&states)?.apply(&self.caption)?;
         let tokens = filled(&tokens, &self.caption_filler)?;
         // Its filler goes on counting where the prompt ends.
         let count = tokens.dim(1)?;
@@ -162,7 +239,7 @@ impl Transformer {
         let (cos, sin) = self.positions.forward(&positions)?;
         let mut tokens = tokens;
         for block in &self.caption_blocks {
-            tokens = block.forward(&tokens, None, &cos, &sin, None)?;
+            tokens = block.forward(&tokens, (&cos, &sin), None)?;
         }
         Ok(Caption { tokens, positions })
     }
@@ -179,6 +256,7 @@ impl Transformer {
         mut step: impl FnMut() -> Result<(), Stopped>,
     ) -> Result<Tensor, Stopped> {
         let device = latent.device();
+        let latent = latent.to_dtype(self.dtype)?;
         let side = self.config.all_patch_size[0];
         let time = Tensor::new(&[(time * self.config.t_scale) as f32], device)?;
         let time = self.time.forward(&time)?;
@@ -199,7 +277,7 @@ impl Transformer {
         };
         let (cos, sin) = self.positions.forward(&positions)?;
         for block in &self.picture_blocks {
-            picture = block.forward(&picture, None, &cos, &sin, Some(&time))?;
+            picture = block.forward(&picture, (&cos, &sin), Some(&time))?;
             step()?;
         }
 
@@ -207,7 +285,7 @@ impl Transformer {
         let positions = Tensor::cat(&[&positions, &caption.positions], 0)?;
         let (cos, sin) = self.positions.forward(&positions)?;
         for block in &self.blocks {
-            all = block.forward(&all, None, &cos, &sin, Some(&time))?;
+            all = block.forward(&all, (&cos, &sin), Some(&time))?;
             step()?;
         }
         let patches = self.last.forward(&all.narrow(1, 0, count)?, &time)?;
@@ -237,13 +315,17 @@ fn filled(tokens: &Tensor, filler: &Tensor) -> candle_core::Result<Tensor> {
 /// The decoder of a variational autoencoder: from a latent picture to pixels.
 pub(crate) struct Picture {
     decoder: Decoder,
+    /// What it computes in.
+    dtype: DType,
     scale: f64,
     shift: f64,
 }
 
 impl Picture {
-    pub fn new(shape: &Shape, weights: &VarBuilder<'_>) -> candle_core::Result<Picture> {
+    pub fn new(shape: &Shape, weights: &Weights) -> candle_core::Result<Picture> {
+        let weights = weights.plain();
         Ok(Picture {
+            dtype: weights.dtype(),
             decoder: Decoder::new(&shape.vae, weights.pp("decoder"))?,
             scale: shape.vae.scaling_factor,
             shift: shape.vae.shift_factor,
@@ -264,6 +346,7 @@ impl Picture {
 
     /// The same as numbers from -1 to 1 or a little beyond, in 32 bits.
     fn decode(&self, latent: &Tensor) -> candle_core::Result<Tensor> {
+        let latent = latent.to_dtype(self.dtype)?;
         let latent = ((latent / self.scale)? + self.shift)?;
         self.decoder.forward(&latent)?.to_dtype(DType::F32)
     }
@@ -278,7 +361,7 @@ pub(crate) fn schedule() -> [f64; STEPS + 1] {
 }
 
 /// The latent picture of a prompt with `states` in the noise `latent`, which
-/// the transformer sees as `dtype`. It calls `step` after each of
+/// is in 32 bits. It calls `step` after each of
 /// [`Shape::blocks`] in each of the [`STEPS`], and stops with its error. After
 /// all but the last it hands `look` how many steps are done, and what the
 /// picture would be if the rest went straight there.
@@ -286,7 +369,6 @@ pub(crate) fn denoise(
     transformer: &Transformer,
     states: &Tensor,
     mut latent: Tensor,
-    dtype: DType,
     mut step: impl FnMut() -> Result<(), Stopped>,
     mut look: impl FnMut(usize, &Tensor),
 ) -> Result<Tensor, Stopped> {
@@ -294,8 +376,7 @@ pub(crate) fn denoise(
     let schedule = schedule();
     for done in 1..=STEPS {
         let (noisy, after) = (schedule[done - 1], schedule[done]);
-        let seen = latent.to_dtype(dtype)?;
-        let velocity = transformer.velocity(&seen, 1.0 - noisy, &caption, &mut step)?;
+        let velocity = transformer.velocity(&latent, 1.0 - noisy, &caption, &mut step)?;
         let velocity = velocity.to_dtype(DType::F32)?;
         if done < STEPS {
             look(done, &(&latent + (&velocity * noisy)?)?);
@@ -336,6 +417,7 @@ mod tests {
     use std::collections::HashMap;
     use std::path::PathBuf;
 
+    use candle_core::quantized::{GgmlDType, QTensor, gguf_file};
     use studio_core::CancelSignal;
     use tokenizers::Tokenizer;
 
@@ -357,75 +439,157 @@ mod tests {
         candle_core::safetensors::load(file, &Device::Cpu).unwrap()
     }
 
-    /// What the parts are compared on, and how near they must come.
+    /// A build of the fixture weights, and its device: what is compared, and
+    /// how near it must come.
     struct Place {
         device: Device,
+        /// What it computes in where nothing is quantized.
         dtype: DType,
+        build: Build,
         /// How far a number may be off, as a share of the largest.
         share: f32,
         /// How far a sample of the picture may be off.
         levels: u8,
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Build {
+        Plain,
+        Q8,
+        Q4,
+        /// The numbers that Q8 and Q4 stand for, in GGUF files too.
+        Q8InFull,
+        Q4InFull,
+    }
+
     impl Place {
         fn has(&self, tensor: &Tensor) -> Tensor {
             let tensor = tensor.to_device(&self.device).unwrap();
-            tensor.to_dtype(self.dtype).unwrap()
+            let dtype = match self.build {
+                Build::Plain => self.dtype,
+                _ => DType::F32,
+            };
+            tensor.to_dtype(dtype).unwrap()
+        }
+
+        /// What the publisher's code made as `name` with the same weights.
+        fn theirs<'a>(&self, all: &'a HashMap<String, Tensor>, name: &str) -> &'a Tensor {
+            match self.build {
+                Build::Plain => &all[name],
+                Build::Q8 | Build::Q8InFull => &all[&format!("q8.{name}")],
+                Build::Q4 | Build::Q4InFull => &all[&format!("q4.{name}")],
+            }
         }
 
         fn assert_near(&self, what: &str, ours: &Tensor, theirs: &Tensor) {
             let ours = plain(ours);
             let share = off(&ours, theirs) / largest(theirs);
-            assert!(share <= self.share, "{what} in {:?}: {share}", self.dtype);
+            let (build, dtype) = (self.build, self.dtype);
+            let device = self.device.location();
+            assert!(
+                share <= self.share,
+                "{what} of {build:?} in {dtype:?} on {device:?}: {share}"
+            );
+        }
+
+        /// The part `new` makes of the fixture file for `part`.
+        fn load<T>(
+            &self,
+            part: &str,
+            new: impl FnOnce(&Shape, &Weights) -> candle_core::Result<T>,
+        ) -> T {
+            let name = match self.build {
+                Build::Q8 | Build::Q8InFull if part != "vae" => format!("{part}-q8.gguf"),
+                Build::Q4 | Build::Q4InFull if part != "vae" => format!("{part}-q4.gguf"),
+                _ => format!("{part}.safetensors"),
+            };
+            let mut bytes = fixtures::bytes(&name);
+            if matches!(self.build, Build::Q8InFull | Build::Q4InFull) && part != "vae" {
+                bytes = in_full(&bytes);
+            }
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), bytes).unwrap();
+            let (path, cancel) = (file.path(), CancelSignal::default());
+            let weights = if name.ends_with("gguf") {
+                Weights::Quantized(Gguf::open(path, &self.device, cancel).unwrap())
+            } else {
+                let files = TensorFiles::open([path].into_iter(), cancel).unwrap();
+                Weights::Plain(files.weights(self.dtype, &self.device))
+            };
+            new(&fixtures::z_image::shape(), &weights).unwrap()
         }
     }
 
-    /// The CPU, and the GPU of a Mac if there is one. In 32 bits both were at
-    /// most 2 millionths off and a level of the picture (candle 0.11.1, an M4).
-    /// bf16 has 8 bits for a number: the GPU was at most 1.5 % off with it, and
-    /// 3 levels. The publisher's own pipeline in bf16 on a CPU is as far from
-    /// itself in 32 bits: 1.8 %, and 2 levels.
+    /// The CPU, and the GPU of a Mac if there is one, each with how far it was
+    /// at most when it was measured (candle 0.11.1, an M4).
+    ///
+    /// - In 32 bits both were 2 millionths off and a level of the picture. So
+    ///   were they with the numbers that the quantized weights stand for, which
+    ///   the publisher's code had too: the network of `quantized.rs` is the
+    ///   publisher's.
+    /// - The rest is how candle multiplies by quantized numbers. On a CPU it
+    ///   rounds what goes into a product to 8 bits as well, as ggml does, and
+    ///   was 2.5 % off. On Metal it makes the numbers of 16 bits as it goes,
+    ///   and was 0.6 % off with 4 bits and 0.08 % with 8.
+    /// - bf16 has 8 bits for a number: the GPU was 1.6 % off with it, and 3
+    ///   levels. The publisher's own pipeline in bf16 on a CPU is as far from
+    ///   itself in 32 bits: 1.8 %, and 2 levels.
     fn places() -> Vec<Place> {
-        let mut places = vec![Place {
-            device: Device::Cpu,
-            dtype: DType::F32,
-            share: 1e-5,
-            levels: 1,
-        }];
+        let cpu = [
+            (DType::F32, Build::Plain, 1e-5, 1),
+            (DType::F32, Build::Q8InFull, 1e-5, 1),
+            (DType::F32, Build::Q4InFull, 1e-5, 1),
+            (DType::F32, Build::Q8, 4e-2, 1),
+            (DType::F32, Build::Q4, 4e-2, 1),
+        ];
+        let metal = [
+            (DType::F32, Build::Plain, 1e-5, 1),
+            (DType::F32, Build::Q8InFull, 1e-5, 1),
+            (DType::F32, Build::Q4InFull, 1e-5, 1),
+            // As a Job has them: the picture is always decoded in bf16.
+            (DType::BF16, Build::Plain, 3e-2, 5),
+            (DType::BF16, Build::Q8, 2e-3, 5),
+            (DType::BF16, Build::Q4, 1e-2, 5),
+        ];
+        let on = |device: Device, builds: &[(DType, Build, f32, u8)]| {
+            let places = builds.iter().map(|&(dtype, build, share, levels)| Place {
+                device: device.clone(),
+                dtype,
+                build,
+                share,
+                levels,
+            });
+            places.collect::<Vec<_>>()
+        };
+        let mut places = on(Device::Cpu, &cpu);
         if let Some(device) = crate::local::devices::metal_device() {
-            for (dtype, share, levels) in [(DType::F32, 1e-5, 1), (DType::BF16, 3e-2, 5)] {
-                places.push(Place {
-                    device: device.clone(),
-                    dtype,
-                    share,
-                    levels,
-                });
-            }
+            places.extend(on(device, &metal));
         }
         places
+    }
+
+    /// The GGUF file `bytes` with the numbers that its tensors stand for, in 32
+    /// bits.
+    fn in_full(bytes: &[u8]) -> Vec<u8> {
+        let mut file = std::io::Cursor::new(bytes);
+        let content = gguf_file::Content::read(&mut file).unwrap();
+        let tensors = content.tensor_infos.keys().map(|name| {
+            let tensor = content.tensor(&mut file, name, &Device::Cpu).unwrap();
+            let plain = tensor.dequantize(&Device::Cpu).unwrap();
+            let plain = QTensor::quantize(&plain, GgmlDType::F32).unwrap();
+            (name.as_str(), plain)
+        });
+        let tensors: Vec<_> = tensors.collect();
+        let tensors: Vec<_> = tensors.iter().map(|(name, t)| (*name, t)).collect();
+        let mut written = std::io::Cursor::new(Vec::new());
+        gguf_file::write(&mut written, &[], &tensors).unwrap();
+        written.into_inner()
     }
 
     /// `tensor` in 32 bits on the CPU.
     fn plain(tensor: &Tensor) -> Tensor {
         let tensor = tensor.to_dtype(DType::F32).unwrap();
         tensor.to_device(&Device::Cpu).unwrap()
-    }
-
-    /// The part `new` makes of the fixture file `name`.
-    fn part<T>(
-        place: &Place,
-        name: &str,
-        new: impl FnOnce(&Shape, &VarBuilder<'_>) -> candle_core::Result<T>,
-    ) -> T {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), fixtures::bytes(name)).unwrap();
-        let tensors = TensorFiles::open([file.path()].into_iter(), CancelSignal::default());
-        let weights = tensors.unwrap().weights(place.dtype, &place.device);
-        new(&fixtures::z_image::shape(), &weights).unwrap()
-    }
-
-    fn transformer(place: &Place) -> Transformer {
-        part(place, "transformer.safetensors", Transformer::new)
     }
 
     /// How far `ours` is from `theirs` at most.
@@ -460,11 +624,11 @@ mod tests {
         let tokens = reference["tokens.0"].to_vec1::<i64>().unwrap();
         let tokens: Vec<u32> = tokens.into_iter().map(|token| token as u32).collect();
         for place in places() {
-            let encoder = part(&place, "text_encoder.safetensors", TextEncoder::new);
+            let encoder = place.load("text_encoder", TextEncoder::new);
 
             let states = encoder.states(&tokens, &place.device).unwrap();
 
-            place.assert_near("the prompt", &states, &reference["states"]);
+            place.assert_near("the prompt", &states, place.theirs(&reference, "states"));
         }
     }
 
@@ -485,8 +649,8 @@ mod tests {
     fn a_step_goes_where_the_publishers_goes() {
         let reference = reference();
         for place in places() {
-            let transformer = transformer(&place);
-            let states = place.has(&reference["states"]);
+            let transformer = place.load("transformer", Transformer::new);
+            let states = place.has(place.theirs(&reference, "states"));
             let caption = transformer.caption(&states).unwrap();
             let mut steps = 0;
             let step = || {
@@ -497,7 +661,11 @@ mod tests {
             let noise = place.has(&reference["noise"]);
             let velocity = transformer.velocity(&noise, 0.0, &caption, step);
 
-            place.assert_near("a step", &velocity.unwrap(), &reference["velocity"]);
+            place.assert_near(
+                "a step",
+                &velocity.unwrap(),
+                place.theirs(&reference, "velocity"),
+            );
             assert_eq!(steps, fixtures::z_image::shape().blocks());
         }
     }
@@ -507,13 +675,13 @@ mod tests {
         reference: &HashMap<String, Tensor>,
         look: impl FnMut(usize, &Tensor),
     ) -> Vec<f32> {
-        let states = place.has(&reference["states"]);
+        let states = place.has(place.theirs(reference, "states"));
         // As a Job has it: the latent picture itself is always in 32 bits.
         let noise = reference["noise"].to_device(&place.device).unwrap();
-        let transformer = transformer(place);
-        let latent = denoise(&transformer, &states, noise, place.dtype, || Ok(()), look);
+        let transformer = place.load("transformer", Transformer::new);
+        let latent = denoise(&transformer, &states, noise, || Ok(()), look);
         let latent = latent.unwrap();
-        place.assert_near("all steps", &latent, &reference["latent"]);
+        place.assert_near("all steps", &latent, place.theirs(reference, "latent"));
         plain(&latent).flatten_all().unwrap().to_vec1().unwrap()
     }
 
@@ -523,15 +691,15 @@ mod tests {
     fn all_steps_end_where_the_publishers_end_whoever_looks() {
         let reference = reference();
         for place in places() {
-            let picture = part(&place, "vae.safetensors", Picture::new);
+            let picture = place.load("vae", Picture::new);
             let mut guesses = Vec::new();
 
             let unseen = denoised(&place, &reference, |_, _| ());
             let seen = denoised(&place, &reference, |step, guess| {
-                let small = shrunk(guess, 7).unwrap().to_dtype(place.dtype).unwrap();
+                let small = shrunk(guess, 7).unwrap();
                 assert_eq!(small.dims(), [1, 4, 5, 7]);
                 assert_eq!(picture.samples(&small).unwrap().len(), 40 * 56 * 3);
-                guesses.push((step, off(&plain(guess), &reference["latent"])));
+                guesses.push((step, off(&plain(guess), place.theirs(&reference, "latent"))));
             });
 
             let bits = |numbers: &[f32]| numbers.iter().map(|n| n.to_bits()).collect::<Vec<_>>();
@@ -550,7 +718,7 @@ mod tests {
         let flat = theirs.iter().filter(|&&s| s == 0 || s == 255);
         assert!(flat.count() < theirs.len() / 4, "it says something");
         for place in places() {
-            let picture = part(&place, "vae.safetensors", Picture::new);
+            let picture = place.load("vae", Picture::new);
 
             let ours = picture.samples(&place.has(&reference["latent"])).unwrap();
 

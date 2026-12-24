@@ -1,0 +1,373 @@
+//! The decoder of Z-Image's variational autoencoder, as `candle-transformers`
+//! has it but for the memory it takes.
+//!
+//! candle computes a convolution of 3 × 3 from a copy of its input with nine
+//! numbers for each, and on Metal rounds that up to a power of two: for a
+//! picture of 1280 × 720 it is 8 GiB in one piece. Here a convolution is made
+//! a strip of rows at a time, each with the rows next to it that it looks at.
+//! That is the same arithmetic. Everything else still sees the whole picture:
+//! a norm's mean is over all of it, and in the middle each place looks at
+//! every other.
+
+use candle_core::{Module, Result, Tensor};
+use candle_nn::{Conv2d, Conv2dConfig, GroupNorm, Linear, VarBuilder, group_norm, linear};
+use candle_transformers::models::z_image::vae::VaeConfig;
+
+/// The most bytes that candle's copy of a strip takes. A power of two, so that
+/// rounding up wastes nothing.
+const STRIP: usize = 1 << 28;
+
+/// A convolution that keeps the size of its input.
+#[derive(Debug, Clone)]
+struct Conv {
+    inner: Conv2d,
+    /// The most bytes of a strip's copy.
+    strip: usize,
+}
+
+impl Conv {
+    /// One that looks at `side` × `side` numbers.
+    fn new(
+        (from, to): (usize, usize),
+        side: usize,
+        strip: usize,
+        weights: VarBuilder<'_>,
+    ) -> Result<Conv> {
+        let config = Conv2dConfig {
+            padding: side / 2,
+            ..Conv2dConfig::default()
+        };
+        Ok(Conv {
+            inner: candle_nn::conv2d(from, to, side, config, weights)?,
+            strip,
+        })
+    }
+}
+
+impl Module for Conv {
+    fn forward(&self, x: &Tensor) -> Result<Tensor> {
+        let (one, channels, height, width) = x.dims4()?;
+        let (to, _, side, _) = self.inner.weight().dims4()?;
+        let row = side * side * channels * width * x.dtype().size_in_bytes();
+        // How many rows it looks at above and below its own.
+        let around = side / 2;
+        let rows = (self.strip / row).saturating_sub(2 * around).max(1);
+        if rows >= height {
+            return x.apply(&self.inner);
+        }
+        let all = Tensor::zeros((one, to, height, width), x.dtype(), x.device())?;
+        for first in (0..height).step_by(rows) {
+            let end = (first + rows).min(height);
+            let (from, until) = (first.saturating_sub(around), (end + around).min(height));
+            let strip = x.narrow(2, from, until - from)?.apply(&self.inner)?;
+            // candle put zeros around the strip too. The rows that were made
+            // of those are left out, but at the edges of the picture.
+            let strip = strip.narrow(2, first - from, end - first)?;
+            all.slice_set(&strip.contiguous()?, 2, first)?;
+        }
+        Ok(all)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Resnet {
+    norms: [GroupNorm; 2],
+    convs: [Conv; 2],
+    shortcut: Option<Conv>,
+}
+
+impl Resnet {
+    fn new(
+        (from, to): (usize, usize),
+        groups: usize,
+        strip: usize,
+        weights: VarBuilder<'_>,
+    ) -> Result<Resnet> {
+        Ok(Resnet {
+            norms: [
+                group_norm(groups, from, EPS, weights.pp("norm1"))?,
+                group_norm(groups, to, EPS, weights.pp("norm2"))?,
+            ],
+            convs: [
+                Conv::new((from, to), 3, strip, weights.pp("conv1"))?,
+                Conv::new((to, to), 3, strip, weights.pp("conv2"))?,
+            ],
+            shortcut: match from == to {
+                true => None,
+                false => Some(Conv::new(
+                    (from, to),
+                    1,
+                    strip,
+                    weights.pp("conv_shortcut"),
+                )?),
+            },
+        })
+    }
+}
+
+impl Module for Resnet {
+    fn forward(&self, x: &Tensor) -> Result<Tensor> {
+        let mut made = x.clone();
+        for (norm, conv) in self.norms.iter().zip(&self.convs) {
+            made = made.apply(norm)?.silu()?.apply(conv)?;
+        }
+        match &self.shortcut {
+            Some(shortcut) => x.apply(shortcut)? + made,
+            None => x + made,
+        }
+    }
+}
+
+/// Every place of the picture looks at every other.
+#[derive(Debug, Clone)]
+struct Attention {
+    norm: GroupNorm,
+    q: Linear,
+    k: Linear,
+    v: Linear,
+    out: Linear,
+}
+
+impl Attention {
+    fn new(channels: usize, groups: usize, weights: VarBuilder<'_>) -> Result<Attention> {
+        let linear = |weights| linear(channels, channels, weights);
+        Ok(Attention {
+            norm: group_norm(groups, channels, EPS, weights.pp("group_norm"))?,
+            q: linear(weights.pp("to_q"))?,
+            k: linear(weights.pp("to_k"))?,
+            v: linear(weights.pp("to_v"))?,
+            out: linear(weights.pp("to_out").pp(0))?,
+        })
+    }
+}
+
+impl Module for Attention {
+    fn forward(&self, x: &Tensor) -> Result<Tensor> {
+        let (one, channels, height, width) = x.dims4()?;
+        let places = x.apply(&self.norm)?.flatten_from(2)?;
+        let places = places.transpose(1, 2)?.contiguous()?;
+        let (q, k) = (places.apply(&self.q)?, places.apply(&self.k)?);
+        let looks = (q.matmul(&k.t()?)? * (1.0 / (channels as f64).sqrt()))?;
+        let looks = candle_nn::ops::softmax_last_dim(&looks)?;
+        let seen = looks.matmul(&places.apply(&self.v)?)?.apply(&self.out)?;
+        x + seen
+            .transpose(1, 2)?
+            .reshape((one, channels, height, width))?
+    }
+}
+
+/// Some blocks, after which the picture may get twice as large.
+#[derive(Debug, Clone)]
+struct Up {
+    resnets: Vec<Resnet>,
+    larger: Option<Conv>,
+}
+
+impl Module for Up {
+    fn forward(&self, x: &Tensor) -> Result<Tensor> {
+        let mut x = x.clone();
+        for resnet in &self.resnets {
+            x = x.apply(resnet)?;
+        }
+        match &self.larger {
+            Some(conv) => {
+                let (_, _, height, width) = x.dims4()?;
+                x.upsample_nearest2d(height * 2, width * 2)?.apply(conv)
+            }
+            None => Ok(x),
+        }
+    }
+}
+
+const EPS: f64 = 1e-6;
+
+#[derive(Debug, Clone)]
+pub(super) struct Decoder {
+    first: Conv,
+    middle: (Resnet, Attention, Resnet),
+    ups: Vec<Up>,
+    norm: GroupNorm,
+    last: Conv,
+}
+
+impl Decoder {
+    /// With the names of `diffusers`' files.
+    pub fn new(config: &VaeConfig, weights: VarBuilder<'_>) -> Result<Decoder> {
+        Decoder::in_strips(config, STRIP, weights)
+    }
+
+    /// One whose convolutions copy at most about `strip` bytes at a time.
+    fn in_strips(config: &VaeConfig, strip: usize, weights: VarBuilder<'_>) -> Result<Decoder> {
+        let groups = config.norm_num_groups;
+        let channels: Vec<usize> = config.block_out_channels.iter().rev().copied().collect();
+        let (widest, narrowest) = (channels[0], channels[channels.len() - 1]);
+        let middle = weights.pp("mid_block");
+        let resnet = |i: usize| {
+            let weights = middle.pp("resnets").pp(i);
+            Resnet::new((widest, widest), groups, strip, weights)
+        };
+        let conv = |channels, name| Conv::new(channels, 3, strip, weights.pp(name));
+        let mut from = widest;
+        let ups = channels.iter().enumerate().map(|(i, &to)| {
+            let weights = weights.pp("up_blocks").pp(i);
+            // One more than the encoder has in a block.
+            let resnets = (0..=config.layers_per_block).map(|i| {
+                let from = std::mem::replace(&mut from, to);
+                Resnet::new((from, to), groups, strip, weights.pp("resnets").pp(i))
+            });
+            Ok(Up {
+                resnets: resnets.collect::<Result<_>>()?,
+                larger: match i + 1 < channels.len() {
+                    true => {
+                        let weights = weights.pp("upsamplers").pp(0).pp("conv");
+                        Some(Conv::new((to, to), 3, strip, weights)?)
+                    }
+                    false => None,
+                },
+            })
+        });
+        Ok(Decoder {
+            ups: ups.collect::<Result<_>>()?,
+            first: conv((config.latent_channels, widest), "conv_in")?,
+            middle: (
+                resnet(0)?,
+                Attention::new(widest, groups, middle.pp("attentions").pp(0))?,
+                resnet(1)?,
+            ),
+            norm: group_norm(groups, narrowest, EPS, weights.pp("conv_norm_out"))?,
+            last: conv((narrowest, config.out_channels), "conv_out")?,
+        })
+    }
+}
+
+impl Module for Decoder {
+    fn forward(&self, x: &Tensor) -> Result<Tensor> {
+        let (before, attention, after) = &self.middle;
+        let mut x = x.apply(&self.first)?.apply(before)?;
+        x = x.apply(attention)?.apply(after)?;
+        for up in &self.ups {
+            x = x.apply(up)?;
+        }
+        x.apply(&self.norm)?.silu()?.apply(&self.last)
+    }
+}
+
+#[cfg(all(test, feature = "test-provider"))]
+mod tests {
+    use candle_core::{D, DType, Device};
+    use candle_transformers::models::z_image::vae;
+    use studio_core::CancelSignal;
+
+    use super::*;
+    use crate::local::tensors::TensorFiles;
+    use crate::weights::fixtures;
+
+    fn weights(device: &Device, dtype: DType) -> VarBuilder<'static> {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), fixtures::bytes("vae.safetensors")).unwrap();
+        let files = TensorFiles::open([file.path()].into_iter(), CancelSignal::default());
+        // It is all read here, before the file goes.
+        let files = files.unwrap().weights(dtype, device);
+        let names = fixtures::z_image::decoder_names();
+        let read = names.map(|name| {
+            let tensor = files.get_unchecked(&name).unwrap();
+            (name, tensor)
+        });
+        VarBuilder::from_tensors(read.collect(), dtype, device)
+    }
+
+    fn latent(device: &Device, dtype: DType, high: usize, wide: usize) -> Tensor {
+        let noise = crate::local::noise(3, (4, high, wide)).unwrap();
+        noise.to_device(device).unwrap().to_dtype(dtype).unwrap()
+    }
+
+    fn numbers(tensor: &Tensor) -> Vec<f32> {
+        let tensor = tensor.to_dtype(DType::F32).unwrap().flatten_all().unwrap();
+        tensor.to_vec1().unwrap()
+    }
+
+    fn most_apart(a: &[f32], b: &[f32]) -> f32 {
+        let off = a.iter().zip(b).map(|(a, b)| (a - b).abs());
+        off.fold(0.0, f32::max)
+    }
+
+    /// What decoding in one go makes, and what it makes in strips of a few
+    /// rows, of a latent picture of each height.
+    fn pairs(device: &Device, dtype: DType) -> Vec<(usize, Vec<f32>, Vec<f32>)> {
+        let config = fixtures::z_image::shape().vae;
+        let weights = weights(device, dtype);
+        let whole = Decoder::new(&config, weights.pp("decoder")).unwrap();
+        // Of the widest rows, 88 pixels of 8 channels, this is 5 at a time and
+        // two around them, and more of the others.
+        let strip = 7 * 9 * 8 * 88 * dtype.size_in_bytes();
+        let cut = Decoder::in_strips(&config, strip, weights.pp("decoder")).unwrap();
+        // 8 times these are 40, 56 and 72 rows, none of them whole strips.
+        let heights = [5, 7, 9].into_iter();
+        let pairs = heights.map(|high| {
+            let latent = latent(device, dtype, high, 11);
+            let made = [&whole, &cut].map(|decoder| latent.apply(decoder).unwrap());
+            assert_eq!(made[1].dims(), [1, 3, high * 8, 88]);
+            (high, numbers(&made[0]), numbers(&made[1]))
+        });
+        pairs.collect()
+    }
+
+    /// The picture in strips is the same bit for bit, and is what candle's own
+    /// decoder makes but for the last bits.
+    #[test]
+    fn strips_change_no_bit_of_a_picture_on_a_cpu() {
+        for (high, whole, cut) in pairs(&Device::Cpu, DType::F32) {
+            assert!(whole == cut, "{high} rows");
+        }
+        let config = fixtures::z_image::shape().vae;
+        let weights = weights(&Device::Cpu, DType::F32).pp("decoder");
+        let latent = latent(&Device::Cpu, DType::F32, 5, 11);
+        let theirs = latent.apply(&vae::Decoder::new(&config, weights.clone()).unwrap());
+        let ours = latent.apply(&Decoder::new(&config, weights).unwrap());
+        let off = most_apart(&numbers(&theirs.unwrap()), &numbers(&ours.unwrap()));
+        assert!(off < 1e-5, "{off}");
+    }
+
+    #[test]
+    fn strips_change_no_bit_of_a_picture_on_the_gpu_of_a_mac() {
+        let Some(device) = crate::local::devices::metal_device() else {
+            return;
+        };
+        for dtype in [DType::F32, DType::BF16] {
+            for (high, whole, cut) in pairs(&device, dtype) {
+                let off = most_apart(&whole, &cut);
+                assert_eq!(off, 0.0, "{high} rows in {dtype:?}");
+            }
+        }
+    }
+
+    /// Every way to cut a few rows, down to one row at a time, and a last strip
+    /// of a single row.
+    #[test]
+    fn a_convolution_is_the_same_however_it_is_cut() {
+        let (device, dtype) = (Device::Cpu, DType::F32);
+        let random = |shape: &[usize]| {
+            let count = shape.iter().product::<usize>();
+            let noise = crate::local::noise(5, (1, 1, count)).unwrap();
+            noise.reshape(shape).unwrap()
+        };
+        let x = random(&[1, 4, 13, 9]);
+        for side in [1, 3] {
+            let conv = |strip| {
+                let weights = [
+                    ("weight".to_owned(), random(&[6, 4, side, side])),
+                    ("bias".to_owned(), random(&[6])),
+                ];
+                let weights = VarBuilder::from_tensors(weights.into(), dtype, &device);
+                Conv::new((4, 6), side, strip, weights).unwrap()
+            };
+            let row = side * side * 4 * 9 * 4;
+            let whole = numbers(&x.apply(&conv(STRIP)).unwrap());
+            for rows in 1..=16 {
+                let cut = x.apply(&conv(rows * row)).unwrap();
+                assert_eq!(cut.dim(D::Minus2).unwrap(), 13);
+                assert!(numbers(&cut) == whole, "{rows} rows of {side}");
+            }
+        }
+    }
+}

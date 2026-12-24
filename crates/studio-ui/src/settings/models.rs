@@ -792,10 +792,10 @@ fn files(ui: &mut Ui, manifest: &WeightManifest) {
             ui.weak(format!("From {}", file.source));
             ui.weak(format!("SHA-256 {}", file.sha256));
             if let Some(from) = &file.converted_from {
-                ui.weak(format!(
-                    "Converted by us from {}, SHA-256 {}",
-                    from.source, from.sha256
-                ));
+                ui.weak(format!("Converted by {} from", from.by));
+                for file in &from.files {
+                    ui.weak(format!("{}, SHA-256 {}", file.source, file.sha256));
+                }
             }
         }
     });

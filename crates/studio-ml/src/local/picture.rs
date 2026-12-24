@@ -4,18 +4,19 @@
 use std::sync::Arc;
 
 use candle_core::{D, DType, Tensor};
-use candle_nn::VarBuilder;
 use studio_core::{
     ColorMeta, ColorRange, Format, Frame, JobFailure, JobOutput, JobPhase, PixelFormat,
-    PreviewSink, ProviderError, Rational, WeightFile, YuvMatrix,
+    PreviewSink, ProviderError, Rational, WeightFile, WeightFormat, YuvMatrix,
 };
 use tokenizers::Tokenizer;
 
 use super::devices::Compute;
+use super::gguf::Gguf;
 use super::residents::PartKey;
 use super::tensors::TensorFiles;
 use super::z_image::{
-    self, LATENT, Picture, STEPS, Shape, TOKEN, TextEncoder, Transformer, denoise, noise, shrunk,
+    self, LATENT, Picture, STEPS, Shape, TOKEN, TextEncoder, Transformer, Weights, denoise, noise,
+    shrunk,
 };
 use super::{NoResult, Stopped, Task};
 use crate::weights::Lease;
@@ -111,7 +112,7 @@ pub(super) fn make(
 
     let picture = parts.picture(parts.working.decoding)?;
     task.go_on()?;
-    let samples = picture.samples(&latent.to_dtype(parts.dtype())?)?;
+    let samples = picture.samples(&latent)?;
     let still = frame(middle(&samples, sides, size), size.width(), size.height());
 
     task.go_on()?;
@@ -142,8 +143,9 @@ struct Parts<'a> {
 }
 
 impl Parts<'_> {
-    /// What it computes in: the bf16 its weights were trained in, but on a CPU
-    /// 32 bits, as few have instructions for bf16.
+    /// What it computes in where nothing is quantized: the bf16 its weights
+    /// were trained in, but on a CPU 32 bits, as few have instructions for
+    /// bf16.
     fn dtype(&self) -> DType {
         match self.compute.device.is_cpu() {
             true => DType::F32,
@@ -173,7 +175,7 @@ impl Parts<'_> {
         &self,
         part: &'static str,
         working: u64,
-        new: impl FnOnce(&Shape, &VarBuilder<'_>) -> candle_core::Result<T>,
+        new: impl FnOnce(&Shape, &Weights) -> candle_core::Result<T>,
     ) -> Result<Arc<T>, NoResult> {
         let files = self.files(part);
         let key = PartKey {
@@ -181,9 +183,20 @@ impl Parts<'_> {
             files: files.iter().map(|file| file.sha256).collect(),
         };
         let paths = files.iter().map(|file| self.weights.path(&file.name));
-        let tensors = TensorFiles::open(paths, self.task.workspace.cancel.clone())?;
-        let bytes = tensors.bytes_as(self.dtype());
         let device = &self.compute.device;
+        let cancel = self.task.workspace.cancel.clone();
+        // A part that is quantized is one file.
+        let (bytes, weights) = match files[..] {
+            [file] if file.format == WeightFormat::Gguf => {
+                let file = Gguf::open(self.weights.path(&file.name), device, cancel)?;
+                (file.bytes(), Weights::Quantized(file))
+            }
+            _ => {
+                let files = TensorFiles::open(paths, cancel)?;
+                let bytes = files.bytes_as(self.dtype());
+                (bytes, Weights::Plain(files.weights(self.dtype(), device)))
+            }
+        };
         self.compute.residents.get(
             &key,
             bytes,
@@ -191,7 +204,6 @@ impl Parts<'_> {
             // Only then does the device give back the memory of what went.
             || Ok(device.synchronize()?),
             || {
-                let weights = tensors.weights(self.dtype(), device);
                 let loaded = new(&self.model.shape, &weights);
                 // It stops with an error of its own once it is cancelled.
                 self.task.go_on()?;
@@ -219,10 +231,10 @@ impl Parts<'_> {
         };
         let look = |step: usize, guess: &Tensor| {
             if step.is_multiple_of(PREVIEW_EVERY) {
-                previews.show(&picture, guess, self.dtype());
+                previews.show(&picture, guess);
             }
         };
-        let latent = denoise(&transformer, states, latent, self.dtype(), step, look);
+        let latent = denoise(&transformer, states, latent, step, look);
         // Also what the GPU still did when it was cancelled.
         self.task.go_on()?;
         Ok(latent?)
@@ -239,9 +251,9 @@ impl Previews<'_> {
     /// Shows `latent`, a guess at the finished latent picture. It only looks
     /// at it, and the picture doesn't need it: if it can't be made, there is
     /// none this time.
-    fn show(&mut self, picture: &Picture, latent: &Tensor, dtype: DType) {
+    fn show(&mut self, picture: &Picture, latent: &Tensor) {
         let frame = || -> candle_core::Result<Frame> {
-            let small = shrunk(latent, PREVIEW_SIDE / LATENT)?.to_dtype(dtype)?;
+            let small = shrunk(latent, PREVIEW_SIDE / LATENT)?;
             let pixels = |side| Ok::<_, candle_core::Error>((small.dim(side)? * LATENT) as u32);
             let (width, height) = (pixels(D::Minus1)?, pixels(D::Minus2)?);
             Ok(frame(picture.samples(&small)?, width, height))

@@ -45,7 +45,7 @@ impl Local {
             loopback_port,
             ..ProvidersConfig::default()
         };
-        let manifests = [catalog(), vec![fixtures::z_image_manifest()]].concat();
+        let manifests = [catalog(), fixtures::z_image_manifests().into()].concat();
         let weights = Arc::new(Store::new(config, manifests, &providers));
         Local { dir, weights }
     }
