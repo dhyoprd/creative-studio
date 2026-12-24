@@ -14,28 +14,11 @@ use std::time::{Duration, Instant};
 use common::TestRoot;
 use common::headless::Headless;
 use common::studio::{InProcess, Studio};
+use common::weights::{damage, host, id, lease, manifest};
 use studio_core::api::{Command, EngineEvent, Reply, Request};
-use studio_core::{
-    CancelSignal, EndpointId, Error, ModelState, ModelStatus, WeightFailure, WeightManifest,
-};
-use studio_ml::ProvidersConfig;
+use studio_core::{Error, ModelState, ModelStatus, WeightFailure};
 use studio_ml::loopback::{Fault, Loopback};
 use studio_ml::weights::fixtures::{self, OPEN, RESTRICTED};
-use studio_ml::weights::{Lease, Store, StoreConfig, catalog};
-
-fn id(endpoint: &str) -> EndpointId {
-    EndpointId(endpoint.to_owned())
-}
-
-fn manifest(endpoint: &str) -> WeightManifest {
-    let mut all = fixtures::manifests().into_iter();
-    all.find(|manifest| manifest.endpoint == id(endpoint))
-        .expect("a fixture")
-}
-
-fn host() -> Loopback {
-    Loopback::replay([fixtures::host()])
-}
 
 fn download(endpoint: &str, accept_licences: bool) -> Command {
     Command::DownloadModel {
@@ -255,27 +238,6 @@ fn models_are_downloaded_verified_and_deleted_over_json_rpc() {
     walk(&mut engine.client(), &host);
 }
 
-/// Another engine's store on the weights in `dir`.
-fn store_in(dir: &Path, host: &Loopback) -> Store {
-    let config = StoreConfig {
-        dir: dir.join("models"),
-        licences_file: dir.join("accepted-licences.json"),
-    };
-    let providers = ProvidersConfig {
-        loopback_port: Some(host.port()),
-        ..ProvidersConfig::default()
-    };
-    Store::new(config, catalog(), &providers)
-}
-
-/// Holds the weights of [`OPEN`] in `dir` as a Job does.
-fn lease(dir: &Path, host: &Loopback) -> Lease {
-    let store = store_in(dir, host);
-    store
-        .open(&manifest(OPEN), &CancelSignal::default())
-        .unwrap()
-}
-
 /// `dir` is where `studio` keeps its weights.
 fn use_blocks_deletion(studio: &mut dyn Studio, dir: &Path, host: &Loopback) {
     studio.watch_engine();
@@ -395,26 +357,6 @@ fn the_command_line_manages_models_without_a_server() {
     run(&["pull"], 2);
     let (help, _) = run(&["--help"], 0);
     assert!(help.contains("Exit codes"), "{help}");
-}
-
-/// Changes a byte of the read-only file at `path`.
-fn damage(path: &Path) {
-    let mut bytes = std::fs::read(path).unwrap();
-    bytes[100_000] ^= 1;
-    // Its folder can still be written, so it is replaced.
-    let copy = path.with_extension("copy");
-    std::fs::write(&copy, &bytes).unwrap();
-    #[cfg(windows)]
-    {
-        let mut permissions = path.metadata().unwrap().permissions();
-        #[expect(
-            clippy::permissions_set_readonly_false,
-            reason = "it is about Unix, where this makes a file writable for all"
-        )]
-        permissions.set_readonly(false);
-        std::fs::set_permissions(path, permissions).unwrap();
-    }
-    std::fs::rename(copy, path).unwrap();
 }
 
 #[test]

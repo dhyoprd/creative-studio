@@ -10,6 +10,7 @@ pub mod secrecy;
 pub mod shot;
 pub mod studio;
 pub mod ui;
+pub mod weights;
 pub mod wire;
 
 use std::path::{Path, PathBuf};

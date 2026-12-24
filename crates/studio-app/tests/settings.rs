@@ -277,6 +277,8 @@ fn the_keyboard_alone_sets_and_checks_a_key() {
     assert!(focused(&ui, "Providers"), "opening it takes the keyboard");
 
     press(&mut ui, Key::Tab);
+    assert!(focused(&ui, "Models"));
+    press(&mut ui, Key::Tab);
     assert!(focused(&ui, "New fal key"));
     press(&mut ui, Key::Enter);
     assert!(!ui.mentions("Not saved"), "an empty field saves nothing");
