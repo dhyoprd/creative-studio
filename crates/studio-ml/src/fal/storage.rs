@@ -37,12 +37,25 @@ const LIFECYCLE: HeaderName = HeaderName::from_static("x-fal-object-lifecycle-pr
 
 const HOUR: u64 = 60 * 60;
 
-/// How long an uploaded file lives, which `media_terms` say too.
+/// How long an uploaded file is to live, which [`MEDIA_TERMS`] say too.
 const LIFE: u64 = 24 * HOUR;
 
-/// What becomes of the user's media at fal.
-pub(super) const MEDIA_TERMS: &str = "fal deletes its copy after 24 hours, and until then \
-                                      anyone who has the link to it can open it";
+/// What becomes of the user's media at fal, as far as its pages say, read
+/// 2026-12-24. An account may have other defaults.
+///
+/// - The 24 hours are what the upload asks for, in the header that
+///   <https://fal.ai/docs/documentation/model-apis/media-expiration> has for
+///   it: "Expired files are permanently deleted".
+/// - The same page: "Request inputs and outputs are stored in the platform for
+///   90 days by default." The input has the prompt and the link in it.
+/// - What a Model makes is "available for at least 7 days by default",
+///   <https://fal.ai/docs/documentation/model-apis/faq>, and "By default, CDN
+///   URLs are publicly accessible to anyone with the link",
+///   <https://fal.ai/docs/documentation/model-apis/file-access-controls>.
+pub(super) const MEDIA_TERMS: &str = "fal is asked to delete the uploaded file after 24 hours, \
+     and until then anyone with its link can open it. By default, fal keeps the request, with the \
+     prompt and that link, for 90 days, and what it makes for at least 7 days, open to anyone \
+     with the link to it";
 
 /// A Job may wait in fal's queue before its Model reads the file, so a link
 /// that ends sooner than this isn't used any more.

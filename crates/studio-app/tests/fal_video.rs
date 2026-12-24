@@ -227,10 +227,9 @@ fn an_imported_picture_is_uploaded_once_the_user_agrees(
     };
     assert_eq!(*endpoint, EndpointId(ANIMATION_ENDPOINT.to_owned()));
     let terms = terms.as_deref().unwrap_or_default();
-    assert!(
-        terms.contains("24 hours") && terms.contains("anyone"),
-        "{terms}"
-    );
+    for said in ["24 hours", "anyone", "90 days", "7 days"] {
+        assert!(terms.contains(said), "{said} in {terms}");
+    }
     assert!(vendor.requests().is_empty());
 
     let accepted = RunAcceptance {
