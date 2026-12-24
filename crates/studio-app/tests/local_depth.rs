@@ -248,11 +248,11 @@ async fn one_job_at_a_time_and_a_waiting_one_can_be_cancelled() {
 
 /// Runs the Shot, and returns every event of the Run.
 fn run_shot(studio: &mut dyn Studio, project: ProjectId, shot: ShotId) -> Vec<Event> {
-    let targets = None;
     let command = Command::Run {
         project,
         shot,
-        targets,
+        targets: None,
+        acceptance: None,
     };
     send(studio, command);
     let mut seen = Vec::new();
@@ -279,6 +279,8 @@ fn outcome(events: &[Event], node: NodeId) -> &NodeOutcome {
 
 /// A client maps the depth of an imported image: it is told that the Model is
 /// missing, downloads it, gets the map, and gets it from the cache after that.
+/// It sets no Provider Key and accepts nothing, though the image is the user's
+/// own: it stays on this machine, and the Job is free.
 fn walk(studio: &mut dyn Studio, bundles: &Path) {
     let created = send(
         studio,

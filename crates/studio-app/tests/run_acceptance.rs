@@ -656,8 +656,11 @@ fn media_derived_from_an_import_asks_however_indirectly_and_no_other() {
     let mut studio = InProcess::new(&root.engine);
     let mut bench = Bench::new(&mut studio, root.bundles(), "Lighthouse");
     let endpoints = root.engine.services().providers.endpoints();
-    assert!(endpoints.iter().all(|endpoint| !endpoint.local));
-    assert!(endpoints.iter().any(|e| e.offers(Capability::ImageToVideo)));
+    for capability in [Capability::TextToImage, Capability::ImageToVideo] {
+        let mut offering = endpoints.iter().filter(|e| e.offers(capability));
+        assert!(offering.clone().next().is_some());
+        assert!(offering.all(|e| !e.local), "{capability} is in the cloud");
+    }
     let touch_up = |bench: &mut Bench, image: PortRef| {
         let node = bench.add("touch_up", []);
         bench.connect(image, PortRef::new(node, "image"));
