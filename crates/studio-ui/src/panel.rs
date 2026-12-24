@@ -1,5 +1,5 @@
-//! The panels of M2's workspace. Later milestones add theirs; none is shown
-//! as a placeholder before then.
+//! The panels of the workspace. Later milestones add theirs; none is shown as
+//! a placeholder before then.
 
 use serde::{Deserialize, Serialize};
 
@@ -12,16 +12,18 @@ pub enum Panel {
     Timeline,
     Assets,
     Inspector,
+    Jobs,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 6] = [
+    pub const ALL: [Panel; 7] = [
         Panel::Storyboard,
         Panel::NodeGraph,
         Panel::PreviewViewport,
         Panel::Timeline,
         Panel::Assets,
         Panel::Inspector,
+        Panel::Jobs,
     ];
 
     /// What its header reads.
@@ -33,6 +35,21 @@ impl Panel {
             Panel::Timeline => "Timeline",
             Panel::Assets => "Assets",
             Panel::Inspector => "Inspector",
+            Panel::Jobs => "Jobs",
+        }
+    }
+
+    /// The panel to put it behind in a layout stored before it was added, or
+    /// `None` for one that every stored layout has.
+    pub(crate) fn beside(self) -> Option<Panel> {
+        match self {
+            Panel::Jobs => Some(Panel::Assets),
+            Panel::Storyboard
+            | Panel::NodeGraph
+            | Panel::PreviewViewport
+            | Panel::Timeline
+            | Panel::Assets
+            | Panel::Inspector => None,
         }
     }
 
@@ -45,6 +62,7 @@ impl Panel {
             Panel::Timeline => "No Clips yet",
             Panel::Assets => "No Assets yet",
             Panel::Inspector => "Nothing selected",
+            Panel::Jobs => "No Jobs yet",
         }
     }
 }

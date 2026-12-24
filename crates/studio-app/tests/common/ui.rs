@@ -398,12 +398,13 @@ impl<'a> UiHarness<'a> {
     }
 }
 
-/// The panels of M2's workspace, by their header.
-pub const PANELS: [&str; 6] = [
+/// The panels of the workspace, by their header.
+pub const PANELS: [&str; 7] = [
     "Storyboard",
     "Node Graph",
     "Preview Viewport",
     "Timeline",
     "Assets",
     "Inspector",
+    "Jobs",
 ];

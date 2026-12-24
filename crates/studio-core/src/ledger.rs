@@ -75,7 +75,7 @@ pub enum JobState {
 
 impl JobState {
     /// Whether the Job may still come to stand elsewhere.
-    pub(crate) fn is_going(self) -> bool {
+    pub fn is_going(self) -> bool {
         matches!(self, JobState::Submitting | JobState::Submitted)
     }
 
@@ -247,8 +247,9 @@ pub struct Spend {
 }
 
 impl Spend {
-    /// What `jobs` cost together.
-    pub(crate) fn of(jobs: &[JobRecord]) -> Spend {
+    /// What `jobs` cost together. For all Jobs of a project, it is what the
+    /// engine holds against the budget.
+    pub fn of(jobs: &[JobRecord]) -> Spend {
         let mut spend = Spend::default();
         for job in jobs {
             match job.actual_cost_usd {
