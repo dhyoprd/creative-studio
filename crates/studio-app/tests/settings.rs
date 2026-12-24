@@ -43,7 +43,7 @@ fn settings<'a>(vendors: &Loopback) -> UiHarness<'a> {
 fn open_in<'a>(root: TestRoot) -> UiHarness<'a> {
     let mut ui = UiHarness::restored_in(root, None);
     ui.command(Key::Comma);
-    wait(&mut ui, "the Providers", |ui| ui.mentions("Takes no key"));
+    wait(&mut ui, "the Providers", |ui| count(ui, "Takes no key") > 0);
     ui
 }
 
