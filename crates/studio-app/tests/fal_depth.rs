@@ -7,6 +7,9 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use common::fal::{DEPTH_ENDPOINT, depth_of, fal, footage, picture, uploaded_to};
 use common::film::Film;
@@ -16,12 +19,14 @@ use common::local::endpoint;
 use common::secrecy::{KEY, set};
 use common::studio::{InProcess, Studio};
 use common::{TestRoot, files_under};
+use studio_app::AppConfig;
 use studio_core::api::{Command, Reply, Request, RunOutcome};
 use studio_core::{
-    Capability, ColorMeta, ColorRange, EndpointId, Error, Frame, JobFailure, JobHandle, LimitUnmet,
-    MediaKind, MediaSpec, MediaWriter, ParamValue, PixelFormat, ProviderError, Rational, Reach,
-    RejectionReason, RoutingPolicy, RoutingPreset, RunAcceptance, RunNeed, Usd, VideoCodec,
-    VideoEncoding, YuvMatrix,
+    Capability, ColorMeta, ColorRange, CompileError, EndpointId, Error, Frame, JobFailure,
+    JobHandle, JobRecord, JobState, LimitUnmet, MediaError, MediaKind, MediaSink, MediaSpec,
+    MediaWriter, ParamValue, PixelFormat, PortRef, ProviderError, Rational, Reach, RejectionReason,
+    RoutingPolicy, RoutingPreset, RunAcceptance, RunNeed, Usd, VideoCodec, VideoEncoding,
+    YuvMatrix,
 };
 use studio_media::Writer;
 use studio_ml::local::DEPTH_ANYTHING_V2_SMALL;
@@ -146,6 +151,176 @@ fn an_imported_video_is_mapped_once_the_user_agrees_in_process() {
 fn an_imported_video_is_mapped_once_the_user_agrees_over_json_rpc() {
     let vendor = Loopback::replay([Recording::load("fal/video_mapped")]);
     over_json_rpc(vendor, an_imported_video_is_mapped_once_the_user_agrees);
+}
+
+/// The real writer, on a disk that has no room for a map while it is full.
+struct Disk {
+    is_full: Arc<AtomicBool>,
+}
+
+impl MediaWriter for Disk {
+    fn create(
+        &self,
+        file: &Path,
+        encoding: &VideoEncoding,
+    ) -> Result<Box<dyn MediaSink>, MediaError> {
+        Writer::new().create(file, encoding)
+    }
+
+    fn create_timed(
+        &self,
+        file: &Path,
+        encoding: &VideoEncoding,
+        end: Rational,
+    ) -> Result<Box<dyn MediaSink>, MediaError> {
+        if self.is_full.load(Ordering::SeqCst) {
+            let reason = "no space left".to_owned();
+            return Err(MediaError::Encode { reason });
+        }
+        Writer::new().create_timed(file, encoding, end)
+    }
+
+    fn write_still(&self, file: &Path, frame: &Frame) -> Result<(), MediaError> {
+        Writer::new().write_still(file, frame)
+    }
+}
+
+/// The only Job, once it is as `wanted`.
+fn job_once(film: &mut Film<'_>, wanted: impl Fn(&JobRecord) -> bool) -> JobRecord {
+    let since = Instant::now();
+    loop {
+        if let Some(job) = film.jobs().into_iter().find(&wanted) {
+            return job;
+        }
+        assert!(since.elapsed() < Duration::from_secs(60), "it never is");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn has_the_map(film: &mut Film<'_>) {
+    assert_eq!(film.takes(), 1);
+    let [job] = &film.jobs()[..] else {
+        panic!("expected one Job");
+    };
+    assert_eq!(job.state, JobState::Succeeded);
+    assert_eq!(job.error, None);
+}
+
+/// The map is paid for and fal still has it. So its Job goes on waiting, and
+/// the map is fetched again once there is room for it: by the same engine, or
+/// by the next one that opens the project.
+fn a_map_there_is_no_room_for_is_fetched_later(by_the_next_engine: bool) {
+    let vendor = Loopback::replay([Recording::load("fal/video_mapped")]);
+    let port = vendor.port();
+    let at_vendor = |config: &mut AppConfig| config.providers.loopback_port = Some(port);
+    let is_full = Arc::new(AtomicBool::new(true));
+    let disk = Disk {
+        is_full: is_full.clone(),
+    };
+    let root = TestRoot::with(at_vendor, |services| services.media_writer = Arc::new(disk));
+    let mut studio = InProcess::new(&root.engine);
+    studio.request(Request::new(set("fal", KEY))).unwrap();
+    let mut film = Film::new(&mut studio, root.bundles(), 24, (1920, 1080));
+    let asset = film.import(&footage());
+    let source = film.add("asset_source", [("asset", ParamValue::Asset(asset))]);
+    let depth = film.add("depth_map", []);
+    film.connect((source, "media"), (depth, "media"));
+    film.pin(depth, DEPTH_ENDPOINT);
+    film.set_output(depth);
+    let Err(Error::AcceptanceRequired { needs, .. }) = film.start(None) else {
+        panic!("expected to be asked");
+    };
+    let accepted = RunAcceptance {
+        items: needs,
+        ..RunAcceptance::default()
+    };
+
+    film.start(Some(accepted)).unwrap();
+    let job = job_once(&mut film, |job| job.error.is_some());
+
+    assert_eq!(job.state, JobState::Submitted, "{job:?}");
+    let why = job.error.unwrap().reason;
+    assert!(why.contains("the depth map can't be written"), "{why}");
+    assert!(why.contains("no space left"), "{why}");
+
+    if by_the_next_engine {
+        let shot = film.shot;
+        let root = root.restart_with(at_vendor);
+        let mut studio = InProcess::new(&root.engine);
+        let (project, _) = root
+            .open(&root.bundles().join("Lighthouse.studio"))
+            .unwrap();
+        studio.request(Request::new(set("fal", KEY))).unwrap();
+        studio.watch(project);
+        let mut film = Film {
+            studio: &mut studio,
+            project,
+            shot,
+        };
+        job_once(&mut film, |job| job.state == JobState::Succeeded);
+        assert_eq!(film.takes(), 0, "its Run went with the engine");
+        assert_eq!(film.run(), RunOutcome::Succeeded);
+        has_the_map(&mut film);
+    } else {
+        is_full.store(false, Ordering::SeqCst);
+        assert_eq!(film.finish().0, RunOutcome::Succeeded, "it waited");
+        has_the_map(&mut film);
+    }
+    // Which there is only one of.
+    sent(&vendor, "POST", DEPTH_ENDPOINT);
+}
+
+#[test]
+fn a_map_there_is_no_room_for_is_fetched_once_there_is() {
+    a_map_there_is_no_room_for_is_fetched_later(false);
+}
+
+#[test]
+fn a_map_there_is_no_room_for_is_fetched_by_the_next_engine() {
+    a_map_there_is_no_room_for_is_fetched_later(true);
+}
+
+/// The input was called `image` before the Node took videos. A project from
+/// then opens with that wire, and compile says what to connect instead.
+#[test]
+fn a_project_that_feeds_the_old_input_opens_and_says_what_is_missing() {
+    let root = TestRoot::new();
+    let (project, bundle, _) = root.create("Pilot", "");
+    let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+    let asset = ParamValue::Asset(root.import(project, picture()));
+    let source = root.add_node(project, shot, "asset_source", [("asset", asset)]);
+    let depth = root.add_node(project, shot, "depth_map", []);
+    root.connect(project, shot, (source, "media"), (depth, "image"));
+    root.set_output(project, shot, depth);
+    let root = root.restart();
+
+    let (project, _) = root.open(&bundle).unwrap();
+
+    let compile = || root.send(Command::Compile { project, shot });
+    let Err(Error::GraphInvalid { errors, .. }) = compile() else {
+        panic!("it has an input that nothing feeds");
+    };
+    let port = |port: &str| port.to_owned();
+    let unfed = CompileError::UnconnectedInput {
+        node: depth,
+        port: port("media"),
+    };
+    let unknown = CompileError::UnknownInput {
+        node: depth,
+        port: port("image"),
+    };
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.contains(&unfed) && errors.contains(&unknown));
+
+    root.apply(Command::Disconnect {
+        project,
+        shot,
+        from: PortRef::new(source, "media"),
+        to: PortRef::new(depth, "image"),
+    })
+    .unwrap();
+    root.connect(project, shot, (source, "media"), (depth, "media"));
+    assert!(compile().is_ok());
 }
 
 /// Whether the map of a video is made here or on fal is up to the policy.
