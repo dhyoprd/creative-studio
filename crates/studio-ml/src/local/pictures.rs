@@ -89,6 +89,6 @@ pub(super) fn blend(picture: &Frame, [x, y]: [f64; 2]) -> [f32; 3] {
             }
         }
     }
-    // Whole levels, as the pictures it learnt from had.
+    // Whole levels, as the pictures a Model learnt from had.
     colour.map(|sum| sum.round() as f32)
 }

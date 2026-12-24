@@ -81,6 +81,45 @@ It prints how much alike the two embeddings are, from -1 to 1. On 2026-12-24 tha
 was 0.999999. Delete both files afterwards: the embedding of a face identifies a
 person.
 
+## Poses
+
+`dwpose.py` runs the publisher's own `onnxdet.py` and `onnxpose.py`, from the
+folder that `crates/studio-ml/src/local/dwpose.rs` names. Put them in a folder of
+their own.
+
+`tests/fixtures/pose/expected.json` is what they find in `image.png` beside it
+with the fixture weights. To make it again, after a change of them:
+
+```sh
+cargo run -p studio-ml --features test-provider --example fixture_weights -- weights
+venv/bin/python -I crates/studio-ml/reference/dwpose.py \
+    <their folder> weights/people.onnx weights/pose.onnx \
+    crates/studio-ml/tests/fixtures/pose/image.png \
+    crates/studio-ml/tests/fixtures/pose/expected.json
+```
+
+`crates/studio-app/tests/local_poses.rs` then compares.
+
+To check the real weights, after a change of the code around them or of ONNX
+Runtime's version: download the two files that
+`crates/studio-ml/src/local/catalog.rs` names, run `dwpose.py` with them on
+`tests/fixtures/rembrandt.png` to make a file outside this repo, and then
+
+```sh
+DWPOSE_DETECTOR=<yolox_l.onnx> DWPOSE_POSE=<dw-ll_ucoco_384.onnx> \
+    DWPOSE_EXPECTED=<what dwpose.py made> \
+    cargo test -p studio-app --test local_poses -- --ignored --nocapture
+```
+
+On 2026-12-24 every keypoint it was at least 0.3 sure of was within 0.6 pixels of
+the publisher's, in the photo of 256 × 288.
+
+The publisher's code gives both Models the picture in the same order of colours,
+but they learnt from different ones: the detector from blue first, the pose Model
+from red first (`bgr_to_rgb=True` in its training configuration). In 40 crops of
+the photo the detector was surer with blue first each time, by 0.03 on average.
+The pose Model hardly minds.
+
 ## Z-Image-Turbo
 
 `z_image.py` runs `diffusers`' `ZImagePipeline`, to which the publisher's model

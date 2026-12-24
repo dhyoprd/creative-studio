@@ -227,7 +227,7 @@ Re-performing a Motion Reference's motion with a Character.
 _Avoid_: Motion Swap, Genjutsu
 
 **Pose Track**:
-The body, hand, and face keypoints of each person in each Frame of a video; drawn as a skeleton video, it becomes a pose Control Map.
+The body, hand, and face keypoints of each person in each Frame of an image or video; drawn as a skeleton video, it becomes a pose Control Map.
 _Avoid_: skeleton (when meaning the data), pose video, mocap
 
 **Boundary Frame**:

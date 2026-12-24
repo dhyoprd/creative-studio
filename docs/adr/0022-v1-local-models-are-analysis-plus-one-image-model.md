@@ -26,3 +26,9 @@ The architecture spec gives `studio-ml` local DiTs (Wan, HunyuanVideo, Flux), Co
 - **It is put together from candle's blocks.** candle has the whole Model, but tells the transformer another time than the publisher does, and the difference is large. Our tests compare each part with the publisher's own pipeline on random weights (`crates/studio-ml/reference`).
 - **A busy device is a phase.** Jobs wait for it in the order they came, for as long as it takes. An engine can be told to use the CPU only (`--cpu-only`), which rules out what needs more.
 - **CUDA is a cargo feature**, `cuda`, off by default. It needs NVIDIA's compiler to build, and the driver to start.
+
+## DWPose's files, 2026-12-24
+
+- **Both are official ONNX files**, so we convert nothing. The code's own repository points to them at `yzd-v/DWPose` on Hugging Face. The person detector there is, byte for byte, the `yolox_l.onnx` of YOLOX's release 0.1.1rc0.
+- **Their licence is Apache-2.0**, by the model card and by both repositories. The pose Model learnt from COCO-WholeBody and UBody. [COCO-WholeBody's README](https://github.com/jin-s13/COCO-WholeBody#terms-of-use) says that the dataset is only for research and non-commercial use, and UBody's repository gives no terms for that dataset. What this means for a Model that learnt from them is open. The manifest gives the publisher's licence, and `dwpose_l` in `crates/studio-ml/src/local/catalog.rs` has the rights in one line.
+- **A Frame without people has no pose.** DWPose's code takes the whole Frame for a person then.

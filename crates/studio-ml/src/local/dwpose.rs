@@ -4,8 +4,12 @@
 //!
 //! This is what the publisher's own code does with the same two files:
 //! <https://github.com/IDEA-Research/DWPose/tree/3dca5db79d9f9ffdd378753ddf6ec66535aace88/ControlNet-v1-1-nightly/annotator/dwpose>.
-//! But a Frame in which it finds nobody has nobody. That code takes the whole
-//! Frame for a person then.
+//! With two differences:
+//!
+//! - A Frame in which it finds nobody has nobody. That code takes the whole
+//!   Frame for a person then.
+//! - Each Model gets the colours in the order it learnt from: the detector blue
+//!   first, the pose Model red first. That code gives both the same.
 
 use ort::session::Session;
 use ort::value::TensorRef;

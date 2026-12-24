@@ -7,6 +7,8 @@
 | `depth/image.png` | 84 × 56 pixels of `rembrandt.png` | As above |
 | `depth/expected.png` | Its depth map by the fixture weights, which are noise, as [`reference/`](../../reference/README.md) makes it | Made here |
 | `face/expected.json` | What OpenCV's `FaceRecognizerSF` says of the face in `rembrandt.png` with the fixture weights, which are noise, as [`reference/`](../../reference/README.md) makes it. It identifies nobody | Made here |
+| `pose/image.png` | Two figures with a blue light on the chest, drawn by a script. The fixture detector takes the lights for people | Made here |
+| `pose/expected.json` | What DWPose's own code finds in it with the fixture weights, whose keypoints are noise, as [`reference/`](../../reference/README.md) makes it | Made here |
 
 `face_detection_yunet_2026may.onnx` is YuNet's current default. It is the 2023
 model exported again with a free input size, which ONNX Runtime needs to take

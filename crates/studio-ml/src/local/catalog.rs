@@ -45,6 +45,8 @@ pub(super) fn builds() -> Vec<Build> {
         z_image_noise(),
         #[cfg(feature = "test-provider")]
         face_embedding(fixtures::face_manifest()),
+        #[cfg(feature = "test-provider")]
+        pose_estimation(fixtures::pose_manifest()),
     ]
 }
 
@@ -154,12 +156,14 @@ fn sface() -> WeightManifest {
 /// The licence is the one that repository gives for all of them, and
 /// <https://github.com/IDEA-Research/DWPose> for its code. The detector is
 /// YOLOX-L, which Megvii publishes under the same one:
-/// <https://github.com/Megvii-BaseDetection/YOLOX/blob/main/LICENSE>.
+/// <https://github.com/Megvii-BaseDetection/YOLOX/blob/main/LICENSE>. The file
+/// is the same as `yolox_l.onnx` in Megvii's release 0.1.1rc0.
 ///
-/// The pose Model learnt from COCO-WholeBody, among others. The README of
+/// The pose Model learnt from COCO-WholeBody and UBody. The README of
 /// <https://github.com/jin-s13/COCO-WholeBody> says that the dataset is "ONLY
-/// for research and non-commercial use" (read on 2026-12-24). The publisher of
-/// the weights says nothing of that.
+/// for research and non-commercial use" (read on 2026-12-24). That of
+/// <https://github.com/IDEA-Research/OSX>, from which UBody comes, gives no
+/// terms for it. The publisher of the weights says nothing of either.
 fn dwpose_l() -> WeightManifest {
     // What may be done with a Pose Track. The Endpoint says the same.
     let output_rights = OutputRights::Commercial;
@@ -478,6 +482,8 @@ fn face_embedding(manifest: WeightManifest) -> Build {
 
 /// The Endpoint of a DWPose build, for images and videos.
 fn pose_estimation(manifest: WeightManifest) -> Build {
+    // Measured there too: four seconds of HD video with two people, half a
+    // second for each Frame.
     let typical = 60.0;
     let media = vec![MediaKind::Image, MediaKind::Video];
     let capability = Capability::PoseEstimation;

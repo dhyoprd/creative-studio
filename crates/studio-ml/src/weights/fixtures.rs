@@ -2,10 +2,13 @@
 //! with the `test-provider` feature has them, and the id of each of their
 //! Endpoints begins with `test/`, by which CI's release gate looks for them.
 //! No Model can be made of [`OPEN`] and [`RESTRICTED`]: they are sound files
-//! that hold nothing. [`DEPTH`], [`Z_IMAGE`] and [`FACE`] run, on noise.
+//! that hold nothing. [`DEPTH`], [`Z_IMAGE`], [`FACE`] and [`POSE`] run, on
+//! noise.
 
 pub(crate) mod depth;
 mod face;
+mod onnx;
+mod pose;
 pub(crate) mod z_image;
 
 use std::collections::BTreeMap;
@@ -31,6 +34,10 @@ pub const DEPTH: &str = "test/depth-anything-v2-noise";
 
 /// A small Model that stands in for SFace, which the local Provider serves.
 pub const FACE: &str = "test/sface-noise";
+
+/// Two small Models that stand in for those of DWPose, which the local
+/// Provider serves.
+pub const POSE: &str = "test/dwpose-noise";
 
 /// Z-Image-Turbo with few and random numbers, which the local Provider
 /// serves on a CPU.
@@ -75,6 +82,28 @@ pub fn face_manifest() -> WeightManifest {
     }
 }
 
+/// The manifest of [`POSE`]: the detector, then the pose Model.
+pub fn pose_manifest() -> WeightManifest {
+    let file = |name, sha256| {
+        let rights = OutputRights::Commercial;
+        file(name, WeightFormat::Onnx, sha256, &open_licence(), rights)
+    };
+    WeightManifest {
+        endpoint: EndpointId(POSE.to_owned()),
+        model: ModelId("test-dwpose".to_owned()),
+        files: vec![
+            file(
+                "people.onnx",
+                "fece3c0b415a7f236591ac81de8af65b89610fdea7cd23c1b76b992728cafa38",
+            ),
+            file(
+                "pose.onnx",
+                "5f469509af5be7d4dd6fbd028c693c05f9630155feb608d953194ac47c14e36f",
+            ),
+        ],
+    }
+}
+
 /// The manifest of [`Z_IMAGE`], with a file for each part of the Model.
 pub fn z_image_manifest() -> WeightManifest {
     let file = |name, format, sha256| {
@@ -110,8 +139,8 @@ pub fn z_image_manifest() -> WeightManifest {
     }
 }
 
-/// The manifests of [`OPEN`], [`RESTRICTED`], [`DEPTH`], [`Z_IMAGE`] and
-/// [`FACE`].
+/// The manifests of [`OPEN`], [`RESTRICTED`], [`DEPTH`], [`Z_IMAGE`], [`FACE`]
+/// and [`POSE`].
 pub fn manifests() -> Vec<WeightManifest> {
     let open = open_licence();
     let restricted = Licence {
@@ -156,6 +185,7 @@ pub fn manifests() -> Vec<WeightManifest> {
         },
         depth_manifest(),
         face_manifest(),
+        pose_manifest(),
         z_image_manifest(),
     ]
 }
@@ -195,6 +225,8 @@ fn make(name: &str) -> Vec<u8> {
         "empty.gguf" => gguf(),
         "depth.safetensors" => depth::file(&depth::SHAPE),
         "face.onnx" => face::file(),
+        "people.onnx" => pose::detector(),
+        "pose.onnx" => pose::pose(),
         "tokenizer.json" => z_image::tokenizer(),
         "text_encoder.safetensors" => z_image::text_encoder(&z_image::shape()),
         "transformer.safetensors" => z_image::transformer(&z_image::shape()),

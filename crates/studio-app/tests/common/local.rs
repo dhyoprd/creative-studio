@@ -62,20 +62,29 @@ impl Local {
         Local::with(&fixtures::face_manifest())
     }
 
+    /// With the weights of [`fixtures::POSE`].
+    pub fn with_pose_estimation() -> Local {
+        Local::with(&fixtures::pose_manifest())
+    }
+
     /// With YuNet's real weights.
     pub fn with_face_detection() -> Local {
         let file = ml_fixture("yunet/face_detection_yunet_2026may.onnx");
-        Local::with_file(YUNET, &file)
+        Local::with_files(YUNET, &[&file])
     }
 
-    /// With the weights users get for the Endpoint `id`, which are in `file`.
-    pub fn with_file(id: &str, file: &Path) -> Local {
+    /// With the weights users get for the Endpoint `id`, which are in `files`,
+    /// in the order of its manifest.
+    pub fn with_files(id: &str, files: &[&Path]) -> Local {
         let mut manifests = catalog().into_iter();
         let manifest = manifests.find(|manifest| manifest.endpoint.0 == id);
         let manifest = manifest.expect("a Model users get");
-        let source = manifest.files[0].source.clone();
-        let bytes = std::fs::read(file).expect("read the weights");
-        Local::with_from(&manifest, fixtures::serving([(source, bytes)]))
+        assert_eq!(manifest.files.len(), files.len());
+        let files = manifest.files.iter().zip(files).map(|(weights, file)| {
+            let bytes = std::fs::read(file).expect("read the weights");
+            (weights.source.clone(), bytes)
+        });
+        Local::with_from(&manifest, fixtures::serving(files))
     }
 
     /// With the weights in `manifest`, downloaded and checked.

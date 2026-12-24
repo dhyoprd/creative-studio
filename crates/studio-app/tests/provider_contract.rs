@@ -853,6 +853,28 @@ fn embedding_faces() -> Subject {
     }
 }
 
+/// The local Provider by its Endpoint for Pose Tracks, on fixture weights.
+fn estimating_poses() -> Subject {
+    let local = Local::with_pose_estimation();
+    let provider = local.provider();
+    let poses = |file: &Path| JobRequest::PoseEstimation { media: media(file) };
+    let people = ml_fixture("pose/image.png");
+    let (nobody, video) = (ml_fixture("rembrandt.png"), fixture("counter-vp9.webm"));
+    let sound = fixture("tone.wav");
+    Subject {
+        fresh: local.provider(),
+        endpoint: common::local::endpoint(&*provider, fixtures::POSE),
+        provider,
+        request: poses(&people),
+        cancelled: poses(&people),
+        others: vec![poses(&nobody), poses(&video)],
+        failing: vec![(poses(&sound), Some(FailureKind::InvalidRequest))],
+        files: vec![people, nobody, video, sound],
+        hosts: None,
+        kept: Some(local.dir),
+    }
+}
+
 /// The local Provider by its Endpoint for pictures, on fixture weights too.
 fn making_pictures() -> Subject {
     let local = Local::with(&fixtures::z_image_manifest());
@@ -904,6 +926,11 @@ input_suite!(
 );
 contract_suite!(the_local_provider_embedding_faces, embedding_faces());
 input_suite!(the_local_provider_given_a_face_crop, embedding_faces());
+contract_suite!(the_local_provider_estimating_poses, estimating_poses());
+input_suite!(
+    the_local_provider_given_a_picture_of_people,
+    estimating_poses()
+);
 contract_suite!(fal_making_stills, fal_stills());
 contract_suite!(fal_making_videos, fal_filming());
 contract_suite!(fal_animating_a_picture, fal_animating());

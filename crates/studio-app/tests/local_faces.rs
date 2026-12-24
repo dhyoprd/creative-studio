@@ -12,14 +12,15 @@ use std::time::{Duration, Instant};
 
 use common::jobs::{Workspace, decode, failure, made, media, run, submit_and_finish};
 use common::local::{Local, endpoint, ml_fixture, rembrandts_landmarks};
+use common::videos::{Endless, film};
 use studio_app::nodes::node_types;
 use studio_core::{
     CancelOutcome, CancelSignal, Capability, ColorMeta, ColorRange, Face, FaceEmbedding,
-    FaceLandmarks, Faces, FailureKind, Frame, FrameRequest, FrameStream, JobOutput, JobPhase,
-    JobRequest, JobStatus, MediaError, MediaReader, MediaRef, MediaSpec, MediaWriter, PixelFormat,
-    Point, Provider, ProviderError, Rational, Value, VideoCodec, VideoEncoding, YuvMatrix,
+    FaceLandmarks, Faces, FailureKind, Frame, JobOutput, JobPhase, JobRequest, JobStatus, MediaRef,
+    MediaSpec, MediaWriter, PixelFormat, Point, Provider, ProviderError, Rational, Value,
+    YuvMatrix,
 };
-use studio_media::{Decoding, Reader, Writer};
+use studio_media::Writer;
 use studio_ml::local::{SFACE, YUNET};
 use studio_ml::weights::fixtures::FACE;
 
@@ -101,25 +102,6 @@ fn scene(width: u32, height: u32, places: &[(u32, u32)]) -> Frame {
         },
         data,
     }
-}
-
-/// Writes a video of `scenes`, 24 a second.
-fn film(file: &Path, scenes: Vec<Frame>) {
-    let rate = Rational::whole(24);
-    let encoding = VideoEncoding {
-        codec: VideoCodec::Ffv1,
-        width: scenes[0].width,
-        height: scenes[0].height,
-        frame_rate: rate,
-        format: scenes[0].format,
-        color: scenes[0].color,
-    };
-    let mut sink = Writer::new().create(file, &encoding).unwrap();
-    for (n, mut frame) in scenes.into_iter().enumerate() {
-        frame.pts = Rational::new(n as i64, 24).unwrap();
-        sink.write_frame(&frame).unwrap();
-    }
-    sink.finish().unwrap();
 }
 
 /// Whether `face` is where the photo's is if the photo is at `place` in a
@@ -218,62 +200,6 @@ async fn a_face_in_a_large_picture_is_where_it_is_in_that() {
     assert_is_there(face, place, size, 6.0);
 }
 
-/// A reader of a video without end, which counts the Frames it was asked for.
-/// It has the one after `ready` only once the Job is cancelled.
-#[derive(Clone)]
-struct Endless {
-    asked: Arc<AtomicUsize>,
-    ready: usize,
-    cancel: CancelSignal,
-}
-
-struct EndlessFrames {
-    spec: MediaSpec,
-    reader: Endless,
-}
-
-impl MediaReader for Endless {
-    fn probe(&self, file: &Path) -> Result<MediaSpec, MediaError> {
-        Reader::new(Decoding::Software).probe(file)
-    }
-
-    fn open(&self, file: &Path, _: FrameRequest) -> Result<Box<dyn FrameStream>, MediaError> {
-        Ok(Box::new(EndlessFrames {
-            spec: self.probe(file)?,
-            reader: self.clone(),
-        }))
-    }
-}
-
-impl FrameStream for EndlessFrames {
-    fn spec(&self) -> &MediaSpec {
-        &self.spec
-    }
-
-    fn seek(&mut self, _: Rational) -> Result<(), MediaError> {
-        unreachable!("it goes from the first Frame to the last")
-    }
-
-    fn next_frame(&mut self) -> Result<Option<Frame>, MediaError> {
-        let n = self.reader.asked.fetch_add(1, Ordering::SeqCst);
-        assert!(n <= self.reader.ready, "it was cancelled");
-        let began = Instant::now();
-        while n == self.reader.ready && !self.reader.cancel.is_cancelled() {
-            assert!(began.elapsed() < Duration::from_secs(60), "never cancelled");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let pts = Rational::new(n as i64, 24).unwrap();
-        Ok(Some(Frame {
-            pts,
-            ..scene(320, 320, &[])
-        }))
-    }
-
-    fn frame_at(&mut self, _: Rational) -> Result<Option<Frame>, MediaError> {
-        unreachable!("it goes from the first Frame to the last")
-    }
-}
-
 #[tokio::test]
 async fn a_video_is_read_frame_by_frame_with_progress_and_stops_when_cancelled() {
     let local = Local::with_face_detection();
@@ -286,6 +212,7 @@ async fn a_video_is_read_frame_by_frame_with_progress_and_stops_when_cancelled()
         asked: asked.clone(),
         ready: 4,
         cancel: workspace.workspace.cancel.clone(),
+        scene: scene(320, 320, &[]),
     });
     let endpoint = endpoint(&*provider, YUNET);
     let request = JobRequest::FaceDetection {
@@ -336,6 +263,7 @@ async fn a_video_with_too_many_frames_is_refused_before_it_is_read() {
         asked: asked.clone(),
         ready: 0,
         cancel: CancelSignal::default(),
+        scene: scene(320, 320, &[]),
     });
     let endpoint = endpoint(&*provider, YUNET);
     let request = JobRequest::FaceDetection { media: long };
@@ -442,7 +370,7 @@ async fn with_its_real_weights_sface_says_what_opencv_says() {
     let file = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
     let expected = std::fs::read(file("SFACE_EXPECTED")).unwrap();
     let expected = serde_json::from_slice(&expected).unwrap();
-    let local = Local::with_file(SFACE, &file("SFACE_WEIGHTS"));
+    let local = Local::with_files(SFACE, &[&file("SFACE_WEIGHTS")]);
 
     let made = embedding(&local, SFACE, &photo(), rembrandts_landmarks()).await;
 

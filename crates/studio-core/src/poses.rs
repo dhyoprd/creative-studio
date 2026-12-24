@@ -157,8 +157,9 @@ pub struct PosesInFrame {
 pub struct PoseTrack(Arc<[PosesInFrame]>);
 
 impl PoseTrack {
-    /// The most Frames it holds: ten minutes at 30 a second.
-    pub const MOST_FRAMES: usize = 18_000;
+    /// The most Frames it holds: two minutes at 30 a second. Each pose takes 3
+    /// kB in the cache, where every compile reads the track again.
+    pub const MOST_FRAMES: usize = 3_600;
     /// The most people it holds of one Frame.
     pub const MOST_IN_FRAME: usize = 10;
 

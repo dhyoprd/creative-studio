@@ -14,6 +14,7 @@ pub mod secrecy;
 pub mod shot;
 pub mod studio;
 pub mod ui;
+pub mod videos;
 pub mod weights;
 pub mod wire;
 
