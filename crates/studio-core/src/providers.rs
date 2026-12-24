@@ -319,6 +319,14 @@ pub trait Provider: Send + Sync {
         &'a self,
         job: &'a JobHandle,
     ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>>;
+    /// Says that whoever submitted `job` is done with it, however it ended,
+    /// and has its result if it wanted one. What this instance holds of it in
+    /// memory is to go: that can be large, or identify a person. It is no
+    /// [`Provider::cancel`]. One that can resume its Jobs still answers for
+    /// this one from its handle.
+    fn forget(&self, job: &JobHandle) {
+        let _ = job;
+    }
 }
 
 /// A Provider that runs Jobs on the user's own account with it, and so takes

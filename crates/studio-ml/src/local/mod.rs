@@ -84,7 +84,7 @@ pub struct LocalProvider {
     jobs: Mutex<HashMap<JobId, Job>>,
 }
 
-/// A Job this instance runs, or ran.
+/// A Job this instance runs, or ran and wasn't told to forget.
 #[derive(Clone)]
 struct Job {
     cancel: CancelSignal,
@@ -251,6 +251,11 @@ impl Provider for LocalProvider {
         job: &'a JobHandle,
     ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
         Box::pin(self.cancel_job(job))
+    }
+
+    /// A Job that still runs goes with its thread.
+    fn forget(&self, job: &JobHandle) {
+        self.jobs().remove(&job.id);
     }
 }
 

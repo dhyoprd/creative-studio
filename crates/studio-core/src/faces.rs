@@ -117,7 +117,8 @@ impl<'de> Deserialize<'de> for Faces {
 ///
 /// It can identify a person, so it is biometric data. It is made and stays on
 /// this machine, in the memory of the project it was made for: the cache
-/// writes it to no disk. Nothing shows its numbers, `Debug` included.
+/// writes it to no disk, and its Provider forgets it. Nothing shows its
+/// numbers, `Debug` included.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct FaceEmbedding(Arc<[i32]>);
 

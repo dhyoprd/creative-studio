@@ -10,14 +10,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use common::jobs::{Workspace, decode, failure, made, media, run};
+use common::jobs::{Workspace, decode, failure, made, media, run, submit_and_finish};
 use common::local::{Local, endpoint, ml_fixture, rembrandts_landmarks};
 use studio_app::nodes::node_types;
 use studio_core::{
     CancelOutcome, CancelSignal, Capability, ColorMeta, ColorRange, Face, FaceEmbedding,
     FaceLandmarks, Faces, FailureKind, Frame, FrameRequest, FrameStream, JobOutput, JobPhase,
     JobRequest, JobStatus, MediaError, MediaReader, MediaRef, MediaSpec, MediaWriter, PixelFormat,
-    Point, Provider, Rational, Value, VideoCodec, VideoEncoding, YuvMatrix,
+    Point, Provider, ProviderError, Rational, Value, VideoCodec, VideoEncoding, YuvMatrix,
 };
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::local::{SFACE, YUNET};
@@ -399,6 +399,28 @@ async fn an_embedding_is_in_no_file_and_in_no_debug_output() {
     let shown = format!("{:?}", made(&statuses));
     assert_eq!(shown, "[Value(FaceEmbedding(FaceEmbedding(128 numbers)))]");
     assert!(workspace.is_empty());
+}
+
+/// The engine says so once it has a Job's result, which is then nowhere but
+/// in the open project.
+#[tokio::test]
+async fn nothing_is_left_of_a_job_that_is_to_be_forgotten() {
+    let local = Local::with_face_embedding();
+    let provider = local.provider();
+    let workspace = Workspace::with_inputs(&[&photo()]);
+    let endpoint = endpoint(&*provider, FACE);
+    let request = JobRequest::FaceEmbedding {
+        crop: media(&photo()),
+        landmarks: rembrandts_landmarks(),
+    };
+    let (job, statuses) = submit_and_finish(&*provider, &endpoint, &request, &workspace).await;
+    assert_eq!(made(&statuses).len(), 1);
+
+    provider.forget(&job);
+
+    let polled = provider.poll(&job, &workspace.workspace).await;
+    let unknown = ProviderError::UnknownJob { job: job.id };
+    assert_eq!(polled, Err(unknown));
 }
 
 /// Their first users come later, and ask for them outside a Run.
