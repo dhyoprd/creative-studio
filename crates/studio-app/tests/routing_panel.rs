@@ -212,6 +212,7 @@ fn the_providers_are_all_allowed_or_only_those_that_are_ticked() {
     let known: BTreeSet<ProviderId> = [Capability::TextToVideo, Capability::TextToImage]
         .into_iter()
         .chain([Capability::ImageToVideo, Capability::DepthEstimation])
+        .chain([Capability::TextToSoundEffect])
         .flat_map(|capability| {
             let project = None;
             let list = Command::ListEndpoints {
