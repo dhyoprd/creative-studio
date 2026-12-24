@@ -89,6 +89,14 @@ struct Submission {
     answer_patience: Duration,
 }
 
+/// What a Node that needs a Job has waited for.
+enum Turn {
+    /// Its Job can be submitted.
+    Slot(Slot),
+    /// This one makes the same.
+    Made(Arc<LiveJob>),
+}
+
 impl JobLayer {
     /// A Job layer over the Providers, media and previews of `services`, which
     /// gives each Provider as many Jobs at once as `slots` lets it.
@@ -136,19 +144,12 @@ impl JobLayer {
         supervisor: &dyn Supervisor,
     ) -> Result<Values, ExecError> {
         let est_cost = order.est_cost();
-        let making = [order.live, self.making(&order.node.key)];
+        let key = order.node.key;
+        let making = [order.live, self.making(&key)];
         for live in making.into_iter().flatten() {
-            let (updates, news) = mpsc::channel();
-            // A Job that was given up is not joined.
-            let Some(listener) = live.listen(updates) else {
-                continue;
-            };
-            let outputs = self.wait(&live, listener, &news, supervisor)?;
-            // The Job may be another project's.
-            copy_media(&outputs, &live.blobs, &home.blobs).map_err(|error| {
-                ExecError::failed(format!("cannot take the Job's result: {error}"))
-            })?;
-            return Ok(outputs);
+            if let Some(joined) = self.join(&live, home, supervisor) {
+                return joined;
+            }
         }
 
         let provider = self.provider(&order.endpoint.provider).ok_or_else(|| {
@@ -158,7 +159,16 @@ impl JobLayer {
             ))
         })?;
         let inputs = inputs(&home.blobs, order.request.inputs())?;
-        let slot = self.slot(&order.endpoint.provider, supervisor)?;
+        let slot = loop {
+            match self.turn(&order.endpoint.provider, &key, supervisor)? {
+                Turn::Slot(slot) => break slot,
+                Turn::Made(live) => {
+                    if let Some(joined) = self.join(&live, home, supervisor) {
+                        return joined;
+                    }
+                }
+            }
+        };
         let live = Arc::new(LiveJob::new(
             home.project.as_ref().map(|project| project.id),
             order.node.key,
@@ -225,20 +235,53 @@ impl JobLayer {
         self.wait(&live, listener, &news, supervisor)
     }
 
+    /// The outputs of `live`, once it has made them, for `home`. `None` if it
+    /// was given up: such a Job is not joined.
+    fn join(
+        &self,
+        live: &LiveJob,
+        home: &JobHome,
+        supervisor: &dyn Supervisor,
+    ) -> Option<Result<Values, ExecError>> {
+        let (updates, news) = mpsc::channel();
+        let listener = live.listen(updates)?;
+        let outputs = self.wait(live, listener, &news, supervisor);
+        Some(outputs.and_then(|outputs| {
+            // The Job may be another project's.
+            copy_media(&outputs, &live.blobs, &home.blobs).map_err(|error| {
+                ExecError::failed(format!("cannot take the Job's result: {error}"))
+            })?;
+            Ok(outputs)
+        }))
+    }
+
     /// Waits for a slot of `provider`, telling `supervisor` if there is none
-    /// at once, or until it is cancelled. Nothing knows of the Job yet.
-    fn slot(&self, provider: &ProviderId, supervisor: &dyn Supervisor) -> Result<Slot, ExecError> {
+    /// at once, or until it is cancelled. Nothing knows of the Job yet. If
+    /// another Job turns up that makes the result `key`, such as one that
+    /// is resumed as its project opens, there is nothing to wait for.
+    fn turn(
+        &self,
+        provider: &ProviderId,
+        key: &CacheKey,
+        supervisor: &dyn Supervisor,
+    ) -> Result<Turn, ExecError> {
         let waits = || supervisor.progress(0.0, Some(JobPhase::WaitingForSlot));
-        let cancelled = async {
-            while !supervisor.is_cancelled() {
+        let not_needed = async {
+            loop {
+                if supervisor.is_cancelled() {
+                    return Err(ExecError::Cancelled);
+                }
+                if let Some(live) = self.making(key).filter(|live| !live.is_cancelled()) {
+                    return Ok(Turn::Made(live));
+                }
                 tokio::time::sleep(CANCEL_CHECK).await;
             }
         };
         self.runtime().block_on(async {
             tokio::select! {
                 biased;
-                () = cancelled => Err(ExecError::Cancelled),
-                slot = self.slots.take(provider, waits) => Ok(slot),
+                other = not_needed => other,
+                slot = self.slots.take(provider, waits) => Ok(Turn::Slot(slot)),
             }
         })
     }

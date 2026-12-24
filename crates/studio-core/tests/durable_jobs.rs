@@ -2226,6 +2226,33 @@ fn a_resumed_job_takes_up_a_slot() {
     assert_eq!(cloud.submissions(), 2);
 }
 
+/// Another project turns out to have a Job for the same result, which is paid
+/// for already.
+#[test]
+fn a_job_that_waits_makes_way_for_a_resumed_one_that_makes_the_same() {
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let cloud = Cloud::new();
+    let bundle = leave_a_job(&cloud, dirs[0].path());
+    let app = App::new(&cloud);
+    limit(&app, 1);
+    app.run_until_submitted(&another(&app, &dirs[1]));
+    let film = app.create(dirs[2].path(), "film");
+    let run = film.run();
+    hear_wait(&app, run);
+
+    app.open(&bundle);
+    app.hear("joined", |event| {
+        matches!(event, Event::NodeProgress { run: r, phase, .. }
+            if *r == run && *phase != Some(JobPhase::WaitingForSlot))
+    });
+    cloud.now(Standing::Done);
+
+    assert_eq!(app.outcome_of(run), RunOutcome::Succeeded);
+    assert_eq!(cloud.submissions(), 2);
+    assert_eq!(film.takes().len(), 1);
+    assert_eq!(film.jobs().0, []);
+}
+
 /// The Provider said no, so nothing was sent that anybody has to pay for,
 /// however the engine ends while it waits to ask again.
 #[test]

@@ -1,9 +1,10 @@
 //! Runs (ADR-0006, ADR-0019): executing a Shot's Execution DAG off the
 //! project's writer. Executors run synchronously on a CPU worker pool, and
 //! Nodes that wait on Provider Jobs run on a separate, bounded pool for each
-//! Provider, so a slow Job starves neither CPU work nor another Provider's. A Node whose key is cached is not run
-//! again (ADR-0006). A Run that completes the Shot's Output Nodes yields a
-//! Take, which goes back through the writer as its own change.
+//! Provider, so a slow Job starves neither CPU work nor another Provider's. A
+//! Node whose key is cached is not run again (ADR-0006). A Run that completes
+//! the Shot's Output Nodes yields a Take, which goes back through the writer
+//! as its own change.
 
 use std::collections::BTreeMap;
 use std::fmt;
