@@ -167,9 +167,10 @@ jobs:
       # binary (crates/studio-app/tests/m1_acceptance.rs). It also searches the
       # recorded exchanges with Providers for anything shaped like a secret, and
       # checks that the search finds planted ones
-      # (crates/studio-ml/tests/recordings.rs).
+      # (crates/studio-ml/tests/recordings.rs). A failing suite doesn't stop the
+      # others, so one run names every failure.
       - name: Test
-        run: cargo test --workspace --frozen
+        run: cargo test --workspace --frozen --no-fail-fast
 
       # ADR-0034: the secret-store contract on each platform's real store, under
       # a service name of its own. The default suite leaves it out because on a

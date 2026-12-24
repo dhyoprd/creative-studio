@@ -15,6 +15,7 @@ use studio_core::Error;
 use studio_core::api::{Command, EngineEvent, Reply};
 
 use crate::client::Ticket;
+use crate::reach;
 use crate::summoned::Summoned;
 use models::ModelsPage;
 use providers::ProvidersPage;
@@ -125,9 +126,12 @@ impl Settings {
             ScrollArea::vertical()
                 .id_salt(page.title())
                 .auto_shrink(false)
-                .show(ui, |ui| match page {
-                    Page::Providers => providers.show(ui, send),
-                    Page::Models => models.show(ui, send),
+                .show(ui, |ui| {
+                    match page {
+                        Page::Providers => providers.show(ui, send),
+                        Page::Models => models.show(ui, send),
+                    }
+                    reach::follow(ui);
                 });
         });
         if closed {

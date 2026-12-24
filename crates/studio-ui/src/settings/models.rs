@@ -15,17 +15,18 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use egui::{CollapsingHeader, Id, ProgressBar, Response, RichText, Ui};
+use egui::{Id, ProgressBar, Response, RichText, Ui};
 use studio_core::api::{Command, EngineEvent, Reply};
 use studio_core::{
-    EndpointId, Error, Licence, ModelId, ModelState, ModelStatus, OutputRights, WeightFailure,
-    WeightManifest, size_in_words as size,
+    EndpointId, Error, ModelId, ModelState, ModelStatus, WeightFailure, WeightManifest,
+    size_in_words as size,
 };
 
 use super::Send;
 use super::parts::{Asked, named, told, waiting};
 use crate::client::Ticket;
-use crate::legible;
+use crate::legible::{self, aside};
+use crate::weights::{allowed, files, hosts, licences, link, terms};
 use crate::words::ended;
 
 /// How old the list may get while the page is on screen.
@@ -187,7 +188,7 @@ impl ModelsPage {
             waiting(ui, "Looking at what is downloaded.");
         }
         if let Some(trouble) = &self.trouble {
-            ui.colored_label(ui.visuals().warn_fg_color, trouble);
+            ui.colored_label(legible::warning(ui.visuals()), trouble);
         }
         ui.add_space(8.0);
 
@@ -223,7 +224,10 @@ impl ModelsPage {
         if self.rows.is_empty() {
             ui.add_space(8.0);
             ui.label("This version of Creative Studio has no Models that run on this machine.");
-            ui.weak("The Models of a Provider need no download, only your key for it.");
+            aside(
+                ui,
+                "The Models of a Provider need no download, only your key for it.",
+            );
             return;
         }
         let there = self.rows.iter().filter(|row| row.status.disk_use > 0);
@@ -425,13 +429,7 @@ impl Row {
             hosts(&self.status.manifest),
         ));
         if self.question != Some(Question::Licence) {
-            for (licence, rights) in licences(&self.status.manifest) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Licence:");
-                    ui.hyperlink_to(&licence.name, &licence.url);
-                    ui.label(allowed(rights));
-                });
-            }
+            terms(ui, &self.status.manifest);
         }
         files(ui, &self.status.manifest);
         self.standing(ui);
@@ -494,7 +492,7 @@ impl Row {
 
     /// What went wrong with it, and what the user can do about that.
     fn failures(&self, ui: &mut Ui) {
-        let warn = ui.visuals().warn_fg_color;
+        let warn = legible::warning(ui.visuals());
         let error = legible::error(ui.visuals());
         if let Some(failure) = &self.status.last_failure {
             let color = if is_unsound(failure) { error } else { warn };
@@ -569,7 +567,7 @@ impl Row {
             if let Some((_, act)) = &self.asked {
                 waiting(ui, act.under_way());
             } else if kept {
-                ui.weak("Another downloaded Model needs these files.");
+                aside(ui, "Another downloaded Model needs these files.");
             }
         });
         did
@@ -578,7 +576,7 @@ impl Row {
     fn ask_for_licence(&self, ui: &mut Ui, buttons: &mut Buttons) -> Option<Did> {
         ui.label("To download this Model you must accept its licence. Read it first:");
         for licence in &self.status.licences_to_accept {
-            ui.hyperlink_to(&licence.name, &licence.url);
+            link(ui, &licence.name, &licence.url);
             for (_, rights) in (licences(&self.status.manifest).into_iter())
                 .filter(|(theirs, _)| *theirs == licence)
             {
@@ -744,65 +742,6 @@ fn progress(ui: &mut Ui, what: &str, done: u64, total: u64, speed: &str) {
     ui.add(ProgressBar::new(part as f32).desired_height(6.0));
 }
 
-/// What the licence of a Model says of what it makes.
-fn allowed(rights: OutputRights) -> &'static str {
-    match rights {
-        OutputRights::Commercial => "What it makes may be used for anything, paid work included.",
-        OutputRights::NonCommercial => {
-            "What it makes may not be used for anything that earns money."
-        }
-    }
-}
-
-/// The licences of the files, with what each allows, each once.
-fn licences(manifest: &WeightManifest) -> Vec<(&Licence, OutputRights)> {
-    let mut all = Vec::new();
-    for file in &manifest.files {
-        let licence = (&file.licence, file.output_rights);
-        if !all.contains(&licence) {
-            all.push(licence);
-        }
-    }
-    all
-}
-
-/// The hosts the files come from, each once.
-fn hosts(manifest: &WeightManifest) -> String {
-    let mut all: Vec<&str> = Vec::new();
-    for file in &manifest.files {
-        let rest = file.source.split_once("://").map_or("", |(_, rest)| rest);
-        let host = rest.split('/').next().unwrap_or_default();
-        if !all.contains(&host) {
-            all.push(host);
-        }
-    }
-    all.join(" and ")
-}
-
-/// Every file, for whoever wants to know.
-fn files(ui: &mut Ui, manifest: &WeightManifest) {
-    let shown = CollapsingHeader::new("Files").show(ui, |ui| {
-        for file in &manifest.files {
-            ui.label(format!(
-                "{}, {}, {}",
-                file.name,
-                size(file.size),
-                file.format
-            ));
-            ui.weak(format!("From {}", file.source));
-            ui.weak(format!("SHA-256 {}", file.sha256));
-            if let Some(from) = &file.converted_from {
-                ui.weak(format!(
-                    "Converted by us from {}, SHA-256 {}",
-                    from.source, from.sha256
-                ));
-            }
-        }
-    });
-    let name = format!("Files of {}", manifest.endpoint);
-    shown.header_response.accessible_name(name);
-}
-
 /// How fast a download has been these last seconds.
 #[derive(Default)]
 struct Speed {
@@ -918,31 +857,13 @@ impl Focus {
 
 #[cfg(test)]
 mod tests {
-    use studio_core::{WeightFile, WeightFormat, WeightHash};
+    use studio_core::WeightFile;
 
     use super::*;
+    use crate::weights::tests::file;
 
     const A: &str = "local/a";
     const B: &str = "local/b";
-
-    /// A file of `size` bytes, which is another file for each `hash`.
-    fn file(hash: u8, size: u64) -> WeightFile {
-        WeightFile {
-            name: format!("{hash}.gguf"),
-            source: format!("https://weights.example/{hash}.gguf"),
-            size,
-            sha256: WeightHash::new([hash; 32]),
-            format: WeightFormat::Gguf,
-            licence: Licence {
-                id: "test".to_owned(),
-                name: "Test Licence".to_owned(),
-                url: "https://weights.example/licence".to_owned(),
-                permissive: false,
-            },
-            output_rights: OutputRights::Commercial,
-            converted_from: None,
-        }
-    }
 
     fn status(endpoint: &str, files: &[WeightFile], state: ModelState) -> ModelStatus {
         let manifest = WeightManifest {

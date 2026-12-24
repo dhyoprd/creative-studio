@@ -49,6 +49,7 @@ thiserror = "2.0.21"
 tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"] }
 # Adapters sleep, and read keys and files, on the Job layer's runtime.
 tokio = { version = "1.54.1", features = ["fs", "io-util", "net", "rt", "sync", "time"] }
+tracing = "0.1.44"
 # For the loopback server and the recorder: bodies that aren't text, and the
 # search for secrets in recordings.
 base64 = { version = "0.23.1", optional = true }

@@ -115,6 +115,9 @@ pub(crate) struct Shown<'a> {
     pub(crate) compiled: Option<&'a Compiled>,
     /// How the latest Run went, drawn on the Nodes it ran.
     pub(crate) runs: &'a Runs,
+    /// A Run waits for the user to agree to what it needs, so none can be
+    /// asked for.
+    pub(crate) confirming: bool,
     /// Nothing is in flight, so the canvas may take on whatever the project
     /// now holds.
     pub(crate) settled: bool,
@@ -151,6 +154,7 @@ impl NodeGraphPanel {
             types,
             compiled,
             runs,
+            confirming,
             settled,
         } = shown;
         let mut out = Outcome::default();
@@ -167,7 +171,8 @@ impl NodeGraphPanel {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("Shot “{}”", shot.name)).strong());
             add_node_menu(ui, types, &mut out);
-            run_controls(ui, runs, shot.id, selection.node(), &mut out);
+            let idle = runs.is_idle() && !confirming;
+            run_controls(ui, runs, idle, shot.id, selection.node(), &mut out);
             if let Some(compiled) = compiled {
                 run_cost(ui, compiled);
             }
@@ -211,15 +216,16 @@ pub(crate) fn warning(ui: &mut Ui, warning: &CompileWarning) -> egui::Response {
 }
 
 /// The buttons that Run the Shot, Run only the selected Node and cancel, and
-/// how the latest Run of this Shot is going.
+/// how the latest Run of this Shot is going. Another may be asked for if they
+/// are `idle`.
 fn run_controls(
     ui: &mut Ui,
     runs: &Runs,
+    idle: bool,
     shot: ShotId,
     selected: Option<NodeId>,
     out: &mut Outcome,
 ) {
-    let idle = runs.is_idle();
     if ui.add_enabled(idle, egui::Button::new("Run")).clicked() {
         out.run = Some(RunAction::Whole);
     }

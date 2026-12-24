@@ -349,6 +349,44 @@ impl<'a> UiHarness<'a> {
             .collect()
     }
 
+    /// What has the keyboard: its name for a screen reader, and where it is.
+    pub fn focused(&self) -> Option<(String, egui::Rect)> {
+        let mut all = self.harness.query_all_by_label_contains("");
+        let focused = all.find(|node| node.accesskit_node().is_focused())?;
+        let name = focused.accesskit_node().label().unwrap_or_default();
+        Some((name, focused.rect()))
+    }
+
+    /// Asserts that Tab, and then Shift+Tab, `times` each, get to `last` in
+    /// the window over the panels, and that whatever they get to in there is
+    /// on the screen.
+    pub fn assert_keyboard_stays_in_sight(&mut self, times: usize, last: &str) {
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+            let mut reached = Vec::new();
+            for _ in 0..times {
+                self.harness.key_press_modifiers(modifiers, egui::Key::Tab);
+                self.settle();
+                // It moves there.
+                self.harness.run_steps(8);
+                let ctx = &self.harness.ctx;
+                let widget = ctx.memory(|memory| memory.focused());
+                let widget = widget.and_then(|widget| ctx.read_response(widget));
+                if widget.is_none_or(|widget| widget.layer_id.order == egui::Order::Background) {
+                    continue;
+                }
+                // The bar with the window's title has no name.
+                let Some((name, at)) = self.focused() else {
+                    continue;
+                };
+                let screen = ctx.content_rect();
+                assert!(screen.contains_rect(at), "{modifiers:?}: {name} at {at:?}");
+                reached.push(name);
+            }
+            let there = reached.iter().any(|name| name == last);
+            assert!(there, "{modifiers:?}: {reached:?}");
+        }
+    }
+
     /// Whether `text` is painted, and nowhere cut off by what holds it.
     pub fn shows_whole(&self, text: &str) -> bool {
         let painted = self.painted(text);
