@@ -455,7 +455,7 @@ fn cancelling_reaches_the_provider_in_process() {
 
     let elsewhere = tempfile::tempdir().unwrap();
     let film = queue_a_job(&mut studio, elsewhere.path());
-    let root = root.restart();
+    let root = root.restart_with(|config| config.providers.test_provider.latency = FOREVER);
     a_resumed_job_is_cancelled(&mut InProcess::new(&root.engine), film);
 }
 

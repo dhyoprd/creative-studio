@@ -156,7 +156,8 @@ fn prompt(request: &JobRequest) -> &str {
     match request {
         JobRequest::TextToVideo { prompt, .. }
         | JobRequest::TextToImage { prompt, .. }
-        | JobRequest::ImageToVideo { prompt, .. } => prompt,
+        | JobRequest::ImageToVideo { prompt, .. }
+        | JobRequest::TextToSoundEffect { prompt, .. } => prompt,
         // It has none, and no Endpoint here takes it.
         JobRequest::DepthEstimation { .. }
         | JobRequest::FaceDetection { .. }

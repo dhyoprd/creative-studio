@@ -8,6 +8,7 @@ use egui::{Context, ScrollArea};
 use studio_core::{Project, RoutingPolicy, Spend};
 
 use crate::inspector::Endpoints;
+use crate::reach;
 use crate::summoned::Summoned;
 use routing_policy::RoutingPolicyPage;
 pub(crate) use routing_policy::preset_name;
@@ -94,11 +95,14 @@ impl ProjectSettings {
             ScrollArea::vertical()
                 .id_salt(page.title())
                 .auto_shrink(false)
-                .show(ui, |ui| match page {
-                    Page::RoutingPolicy => {
-                        let policy = &project.routing_policy;
-                        routing_policy.show(ui, policy, endpoints, spend, &mut out);
+                .show(ui, |ui| {
+                    match page {
+                        Page::RoutingPolicy => {
+                            let policy = &project.routing_policy;
+                            routing_policy.show(ui, policy, endpoints, spend, &mut out);
+                        }
                     }
+                    reach::follow(ui);
                 });
         });
         if closed {

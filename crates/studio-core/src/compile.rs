@@ -19,9 +19,10 @@ use crate::graph::{Node, NodeGraph, NodeId, NodePin, ParamKind, ParamValue, Port
 use crate::ledger::LastResult;
 use crate::media::MediaKind;
 use crate::model::{Format, Project, Revision};
+use crate::money::Usd;
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortType};
 use crate::pricing::{Estimate, Extent};
-use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId};
+use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId, ProviderId};
 use crate::routing::{
     Circumstances, EndpointChoice, ModelChoice, Rejection, RejectionReason, Routed, Router,
     RoutingError,
@@ -42,6 +43,9 @@ pub const FRAME_SIZE_PARAM: &str = "frame_size";
 pub const RESOLUTION_PARAM: &str = "resolution";
 /// The param with which a generation Node asks for a length in seconds.
 /// Compile resolves it to the one the Endpoint makes.
+///
+/// A sound effect may ask for 0, which leaves its length to the Model.
+/// Compile then keeps the 0.
 pub const DURATION_PARAM: &str = "duration";
 /// The resolved param compile gives each generation Node that makes video:
 /// the Edit Rate.
@@ -299,6 +303,24 @@ pub enum CompileWarning {
     /// The Endpoint's weights, `size` bytes in all, aren't on this machine. A
     /// new result needs them first.
     FirstDownload { size: u64 },
+    /// `provider` lists so much more for the Endpoint than was known that it
+    /// may be a mistake. By that the Job would cost `listed`, and not `known`,
+    /// so its cost is only a minimum.
+    PriceInDoubt {
+        provider: ProviderId,
+        known: Usd,
+        listed: Usd,
+    },
+}
+
+/// That `provider` lists more than was known, for a Job that would cost
+/// `listed` by that.
+pub(crate) fn price_in_doubt(provider: &ProviderId, known: Usd, listed: Usd) -> String {
+    format!(
+        "{} lists a far higher price than this app knows: the Job would cost ${listed}, \
+         not ${known}",
+        provider.0
+    )
 }
 
 impl fmt::Display for CompileWarning {
@@ -342,6 +364,11 @@ impl fmt::Display for CompileWarning {
                 "a new result needs the Model first, a download of {}",
                 size_in_words(*size)
             ),
+            CompileWarning::PriceInDoubt {
+                provider,
+                known,
+                listed,
+            } => f.write_str(&price_in_doubt(provider, *known, *listed)),
         }
     }
 }
@@ -910,6 +937,7 @@ impl<'a> Compiler<'a> {
         let edit_rate = match capability {
             Capability::TextToVideo | Capability::ImageToVideo => Some(self.project.edit_rate),
             Capability::TextToImage
+            | Capability::TextToSoundEffect
             | Capability::DepthEstimation
             | Capability::FaceDetection
             | Capability::FaceEmbedding => None,
@@ -947,16 +975,20 @@ impl<'a> Compiler<'a> {
             frame_size: picture.and_then(|(_, made)| made.frame_size),
             duration: lengths.and_then(|lengths| lengths.into_iter().max()),
         };
+        let duration = match params.get(DURATION_PARAM) {
+            Some(ParamValue::Rational(duration)) => Some(*duration),
+            _ => None,
+        };
+        let any_duration =
+            capability == Capability::TextToSoundEffect && duration == Some(Rational::ZERO);
         Wishes {
             frame_size: asked_size(self.project, capability),
             resolution: match params.get(RESOLUTION_PARAM) {
                 Some(ParamValue::Resolution(choice)) => *choice,
                 _ => ResolutionChoice::Auto,
             },
-            duration: match params.get(DURATION_PARAM) {
-                Some(ParamValue::Rational(duration)) => Some(*duration),
-                _ => None,
-            },
+            duration: duration.filter(|_| !any_duration),
+            any_duration,
             inputs: media.iter().filter_map(|(port, _)| kind(*port)).collect(),
             source,
         }
@@ -1052,6 +1084,7 @@ fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
         Capability::TextToVideo | Capability::TextToImage | Capability::ImageToVideo => {
             Some(project.primary_format)
         }
+        Capability::TextToSoundEffect => None,
         // As large as the media it is of.
         Capability::DepthEstimation => None,
         // They make no picture.
@@ -1428,6 +1461,13 @@ mod tests {
                 &[("video", PortType::Video)],
                 &[],
                 Some(Capability::ImageToVideo),
+            ),
+            node_type(
+                "sound_effect",
+                &[("prompt", PortType::Text)],
+                &[("audio", PortType::Audio)],
+                &[("duration", ParamValue::Rational(Rational::ZERO))],
+                Some(Capability::TextToSoundEffect),
             ),
             node_type(
                 "listen",
@@ -2105,6 +2145,49 @@ mod tests {
                 "frame_size".to_owned(),
                 ParamValue::FrameSize(Format::new(1080, 1920).unwrap())
             )])
+        );
+    }
+
+    /// Its key holds nothing of the picture, so projects of any Format and
+    /// Edit Rate share it.
+    #[test]
+    fn a_sound_effect_has_a_length_and_no_picture() {
+        let sounds = EndpointDescriptor {
+            limits: Limits {
+                durations: Durations::Between {
+                    min: Rational::new(1, 2).unwrap(),
+                    max: Rational::whole(30),
+                    step: None,
+                },
+                ..Limits::default()
+            },
+            ..priced(
+                "sounds",
+                Capability::TextToSoundEffect,
+                "0.01",
+                PriceUnit::OutputSecond,
+            )
+        };
+        let compiled = |asked: Rational| {
+            let mut graph = Graph::default();
+            let prompt = graph.add("prompt");
+            let sound = graph.add("sound_effect");
+            graph.connect(prompt, "text", sound, "prompt");
+            graph.output(sound);
+            graph.set(sound, "duration", ParamValue::Rational(asked));
+            let dag = compile_with(graph, std::slice::from_ref(&sounds)).unwrap();
+            let node = dag.nodes[1].clone();
+            (node.params, node.cost.unwrap().to_string())
+        };
+        let duration =
+            |seconds| BTreeMap::from([("duration".to_owned(), ParamValue::Rational(seconds))]);
+
+        let whole = Rational::whole;
+        assert_eq!(compiled(whole(5)), (duration(whole(5)), "$0.05".to_owned()));
+        assert_eq!(
+            compiled(Rational::ZERO),
+            (duration(Rational::ZERO), "$0.30".to_owned()),
+            "the Model decides, and it may be its longest"
         );
     }
 

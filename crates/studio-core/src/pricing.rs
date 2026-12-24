@@ -23,8 +23,17 @@ pub struct Price {
     /// The resolutions whose unit costs something else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by_resolution: Vec<ResolutionPrice>,
-    /// The day it was last compared with the Provider's own page.
+    /// For a Job whose length is left to the Model, if that has a price of
+    /// its own. Otherwise it costs as much as the Endpoint's longest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub any_length: Option<Usd>,
+    /// The day it was last compared with what the Provider itself says.
     pub checked: Date,
+    /// What the Provider lists now for what `amount` is known to be the price
+    /// of, if that is so much more that it may be a mistake. Until a release
+    /// has looked, a Job costs at least what this says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_doubt: Option<Usd>,
 }
 
 /// What an Endpoint charges by. A Job is billed for what it makes, which may
@@ -83,13 +92,15 @@ impl Price {
             amount,
             per,
             by_resolution: Vec::new(),
+            any_length: None,
             checked,
+            in_doubt: None,
         }
     }
 
     /// What a Job that makes `made`, at `resolution` if the Endpoint offers
     /// several, costs. It is a minimum if the price goes by something that
-    /// `made` doesn't say.
+    /// `made` doesn't say, or is in doubt.
     pub fn estimate(&self, made: &Extent, resolution: Option<Resolution>) -> Estimate {
         let at_resolution = self
             .by_resolution
@@ -114,12 +125,22 @@ impl Price {
             }),
         };
         match units {
-            Some((num, den)) => Estimate::exactly(amount.scaled(num, den)),
+            Some((num, den)) => Estimate {
+                usd: amount.scaled(num, den),
+                minimum: self.in_doubt.is_some(),
+            },
             None => Estimate {
                 usd: Usd::ZERO,
                 minimum: true,
             },
         }
+    }
+
+    /// What a Job estimated at `known` costs if the Provider's list is right,
+    /// where that is in doubt.
+    pub(crate) fn doubted(&self, known: Usd) -> Option<Usd> {
+        let (listed, amount) = (self.in_doubt?.as_nanos(), self.amount.as_nanos());
+        Some(known.scaled(listed.into(), amount.max(1).into()))
     }
 }
 
@@ -129,7 +150,8 @@ pub struct Estimate {
     /// In US dollars.
     pub usd: Usd,
     /// Whether it will cost at least `usd`, because the length of what it
-    /// works from isn't known yet, and not about `usd`.
+    /// works from isn't known yet or the price is in doubt, and not about
+    /// `usd`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub minimum: bool,
 }
@@ -280,6 +302,19 @@ mod tests {
             exactly("0.80")
         );
         assert_eq!(price.estimate(&eight, None), exactly("0.80"));
+    }
+
+    #[test]
+    fn a_price_in_doubt_is_a_minimum() {
+        let price = Price {
+            in_doubt: Some(usd("4")),
+            ..price("0.10", PriceUnit::OutputSecond)
+        };
+
+        let five = price.estimate(&made(None, Some((5, 1))), None);
+
+        assert_eq!((five.usd, five.minimum), (usd("0.50"), true));
+        assert_eq!(price.doubted(five.usd), Some(usd("20")));
     }
 
     #[test]

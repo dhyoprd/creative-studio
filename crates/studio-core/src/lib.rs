@@ -41,6 +41,7 @@ mod playbacks;
 mod pool;
 mod positions;
 mod preview;
+mod price_watch;
 mod pricing;
 mod provider_keys;
 mod providers;

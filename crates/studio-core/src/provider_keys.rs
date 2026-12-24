@@ -29,14 +29,14 @@ pub(crate) struct ProviderKeys {
     /// Never held while a Provider is asked.
     changing: Mutex<()>,
     checks: Mutex<Checks>,
-    /// What the store last said of each Provider it was asked about: why it
-    /// has no key to use, or `None` if it has one. Compile goes by it, for it
-    /// runs at every edit, and a store may be slow or ask the user to unlock
-    /// it.
+    /// What the store last said of each Provider it was asked about: why it has
+    /// no key to use, or `None` if it has one that wasn't rejected. Compile
+    /// goes by it, for it runs at every edit, and a store may be slow or ask
+    /// the user to unlock it.
     ///
     /// None of it outlasts the next Run, not even a failure: `ask_again`
-    /// forgets it all, so that Run hears of a store unlocked since, or of a
-    /// key changed outside the engine. Setting, clearing or checking a key and
+    /// forgets it all, so that Run hears of a store unlocked since, or of a key
+    /// changed outside the engine. Setting, clearing or checking a key and
     /// listing the Providers ask again too.
     gaps: Mutex<BTreeMap<ProviderId, Option<KeyGap>>>,
 }
@@ -250,6 +250,16 @@ impl ProviderKeys {
         Ok(self.publish(self.status(keyed)))
     }
 
+    /// Publishes that what `provider` charges has changed, or which Endpoints
+    /// it retires.
+    pub(crate) fn announce(&self, provider: &ProviderId) {
+        let _changing = self.changing();
+        self.publish(match self.keyed(provider) {
+            Ok(keyed) => self.status(keyed),
+            Err(_) => self.keyless(provider.clone()),
+        });
+    }
+
     /// Publishes `status`, which is how its Provider stands now.
     fn publish(&self, status: ProviderStatus) -> ProviderStatus {
         self.events.publish(&EngineEvent::ProviderUpdated {
@@ -296,20 +306,28 @@ impl ProviderKeys {
     /// Which key `provider` has now, if it has one. Compile then goes by what
     /// the store said too. Only called holding `changing`.
     fn identity(&self, provider: &ProviderId) -> Result<Option<Identity>, SecretError> {
-        let source = self.store.has(provider);
-        let gap = match &source {
-            Ok(Some(_)) => None,
+        let key = self.store.has(provider).map(|source| {
+            source.map(|source| Identity {
+                source,
+                mark: self.store.mark(provider),
+                changes: self.checks().changes.get(provider).copied().unwrap_or(0),
+            })
+        });
+        let gap = match &key {
+            Ok(Some(key)) => {
+                let checks = self.checks();
+                let last = checks.last.get(provider);
+                let rejected =
+                    |last: &Checked| last.key == *key && last.found == KeyCheck::Rejected;
+                last.is_some_and(rejected).then_some(KeyGap::Rejected)
+            }
             Ok(None) => Some(KeyGap::Missing),
             Err(error) => Some(KeyGap::Unavailable {
                 reason: error.to_string(),
             }),
         };
         self.known_gaps().insert(provider.clone(), gap);
-        Ok(source?.map(|source| Identity {
-            source,
-            mark: self.store.mark(provider),
-            changes: self.checks().changes.get(provider).copied().unwrap_or(0),
-        }))
+        key
     }
 
     /// `provider`, if it takes a key.

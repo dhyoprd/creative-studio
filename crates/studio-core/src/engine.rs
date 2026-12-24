@@ -28,11 +28,12 @@ use crate::models::Models;
 use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
 use crate::playbacks::Playbacks;
 use crate::preview::FrameStreamId;
+use crate::price_watch::PriceWatch;
 use crate::provider_keys::ProviderKeys;
 use crate::providers::EndpointId;
 use crate::reuse::Reuse;
 use crate::routing::weights_for;
-use crate::routing::{Circumstances, RoutingPolicy};
+use crate::routing::{Circumstances, Reach, RoutingPolicy};
 use crate::run::{RunId, Runner, reuse};
 use crate::services::Services;
 use crate::storyboard::{ShotId, Slot, Storyboard};
@@ -70,7 +71,8 @@ struct Inner {
     playbacks: Arc<Playbacks>,
     /// The frame subscriptions in progress, which end with their playback.
     frames: Arc<FrameSubscriptions>,
-    provider_keys: ProviderKeys,
+    provider_keys: Arc<ProviderKeys>,
+    price_watch: PriceWatch,
     models: Models,
 }
 
@@ -117,13 +119,14 @@ impl Engine {
             services.job_limits_file.clone(),
             services.providers.providers(),
         ));
-        let provider_keys = ProviderKeys::new(
+        let provider_keys = Arc::new(ProviderKeys::new(
             services.providers.clone(),
             services.secrets.clone(),
             services.key_checker.clone(),
             slots.clone(),
             engine_events.clone(),
-        );
+        ));
+        let price_watch = PriceWatch::new(services.providers.clone(), provider_keys.clone());
         let models = Models::new(services.weights.clone(), engine_events.clone());
         Engine {
             inner: Arc::new(Inner {
@@ -140,6 +143,7 @@ impl Engine {
                 playbacks,
                 frames,
                 provider_keys,
+                price_watch,
                 models,
             }),
         }
@@ -421,7 +425,7 @@ impl Engine {
                 expects_no_revision(expect, "list_endpoints")?;
                 let endpoints = self.inner.services.providers.endpoints();
                 Ok(Reply::Endpoints {
-                    weights: weights_for(&self.inner.models.presence(), capability, endpoints),
+                    weights: weights_for(&self.inner.models.presence(), capability, &endpoints),
                     endpoints: endpoints
                         .iter()
                         .filter(|e| e.offers(capability))
@@ -657,13 +661,18 @@ impl Engine {
         shot: ShotId,
     ) -> Result<Compiled, Error> {
         let services = &self.inner.services;
-        writer.compile(
+        let circumstances = self.inner.circumstances();
+        let compiled = writer.compile(
             expect,
             shot,
             services.node_types.clone(),
             services.providers.clone(),
-            self.inner.circumstances(),
-        )
+            circumstances.clone(),
+        )?;
+        if compiled.policy.reach == Reach::Any {
+            self.inner.price_watch.look(&circumstances);
+        }
+        Ok(compiled)
     }
 
     /// What a Run of `dag`, a Shot of `writer`'s project, needn't make again,
