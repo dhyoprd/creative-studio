@@ -116,35 +116,6 @@ fn a_failed_node_and_the_node_it_starves_are_marked_as_such() {
     assert!(takes(&ui).0.is_empty(), "a failed Run yields no Take");
 }
 
-/// Until the UI can ask (#135), it says what the Run needed.
-#[test]
-fn a_run_that_needs_acceptance_says_why_and_can_be_started_again() {
-    let mut ui = UiHarness::open();
-    let ask_above = |ui: &UiHarness, confirm_threshold| {
-        let project = ui.engine_project().0;
-        let policy = RoutingPolicy {
-            confirm_threshold,
-            ..RoutingPolicy::default()
-        };
-        let set = Command::SetRoutingPolicy { project, policy };
-        ui.root.apply(set).unwrap();
-    };
-    open_shot(&mut ui, |_| {});
-    ask_above(&ui, Usd::ZERO);
-    ui.harness.run_ok();
-
-    ui.click("Run");
-    ui.wait_until("the reason", |ui| ui.mentions("$0.01, above $0.00"));
-
-    assert!(ui.mentions("was not started and nothing was spent"));
-    assert!(takes(&ui).0.is_empty());
-    ask_above(&ui, Usd::from_cents(1));
-    ui.harness.run_ok();
-    ui.click("Run");
-    ui.wait_until("the Run to succeed", |ui| ui.has("Run succeeded"));
-}
-
-/// Until the UI can set the budget, it says what stands in the way.
 #[test]
 fn a_run_over_the_budget_says_why_and_can_be_started_again() {
     let mut ui = UiHarness::open();

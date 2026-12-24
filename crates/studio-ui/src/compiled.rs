@@ -19,16 +19,21 @@ pub(crate) struct Compiled {
 
 #[derive(Debug, Clone)]
 enum Outcome {
-    Routed(ExecutionDag),
+    Routed {
+        dag: ExecutionDag,
+        /// What a Run would add to what is already paid for.
+        new_cost: Estimate,
+    },
     Invalid(Vec<CompileError>),
 }
 
 impl Compiled {
-    /// A Node Graph that compiled to `dag`.
-    pub(crate) fn routed(dag: ExecutionDag) -> Compiled {
+    /// A Node Graph that compiled to `dag`, a Run of which would add
+    /// `new_cost` to what is already paid for.
+    pub(crate) fn routed(dag: ExecutionDag, new_cost: Estimate) -> Compiled {
         Compiled {
             shot: dag.shot,
-            outcome: Outcome::Routed(dag),
+            outcome: Outcome::Routed { dag, new_cost },
         }
     }
 
@@ -57,7 +62,7 @@ impl Compiled {
 
     fn node(&self, node: NodeId) -> Option<&DagNode> {
         match &self.outcome {
-            Outcome::Routed(dag) => dag.nodes.iter().find(|n| n.id == node),
+            Outcome::Routed { dag, .. } => dag.nodes.iter().find(|n| n.id == node),
             Outcome::Invalid(_) => None,
         }
     }
@@ -66,7 +71,16 @@ impl Compiled {
     /// Unknown while the graph doesn't compile.
     pub(crate) fn full_cost(&self) -> Option<Estimate> {
         match &self.outcome {
-            Outcome::Routed(dag) => Some(dag.cost),
+            Outcome::Routed { dag, .. } => Some(dag.cost),
+            Outcome::Invalid(_) => None,
+        }
+    }
+
+    /// What a Run of the whole graph would add to what is already paid for,
+    /// as of when it was compiled.
+    pub(crate) fn new_cost(&self) -> Option<Estimate> {
+        match &self.outcome {
+            Outcome::Routed { new_cost, .. } => Some(*new_cost),
             Outcome::Invalid(_) => None,
         }
     }
@@ -91,7 +105,7 @@ impl Compiled {
 
     fn errors(&self) -> &[CompileError] {
         match &self.outcome {
-            Outcome::Routed(_) => &[],
+            Outcome::Routed { .. } => &[],
             Outcome::Invalid(errors) => errors,
         }
     }

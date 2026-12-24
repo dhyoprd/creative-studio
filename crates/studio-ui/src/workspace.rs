@@ -12,8 +12,8 @@ use egui::{Key, KeyboardShortcut, Modifiers, RichText, TextStyle};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, UiResponse};
 use studio_core::api::{Command, Event, Reply, Request};
 use studio_core::{
-    Capability, ClipId, Engine, Error, FrameStreamId, NodeTypeDescriptor, Project, ProjectId,
-    Rational, Revision, ShotId,
+    Capability, ClipId, Engine, Error, FrameStreamId, NodeId, NodeTypeDescriptor, Project,
+    ProjectId, Rational, Revision, RunAcceptance, ShotId,
 };
 use studio_render::TextureRegistry;
 
@@ -21,6 +21,7 @@ use crate::Panel;
 use crate::assets;
 use crate::client::{Client, Incoming};
 use crate::compiled::Compiled;
+use crate::confirmation::{self, Answer, Confirmation, StandIns};
 use crate::dialogs::Dialogs;
 use crate::fonts;
 use crate::inspector::{self, Endpoints, InspectorPanel};
@@ -74,10 +75,29 @@ struct Open {
     previews: Previews,
     /// How the latest Run of the project went.
     runs: Runs,
+    /// The Run that waits for the user to agree to what it needs.
+    confirmation: Option<Confirmation>,
+    /// What had the keyboard when a Run was asked for, and gets it back if
+    /// the user declines.
+    run_from: Option<egui::Id>,
     /// Playback of the selected Shot's Take in the Preview Viewport.
     playback: PlaybackUi,
     /// The Export dialog and the Export it follows.
     export: crate::export::ExportDialog,
+}
+
+impl Open {
+    /// The Endpoints that could take over in a Run of `targets` of `shot`, or
+    /// of all of it, if the last one failed for want of the user's agreement.
+    fn stand_ins(&self, shot: ShotId, targets: Option<&[NodeId]>) -> Option<StandIns> {
+        let project = self.projection.project()?;
+        let graph = &project.storyboard.shot(shot)?.graph;
+        let compiled = self.compiled.as_ref().and_then(|c| c.of(shot));
+        // Compile knows it for the whole graph alone.
+        let cost = compiled.filter(|_| targets.is_none());
+        let cost = cost.and_then(Compiled::new_cost);
+        StandIns::after(self.runs.of(shot)?, graph, targets, cost)
+    }
 }
 
 /// What the user asked the workspace to do this frame.
@@ -390,6 +410,15 @@ impl Workspace {
             }
             return;
         }
+        if let Command::ListJobs { project } = request.command {
+            if let Some(open) = &mut self.open
+                && open.projection.project_id() == project
+                && let Some(confirmation) = &mut open.confirmation
+            {
+                confirmation.told_spend(&result);
+            }
+            return;
+        }
         if is_playback_command(&request.command) {
             match &result {
                 Ok(reply) => self.playback_replied(&request, reply),
@@ -419,6 +448,8 @@ impl Workspace {
                     compile_asked: None,
                     previews: Previews::default(),
                     runs: Runs::default(),
+                    confirmation: None,
+                    run_from: None,
                     playback: PlaybackUi::new(),
                     export: crate::export::ExportDialog::new(),
                 });
@@ -463,9 +494,18 @@ impl Workspace {
                     self.notice = seeded(project, &placed, &skipped, &audio_only);
                 }
             }
-            Ok(Reply::Compiled { dag, .. }) => {
+            Ok(Reply::Compiled { dag, reuse }) => {
                 if let Some(open) = open_for(&mut self.open, &request) {
-                    open.compiled = Some(Compiled::routed(dag));
+                    open.compiled = Some(Compiled::routed(dag, reuse.new_cost));
+                }
+            }
+            Ok(Reply::RunStarted { .. }) => {
+                if let Command::Run { project, .. } = request.command
+                    && let Some(open) = &mut self.open
+                    && open.projection.project_id() == project
+                {
+                    open.confirmation = None;
+                    open.run_from = None;
                 }
             }
             Ok(_) => {}
@@ -524,9 +564,30 @@ impl Workspace {
             if let Some(open) = &mut self.open {
                 open.projection.fetch_failed();
             }
-        } else if let Command::Run { .. } = request.command {
-            if let Some(open) = &mut self.open {
+        } else if let Command::Run {
+            project,
+            shot,
+            targets,
+            ..
+        } = &request.command
+        {
+            if let Some(open) = &mut self.open
+                && open.projection.project_id() == *project
+            {
                 open.runs.start_refused();
+                let before = open.confirmation.take();
+                if let Error::AcceptanceRequired { new_cost, needs } = error {
+                    let (new_cost, needs) = (*new_cost, needs.clone());
+                    let asked = match before {
+                        Some(mut confirmation) => {
+                            confirmation.refused_again(new_cost, needs);
+                            confirmation
+                        }
+                        None => Confirmation::new(*shot, targets.clone(), new_cost, needs),
+                    };
+                    self.confirm(asked);
+                    return;
+                }
             }
         } else if let Command::CancelRun { .. } = request.command {
             if let Some(open) = &mut self.open {
@@ -594,15 +655,10 @@ impl Workspace {
                     );
                 format!("{what} was refused: Clip {clip} on the Timeline uses {name}.")
             }
-            // Until a dialog can ask, the user is told what it would ask.
-            Error::AcceptanceRequired { .. } => format!(
-                "{what} was not started and nothing was spent: {error}. \
-                 This window can't ask for that yet."
-            ),
-            // Nor can it set the budget.
+            // Nothing to agree to: only the budget itself allows it.
             Error::OverBudget { .. } => format!(
                 "{what} was not started and nothing was spent: {error}. \
-                 Only a higher budget allows it, and this window can't change that yet."
+                 Only a higher budget allows it: set it in File > Project Settings…"
             ),
             error => format!("{what} failed: {error}."),
         }
@@ -651,7 +707,7 @@ impl Workspace {
                     .into_iter()
                     .map(|edit| move |project| edit.command(project, shot)),
             ),
-            Intent::Run(shot, action) => self.run(shot, action),
+            Intent::Run(shot, action) => self.run(ctx, shot, action),
             Intent::Timeline(edits) => self.edits(
                 edits
                     .into_iter()
@@ -678,11 +734,11 @@ impl Workspace {
     }
 
     /// Starts a Run of `shot`, or asks for the one under way to be cancelled.
-    /// Neither changes the project, so neither expects a revision.
-    fn run(&mut self, shot: ShotId, action: RunAction) {
+    /// Neither changes the project, so neither expects a revision. Every Run
+    /// starts here, so that every one is asked about that needs it.
+    fn run(&mut self, ctx: &egui::Context, shot: ShotId, action: RunAction) {
         let Some(open) = &mut self.open else { return };
         let project = open.projection.project_id();
-        self.notice = None;
         let targets = match action {
             RunAction::Whole => None,
             RunAction::Targets(nodes) => Some(nodes),
@@ -690,20 +746,81 @@ impl Workspace {
                 let Some(run) = open.runs.active() else {
                     return;
                 };
+                self.notice = None;
                 open.runs.cancelling();
                 self.client
                     .send(Request::new(Command::CancelRun { project, run }));
                 return;
             }
         };
+        // One Run is asked about at a time.
+        if open.confirmation.is_some() {
+            return;
+        }
+        self.notice = None;
+        open.run_from = ctx.memory(|memory| memory.focused());
+        match open.stand_ins(shot, targets.as_deref()) {
+            Some(stand_ins) => {
+                self.confirm(Confirmation::for_stand_ins(shot, targets, stand_ins));
+            }
+            None => self.start(shot, targets, None),
+        }
+    }
+
+    /// Sends a Run of `shot` with what the user agreed to.
+    fn start(
+        &mut self,
+        shot: ShotId,
+        targets: Option<Vec<NodeId>>,
+        acceptance: Option<RunAcceptance>,
+    ) {
+        let Some(open) = &mut self.open else { return };
         open.runs.starting();
-        let command = Command::Run {
-            project,
+        self.client.send(Request::new(Command::Run {
+            project: open.projection.project_id(),
             shot,
             targets,
-            acceptance: None,
+            acceptance,
+        }));
+    }
+
+    /// Asks the user what `confirmation` says, beside what the project has
+    /// left to spend.
+    fn confirm(&mut self, confirmation: Confirmation) {
+        let Some(open) = &mut self.open else { return };
+        open.confirmation = Some(confirmation);
+        self.client.send(Request::new(Command::ListJobs {
+            project: open.projection.project_id(),
+        }));
+    }
+
+    /// Draws what a Run is asked about, if one is, and does as the user says.
+    fn confirmation(&mut self, ctx: &egui::Context, escaped: bool) {
+        let Some(open) = &mut self.open else { return };
+        let Some(confirmation) = &mut open.confirmation else {
+            // Not while the engine has yet to say what the Run needs.
+            if open.runs.is_idle() {
+                confirmation::give_back(ctx, &mut open.run_from);
+            }
+            return;
         };
-        self.client.send(Request::new(command));
+        let Some(project) = open.projection.project() else {
+            return;
+        };
+        let Some(answer) = confirmation.show(ctx, project, escaped) else {
+            return;
+        };
+        let (shot, targets) = (confirmation.shot, confirmation.targets.clone());
+        match answer {
+            Answer::Decline => open.confirmation = None,
+            // It stays until the engine says that the Run started.
+            Answer::Accept(acceptance) => self.start(shot, targets, Some(acceptance)),
+            Answer::WithoutStandIns => {
+                open.confirmation = None;
+                self.start(shot, targets, None);
+            }
+        }
+        ctx.request_repaint();
     }
 
     /// Restarts the Timeline playing from its playhead when the user focuses
@@ -996,6 +1113,8 @@ impl eframe::App for Workspace {
         let ctx = ui.ctx().clone();
         self.pump();
 
+        let asking = (self.open.as_ref()).is_some_and(|open| open.confirmation.is_some());
+        let escaped = asking && confirmation::take_keys(&ctx);
         let mut intents = Vec::new();
         self.shortcuts(&ctx, &mut intents);
         egui::Panel::top("bar").show(ui, |ui| self.bar(ui, &mut intents));
@@ -1057,6 +1176,7 @@ impl eframe::App for Workspace {
         (self.settings).show(&ctx, &mut |command| {
             self.client.send_aside(Request::new(command))
         });
+        self.confirmation(&ctx, escaped);
 
         // Whatever arrives from here on is taken, and drawn, by the next
         // frame: the client wakes the UI for it.
@@ -1230,6 +1350,7 @@ impl Behavior<Panel> for Panels<'_> {
                         types: self.node_types,
                         compiled: open.compiled.as_ref(),
                         runs: &open.runs,
+                        confirming: open.confirmation.is_some(),
                         settled: self.settled,
                     };
                     let outcome = open.node_graph.show(ui, project, self.selection, shown);

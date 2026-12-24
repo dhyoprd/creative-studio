@@ -3,6 +3,7 @@
 mod assets;
 mod client;
 mod compiled;
+mod confirmation;
 mod dialogs;
 mod export;
 pub mod fonts;
