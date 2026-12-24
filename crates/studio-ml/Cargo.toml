@@ -14,11 +14,13 @@ workspace = true
 [dependencies]
 # SHA-256 of downloaded weights: the crypto reqwest's TLS already brings.
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
-# Runs local Models on the CPU. Pinned exactly: a Job's cache key names its
+# Runs local Models. Pinned exactly: a Job's cache key names its
 # weights and not what computes with them, so a new version is only taken
 # together with a check that it gives the same results (reference/README.md).
 candle-core = "=0.11.1"
 candle-nn = "=0.11.1"
+# The blocks Z-Image is made of.
+candle-transformers = "=0.11.1"
 # How much space a disk has free, which std can't say.
 fs4 = "1.1.1"
 # ADR-0035: loads Microsoft's official ONNX Runtime at run time and links
@@ -31,10 +33,20 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["api-31"
 # Windows come assembled. (rustls has deprecated its `ring` provider.) HTTP/2,
 # cookies, compression and JSON stay off, as nothing here needs them.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "system-proxy"] }
+# The noise a picture is made from: the same for a seed on every machine, and
+# in every release, which `rand`'s own default doesn't promise. candle brings
+# both.
+rand_chacha = "0.9.0"
+rand_distr = "0.5.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 studio-core.workspace = true
+# Replaces the record of what was uploaded whole, and for its user alone.
+tempfile = "3.27.0"
 thiserror = "2.0.21"
+# Cuts prompts as a Model's own tokenizer file says. candle brings it, with
+# the same regex engine in Rust.
+tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"] }
 # Adapters sleep, and read keys and files, on the Job layer's runtime.
 tokio = { version = "1.54.1", features = ["fs", "io-util", "net", "rt", "sync", "time"] }
 # For the loopback server and the recorder: bodies that aren't text, and the
@@ -42,16 +54,26 @@ tokio = { version = "1.54.1", features = ["fs", "io-util", "net", "rt", "sync", 
 base64 = { version = "0.23.1", optional = true }
 regex = { version = "1.13.2", optional = true }
 
+# candle on the GPU of a Mac, which is part of every build for one. Intel Macs
+# are below our floor (ADR-0035).
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+candle-core = { version = "=0.11.1", features = ["metal"] }
+# Says whether there is a GPU, where candle would panic: a virtual machine may
+# have none.
+candle-metal-kernels = "=0.11.1"
+candle-nn = { version = "=0.11.1", features = ["metal"] }
+candle-transformers = { version = "=0.11.1", features = ["metal"] }
+
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 # The HTTP client's tests run it on a runtime of their own.
 tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
-tempfile = "3.27.0"
 
 [features]
-# Runs local Models on NVIDIA GPUs, with the CUDA 13 and cuDNN 9 already on the
-# machine. Off by default until M13 fetches them for users.
-cuda = ["ort/cuda"]
+# Runs local Models on NVIDIA GPUs, with the CUDA 13 toolkit and cuDNN 9 already
+# on the machine: candle compiles its kernels with the toolkit's `nvcc`. Off by
+# default until M13 fetches the runtime for users.
+cuda = ["ort/cuda", "candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
 # The deterministic test Provider (#46, #47), and the loopback server that
 # stands in for every host the HTTP client talks to. CI and dev builds turn it
 # on; release builds of `studio-app` leave it off, so users never see the one

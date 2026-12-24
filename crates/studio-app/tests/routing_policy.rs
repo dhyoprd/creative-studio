@@ -9,7 +9,7 @@ mod common;
 use std::path::Path;
 
 use common::TestRoot;
-use common::fal::ENDPOINT as FAL_STILLS;
+use common::fal::{ANIMATION_ENDPOINT as FAL_ANIMATIONS, ENDPOINT as FAL_STILLS};
 use common::headless::Headless;
 use common::secrecy::{KEY, set};
 use common::shot::{Shot, submitted, yielded};
@@ -20,6 +20,7 @@ use studio_core::{
     LimitUnmet, NodeTypeId, ParamValue, PortRef, Rational, Reach, Rejection, RejectionReason,
     Resolution, ResolutionChoice, Reuse, RoutingPolicy, RoutingPreset, Usd,
 };
+use studio_ml::local::Z_IMAGE_TURBO_BF16;
 use studio_ml::test_provider;
 
 /// A project's policy is replaced whole, travels in the snapshot, is undone
@@ -64,8 +65,14 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
                 rejected: Some(rejected),
                 weights,
             }) => {
-                assert_eq!(weights, [], "neither runs on weights");
-                assert_eq!(endpoints.len(), 2, "a rejected one is listed too");
+                assert_eq!(endpoints.len(), 3, "a rejected one is listed too");
+                // The third needs a GPU, which a test's engine has none of.
+                let on_a_gpu = EndpointId(Z_IMAGE_TURBO_BF16.to_owned());
+                let weights: Vec<_> = weights.iter().map(|w| &w.endpoint).collect();
+                assert_eq!(weights, [&on_a_gpu], "the others run on no weights");
+                let (gpu, rejected): (Vec<_>, Vec<_>) =
+                    rejected.into_iter().partition(|r| r.endpoint == on_a_gpu);
+                assert_eq!(gpu.len(), 1, "{gpu:?}");
                 rejected
             }
             other => panic!("expected Endpoints of a project, got {other:?}"),
@@ -134,8 +141,15 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
     )
     .unwrap();
 
-    let refused = send(studio, Command::Compile { project, shot }).unwrap_err();
+    let mut refused = send(studio, Command::Compile { project, shot }).unwrap_err();
 
+    if let Error::GraphInvalid { errors, .. } = &mut refused
+        && let [CompileError::NoEligibleEndpoint { rejected, .. }] = &mut errors[..]
+    {
+        let all = rejected.len();
+        rejected.retain(|r| r.endpoint.0 != Z_IMAGE_TURBO_BF16);
+        assert_eq!(all, rejected.len() + 1, "the one that needs a GPU too");
+    }
     let over_cap = Rejection {
         endpoint: EndpointId(test_provider::TEXT_TO_IMAGE_ENDPOINT.to_owned()),
         reason: RejectionReason::OverJobCap {
@@ -236,7 +250,9 @@ fn a_preset_changes_the_choice_and_leaves_the_takes_and_undo_restores_it() {
     assert_eq!(chosen(&shot), metered);
     let (dag, reuse) = compile(&shot);
     assert_eq!(reuse.cached, [shot.prompt], "another Endpoint's result");
-    assert!(dag.nodes.iter().all(|node| node.rejected.is_empty()));
+    let mut rejected = dag.nodes.iter().flat_map(|node| &node.rejected);
+    let no_key = |reason: &RejectionReason| matches!(reason, RejectionReason::KeyMissing { .. });
+    assert!(rejected.all(|r| no_key(&r.reason)), "but fal's {dag:#?}");
     assert_eq!(shot.takes(), before, "the Take stays, and stays selected");
     assert_eq!(before.1, Some(take));
 
@@ -277,7 +293,10 @@ fn stills_and_animations_are_routed_by_the_policy_too() {
         [still, video].map(|id| {
             let node = dag.nodes.iter().find(|node| node.id == id).unwrap();
             let endpoint = node.endpoint.as_ref().unwrap().id.0.clone();
-            (endpoint, node.rejected.clone())
+            let mut rejected = node.rejected.clone();
+            // It needs a GPU, which a test's engine has none of.
+            rejected.retain(|r| r.endpoint.0 != Z_IMAGE_TURBO_BF16);
+            (endpoint, rejected)
         })
     };
     let favouring = |preset| RoutingPolicy {
@@ -309,19 +328,22 @@ fn stills_and_animations_are_routed_by_the_policy_too() {
     let cap: Usd = "0.10".parse().unwrap();
     let over = |id, estimate: &str| {
         let estimate = Estimate::exactly(estimate.parse().unwrap());
-        vec![rejection(id, RejectionReason::OverJobCap { estimate, cap })]
+        rejection(id, RejectionReason::OverJobCap { estimate, cap })
     };
     let capped = routed(RoutingPolicy {
         per_job_cap: Some(cap),
         ..quality.clone()
     });
-    // 192 by 341 pixels at $2.00 a million, and 1080 by 1920 for a second at
-    // $1.50 a million.
+    // 192 by 341 pixels at $2.00 a million, 1080 by 1920 for a second at $1.50
+    // a million, and on fal four seconds at $0.05, the least there is.
     assert_eq!(
         capped,
         [
-            (plain[0].to_owned(), over(metered[0], "0.130944")),
-            (plain[1].to_owned(), over(metered[1], "3.1104")),
+            (plain[0].to_owned(), vec![over(metered[0], "0.130944")]),
+            (
+                plain[1].to_owned(),
+                vec![over(FAL_ANIMATIONS, "0.20"), over(metered[1], "3.1104"),]
+            ),
         ]
     );
 

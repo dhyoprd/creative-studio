@@ -28,6 +28,7 @@ use studio_core::{
     PortType, ProjectId, Rational, Reach, RejectionReason, RoutingPolicy, RunAcceptance, RunNeed,
     ShotId, Spend, TakeId, Usd, Value, Values,
 };
+use studio_ml::local::Z_IMAGE_TURBO_BF16;
 use studio_ml::test_provider::{
     EST_COST_USD, IMAGE_TO_VIDEO_ENDPOINT, LOSE_ANSWER_MARKER, METERED_IMAGE_TO_VIDEO_ENDPOINT,
     METERED_TEXT_TO_VIDEO_ENDPOINT, MODEL, charge_marker,
@@ -46,6 +47,7 @@ fn half_a_cent() -> Usd {
 fn media_consent() -> RunNeed {
     RunNeed::MediaConsent {
         endpoint: EndpointId(IMAGE_TO_VIDEO_ENDPOINT.to_owned()),
+        terms: None,
     }
 }
 
@@ -478,7 +480,10 @@ fn what_was_agreed_for_one_endpoint_does_not_cover_the_one_a_later_run_goes_to()
 
     let (needs, agreed) = pin(METERED_IMAGE_TO_VIDEO_ENDPOINT);
     let endpoint = EndpointId(METERED_IMAGE_TO_VIDEO_ENDPOINT.to_owned());
-    let other = vec![RunNeed::MediaConsent { endpoint }];
+    let other = vec![RunNeed::MediaConsent {
+        endpoint,
+        terms: None,
+    }];
     assert_eq!(needs, other);
     assert!(
         matches!(&agreed, Err(Error::AcceptanceRequired { needs, .. }) if *needs == other),
@@ -680,7 +685,9 @@ fn media_derived_from_an_import_asks_however_indirectly_and_no_other() {
     let mut bench = Bench::new(&mut studio, root.bundles(), "Lighthouse");
     let endpoints = root.engine.services().providers.endpoints();
     for capability in [Capability::TextToImage, Capability::ImageToVideo] {
-        let mut offering = endpoints.iter().filter(|e| e.offers(capability));
+        // Nothing goes to the local one, for want of a GPU.
+        let offering = endpoints.iter().filter(|e| e.offers(capability));
+        let mut offering = offering.filter(|e| e.id.0 != Z_IMAGE_TURBO_BF16);
         assert!(offering.clone().next().is_some());
         assert!(offering.all(|e| !e.local), "{capability} is in the cloud");
     }

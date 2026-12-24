@@ -144,3 +144,45 @@ fn an_unreadable_stored_layout_opens_the_default_one() {
 
     assert_eq!(UiHarness::restored(Some(&storage)).headers(), fresh);
 }
+
+/// What the build before the Jobs panel stored, as it wrote it, of a user who
+/// had picked Edit and dragged the Inspector onto the Preview Viewport's tabs.
+const LAYOUT_BEFORE_JOBS: &str = r#"(preset:Edit,tree:(id:(1913359192506127792),root:Some((10)),
+tiles:(next_tile_id:13,
+tiles:{(2):Pane(Storyboard),
+(8):Pane(NodeGraph),
+(6):Container(Linear((children:[(3),(11)],dir:Horizontal,shares:(shares:{(3):1.0,
+(11):2.0})))),
+(1):Pane(Assets),
+(3):Container(Tabs((children:[(1),(2)],active:Some((1))))),
+(10):Container(Linear((children:[(6),(9)],dir:Vertical,shares:(shares:{(6):3.0,
+(9):2.0})))),
+(7):Pane(Timeline),
+(11):Container(Tabs((children:[(5),(4)],active:Some((5))))),
+(4):Pane(PreviewViewport),
+(9):Container(Tabs((children:[(7),(8)],active:Some((7))))),
+(5):Pane(Inspector)},
+invisible:[]),height:None,width:None))"#;
+
+#[test]
+fn a_layout_stored_before_the_jobs_panel_takes_it_in_and_loses_nothing() {
+    let mut storage = MemoryStorage::default();
+    let stored = LAYOUT_BEFORE_JOBS.replace('\n', "");
+    (storage.0).insert("workspace_layout".to_owned(), stored);
+
+    let mut ui = UiHarness::restored(Some(&storage));
+
+    let top = |ui: &UiHarness, panel| ui.rect(panel).min.y;
+    assert_eq!(top(&ui, "Inspector"), top(&ui, "Preview Viewport"));
+    assert!(ui.rect("Inspector").min.x < ui.rect("Preview Viewport").min.x);
+    assert!(ui.rect("Assets").min.x < ui.rect("Storyboard").min.x);
+    assert!(top(&ui, "Timeline") > top(&ui, "Assets"), "the Edit preset");
+    assert_eq!(top(&ui, "Jobs"), top(&ui, "Assets"), "a tab beside Assets");
+    assert!(ui.shows_whole("Jobs"));
+    let headers = ui.headers();
+
+    let storage = ui.save();
+    drop(ui);
+    let again = UiHarness::restored(Some(&storage));
+    assert_eq!(again.headers(), headers, "and it stays there");
+}

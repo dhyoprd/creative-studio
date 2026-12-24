@@ -2,10 +2,11 @@
 //! with the `test-provider` feature has them, and the id of each of their
 //! Endpoints begins with `test/`, by which CI's release gate looks for them.
 //! No Model can be made of [`OPEN`] and [`RESTRICTED`]: they are sound files
-//! that hold nothing. [`DEPTH`] and [`FACE`] run, on noise.
+//! that hold nothing. [`DEPTH`], [`Z_IMAGE`] and [`FACE`] run, on noise.
 
 pub(crate) mod depth;
 mod face;
+pub(crate) mod z_image;
 
 use std::collections::BTreeMap;
 
@@ -29,6 +30,10 @@ pub const DEPTH: &str = "test/depth-anything-v2-noise";
 
 /// A small Model that stands in for SFace, which the local Provider serves.
 pub const FACE: &str = "test/sface-noise";
+
+/// Z-Image-Turbo with few and random numbers, which the local Provider
+/// serves on a CPU.
+pub const Z_IMAGE: &str = "test/z-image-noise";
 
 fn open_licence() -> Licence {
     Licence {
@@ -69,7 +74,43 @@ pub fn face_manifest() -> WeightManifest {
     }
 }
 
-/// The manifests of [`OPEN`], [`RESTRICTED`], [`DEPTH`] and [`FACE`].
+/// The manifest of [`Z_IMAGE`], with a file for each part of the Model.
+pub fn z_image_manifest() -> WeightManifest {
+    let file = |name, format, sha256| {
+        let rights = OutputRights::Commercial;
+        file(name, format, sha256, &open_licence(), rights)
+    };
+    let weights = WeightFormat::Safetensors;
+    WeightManifest {
+        endpoint: EndpointId(Z_IMAGE.to_owned()),
+        model: ModelId("test-z-image".to_owned()),
+        files: vec![
+            file(
+                "tokenizer.json",
+                WeightFormat::Tokenizer,
+                "a294c1e7a4684852edf86783c8a9ea472328be5f53ba5465ed62e259a05684e8",
+            ),
+            file(
+                "text_encoder.safetensors",
+                weights,
+                "44e1d1127761cef9432575d10f9e4edb50f085fd881bdd0baee707fe6ebdd363",
+            ),
+            file(
+                "transformer.safetensors",
+                weights,
+                "38b333d4f738923397ab6ee51fa5e599877a58522dd0b1f9f5ec04f27cb13901",
+            ),
+            file(
+                "vae.safetensors",
+                weights,
+                "67ed92dc3fd26eba0f1d61804185c5f1b052c2c0df2f839e87c5d7736517f25d",
+            ),
+        ],
+    }
+}
+
+/// The manifests of [`OPEN`], [`RESTRICTED`], [`DEPTH`], [`Z_IMAGE`] and
+/// [`FACE`].
 pub fn manifests() -> Vec<WeightManifest> {
     let open = open_licence();
     let restricted = Licence {
@@ -114,6 +155,7 @@ pub fn manifests() -> Vec<WeightManifest> {
         },
         depth_manifest(),
         face_manifest(),
+        z_image_manifest(),
     ]
 }
 
@@ -144,8 +186,23 @@ pub fn bytes(name: &str) -> Vec<u8> {
         "empty.gguf" => gguf(),
         "depth.safetensors" => depth::file(&depth::SHAPE),
         "face.onnx" => face::file(),
+        "tokenizer.json" => z_image::tokenizer(),
+        "text_encoder.safetensors" => z_image::text_encoder(&z_image::shape()),
+        "transformer.safetensors" => z_image::transformer(&z_image::shape()),
+        "vae.safetensors" => z_image::vae(&z_image::shape()),
         _ => panic!("no fixture weights are called {name}"),
     }
+}
+
+/// The noise that the seed 7 makes a picture of 112 × 80 of with [`Z_IMAGE`],
+/// as a safetensors file: other implementations make other noise of a seed.
+pub fn latent_noise() -> Vec<u8> {
+    let noise = crate::local::noise(7, (4, 10, 14)).expect("noise");
+    let numbers = noise.flatten_all().and_then(|noise| noise.to_vec1::<f32>());
+    let mut numbers = numbers.expect("numbers").into_iter();
+    let tensor = [("noise".to_owned(), noise.dims().to_vec())];
+    let next = |_: &str, _: &[usize], _: &mut Noise| numbers.next().expect("one each");
+    network(&tensor, &mut Noise(0), next, false)
 }
 
 /// A safetensors file of one tensor, `size` bytes of noise long.
@@ -156,6 +213,39 @@ pub fn safetensors(size: usize) -> Vec<u8> {
     file.extend_from_slice(header.as_bytes());
     let mut noise = Noise(124);
     file.extend((0..size).map(|_| (noise.next() >> 56) as u8));
+    file
+}
+
+/// The safetensors file of a network with `tensors`, always the same: `number`
+/// makes each number of `noise`. If they are `short` they are in bf16, which is
+/// the upper half of 32 bits.
+fn network(
+    tensors: &[(String, Vec<usize>)],
+    noise: &mut Noise,
+    mut number: impl FnMut(&str, &[usize], &mut Noise) -> f32,
+    short: bool,
+) -> Vec<u8> {
+    let (mut entries, mut numbers) = (Vec::new(), Vec::new());
+    let dtype = if short { "BF16" } else { "F32" };
+    for (name, sizes) in tensors {
+        let from = numbers.len();
+        for _ in 0..sizes.iter().product() {
+            let bytes = number(name, sizes, noise).to_le_bytes();
+            numbers.extend_from_slice(if short { &bytes[2..] } else { &bytes });
+        }
+        let to = numbers.len();
+        entries.push(format!(
+            r#""{name}":{{"dtype":"{dtype}","shape":{sizes:?},"data_offsets":[{from},{to}]}}"#
+        ));
+    }
+    let mut header = format!("{{{}}}", entries.join(","));
+    // The numbers begin at a multiple of 8, as the format wants them to.
+    while !header.len().is_multiple_of(8) {
+        header.push(' ');
+    }
+    let mut file = (header.len() as u64).to_le_bytes().to_vec();
+    file.extend_from_slice(header.as_bytes());
+    file.extend_from_slice(&numbers);
     file
 }
 

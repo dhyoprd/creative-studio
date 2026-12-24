@@ -67,6 +67,8 @@ struct Audience {
     cancel_trouble: Option<JobFailure>,
     /// What the Provider reported that the Job cost.
     charged: Option<Usd>,
+    /// How long the Provider asked to be left alone, until somebody heeds it.
+    asked_to_wait: Option<Duration>,
 }
 
 impl Audience {
@@ -258,6 +260,16 @@ impl LiveJob {
         *self.left.borrow()
     }
 
+    /// Lets the Job go, as its project closed. A submission still under way
+    /// stops if the request was not sent yet: the next engine could not know
+    /// of the Job.
+    fn leave(&self) {
+        self.left.send_replace(true);
+        if !self.submitted.load(Ordering::SeqCst) {
+            self.signal.cancel();
+        }
+    }
+
     /// Waits until its project closes.
     pub(crate) async fn left(&self) {
         // Fails only once the sender is gone, which this holds.
@@ -284,6 +296,17 @@ impl LiveJob {
     /// What the Provider last reported that the Job cost, if it has.
     pub(crate) fn charged(&self) -> Option<Usd> {
         self.audience().charged
+    }
+
+    /// The Provider asked to be left alone for `wait`.
+    pub(crate) fn ask_to_wait(&self, wait: Duration) {
+        self.audience().asked_to_wait = Some(wait);
+    }
+
+    /// How long the Provider asked to be left alone since this was last
+    /// called, if it did.
+    pub(crate) fn take_asked_to_wait(&self) -> Option<Duration> {
+        self.audience().asked_to_wait.take()
     }
 
     /// Why the Provider could not be asked to cancel the Job, if it couldn't.
@@ -397,7 +420,7 @@ impl LiveJobs {
             if !audience.project_closed {
                 job.give_up(&audience);
             } else if job.leavable {
-                job.left.send_replace(true);
+                job.leave();
             }
         }
         self.settled.notify_all();
@@ -477,7 +500,7 @@ impl LiveJobs {
         for job in &jobs {
             job.audience().project_closed = true;
             if job.leavable && !wanted(&job.key) {
-                job.left.send_replace(true);
+                job.leave();
             }
         }
         let is_settled = self.wait(until, |registry| {

@@ -15,14 +15,14 @@
 //! FAL_KEY=... cargo run -p studio-app --example record_exchanges -- --paid
 //! ```
 //!
-//! That also makes the few stills on fal whose exchanges are recorded, and
-//! says what they cost at most before it sends anything.
+//! That also makes the few stills and videos on fal whose exchanges are
+//! recorded, and says what they cost at most before it sends anything.
 //!
 //! An engine like the app's makes the checks, and the shipped adapter the
-//! stills, through a recorder on this machine that passes the calls on. The
-//! recorder takes out keys, account ids and
-//! signed URLs before anything is written, and refuses to write what still
-//! looks like a secret. Read the diff all the same before you commit it.
+//! stills and videos, through a recorder on this machine that passes the calls
+//! on. The recorder takes out keys, account ids and signed URLs before
+//! anything is written, and refuses to write what still looks like a secret.
+//! Read the diff all the same before you commit it.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -32,12 +32,14 @@ use std::time::Duration;
 use studio_app::AppConfig;
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
-    CancelOutcome, CancelSignal, EndpointDescriptor, Format, Frame, FrameStreamId, JobHandle,
-    JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, KeyStatus, PhaseSink,
-    PreviewSink, Provider, ProviderId, ProviderKey, SecretError, Usd,
+    BlobHash, CancelOutcome, CancelSignal, EditRate, EndpointDescriptor, Extent, Format, Frame,
+    FrameStreamId, JobHandle, JobInput, JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck,
+    KeyReader, KeyStatus, MediaReader, MediaRef, PhaseSink, PreviewSink, Provider, ProviderId,
+    ProviderKey, Rational, Resolution, SecretError, Usd,
 };
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::ProvidersConfig;
+use studio_ml::local::Devices;
 use studio_ml::loopback::{Recorder, Recording};
 use studio_ml::weights::{Store, StoreConfig};
 
@@ -91,16 +93,97 @@ const SCENARIOS: &[Scenario] = &[
     },
 ];
 
-/// One recording of a still made on fal, which costs money.
-struct Still {
+/// One recording of something made on fal, which costs money.
+struct Made {
     recording: &'static str,
+    what: What,
     /// What to make. Each still has another prompt, so that a test which
     /// replays several recordings gets the right one's answers.
     prompt: &'static str,
     cancel: Cancel,
 }
 
-/// When to cancel a still.
+/// What to make: the least of each that its Endpoint sells.
+#[derive(Clone, Copy, PartialEq)]
+enum What {
+    /// A still of [`SIDE`] along both sides.
+    Still,
+    /// A second of video at 480p.
+    Video,
+    /// Four seconds of video at 720p that start from [`PICTURE`], which is
+    /// uploaded first.
+    Animation,
+}
+
+impl What {
+    fn endpoint(self) -> &'static str {
+        match self {
+            What::Still => "fal-ai/z-image/turbo",
+            What::Video => "xai/grok-imagine-video/v1.5/lite/text-to-video",
+            What::Animation => "fal-ai/veo3.1/lite/image-to-video",
+        }
+    }
+
+    /// How long what it makes is, in seconds.
+    fn seconds(self) -> i64 {
+        match self {
+            What::Still => 0,
+            What::Video => 1,
+            What::Animation => 4,
+        }
+    }
+
+    fn request(self, prompt: &str, inputs: &[JobInput]) -> JobRequest {
+        let format = |width, height| Format::new(width, height).expect("a size");
+        let rate = EditRate::new(24, 1).expect("a rate");
+        let (prompt, seed) = (prompt.to_owned(), 0);
+        let duration = Rational::whole(self.seconds());
+        match self {
+            What::Still => JobRequest::TextToImage {
+                prompt,
+                frame_size: format(SIDE, SIDE),
+                resolution: None,
+                seed,
+            },
+            What::Video => JobRequest::TextToVideo {
+                prompt,
+                duration,
+                frame_size: format(853, 480),
+                resolution: Resolution::new(480),
+                rate,
+                seed,
+            },
+            What::Animation => JobRequest::ImageToVideo {
+                first_image: inputs[0].media.clone(),
+                prompt,
+                duration,
+                frame_size: format(1280, 720),
+                resolution: Resolution::new(720),
+                rate,
+                seed,
+            },
+        }
+    }
+
+    /// The most that fal can bill for one: it may bill a started megapixel as
+    /// a whole one.
+    fn cost(self) -> Usd {
+        let key = ProviderKey::parse("none").expect("a key");
+        let (_, endpoint) = fal(self, key, &ProvidersConfig::default());
+        let price = endpoint.price.expect("a price");
+        let made = Extent {
+            frame_size: None,
+            duration: Some(Rational::whole(self.seconds())),
+        };
+        match self {
+            What::Still => price.amount,
+            What::Video => price.estimate(&made, Resolution::new(480)).usd,
+            What::Animation => price.estimate(&made, Resolution::new(720)).usd,
+        }
+    }
+}
+
+/// When to cancel a Job.
 #[derive(Clone, Copy, PartialEq)]
 enum Cancel {
     /// Once it is made, which changes nothing.
@@ -112,33 +195,49 @@ enum Cancel {
     Running,
 }
 
-const FAL_STILLS: &str = "fal-ai/z-image/turbo";
+/// The picture to animate, under this crate's folder. It was drawn for this.
+const PICTURE: &str = "tests/fixtures/lighthouse.png";
 /// The size of the stills, along both sides: small, as the recording has the
 /// file in it.
 const SIDE: u32 = 256;
 
-const STILLS: &[Still] = &[
-    Still {
+const MADE: &[Made] = &[
+    Made {
+        what: What::Still,
         recording: "fal/still_made",
         prompt: "A lighthouse at dusk",
         cancel: Cancel::Late,
     },
-    Still {
+    Made {
+        what: What::Still,
         recording: "fal/still_cancelled",
         prompt: "A lighthouse nobody waits for",
         cancel: Cancel::AtOnce,
     },
-    Still {
+    Made {
+        what: What::Still,
         recording: "fal/still_cancelled_running",
         prompt: "A lighthouse somebody gives up",
         cancel: Cancel::Running,
     },
+    Made {
+        what: What::Video,
+        recording: "fal/video_made",
+        prompt: "A lighthouse at dusk",
+        cancel: Cancel::Late,
+    },
+    Made {
+        what: What::Animation,
+        recording: "fal/picture_animated",
+        prompt: "A lighthouse at dusk",
+        cancel: Cancel::Late,
+    },
 ];
 
-/// How long to wait between two polls of a still.
+/// How long to wait between two polls of a Job.
 const PACE: Duration = Duration::from_millis(200);
-/// How long a still may take.
-const PATIENCE: Duration = Duration::from_secs(300);
+/// How long a Job may take.
+const PATIENCE: Duration = Duration::from_secs(900);
 
 fn main() -> ExitCode {
     let folder = Recording::folder();
@@ -151,10 +250,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let stills_key = std::env::var("FAL_KEY").ok().filter(|_| paid);
-    match &stills_key {
-        Some(_) => println!("{}", cost_of_the_stills()),
-        None => println!("the stills on fal: left as they are; they need FAL_KEY and --paid"),
+    let paid_key = std::env::var("FAL_KEY").ok().filter(|_| paid);
+    match &paid_key {
+        Some(_) => println!("{}", what_it_costs()),
+        None => {
+            println!("the stills and videos on fal: left as they are; they need FAL_KEY and --paid")
+        }
     }
     for scenario in SCENARIOS {
         let name = scenario.recording;
@@ -176,10 +277,10 @@ fn main() -> ExitCode {
             }
         }
     }
-    for still in stills_key.iter().flat_map(|_| STILLS) {
-        let name = still.recording;
-        let key = stills_key.as_deref().unwrap_or_default();
-        match record_still(still, key, &ProvidersConfig::default(), &folder, PACE) {
+    for made in paid_key.iter().flat_map(|_| MADE) {
+        let name = made.recording;
+        let key = paid_key.as_deref().unwrap_or_default();
+        match record_made(made, key, &ProvidersConfig::default(), &folder, PACE) {
             Ok(()) => println!("{name}: recorded"),
             Err(error) => {
                 eprintln!("{name}: left as it is: {error}");
@@ -266,12 +367,16 @@ impl PreviewSink for Sinks {
     fn push(&self, _: FrameStreamId, _: &Frame) {}
 }
 
-/// The adapter for stills on fal and its Endpoint, with `key`. The requests
-/// go on to `hosts`.
-fn fal(key: ProviderKey, hosts: &ProvidersConfig) -> (Arc<dyn Provider>, EndpointDescriptor) {
-    let serves_stills = |provider: Arc<dyn Provider>| {
+/// fal's adapter and its Endpoint for `what`, with `key`. The requests go on
+/// to `hosts`.
+fn fal(
+    what: What,
+    key: ProviderKey,
+    hosts: &ProvidersConfig,
+) -> (Arc<dyn Provider>, EndpointDescriptor) {
+    let serves = |provider: Arc<dyn Provider>| {
         let mut endpoints = provider.endpoints().into_iter();
-        let endpoint = endpoints.find(|endpoint| endpoint.id.0 == FAL_STILLS)?;
+        let endpoint = endpoints.find(|endpoint| endpoint.id.0 == what.endpoint())?;
         Some((provider, endpoint))
     };
     // It asks for no Model of this machine, so nothing makes the folder.
@@ -281,28 +386,33 @@ fn fal(key: ProviderKey, hosts: &ProvidersConfig) -> (Arc<dyn Provider>, Endpoin
         jobs_download: false,
     };
     let weights = Arc::new(Store::new(nowhere, Vec::new(), hosts));
-    let mut providers = studio_ml::providers(hosts, Arc::new(OneKey(key)), weights).into_iter();
-    providers.find_map(serves_stills).expect("stills on fal")
+    let devices = Devices::cpu_only();
+    let providers = studio_ml::providers(hosts, Arc::new(OneKey(key)), weights, devices);
+    let mut providers = providers.into_iter();
+    providers.find_map(serves).expect("an Endpoint of fal's")
 }
 
-/// What [`STILLS`] cost at most: fal may bill a started megapixel as a whole
-/// one, and one that was cancelled as any other.
-fn cost_of_the_stills() -> String {
-    let key = ProviderKey::parse("none").expect("a key");
-    let (_, endpoint) = fal(key, &ProvidersConfig::default());
-    let each = endpoint.price.expect("a price a megapixel").amount;
-    let all = Usd::from_nanos(each.as_nanos() * STILLS.len() as u64);
-    format!(
-        "making {} stills of {SIDE} by {SIDE} with {FAL_STILLS}, for ${each} each at most \
-         and ${all} in all",
-        STILLS.len(),
-    )
+/// What [`MADE`] costs at most: fal may bill what was cancelled as any other.
+fn what_it_costs() -> String {
+    let mut lines = String::new();
+    let mut all = 0;
+    for (what, name) in [
+        (What::Still, "stills of 256 by 256"),
+        (What::Video, "video of 1 second at 480p"),
+        (What::Animation, "video of 4 seconds at 720p from a picture"),
+    ] {
+        let count = MADE.iter().filter(|made| made.what == what).count() as u64;
+        let (each, endpoint) = (what.cost(), what.endpoint());
+        all += each.as_nanos() * count;
+        lines += &format!("making {count} {name} with {endpoint}, for ${each} each at most\n");
+    }
+    format!("{lines}that is ${} in all", Usd::from_nanos(all))
 }
 
-/// Makes `still` with `key`, polling it every `pace`, and writes its
+/// Makes `wanted` with `key`, polling it every `pace`, and writes its
 /// recording under `folder`. The requests go on to fal as `hosts` says.
-fn record_still(
-    still: &Still,
+fn record_made(
+    wanted: &Made,
     key: &str,
     hosts: &ProvidersConfig,
     folder: &Path,
@@ -314,13 +424,13 @@ fn record_still(
         loopback_port: Some(recorder.port()),
         ..ProvidersConfig::default()
     };
-    let (provider, endpoint) = fal(key.clone(), &through_it);
+    let (provider, endpoint) = fal(wanted.what, key.clone(), &through_it);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
     let made = runtime.block_on(async {
-        let making = make(still, &*provider, &endpoint, pace);
+        let making = make(wanted, &*provider, &endpoint, pace);
         let gave_up = |_| Err("fal took too long".to_owned());
         tokio::time::timeout(PATIENCE, making)
             .await
@@ -333,34 +443,45 @@ fn record_still(
     // The same news twice is of no use to a test.
     recording.exchanges.dedup();
     recording
-        .save(folder, still.recording)
+        .save(folder, wanted.recording)
         .map_err(|error| error.to_string())
 }
 
-/// Submits `still`, cancels it when it says and polls it to its end, which
+/// [`PICTURE`], as a Job is given it.
+fn picture() -> Result<JobInput, String> {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(PICTURE);
+    let bytes = std::fs::read(&file).map_err(|error| error.to_string())?;
+    let spec = Reader::new(Decoding::Software).probe(&file);
+    let media = MediaRef {
+        blob: BlobHash::of(&bytes),
+        spec: spec.map_err(|error| error.to_string())?,
+    };
+    Ok(JobInput { media, file })
+}
+
+/// Submits `wanted`, cancels it when it says and polls it to its end, which
 /// must be the one its recording is there to show.
 async fn make(
-    still: &Still,
+    wanted: &Made,
     provider: &dyn Provider,
     endpoint: &EndpointDescriptor,
     pace: Duration,
 ) -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
     let sinks = Arc::new(Sinks::default());
+    let inputs = match wanted.what {
+        What::Animation => vec![picture()?],
+        What::Still | What::Video => Vec::new(),
+    };
+    let request = wanted.what.request(wanted.prompt, &inputs);
     let workspace = JobWorkspace {
         dir: dir.path().to_owned(),
-        inputs: Vec::new(),
+        inputs,
         media_reader: Arc::new(Reader::new(Decoding::Software)),
         media_writer: Arc::new(Writer::new()),
         previews: sinks.clone(),
         phases: sinks.clone(),
         cancel: CancelSignal::default(),
-    };
-    let request = JobRequest::TextToImage {
-        prompt: still.prompt.to_owned(),
-        frame_size: Format::new(SIDE, SIDE).map_err(|error| error.to_string())?,
-        resolution: None,
-        seed: 0,
     };
     let job = provider
         .submit(endpoint, &request, &workspace)
@@ -371,7 +492,7 @@ async fn make(
         cancelled.map_err(|error| error.to_string())
     };
     let mut cancelled = None;
-    if still.cancel == Cancel::AtOnce {
+    if wanted.cancel == Cancel::AtOnce {
         cancelled = Some(cancel(&job).await?);
     }
     let ended = loop {
@@ -381,16 +502,16 @@ async fn make(
             break status;
         }
         let running = *sinks.0.lock().unwrap() == Some(JobPhase::Running);
-        if still.cancel == Cancel::Running && running && cancelled.is_none() {
+        if wanted.cancel == Cancel::Running && running && cancelled.is_none() {
             cancelled = Some(cancel(&job).await?);
         } else {
             tokio::time::sleep(pace).await;
         }
     };
-    if still.cancel == Cancel::Late {
+    if wanted.cancel == Cancel::Late {
         cancelled = Some(cancel(&job).await?);
     }
-    let as_wanted = match still.cancel {
+    let as_wanted = match wanted.cancel {
         Cancel::Late => matches!(ended, JobStatus::Succeeded { .. }),
         Cancel::AtOnce => {
             cancelled == Some(CancelOutcome::Honoured) && ended == JobStatus::Cancelled
@@ -442,16 +563,16 @@ mod tests {
     }
 
     #[test]
-    fn every_still_writes_a_recording_that_replays_and_holds_no_secret() {
+    fn everything_made_writes_a_recording_that_replays_and_holds_no_secret() {
         let folder = tempfile::tempdir().unwrap();
-        for still in STILLS {
-            let expected = Recording::load(still.recording);
+        for made in MADE {
+            let expected = Recording::load(made.recording);
             let vendor = Loopback::replay([expected.clone()]);
             let hosts = passing_on_to(&vendor);
 
-            record_still(still, KEY, &hosts, folder.path(), Duration::ZERO).unwrap();
+            record_made(made, KEY, &hosts, folder.path(), Duration::ZERO).unwrap();
 
-            let file = folder.path().join(format!("{}.json", still.recording));
+            let file = folder.path().join(format!("{}.json", made.recording));
             let written: Recording = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
             assert_eq!(written.source, Source::Recorded);
             assert_eq!(written.exchanges, expected.exchanges);
@@ -468,11 +589,11 @@ mod tests {
         let Some(Body::Json(input)) = &mut finished.exchanges[0].request.body else {
             panic!("the submission comes first");
         };
-        input["prompt"] = STILLS[1].prompt.into();
+        input["prompt"] = MADE[1].prompt.into();
         let vendor = Loopback::replay([finished]);
 
-        let refused = record_still(
-            &STILLS[1],
+        let refused = record_made(
+            &MADE[1],
             KEY,
             &passing_on_to(&vendor),
             folder.path(),
@@ -484,11 +605,15 @@ mod tests {
     }
 
     #[test]
-    fn what_the_stills_cost_is_said_for_the_worst_case() {
+    fn what_it_costs_is_said_for_the_worst_case() {
         assert_eq!(
-            cost_of_the_stills(),
-            "making 3 stills of 256 by 256 with fal-ai/z-image/turbo, for $0.005 each at most \
-             and $0.015 in all"
+            what_it_costs(),
+            "making 3 stills of 256 by 256 with fal-ai/z-image/turbo, for $0.005 each at most\n\
+             making 1 video of 1 second at 480p with \
+             xai/grok-imagine-video/v1.5/lite/text-to-video, for $0.02 each at most\n\
+             making 1 video of 4 seconds at 720p from a picture with \
+             fal-ai/veo3.1/lite/image-to-video, for $0.12 each at most\n\
+             that is $0.155 in all"
         );
     }
 

@@ -9,9 +9,9 @@ use studio_core::{
     EndpointDescriptor, EndpointId, FaceLandmarks, Point, Provider, WeightManifest, WeightStore,
 };
 use studio_ml::ProvidersConfig;
-use studio_ml::local::{LocalProvider, YUNET};
+use studio_ml::local::{Devices, LocalProvider, YUNET};
 use studio_ml::loopback::{Loopback, Recording};
-use studio_ml::weights::fixtures::{self, DEPTH};
+use studio_ml::weights::fixtures;
 use studio_ml::weights::{Store, StoreConfig, catalog};
 use tempfile::TempDir;
 
@@ -27,7 +27,8 @@ impl Local {
         Local::from_host(None)
     }
 
-    /// Without any weights yet, which a Job may download from `host`.
+    /// Without any weights yet; a Job may download the depth Model's from
+    /// `host`.
     pub fn agreed(host: &Loopback) -> Local {
         let local = Local::from_host(Some(host.port()));
         let agreed = local.weights.agree_to_download(&depth_manifest());
@@ -46,18 +47,19 @@ impl Local {
             loopback_port,
             ..ProvidersConfig::default()
         };
-        let weights = Arc::new(Store::new(config, catalog(), &providers));
+        let manifests = [catalog(), vec![fixtures::z_image_manifest()]].concat();
+        let weights = Arc::new(Store::new(config, manifests, &providers));
         Local { dir, weights }
     }
 
-    /// With the weights of [`DEPTH`], downloaded and checked.
+    /// With the weights of the depth Model, downloaded and checked.
     pub fn with_depth() -> Local {
-        Local::with(&depth_manifest(), fixtures::host())
+        Local::with(&depth_manifest())
     }
 
     /// With the weights of [`FACE`].
     pub fn with_face_embedding() -> Local {
-        Local::with(&fixtures::face_manifest(), fixtures::host())
+        Local::with(&fixtures::face_manifest())
     }
 
     /// With YuNet's real weights.
@@ -73,11 +75,16 @@ impl Local {
         let manifest = manifest.expect("a Model users get");
         let source = manifest.files[0].source.clone();
         let bytes = std::fs::read(file).expect("read the weights");
-        Local::with(&manifest, fixtures::serving([(source, bytes)]))
+        Local::with_from(&manifest, fixtures::serving([(source, bytes)]))
     }
 
-    /// With the weights of `manifest`, downloaded from `host` and checked.
-    fn with(manifest: &WeightManifest, host: Recording) -> Local {
+    /// With the weights in `manifest`, downloaded and checked.
+    pub fn with(manifest: &WeightManifest) -> Local {
+        Local::with_from(manifest, fixtures::host())
+    }
+
+    /// [`Local::with`], downloaded from `host`.
+    fn with_from(manifest: &WeightManifest, host: Recording) -> Local {
         let host = Loopback::replay([host]);
         let local = Local::from_host(Some(host.port()));
         // The store blocks, which a test's async runtime doesn't allow.
@@ -93,14 +100,16 @@ impl Local {
     }
 
     pub fn provider(&self) -> Arc<LocalProvider> {
-        Arc::new(LocalProvider::new(self.weights.clone()))
+        self.provider_on(Devices::cpu_only())
+    }
+
+    pub fn provider_on(&self, devices: Devices) -> Arc<LocalProvider> {
+        Arc::new(LocalProvider::new(self.weights.clone(), devices))
     }
 }
 
 pub fn depth_manifest() -> WeightManifest {
-    let mut all = fixtures::manifests().into_iter();
-    all.find(|manifest| manifest.endpoint.0 == DEPTH)
-        .expect("the depth fixture")
+    fixtures::depth_manifest()
 }
 
 /// The Endpoint of `provider` called `id`.
@@ -121,6 +130,11 @@ pub fn ml_fixture(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../studio-ml/tests/fixtures")
         .join(path)
+}
+
+/// `studio-ml`'s fixture `<folder>/<name>`.
+pub fn fixture(folder: &str, name: &str) -> PathBuf {
+    ml_fixture(folder).join(name)
 }
 
 /// Where the face in the photo `rembrandt.png` has its landmarks, as OpenCV's

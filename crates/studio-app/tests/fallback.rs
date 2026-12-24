@@ -706,6 +706,7 @@ fn the_users_media_goes_only_to_a_stand_in_they_agreed_to() {
     }
     let consent = |endpoint: &str| RunNeed::MediaConsent {
         endpoint: id(endpoint),
+        terms: None,
     };
     let agreeing_to = |items: &[RunNeed]| {
         let items = items.to_vec();

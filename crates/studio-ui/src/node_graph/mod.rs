@@ -10,13 +10,14 @@ mod view;
 use egui::{Color32, RichText, Ui};
 use studio_core::api::{Command, RunOutcome};
 use studio_core::{
-    AssetId, EditorPosition, NodeEditor, NodeId, NodeTypeDescriptor, NodeTypeId, ParamValue,
-    PortRef, PortType, Project, ProjectId, ShotId,
+    AssetId, CompileWarning, EditorPosition, NodeEditor, NodeId, NodeTypeDescriptor, NodeTypeId,
+    ParamValue, PortRef, PortType, Project, ProjectId, ShotId,
 };
 
 use crate::Panel;
 use crate::assets;
 use crate::compiled::{Compiled, estimated};
+use crate::legible;
 use crate::runs::{Phase, Runs};
 use crate::selection::Selection;
 use view::{NodeGraphView, Surroundings};
@@ -162,7 +163,8 @@ impl NodeGraphPanel {
         };
         let compiled = compiled.and_then(|compiled| compiled.of(shot.id));
         let run = runs.of(shot.id);
-        ui.horizontal(|ui| {
+        // It wraps: the costs come last, and are not to be cut off.
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("Shot “{}”", shot.name)).strong());
             add_node_menu(ui, types, &mut out);
             run_controls(ui, runs, shot.id, selection.node(), &mut out);
@@ -172,7 +174,7 @@ impl NodeGraphPanel {
         });
         if let Some(compiled) = compiled {
             for error in compiled.errors_of_graph(&shot.graph) {
-                ui.colored_label(ERROR, error.to_string());
+                ui.colored_label(legible::error(ui.visuals()), error.to_string());
             }
         }
         let surroundings = Surroundings {
@@ -199,8 +201,14 @@ impl NodeGraphPanel {
     }
 }
 
-/// The colour of what compile says is wrong.
-pub(crate) const ERROR: Color32 = Color32::from_rgb(0xE5, 0x6B, 0x6B);
+/// A warning of compile, in its words. Its first word says that it is one,
+/// not only the colour.
+pub(crate) fn warning(ui: &mut Ui, warning: &CompileWarning) -> egui::Response {
+    ui.colored_label(
+        legible::warning(ui.visuals()),
+        format!("Warning: {warning}"),
+    )
+}
 
 /// The buttons that Run the Shot, Run only the selected Node and cancel, and
 /// how the latest Run of this Shot is going.
@@ -236,7 +244,9 @@ fn run_controls(
             Phase::Running { cancelling: false } => ("Running", None),
             Phase::Running { cancelling: true } => ("Cancelling", None),
             Phase::Over(RunOutcome::Succeeded) => ("Run succeeded", None),
-            Phase::Over(RunOutcome::Failed { .. }) => ("Run failed", Some(ERROR)),
+            Phase::Over(RunOutcome::Failed { .. }) => {
+                ("Run failed", Some(legible::error(ui.visuals())))
+            }
             Phase::Over(RunOutcome::Cancelled) => ("Run cancelled", None),
         };
         let text = RichText::new(text);
@@ -250,7 +260,8 @@ fn run_controls(
     }
 }
 
-/// What a Run of the whole graph would cost, in the panel's header.
+/// What a Run of the whole graph would cost, and what it would add to what is
+/// already paid for, in the panel's header.
 fn run_cost(ui: &mut Ui, compiled: &Compiled) {
     match compiled.full_cost() {
         Some(cost) => {
@@ -258,9 +269,15 @@ fn run_cost(ui: &mut Ui, compiled: &Compiled) {
                 RichText::new(format!("Estimated cost {}", estimated(cost)))
                     .text_style(egui::TextStyle::Monospace),
             );
+            if let Some(new_cost) = compiled.new_cost() {
+                ui.label(
+                    RichText::new(format!("New cost {}", estimated(new_cost)))
+                        .text_style(egui::TextStyle::Monospace),
+                );
+            }
         }
         None => {
-            ui.weak("Estimated cost unknown until the graph compiles");
+            ui.label("Estimated cost unknown until the graph compiles");
         }
     }
 }

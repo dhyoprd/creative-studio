@@ -1,13 +1,14 @@
 //! Engine: Providers, Endpoints and local Models. Every Provider adapter
 //! lives here (ADR-0004); `studio-app` registers what [`providers`] returns.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use studio_core::{KeyChecker, KeyReader, KeyedProvider, Provider, ProviderId};
 
 use crate::key_check::{KeyChecks, KeyQuestion};
-use crate::local::LocalProvider;
+use crate::local::{Devices, LocalProvider};
 use crate::weights::Store;
 
 mod elevenlabs;
@@ -57,6 +58,11 @@ pub struct ProvidersConfig {
     /// the test Provider's feature nothing reads it, and every request goes
     /// to its own host over HTTPS.
     pub loopback_port: Option<u16>,
+    /// The per-user file in which fal's adapter remembers what fal's servers
+    /// have of the user's media, so as not to upload it again. It holds links
+    /// that open those media, and can be deleted at any time. Without one,
+    /// the adapter remembers only as long as it lives.
+    pub fal_links_file: Option<PathBuf>,
 }
 
 /// How the test Provider's Jobs behave over time.
@@ -97,17 +103,23 @@ pub fn key_checker(config: &ProvidersConfig, keys: Arc<dyn KeyReader>) -> Arc<dy
 /// Every Provider this build offers, set up as `config` says. The test
 /// Provider is among them only with the `test-provider` feature. The cloud
 /// adapters read their Provider Keys from `keys`, each time they make a call.
-/// `weights` is where the Models that run on this machine have theirs.
+/// `weights` is where the Models that run on this machine have theirs, and
+/// `devices` what they run on.
 pub fn providers(
     config: &ProvidersConfig,
     keys: Arc<dyn KeyReader>,
     weights: Arc<Store>,
+    devices: Devices,
 ) -> Vec<Arc<dyn Provider>> {
     vec![
         #[cfg(feature = "test-provider")]
         Arc::new(test_provider::TestProvider::new(config.test_provider)),
-        Arc::new(fal::Fal::new(http::Http::new(config), keys)),
-        Arc::new(LocalProvider::new(weights)),
+        Arc::new(fal::Fal::new(
+            http::Http::new(config),
+            keys,
+            config.fal_links_file.clone(),
+        )),
+        Arc::new(LocalProvider::new(weights, devices)),
     ]
 }
 
@@ -136,14 +148,16 @@ mod tests {
             jobs_download: false,
         };
         let weights = Store::new(nowhere, weights::catalog(), &config);
-        providers(&config, Arc::new(NoKeys), Arc::new(weights))
+        let devices = Devices::cpu_only();
+        providers(&config, Arc::new(NoKeys), Arc::new(weights), devices)
     }
 
+    /// Those of everyone but fal.
     fn text_to_video_endpoints() -> Vec<studio_core::EndpointDescriptor> {
         default_providers()
             .iter()
             .flat_map(|p| p.endpoints())
-            .filter(|e| e.offers(Capability::TextToVideo))
+            .filter(|e| e.offers(Capability::TextToVideo) && e.provider.0 != FAL)
             .collect()
     }
 
@@ -204,8 +218,11 @@ mod tests {
             let manifest = manifests.iter().find(|m| m.endpoint == endpoint.id);
             let manifest = manifest.unwrap_or_else(|| panic!("no weights for {}", endpoint.id));
             assert_eq!(manifest.model, endpoint.model);
-            let hash = manifest.files[0].sha256.to_string();
-            assert_eq!(endpoint.model_hash, hash, "it is part of the cache key");
+            // They are part of the cache key.
+            for file in &manifest.files {
+                let hash = file.sha256.to_string();
+                assert!(endpoint.model_hash.contains(&hash), "{}", file.name);
+            }
         }
     }
 }

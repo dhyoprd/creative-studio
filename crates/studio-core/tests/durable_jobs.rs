@@ -5,6 +5,9 @@
 //!
 //! Ticket #110: cancelling a Run or a Job reaches that Provider, and what the
 //! Provider says of it is what the ledger says.
+//!
+//! Ticket #120: a Provider gets only so many Jobs at once, and the others wait
+//! without anything having been sent.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -13,16 +16,16 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
+use studio_core::api::{Command, EngineEvent, Event, NodeOutcome, Reply, Request, RunOutcome};
 use studio_core::{
     CancelOutcome, CancelSignal, Capability, CostClass, Date, EditRate, EndpointDescriptor,
     EndpointId, Engine, Error, Estimate, ExecCtx, FailureKind, Format, FrameRequest, FrameStream,
-    JobFailure, JobHandle, JobId, JobNode, JobOutput, JobRecord, JobRecordId, JobRequest, JobState,
-    JobStatus, JobWorkspace, MediaError, MediaReader, MediaSpec, NodeRegistry, NodeTypeDescriptor,
-    NodeTypeId, NodeVersion, PortDecl, PortType, Price, PriceUnit, ProjectId, Provider,
-    ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational, Reuse, Revision,
-    RoutingPolicy, RunAcceptance, RunId, RunNeed, Services, ShotId, Spend, Take, Usd, Values,
-    VideoSpec,
+    JobFailure, JobHandle, JobId, JobLimit, JobNode, JobOutput, JobPhase, JobRecord, JobRecordId,
+    JobRequest, JobState, JobStatus, JobWorkspace, MediaError, MediaReader, MediaSpec,
+    NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType, Price,
+    PriceUnit, ProjectId, Provider, ProviderError, ProviderFuture, ProviderId, ProviderRegistry,
+    Rational, Reuse, Revision, RoutingPolicy, RunAcceptance, RunId, RunNeed, Services, ShotId,
+    Spend, Take, Usd, Values, VideoSpec, Workers,
 };
 use tempfile::TempDir;
 
@@ -33,6 +36,8 @@ const EST_COST: Usd = Usd::from_cents(50);
 /// How the cloud answers a submission.
 enum Answer {
     Fails(FailureKind),
+    /// It has too much to do, and asks to be left alone for this long.
+    Busy(Duration),
     /// The request went out and nothing came back.
     Lost,
     /// No answer comes for as long as the test runs.
@@ -68,6 +73,7 @@ type Hook = Box<dyn FnOnce() + Send>;
 
 /// The Provider's side, which no engine's end touches.
 struct Cloud {
+    name: &'static str,
     local: bool,
     can_resume: bool,
     submissions: AtomicUsize,
@@ -96,7 +102,12 @@ impl Cloud {
     }
 
     fn of_kind(local: bool, can_resume: bool) -> Arc<Cloud> {
-        Arc::new(Cloud {
+        Arc::new(Cloud::named("cloud", local, can_resume))
+    }
+
+    fn named(name: &'static str, local: bool, can_resume: bool) -> Cloud {
+        Cloud {
+            name,
             local,
             can_resume,
             submissions: AtomicUsize::new(0),
@@ -110,7 +121,7 @@ impl Cloud {
             signals: Mutex::default(),
             received: Mutex::default(),
             charges: Mutex::default(),
-        })
+        }
     }
 
     fn now(&self, standing: Standing) {
@@ -160,7 +171,11 @@ struct Adapter(Arc<Cloud>);
 
 impl Provider for Adapter {
     fn id(&self) -> ProviderId {
-        ProviderId("cloud".to_owned())
+        ProviderId(self.0.name.to_owned())
+    }
+
+    fn jobs_at_once(&self) -> Option<u32> {
+        Some(2)
     }
 
     fn endpoints(&self) -> Vec<EndpointDescriptor> {
@@ -175,8 +190,8 @@ impl Provider for Adapter {
             )),
             quality: 0.5,
             ..EndpointDescriptor::new(
-                ENDPOINT,
-                "cloud",
+                &format!("{}/text-to-video", self.0.name),
+                self.0.name,
                 "cloud",
                 "cloud-1",
                 &[Capability::TextToVideo],
@@ -206,6 +221,11 @@ impl Provider for Adapter {
                 None => Ok(JobHandle::new(JobId(format!("job-{nth}")), nth)),
                 Some(Answer::Fails(kind)) => {
                     Err(ProviderError::Failed(JobFailure::new(kind, "not taken")))
+                }
+                Some(Answer::Busy(wait)) => {
+                    workspace.phases.asked_to_wait(wait);
+                    let busy = JobFailure::new(FailureKind::Overloaded, "not now");
+                    Err(ProviderError::Failed(busy))
                 }
                 Some(Answer::Lost) => Err(ProviderError::Unanswered {
                     reason: "the connection broke".to_owned(),
@@ -348,12 +368,16 @@ impl App {
     }
 
     fn with_cache(cloud: &Arc<Cloud>, cache: TempDir) -> App {
+        App::with_clouds(&[cloud], Workers::default(), cache)
+    }
+
+    fn with_clouds(clouds: &[&Arc<Cloud>], workers: Workers, cache: TempDir) -> App {
+        let adapter = |&cloud: &&Arc<Cloud>| Arc::new(Adapter(cloud.clone())) as Arc<dyn Provider>;
         let engine = Engine::new(Services {
             node_types: Arc::new(node_types()),
-            providers: Arc::new(ProviderRegistry::new(vec![Arc::new(Adapter(
-                cloud.clone(),
-            ))])),
+            providers: Arc::new(ProviderRegistry::new(clouds.iter().map(adapter).collect())),
             media_reader: Arc::new(AnyVideo),
+            workers,
             ..Services::bare(cache.path().to_owned())
         });
         App {
@@ -2064,4 +2088,278 @@ fn a_job_command_names_a_job_of_an_open_project_and_expects_no_revision() {
             "{refused:?}"
         );
     }
+}
+
+/// Lets the cloud run `max` Jobs at once.
+fn limit(app: &App, max: u32) {
+    app.send(Command::SetProviderJobLimit {
+        provider: ProviderId("cloud".to_owned()),
+        max: Some(max),
+    });
+}
+
+/// A new project in `dir` whose Job is no other's.
+fn another<'a>(app: &'a App, dir: &TempDir) -> Film<'a> {
+    let film = app.create(dir.path(), "film");
+    film.reroll();
+    film
+}
+
+/// Waits until the Job of `run` waits for a slot.
+fn hear_wait(app: &App, wanted: RunId) {
+    let waits = |event: &Event| {
+        matches!(event, Event::NodeProgress { run, phase, .. }
+            if *run == wanted && *phase == Some(JobPhase::WaitingForSlot))
+    };
+    app.hear("waiting", waits);
+}
+
+#[test]
+fn a_job_beyond_the_limit_waits_and_neither_provider_nor_ledger_knows_of_it() {
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    let films = dirs.each_ref().map(|dir| another(&app, dir));
+    for film in &films[..2] {
+        app.run_until_submitted(film);
+    }
+
+    let run = films[2].run();
+    hear_wait(&app, run);
+
+    assert_eq!(films[2].jobs().0, []);
+    assert_eq!(cloud.submissions(), 2);
+    // A higher limit is a slot at once.
+    limit(&app, 3);
+    app.hear(
+        "submitted",
+        |e| matches!(e, Event::JobSubmitted { run: r, .. } if *r == run),
+    );
+    cloud.now(Standing::Done);
+    assert_eq!(app.outcome_of(run), RunOutcome::Succeeded);
+    assert_eq!(cloud.submissions(), 3);
+}
+
+#[test]
+fn a_job_that_waits_goes_as_another_ends_or_is_never_sent_if_its_run_is_cancelled() {
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let cloud = Cloud::new();
+    let app = App::new(&cloud);
+    limit(&app, 1);
+    let [first, given_up, next] = dirs.each_ref().map(|dir| another(&app, dir));
+    app.run_until_submitted(&first);
+    let running = JobId("job-1".to_owned());
+    cloud
+        .own
+        .lock()
+        .unwrap()
+        .insert(running.clone(), Standing::Running);
+    let cancelled = given_up.run();
+    hear_wait(&app, cancelled);
+    let run = next.run();
+    hear_wait(&app, run);
+
+    let since = Instant::now();
+    given_up.cancel(cancelled);
+    assert_eq!(app.outcome_of(cancelled), RunOutcome::Cancelled);
+    assert!(since.elapsed() < Duration::from_secs(5));
+
+    assert_eq!(cloud.submissions(), 1);
+    cloud.now(Standing::Done);
+    cloud.own.lock().unwrap().insert(running, Standing::Done);
+    assert_eq!(app.outcome_of(run), RunOutcome::Succeeded);
+    assert_eq!(cloud.submissions(), 2);
+    assert_eq!(given_up.jobs().0, []);
+}
+
+#[test]
+fn jobs_waiting_for_one_provider_hold_up_no_other() {
+    let dirs = [(); 4].map(|()| tempfile::tempdir().unwrap());
+    let (cloud, annex) = (Cloud::new(), Arc::new(Cloud::named("annex", false, true)));
+    annex.now(Standing::Done);
+    let workers = Workers {
+        cpu: 1,
+        job_waits: 2,
+    };
+    let app = App::with_clouds(&[&cloud, &annex], workers, tempfile::tempdir().unwrap());
+    limit(&app, 1);
+    let films = dirs.each_ref().map(|dir| another(&app, dir));
+    let [first, second, third, elsewhere] = &films;
+    app.run_until_submitted(first);
+    hear_wait(&app, second.run());
+    third.run();
+    let snapshot = app.send(Command::Snapshot {
+        project: elsewhere.project,
+    });
+    let Reply::Snapshot { snapshot } = snapshot else {
+        panic!("expected Snapshot, got {snapshot:?}");
+    };
+    app.send(Command::PinEndpoint {
+        project: elsewhere.project,
+        shot: elsewhere.shot,
+        node: snapshot.project.storyboard.unplaced[0].graph.nodes[0].id,
+        endpoint: Some(EndpointId("annex/text-to-video".to_owned())),
+    });
+
+    let run = elsewhere.run();
+
+    assert_eq!(app.outcome_of(run), RunOutcome::Succeeded);
+    assert_eq!((cloud.submissions(), annex.submissions()), (1, 1));
+}
+
+#[test]
+fn a_resumed_job_takes_up_a_slot() {
+    let (dir, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cloud = Cloud::new();
+    let bundle = leave_a_job(&cloud, dir.path());
+    let app = App::new(&cloud);
+    limit(&app, 1);
+    let film = another(&app, &other);
+    app.open(&bundle);
+
+    let run = film.run();
+    hear_wait(&app, run);
+
+    assert_eq!(cloud.submissions(), 1);
+    cloud.now(Standing::Done);
+    assert_eq!(app.outcome_of(run), RunOutcome::Succeeded);
+    assert_eq!(cloud.submissions(), 2);
+}
+
+/// Another project turns out to have a Job for the same result, which is paid
+/// for already.
+#[test]
+fn a_job_that_waits_makes_way_for_a_resumed_one_that_makes_the_same() {
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let cloud = Cloud::new();
+    let bundle = leave_a_job(&cloud, dirs[0].path());
+    let app = App::new(&cloud);
+    limit(&app, 1);
+    app.run_until_submitted(&another(&app, &dirs[1]));
+    let film = app.create(dirs[2].path(), "film");
+    let run = film.run();
+    hear_wait(&app, run);
+
+    app.open(&bundle);
+    app.hear("joined", |event| {
+        matches!(event, Event::NodeProgress { run: r, phase, .. }
+            if *r == run && *phase != Some(JobPhase::WaitingForSlot))
+    });
+    cloud.now(Standing::Done);
+
+    assert_eq!(app.outcome_of(run), RunOutcome::Succeeded);
+    assert_eq!(cloud.submissions(), 2);
+    assert_eq!(film.takes().len(), 1);
+    assert_eq!(film.jobs().0, []);
+}
+
+/// The Provider said no, so nothing was sent that anybody has to pay for,
+/// however the engine ends while it waits to ask again.
+#[test]
+fn a_job_turned_away_waits_as_long_as_the_provider_asks_and_is_no_unknown_one() {
+    let (dir, crashed) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cloud = Cloud::new();
+    cloud.now(Standing::Done);
+    let wait = Duration::from_secs(2);
+    cloud.answer([Answer::Busy(wait)]);
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    let since = Instant::now();
+    let run = film.run();
+    hear_wait(&app, run);
+    let waiting = film.job();
+    let copy = crashed.path().join("Pilot.studio");
+    copy_folder(&film.bundle, &copy);
+
+    assert_eq!(app.outcome_of(run), RunOutcome::Succeeded);
+
+    assert!(since.elapsed() >= wait);
+    assert_eq!(cloud.submissions(), 2);
+    assert_eq!(waiting.state, JobState::Submitting);
+    let kind = waiting.error.and_then(|failure| failure.kind);
+    assert_eq!(kind, Some(FailureKind::Overloaded));
+    assert_eq!(
+        (film.job().state, film.job().error),
+        (JobState::Succeeded, None)
+    );
+    let after = App::new(&cloud);
+    let reopened = after.open(&copy);
+    assert_eq!(reopened.job().state, JobState::Failed);
+    assert_eq!(reopened.jobs().1, Spend::default());
+}
+
+#[test]
+fn a_submission_under_way_is_told_to_stop_as_its_project_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Cloud::new();
+    let release = cloud.hold_a_submission();
+    cloud.answer([Answer::NotSent]);
+    let app = App::new(&cloud);
+    let film = app.create(dir.path(), "film");
+    let bundle = film.bundle.clone();
+    film.run();
+    until("sent", || cloud.submissions() == 1);
+
+    std::thread::scope(|scope| {
+        let (engine, project) = (&app.engine, film.project);
+        let close = move || engine.request(Request::new(Command::CloseProject { project }));
+        let closing = scope.spawn(close);
+        until("told", || cloud.is_told_to_stop());
+        release.send(()).unwrap();
+        closing.join().unwrap().unwrap();
+    });
+
+    let job = app.open(&bundle).job();
+    assert_eq!(job.state, JobState::Failed);
+    assert_eq!(cloud.cancelled(), Vec::<String>::new());
+}
+
+#[test]
+fn a_job_limit_is_set_reported_and_refused_out_of_range() {
+    let app = App::new(&Cloud::new());
+    let provider = ProviderId("cloud".to_owned());
+    let set = |provider: &str, max| {
+        app.engine
+            .request(Request::new(Command::SetProviderJobLimit {
+                provider: ProviderId(provider.to_owned()),
+                max,
+            }))
+    };
+    let limit = || match app.send(Command::ListProviders) {
+        Reply::Providers { providers } => {
+            let mut found = providers.into_iter().filter(|p| p.provider == provider);
+            found.next().unwrap().job_limit
+        }
+        other => panic!("expected Providers, got {other:?}"),
+    };
+    let default = JobLimit {
+        max: 2,
+        chosen: false,
+    };
+    assert_eq!(limit(), Some(default));
+    let events = app.engine.subscribe_engine();
+
+    let reply = set("cloud", Some(64)).unwrap();
+
+    let chosen = JobLimit {
+        max: 64,
+        chosen: true,
+    };
+    assert_eq!(limit(), Some(chosen));
+    let Reply::ProviderUpdated { status } = reply else {
+        panic!("expected ProviderUpdated, got {reply:?}");
+    };
+    assert_eq!(status.job_limit, Some(chosen));
+    let event = events.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(event, EngineEvent::ProviderUpdated { status });
+    for (provider, max) in [("cloud", 0), ("cloud", 65), ("nobody", 1)] {
+        let refused = set(provider, Some(max));
+        assert!(
+            matches!(refused, Err(Error::InvalidArgument { .. })),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(limit(), Some(chosen));
+    set("cloud", None).unwrap();
+    assert_eq!(limit(), Some(default));
 }

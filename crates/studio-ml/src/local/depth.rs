@@ -10,9 +10,9 @@ use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use studio_core::{Frame, ImageSpec, JobFailure, JobOutput, JobPhase, MediaRef, MediaSpec};
 
-use super::depth_anything::{DepthAnything, PATCH, Shape, Stopped, resize};
+use super::depth_anything::{DepthAnything, PATCH, Shape, resize};
 use super::pictures::{Pictures, invalid};
-use super::{NoResult, Task};
+use super::{NoResult, Stopped, Task};
 use crate::weights::Lease;
 
 /// The mean and the spread of each colour in the pictures the Model learnt
@@ -24,8 +24,8 @@ const SPREAD: [f32; 3] = [0.229, 0.224, 0.225];
 /// network of `shape`.
 pub(super) fn estimate(
     task: &Task,
-    weights: &Lease,
     shape: Shape,
+    weights: &Lease,
     media: &MediaRef,
 ) -> Result<Vec<JobOutput>, NoResult> {
     let MediaSpec::Image(ImageSpec { width, height, .. }) = media.spec else {

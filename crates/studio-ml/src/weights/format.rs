@@ -1,6 +1,6 @@
 //! Whether a file is what its manifest says, by its own bytes. It runs once
 //! the bytes are known to be the pinned ones and before anything may load
-//! them. A pickle or a library is none of the three formats, whatever its
+//! them. A pickle or a library is none of the formats, whatever its
 //! name or manifest says.
 
 use std::fs::File;
@@ -15,6 +15,9 @@ use super::onnx;
 /// The longest header a safetensors file may have, which is the format's own
 /// limit.
 const LONGEST_HEADER: u64 = 100_000_000;
+/// The longest tokenizer file, which is read whole. Those of the largest
+/// vocabularies take some 30 MB.
+const LONGEST_TOKENIZER: u64 = 100_000_000;
 /// The GGUF versions that llama.cpp and candle read, both little-endian.
 const GGUF_VERSIONS: [u32; 2] = [2, 3];
 
@@ -51,6 +54,7 @@ pub(super) fn check(path: &Path, format: WeightFormat) -> Result<(), Flaw> {
         WeightFormat::Safetensors => safetensors(reader, size),
         WeightFormat::Gguf => gguf(reader, size),
         WeightFormat::Onnx => onnx::check(reader, size),
+        WeightFormat::Tokenizer => tokenizer(reader, size),
     };
     match checked {
         // A better reason than what a parser stumbles over.
@@ -75,6 +79,26 @@ fn known(path: &Path) -> io::Result<Option<&'static str>> {
         | [b'M', b'Z', ..] => Some("a program or library"),
         _ => None,
     })
+}
+
+/// The file of Hugging Face's `tokenizers`, as far as it is told apart here.
+#[derive(Deserialize)]
+struct Tokenizer {
+    #[serde(rename = "model")]
+    _model: serde_json::Map<String, serde_json::Value>,
+}
+
+/// It is one JSON object, whose `model` says how text is cut. JSON holds no
+/// code, and `tokenizers` runs none that a file names.
+fn tokenizer(file: impl Read, size: u64) -> Result<(), Flaw> {
+    if size > LONGEST_TOKENIZER {
+        return Flaw::refused("it is too long for a tokenizer");
+    }
+    match serde_json::from_reader::<_, Tokenizer>(file) {
+        Ok(_) => Ok(()),
+        Err(error) if error.is_io() => Err(Flaw::Unreadable(error.into())),
+        Err(_) => Flaw::refused("it is no tokenizer"),
+    }
 }
 
 /// One tensor in a safetensors header.

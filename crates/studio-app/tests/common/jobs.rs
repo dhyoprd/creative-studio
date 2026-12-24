@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use studio_core::{
     BlobHash, CancelSignal, EndpointDescriptor, Frame, FrameRequest, FrameStreamId, JobFailure,
@@ -49,6 +50,7 @@ pub struct Reported {
     phases: Mutex<Vec<JobPhase>>,
     previews: Mutex<Vec<Frame>>,
     charges: Mutex<Vec<f64>>,
+    waits: Mutex<Vec<Duration>>,
 }
 
 impl Reported {
@@ -63,6 +65,11 @@ impl Reported {
     pub fn charges(&self) -> Vec<f64> {
         self.charges.lock().unwrap().clone()
     }
+
+    /// How long the Provider asked to be left alone, each time it did.
+    pub fn waits(&self) -> Vec<Duration> {
+        self.waits.lock().unwrap().clone()
+    }
 }
 
 impl PhaseSink for Reported {
@@ -72,6 +79,10 @@ impl PhaseSink for Reported {
 
     fn charged(&self, usd: f64) {
         self.charges.lock().unwrap().push(usd);
+    }
+
+    fn asked_to_wait(&self, wait: Duration) {
+        self.waits.lock().unwrap().push(wait);
     }
 }
 

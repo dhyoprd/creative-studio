@@ -10,8 +10,8 @@
 //!
 //! # Where a typed key is
 //!
-//! The text is in [`Typed`] until it is saved, Escape is pressed or the window
-//! is closed; from then on it is a [`ProviderKey`], on its way to the engine
+//! The text is in [`Typed`] until it is saved, Escape is pressed or the page is
+//! left; from then on it is a [`ProviderKey`], on its way to the engine
 //! and nowhere else in this crate. egui sees it as it is typed. In egui 0.38 a
 //! password field gives AccessKit, its own events and the painter dots only,
 //! copies nothing out of the field, and asks for a password input method; what
@@ -23,7 +23,7 @@
 //! None of that wipes memory. The buffers a key was in are freed as any other
 //! are, and egui holds a frame's key presses or paste until its next frame.
 
-use egui::{Button, Key, Response, RichText, TextEdit, Ui};
+use egui::{Key, Response, RichText, TextEdit, Ui};
 use studio_core::api::{Command, EngineEvent, Reply};
 use studio_core::{
     Error, InvalidProviderKey, KeyCheck, KeySource, KeyStatus, ProviderId, ProviderKey,
@@ -31,8 +31,10 @@ use studio_core::{
 };
 
 use super::Send;
+use super::parts::{Asked, named, told, waiting};
 use crate::client::Ticket;
-use crate::node_graph::ERROR;
+use crate::legible;
+use crate::words::{ended, sentence};
 
 #[derive(Default)]
 pub(super) struct ProvidersPage {
@@ -65,14 +67,6 @@ struct Row {
     focus: Option<Control>,
     /// What went wrong with the last thing the user asked for here.
     trouble: Option<String>,
-}
-
-/// A request on its way.
-#[derive(Clone, Copy)]
-struct Asked {
-    ticket: Ticket,
-    /// What [`ProvidersPage::heard`] was when it was sent.
-    heard: u64,
 }
 
 /// A change of a Provider's key.
@@ -368,6 +362,7 @@ impl Row {
             provider,
             name,
             key,
+            job_limit: _,
         } = &self.status;
         ui.label(RichText::new(name).strong());
         let source = match key {
@@ -511,7 +506,7 @@ fn found(ui: &mut Ui, name: &str, check: Option<&KeyCheck>) {
             "Accepted: {name} accepts this key. That says nothing about your credit there."
         )),
         Some(KeyCheck::Rejected) => ui.colored_label(
-            ERROR,
+            legible::error(ui.visuals()),
             format!(
                 "Rejected: {name} doesn't accept this key. It is mistyped, revoked or expired."
             ),
@@ -546,38 +541,6 @@ fn place(source: &KeySource) -> String {
     }
 }
 
-/// A button that reads `text` and is called `name`, for there is one like it
-/// in every row.
-fn named(ui: &mut Ui, enabled: bool, text: &str, name: &str) -> Response {
-    ui.add_enabled(enabled, Button::new(text))
-        .accessible_name(name)
-}
-
-fn waiting(ui: &mut Ui, what: &str) {
-    ui.horizontal(|ui| {
-        ui.spinner();
-        ui.label(what);
-    });
-}
-
-/// What didn't happen, and the engine's reason.
-fn told(what: &str, error: &Error) -> String {
-    format!("{what}: {}", ended(&error.to_string()))
-}
-
-/// `text` with a full stop, if it has none.
-fn ended(text: &str) -> String {
-    let stop = if text.ends_with('.') { "" } else { "." };
-    format!("{text}{stop}")
-}
-
-/// `text` with a capital and a full stop.
-fn sentence(text: &str) -> String {
-    let mut rest = text.chars();
-    let first = rest.next().into_iter().flat_map(char::to_uppercase);
-    ended(&first.chain(rest).collect::<String>())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,6 +552,7 @@ mod tests {
             provider: ProviderId(provider.to_owned()),
             name: provider.to_owned(),
             key,
+            job_limit: None,
         }
     }
 

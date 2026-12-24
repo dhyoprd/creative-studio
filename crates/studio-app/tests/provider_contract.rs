@@ -9,18 +9,19 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use common::fal::{self, fal, still};
+use common::fal::{self, animation, fal, still, video};
 use common::jobs::{
     Workspace, decode, failure, finish, made, media, outputs, run, submit_and_finish,
 };
 use common::local::{Local, depth_fixture, ml_fixture, rembrandts_landmarks};
 use studio_core::{
-    CancelOutcome, EditRate, EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format,
-    JobHandle, JobId, JobOutput, JobPhase, JobRequest, JobStatus, MediaReader, MediaSpec,
+    BlobHash, CancelOutcome, EditRate, EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind,
+    Format, JobHandle, JobId, JobOutput, JobPhase, JobRequest, JobStatus, MediaReader, MediaSpec,
     PixelFormat, Provider, ProviderError, Rational, Value,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::loopback::Loopback;
+use studio_ml::weights::fixtures;
 
 /// A Provider under test, with requests it must fulfil and ones it must fail.
 pub struct Subject {
@@ -128,7 +129,43 @@ async fn outputs_what_was_asked_for(subject: Subject) {
             output.display()
         );
         let spec = Reader::new(Decoding::Software).probe(&output).unwrap();
-        is_as_asked(&spec, &subject.request);
+        match subject.hosts {
+            Some(_) => is_of_the_shape_asked(&spec, &subject.request),
+            None => is_as_asked(&spec, &subject.request),
+        }
+    }
+}
+
+/// Whether `made` is the kind of media `request` asks for, in its shape and
+/// at least as long. A vendor's Model has sizes and a rate of its own, and
+/// what follows from that isn't its adapter's to change.
+fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
+    let (frame_size, duration) = match request {
+        JobRequest::TextToImage { frame_size, .. } => (frame_size, None),
+        JobRequest::TextToVideo {
+            duration,
+            frame_size,
+            ..
+        }
+        | JobRequest::ImageToVideo {
+            duration,
+            frame_size,
+            ..
+        } => (frame_size, Some(duration)),
+        JobRequest::DepthEstimation { .. }
+        | JobRequest::FaceDetection { .. }
+        | JobRequest::FaceEmbedding { .. } => panic!("no vendor does this yet: {request:?}"),
+    };
+    let (width, height) = made.size().expect("a picture");
+    let asked = f64::from(frame_size.width()) / f64::from(frame_size.height());
+    let shape = f64::from(width) / f64::from(height);
+    assert!((shape / asked - 1.0).abs() < 0.02, "{width}x{height}");
+    match (made, duration) {
+        (MediaSpec::Image(_), None) => {}
+        (MediaSpec::Video(video), Some(duration)) => {
+            assert!(video.duration >= *duration, "{video:?}");
+        }
+        _ => panic!("{request:?} made {made:?}"),
     }
 }
 
@@ -350,6 +387,16 @@ async fn a_cancelled_workspace_stops_the_submission(subject: Subject) {
     );
 }
 
+/// The content of each frame of `file`. A vendor's video is too large to keep
+/// several of decoded.
+fn frames(file: &Path) -> Vec<BlobHash> {
+    let (_, frames) = decode(file, PixelFormat::Rgb8);
+    frames
+        .iter()
+        .map(|frame| BlobHash::of(&frame.data))
+        .collect()
+}
+
 async fn the_same_request_gives_the_same_result_and_any_change_another(subject: Subject) {
     let mut decoded = Vec::new();
     let requests = [&subject.request, &subject.request]
@@ -365,7 +412,7 @@ async fn the_same_request_gives_the_same_result_and_any_change_another(subject: 
         )
         .await;
         let results = made(&statuses).iter().map(|output| match output {
-            JobOutput::File(file) => (decode(file, PixelFormat::Rgb8).1, None),
+            JobOutput::File(file) => (frames(file), None),
             JobOutput::Value(value) => (Vec::new(), Some(value.clone())),
         });
         decoded.push(results.collect::<Vec<_>>());
@@ -603,6 +650,52 @@ fn fal_stills() -> Subject {
     }
 }
 
+/// fal by its Endpoint `id`, on `hosts`. `request` makes a request of a
+/// prompt.
+fn fal_videos(id: &str, hosts: Loopback, request: impl Fn(&str) -> JobRequest) -> Subject {
+    let provider = fal(hosts.port());
+    let mut endpoints = provider.endpoints().into_iter();
+    let endpoint = endpoints.find(|e| e.id.0 == id).unwrap();
+    let failing = [
+        ("too many", Some(FailureKind::Overloaded)),
+        ("that is refused", Some(FailureKind::RefusedContent)),
+        ("that never was", None),
+        ("of last week", Some(FailureKind::Expired)),
+    ];
+    Subject {
+        fresh: fal(hosts.port()),
+        provider,
+        endpoint,
+        request: request(fal::PROMPT),
+        cancelled: request("A lighthouse nobody waits for"),
+        others: vec![request("A lighthouse at dawn")],
+        files: Vec::new(),
+        failing: failing
+            .map(|(why, kind)| (request(&format!("A lighthouse {why}")), kind))
+            .into(),
+        kept: None,
+        hosts: Some(hosts),
+    }
+}
+
+/// fal by its cheapest Text-to-video Endpoint.
+fn fal_filming() -> Subject {
+    let recordings = fal::recordings(["fal/video_made", "fal/videos_more"]);
+    fal_videos(fal::VIDEO_ENDPOINT, Loopback::replay(recordings), video)
+}
+
+/// fal by its Image-to-video Endpoint.
+fn fal_animating() -> Subject {
+    let picture = fal::picture();
+    let hosts = Loopback::replay(fal::animations());
+    let mut subject = fal_videos(fal::ANIMATION_ENDPOINT, hosts, |prompt| {
+        animation(&picture, prompt, 0)
+    });
+    subject.others.push(animation(&picture, fal::PROMPT, 1));
+    subject.files = vec![picture];
+    subject
+}
+
 /// The test Provider by its Image-to-video Endpoint.
 fn animating(forgetful: bool) -> Subject {
     let mut subject = test_provider(forgetful, |prompt, seed| {
@@ -619,7 +712,7 @@ fn animating(forgetful: bool) -> Subject {
 fn mapping_depth() -> Subject {
     let local = Local::with_depth();
     let provider = local.provider();
-    let id = studio_ml::weights::fixtures::DEPTH;
+    let id = fixtures::DEPTH;
     let depth = |file: &Path| JobRequest::DepthEstimation { media: media(file) };
     let (image, other) = (depth_fixture("image.png"), fixture("quadrants.jpg"));
     let video = fixture("counter-vp9.webm");
@@ -698,6 +791,29 @@ fn embedding_faces() -> Subject {
     }
 }
 
+/// The local Provider by its Endpoint for pictures, on fixture weights too.
+fn making_pictures() -> Subject {
+    let local = Local::with(&fixtures::z_image_manifest());
+    let provider = local.provider();
+    let picture = text_to_image("A lighthouse at dusk", 7);
+    Subject {
+        fresh: local.provider(),
+        endpoint: common::local::endpoint(&*provider, fixtures::Z_IMAGE),
+        provider,
+        request: picture.clone(),
+        cancelled: picture,
+        others: vec![
+            text_to_image("A lighthouse at dusk", 8),
+            text_to_image("A lighthouse at dawn", 7),
+        ],
+        // It has no input to fail on, and refuses no prompt.
+        failing: Vec::new(),
+        files: Vec::new(),
+        hosts: None,
+        kept: Some(local.dir),
+    }
+}
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../studio-media/tests/fixtures")
@@ -718,6 +834,7 @@ input_suite!(the_test_provider_given_an_image, animating(false));
 input_suite!(the_forgetful_test_provider_given_an_image, animating(true));
 contract_suite!(the_local_provider_mapping_depth, mapping_depth());
 input_suite!(the_local_provider_given_an_image, mapping_depth());
+contract_suite!(the_local_provider_making_pictures, making_pictures());
 contract_suite!(the_local_provider_detecting_faces, detecting_faces());
 input_suite!(
     the_local_provider_given_a_photo_to_find_faces_in,
@@ -726,3 +843,6 @@ input_suite!(
 contract_suite!(the_local_provider_embedding_faces, embedding_faces());
 input_suite!(the_local_provider_given_a_face_crop, embedding_faces());
 contract_suite!(fal_making_stills, fal_stills());
+contract_suite!(fal_making_videos, fal_filming());
+contract_suite!(fal_animating_a_picture, fal_animating());
+input_suite!(fal_given_a_picture, fal_animating());

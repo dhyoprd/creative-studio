@@ -1,0 +1,647 @@
+{
+  "source": {
+    "kind": "documentation",
+    "pages": [
+      "https://fal.ai/docs/documentation/model-apis/inference/queue",
+      "https://fal.ai/docs/api-reference/inference-api/queue/submit-path",
+      "https://fal.ai/docs/api-reference/inference-api/queue/result",
+      "https://fal.ai/docs/api-reference/inference-api/queue/cancel",
+      "https://fal.ai/models/fal-ai/veo3.1/lite/image-to-video/api",
+      "https://fal.ai/docs/documentation/model-apis/errors",
+      "https://fal.ai/docs/documentation/model-apis/request-errors"
+    ],
+    "read_on": "2026-12-23"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/lite/image-to-video",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "prompt": "A lighthouse at dusk",
+            "aspect_ratio": "16:9",
+            "duration": "4s",
+            "resolution": "720p",
+            "generate_audio": false,
+            "auto_fix": false,
+            "seed": 1,
+            "image_url": "https://v3b.fal.media/files/b/scrubbed0001/scrubbed0002.png"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000011"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000011",
+            "response_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000011",
+            "status_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000011/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000011/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000011/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "COMPLETED",
+            "request_id": "00000000-0000-4000-8000-000000000011",
+            "response_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000011",
+            "status_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000011/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000011/cancel",
+            "logs": null,
+            "metrics": {
+              "inference_time": 21.4
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000011",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000011"
+        },
+        "body": {
+          "json": {
+            "video": {
+              "url": "https://v3b.fal.media/files/b/scrubbed0021/scrubbed0022.mp4",
+              "content_type": "video/mp4",
+              "file_name": "scrubbed0022.mp4",
+              "file_size": 3725
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://v3b.fal.media/files/b/scrubbed0021/scrubbed0022.mp4"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "video/mp4"
+        },
+        "body": {
+          "bytes": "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"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/lite/image-to-video",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "prompt": "A lighthouse at dawn",
+            "aspect_ratio": "16:9",
+            "duration": "4s",
+            "resolution": "720p",
+            "generate_audio": false,
+            "auto_fix": false,
+            "seed": 0,
+            "image_url": "https://v3b.fal.media/files/b/scrubbed0001/scrubbed0002.png"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000012"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000012",
+            "response_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000012",
+            "status_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000012/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000012/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000012/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "COMPLETED",
+            "request_id": "00000000-0000-4000-8000-000000000012",
+            "response_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000012",
+            "status_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000012/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000012/cancel",
+            "logs": null,
+            "metrics": {
+              "inference_time": 21.4
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000012",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000012"
+        },
+        "body": {
+          "json": {
+            "video": {
+              "url": "https://v3b.fal.media/files/b/scrubbed0023/scrubbed0024.mp4",
+              "content_type": "video/mp4",
+              "file_name": "scrubbed0024.mp4",
+              "file_size": 3726
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://v3b.fal.media/files/b/scrubbed0023/scrubbed0024.mp4"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "video/mp4"
+        },
+        "body": {
+          "bytes": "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"
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/lite/image-to-video",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "prompt": "A lighthouse nobody waits for",
+            "aspect_ratio": "16:9",
+            "duration": "4s",
+            "resolution": "720p",
+            "generate_audio": false,
+            "auto_fix": false,
+            "seed": 0,
+            "image_url": "https://v3b.fal.media/files/b/scrubbed0001/scrubbed0002.png"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000013"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000013",
+            "response_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000013",
+            "status_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000013/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000013/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "PUT",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000013/cancel",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "OK"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000013/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "COMPLETED",
+            "request_id": "00000000-0000-4000-8000-000000000013",
+            "response_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000013",
+            "status_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000013/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000013/cancel",
+            "logs": null,
+            "metrics": {
+              "inference_time": 21.4
+            },
+            "error": "The request was cancelled by the client.",
+            "error_type": "client_cancelled"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000013",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 499,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000013"
+        },
+        "body": {
+          "json": {
+            "detail": "The request was cancelled by the client.",
+            "error_type": "client_cancelled"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/lite/image-to-video",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "prompt": "A lighthouse too many",
+            "aspect_ratio": "16:9",
+            "duration": "4s",
+            "resolution": "720p",
+            "generate_audio": false,
+            "auto_fix": false,
+            "seed": 0,
+            "image_url": "https://v3b.fal.media/files/b/scrubbed0001/scrubbed0002.png"
+          }
+        }
+      },
+      "response": {
+        "status": 429,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "request_id": null,
+            "error": "The queue has fal_max_queue_length requests or more."
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/lite/image-to-video",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "prompt": "A lighthouse that is refused",
+            "aspect_ratio": "16:9",
+            "duration": "4s",
+            "resolution": "720p",
+            "generate_audio": false,
+            "auto_fix": false,
+            "seed": 0,
+            "image_url": "https://v3b.fal.media/files/b/scrubbed0001/scrubbed0002.png"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000014"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000014",
+            "response_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000014",
+            "status_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000014/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000014/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000014/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "COMPLETED",
+            "request_id": "00000000-0000-4000-8000-000000000014",
+            "response_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000014",
+            "status_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000014/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000014/cancel",
+            "logs": null,
+            "metrics": {
+              "inference_time": 21.4
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000014",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 422,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000014"
+        },
+        "body": {
+          "json": {
+            "detail": [
+              {
+                "loc": [
+                  "body",
+                  "image_url"
+                ],
+                "msg": "The content could not be processed because it contained material flagged by a content checker.",
+                "type": "content_policy_violation",
+                "url": "https://docs.fal.ai/errors#content_policy_violation"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/lite/image-to-video",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "prompt": "A lighthouse that never was",
+            "aspect_ratio": "16:9",
+            "duration": "4s",
+            "resolution": "720p",
+            "generate_audio": false,
+            "auto_fix": false,
+            "seed": 0,
+            "image_url": "https://v3b.fal.media/files/b/scrubbed0001/scrubbed0002.png"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000015"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000015",
+            "response_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000015",
+            "status_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000015/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000015/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000015/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "COMPLETED",
+            "request_id": "00000000-0000-4000-8000-000000000015",
+            "response_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000015",
+            "status_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000015/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000015/cancel",
+            "logs": null,
+            "metrics": {
+              "inference_time": 21.4
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000015",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 422,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000015"
+        },
+        "body": {
+          "json": {
+            "detail": [
+              {
+                "loc": [
+                  "body"
+                ],
+                "msg": "The model did not generate the expected output for this prompt.",
+                "type": "no_media_generated",
+                "url": "https://docs.fal.ai/errors#no_media_generated"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/lite/image-to-video",
+        "key_header": "authorization",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "prompt": "A lighthouse of last week",
+            "aspect_ratio": "16:9",
+            "duration": "4s",
+            "resolution": "720p",
+            "generate_audio": false,
+            "auto_fix": false,
+            "seed": 0,
+            "image_url": "https://v3b.fal.media/files/b/scrubbed0001/scrubbed0002.png"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000016"
+        },
+        "body": {
+          "json": {
+            "status": "IN_QUEUE",
+            "request_id": "00000000-0000-4000-8000-000000000016",
+            "response_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000016",
+            "status_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000016/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000016/cancel",
+            "queue_position": 0,
+            "logs": null,
+            "metrics": {}
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000016/status",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "status": "COMPLETED",
+            "request_id": "00000000-0000-4000-8000-000000000016",
+            "response_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000016",
+            "status_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000016/status",
+            "cancel_url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000016/cancel",
+            "logs": null,
+            "metrics": {
+              "inference_time": 21.4
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://queue.fal.run/fal-ai/veo3.1/requests/00000000-0000-4000-8000-000000000016",
+        "key_header": "authorization"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json",
+          "x-fal-request-id": "00000000-0000-4000-8000-000000000016"
+        },
+        "body": {
+          "json": {
+            "detail": "The request does not exist."
+          }
+        }
+      }
+    }
+  ]
+}

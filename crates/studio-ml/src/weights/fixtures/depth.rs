@@ -2,7 +2,7 @@
 //! by name, with noise for numbers and as few of them as it can do with.
 
 use super::Noise;
-use crate::local::Shape;
+use crate::local::DepthShape as Shape;
 
 /// Four blocks of two heads: small, so that a test build, which isn't
 /// optimised, runs it in a moment. It was "trained" on pictures of 4 × 4
@@ -20,26 +20,7 @@ pub(crate) const SHAPE: Shape = Shape {
 
 /// The file of a network of `shape`, always the same.
 pub(super) fn file(shape: &Shape) -> Vec<u8> {
-    let (mut entries, mut numbers) = (Vec::new(), Vec::new());
-    let mut noise = Noise(125);
-    for (name, sizes) in tensors(shape) {
-        let from = numbers.len() * size_of::<f32>();
-        let count: usize = sizes.iter().product();
-        numbers.extend((0..count).map(|_| number(&name, &sizes, &mut noise)));
-        let to = numbers.len() * size_of::<f32>();
-        entries.push(format!(
-            r#""{name}":{{"dtype":"F32","shape":{sizes:?},"data_offsets":[{from},{to}]}}"#
-        ));
-    }
-    let mut header = format!("{{{}}}", entries.join(","));
-    // The numbers begin at a multiple of 8, as the format wants them to.
-    while !header.len().is_multiple_of(8) {
-        header.push(' ');
-    }
-    let mut file = (header.len() as u64).to_le_bytes().to_vec();
-    file.extend_from_slice(header.as_bytes());
-    file.extend(numbers.iter().flat_map(|number| number.to_le_bytes()));
-    file
+    super::network(&tensors(shape), &mut Noise(125), number, false)
 }
 
 /// One number of the tensor `name`: noise, of a size that neither dies away

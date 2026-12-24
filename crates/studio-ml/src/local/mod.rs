@@ -2,18 +2,25 @@
 //! (ADR-0004, ADR-0022). Each build of a Model's weights is an Endpoint of
 //! its own (ADR-0023).
 //!
-//! A Job runs on one blocking thread, one Job at a time, as a Model takes
-//! every core it can get. It loads its Model and lets go of it at the end:
-//! that takes a fraction of the time the Model then works, and leaves its
-//! memory free and its weights deletable while nobody needs them.
+//! A Job runs on one blocking thread. Each device computes for one Job at a
+//! time, as a Model takes all of it, and the others wait their turn. On a GPU
+//! a Model stays loaded for the next Job until something else needs the
+//! memory. On a CPU a Job lets go of it at the end: loading takes a fraction
+//! of the time a Model then works there, and its memory is everybody's.
 
 mod catalog;
 mod depth;
 mod depth_anything;
+mod devices;
 mod onnx;
+mod picture;
 mod pictures;
+mod queue;
+mod residents;
 mod sface;
+mod tensors;
 mod yunet;
+mod z_image;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -22,7 +29,7 @@ use std::hash::BuildHasher;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use studio_core::{
@@ -36,8 +43,15 @@ use crate::weights::{Lease, Store};
 pub(crate) use catalog::manifests;
 use catalog::{Build, Network};
 #[cfg(feature = "test-provider")]
-pub(crate) use depth_anything::Shape;
-use depth_anything::Stopped;
+pub(crate) use depth_anything::Shape as DepthShape;
+use devices::Compute;
+pub use devices::Devices;
+use queue::Turn;
+use residents::TooLarge;
+#[cfg(feature = "test-provider")]
+pub(crate) use z_image::Shape as ZImageShape;
+#[cfg(feature = "test-provider")]
+pub(crate) use z_image::noise;
 
 /// The local Provider's id.
 pub const PROVIDER: &str = "local";
@@ -49,21 +63,21 @@ pub const DEPTH_ANYTHING_V2_SMALL: &str = "local/depth-anything-v2-small";
 pub const YUNET: &str = "local/yunet";
 /// SFace as OpenCV publishes it: `Capability::FaceEmbedding`.
 pub const SFACE: &str = "local/sface";
+/// Z-Image-Turbo in the 16-bit floats it was trained in:
+/// `Capability::TextToImage` on a GPU.
+pub const Z_IMAGE_TURBO_BF16: &str = "local/z-image-turbo-bf16";
 
 /// How long a poll waits for a Job to finish before it says how far it is.
 const POLL: Duration = Duration::from_millis(50);
 /// How much of a Job's progress its download counts for, if it has one. It
 /// takes far longer than the Model then does.
 const DOWNLOAD_SHARE: f32 = 0.9;
-/// How often a Job that waits for another looks up.
-const TICK: Duration = Duration::from_millis(10);
 
 /// Runs Jobs on this machine, with the weights in a [`Store`].
 pub struct LocalProvider {
     weights: Arc<Store>,
+    devices: Devices,
     builds: Vec<Arc<Build>>,
-    /// Held by the one Job whose Model is at work.
-    slot: Arc<Mutex<()>>,
     /// In the ids of its Jobs, to tell them from other instances' Jobs.
     instance: u32,
     next_job: AtomicU64,
@@ -91,11 +105,15 @@ fn lost(why: &str) -> JobStatus {
 }
 
 impl LocalProvider {
-    pub fn new(weights: Arc<Store>) -> LocalProvider {
+    /// Serves the builds whose manifests `weights` has, on `devices`.
+    pub fn new(weights: Arc<Store>, devices: Devices) -> LocalProvider {
+        let mut builds = catalog::builds();
+        let known = |build: &Build| weights.manifests().contains(&build.manifest);
+        builds.retain(known);
         LocalProvider {
             weights,
-            builds: catalog::builds().into_iter().map(Arc::new).collect(),
-            slot: Arc::default(),
+            devices,
+            builds: builds.into_iter().map(Arc::new).collect(),
             // A new `RandomState` has new random keys.
             instance: RandomState::new().hash_one(()) as u32,
             next_job: AtomicU64::new(1),
@@ -132,6 +150,16 @@ impl LocalProvider {
                 reason: format!("{} does not offer {}", endpoint.id, request.capability()),
             });
         }
+        if let (Network::ZImage(model), JobRequest::TextToImage { frame_size, .. }) =
+            (&build.network, request)
+        {
+            picture::takes(model, *frame_size)?;
+        }
+        // Routing asks for this too, but not on behalf of every caller.
+        let compute = self.devices.for_needs(&build.endpoint.devices);
+        let compute = compute.ok_or_else(|| ProviderError::Unsupported {
+            reason: format!("this machine has no device that {} can run on", endpoint.id),
+        })?;
         if workspace.cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
@@ -141,7 +169,7 @@ impl LocalProvider {
         let task = Task {
             build: build.clone(),
             weights: self.weights.clone(),
-            slot: self.slot.clone(),
+            compute: compute.clone(),
             request: request.clone(),
             workspace: workspace.clone(),
             output: workspace.dir.join(&id.0),
@@ -194,6 +222,13 @@ impl Provider for LocalProvider {
         false
     }
 
+    /// The engine is to hold none back: a Job that downloads its weights
+    /// would keep one waiting whose weights are here. They take turns once
+    /// they have them.
+    fn jobs_at_once(&self) -> Option<u32> {
+        None
+    }
+
     fn submit<'a>(
         &'a self,
         endpoint: &'a EndpointDescriptor,
@@ -234,7 +269,47 @@ impl From<JobFailure> for NoResult {
 
 impl From<candle_core::Error> for NoResult {
     fn from(error: candle_core::Error) -> NoResult {
-        JobFailure::other(format!("the Model could not run: {error}")).into()
+        let said = error.to_string();
+        if is_out_of_memory(&said) {
+            let reason = format!("the device ran out of memory: {said}");
+            return JobFailure::new(FailureKind::OutOfMemory, reason).into();
+        }
+        JobFailure::other(format!("the Model could not run: {said}")).into()
+    }
+}
+
+/// Whether what candle `said` is that a device has no memory left. It has no
+/// error of its own for that, and hands on the words of the device.
+fn is_out_of_memory(said: &str) -> bool {
+    [
+        // CUDA, by its error code and by its description of it.
+        "OUT_OF_MEMORY",
+        "out of memory",
+        // Metal, for a buffer it can't make and for work that needed too much.
+        "Failed to create metal resource: Buffer",
+        "Insufficient Memory",
+    ]
+    .iter()
+    .any(|sign| said.contains(sign))
+}
+
+impl From<TooLarge> for NoResult {
+    fn from(error: TooLarge) -> NoResult {
+        JobFailure::new(FailureKind::OutOfMemory, error.to_string()).into()
+    }
+}
+
+/// Why a network that is told of its steps gave nothing.
+#[derive(Debug)]
+pub(crate) enum Stopped {
+    /// Whoever hears of the steps wanted no more of them.
+    Cancelled,
+    Failed(candle_core::Error),
+}
+
+impl From<candle_core::Error> for Stopped {
+    fn from(error: candle_core::Error) -> Stopped {
+        Stopped::Failed(error)
     }
 }
 
@@ -251,7 +326,8 @@ impl From<Stopped> for NoResult {
 struct Task {
     build: Arc<Build>,
     weights: Arc<Store>,
-    slot: Arc<Mutex<()>>,
+    /// The device it computes on.
+    compute: Arc<Compute>,
     request: JobRequest,
     workspace: JobWorkspace,
     /// Where its output goes, but for the extension.
@@ -272,12 +348,22 @@ impl Task {
 
     fn make(&self) -> Result<Vec<JobOutput>, NoResult> {
         let weights = self.weights()?;
-        let _slot = self.wait_for_slot()?;
+        // Not before its weights are there: a download holds up nobody.
+        let _turn = self.wait_for_turn()?;
         self.workspace.phases.enter(JobPhase::Running);
-        match (self.build.network, &self.request) {
-            (Network::DepthAnything(shape), JobRequest::DepthEstimation { media }) => {
-                depth::estimate(self, &weights, shape, media)
+        let made = match (&self.build.network, &self.request) {
+            (Network::Depth(shape), JobRequest::DepthEstimation { media }) => {
+                depth::estimate(self, *shape, &weights, media)
             }
+            (
+                Network::ZImage(model),
+                JobRequest::TextToImage {
+                    prompt,
+                    frame_size,
+                    seed,
+                    ..
+                },
+            ) => picture::make(self, model, &weights, (prompt, *frame_size, *seed)),
             (Network::YuNet, JobRequest::FaceDetection { media }) => {
                 yunet::detect(self, &weights, media)
             }
@@ -285,10 +371,20 @@ impl Task {
                 sface::embed(self, &weights, crop, landmarks)
             }
             (_, other) => {
-                let reason = format!("this Model does no {}", other.capability());
-                Err(JobFailure::other(reason).into())
+                Err(JobFailure::other(format!("nothing here runs {}", other.capability())).into())
             }
+        };
+        if let Err(NoResult::Failed(JobFailure {
+            kind: Some(FailureKind::OutOfMemory),
+            ..
+        })) = &made
+        {
+            // Others may use the device as well, so the next Job starts from
+            // nothing. That this can fail too is for the next Job to find.
+            self.compute.residents.clear();
+            let _ = self.compute.device.synchronize();
         }
+        made
     }
 
     /// The Model's weights, held for as long as the Job runs. Every Job on
@@ -350,24 +446,12 @@ impl Task {
         Ok(())
     }
 
-    /// Waits until no other Job's Model is at work.
-    fn wait_for_slot(&self) -> Result<MutexGuard<'_, ()>, NoResult> {
-        let mut waiting = false;
-        loop {
-            self.go_on()?;
-            match self.slot.try_lock() {
-                Ok(slot) => return Ok(slot),
-                // The Job that panicked is over too.
-                Err(TryLockError::Poisoned(slot)) => return Ok(slot.into_inner()),
-                Err(TryLockError::WouldBlock) => {
-                    if !waiting {
-                        self.workspace.phases.enter(JobPhase::WaitingForSlot);
-                    }
-                    waiting = true;
-                    std::thread::sleep(TICK);
-                }
-            }
-        }
+    /// Waits until the device has done all Jobs that came before. A busy
+    /// device never fails a Job.
+    fn wait_for_turn(&self) -> Result<Turn<'_>, NoResult> {
+        let phases = &self.workspace.phases;
+        let wait = || phases.enter(JobPhase::WaitingForDevice);
+        self.compute.queue.enter(|| self.go_on(), wait)
     }
 
     /// Fails once nobody wants the Job any more. Every step asks.
@@ -387,5 +471,31 @@ impl Task {
     /// Says that the Job is `progress` of the way through.
     fn progress(&self, progress: f32) {
         self.tell.send_replace(JobStatus::Running { progress });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The words are those of candle-metal-kernels 0.11.1 and of the driver.
+    #[test]
+    fn a_full_device_is_told_from_any_other_error() {
+        let kind = |said: &str| {
+            let error = candle_core::Error::Msg(said.to_owned()).bt();
+            match NoResult::from(error) {
+                NoResult::Failed(failure) => failure.kind,
+                NoResult::Cancelled => panic!("nobody cancelled it"),
+            }
+        };
+        for said in [
+            "Failed to create metal resource: Buffer",
+            "Command buffer had following error: Insufficient Memory \
+             (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory)",
+            "DriverError(CUDA_ERROR_OUT_OF_MEMORY, \"out of memory\")",
+        ] {
+            assert_eq!(kind(said), Some(FailureKind::OutOfMemory), "{said}");
+        }
+        assert_eq!(kind("shape mismatch in matmul"), None);
     }
 }

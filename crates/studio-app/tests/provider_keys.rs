@@ -18,7 +18,7 @@ use common::secrecy::{
 use common::studio::{InProcess, Studio};
 use serde_json::json;
 use studio_core::api::{Command, ConnectionCommand, ConnectionReply, EngineEvent, Reply, Request};
-use studio_core::{Error, KeyCheck, KeySource, KeyStatus, ProviderStatus, Revision};
+use studio_core::{Error, JobLimit, KeyCheck, KeySource, KeyStatus, ProviderStatus, Revision};
 use studio_ml::loopback::{Fault, Loopback, Recording};
 
 fn status(provider: &str, name: &str, key: KeyStatus) -> ProviderStatus {
@@ -26,6 +26,11 @@ fn status(provider: &str, name: &str, key: KeyStatus) -> ProviderStatus {
         provider: id(provider),
         name: name.to_owned(),
         key,
+        // What fal lets a new account do.
+        job_limit: (provider == "fal").then_some(JobLimit {
+            max: 2,
+            chosen: false,
+        }),
     }
 }
 
@@ -107,6 +112,64 @@ fn keys_are_set_and_cleared_over_json_rpc() {
 
     let path = engine.keys_file();
     walk(&mut client, KeySource::File { path });
+}
+
+/// Lets fal run five Jobs at once, and hears of it.
+fn five_jobs_at_fal(studio: &mut dyn Studio) {
+    studio.watch_engine();
+    let limit = |provider, max| Command::SetProviderJobLimit {
+        provider: id(provider),
+        max: Some(max),
+    };
+    let expected = ProviderStatus {
+        job_limit: Some(JobLimit {
+            max: 5,
+            chosen: true,
+        }),
+        ..status("fal", "fal", KeyStatus::Missing)
+    };
+
+    let reply = studio.request(Request::new(limit("fal", 5)));
+
+    let status = expected.clone();
+    assert_eq!(reply, Ok(Reply::ProviderUpdated { status }));
+    let status = expected.clone();
+    assert_eq!(
+        studio.next_engine_event(),
+        EngineEvent::ProviderUpdated { status }
+    );
+    assert!(list(studio).contains(&expected));
+    for refused in [limit("fal", 0), limit("fal", 65), limit("nobody", 1)] {
+        let refused = studio.request(Request::new(refused));
+        assert!(
+            matches!(refused, Err(Error::InvalidArgument { .. })),
+            "{refused:?}"
+        );
+    }
+    assert!(list(studio).contains(&expected));
+}
+
+#[test]
+fn how_many_jobs_a_provider_runs_is_the_users_choice_in_process() {
+    let root = TestRoot::new();
+
+    five_jobs_at_fal(&mut InProcess::new(&root.engine));
+}
+
+#[test]
+fn how_many_jobs_a_provider_runs_outlives_the_headless_engine() {
+    let engine = Headless::start();
+    five_jobs_at_fal(&mut engine.client());
+
+    let engine = Headless::start_in(engine.stop());
+
+    let mut listed = list(&mut engine.client()).into_iter();
+    let fal = listed.find(|status| status.provider == id("fal")).unwrap();
+    let five = JobLimit {
+        max: 5,
+        chosen: true,
+    };
+    assert_eq!(fal.job_limit, Some(five));
 }
 
 /// Checks fal's key, or ElevenLabs', and returns what the Providers list then
