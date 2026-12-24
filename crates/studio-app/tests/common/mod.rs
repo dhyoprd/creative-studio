@@ -8,6 +8,7 @@ pub mod film;
 pub mod headless;
 pub mod jobs;
 pub mod local;
+pub mod m3_scenario;
 pub mod scenario;
 pub mod secrecy;
 pub mod shot;
@@ -106,6 +107,13 @@ impl TestRoot {
     pub fn restart_with(self, configure: impl FnOnce(&mut AppConfig)) -> Self {
         self.engine.shutdown();
         Self::composed(self.bundles, self.cache, configure)
+    }
+
+    /// Stops the engine, and hands back the folders of its projects and of
+    /// all else it keeps.
+    pub fn stop(self) -> [TempDir; 2] {
+        self.engine.shutdown();
+        [self.bundles, self.cache]
     }
 
     /// The per-user cache directory this root composed `Services` with.

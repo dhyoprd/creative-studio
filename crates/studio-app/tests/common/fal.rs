@@ -132,6 +132,25 @@ pub fn uploaded_to(recording: &Recording) -> String {
     url.next().expect("an upload").to_owned()
 }
 
+/// Where the first file that `recording` fetches is.
+pub fn fetched_from(recording: &Recording) -> String {
+    let mut fetched = recording.exchanges.iter().filter(|exchange| {
+        exchange.request.method == "GET" && exchange.request.url.contains("fal.media")
+    });
+    fetched.next().expect("a file").request.url.clone()
+}
+
+/// Has every request in `recording` be about `prompt`.
+pub fn say(recording: &mut Recording, prompt: &str) {
+    for exchange in &mut recording.exchanges {
+        if let Some(Body::Json(input)) = &mut exchange.request.body
+            && let Some(asked) = input.get_mut("prompt")
+        {
+            *asked = prompt.into();
+        }
+    }
+}
+
 /// Has every animation in `recording` start from what is at `url`.
 pub fn start_from(recording: &mut Recording, url: &str) {
     for exchange in &mut recording.exchanges {
@@ -176,9 +195,7 @@ pub fn animations() -> Vec<Recording> {
 /// the still for its picture, by the still's own URL.
 pub fn still_and_animation() -> Vec<Recording> {
     let mut recordings = recordings(["fal/still_made", "fal/picture_animated"]);
-    let still = |exchange: &&Exchange| exchange.request.url.contains("fal.media");
-    let still = recordings[0].exchanges.iter().find(still);
-    let url = still.expect("the still was fetched").request.url.clone();
+    let url = fetched_from(&recordings[0]);
     start_from(&mut recordings[1], &url);
     recordings
 }

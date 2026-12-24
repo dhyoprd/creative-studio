@@ -2,13 +2,18 @@
 //! and writes (ADR-0034).
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use studio_core::api::{Command, Event, Reply, Request};
 use studio_core::{
     EditRate, Format, NodeTypeId, ParamValue, PortRef, ProviderId, ProviderKey, Rational,
 };
 use studio_ml::loopback::{Body, Fault, Loopback, Recording, Reply as Answer};
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 use super::files_under;
 use super::studio::Studio;
@@ -44,6 +49,43 @@ pub fn check(provider: &str) -> Command {
 /// otherwise.
 pub fn vendors() -> Loopback {
     Loopback::replay(["fal/key_works", "elevenlabs/key_works"].map(Recording::load))
+}
+
+/// Everything logged at any level in this process, but for the frames that a
+/// JSON-RPC client sends and gets.
+#[derive(Clone, Default)]
+pub struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Log {
+    /// Keeps the log from now on. A process can do so once.
+    pub fn keep() -> Log {
+        let log = Log::default();
+        let writer = log.clone();
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .finish()
+            .with(filter_fn(|record| {
+                !record.target().starts_with("tungstenite")
+            }))
+            .init();
+        log
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The test key found in `bytes`, if there is one.
