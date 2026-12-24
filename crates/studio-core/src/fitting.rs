@@ -406,7 +406,7 @@ impl Limits {
     }
 }
 
-fn short_side(size: Format) -> u32 {
+pub(crate) fn short_side(size: Format) -> u32 {
     size.width().min(size.height())
 }
 

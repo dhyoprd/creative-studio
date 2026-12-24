@@ -101,6 +101,41 @@
         }
       ]
     },
+    "ChangedParam": {
+      "description": "A resolved param that is another for the Endpoint a Job fell back to.",
+      "properties": {
+        "asked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ParamValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "As asked of the one that ran. `None` if it was not named to it."
+        },
+        "compiled": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ParamValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "As compiled. `None` if it was not named to the chosen Endpoint."
+        },
+        "param": {
+          "description": "Such as [`DURATION_PARAM`](crate::DURATION_PARAM).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "param"
+      ],
+      "type": "object"
+    },
     "Clip": {
       "description": "A placement of media on a Track. It shows its source from `in_point` to\n`out_point`, from `start` on the Timeline for as long as that lasts.",
       "properties": {
@@ -788,7 +823,7 @@
           "type": "object"
         },
         {
-          "description": "The last Job of the Node that made something ran on the Endpoint\n`last`, not on the one chosen now, whose Job costs `cost`. So a new\nresult may look different.",
+          "description": "The last Job of the Node that made something ran on the Endpoint\n`last`, not on the one chosen now, whose Job costs `cost`. So a new\nresult may look different. If `last` only stood in for the one chosen\nnow, and nothing about the Node has changed since, there is no such\nwarning: a Run finds that result, and makes no new one.",
           "properties": {
             "cost": {
               "$ref": "#/$defs/Estimate"
@@ -2660,7 +2695,40 @@
           "type": "object"
         },
         {
-          "description": "A Node submitted a Job to `endpoint`.",
+          "description": "The Job of a Node went to another Endpoint than the one compiled for\nit, `fallback` says why, and what it is estimated to cost there. Its\nProvider has taken it, so every Run waiting for the Node hears this.\nShould that Endpoint fail too, another of these follows. A cached\nresult announces none: its Take says what is behind it.",
+          "properties": {
+            "cost": {
+              "$ref": "#/$defs/Estimate"
+            },
+            "event": {
+              "const": "fallback_used",
+              "type": "string"
+            },
+            "fallback": {
+              "$ref": "#/$defs/Fallback"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "run": {
+              "$ref": "#/$defs/RunId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "run",
+            "node",
+            "fallback",
+            "cost"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Node submitted a Job to `endpoint`: the one compiled, unless a\n`fallback_used` came just before.",
           "properties": {
             "endpoint": {
               "$ref": "#/$defs/EndpointId"
@@ -3154,6 +3222,22 @@
       ],
       "type": "object"
     },
+    "FailedTry": {
+      "description": "An Endpoint that failed a Node's Job, and how.",
+      "properties": {
+        "endpoint": {
+          "$ref": "#/$defs/EndpointId"
+        },
+        "error": {
+          "$ref": "#/$defs/JobFailure"
+        }
+      },
+      "required": [
+        "endpoint",
+        "error"
+      ],
+      "type": "object"
+    },
     "FailureKind": {
       "description": "What a Job's failure says about where else, or whether at all, the same\nrequest could work. A failure that fits none of these has no kind.",
       "oneOf": [
@@ -3203,6 +3287,50 @@
           "type": "string"
         }
       ]
+    },
+    "Fallback": {
+      "description": "How a Job came to run on another Endpoint than the one compiled for its\nNode.",
+      "properties": {
+        "changed": {
+          "description": "What `ran_on` was asked for otherwise than compile resolved it for\n`chosen`, because their limits differ. It is still what the graph asks\nfor, by the rules compile fits every request by.",
+          "items": {
+            "$ref": "#/$defs/ChangedParam"
+          },
+          "type": "array"
+        },
+        "chosen": {
+          "$ref": "#/$defs/EndpointId",
+          "description": "The Endpoint Routing chose at compile."
+        },
+        "other_model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Model of `ran_on`, if it isn't that of `chosen`. Only a Node that\nallows other Models gets one."
+        },
+        "ran_on": {
+          "$ref": "#/$defs/EndpointId",
+          "description": "The one the Job went to instead."
+        },
+        "tried": {
+          "description": "The Endpoints that failed before, in order.",
+          "items": {
+            "$ref": "#/$defs/FailedTry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "chosen",
+        "ran_on",
+        "tried"
+      ],
+      "type": "object"
     },
     "Format": {
       "description": "A frame size the Timeline is delivered in, such as 1080×1920 for vertical\n9:16. M1 has one, the primary Format, fixed at project creation.",
@@ -3374,7 +3502,18 @@
         },
         "est_cost": {
           "$ref": "#/$defs/Estimate",
-          "description": "What compile estimated it to cost, as of when it was submitted."
+          "description": "What it was estimated to cost as of when it was submitted, on the\nEndpoint it went to."
+        },
+        "fallback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fallback"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it went to another Endpoint than `endpoint`, if it did. Each that\nfailed before has a Job of its own in the ledger."
         },
         "finished_at": {
           "anyOf": [
@@ -3953,6 +4092,33 @@
         }
       ]
     },
+    "MissedFallback": {
+      "description": "An Endpoint that a Node's failed Job could have gone to.",
+      "properties": {
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Estimate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What its Job would have cost, where that is known."
+        },
+        "endpoint": {
+          "$ref": "#/$defs/EndpointId"
+        },
+        "why": {
+          "$ref": "#/$defs/WhyMissed"
+        }
+      },
+      "required": [
+        "endpoint",
+        "why"
+      ],
+      "type": "object"
+    },
     "ModelId": {
       "description": "A Model's id, such as `wan-2.2`.",
       "type": "string"
@@ -4153,7 +4319,7 @@
       "description": "One operation in a Node Graph.",
       "properties": {
         "allow_other_models": {
-          "description": "Whether another Model may stand in for the one it is pinned to, if none\nof that Model's Endpoints is eligible. It counts for nothing while the\nNode is pinned to an Endpoint.",
+          "description": "Whether another Model may stand in for the one it is pinned to, if none\nof that Model's Endpoints is eligible, and for the one its Job was to\ngo to, pinned or not, if that Model's Endpoints fail during a Run. It\ncounts for nothing while the Node is pinned to an Endpoint.",
           "type": "boolean"
         },
         "editor": {
@@ -4327,12 +4493,26 @@
                 }
               ]
             },
+            "missed": {
+              "description": "Those its Job could have gone to next, best first, and then those\nit couldn't. To let it, agree to what they need and run it again.",
+              "items": {
+                "$ref": "#/$defs/MissedFallback"
+              },
+              "type": "array"
+            },
             "outcome": {
               "const": "failed",
               "type": "string"
             },
             "reason": {
               "type": "string"
+            },
+            "tried": {
+              "description": "The Endpoints that failed its Job and might not have failed\nanother, in order.",
+              "items": {
+                "$ref": "#/$defs/FailedTry"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -6682,7 +6862,7 @@
           "type": "object"
         },
         {
-          "description": "Pins a Node to a `model`, of whose Endpoints Routing then chooses the\nbest, or without one unpins it. A Node has one pin, so this replaces a\npin to an Endpoint too.\n\nWith `allow_other_models`, the best Endpoint of the other Models is\nchosen if none of the pinned Model's is eligible, with a warning.\nWithout a `model` that changes nothing at compile.",
+          "description": "Pins a Node to a `model`, of whose Endpoints Routing then chooses the\nbest, or without one unpins it. A Node has one pin, so this replaces a\npin to an Endpoint too.\n\nWith `allow_other_models`, the best Endpoint of the other Models is\nchosen if none of the pinned Model's is eligible, with a warning.\nWithout a `model` that changes nothing at compile. Either way it also\nlets a Job go to another Model if every Endpoint of its own fails\nwhile it runs.",
           "properties": {
             "method": {
               "const": "set_node_routing",
@@ -8231,7 +8411,7 @@
       "description": "What the user agreed to for one Run. It covers exactly what it says: a\nRun that has come to need anything else is refused again.",
       "properties": {
         "items": {
-          "description": "The other needs agreed to, as the refusal listed them. One that the\nRun doesn't have changes nothing, nor does a `cost` one.",
+          "description": "The other needs agreed to, as the refusal listed them, and those that a\nJob lacked to go to another Endpoint once its own had failed. One that\nthe Run doesn't come to have changes nothing, nor does a `cost` one.",
           "items": {
             "$ref": "#/$defs/RunNeed"
           },
@@ -8574,6 +8754,13 @@
           "$ref": "#/$defs/Revision",
           "description": "The project revision whose Node Graph the Run compiled."
         },
+        "fallbacks": {
+          "description": "The Nodes behind its media whose Jobs ran on another Endpoint than the\none compiled, not only the Output Nodes, in the Execution DAG's order.",
+          "items": {
+            "$ref": "#/$defs/TakeFallback"
+          },
+          "type": "array"
+        },
         "id": {
           "$ref": "#/$defs/TakeId"
         },
@@ -8589,6 +8776,22 @@
         "id",
         "compiled_at",
         "outputs"
+      ],
+      "type": "object"
+    },
+    "TakeFallback": {
+      "description": "A Node behind a Take whose Job fell back.",
+      "properties": {
+        "fallback": {
+          "$ref": "#/$defs/Fallback"
+        },
+        "node": {
+          "$ref": "#/$defs/NodeId"
+        }
+      },
+      "required": [
+        "node",
+        "fallback"
       ],
       "type": "object"
     },
@@ -9051,6 +9254,132 @@
         "files"
       ],
       "type": "object"
+    },
+    "WhyMissed": {
+      "description": "Why a Node's failed Job did not go to an Endpoint.",
+      "oneOf": [
+        {
+          "description": "A filter of Routing ruled it out. No pin wins over one here: nobody\nwas warned of it.",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/RejectionReason"
+            },
+            "why": {
+              "const": "ruled_out",
+              "type": "string"
+            }
+          },
+          "required": [
+            "why",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Run was not accepted for it. It would newly cost `new_cost` by now,\nand needs all of `needs` agreed to.",
+          "properties": {
+            "needs": {
+              "items": {
+                "$ref": "#/$defs/RunNeed"
+              },
+              "type": "array"
+            },
+            "new_cost": {
+              "$ref": "#/$defs/Estimate"
+            },
+            "why": {
+              "const": "needs_acceptance",
+              "type": "string"
+            }
+          },
+          "required": [
+            "why",
+            "new_cost",
+            "needs"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It would pass the project's budget.",
+          "properties": {
+            "budget": {
+              "$ref": "#/$defs/Usd"
+            },
+            "new_cost": {
+              "$ref": "#/$defs/Estimate"
+            },
+            "spent": {
+              "$ref": "#/$defs/Spend"
+            },
+            "why": {
+              "const": "over_budget",
+              "type": "string"
+            }
+          },
+          "required": [
+            "why",
+            "budget",
+            "spent",
+            "new_cost"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It is of another Model, which the Node doesn't allow.",
+          "properties": {
+            "model": {
+              "$ref": "#/$defs/ModelId"
+            },
+            "why": {
+              "const": "other_model",
+              "type": "string"
+            }
+          },
+          "required": [
+            "why",
+            "model"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It makes at most `made`, which is less than both the `asked` size and\nwhat the chosen Endpoint was to make.",
+          "properties": {
+            "asked": {
+              "$ref": "#/$defs/Format"
+            },
+            "made": {
+              "$ref": "#/$defs/Format"
+            },
+            "why": {
+              "const": "less_than_asked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "why",
+            "asked",
+            "made"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It makes another size or length, and `node`, which has a Job made from\nthis result, was compiled and costed for the one it was to have.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "why": {
+              "const": "other_extent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "why",
+            "node"
+          ],
+          "type": "object"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
