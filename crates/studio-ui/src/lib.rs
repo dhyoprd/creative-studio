@@ -18,13 +18,14 @@ mod projection;
 mod recent;
 mod runs;
 mod selection;
+mod settings;
 mod storyboard;
 mod timecode;
 mod timeline;
 mod viewport;
 mod workspace;
 
-pub use client::{Answer, Client, Incoming};
+pub use client::{Answer, Client, Incoming, Ticket};
 pub use dialogs::{Dialogs, NativeDialogs};
 pub use layout::Preset;
 pub use panel::Panel;
