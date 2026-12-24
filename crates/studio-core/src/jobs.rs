@@ -146,7 +146,7 @@ impl JobHandle {
 pub enum JobPhase {
     /// Waiting for one of the Jobs its Provider runs at once to finish.
     WaitingForSlot,
-    /// Waiting for this machine's GPU.
+    /// Waiting for its turn on the GPU or the CPU of this machine.
     WaitingForDevice,
     /// Downloading the Model's weights.
     DownloadingWeights,

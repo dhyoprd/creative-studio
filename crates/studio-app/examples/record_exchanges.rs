@@ -39,6 +39,7 @@ use studio_core::{
 };
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::ProvidersConfig;
+use studio_ml::local::Devices;
 use studio_ml::loopback::{Recorder, Recording};
 use studio_ml::weights::{Store, StoreConfig};
 
@@ -385,7 +386,9 @@ fn fal(
         jobs_download: false,
     };
     let weights = Arc::new(Store::new(nowhere, Vec::new(), hosts));
-    let mut providers = studio_ml::providers(hosts, Arc::new(OneKey(key)), weights).into_iter();
+    let devices = Devices::cpu_only();
+    let providers = studio_ml::providers(hosts, Arc::new(OneKey(key)), weights, devices);
+    let mut providers = providers.into_iter();
     providers.find_map(serves).expect("an Endpoint of fal's")
 }
 
