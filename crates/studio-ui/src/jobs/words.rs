@@ -48,10 +48,25 @@ pub(super) fn state(job: &JobRecord, asked: bool) -> &'static str {
 /// The colour of that word, which says no more than the word does.
 pub(super) fn colour(job: &JobRecord, visuals: &Visuals) -> Color32 {
     match job.state {
-        JobState::Failed | JobState::Expired => crate::node_graph::ERROR,
-        JobState::Unknown if !job.dismissed => visuals.warn_fg_color,
-        JobState::Submitted if job.error.is_some() => visuals.warn_fg_color,
+        JobState::Failed | JobState::Expired => legible(crate::node_graph::ERROR, visuals),
+        JobState::Unknown if !job.dismissed => warning(visuals),
+        JobState::Submitted if job.error.is_some() => warning(visuals),
         _ => visuals.strong_text_color(),
+    }
+}
+
+/// The colour of what the user should look at.
+pub(super) fn warning(visuals: &Visuals) -> Color32 {
+    legible(visuals.warn_fg_color, visuals)
+}
+
+/// `colour`, which is made for text on a dark window, dark enough for text on
+/// a light one.
+fn legible(colour: Color32, visuals: &Visuals) -> Color32 {
+    if visuals.dark_mode {
+        colour
+    } else {
+        colour.lerp_to_gamma(Color32::BLACK, 0.45)
     }
 }
 

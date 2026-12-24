@@ -327,7 +327,14 @@ fn a_fallback_names_the_endpoint_that_ran_and_the_one_that_failed_says_why() {
         }
     );
     assert!(ui.has(&format!("Fell back from {ENDPOINT}.")));
-    assert_eq!(spend.actual_usd, Usd::from_cents(50), "both reported it");
+    // The Provider of the Job that failed charged for it too. That is neither
+    // the estimate of one Job nor that of the other.
+    let charged = Some(Usd::from_cents(25));
+    assert_eq!(failed.actual_cost_usd, charged);
+    assert_eq!(ran.actual_cost_usd, charged);
+    assert_ne!(Some(failed.est_cost.usd), charged);
+    assert_ne!(Some(ran.est_cost.usd), charged);
+    assert_eq!(spend.actual_usd, Usd::from_cents(50));
     assert_eq!(ui.harness.get_all_by_label("$0.25 reported").count(), 2);
     assert!(ui.has("Spent $0.50 of a budget of $50.00"));
     assert!(ui.has("$0.50 reported by Providers, $0.00 estimated"));

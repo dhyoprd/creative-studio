@@ -147,7 +147,7 @@ impl JobsPanel {
         ui.label(RichText::new(parts).small());
         if budget.is_some_and(|budget| spend.total().usd >= budget) {
             let warning = "The budget is used up: nothing that costs money will start.";
-            ui.colored_label(ui.visuals().warn_fg_color, warning);
+            ui.colored_label(words::warning(ui.visuals()), warning);
         }
     }
 
@@ -219,7 +219,8 @@ impl JobsPanel {
         let fill = if selected {
             visuals.selection.bg_fill
         } else if row.hovered() {
-            visuals.widgets.hovered.weak_bg_fill
+            // Any stronger, and the small grey text on it is hard to read.
+            visuals.faint_bg_color
         } else {
             Color32::TRANSPARENT
         };
@@ -441,8 +442,8 @@ fn action(ui: &mut Ui, text: &str, label: &str) -> Response {
 mod tests {
     use super::*;
     use studio_core::{
-        BlobHash, CacheKey, EditRate, EndpointId, Estimate, Format, NodeId, ShotId, Storyboard,
-        Timeline,
+        BlobHash, CacheKey, EditRate, EndpointId, Estimate, FailedTry, FailureKind, Fallback,
+        Format, JobFailure, NodeId, ShotId, Storyboard, Timeline,
     };
 
     /// A Job in `state` that its Provider took, of $0.10.
@@ -526,6 +527,17 @@ mod tests {
         /// Draws a frame with `events` as its input, and returns each text in
         /// view with the height it starts at.
         fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, f32)> {
+            let mut texts = Vec::new();
+            for clipped in self.shapes(events) {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    texts.push((text.galley.text().to_owned(), text.pos.y));
+                }
+            }
+            texts
+        }
+
+        /// Draws a frame with `events` as its input.
+        fn shapes(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
             let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(320.0, 480.0));
             let input = egui::RawInput {
                 screen_rect: Some(screen),
@@ -539,13 +551,7 @@ mod tests {
             // No screen, so no textures to keep.
             drawn.textures_delta.clear();
             self.next = drawn.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-            let mut texts = Vec::new();
-            for clipped in &drawn.shapes {
-                if let egui::Shape::Text(text) = &clipped.shape {
-                    texts.push((text.galley.text().to_owned(), text.pos.y));
-                }
-            }
-            texts
+            std::mem::take(&mut drawn.shapes)
         }
 
         fn job(&mut self, job: &JobRecord) {
@@ -691,6 +697,93 @@ mod tests {
         let texts = window.frame(Vec::new());
         assert!(at(&texts, "Cancelling").is_some());
         assert!(at(&texts, "Cancel").is_none());
+    }
+
+    /// How much lighter one colour is than the other, as WCAG 2 has it.
+    fn contrast(one: Color32, other: Color32) -> f32 {
+        let light = |colour| {
+            let colour = egui::Rgba::from(colour);
+            0.2126 * colour.r() + 0.7152 * colour.g() + 0.0722 * colour.b() + 0.05
+        };
+        let (one, other) = (light(one), light(other));
+        one.max(other) / one.min(other)
+    }
+
+    /// Each text drawn, with its colour and that of what is behind it.
+    fn drawn_colours(window: &mut Window) -> Vec<(String, Color32, Color32)> {
+        let shapes = window.shapes(Vec::new());
+        let mut behind = vec![(
+            Rect::EVERYTHING,
+            window.ctx.global_style().visuals.panel_fill,
+        )];
+        let mut texts = Vec::new();
+        for clipped in shapes {
+            match clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill != Color32::TRANSPARENT => {
+                    let at = rect.rect.center();
+                    let under = behind.iter().rev().find(|(area, _)| area.contains(at));
+                    behind.push((rect.rect, under.unwrap().1.blend(rect.fill)));
+                }
+                egui::Shape::Text(text) => {
+                    let at = text.pos + text.galley.size() / 2.0;
+                    let under = behind.iter().rev().find(|(area, _)| area.contains(at));
+                    let colour = text.override_text_color.unwrap_or_else(|| {
+                        match text.galley.job.sections[0].format.color {
+                            Color32::PLACEHOLDER => text.fallback_color,
+                            colour => colour,
+                        }
+                    });
+                    let said = text.galley.text().to_owned();
+                    texts.push((said, colour, under.unwrap().1));
+                }
+                _ => {}
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn every_text_is_legible_on_a_plain_a_hovered_and_the_selected_row() {
+        let told = JobFailure::new(FailureKind::Unavailable, "503");
+        let mut waiting = job(2, JobState::Submitted);
+        waiting.error = Some(told.clone());
+        let mut failed = job(3, JobState::Failed);
+        failed.error = Some(told.clone());
+        failed.fallback = Some(Fallback {
+            chosen: EndpointId("test/zero".to_owned()),
+            ran_on: EndpointId("test/one".to_owned()),
+            other_model: None,
+            tried: vec![FailedTry {
+                endpoint: EndpointId("test/zero".to_owned()),
+                error: told,
+            }],
+            changed: Vec::new(),
+        });
+        let unknown = job(1, JobState::Unknown);
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            for one in [&unknown, &waiting, &failed] {
+                for (hovered, selected) in [(false, false), (true, false), (false, true)] {
+                    let mut window = Window::of(vec![one.clone()]);
+                    window.project.routing_policy.budget = Some(Usd::ZERO);
+                    window.ctx.set_theme(theme);
+                    window.panel.selected = selected.then_some(one.id);
+                    if hovered {
+                        let over = egui::Event::PointerMoved(egui::pos2(200.0, 160.0));
+                        window.frame(vec![over]);
+                    }
+                    window.frame(Vec::new());
+                    window.frame(Vec::new());
+                    for (text, colour, behind) in drawn_colours(&mut window) {
+                        let contrast = contrast(colour, behind);
+                        assert!(
+                            contrast >= 4.5,
+                            "{contrast:.1} for “{text}”, {colour:?} on {behind:?}, {theme:?}, \
+                             hovered {hovered}, selected {selected}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
