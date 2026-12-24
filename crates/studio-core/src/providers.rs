@@ -28,6 +28,7 @@ pub enum Capability {
     TextToVideo,
     TextToImage,
     ImageToVideo,
+    TextToSoundEffect,
 }
 
 impl fmt::Display for Capability {
@@ -36,6 +37,7 @@ impl fmt::Display for Capability {
             Capability::TextToVideo => "text_to_video",
             Capability::TextToImage => "text_to_image",
             Capability::ImageToVideo => "image_to_video",
+            Capability::TextToSoundEffect => "text_to_sound_effect",
         })
     }
 }
@@ -210,7 +212,11 @@ impl EndpointDescriptor {
     /// can ask it of every candidate.
     pub fn quote(&self, wishes: &Wishes) -> Result<Quote, LimitUnmet> {
         let fitted = self.limits.fit(wishes)?;
-        let made = wishes.made(&fitted);
+        let mut made = wishes.made(&fitted);
+        if wishes.any_duration {
+            // The Model decides, so it may be its longest.
+            made.duration = self.limits.durations.longest();
+        }
         let cost = match &self.price {
             Some(price) => price.estimate(&made, fitted.resolution),
             None => Estimate::exactly(Usd::from_f32(self.est_cost_usd)),
@@ -442,6 +448,26 @@ mod tests {
             (made(720, 1280, 5), Estimate::exactly(usd("0.50")))
         );
         assert!(metered().quote(&wishes(hd, 11)).is_err());
+    }
+
+    #[test]
+    fn a_length_left_to_the_model_is_priced_as_its_longest() {
+        let left_open = Wishes {
+            any_duration: true,
+            ..Wishes::default()
+        };
+        let limitless = EndpointDescriptor {
+            limits: Limits::default(),
+            ..metered()
+        };
+
+        let quote = metered().quote(&left_open).unwrap();
+        let unbounded = limitless.quote(&left_open).unwrap();
+
+        assert_eq!(quote.fitted.duration, None, "nothing is asked for");
+        assert_eq!(quote.made.duration, Some(Rational::whole(10)));
+        assert!(!quote.cost.minimum && quote.cost.usd > Usd::ZERO);
+        assert!(unbounded.cost.minimum);
     }
 
     #[test]

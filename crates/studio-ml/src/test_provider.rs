@@ -123,7 +123,8 @@ fn prompt(request: &JobRequest) -> &str {
     match request {
         JobRequest::TextToVideo { prompt, .. }
         | JobRequest::TextToImage { prompt, .. }
-        | JobRequest::ImageToVideo { prompt, .. } => prompt,
+        | JobRequest::ImageToVideo { prompt, .. }
+        | JobRequest::TextToSoundEffect { prompt, .. } => prompt,
     }
 }
 

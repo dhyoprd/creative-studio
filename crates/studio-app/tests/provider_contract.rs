@@ -139,6 +139,15 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
             frame_size,
             ..
         } => (frame_size, Some(duration)),
+        JobRequest::TextToSoundEffect { duration, .. } => {
+            let MediaSpec::Audio(sound) = made else {
+                panic!("{request:?} made {made:?}");
+            };
+            // Compressed sound comes in blocks of some hundredths of a second.
+            let made = sound.duration.checked_add(Rational::new(1, 10).unwrap());
+            assert!(duration.is_none_or(|asked| made.unwrap() >= asked));
+            return;
+        }
     };
     let (width, height) = made.size().expect("a picture");
     let asked = f64::from(frame_size.width()) / f64::from(frame_size.height());
@@ -170,6 +179,7 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
             rate,
             ..
         } => (frame_size, Some((duration, rate))),
+        JobRequest::TextToSoundEffect { .. } => panic!("no Provider here makes sound itself"),
     };
     assert_eq!(made.size(), Some((frame_size.width(), frame_size.height())));
     match (made, time) {
@@ -346,9 +356,12 @@ async fn a_cancelled_workspace_stops_the_submission(subject: Subject) {
     );
 }
 
-/// The content of each frame of `file`. A vendor's video is too large to keep
-/// several of decoded.
+/// The content of each frame of `file`, or of the whole of it if it holds
+/// only sound. A vendor's video is too large to keep several of decoded.
 fn frames(file: &Path) -> Vec<BlobHash> {
+    if let MediaSpec::Audio(_) = media(file).spec {
+        return vec![media(file).blob];
+    }
     let (_, frames) = decode(file, PixelFormat::Rgb8);
     frames
         .iter()

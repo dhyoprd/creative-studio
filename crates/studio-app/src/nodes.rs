@@ -56,6 +56,7 @@ pub fn node_types() -> NodeRegistry {
             Arc::new(JobNode::new(image_to_video_request, &["video"])),
         ),
     ];
+    types.extend(studio_audio::node_types());
     if studio_ml::HAS_TEST_PROVIDER {
         types.push((test_tint(), Arc::new(TestTint)));
     }
