@@ -220,7 +220,7 @@ impl ProvidersPage {
             }
         }
         if let Some(trouble) = &self.trouble {
-            ui.colored_label(ui.visuals().warn_fg_color, trouble);
+            ui.colored_label(legible::warning(ui.visuals()), trouble);
             ask |= ui.button("Ask again").clicked();
         }
         if self.listing.is_some() {
@@ -372,7 +372,7 @@ impl Row {
             }
             KeyStatus::Unavailable { reason } => {
                 let reason = format!("Unavailable: {}", ended(reason));
-                ui.colored_label(ui.visuals().warn_fg_color, reason);
+                ui.colored_label(legible::warning(ui.visuals()), reason);
                 let again = named(
                     ui,
                     true,
@@ -458,7 +458,7 @@ impl Row {
             waiting(ui, &format!("Asking {name} whether it accepts this key…"));
         }
         if let Some(trouble) = &self.trouble {
-            ui.colored_label(ui.visuals().warn_fg_color, trouble);
+            ui.colored_label(legible::warning(ui.visuals()), trouble);
         }
         act
     }
@@ -499,7 +499,7 @@ impl Change {
 /// What the last check of `name`'s key found. Its first word alone tells one
 /// result from another; the colour only repeats it.
 fn found(ui: &mut Ui, name: &str, check: Option<&KeyCheck>) {
-    let warn = ui.visuals().warn_fg_color;
+    let warn = legible::warning(ui.visuals());
     match check {
         None => aside(
             ui,
@@ -547,6 +547,7 @@ fn place(source: &KeySource) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::legible::tests::assert_legible_everywhere;
 
     const FAL: &str = "fal";
 
@@ -705,5 +706,33 @@ mod tests {
         told_of(&mut page, set(None));
 
         assert!(!fal(&mut page).asks_to_clear);
+    }
+
+    /// Every state a key and its check can be in, each with something gone
+    /// wrong. The hint in an empty field is left out: egui lets nobody choose
+    /// its colour.
+    #[test]
+    fn everything_said_of_a_key_can_be_read() {
+        let reason = || "the reason".to_owned();
+        for key in [
+            KeyStatus::NotNeeded,
+            KeyStatus::Missing,
+            KeyStatus::Unavailable { reason: reason() },
+            set(None),
+            set(Some(KeyCheck::Works)),
+            set(Some(KeyCheck::Rejected)),
+            set(Some(KeyCheck::Restricted { reason: reason() })),
+            set(Some(KeyCheck::NoConnection { reason: reason() })),
+            set(Some(KeyCheck::Undecided { reason: reason() })),
+        ] {
+            let mut page = listed(key);
+            page.trouble = Some("Not listed: the reason.".to_owned());
+            fal(&mut page).trouble = Some("Not saved: the reason.".to_owned());
+            for row in &mut page.rows {
+                row.typed = Typed("half".to_owned());
+            }
+
+            assert_legible_everywhere(|ui| page.show(ui, &mut |_| Ticket(1)));
+        }
     }
 }
