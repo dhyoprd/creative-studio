@@ -22,9 +22,10 @@ use studio_core::{
     ShotId, Spend, Usd, WhyMissed, size_in_words as size,
 };
 
+use crate::legible;
 use crate::node_graph::type_title;
 use crate::runs::{NodeState, Phase, Tracked};
-use crate::weights::{allowed, files, hosts, licences, terms};
+use crate::weights::{allowed, files, hosts, licences, link, terms};
 
 /// For how many seconds what is asked is there before it can be answered. The
 /// second click of a double click comes sooner.
@@ -215,7 +216,7 @@ impl Confirmation {
             });
             ui.label("It needs your agreement. Until then nothing runs and nothing is spent.");
             if let Some(changed) = self.changed() {
-                ui.colored_label(ui.visuals().warn_fg_color, changed);
+                ui.colored_label(legible::warning(ui.visuals()), changed);
             }
             ui.separator();
             // These stay in sight, however long the list is.
@@ -286,7 +287,7 @@ impl Confirmation {
             });
         }
         match self.money {
-            Money::Asked => ui.weak("Looking up what is left of the budget."),
+            Money::Asked => ui.label("Looking up what is left of the budget."),
             Money::Unknown => ui.label("What is left of the budget could not be looked up."),
             Money::Known { spent, budget } => ui.label(remaining(spent, budget)),
         };
@@ -367,7 +368,7 @@ impl Confirmation {
     fn licence(&self, ui: &mut Ui, licence: &Licence) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Read it first:");
-            ui.hyperlink_to(&licence.url, &licence.url);
+            link(ui, &licence.url, &licence.url);
         });
         let manifests = self.needs.iter().filter_map(|need| match need {
             RunNeed::Download { manifest, .. } => Some(manifest),
@@ -414,7 +415,7 @@ impl Confirmation {
                 ui.spinner();
                 ui.label("Starting the Run.");
             } else if !agreed {
-                ui.weak("Tick everything you are asked to go on.");
+                ui.label("Tick everything you are asked to go on.");
             }
         });
         answer
@@ -637,14 +638,16 @@ fn runs(graph: &NodeGraph, targets: Option<&[NodeId]>, node: NodeId) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use studio_core::api::Event;
+    use studio_core::api::Event as ApiEvent;
     use studio_core::{
-        Connection, JobRecordId, MissedFallback, ModelId, Node, NodeEditor, NodeTypeId, PortRef,
-        ProjectId, RunId,
+        Connection, EditRate, Format, JobRecordId, MissedFallback, ModelId, Node, NodeEditor,
+        NodeTypeId, PortRef, ProjectId, RunId, WeightManifest,
     };
 
     use super::*;
+    use crate::legible::tests::assert_legible;
     use crate::runs::Runs;
+    use crate::weights::tests::file;
 
     const SHOT: ShotId = ShotId(1);
 
@@ -793,14 +796,14 @@ mod tests {
     fn after_failing_at(failed: &[(u64, Vec<MissedFallback>)]) -> Runs {
         let (project, run) = (ProjectId(1), RunId(1));
         let mut runs = Runs::default();
-        runs.apply(&Event::RunStarted {
+        runs.apply(&ApiEvent::RunStarted {
             project,
             run,
             shot: SHOT,
             est_cost_usd: 0.0,
         });
         for (node, missed) in failed {
-            runs.apply(&Event::NodeFinished {
+            runs.apply(&ApiEvent::NodeFinished {
                 project,
                 run,
                 node: NodeId(*node),
@@ -812,7 +815,7 @@ mod tests {
                 },
             });
         }
-        runs.apply(&Event::RunFinished {
+        runs.apply(&ApiEvent::RunFinished {
             project,
             run,
             outcome: RunOutcome::Failed {
@@ -889,5 +892,114 @@ mod tests {
         confirmation.refused_again(exactly("0.20"), vec![above("0.11"), repeat(1)]);
         assert_eq!(confirmation.needs, [above("0.11"), repeat(1)]);
         assert_eq!(confirmation.main_button(), "Run for up to $0.20");
+    }
+
+    /// On a dark window and on a light one, wherever the pointer is. The main
+    /// button is faint while it can't be pressed, as every such button is, and
+    /// what it names is written above.
+    #[test]
+    fn every_text_is_legible() {
+        let endpoint = EndpointId("local/a".to_owned());
+        let build = file(1, 100);
+        let licence = build.licence.clone();
+        let manifest = WeightManifest {
+            endpoint: endpoint.clone(),
+            model: ModelId("a-model".to_owned()),
+            files: vec![build],
+        };
+        let needs = [
+            above("0.10"),
+            RunNeed::OpenCost { node: NodeId(2) },
+            RunNeed::MediaConsent {
+                endpoint: endpoint.clone(),
+            },
+            RunNeed::Download {
+                size: manifest.size(),
+                manifest,
+            },
+            RunNeed::AcceptLicence { endpoint, licence },
+            repeat(3),
+        ];
+        let first = || asked(at_least("0.30"), &needs);
+        let ticked = || Confirmation {
+            agreed: needs.to_vec(),
+            money: Money::Known {
+                spent: Spend::default(),
+                budget: Some(usd("5")),
+            },
+            ..first()
+        };
+        let again = || {
+            let mut again = asked(exactly("0.20"), &needs[..1]);
+            again.refused_again(at_least("0.30"), needs.to_vec());
+            again.money = Money::Unknown;
+            again
+        };
+        let stand_in = || {
+            let needs = [above("0.05")];
+            let runs = after_failing_at(&[(1, vec![missed("a", "0.10", "0.11", &needs)])]);
+            let last = runs.of(SHOT).unwrap();
+            let stand_ins = StandIns::after(last, &graph(), None, None).unwrap();
+            Confirmation::for_stand_ins(SHOT, None, stand_ins)
+        };
+        let project = Project {
+            name: "A film".to_owned(),
+            script: String::new(),
+            edit_rate: EditRate::new(24, 1).unwrap(),
+            primary_format: Format::new(1080, 1920).unwrap(),
+            storyboard: Default::default(),
+            assets: Vec::new(),
+            timeline: Default::default(),
+            routing_policy: Default::default(),
+        };
+        let states: [(&str, &dyn Fn() -> Confirmation); 4] = [
+            ("first asked", &first),
+            ("ticked", &ticked),
+            ("refused again", &again),
+            ("after a failure", &stand_in),
+        ];
+        for (state, confirmation) in states {
+            for theme in [egui::Theme::Dark, egui::Theme::Light] {
+                let mut confirmation = confirmation();
+                let ctx = Context::default();
+                crate::fonts::install(&ctx);
+                ctx.set_theme(theme);
+                let size = egui::vec2(800.0, 1200.0);
+                let mut time = 0.0;
+                let mut frame = |events| {
+                    // It fades in, and is there to be read for a while.
+                    time += 0.25;
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    };
+                    let mut drawn = ctx.run_ui(input, |ui| {
+                        confirmation.show(ui.ctx(), &project, false);
+                    });
+                    // No screen, so no textures to keep.
+                    drawn.textures_delta.clear();
+                    let run = confirmation.main_button();
+                    let faint =
+                        !confirmation.is_all_agreed() || matches!(confirmation.money, Money::Asked);
+                    drawn.shapes.retain(|drawn| match &drawn.shape {
+                        egui::Shape::Text(text) => !faint || text.galley.text() != run,
+                        _ => true,
+                    });
+                    drawn.shapes
+                };
+                for _ in 0..8 {
+                    frame(Vec::new());
+                }
+                for y in (0..size.y as u16).step_by(9) {
+                    let over = egui::pos2(size.x / 2.0 - 200.0, f32::from(y));
+                    frame(vec![Event::PointerMoved(over)]);
+                    let shapes = frame(Vec::new());
+                    let when = format!("{state}, {theme:?}, pointer at {over}");
+                    assert_legible(&ctx, shapes, &when);
+                }
+            }
+        }
     }
 }

@@ -9,6 +9,7 @@ mod export;
 pub mod fonts;
 mod inspector;
 mod layout;
+mod legible;
 mod new_project;
 mod node_graph;
 mod panel;

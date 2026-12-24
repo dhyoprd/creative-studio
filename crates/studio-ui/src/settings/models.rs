@@ -25,8 +25,8 @@ use studio_core::{
 use super::Send;
 use super::parts::{Asked, ended, named, told, waiting};
 use crate::client::Ticket;
-use crate::node_graph::ERROR;
-use crate::weights::{allowed, files, hosts, licences, terms};
+use crate::legible::{self, aside};
+use crate::weights::{allowed, files, hosts, licences, link, terms};
 
 /// How old the list may get while the page is on screen.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -187,7 +187,7 @@ impl ModelsPage {
             waiting(ui, "Looking at what is downloaded.");
         }
         if let Some(trouble) = &self.trouble {
-            ui.colored_label(ui.visuals().warn_fg_color, trouble);
+            ui.colored_label(legible::warning(ui.visuals()), trouble);
         }
         ui.add_space(8.0);
 
@@ -223,7 +223,10 @@ impl ModelsPage {
         if self.rows.is_empty() {
             ui.add_space(8.0);
             ui.label("This version of Creative Studio has no Models that run on this machine.");
-            ui.weak("The Models of a Provider need no download, only your key for it.");
+            aside(
+                ui,
+                "The Models of a Provider need no download, only your key for it.",
+            );
             return;
         }
         let there = self.rows.iter().filter(|row| row.status.disk_use > 0);
@@ -488,9 +491,13 @@ impl Row {
 
     /// What went wrong with it, and what the user can do about that.
     fn failures(&self, ui: &mut Ui) {
-        let warn = ui.visuals().warn_fg_color;
+        let warn = legible::warning(ui.visuals());
         if let Some(failure) = &self.status.last_failure {
-            let color = if is_unsound(failure) { ERROR } else { warn };
+            let color = if is_unsound(failure) {
+                legible::error(ui.visuals())
+            } else {
+                warn
+            };
             let failure = format!(
                 "Failed: {} {}",
                 ended(&failure.to_string()),
@@ -562,7 +569,7 @@ impl Row {
             if let Some((_, act)) = &self.asked {
                 waiting(ui, act.under_way());
             } else if kept {
-                ui.weak("Another downloaded Model needs these files.");
+                aside(ui, "Another downloaded Model needs these files.");
             }
         });
         did
@@ -571,7 +578,7 @@ impl Row {
     fn ask_for_licence(&self, ui: &mut Ui, buttons: &mut Buttons) -> Option<Did> {
         ui.label("To download this Model you must accept its licence. Read it first:");
         for licence in &self.status.licences_to_accept {
-            ui.hyperlink_to(&licence.name, &licence.url);
+            link(ui, &licence.name, &licence.url);
             for (_, rights) in (licences(&self.status.manifest).into_iter())
                 .filter(|(theirs, _)| *theirs == licence)
             {
@@ -852,31 +859,13 @@ impl Focus {
 
 #[cfg(test)]
 mod tests {
-    use studio_core::{Licence, OutputRights, WeightFile, WeightFormat, WeightHash};
+    use studio_core::WeightFile;
 
     use super::*;
+    use crate::weights::tests::file;
 
     const A: &str = "local/a";
     const B: &str = "local/b";
-
-    /// A file of `size` bytes, which is another file for each `hash`.
-    fn file(hash: u8, size: u64) -> WeightFile {
-        WeightFile {
-            name: format!("{hash}.gguf"),
-            source: format!("https://weights.example/{hash}.gguf"),
-            size,
-            sha256: WeightHash::new([hash; 32]),
-            format: WeightFormat::Gguf,
-            licence: Licence {
-                id: "test".to_owned(),
-                name: "Test Licence".to_owned(),
-                url: "https://weights.example/licence".to_owned(),
-                permissive: false,
-            },
-            output_rights: OutputRights::Commercial,
-            converted_from: None,
-        }
-    }
 
     fn status(endpoint: &str, files: &[WeightFile], state: ModelState) -> ModelStatus {
         let manifest = WeightManifest {
