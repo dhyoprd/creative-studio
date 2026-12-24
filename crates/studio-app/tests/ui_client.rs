@@ -9,6 +9,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use common::TestRoot;
+use studio_core::Error;
 use studio_core::api::{Command, Event, Mutation, Reply, Request};
 use studio_ui::{Client, Incoming};
 
@@ -153,4 +154,41 @@ fn finishing_waits_for_every_request_sent() {
     client.finish();
 
     assert_eq!(root.storyboard(project).scenes.len(), 3);
+}
+
+#[test]
+fn a_request_sent_aside_is_known_by_its_ticket_and_comes_after_its_event() {
+    let root = TestRoot::new();
+    let (client, _) = client(&root);
+
+    let missing = client.send_aside(Request::new(common::secrecy::check("fal")));
+    let set = client.send_aside(Request::new(common::secrecy::set(
+        "elevenlabs",
+        common::secrecy::KEY,
+    )));
+    assert_ne!(missing, set);
+    assert!(!client.is_busy(), "nothing else waits for them");
+
+    let answer = |got: &[Incoming], asked| {
+        got.iter().position(
+            |incoming| matches!(incoming, Incoming::Aside { ticket, .. } if *ticket == asked),
+        )
+    };
+    let got = until(&client, |got| {
+        answer(got, missing).is_some() && answer(got, set).is_some()
+    });
+
+    let result = |asked| match &got[answer(&got, asked).unwrap()] {
+        Incoming::Aside { result, .. } => (**result).clone(),
+        other => panic!("expected an answer, got {other:?}"),
+    };
+    assert!(matches!(
+        result(missing),
+        Err(Error::ProviderKeyMissing { .. })
+    ));
+    assert!(matches!(result(set), Ok(Reply::ProviderUpdated { .. })));
+    let event = got
+        .iter()
+        .position(|incoming| matches!(incoming, Incoming::Engine(_)));
+    assert!(event < answer(&got, set) && event.is_some(), "{got:?}");
 }

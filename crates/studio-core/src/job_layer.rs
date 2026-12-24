@@ -17,8 +17,9 @@ use crate::error::Error;
 use crate::exec::{ExecError, MediaRef, Supervisor};
 use crate::fallback::{Asks, Cause, Fallbacks, JobError, NodeOutputs, WhyMissed};
 use crate::job_cancel::CLOSING_PATIENCE;
+use crate::job_slots::{JobSlots, Slot};
 use crate::job_watch::{Desk, JobHome, JobProject, LedgerEntry, Watch, Workspace, blocking};
-use crate::jobs::{FailureKind, JobFailure, JobHandle, JobInput, JobRequest};
+use crate::jobs::{FailureKind, JobFailure, JobHandle, JobInput, JobPhase, JobRequest};
 use crate::ledger::{AfterRestart, JobChange, JobEnd, JobRecord, NewJob, Unfinished};
 use crate::live_jobs::{ListenerId, LiveJob, LiveJobs, Placed, Update};
 use crate::model::ProjectId;
@@ -48,6 +49,7 @@ pub(crate) struct JobLayer {
     providers: Arc<ProviderRegistry>,
     desk: Desk,
     live: Arc<LiveJobs>,
+    slots: Arc<JobSlots>,
     answer_patience: Duration,
 }
 
@@ -88,13 +90,28 @@ struct Submission {
     entry: Option<LedgerEntry>,
     desk: Desk,
     workspace: Workspace,
+    slot: Slot,
+    slots: Arc<JobSlots>,
     answer_patience: Duration,
+}
+
+/// What a Node that needs a Job has waited for.
+enum Turn {
+    /// Its Job can be submitted.
+    Slot(Slot),
+    /// This one makes the same.
+    Made(Arc<LiveJob>),
 }
 
 impl JobLayer {
     /// A Job layer over the Providers, media and previews of `services`, which
-    /// tells `weights` when a Job has downloaded some.
-    pub(crate) fn new(services: &Services, weights: WeightNews) -> std::io::Result<JobLayer> {
+    /// gives each Provider as many Jobs at once as `slots` lets it, and tells
+    /// `weights` when a Job has downloaded some.
+    pub(crate) fn new(
+        services: &Services,
+        slots: Arc<JobSlots>,
+        weights: WeightNews,
+    ) -> std::io::Result<JobLayer> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("studio-jobs")
@@ -111,6 +128,7 @@ impl JobLayer {
                 weights,
             },
             live: Arc::default(),
+            slots,
             answer_patience: ANSWER_PATIENCE,
         })
     }
@@ -128,38 +146,22 @@ impl JobLayer {
     /// then given up if `supervisor` says so and nobody else waits for it: it
     /// is cancelled at its Provider, and what it makes anyway is cached.
     ///
-    /// Only a Job that is submitted has to pass `may_submit`, just before, and
-    /// the project's budget.
+    /// A Job waits here for a slot of its Provider first. Only one that is
+    /// submitted has to pass `may_submit`, just before, when that wait is over,
+    /// and then the project's budget.
     pub(crate) fn run(
         &self,
-        order: JobOrder<'_>,
+        mut order: JobOrder<'_>,
         home: &JobHome,
         may_submit: impl Fn(&DagNode) -> Result<(), JobError>,
         supervisor: &dyn Supervisor,
     ) -> Result<NodeOutputs, JobError> {
         let est_cost = order.est_cost();
-        let making = [order.live, self.making(&order.node.key)];
+        let making = [order.live.take(), self.making(&order.node.key)];
         for live in making.into_iter().flatten() {
-            let fallbacks = &live.order.fallbacks;
-            if order.asks.is_some_and(|asks| !asks.take(fallbacks)) {
-                continue;
+            if let Some(joined) = self.join(&live, order.asks, home, supervisor) {
+                return joined;
             }
-            let (updates, news) = mpsc::channel();
-            // A Job that was given up is not joined.
-            let Some(listener) = live.listen(updates) else {
-                continue;
-            };
-            if live.is_submitted() {
-                // It won't be announced again.
-                fell_back(&live, supervisor);
-            }
-            let outputs = self.wait(&live, listener, &news, supervisor);
-            let outputs = outputs.map_err(JobError::joined)?;
-            // The Job may be another project's.
-            copy_media(&outputs.values, &live.blobs, &home.blobs).map_err(|error| {
-                ExecError::failed(format!("cannot take the Job's result: {error}"))
-            })?;
-            return Ok(outputs);
         }
 
         let provider = self.provider(&order.endpoint.provider).ok_or_else(|| {
@@ -169,6 +171,16 @@ impl JobLayer {
             ))
         })?;
         let inputs = inputs(&home.blobs, order.request.inputs())?;
+        let slot = loop {
+            match self.turn(&order, supervisor)? {
+                Turn::Slot(slot) => break slot,
+                Turn::Made(live) => {
+                    if let Some(joined) = self.join(&live, order.asks, home, supervisor) {
+                        return joined;
+                    }
+                }
+            }
+        };
         let endpoint = order.endpoint.id.clone();
         let live = Arc::new(LiveJob::new(
             home.project.as_ref().map(|project| project.id),
@@ -230,11 +242,76 @@ impl JobLayer {
             entry,
             desk: self.desk.clone(),
             workspace,
+            slot,
+            slots: self.slots.clone(),
             answer_patience: self.answer_patience,
         };
         self.runtime()
             .spawn(submission.carry_out(self.live.clone()));
         self.wait(&live, listener, &news, supervisor)
+    }
+
+    /// The outputs of `live`, once it has made them, for `home`. `None` if it
+    /// can't be joined: it was given up, or `asks` don't take where it went.
+    fn join(
+        &self,
+        live: &LiveJob,
+        asks: Option<&Asks>,
+        home: &JobHome,
+        supervisor: &dyn Supervisor,
+    ) -> Option<Result<NodeOutputs, JobError>> {
+        if !takes(asks, live) {
+            return None;
+        }
+        let (updates, news) = mpsc::channel();
+        let listener = live.listen(updates)?;
+        if live.is_submitted() {
+            // It won't be announced again.
+            fell_back(live, supervisor);
+        }
+        let outputs = self.wait(live, listener, &news, supervisor);
+        Some(outputs.map_err(JobError::joined).and_then(|outputs| {
+            // The Job may be another project's.
+            copy_media(&outputs.values, &live.blobs, &home.blobs).map_err(|error| {
+                ExecError::failed(format!("cannot take the Job's result: {error}"))
+            })?;
+            Ok(outputs)
+        }))
+    }
+
+    /// Waits for a slot of the Provider that `order` goes to, telling
+    /// `supervisor` if there is none at once, or until it is cancelled.
+    /// Nothing knows of the Job yet. If another one turns up that makes the
+    /// same and can be joined, such as one that is resumed as its project
+    /// opens, there is nothing to wait for.
+    fn turn(&self, order: &JobOrder<'_>, supervisor: &dyn Supervisor) -> Result<Turn, ExecError> {
+        let waits = || supervisor.progress(0.0, Some(JobPhase::WaitingForSlot));
+        let made = || {
+            let live = self.making(&order.node.key);
+            live.filter(|live| !live.is_cancelled() && takes(order.asks, live))
+        };
+        let not_needed = async {
+            loop {
+                if supervisor.is_cancelled() {
+                    return Err(ExecError::Cancelled);
+                }
+                if let Some(live) = made() {
+                    return Ok(Turn::Made(live));
+                }
+                tokio::time::sleep(CANCEL_CHECK).await;
+            }
+        };
+        self.runtime().block_on(async {
+            tokio::select! {
+                biased;
+                other = not_needed => other,
+                // One may have turned up since the last look.
+                slot = self.slots.take(&order.endpoint.provider, waits) => Ok(match made() {
+                    Some(live) => Turn::Made(live),
+                    None => Turn::Slot(slot),
+                }),
+            }
+        })
     }
 
     /// Waits as `listener` for the outputs of `live`, passing the rest of the
@@ -353,6 +430,8 @@ impl JobLayer {
                 desk: self.desk.clone(),
                 workspace: None,
                 trouble: job.record.error,
+                // The Provider runs it, however many others it does.
+                slot: self.slots.hold(&job.provider),
             };
             self.runtime().spawn(watch.see_through(self.live.clone()));
         }
@@ -402,7 +481,7 @@ impl Drop for JobLayer {
 impl Submission {
     /// Submits the Job, whose ledger entry is written, and sees what comes of
     /// it through. The handle is stored before any Run hears of the Job.
-    async fn carry_out(self, jobs: Arc<LiveJobs>) {
+    async fn carry_out(mut self, jobs: Arc<LiveJobs>) {
         let handle = match self.submit().await {
             Ok(handle) => handle,
             Err(error) => {
@@ -417,6 +496,8 @@ impl Submission {
                     _ => refused.into(),
                 };
                 self.write(JobChange::Ended(end)).await;
+                // Before its Node may wait for a slot of another Provider.
+                self.slot.give_back();
                 return jobs.end(&self.live, Err(error));
             }
         };
@@ -437,19 +518,23 @@ impl Submission {
             desk: self.desk,
             workspace: Some(self.workspace),
             trouble: None,
+            slot: self.slot,
         };
         watch.see_through(jobs).await;
     }
 
     /// Submits the Job, and again for as long as the Provider certainly has
-    /// no Job and may take it the next time.
-    async fn submit(&self) -> Result<JobHandle, ProviderError> {
+    /// no Job and may take it the next time. While it waits for that, the
+    /// ledger says that it isn't being sent.
+    async fn submit(&mut self) -> Result<JobHandle, ProviderError> {
+        let closed = || {
+            let reason = "the project was closed before the Job was sent";
+            ProviderError::Failed(JobFailure::other(reason))
+        };
         let mut waits = RETRY_WAITS.into_iter();
         loop {
             if self.live.is_left() {
-                return Err(ProviderError::Failed(JobFailure::other(
-                    "the project was closed before the Job was sent",
-                )));
+                return Err(closed());
             }
             if self.live.is_cancelled() {
                 // There is no Job, and now nobody wants one.
@@ -457,15 +542,44 @@ impl Submission {
             }
             let error = match self.attempt().await {
                 Ok(handle) => return Ok(handle),
+                // The adapter only knows that it was to stop.
+                Err(ProviderError::Cancelled)
+                    if self.live.is_left() && !self.live.is_cancelled() =>
+                {
+                    return Err(closed());
+                }
                 Err(error) => error,
             };
-            let Some(wait) = waits.next().filter(|_| is_safe_to_retry(&error)) else {
+            let asked = self.live.take_asked_to_wait();
+            let turned_away = error.kind() == Some(FailureKind::Overloaded);
+            if turned_away {
+                self.slot.turned_away(asked);
+            }
+            let Some((failure, wait)) = safe_to_retry(&error).zip(waits.next()) else {
                 return Err(error);
             };
+            self.write(JobChange::Waiting(Some(failure.clone()))).await;
+            let (live, slots) = (self.live.clone(), self.slots.clone());
+            let provider = self.endpoint.provider.clone();
+            let again = async {
+                tokio::time::sleep(wait).await;
+                if turned_away {
+                    // The Provider runs fewer now, which this one makes way
+                    // for as any other.
+                    self.slot.give_back();
+                    let waits = || self.live.phase(JobPhase::WaitingForSlot);
+                    self.slot = slots.take_again(&provider, waits).await;
+                }
+            };
             tokio::select! {
-                () = self.live.left() => {}
-                () = self.live.cancelled() => {}
-                () = tokio::time::sleep(wait) => {}
+                () = live.left() => {}
+                () = live.cancelled() => {}
+                () = again => {}
+            }
+            // From here on the ledger must not say that there is no Job.
+            if !self.write(JobChange::Waiting(None)).await {
+                let reason = "cannot record that the Job is sent again, so it was not";
+                return Err(ProviderError::Failed(JobFailure::other(reason)));
             }
         }
     }
@@ -521,6 +635,25 @@ impl Submission {
     }
 }
 
+/// Why a submission failed with `error`, if it made no Job for certain and may
+/// work a moment later: the Provider was out of reach or said "not now".
+fn safe_to_retry(error: &ProviderError) -> Option<&JobFailure> {
+    match error {
+        ProviderError::Failed(
+            failure @ JobFailure {
+                kind: Some(FailureKind::Unavailable | FailureKind::Overloaded),
+                ..
+            },
+        ) => Some(failure),
+        _ => None,
+    }
+}
+
+/// Whether a Node of a Run that asked for `asks` takes what `live` makes.
+fn takes(asks: Option<&Asks>, live: &LiveJob) -> bool {
+    asks.is_none_or(|asks| asks.take(&live.order.fallbacks))
+}
+
 /// Tells `supervisor` that `live`, which its Provider has taken, went to
 /// another Endpoint than the one compiled, if it did.
 fn fell_back(live: &LiveJob, supervisor: &dyn Supervisor) {
@@ -549,18 +682,6 @@ fn unrecorded(error: Error) -> JobError {
             ExecError::failed(reason).into()
         }
     }
-}
-
-/// Whether a submission that failed with `error` made no Job for certain, and
-/// may work a moment later: the Provider was out of reach or said "not now".
-fn is_safe_to_retry(error: &ProviderError) -> bool {
-    matches!(
-        error,
-        ProviderError::Failed(JobFailure {
-            kind: Some(FailureKind::Unavailable | FailureKind::Overloaded),
-            ..
-        })
-    )
 }
 
 /// How a Job that could not be submitted ended, and what its Run hears.
@@ -700,6 +821,11 @@ mod tests {
         }
     }
 
+    fn slots(services: &Services) -> Arc<JobSlots> {
+        let file = services.job_limits_file.clone();
+        Arc::new(JobSlots::new(file, services.providers.providers()))
+    }
+
     /// A Job layer over `slow`, with its files in `dir`.
     fn layer(slow: &Arc<Slow>, dir: &std::path::Path) -> (JobLayer, JobHome) {
         let services = Services {
@@ -711,7 +837,10 @@ mod tests {
             project: None,
         };
         let weights = WeightNews::to_nobody(&services);
-        (JobLayer::new(&services, weights).unwrap(), home)
+        (
+            JobLayer::new(&services, slots(&services), weights).unwrap(),
+            home,
+        )
     }
 
     /// A Node that `slow` makes.
@@ -821,6 +950,37 @@ mod tests {
         assert_eq!(result, Err(ExecError::failed("not agreed to").into()));
         assert_eq!(asked.available_permits(), 1);
         assert_eq!(slow.sent.available_permits(), 1, "no other Job was sent");
+    }
+
+    /// A Run may have waited for hours, so what it was let do is looked at
+    /// only when it is its Job's turn.
+    #[test]
+    fn a_job_that_waited_for_a_slot_is_held_against_what_was_agreed_to_afterwards() {
+        let (slow, dir) = (Slow::new(), tempfile::tempdir().unwrap());
+        let (layer, home) = layer(&slow, dir.path());
+        let node = film(&slow);
+        let slot = layer.slots.hold(&slow.id());
+        layer.slots.choose(&slow.id(), Some(1)).unwrap();
+        let asked = Semaphore::new(0);
+        let refuse = |_: &DagNode| {
+            asked.add_permits(1);
+            Err(ExecError::failed("not agreed to").into())
+        };
+
+        let result = std::thread::scope(|scope| {
+            let flag = AtomicBool::new(false);
+            let (layer, home, node) = (&layer, &home, &node);
+            let run = scope.spawn(move || layer.run(order(node), home, refuse, &flag));
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(asked.available_permits(), 0, "it isn't its turn");
+            drop(slot);
+            run.join().unwrap()
+        });
+
+        assert_eq!(result, Err(ExecError::failed("not agreed to").into()));
+        assert_eq!(asked.available_permits(), 1);
+        assert_eq!(slow.sent.available_permits(), 0);
+        assert!(layer.making(&node.key).is_none());
     }
 
     fn image(blob: BlobHash) -> MediaRef {

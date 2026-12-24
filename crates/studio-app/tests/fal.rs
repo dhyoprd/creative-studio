@@ -11,17 +11,17 @@ use std::path::Path;
 
 use common::TestRoot;
 use common::fal::{ENDPOINT, PROMPT, SIDE, fal, fal_with, still};
+use common::film::Film;
 use common::headless::Headless;
 use common::jobs::{Workspace, outputs, submit_and_finish};
 use common::secrecy::{KEY, leaks, set};
 use common::studio::{InProcess, Studio};
 use serde_json::json;
-use studio_core::api::{Command, Event, Reply, Request, RunOutcome};
+use studio_core::api::{Command, Reply, Request, RunOutcome};
 use studio_core::{
-    BlobHash, CancelOutcome, CompileError, EditRate, EndpointDescriptor, EndpointId, Error,
-    FailureKind, Format, JobHandle, JobId, JobPhase, JobRecord, JobState, JobStatus, MediaKind,
-    NodeId, NodeTypeId, ParamValue, PortRef, ProjectId, Provider, ProviderError, ProviderId,
-    RejectionReason, RunNeed, ShotId, Usd,
+    BlobHash, CancelOutcome, CompileError, EndpointDescriptor, Error, FailureKind, JobHandle,
+    JobId, JobPhase, JobState, JobStatus, MediaKind, ParamValue, Provider, ProviderError,
+    ProviderId, RejectionReason, RunNeed, Usd,
 };
 use studio_ml::loopback::Reply as Answer;
 use studio_ml::loopback::{Asked, Body, Exchange, Fault, Loopback, Received, Recording, Source};
@@ -60,136 +60,15 @@ fn submissions(vendor: &Loopback) -> usize {
 }
 
 /// A project whose one Shot has a prompt feeding a Text-to-image Output Node
-/// pinned to fal, driven through the API.
-struct Film<'a> {
-    studio: &'a mut dyn Studio,
-    project: ProjectId,
-    shot: ShotId,
-}
-
-impl<'a> Film<'a> {
-    fn new(studio: &'a mut dyn Studio, bundles: &Path) -> Film<'a> {
-        let created = studio.request(Request::new(Command::CreateProject {
-            path: bundles.to_owned(),
-            name: "Lighthouse".to_owned(),
-            script: String::new(),
-            edit_rate: EditRate::new(24, 1).unwrap(),
-            primary_format: Format::new(SIDE, SIDE).unwrap(),
-        }));
-        let Ok(Reply::Opened { project, .. }) = created else {
-            panic!("expected Opened, got {created:?}");
-        };
-        studio.watch(project);
-        let mut film = Film {
-            studio,
-            project,
-            shot: ShotId(0),
-        };
-        let created = film.send(Command::CreateShot {
-            project,
-            name: "Lighthouse".to_owned(),
-            scene: None,
-            index: None,
-        });
-        let Reply::ShotCreated { shot, .. } = created else {
-            panic!("expected ShotCreated, got {created:?}");
-        };
-        film.shot = shot;
-        let text = ParamValue::Text(PROMPT.to_owned());
-        let prompt = film.add("prompt", BTreeMap::from([("text".to_owned(), text)]));
-        let node = film.add("text_to_image", BTreeMap::new());
-        for command in [
-            Command::Connect {
-                project,
-                shot,
-                from: PortRef::new(prompt, "text"),
-                to: PortRef::new(node, "prompt"),
-            },
-            Command::PinEndpoint {
-                project,
-                shot,
-                node,
-                endpoint: Some(EndpointId(ENDPOINT.to_owned())),
-            },
-            Command::SetOutputNode {
-                project,
-                shot,
-                node,
-                output: true,
-            },
-        ] {
-            film.send(command);
-        }
-        film
-    }
-
-    fn send(&mut self, command: Command) -> Reply {
-        self.studio.request(Request::new(command)).unwrap()
-    }
-
-    fn add(&mut self, node_type: &str, params: BTreeMap<String, ParamValue>) -> NodeId {
-        let added = self.send(Command::AddNode {
-            project: self.project,
-            shot: self.shot,
-            node_type: NodeTypeId::new(node_type),
-            params,
-        });
-        match added {
-            Reply::NodeAdded { node, .. } => node,
-            other => panic!("expected NodeAdded, got {other:?}"),
-        }
-    }
-
-    /// Runs the Shot, and returns how that ended.
-    fn run(&mut self) -> RunOutcome {
-        self.send(Command::Run {
-            project: self.project,
-            shot: self.shot,
-            targets: None,
-            acceptance: None,
-        });
-        loop {
-            if let Event::RunFinished { outcome, .. } = self.studio.next_event() {
-                return outcome;
-            }
-        }
-    }
-
-    /// Runs the Shot, which must fail, and returns every word about it.
-    fn run_in_vain(&mut self) -> String {
-        match self.run() {
-            outcome @ RunOutcome::Failed { .. } => format!("{outcome:?}"),
-            other => panic!("expected a failure, got {other:?}"),
-        }
-    }
-
-    fn jobs(&mut self) -> Vec<JobRecord> {
-        let project = self.project;
-        match self.send(Command::ListJobs { project }) {
-            Reply::Jobs { jobs, .. } => jobs,
-            other => panic!("expected Jobs, got {other:?}"),
-        }
-    }
-
-    /// The kind and content of every Asset.
-    fn media(&mut self) -> Vec<(MediaKind, BlobHash)> {
-        let project = self.project;
-        match self.send(Command::Snapshot { project }) {
-            Reply::Snapshot { snapshot } => {
-                let assets = snapshot.project.assets.iter();
-                assets.map(|asset| (asset.kind(), asset.blob)).collect()
-            }
-            other => panic!("expected Snapshot, got {other:?}"),
-        }
-    }
-
-    fn takes(&mut self) -> usize {
-        let (project, shot) = (self.project, self.shot);
-        match self.send(Command::ListTakes { project, shot }) {
-            Reply::Takes { takes, .. } => takes.len(),
-            other => panic!("expected Takes, got {other:?}"),
-        }
-    }
+/// pinned to fal.
+fn a_still<'a>(studio: &'a mut dyn Studio, bundles: &Path) -> Film<'a> {
+    let mut film = Film::new(studio, bundles, 24, (SIDE, SIDE));
+    let prompt = film.add("prompt", [("text", ParamValue::Text(PROMPT.to_owned()))]);
+    let node = film.add("text_to_image", []);
+    film.connect((prompt, "text"), (node, "prompt"));
+    film.pin(node, ENDPOINT);
+    film.set_output(node);
+    film
 }
 
 type Check = fn(&mut dyn Studio, &Path, &Loopback);
@@ -214,7 +93,7 @@ fn a_still_becomes_a_take_and_is_paid_for_once(
     vendor: &Loopback,
 ) {
     studio.request(Request::new(set("fal", KEY))).unwrap();
-    let mut film = Film::new(studio, bundles);
+    let mut film = a_still(studio, bundles);
 
     assert_eq!(film.run(), RunOutcome::Succeeded);
 
@@ -257,14 +136,9 @@ fn a_still_becomes_a_take_and_is_paid_for_once_over_json_rpc() {
 }
 
 fn without_a_key_nothing_is_sent(studio: &mut dyn Studio, bundles: &Path, vendor: &Loopback) {
-    let mut film = Film::new(studio, bundles);
+    let mut film = a_still(studio, bundles);
 
-    let refused = film.studio.request(Request::new(Command::Run {
-        project: film.project,
-        shot: film.shot,
-        targets: None,
-        acceptance: None,
-    }));
+    let refused = film.start(None);
 
     let Err(Error::GraphInvalid { errors, .. }) = refused else {
         panic!("expected to hear of the key, got {refused:?}");
@@ -306,7 +180,7 @@ fn a_dropped_answer_to_a_submission_never_causes_a_second() {
         vendor.script(SUBMISSION, [fault.clone()]);
         in_process(vendor, |studio, bundles, vendor| {
             studio.request(Request::new(set("fal", KEY))).unwrap();
-            let mut film = Film::new(studio, bundles);
+            let mut film = a_still(studio, bundles);
 
             film.run_in_vain();
 
@@ -314,12 +188,7 @@ fn a_dropped_answer_to_a_submission_never_causes_a_second() {
                 panic!("expected one Job");
             };
             assert_eq!(job.state, JobState::Unknown);
-            let again = film.studio.request(Request::new(Command::Run {
-                project: film.project,
-                shot: film.shot,
-                targets: None,
-                acceptance: None,
-            }));
+            let again = film.start(None);
             let Err(Error::AcceptanceRequired { needs, .. }) = again else {
                 panic!("expected to be asked, got {again:?}");
             };
@@ -335,14 +204,14 @@ fn a_dropped_answer_to_a_submission_never_causes_a_second() {
 #[test]
 fn a_submission_fal_did_not_take_is_sent_again() {
     let vendor = made();
-    vendor.script(SUBMISSION, vec![Fault::status(429, []); 4]);
+    vendor.script(SUBMISSION, vec![Fault::status(429, []); 3]);
     in_process(vendor, |studio, bundles, vendor| {
         studio.request(Request::new(set("fal", KEY))).unwrap();
-        let mut film = Film::new(studio, bundles);
+        let mut film = a_still(studio, bundles);
 
         assert_eq!(film.run(), RunOutcome::Succeeded);
 
-        assert_eq!(submissions(vendor), 5);
+        assert_eq!(submissions(vendor), 4);
         assert_eq!(film.jobs().len(), 1);
     });
 }
@@ -358,7 +227,7 @@ fn an_output_that_is_no_picture_fails_the_job() {
     let vendor = Loopback::replay([recording]);
     in_process(vendor, |studio, bundles, _| {
         studio.request(Request::new(set("fal", KEY))).unwrap();
-        let mut film = Film::new(studio, bundles);
+        let mut film = a_still(studio, bundles);
 
         let why = film.run_in_vain();
 

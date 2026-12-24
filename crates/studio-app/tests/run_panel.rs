@@ -144,7 +144,7 @@ fn a_run_that_needs_acceptance_says_why_and_can_be_started_again() {
     ui.wait_until("the Run to succeed", |ui| ui.has("Run succeeded"));
 }
 
-/// Until the UI can set the budget, it says what stands in the way.
+/// It says what stands in the way, and where that is changed.
 #[test]
 fn a_run_over_the_budget_says_why_and_can_be_started_again() {
     let mut ui = UiHarness::open();
@@ -165,7 +165,7 @@ fn a_run_over_the_budget_says_why_and_can_be_started_again() {
     ui.wait_until("the reason", |ui| ui.mentions("budget of $0.00"));
 
     assert!(ui.mentions("was not started and nothing was spent"));
-    assert!(ui.mentions("Only a higher budget allows it"));
+    assert!(ui.mentions("Only a higher budget allows it: set it in File > Project Settings…"));
     assert!(takes(&ui).0.is_empty());
     set_budget(&ui, Usd::from_cents(1));
     ui.harness.run_ok();
@@ -183,7 +183,7 @@ fn slow_root(latency: Duration, steps: u32) -> TestRoot {
 
 #[test]
 fn a_node_shows_its_progress_while_the_run_is_under_way() {
-    let mut ui = UiHarness::restored_in(slow_root(Duration::from_millis(300), 3), None);
+    let mut ui = UiHarness::restored_in(slow_root(Duration::from_secs(3), 59), None);
     open_shot(&mut ui, |_| {});
 
     ui.click("Run");

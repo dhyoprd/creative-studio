@@ -9,7 +9,7 @@ mod common;
 use std::path::Path;
 
 use common::TestRoot;
-use common::fal::ENDPOINT as FAL_STILLS;
+use common::fal::{ANIMATION_ENDPOINT as FAL_ANIMATIONS, ENDPOINT as FAL_STILLS};
 use common::headless::Headless;
 use common::secrecy::{KEY, set};
 use common::shot::{Shot, submitted, yielded};
@@ -250,7 +250,9 @@ fn a_preset_changes_the_choice_and_leaves_the_takes_and_undo_restores_it() {
     assert_eq!(chosen(&shot), metered);
     let (dag, reuse) = compile(&shot);
     assert_eq!(reuse.cached, [shot.prompt], "another Endpoint's result");
-    assert!(dag.nodes.iter().all(|node| node.rejected.is_empty()));
+    let mut rejected = dag.nodes.iter().flat_map(|node| &node.rejected);
+    let no_key = |reason: &RejectionReason| matches!(reason, RejectionReason::KeyMissing { .. });
+    assert!(rejected.all(|r| no_key(&r.reason)), "but fal's {dag:#?}");
     assert_eq!(shot.takes(), before, "the Take stays, and stays selected");
     assert_eq!(before.1, Some(take));
 
@@ -326,19 +328,22 @@ fn stills_and_animations_are_routed_by_the_policy_too() {
     let cap: Usd = "0.10".parse().unwrap();
     let over = |id, estimate: &str| {
         let estimate = Estimate::exactly(estimate.parse().unwrap());
-        vec![rejection(id, RejectionReason::OverJobCap { estimate, cap })]
+        rejection(id, RejectionReason::OverJobCap { estimate, cap })
     };
     let capped = routed(RoutingPolicy {
         per_job_cap: Some(cap),
         ..quality.clone()
     });
-    // 192 by 341 pixels at $2.00 a million, and 1080 by 1920 for a second at
-    // $1.50 a million.
+    // 192 by 341 pixels at $2.00 a million, 1080 by 1920 for a second at $1.50
+    // a million, and on fal four seconds at $0.05, the least there is.
     assert_eq!(
         capped,
         [
-            (plain[0].to_owned(), over(metered[0], "0.130944")),
-            (plain[1].to_owned(), over(metered[1], "3.1104")),
+            (plain[0].to_owned(), vec![over(metered[0], "0.130944")]),
+            (
+                plain[1].to_owned(),
+                vec![over(FAL_ANIMATIONS, "0.20"), over(metered[1], "3.1104"),]
+            ),
         ]
     );
 

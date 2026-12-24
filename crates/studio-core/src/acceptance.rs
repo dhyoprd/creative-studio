@@ -49,7 +49,13 @@ pub enum RunNeed {
     /// media for the first time: images, video or audio that they imported,
     /// or that was made from such. Agreeing is remembered for this user, in
     /// every project.
-    MediaConsent { endpoint: EndpointId },
+    MediaConsent {
+        endpoint: EndpointId,
+        /// What becomes of the media there, for the user to know: the
+        /// Endpoint's `media_terms`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terms: Option<String>,
+    },
     /// The weights in `manifest`, `size` bytes in all, aren't on this machine
     /// and would be downloaded: which files, from where, under which licence
     /// and with which rights to what the Model makes. Agreeing is remembered
@@ -95,8 +101,10 @@ pub(crate) fn in_words(new_cost: Estimate, needs: &[RunNeed]) -> String {
         RunNeed::OpenCost { node } => {
             format!("what Node {node} will cost can't be known beforehand")
         }
-        RunNeed::MediaConsent { endpoint } => {
-            format!("it would send your media to {endpoint} for the first time")
+        RunNeed::MediaConsent { endpoint, terms } => {
+            let terms = terms.as_ref().map(|terms| format!(" ({terms})"));
+            let terms = terms.unwrap_or_default();
+            format!("it would send your media to {endpoint} for the first time{terms}")
         }
         RunNeed::Download { manifest, size } => format!(
             "it would download {}, the weights of {}",
@@ -195,7 +203,7 @@ impl Terms {
         let new_consents = needs
             .into_iter()
             .filter_map(|need| match need {
-                RunNeed::MediaConsent { endpoint } => Some(endpoint),
+                RunNeed::MediaConsent { endpoint, .. } => Some(endpoint),
                 _ => None,
             })
             .collect();
@@ -250,8 +258,10 @@ impl Terms {
                 && !endpoint.local
                 && !self.consented.contains(&endpoint.id)
             {
-                let endpoint = endpoint.id.clone();
-                need(RunNeed::MediaConsent { endpoint });
+                need(RunNeed::MediaConsent {
+                    endpoint: endpoint.id.clone(),
+                    terms: endpoint.media_terms.clone(),
+                });
             }
         }
         for node in nodes {
@@ -460,6 +470,7 @@ mod tests {
     fn consent(endpoint: &str) -> RunNeed {
         RunNeed::MediaConsent {
             endpoint: EndpointId(endpoint.to_owned()),
+            terms: None,
         }
     }
 
@@ -747,6 +758,32 @@ mod tests {
         );
         assert_eq!(needs(&nodes, &[], agreeing_to(&both[..1])), both);
         assert_eq!(needs(&nodes, &[], agreeing_to(&both)), []);
+    }
+
+    /// Agreeing to a consent that didn't say so isn't agreeing to it.
+    #[test]
+    fn a_consent_says_what_becomes_of_the_media() {
+        let mut node = with_media(1, KLING);
+        let terms = "it is kept for a day".to_owned();
+        node.endpoint.as_mut().unwrap().media_terms = Some(terms.clone());
+        let nodes = [node];
+        let need = RunNeed::MediaConsent {
+            endpoint: EndpointId(KLING.to_owned()),
+            terms: Some(terms),
+        };
+
+        let asked = needs(&nodes, &[], RunAcceptance::default());
+
+        assert_eq!(asked, std::slice::from_ref(&need));
+        assert_eq!(
+            in_words(exactly(1), std::slice::from_ref(&need)),
+            format!(
+                "it would send your media to {KLING} for the first time (it is kept for a day)"
+            )
+        );
+        let agreed = |need| needs(&nodes, &[], agreeing_to(&[need]));
+        assert_eq!(agreed(consent(KLING)), asked);
+        assert_eq!(agreed(need), []);
     }
 
     #[test]

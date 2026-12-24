@@ -1384,6 +1384,43 @@
       ],
       "type": "object"
     },
+    "EndpointChoice": {
+      "description": "An Endpoint that offers the Capability a Node asks for, as something to\npin that Node to, given all it asks for now.",
+      "properties": {
+        "against": {
+          "description": "The rules of the Routing Policy that rule it out for a Node that isn't\npinned to it, and that a pin would win over.",
+          "items": {
+            "$ref": "#/$defs/RejectionReason"
+          },
+          "type": "array"
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Estimate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the Node's Job would cost there. `None` if what the Node asks for\ngoes past its limits."
+        },
+        "endpoint": {
+          "$ref": "#/$defs/EndpointDescriptor"
+        },
+        "ruled_out": {
+          "description": "Every reason why it can't take the Node's Job, pin or no pin. A pin to\nit works if there is none.",
+          "items": {
+            "$ref": "#/$defs/RejectionReason"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "endpoint"
+      ],
+      "type": "object"
+    },
     "EndpointDescriptor": {
       "description": "One Model as served by one Provider: the thing a Job is routed to.\n\nIt is plain data. Write one as what it says beyond\n[`EndpointDescriptor::new`], or read it from its serde form; a field\nadded later then changes neither.",
       "properties": {
@@ -1416,6 +1453,13 @@
         "local": {
           "description": "Whether the Endpoint runs on this machine.",
           "type": "boolean"
+        },
+        "media_terms": {
+          "description": "For one that isn't on this machine, what becomes of media it is sent:\nhow long its Provider keeps it, and who else can open it. The user is\ntold before they agree to send any. `None` if nobody has checked.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "model": {
           "$ref": "#/$defs/ModelId"
@@ -1539,7 +1583,7 @@
       "description": "A notification about the engine itself rather than any project: to\nconnections that sent `subscribe_engine`, and in process to\n[`Engine::subscribe_engine`](crate::Engine::subscribe_engine). Each event\nholds the whole new state of its subject, so a client that missed one only\nasks for the list again.",
       "oneOf": [
         {
-          "description": "A Provider's key was set, cleared or checked.",
+          "description": "A Provider's key was set, cleared or checked, or its Job limit changed.",
           "properties": {
             "event": {
               "const": "provider_updated",
@@ -2553,7 +2597,7 @@
           "type": "object"
         },
         {
-          "description": "Reading or writing the bundle failed.",
+          "description": "Reading or writing the bundle, or a file of the user's settings, failed.",
           "properties": {
             "error": {
               "const": "storage",
@@ -3412,6 +3456,25 @@
       "description": "A Job's id, as the Provider that runs it assigned it.",
       "type": "string"
     },
+    "JobLimit": {
+      "description": "How many of a Provider's Jobs run at once.",
+      "properties": {
+        "chosen": {
+          "description": "Whether the user chose it. Otherwise it is what the Provider allows its\nsmallest account.",
+          "type": "boolean"
+        },
+        "max": {
+          "description": "The most at once. The engine goes below it for a while after the\nProvider said that it has too much to do.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max"
+      ],
+      "type": "object"
+    },
     "JobPhase": {
       "description": "What a Job is doing. Not every Job goes through every phase, and only\n[`JobPhase::Saving`] has a fixed place: it is the last.",
       "oneOf": [
@@ -3422,7 +3485,7 @@
         },
         {
           "const": "waiting_for_device",
-          "description": "Waiting for this machine's GPU.",
+          "description": "Waiting for its turn on the GPU or the CPU of this machine.",
           "type": "string"
         },
         {
@@ -3498,7 +3561,7 @@
               "type": "null"
             }
           ],
-          "description": "Why it ended without a result or, for a `submitted` Job, why its\nProvider can't be asked about it, or to cancel it, for now: it waits,\nand carries on once it can."
+          "description": "Why it ended without a result or, for a `submitted` Job, why its\nProvider can't be asked about it, or to cancel it, for now: it waits,\nand carries on once it can. For a `submitting` one it is why the\nProvider didn't take it, until it is sent again."
         },
         "est_cost": {
           "$ref": "#/$defs/Estimate",
@@ -4116,6 +4179,29 @@
       "required": [
         "endpoint",
         "why"
+      ],
+      "type": "object"
+    },
+    "ModelChoice": {
+      "description": "A Model that offers the Capability a Node asks for, as something to pin\nthat Node to, given all it asks for now.",
+      "properties": {
+        "endpoint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EndpointId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Endpoint a pin to the Model would choose now. `None` if none of\nthe Model's can take the Node's Job."
+        },
+        "model": {
+          "$ref": "#/$defs/ModelId"
+        }
+      },
+      "required": [
+        "model"
       ],
       "type": "object"
     },
@@ -5082,8 +5168,19 @@
       "writeOnly": true
     },
     "ProviderStatus": {
-      "description": "A Provider as clients see it: which one, and whether its key is set.",
+      "description": "A Provider as clients see it: which one, whether its key is set, and how\nmany Jobs it is given at once.",
       "properties": {
+        "job_limit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobLimit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How many of its Jobs run at once. Without it there is no limit."
+        },
         "key": {
           "$ref": "#/$defs/KeyStatus"
         },
@@ -5732,6 +5829,35 @@
           "type": "object"
         },
         {
+          "description": "What a Node may be pinned to.",
+          "properties": {
+            "endpoints": {
+              "description": "The Endpoints that offer its Capability, by id: what its Job costs\non each, and what stands against that.",
+              "items": {
+                "$ref": "#/$defs/EndpointChoice"
+              },
+              "type": "array"
+            },
+            "models": {
+              "description": "Their Models, by id, each with the Endpoint a pin to it means now.",
+              "items": {
+                "$ref": "#/$defs/ModelChoice"
+              },
+              "type": "array"
+            },
+            "reply": {
+              "const": "node_endpoints",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "endpoints",
+            "models"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A Shot's Takes, oldest first.",
           "properties": {
             "reply": {
@@ -6062,7 +6188,7 @@
           "type": "object"
         },
         {
-          "description": "A Provider's key was set, cleared or checked. This is how it stands\nnow.",
+          "description": "A Provider's key was set, cleared or checked, or its Job limit changed.\nThis is how it stands now.",
           "properties": {
             "reply": {
               "const": "provider_updated",
@@ -7503,6 +7629,39 @@
           "type": "object"
         },
         {
+          "description": "What a Node may be pinned to: each Endpoint that offers the Capability\nit asks for, and each of their Models, given all else it asks for now.\nIts own pin changes nothing of that, and neither it nor its Shot need\ncompile. A Node that asks for no Capability has none.\n\n`list_endpoints` is about a Capability, not a Node: it leaves out the\nNode's length, resolution and inputs, and gives the first reason alone,\nbe it one that a pin wins over. This gives every reason, and says which\nthose are. It agrees with what `compile` makes of each pin.",
+          "properties": {
+            "method": {
+              "const": "list_node_endpoints",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "node": {
+                  "$ref": "#/$defs/NodeId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "node"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Compiles the Shot's Node Graph as of now and Runs it. Its events\nfollow, from `run_started` to `run_finished`; a Run that completes\nthe Output Nodes yields a Take, which becomes the selected Take.\n\nA Run that would spend above the project's confirm threshold, send the\nuser's media to an Endpoint for the first time, download a Model's\nweights or repeat a Job whose fate is unknown is refused with\n`acceptance_required`, which lists all it needs, and submits nothing.\nWhat is cached or already being made needs nothing.\n\nOne that would pass the project's budget is refused before that, with\n`over_budget`, and no `acceptance` covers it. A Job that would, once\nthe Run is under way, isn't submitted, and its Node fails.",
           "properties": {
             "method": {
@@ -7981,7 +8140,7 @@
           "type": "object"
         },
         {
-          "description": "Lists every Provider, whether its Provider Key is set and from where,\nand what the last check of it found. No reply ever holds a key.",
+          "description": "Lists every Provider, whether its Provider Key is set and from where,\nwhat the last check of it found, and how many Jobs it runs at once. No\nreply ever holds a key.",
           "properties": {
             "method": {
               "const": "list_providers",
@@ -8058,6 +8217,39 @@
             },
             "params": {
               "properties": {
+                "provider": {
+                  "$ref": "#/$defs/ProviderId"
+                }
+              },
+              "required": [
+                "provider"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Lets `provider` run `max` Jobs of this user at once, from 1 to 64, or\nwithout it as many as the Provider allows its smallest account. It\ntakes effect at once, but stops no Job. The others wait in the phase\n`waiting_for_slot`. It is remembered for this user, in every project;\nanother engine of theirs that is running hears of it at its next start.",
+          "properties": {
+            "method": {
+              "const": "set_provider_job_limit",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "max": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
                 "provider": {
                   "$ref": "#/$defs/ProviderId"
                 }
@@ -8483,6 +8675,13 @@
             "need": {
               "const": "media_consent",
               "type": "string"
+            },
+            "terms": {
+              "description": "What becomes of the media there, for the user to know: the\nEndpoint's `media_terms`.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [

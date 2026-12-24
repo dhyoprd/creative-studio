@@ -27,7 +27,7 @@ use crate::preview::FrameStreamId;
 use crate::pricing::Estimate;
 use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId, ProviderId};
 use crate::reuse::Reuse;
-use crate::routing::{Rejection, RoutingPolicy};
+use crate::routing::{EndpointChoice, ModelChoice, Rejection, RoutingPolicy};
 use crate::run::RunId;
 use crate::secrets::{ProviderKey, ProviderStatus};
 use crate::storyboard::{SceneId, ShotId};
@@ -375,6 +375,20 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
     },
+    /// What a Node may be pinned to: each Endpoint that offers the Capability
+    /// it asks for, and each of their Models, given all else it asks for now.
+    /// Its own pin changes nothing of that, and neither it nor its Shot need
+    /// compile. A Node that asks for no Capability has none.
+    ///
+    /// `list_endpoints` is about a Capability, not a Node: it leaves out the
+    /// Node's length, resolution and inputs, and gives the first reason alone,
+    /// be it one that a pin wins over. This gives every reason, and says which
+    /// those are. It agrees with what `compile` makes of each pin.
+    ListNodeEndpoints {
+        project: ProjectId,
+        shot: ShotId,
+        node: NodeId,
+    },
 
     // Work commands: they start async work and return its id.
     /// Compiles the Shot's Node Graph as of now and Runs it. Its events
@@ -522,7 +536,8 @@ pub enum Command {
     // Provider Key commands: keys are per user, so these target no project
     // and bump no revision. Each change is a `provider_updated` engine event.
     /// Lists every Provider, whether its Provider Key is set and from where,
-    /// and what the last check of it found. No reply ever holds a key.
+    /// what the last check of it found, and how many Jobs it runs at once. No
+    /// reply ever holds a key.
     ListProviders,
     /// Keeps `key` as the user's key for `provider`, in place of any earlier
     /// one. It takes effect at once.
@@ -542,6 +557,16 @@ pub enum Command {
     /// about, so what the check found is then dropped.
     CheckProviderKey {
         provider: ProviderId,
+    },
+    /// Lets `provider` run `max` Jobs of this user at once, from 1 to 64, or
+    /// without it as many as the Provider allows its smallest account. It
+    /// takes effect at once, but stops no Job. The others wait in the phase
+    /// `waiting_for_slot`. It is remembered for this user, in every project;
+    /// another engine of theirs that is running hears of it at its next start.
+    SetProviderJobLimit {
+        provider: ProviderId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<u32>,
     },
 
     // Model commands: the weights of local Models are per user and shared by
@@ -679,6 +704,14 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         weights: Vec<EndpointWeights>,
     },
+    /// What a Node may be pinned to.
+    NodeEndpoints {
+        /// The Endpoints that offer its Capability, by id: what its Job costs
+        /// on each, and what stands against that.
+        endpoints: Vec<EndpointChoice>,
+        /// Their Models, by id, each with the Endpoint a pin to it means now.
+        models: Vec<ModelChoice>,
+    },
     /// A Shot's Takes, oldest first.
     Takes {
         takes: Vec<Take>,
@@ -756,8 +789,8 @@ pub enum Reply {
     Providers {
         providers: Vec<ProviderStatus>,
     },
-    /// A Provider's key was set, cleared or checked. This is how it stands
-    /// now.
+    /// A Provider's key was set, cleared or checked, or its Job limit changed.
+    /// This is how it stands now.
     ProviderUpdated {
         status: ProviderStatus,
     },
@@ -971,7 +1004,7 @@ impl Event {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum EngineEvent {
-    /// A Provider's key was set, cleared or checked.
+    /// A Provider's key was set, cleared or checked, or its Job limit changed.
     ProviderUpdated { status: ProviderStatus },
     /// A local Model's weights are being downloaded or verified, or that ended
     /// one way or another, or they were deleted. Progress comes a few times a

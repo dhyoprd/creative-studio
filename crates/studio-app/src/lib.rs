@@ -22,6 +22,7 @@ pub use config::{AppConfig, DEFAULT_PORT, KeyStorage, Launch, Mode, ServerConfig
 use std::sync::Arc;
 
 use studio_media::{Decoding, Reader, SystemClock, Writer};
+use studio_ml::ProvidersConfig;
 use studio_ml::local::Devices;
 use studio_ml::weights::{self, Store};
 use studio_render::{Renderer, TextureRegistry};
@@ -29,6 +30,10 @@ use studio_render::{Renderer, TextureRegistry};
 use studio_core::{
     Engine, FrameSubscriptionHost, MediaReader, MediaWriter, ProviderRegistry, Services, Workers,
 };
+
+/// The name of the file in the cache folder that has what fal's adapter
+/// remembers of the user's media at fal.
+const FAL_LINKS_FILE: &str = "fal-links.json";
 
 /// Builds the engine's `Services` from engine implementations of the core
 /// traits: the M1 Node types, every Provider `studio-ml` offers,
@@ -87,10 +92,19 @@ pub fn build_services_with_playback_clock(
         false => Devices::detect(),
     };
     let machine = devices.machine();
-    let providers = studio_ml::providers(&config.providers, secrets.keys, weights.clone(), devices);
+    let providers = studio_ml::providers(
+        &ProvidersConfig {
+            fal_links_file: Some(config.cache_dir.join(FAL_LINKS_FILE)),
+            ..config.providers.clone()
+        },
+        secrets.keys,
+        weights.clone(),
+        devices,
+    );
     Ok(Services {
         cache_dir: config.cache_dir.clone(),
         consents_file: config.consents_file.clone(),
+        job_limits_file: config.job_limits_file.clone(),
         node_types: Arc::new(nodes::node_types()),
         providers: Arc::new(ProviderRegistry::new(providers).with_keyed(keyed)),
         media_reader,
