@@ -30,7 +30,7 @@ mod server;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::TcpListener;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 pub use recorder::{RecordError, Recorder};
@@ -51,6 +51,9 @@ pub struct Loopback {
 pub enum Fault {
     /// Answers as recorded, after this long.
     Delay(Duration),
+    /// Answers as recorded, once the [`Gate`] is open. The request is among
+    /// [`Loopback::requests`] from the start.
+    Hold(Gate),
     /// Answers this instead, such as an error or a redirect.
     Answer(Reply),
     /// Reads the request, then closes the connection without an answer.
@@ -64,6 +67,40 @@ pub enum Fault {
     /// Sends the recorded body over and over without saying how long it is,
     /// until the client hangs up.
     Endless,
+}
+
+/// Holds up the answers that wait for it ([`Fault::Hold`]) until a test opens
+/// it, so that what happens meanwhile needn't happen within a time.
+#[derive(Debug, Clone, Default)]
+pub struct Gate(Arc<(Mutex<bool>, Condvar)>);
+
+impl Gate {
+    /// Lets every answer go, those to come included.
+    pub fn open(&self) {
+        let (open, opened) = &*self.0;
+        *lock(open) = true;
+        opened.notify_all();
+    }
+
+    fn wait(&self) {
+        let (open, opened) = &*self.0;
+        let _open = opened
+            .wait_while(lock(open), |open| !*open)
+            .unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+impl PartialEq for Gate {
+    /// Whether it is the very same gate.
+    fn eq(&self, other: &Gate) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// What an answer waits for.
+enum Hold {
+    For(Duration),
+    Until(Gate),
 }
 
 impl Fault {
@@ -118,8 +155,11 @@ impl Loopback {
         }));
         let shared = state.clone();
         let server = Server::start(Arc::new(move |received| {
-            let (delay, reaction) = lock(&shared).react(received);
-            std::thread::sleep(delay);
+            let (hold, reaction) = lock(&shared).react(received);
+            match hold {
+                Hold::For(delay) => std::thread::sleep(delay),
+                Hold::Until(gate) => gate.wait(),
+            }
             reaction
         }));
         Loopback { server, state }
@@ -162,8 +202,8 @@ impl Drop for Loopback {
 }
 
 impl State {
-    /// What to do about `received`, and how long to wait first.
-    fn react(&mut self, received: Received) -> (Duration, Reaction) {
+    /// What to do about `received`, and what to wait for first.
+    fn react(&mut self, received: Received) -> (Hold, Reaction) {
         self.requests.push(received.clone());
         let matching = |(_, exchange): &(usize, &Exchange)| exchange.request.matches(&received);
         let found = self
@@ -180,7 +220,10 @@ impl State {
                 headers: BTreeMap::new(),
                 body: Some(Body::Text("no recording matches this request".to_owned())),
             };
-            return (Duration::ZERO, answer(&reply, |_| {}, usize::MAX));
+            return (
+                Hold::For(Duration::ZERO),
+                answer(&reply, |_| {}, usize::MAX),
+            );
         };
         let recorded = &ranged(&self.exchanges[at].response, &received);
         let fault = self
@@ -189,7 +232,7 @@ impl State {
             .position(|(part, _)| received.url.as_str().contains(part))
             .and_then(|at| self.faults.remove(at))
             .map(|(_, fault)| fault);
-        let mut delay = Duration::ZERO;
+        let mut hold = Hold::For(Duration::ZERO);
         let reaction = match fault {
             Some(Fault::Answer(reply)) => answer(&reply, |_| {}, usize::MAX),
             Some(Fault::Drop) => Reaction::Drop,
@@ -206,15 +249,17 @@ impl State {
                 status: recorded.status,
                 body: recorded.body.as_ref().map(Body::bytes).unwrap_or_default(),
             },
-            None | Some(Fault::Delay(_)) => {
-                if let Some(Fault::Delay(wait)) = fault {
-                    delay = wait;
+            None | Some(Fault::Delay(_) | Fault::Hold(_)) => {
+                match fault {
+                    Some(Fault::Delay(wait)) => hold = Hold::For(wait),
+                    Some(Fault::Hold(gate)) => hold = Hold::Until(gate),
+                    _ => {}
                 }
                 self.replayed[at] = true;
                 answer(recorded, |_| {}, usize::MAX)
             }
         };
-        (delay, reaction)
+        (hold, reaction)
     }
 }
 

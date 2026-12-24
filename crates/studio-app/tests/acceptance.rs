@@ -1,0 +1,185 @@
+//! Tickets #55, #86 and #137: the acceptance scenario of M1, M2 and M3,
+//! written once in `common::scenario` and `common::m3_scenario` against a
+//! transport-agnostic client, run twice: in process through the test
+//! composition root, and over JSON-RPC 2.0 on WebSocket against the real
+//! `studio-app --headless` binary. It needs no Provider Key, no internet and
+//! no hardware GPU.
+//!
+//! Everything the engine then said, logged and wrote is searched for the test
+//! Provider Key (ADR-0034). The log of an engine in this process is this
+//! whole process's. `tungstenite`'s records are left out of it: they are of
+//! the other test's client, which logs what it sends, the key included.
+
+mod common;
+
+use std::fs::File;
+use std::path::PathBuf;
+
+use common::headless::Headless;
+use common::scenario::{self, JOB_LATENCY};
+use common::secrecy::{Log, assert_no_file_leaks, leaks};
+use common::studio::{InProcess, Studio};
+use common::{TestRoot, files_under, m3_scenario};
+use studio_app::AppConfig;
+
+/// An engine in this process.
+struct Here {
+    /// None only while one engine gives way to the next.
+    root: Option<TestRoot>,
+    vendor: u16,
+}
+
+impl Here {
+    fn root(&self) -> &TestRoot {
+        self.root.as_ref().expect("an engine runs")
+    }
+}
+
+impl m3_scenario::Stage for Here {
+    fn client(&self) -> Box<dyn Studio> {
+        Box::new(InProcess::new(&self.root().engine))
+    }
+
+    fn bundles(&self) -> PathBuf {
+        self.root().bundles().to_owned()
+    }
+
+    fn restart(&mut self, z_image: bool) {
+        let configure = |config: &mut AppConfig| {
+            config.providers.loopback_port = Some(self.vendor);
+            config.providers.test_provider.metered = true;
+            config.providers.test_z_image = z_image;
+        };
+        let root = self.root.take().expect("an engine runs");
+        self.root = Some(root.restart_with(configure));
+    }
+}
+
+/// The real headless engine.
+struct Apart {
+    /// None only while one engine gives way to the next.
+    engine: Option<Headless>,
+    vendor: String,
+}
+
+/// The file in its folder that a headless engine's log goes to.
+const LOG: &str = "engine.log";
+
+impl Apart {
+    fn engine(&self) -> &Headless {
+        self.engine.as_ref().expect("an engine runs")
+    }
+}
+
+impl m3_scenario::Stage for Apart {
+    fn client(&self) -> Box<dyn Studio> {
+        Box::new(self.engine().client())
+    }
+
+    fn bundles(&self) -> PathBuf {
+        self.engine().bundles()
+    }
+
+    fn restart(&mut self, z_image: bool) {
+        let dir = self.engine.take().expect("an engine runs").stop();
+        let log = dir.path().join(LOG);
+        let log = File::options().create(true).append(true).open(log);
+        self.engine = Some(Headless::start_as(dir, |process| {
+            process
+                .args(["--test-loopback-port", &self.vendor])
+                .args(["--test-provider-metered", "--allow-model-downloads"])
+                .args(z_image.then_some("--test-z-image"))
+                .stderr(log.expect("a file for the log"));
+        }));
+    }
+}
+
+#[test]
+fn the_acceptance_scenario_passes_in_process() {
+    let vendor = m3_scenario::vendor();
+    let root = TestRoot::with_config(|config| {
+        config.providers.test_provider.latency = JOB_LATENCY;
+        config.providers.loopback_port = Some(vendor.port());
+    });
+    let out = tempfile::tempdir().unwrap();
+    let mut studio = InProcess::new(&root.engine);
+
+    let outcome = scenario::run(&mut studio, root.bundles(), &out.path().join("m1.webm"));
+
+    assert!(outcome.bundle.starts_with(root.bundles()));
+
+    drop(studio);
+    // No key was set until here.
+    let log = Log::keep();
+    let mut stage = Here {
+        root: Some(root),
+        vendor: vendor.port(),
+    };
+    let heard = m3_scenario::run(&mut stage, &vendor);
+
+    let folders = stage.root.unwrap().stop();
+    let logged = log.bytes();
+    let text = String::from_utf8_lossy(&logged);
+    let connections: Vec<_> = (text.lines())
+        .filter(|line| line.contains("connecting to "))
+        .collect();
+    assert!(!connections.is_empty(), "the HTTP client's log is here too");
+    let to_vendor = format!("connecting to 127.0.0.1:{}", vendor.port());
+    for connection in connections {
+        assert!(connection.contains(&to_vendor), "{connection}");
+    }
+    assert_eq!(leaks(&logged), None, "in the log");
+    assert_eq!(leaks(heard.as_bytes()), None, "in a reply or event");
+    for folder in &folders {
+        assert_no_file_leaks(folder.path(), None);
+    }
+    assert!(
+        (folders.iter()).any(|folder| holds(folder.path().to_owned(), "fal-links.json")),
+        "the links to files on fal were searched"
+    );
+}
+
+#[test]
+fn the_acceptance_scenario_passes_over_json_rpc_against_the_headless_binary() {
+    let vendor = m3_scenario::vendor();
+    let port = vendor.port().to_string();
+    let latency = JOB_LATENCY.as_millis().to_string();
+    let engine = Headless::start_with(
+        tempfile::tempdir().unwrap(),
+        &[
+            "--test-provider-latency-ms",
+            &latency,
+            "--test-loopback-port",
+            &port,
+        ],
+    );
+    let out = tempfile::tempdir().unwrap();
+    let mut client = engine.client();
+
+    let outcome = scenario::run(&mut client, &engine.bundles(), &out.path().join("m1.webm"));
+
+    assert!(outcome.bundle.starts_with(engine.bundles()));
+
+    drop(client);
+    let mut stage = Apart {
+        engine: Some(engine),
+        vendor: port,
+    };
+    let heard = m3_scenario::run(&mut stage, &vendor);
+
+    let engine = stage.engine.unwrap();
+    // The one place where the key belongs.
+    let keys = engine.keys_file();
+    let dir = engine.stop();
+    assert!(leaks(&std::fs::read(&keys).unwrap()).is_some());
+    assert_eq!(leaks(heard.as_bytes()), None, "in a reply or event");
+    let log = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
+    assert!(log.contains("libav loaded"), "the engine's log: {log}");
+    assert_no_file_leaks(dir.path(), Some(&keys));
+    assert!(holds(dir.path().to_owned(), "fal-links.json"));
+}
+
+/// Whether there is a file called `name` anywhere in `folder`.
+fn holds(folder: PathBuf, name: &str) -> bool {
+    files_under(&folder).iter().any(|file| file.ends_with(name))
+}
