@@ -621,7 +621,10 @@ fn a_typed_key_is_nowhere_in_what_egui_hands_out() {
     frame(&mut ui, None);
     assert_eq!(typed(&ui, "fal").chars().count(), KEY.len());
 
-    // Selected and copied.
+    // Selected and copied, after long enough for egui to note it for undo.
+    for _ in 0..10 {
+        frame(&mut ui, None);
+    }
     frame(&mut ui, Some(command(Key::A)));
     frame(&mut ui, Some(Event::Copy));
     frame(&mut ui, Some(Event::Cut));
@@ -633,7 +636,6 @@ fn a_typed_key_is_nowhere_in_what_egui_hands_out() {
     for full in [unavailable(), None] {
         *store.full.lock().unwrap() = full;
         frame(&mut ui, Some(Event::Paste(KEY.to_owned())));
-        // Long enough for egui to note the text down for undo.
         for _ in 0..10 {
             frame(&mut ui, None);
         }
