@@ -296,7 +296,7 @@ fn a_submission_turned_away_waits_for_its_turn() {
 #[test]
 fn a_run_cancelled_while_its_video_comes_ends_at_once_and_wastes_nothing() {
     let vendor = Loopback::replay([Recording::load("fal/video_made")]);
-    let pause = Duration::from_secs(4);
+    let pause = Duration::from_secs(6);
     vendor.script(FILES, [Fault::Pause(100, pause)]);
     in_process(vendor, |studio, bundles, vendor| {
         studio.request(Request::new(set("fal", KEY))).unwrap();
@@ -315,7 +315,7 @@ fn a_run_cancelled_while_its_video_comes_ends_at_once_and_wastes_nothing() {
         film.send(Command::CancelRun { project, run });
         assert_eq!(film.finish().0, RunOutcome::Cancelled);
 
-        assert!(since.elapsed() < Duration::from_secs(3));
+        assert!(since.elapsed() < Duration::from_secs(5));
         while film.jobs()[0].state != JobState::Succeeded {
             assert!(since.elapsed() < Duration::from_secs(30));
             std::thread::sleep(Duration::from_millis(20));

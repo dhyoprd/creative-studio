@@ -113,11 +113,11 @@ pub fn animation(picture: &Path, prompt: &str, seed: u64) -> JobRequest {
 /// Where the file that `recording` uploads is from then on.
 pub fn uploaded_to(recording: &Recording) -> String {
     let answers = recording.exchanges.iter().map(|e| &e.response.body);
-    let url = answers.filter_map(|body| match body {
+    let mut url = answers.filter_map(|body| match body {
         Some(Body::Json(json)) => json["file_url"].as_str(),
         _ => None,
     });
-    url.last().expect("an upload").to_owned()
+    url.next().expect("an upload").to_owned()
 }
 
 /// Has every animation in `recording` start from what is at `url`.
