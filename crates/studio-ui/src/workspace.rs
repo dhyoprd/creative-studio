@@ -146,7 +146,7 @@ impl Workspace {
         let layout = cc
             .storage
             .and_then(|storage| eframe::get_value::<Layout>(storage, LAYOUT))
-            .filter(Layout::is_whole)
+            .and_then(Layout::completed)
             .unwrap_or_default();
         let recent = cc
             .storage
