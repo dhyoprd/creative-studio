@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use studio_core::{Date, EndpointDescriptor, EndpointId, ProviderKey, Retirement, Usd};
+use studio_core::{Date, EndpointDescriptor, EndpointId, Price, ProviderKey, Retirement, Usd};
 
 use super::links::{blocking, write};
 use super::models::{Listed, MODELS, Model};
@@ -194,6 +194,9 @@ impl Heard {
         if listed.currency != "USD" || singular(&listed.unit) != singular(base.unit) {
             return ignored("it is in another unit or currency");
         }
+        if !can_scale((model.endpoint)().price.as_ref()) {
+            return ignored("the known one has a part that fal doesn't list");
+        }
         let Some(amount) = nanos(listed.unit_price).map(Usd::from_nanos) else {
             return ignored("it is no amount");
         };
@@ -231,7 +234,7 @@ impl Heard {
                 .price
                 .as_ref()
                 .is_some_and(|p| heard.on >= p.checked);
-            is_newer && is_believed(catalog, heard.amount)
+            is_newer && can_scale(endpoint.price.as_ref()) && is_believed(catalog, heard.amount)
         });
         if let (Some(heard), Some(price)) = (of_price, &mut endpoint.price) {
             let scaled = |amount: Usd, by: Usd| {
@@ -253,6 +256,13 @@ impl Heard {
         }
         endpoint
     }
+}
+
+/// Whether the base price fal lists says what all of `price` has become. What a
+/// Job costs whose length is left to the Model needn't follow it, and must not
+/// stay behind beside amounts that do.
+fn can_scale(price: Option<&Price>) -> bool {
+    price.is_some_and(|price| price.any_length.is_none())
 }
 
 /// Whether `amount` can be what fal charges by now for what it `listed`.
@@ -424,6 +434,38 @@ mod tests {
         assert_eq!(grok(Usd::from_cents(100), later), catalog);
         assert_eq!(grok(Usd::from_cents(2), earlier), catalog);
         assert_ne!(grok(Usd::from_cents(2), later), catalog);
+    }
+
+    /// No Model of fal's here has such a price yet.
+    #[test]
+    fn a_price_for_any_length_is_not_left_beside_a_new_amount() {
+        fn left_open() -> EndpointDescriptor {
+            let mut endpoint = (MODELS[0].endpoint)();
+            endpoint.price.as_mut().unwrap().any_length = Some(Usd::from_cents(6));
+            endpoint
+        }
+        let mut model = Model {
+            endpoint: left_open,
+            listed: Listed {
+                amount: MODELS[0].listed.amount,
+                unit: MODELS[0].listed.unit,
+            },
+            picture: None,
+            ..MODELS[0]
+        };
+        let twice = Base {
+            amount: Usd::from_nanos(MODELS[0].listed.amount.as_nanos() * 2),
+            on: Date::new(2027, 1, 2).unwrap(),
+            in_doubt: None,
+        };
+        let heard = Heard {
+            prices: BTreeMap::from([(model.id(), twice)]),
+            ..Heard::default()
+        };
+
+        assert_eq!(heard.apply(&model), left_open());
+        model.endpoint = MODELS[0].endpoint;
+        assert_ne!(heard.apply(&model), (MODELS[0].endpoint)());
     }
 
     #[test]

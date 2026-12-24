@@ -222,7 +222,10 @@ impl EndpointDescriptor {
         }
         let any_length = self.price.as_ref().and_then(|price| price.any_length);
         let cost = match (&self.price, any_length) {
-            (_, Some(flat)) if wishes.any_duration => Estimate::exactly(flat),
+            (Some(price), Some(usd)) if wishes.any_duration => Estimate {
+                usd,
+                minimum: price.in_doubt.is_some(),
+            },
             (Some(price), _) => price.estimate(&made, fitted.resolution),
             (None, _) => Estimate::exactly(Usd::from_f32(self.est_cost_usd)),
         };
@@ -516,6 +519,11 @@ mod tests {
         assert_eq!(quote.cost, Estimate::exactly(usd("1.00")));
         assert!(unbounded.cost.minimum);
         assert_eq!(flat.cost, Estimate::exactly(usd("0.07")));
+
+        let mut in_doubt = metered();
+        let price = in_doubt.price.as_mut().unwrap();
+        (price.any_length, price.in_doubt) = (Some(usd("0.07")), Some(usd("9")));
+        assert!(in_doubt.quote(&left_open).unwrap().cost.minimum);
     }
 
     #[test]
