@@ -54,6 +54,11 @@ fn status(ui: &UiHarness, endpoint: &str) -> ModelStatus {
     found.expect("the Model is listed")
 }
 
+/// Whether the page says `text`, be it of one Model or of several.
+fn says(ui: &UiHarness, text: &str) -> bool {
+    ui.harness.query_all_by_label(text).next().is_some()
+}
+
 /// Waits for `done`, and for the answer to whatever was asked: the engine
 /// announces what it did first, and until it answers the buttons are disabled.
 fn wait(ui: &mut UiHarness, what: &str, mut done: impl FnMut(&mut UiHarness) -> bool) {
@@ -105,7 +110,7 @@ fn a_model_is_downloaded_in_two_goes_and_deleted() {
         "Apache License 2.0",
         "What it makes may be used for anything, paid work included.",
     ] {
-        assert!(ui.has(shown), "{shown}");
+        assert!(says(&ui, shown), "{shown}");
     }
 
     // Cancelled at a third.
@@ -164,7 +169,7 @@ fn a_licence_is_shown_and_accepted_before_anything_is_downloaded() {
     let host = host();
     let mut ui = models(&host);
     let rights = "What it makes may not be used for anything that earns money.";
-    assert!(ui.has(rights), "it is known before anyone asks for it");
+    assert!(says(&ui, rights), "it is known before anyone asks for it");
     let accepted = |ui: &UiHarness| status(ui, RESTRICTED).licences_to_accept.is_empty();
 
     let refusals: [fn(&mut UiHarness); 3] = [
@@ -175,7 +180,7 @@ fn a_licence_is_shown_and_accepted_before_anything_is_downloaded() {
     for refuse in refusals {
         click(&mut ui, &format!("Download {RESTRICTED}"));
         assert!(ui.mentions("you must accept its licence"));
-        assert!(ui.has(rights));
+        assert!(says(&ui, rights));
         assert!(focused(&ui, &format!("Not now: {RESTRICTED}")));
         refuse(&mut ui);
         assert!(!ui.mentions("you must accept its licence"));
