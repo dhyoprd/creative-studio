@@ -266,12 +266,13 @@ impl JobLayer {
         supervisor: &dyn Supervisor,
     ) -> Result<Turn, ExecError> {
         let waits = || supervisor.progress(0.0, Some(JobPhase::WaitingForSlot));
+        let made = || self.making(key).filter(|live| !live.is_cancelled());
         let not_needed = async {
             loop {
                 if supervisor.is_cancelled() {
                     return Err(ExecError::Cancelled);
                 }
-                if let Some(live) = self.making(key).filter(|live| !live.is_cancelled()) {
+                if let Some(live) = made() {
                     return Ok(Turn::Made(live));
                 }
                 tokio::time::sleep(CANCEL_CHECK).await;
@@ -281,7 +282,11 @@ impl JobLayer {
             tokio::select! {
                 biased;
                 other = not_needed => other,
-                slot = self.slots.take(provider, waits) => Ok(Turn::Slot(slot)),
+                // One may have turned up since the last look.
+                slot = self.slots.take(provider, waits) => Ok(match made() {
+                    Some(live) => Turn::Made(live),
+                    None => Turn::Slot(slot),
+                }),
             }
         })
     }
