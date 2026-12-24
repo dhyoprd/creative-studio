@@ -700,14 +700,15 @@ fn mapping_depth() -> Subject {
     }
 }
 
-/// The local Provider by its Endpoint for pictures, on fixture weights too.
-fn making_pictures() -> Subject {
-    let local = Local::with(&fixtures::z_image_manifest());
+/// The local Provider by its Endpoint for pictures with the build `id`, on
+/// fixture weights too.
+fn making_pictures(id: &str) -> Subject {
+    let local = Local::with(&common::local::picture_manifest(id));
     let provider = local.provider();
     let picture = text_to_image("A lighthouse at dusk", 7);
     Subject {
         fresh: local.provider(),
-        endpoint: common::local::endpoint(&*provider, fixtures::Z_IMAGE),
+        endpoint: common::local::endpoint(&*provider, id),
         provider,
         request: picture.clone(),
         cancelled: picture,
@@ -743,7 +744,18 @@ input_suite!(the_test_provider_given_an_image, animating(false));
 input_suite!(the_forgetful_test_provider_given_an_image, animating(true));
 contract_suite!(the_local_provider_mapping_depth, mapping_depth());
 input_suite!(the_local_provider_given_an_image, mapping_depth());
-contract_suite!(the_local_provider_making_pictures, making_pictures());
+contract_suite!(
+    the_local_provider_making_pictures,
+    making_pictures(fixtures::Z_IMAGE)
+);
+contract_suite!(
+    the_local_provider_making_pictures_in_8_bits,
+    making_pictures(fixtures::Z_IMAGE_Q8)
+);
+contract_suite!(
+    the_local_provider_making_pictures_in_4_bits,
+    making_pictures(fixtures::Z_IMAGE_Q4)
+);
 contract_suite!(fal_making_stills, fal_stills());
 contract_suite!(fal_making_videos, fal_filming());
 contract_suite!(fal_animating_a_picture, fal_animating());

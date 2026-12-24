@@ -57,17 +57,27 @@ impl Local {
 
     /// With the weights in `manifest`, downloaded and checked.
     pub fn with(manifest: &WeightManifest) -> Local {
-        let host = Loopback::replay([fixtures::host()]);
+        Local::served(&Loopback::replay([fixtures::host()]), [manifest])
+    }
+
+    /// With the weights in each of `manifests`, downloaded from `host` and
+    /// checked. A Job may download others from it once the user agrees.
+    pub fn served<'a>(
+        host: &Loopback,
+        manifests: impl IntoIterator<Item = &'a WeightManifest>,
+    ) -> Local {
         let local = Local::from_host(Some(host.port()));
-        // The store blocks, which a test's async runtime doesn't allow.
-        let downloaded = std::thread::scope(|scope| {
-            let download = || {
-                let go_on = &mut |_| ControlFlow::Continue(());
-                local.weights.download(manifest, go_on)
-            };
-            scope.spawn(download).join().expect("no panic")
-        });
-        downloaded.expect("download the fixture weights");
+        for manifest in manifests {
+            // The store blocks, which a test's async runtime doesn't allow.
+            let downloaded = std::thread::scope(|scope| {
+                let download = || {
+                    let go_on = &mut |_| ControlFlow::Continue(());
+                    local.weights.download(manifest, go_on)
+                };
+                scope.spawn(download).join().expect("no panic")
+            });
+            downloaded.expect("download the fixture weights");
+        }
         local
     }
 
@@ -82,6 +92,13 @@ impl Local {
 
 pub fn depth_manifest() -> WeightManifest {
     fixtures::depth_manifest()
+}
+
+/// That of the picture Model's build `id`, one of `Z_IMAGES`.
+pub fn picture_manifest(id: &str) -> WeightManifest {
+    let mut manifests = fixtures::z_image_manifests().into_iter();
+    let found = manifests.find(|manifest| manifest.endpoint.0 == id);
+    found.unwrap_or_else(|| panic!("no build {id}"))
 }
 
 /// The Endpoint of `provider` called `id`.

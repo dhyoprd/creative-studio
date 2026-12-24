@@ -59,8 +59,7 @@ were made on.
 ```sh
 git clone https://github.com/ggml-org/ggml && cd ggml
 git checkout 2d3876d554551d35c06dccc5852be50d5fd2a275
-cmake -B build -DCMAKE_C_FLAGS=-ffp-contract=off \
-    -DCMAKE_CXX_FLAGS=-ffp-contract=off -DGGML_METAL=OFF
+cmake -B build -DCMAKE_C_FLAGS=-ffp-contract=off -DGGML_METAL=OFF -DGGML_BLAS=OFF
 cmake --build build --target ggml-base   # makes libggml-base in build/src
 ```
 

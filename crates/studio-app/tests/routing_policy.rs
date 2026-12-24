@@ -20,8 +20,13 @@ use studio_core::{
     LimitUnmet, NodeTypeId, ParamValue, PortRef, Rational, Reach, Rejection, RejectionReason,
     Resolution, ResolutionChoice, Reuse, RoutingPolicy, RoutingPreset, Usd,
 };
-use studio_ml::local::Z_IMAGE_TURBO_BF16;
+use studio_ml::local::Z_IMAGE_TURBO;
 use studio_ml::test_provider;
+
+/// Whether it is a build of Z-Image-Turbo for this machine.
+fn needs_a_gpu(rejection: &Rejection) -> bool {
+    Z_IMAGE_TURBO.contains(&&*rejection.endpoint.0)
+}
 
 /// A project's policy is replaced whole, travels in the snapshot, is undone
 /// and redone, and a compile refused by it says which rule refused what.
@@ -65,14 +70,12 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
                 rejected: Some(rejected),
                 weights,
             }) => {
-                assert_eq!(endpoints.len(), 3, "a rejected one is listed too");
-                // The third needs a GPU, which a test's engine has none of.
-                let on_a_gpu = EndpointId(Z_IMAGE_TURBO_BF16.to_owned());
-                let weights: Vec<_> = weights.iter().map(|w| &w.endpoint).collect();
-                assert_eq!(weights, [&on_a_gpu], "the others run on no weights");
-                let (gpu, rejected): (Vec<_>, Vec<_>) =
-                    rejected.into_iter().partition(|r| r.endpoint == on_a_gpu);
-                assert_eq!(gpu.len(), 1, "{gpu:?}");
+                assert_eq!(endpoints.len(), 5, "a rejected one is listed too");
+                // Three need a GPU, which a test's engine has none of.
+                let weights: Vec<_> = weights.iter().map(|w| &*w.endpoint.0).collect();
+                assert_eq!(weights, Z_IMAGE_TURBO, "the others run on no weights");
+                let (gpu, rejected): (Vec<_>, Vec<_>) = rejected.into_iter().partition(needs_a_gpu);
+                assert_eq!(gpu.len(), 3, "{gpu:?}");
                 rejected
             }
             other => panic!("expected Endpoints of a project, got {other:?}"),
@@ -147,8 +150,8 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
         && let [CompileError::NoEligibleEndpoint { rejected, .. }] = &mut errors[..]
     {
         let all = rejected.len();
-        rejected.retain(|r| r.endpoint.0 != Z_IMAGE_TURBO_BF16);
-        assert_eq!(all, rejected.len() + 1, "the one that needs a GPU too");
+        rejected.retain(|r| !needs_a_gpu(r));
+        assert_eq!(all, rejected.len() + 3, "those that need a GPU too");
     }
     let over_cap = Rejection {
         endpoint: EndpointId(test_provider::TEXT_TO_IMAGE_ENDPOINT.to_owned()),
@@ -294,8 +297,8 @@ fn stills_and_animations_are_routed_by_the_policy_too() {
             let node = dag.nodes.iter().find(|node| node.id == id).unwrap();
             let endpoint = node.endpoint.as_ref().unwrap().id.0.clone();
             let mut rejected = node.rejected.clone();
-            // It needs a GPU, which a test's engine has none of.
-            rejected.retain(|r| r.endpoint.0 != Z_IMAGE_TURBO_BF16);
+            // A test's engine has none.
+            rejected.retain(|r| !needs_a_gpu(r));
             (endpoint, rejected)
         })
     };

@@ -137,3 +137,73 @@ impl SimpleBackend for Gguf {
         self.opened.info(&self.full(name)).is_ok()
     }
 }
+
+#[cfg(all(test, feature = "test-provider"))]
+mod tests {
+    use super::*;
+    use crate::weights::fixtures;
+
+    /// The fixture transformer in 4 bits, cut to `share` of its bytes.
+    fn opened(share: f64, cancel: CancelSignal) -> Result<Gguf> {
+        let bytes = fixtures::bytes("transformer-q4.gguf");
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let kept = (bytes.len() as f64 * share) as usize;
+        std::fs::write(file.path(), &bytes[..kept]).unwrap();
+        Gguf::open(file.path(), &Device::Cpu, cancel)
+    }
+
+    #[test]
+    fn a_quantized_tensor_stays_so_and_can_be_had_as_plain_numbers() {
+        let weights = opened(1.0, CancelSignal::default()).unwrap();
+        let block = weights.pp("layers").pp(0);
+        let name = "attention.out.weight";
+        let shape = block.opened.info(&block.full(name)).unwrap().shape.clone();
+
+        let kept = Gguf::get(&block, shape.clone(), name).unwrap();
+        let plain = block.plain().get(shape.clone(), name).unwrap();
+
+        assert_eq!(kept.dtype(), GgmlDType::Q4K);
+        assert_eq!((plain.dtype(), plain.shape()), (DType::F32, &shape));
+        let off = (kept.dequantize(&Device::Cpu).unwrap() - plain).unwrap();
+        let off = off.abs().unwrap().max_all().unwrap();
+        assert_eq!(off.to_scalar::<f32>().unwrap(), 0.0);
+    }
+
+    #[test]
+    fn what_a_file_lacks_or_has_in_another_shape_is_named() {
+        let weights = opened(1.0, CancelSignal::default()).unwrap();
+        let fails = |shape, name: &str| {
+            let error = Gguf::get(&weights.pp("layers"), shape, name).unwrap_err();
+            assert!(error.to_string().contains(&format!("layers.{name}")));
+        };
+
+        fails((1, 1), "0.attention.out.weight");
+        fails((1, 1), "0.nothing.weight");
+    }
+
+    #[test]
+    fn a_file_that_ends_early_is_an_error() {
+        let read = |share| {
+            let weights = opened(share, CancelSignal::default())?;
+            let names = weights.opened.content.tensor_infos.keys();
+            let mut read = names.map(|name| weights.opened.read(name, &Device::Cpu));
+            read.try_for_each(|tensor| tensor.map(|_| ()))
+        };
+
+        assert!(read(1.0).is_ok());
+        assert!(read(0.9).is_err(), "in its numbers");
+        assert!(read(0.001).is_err(), "in its header");
+    }
+
+    #[test]
+    fn nothing_more_is_read_once_it_is_cancelled() {
+        let cancel = CancelSignal::default();
+        let weights = opened(1.0, cancel.clone()).unwrap();
+        let name = "x_pad_token";
+        assert!(weights.plain().get_unchecked(name).is_ok());
+
+        cancel.cancel();
+
+        assert!(weights.plain().get_unchecked(name).is_err());
+    }
+}
