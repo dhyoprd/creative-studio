@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use studio_core::{EndpointDescriptor, EndpointId, Provider, WeightManifest, WeightStore};
 use studio_ml::ProvidersConfig;
-use studio_ml::local::LocalProvider;
+use studio_ml::local::{Devices, LocalProvider};
 use studio_ml::loopback::Loopback;
-use studio_ml::weights::fixtures::{self, DEPTH};
+use studio_ml::weights::fixtures;
 use studio_ml::weights::{Store, StoreConfig, catalog};
 use tempfile::TempDir;
 
@@ -25,7 +25,8 @@ impl Local {
         Local::from_host(None)
     }
 
-    /// Without any weights yet, which a Job may download from `host`.
+    /// Without any weights yet; a Job may download the depth Model's from
+    /// `host`.
     pub fn agreed(host: &Loopback) -> Local {
         let local = Local::from_host(Some(host.port()));
         let agreed = local.weights.agree_to_download(&depth_manifest());
@@ -44,19 +45,25 @@ impl Local {
             loopback_port,
             ..ProvidersConfig::default()
         };
-        let weights = Arc::new(Store::new(config, catalog(), &providers));
+        let manifests = [catalog(), vec![fixtures::z_image_manifest()]].concat();
+        let weights = Arc::new(Store::new(config, manifests, &providers));
         Local { dir, weights }
     }
 
-    /// With the weights of [`DEPTH`], downloaded and checked.
+    /// With the weights of the depth Model, downloaded and checked.
     pub fn with_depth() -> Local {
+        Local::with(&depth_manifest())
+    }
+
+    /// With the weights in `manifest`, downloaded and checked.
+    pub fn with(manifest: &WeightManifest) -> Local {
         let host = Loopback::replay([fixtures::host()]);
         let local = Local::from_host(Some(host.port()));
         // The store blocks, which a test's async runtime doesn't allow.
         let downloaded = std::thread::scope(|scope| {
             let download = || {
                 let go_on = &mut |_| ControlFlow::Continue(());
-                local.weights.download(&depth_manifest(), go_on)
+                local.weights.download(manifest, go_on)
             };
             scope.spawn(download).join().expect("no panic")
         });
@@ -65,14 +72,15 @@ impl Local {
     }
 
     pub fn provider(&self) -> Arc<LocalProvider> {
-        Arc::new(LocalProvider::new(self.weights.clone()))
+        Arc::new(LocalProvider::new(
+            self.weights.clone(),
+            Devices::cpu_only(),
+        ))
     }
 }
 
 pub fn depth_manifest() -> WeightManifest {
-    let mut all = fixtures::manifests().into_iter();
-    all.find(|manifest| manifest.endpoint.0 == DEPTH)
-        .expect("the depth fixture")
+    fixtures::depth_manifest()
 }
 
 /// The Endpoint of `provider` called `id`.
@@ -85,7 +93,13 @@ pub fn endpoint(provider: &dyn Provider, id: &str) -> EndpointDescriptor {
 
 /// `studio-ml`'s fixture `depth/<name>`.
 pub fn depth_fixture(name: &str) -> PathBuf {
+    fixture("depth", name)
+}
+
+/// `studio-ml`'s fixture `<folder>/<name>`.
+pub fn fixture(folder: &str, name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../studio-ml/tests/fixtures/depth")
+        .join("../studio-ml/tests/fixtures")
+        .join(folder)
         .join(name)
 }

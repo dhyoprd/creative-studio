@@ -20,6 +20,7 @@ use studio_core::{
     LimitUnmet, NodeTypeId, ParamValue, PortRef, Rational, Reach, Rejection, RejectionReason,
     Resolution, ResolutionChoice, Reuse, RoutingPolicy, RoutingPreset, Usd,
 };
+use studio_ml::local::Z_IMAGE_TURBO_BF16;
 use studio_ml::test_provider;
 
 /// A project's policy is replaced whole, travels in the snapshot, is undone
@@ -64,8 +65,14 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
                 rejected: Some(rejected),
                 weights,
             }) => {
-                assert_eq!(weights, [], "neither runs on weights");
-                assert_eq!(endpoints.len(), 2, "a rejected one is listed too");
+                assert_eq!(endpoints.len(), 3, "a rejected one is listed too");
+                // The third needs a GPU, which a test's engine has none of.
+                let on_a_gpu = EndpointId(Z_IMAGE_TURBO_BF16.to_owned());
+                let weights: Vec<_> = weights.iter().map(|w| &w.endpoint).collect();
+                assert_eq!(weights, [&on_a_gpu], "the others run on no weights");
+                let (gpu, rejected): (Vec<_>, Vec<_>) =
+                    rejected.into_iter().partition(|r| r.endpoint == on_a_gpu);
+                assert_eq!(gpu.len(), 1, "{gpu:?}");
                 rejected
             }
             other => panic!("expected Endpoints of a project, got {other:?}"),
@@ -134,8 +141,15 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
     )
     .unwrap();
 
-    let refused = send(studio, Command::Compile { project, shot }).unwrap_err();
+    let mut refused = send(studio, Command::Compile { project, shot }).unwrap_err();
 
+    if let Error::GraphInvalid { errors, .. } = &mut refused
+        && let [CompileError::NoEligibleEndpoint { rejected, .. }] = &mut errors[..]
+    {
+        let all = rejected.len();
+        rejected.retain(|r| r.endpoint.0 != Z_IMAGE_TURBO_BF16);
+        assert_eq!(all, rejected.len() + 1, "the one that needs a GPU too");
+    }
     let over_cap = Rejection {
         endpoint: EndpointId(test_provider::TEXT_TO_IMAGE_ENDPOINT.to_owned()),
         reason: RejectionReason::OverJobCap {
@@ -277,7 +291,10 @@ fn stills_and_animations_are_routed_by_the_policy_too() {
         [still, video].map(|id| {
             let node = dag.nodes.iter().find(|node| node.id == id).unwrap();
             let endpoint = node.endpoint.as_ref().unwrap().id.0.clone();
-            (endpoint, node.rejected.clone())
+            let mut rejected = node.rejected.clone();
+            // It needs a GPU, which a test's engine has none of.
+            rejected.retain(|r| r.endpoint.0 != Z_IMAGE_TURBO_BF16);
+            (endpoint, rejected)
         })
     };
     let favouring = |preset| RoutingPolicy {

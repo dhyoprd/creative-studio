@@ -22,12 +22,12 @@ pub use config::{AppConfig, DEFAULT_PORT, KeyStorage, Launch, Mode, ServerConfig
 use std::sync::Arc;
 
 use studio_media::{Decoding, Reader, SystemClock, Writer};
+use studio_ml::local::Devices;
 use studio_ml::weights::{self, Store};
 use studio_render::{Renderer, TextureRegistry};
 
 use studio_core::{
-    Engine, FrameSubscriptionHost, Machine, MediaReader, MediaWriter, ProviderRegistry, Services,
-    Workers,
+    Engine, FrameSubscriptionHost, MediaReader, MediaWriter, ProviderRegistry, Services, Workers,
 };
 
 /// Builds the engine's `Services` from engine implementations of the core
@@ -35,7 +35,7 @@ use studio_core::{
 /// `studio-media`'s reader and writer, the session host that Exports
 /// through them and `studio-render`'s compositor, the store of the user's
 /// Provider Keys, which only `studio-ml` can read, and that of the weights
-/// of local Models. Previews go to a
+/// of local Models, which run on the devices it finds here. Previews go to a
 /// texture registry of its own; a window that shows them needs the registry,
 /// so it builds the `Services` with [`build_services_with`].
 pub fn build_services(config: &AppConfig) -> std::io::Result<Services> {
@@ -82,7 +82,12 @@ pub fn build_services_with_playback_clock(
         weights::catalog(),
         &config.providers,
     ));
-    let providers = studio_ml::providers(&config.providers, secrets.keys, weights.clone());
+    let devices = match config.cpu_only {
+        true => Devices::cpu_only(),
+        false => Devices::detect(),
+    };
+    let machine = devices.machine();
+    let providers = studio_ml::providers(&config.providers, secrets.keys, weights.clone(), devices);
     Ok(Services {
         cache_dir: config.cache_dir.clone(),
         consents_file: config.consents_file.clone(),
@@ -97,8 +102,7 @@ pub fn build_services_with_playback_clock(
         key_checker,
         weights,
         workers: Workers::default(),
-        // Only its CPU, until something detects more.
-        machine: Machine::default(),
+        machine,
     })
 }
 

@@ -38,6 +38,7 @@ use studio_core::{
 };
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::ProvidersConfig;
+use studio_ml::local::Devices;
 use studio_ml::loopback::{Recorder, Recording};
 use studio_ml::weights::{Store, StoreConfig};
 
@@ -281,8 +282,12 @@ fn fal(key: ProviderKey, hosts: &ProvidersConfig) -> (Arc<dyn Provider>, Endpoin
         jobs_download: false,
     };
     let weights = Arc::new(Store::new(nowhere, Vec::new(), hosts));
-    let mut providers = studio_ml::providers(hosts, Arc::new(OneKey(key)), weights).into_iter();
-    providers.find_map(serves_stills).expect("stills on fal")
+    let devices = Devices::cpu_only();
+    let providers = studio_ml::providers(hosts, Arc::new(OneKey(key)), weights, devices);
+    providers
+        .into_iter()
+        .find_map(serves_stills)
+        .expect("stills on fal")
 }
 
 /// What [`STILLS`] cost at most: fal may bill a started megapixel as a whole

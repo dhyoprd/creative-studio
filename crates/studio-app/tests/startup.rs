@@ -10,7 +10,7 @@ use std::time::Duration;
 fn logs_the_libav_licence_at_startup() {
     let dir = tempfile::tempdir().expect("temporary directory");
     let mut engine = Command::new(env!("CARGO_BIN_EXE_studio-app"))
-        .arg("--headless")
+        .args(["--headless", "--cpu-only"])
         .args(["--port", "0"])
         .arg("--token-file")
         .arg(dir.path().join("engine.token"))

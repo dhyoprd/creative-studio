@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use studio_core::{Format, JobRequest, KeyReader, Provider, ProviderId, ProviderKey, SecretError};
 use studio_ml::ProvidersConfig;
+use studio_ml::local::Devices;
 use studio_ml::loopback::Recording;
 use studio_ml::weights::{Store, StoreConfig};
 
@@ -58,7 +59,8 @@ pub fn fal_with(port: u16, key: Option<&'static str>) -> Arc<dyn Provider> {
         jobs_download: false,
     };
     let weights = Store::new(nowhere, Vec::new(), &config);
-    studio_ml::providers(&config, Arc::new(OneKey(key)), Arc::new(weights))
+    let devices = Devices::cpu_only();
+    studio_ml::providers(&config, Arc::new(OneKey(key)), Arc::new(weights), devices)
         .into_iter()
         .find(|provider| provider.id().0 == studio_ml::FAL)
         .expect("fal's adapter")

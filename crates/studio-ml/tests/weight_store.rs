@@ -231,7 +231,11 @@ fn the_fixtures_are_downloaded_once_and_kept_read_only_under_their_hash() {
         }
     }
     let requests = host.requests();
-    assert_eq!(requests.len(), 4, "one for each file");
+    let files = store
+        .manifests()
+        .iter()
+        .map(|manifest| manifest.files.len());
+    assert_eq!(requests.len(), files.sum::<usize>(), "one for each file");
     assert!(
         requests
             .iter()
@@ -522,7 +526,10 @@ fn one_format_is_no_other_and_a_name_that_says_another_is_not_even_asked_for() {
         (WeightFormat::Safetensors, fixtures::safetensors(100)),
         (WeightFormat::Gguf, fixtures::gguf()),
         (WeightFormat::Onnx, fixtures::onnx()),
-        (WeightFormat::Tokenizer, br#"{"model":{"type":"BPE"}}"#.to_vec()),
+        (
+            WeightFormat::Tokenizer,
+            br#"{"model":{"type":"BPE"}}"#.to_vec(),
+        ),
     ];
     for (format, _) in &sound {
         for (actual, bytes) in &sound {
@@ -598,7 +605,13 @@ fn a_safetensors_file_accounts_for_all_of_its_bytes() {
 
 #[test]
 fn a_tokenizer_is_one_json_object_with_a_model() {
-    for file in ["{}", r#"{"model":"BPE"}"#, r#"["model"]"#, r#"{"model":{}} and more"#, ""] {
+    for file in [
+        "{}",
+        r#"{"model":"BPE"}"#,
+        r#"["model"]"#,
+        r#"{"model":{}} and more"#,
+        "",
+    ] {
         let bytes = file.as_bytes().to_vec();
         let place = Place::with("tokenizer.json", WeightFormat::Tokenizer, bytes);
 

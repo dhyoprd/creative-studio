@@ -14,6 +14,8 @@ use candle_nn::{
     VarBuilder, conv_transpose2d, conv2d, conv2d_no_bias, layer_norm, linear, ops,
 };
 
+use super::Stopped;
+
 /// The side of the square patches it cuts a picture into, in pixels.
 pub(crate) const PATCH: usize = 14;
 
@@ -52,20 +54,6 @@ impl Shape {
     /// How many steps [`DepthAnything::depth`] takes.
     pub fn steps(&self) -> usize {
         self.blocks + self.taps.len() + 1
-    }
-}
-
-/// Why there is no depth.
-#[derive(Debug)]
-pub(crate) enum Stopped {
-    /// Whoever hears of the steps wanted no more of them.
-    Cancelled,
-    Failed(candle_core::Error),
-}
-
-impl From<candle_core::Error> for Stopped {
-    fn from(error: candle_core::Error) -> Stopped {
-        Stopped::Failed(error)
     }
 }
 

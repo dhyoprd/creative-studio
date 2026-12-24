@@ -44,7 +44,7 @@ impl Headless {
             process.env_remove(provider.key_variable);
         }
         process
-            .arg("--headless")
+            .args(["--headless", "--cpu-only"])
             .args(["--port", "0"])
             .arg("--token-file")
             .arg(dir.path().join("engine.token"))

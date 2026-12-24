@@ -23,13 +23,16 @@ pub struct AppConfig {
     pub consents_file: PathBuf,
     /// How `studio-ml`'s Providers are set up.
     pub providers: ProvidersConfig,
+    /// Whether local Models may use the CPU only, whatever else there is.
+    pub cpu_only: bool,
 }
 
 impl AppConfig {
     /// Caching in `cache_dir`, with every Provider set up by default. Keys
     /// are kept in memory, and weights and consents beside the cache, so a
     /// test or demo never touches the user's own; [`Launch::from_args`] picks
-    /// where the app keeps them.
+    /// where the app keeps them. Models use the CPU only, so that what is
+    /// routed where doesn't depend on the machine.
     pub fn new(cache_dir: PathBuf) -> AppConfig {
         AppConfig {
             models: StoreConfig {
@@ -41,6 +44,7 @@ impl AppConfig {
             cache_dir,
             keys: KeyStorage::Memory,
             providers: ProvidersConfig::default(),
+            cpu_only: true,
         }
     }
 }
@@ -96,8 +100,8 @@ pub struct Launch {
 impl Launch {
     /// Reads `[--headless [--port <n>] [--token-file <path>]
     /// [--keys-file <path>] [--allow-model-downloads]] [--cache-dir <path>]
-    /// [--models-dir <path>] [--licenses-file <path>] [--consents-file <path>]`,
-    /// and in a build with the test Provider, `[--test-provider-latency-ms <n>]
+    /// [--models-dir <path>] [--licenses-file <path>] [--consents-file <path>]
+    /// [--cpu-only]`, and in a build with the test Provider, `[--test-provider-latency-ms <n>]
     /// [--test-provider-progress-steps <n>] [--test-loopback-port <n>]
     /// [--test-provider-cloud] [--test-provider-metered]
     /// [--test-provider-other-model]`, `--test-loopback-port` to send what is
@@ -112,6 +116,7 @@ impl Launch {
         let (mut models_dir, mut licences_file) = (None, None);
         let mut consents_file = None;
         let mut allow_model_downloads = false;
+        let mut cpu_only = false;
         let mut providers = ProvidersConfig::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -119,6 +124,7 @@ impl Launch {
             match arg.to_str() {
                 Some("--headless") => headless = true,
                 Some("--allow-model-downloads") => allow_model_downloads = true,
+                Some("--cpu-only") => cpu_only = true,
                 Some(flag @ "--cache-dir") => cache_dir = Some(PathBuf::from(value(flag)?)),
                 Some(flag @ "--consents-file") => {
                     consents_file = Some(PathBuf::from(value(flag)?));
@@ -206,6 +212,7 @@ impl Launch {
                 keys,
                 consents_file,
                 providers,
+                cpu_only,
             },
             mode,
         })
