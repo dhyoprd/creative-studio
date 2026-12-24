@@ -26,11 +26,13 @@ fn status(provider: &str, name: &str, key: KeyStatus) -> ProviderStatus {
         provider: id(provider),
         name: name.to_owned(),
         key,
-        // What fal lets a new account do.
-        job_limit: (provider == "fal").then_some(JobLimit {
-            max: 2,
-            chosen: false,
-        }),
+        // What each lets its smallest accounts do.
+        job_limit: match provider {
+            "fal" => Some(2),
+            "elevenlabs" => Some(3),
+            _ => None,
+        }
+        .map(|max| JobLimit { max, chosen: false }),
     }
 }
 

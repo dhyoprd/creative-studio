@@ -325,7 +325,6 @@ fn a_job_the_engine_did_not_see_through_is_unknown_to_the_next() {
         since.elapsed() < Duration::from_secs(7),
         "it isn't waited for"
     );
-    drop(film);
     let bundle = std::fs::read_dir(root.bundles()).unwrap().next();
     let bundle = bundle.unwrap().unwrap().path();
 
