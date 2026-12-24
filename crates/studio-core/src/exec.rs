@@ -126,6 +126,10 @@ pub trait Executor: Send + Sync {
     fn execute(&self, ctx: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError>;
 }
 
+/// Whether a cancelled executor gives its Job up, for whoever has to know
+/// before the executor has noticed that it is to stop.
+pub(crate) type GivesUp = Box<dyn Fn() -> bool + Send>;
+
 /// Whoever an executing Node answers to: whether it should stop, and who
 /// hears about its Job.
 pub(crate) trait Supervisor: Sync {
@@ -138,6 +142,9 @@ pub(crate) trait Supervisor: Sync {
     fn gives_up_its_job(&self) -> bool {
         self.is_cancelled()
     }
+
+    /// Answers as `gives_up_its_job` does at the time it is asked.
+    fn gives_up(&self) -> GivesUp;
 
     /// The Job went to another Endpoint than the one compiled, where it is
     /// estimated to cost `_cost`. Told before `submitted`.
@@ -158,6 +165,11 @@ pub(crate) trait Supervisor: Sync {
 impl Supervisor for AtomicBool {
     fn is_cancelled(&self) -> bool {
         self.load(Ordering::Relaxed)
+    }
+
+    fn gives_up(&self) -> GivesUp {
+        // Only its caller can say, who has no project to close.
+        Box::new(|| false)
     }
 }
 

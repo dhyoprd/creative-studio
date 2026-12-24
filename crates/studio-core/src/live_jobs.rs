@@ -18,7 +18,7 @@ use tokio::sync::{Notify, watch};
 use crate::blobs::BlobStore;
 use crate::compile::CacheKey;
 use crate::error::Error;
-use crate::exec::{ExecError, Values};
+use crate::exec::{ExecError, GivesUp, Values};
 use crate::fallback::{Fallback, Fallbacks, JobError};
 use crate::jobs::{CancelSignal, JobFailure, JobId, JobPhase};
 use crate::ledger::{JobRecord, JobRecordId, JobState};
@@ -53,10 +53,18 @@ struct Standing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ListenerId(u64);
 
+/// A worker waiting on a Job.
+struct Listener {
+    id: ListenerId,
+    to: Sender<Update>,
+    /// Whether it is about to leave because its Run was cancelled.
+    gives_up: GivesUp,
+}
+
 #[derive(Default)]
 struct Audience {
     standing: Standing,
-    listeners: Vec<(ListenerId, Sender<Update>)>,
+    listeners: Vec<Listener>,
     next_listener: u64,
     /// How the Job ended, for whoever still holds it.
     over: Option<Result<Values, JobError>>,
@@ -74,7 +82,8 @@ struct Audience {
 impl Audience {
     /// Tells every listener, forgetting those that stopped listening.
     fn tell(&mut self, update: impl Fn() -> Update) {
-        self.listeners.retain(|(_, to)| to.send(update()).is_ok());
+        self.listeners
+            .retain(|listener| listener.to.send(update()).is_ok());
     }
 }
 
@@ -186,8 +195,9 @@ impl LiveJob {
 
     /// Sends `to` what is news from now on, starting with where the Job is.
     /// `None` if the Job was given up, unless it has a result all the same:
-    /// what it makes has to come from another one.
-    pub(crate) fn listen(&self, to: Sender<Update>) -> Option<ListenerId> {
+    /// what it makes has to come from another one. `gives_up` says whether the
+    /// Run of whoever listens was cancelled, even before that stops listening.
+    pub(crate) fn listen(&self, to: Sender<Update>, gives_up: GivesUp) -> Option<ListenerId> {
         let mut audience = self.audience();
         if self.is_cancelled() && !matches!(audience.over, Some(Ok(_))) {
             return None;
@@ -201,11 +211,11 @@ impl LiveJob {
         if let Some(first) = first {
             let _ = to.send(first);
         }
-        let listener = ListenerId(audience.next_listener);
+        let id = ListenerId(audience.next_listener);
         audience.next_listener += 1;
-        audience.listeners.push((listener, to));
+        audience.listeners.push(Listener { id, to, gives_up });
         self.nudged.notify_one();
-        Some(listener)
+        Some(id)
     }
 
     /// Waits until there is a reason to poll the Job now.
@@ -332,6 +342,22 @@ impl LiveJob {
         self.give_up(&self.audience());
     }
 
+    /// Gives the Job up if a Run that listens to it was cancelled and none has
+    /// a result that is `wanted`, as the last one to leave would. Its project
+    /// closes, and may not have the time to wait for that. Its `audience` is
+    /// locked, as for `give_up`.
+    fn give_up_if_cancelled(
+        &self,
+        audience: &MutexGuard<'_, Audience>,
+        wanted: impl Fn(&CacheKey) -> bool,
+    ) {
+        let is_going = !audience.project_closed && audience.over.is_none();
+        let mut listeners = audience.listeners.iter();
+        if is_going && listeners.any(|listener| (listener.gives_up)()) && !wanted(&self.key) {
+            self.give_up(audience);
+        }
+    }
+
     /// Gives the Job up on a client's request, unless a Run listens to it
     /// whose result is `wanted`. Says whether the Job is given up: one that is
     /// over isn't.
@@ -415,7 +441,7 @@ impl LiveJobs {
     pub(crate) fn stop_listening(&self, job: &LiveJob, listener: ListenerId, gives_up: bool) {
         let _registry = self.registry();
         let mut audience = job.audience();
-        audience.listeners.retain(|(id, _)| *id != listener);
+        audience.listeners.retain(|other| other.id != listener);
         if gives_up && audience.listeners.is_empty() && audience.over.is_none() {
             if !audience.project_closed {
                 job.give_up(&audience);
@@ -472,15 +498,19 @@ impl LiveJobs {
     /// Stops waiting on the Jobs of `project`, which is closing and whose
     /// Runs were stopped, and on those of projects closed before that only it
     /// still wanted. Those `wanted` elsewhere and those that can't be picked
-    /// up again go on. None is cancelled that wasn't before. A submission or
-    /// a cancel under way gets up to `patience` to be answered, so that the
-    /// ledger learns of the Job and the Provider of the cancel.
+    /// up again go on. None is cancelled but those of Runs cancelled before. A
+    /// submission or a cancel under way gets up to `patience` to be answered,
+    /// so that the ledger learns of the Job and the Provider of the cancel.
+    /// Returns the Jobs of `project` that were given up, whether or not they
+    /// are over by then: one ends here as it is left, too, with its Provider
+    /// yet to hear of the cancel. The ledger has to have those cancels.
+    #[must_use]
     pub(crate) fn leave(
         &self,
         project: ProjectId,
         patience: Duration,
         wanted: impl Fn(&CacheKey) -> bool,
-    ) {
+    ) -> Vec<JobRecordId> {
         let until = Instant::now() + patience;
         let jobs: Vec<Arc<LiveJob>> = {
             let mut registry = self.registry();
@@ -490,15 +520,23 @@ impl LiveJobs {
             let of_closed = |job: &&Arc<LiveJob>| job.project.is_some_and(is_closed);
             jobs.iter().filter(of_closed).cloned().collect()
         };
-        // A Run cancelled just before gives its Job up only as it leaves. It
-        // needn't leave a Job that is over.
+        // A Run cancelled just before gives its Job up only as it leaves, which
+        // may take a busy machine longer than there is.
+        for job in &jobs {
+            job.give_up_if_cancelled(&job.audience(), &wanted);
+        }
+        // It needn't leave a Job that is over.
         self.wait(until, |registry| {
             let is_heard = |job: &Arc<LiveJob>| !job.audience().listeners.is_empty();
             let mut live = jobs.iter().filter(|job| registry.is_live(job));
             live.any(|job| is_heard(job) && !wanted(&job.key))
         });
         for job in &jobs {
-            job.audience().project_closed = true;
+            let mut audience = job.audience();
+            // The last chance: from here on whoever leaves lets the Job go.
+            job.give_up_if_cancelled(&audience, &wanted);
+            audience.project_closed = true;
+            drop(audience);
             if job.leavable && !wanted(&job.key) {
                 job.leave();
             }
@@ -509,6 +547,12 @@ impl LiveJobs {
         if !is_settled {
             tracing::warn!(%project, "closed before a Provider answered about a Job");
         }
+        let of_this = jobs.iter().filter(|job| job.project == Some(project));
+        let given_up = of_this.filter(|job| job.is_cancelled());
+        // One without a record was not sent, and now never is.
+        given_up
+            .filter_map(|job| job.record.get().copied())
+            .collect()
     }
 
     /// Waits while `unsettled`, but no longer than `until`. Says whether it
@@ -534,11 +578,21 @@ mod tests {
     use crate::blobs::BlobHash;
 
     const PROJECT: ProjectId = ProjectId(1);
+    const RECORD: JobRecordId = JobRecordId(7);
     /// Longer than any of these tests waits for anything.
     const PATIENCE: Duration = Duration::from_secs(60);
 
     /// A submitted Job of [`PROJECT`] and its one listener.
     fn a_heard_job(jobs: &LiveJobs) -> (Arc<LiveJob>, ListenerId, Receiver<Update>) {
+        a_job_heard_by(jobs, Box::new(|| false))
+    }
+
+    /// As [`a_heard_job`], with a listener whose Run was cancelled if it
+    /// `gives_up`.
+    fn a_job_heard_by(
+        jobs: &LiveJobs,
+        gives_up: GivesUp,
+    ) -> (Arc<LiveJob>, ListenerId, Receiver<Update>) {
         let key = CacheKey(BlobHash::of(b"a Node"));
         let blobs = BlobStore::new("nowhere".into());
         let placed = Placed {
@@ -548,7 +602,8 @@ mod tests {
         };
         let job = Arc::new(LiveJob::new(Some(PROJECT), key, placed, blobs, true, false));
         let (to, updates) = mpsc::channel();
-        let listener = job.listen(to).unwrap();
+        let listener = job.listen(to, gives_up).unwrap();
+        job.recorded(RECORD);
         assert!(jobs.admit(&job));
         jobs.submitted(&job);
         (job, listener, updates)
@@ -563,7 +618,7 @@ mod tests {
         std::thread::spawn(move || {
             // Asked of a Job that is heard, with the registry locked: whatever
             // needs that lock next comes after the wait began.
-            jobs.leave(PROJECT, PATIENCE, |_| {
+            let _ = jobs.leave(PROJECT, PATIENCE, |_| {
                 let _ = waits.send(());
                 false
             });
@@ -583,6 +638,76 @@ mod tests {
         jobs.end(&job, Ok(Values::new()));
 
         assert_eq!(closed.recv_timeout(PATIENCE / 6), Ok(()));
+    }
+
+    /// As on a machine too busy for its workers to notice in time.
+    #[test]
+    fn a_cancelled_run_that_never_leaves_its_job_gives_it_up_as_its_project_closes() {
+        let jobs = LiveJobs::default();
+        let (job, listener, _updates) = a_job_heard_by(&jobs, Box::new(|| true));
+
+        let given_up = jobs.leave(PROJECT, Duration::ZERO, |_| false);
+
+        assert!(job.is_cancelled());
+        assert_eq!(given_up, [RECORD], "its Provider has not heard of it");
+        // It does leave in the end.
+        jobs.stop_listening(&job, listener, true);
+        assert!(job.is_cancelled());
+    }
+
+    #[test]
+    fn a_run_cancelled_while_its_jobs_project_closes_gives_the_job_up() {
+        let jobs = LiveJobs::default();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = cancelled.clone();
+        let gives_up = Box::new(move || flag.load(Ordering::SeqCst));
+        let (job, _, _updates) = a_job_heard_by(&jobs, gives_up);
+
+        // Asked first by the wait for the listener.
+        let given_up = jobs.leave(PROJECT, Duration::ZERO, |_| {
+            cancelled.store(true, Ordering::SeqCst);
+            false
+        });
+
+        assert!(job.is_cancelled());
+        assert_eq!(given_up, [RECORD]);
+    }
+
+    #[test]
+    fn a_closing_project_gives_up_no_job_that_is_wanted_or_that_nobody_cancelled() {
+        for (gives_up, wanted) in [(false, false), (true, true)] {
+            let jobs = LiveJobs::default();
+            let (job, listener, _updates) = a_job_heard_by(&jobs, Box::new(move || gives_up));
+
+            let given_up = jobs.leave(PROJECT, Duration::ZERO, |_| wanted);
+
+            assert!(!job.is_cancelled(), "{gives_up} {wanted}");
+            assert_eq!(given_up, []);
+            assert_eq!(job.is_left(), !wanted);
+            // Its project was promised that it can pick the Job up again.
+            jobs.stop_listening(&job, listener, true);
+            assert!(!job.is_cancelled());
+        }
+    }
+
+    /// Whoever sees a Job through stops waiting for its Provider at about the
+    /// time the closing project does, and may be first.
+    #[test]
+    fn a_job_that_ends_as_its_project_leaves_it_is_still_known_to_be_given_up() {
+        let jobs = Arc::new(LiveJobs::default());
+        let (job, _, _updates) = a_job_heard_by(&jobs, Box::new(|| true));
+        let (others, left) = (jobs.clone(), job.clone());
+        let ends = std::thread::spawn(move || {
+            while !left.is_cancelled() {
+                std::thread::yield_now();
+            }
+            others.end(&left, Err(ExecError::Cancelled.into()));
+        });
+
+        let given_up = jobs.leave(PROJECT, PATIENCE, |_| false);
+
+        ends.join().unwrap();
+        assert_eq!(given_up, [RECORD]);
     }
 
     #[test]

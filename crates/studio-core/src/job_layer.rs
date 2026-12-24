@@ -29,6 +29,7 @@ use crate::node_types::PortDecl;
 use crate::pricing::Estimate;
 use crate::providers::{EndpointDescriptor, Provider, ProviderError, ProviderId, ProviderRegistry};
 use crate::services::Services;
+use crate::writer::WriterClient;
 
 /// How often a worker waiting on a Job checks whether its Run was cancelled.
 const CANCEL_CHECK: Duration = Duration::from_millis(20);
@@ -206,7 +207,9 @@ impl JobLayer {
                 ExecError::failed(format!("cannot make the Job a workspace: {error}"))
             })?;
         let (updates, news) = mpsc::channel();
-        let listener = live.listen(updates).expect("nobody gave the new Job up");
+        let listener = live
+            .listen(updates, supervisor.gives_up())
+            .expect("nobody gave the new Job up");
         if supervisor.is_cancelled() {
             return Err(ExecError::Cancelled.into());
         }
@@ -301,7 +304,7 @@ impl JobLayer {
             return None;
         }
         let (updates, news) = mpsc::channel();
-        let listener = live.listen(updates)?;
+        let listener = live.listen(updates, supervisor.gives_up())?;
         if live.is_submitted() {
             // It won't be announced again.
             fell_back(live, supervisor);
@@ -475,10 +478,21 @@ impl JobLayer {
     }
 
     /// Stops waiting on the Jobs of `project`, which is closing, without
-    /// cancelling any at its Provider. Those `wanted` by another project's
-    /// Run go on.
-    pub(crate) fn leave(&self, project: ProjectId, wanted: impl Fn(&CacheKey) -> bool) {
-        self.live.leave(project, CLOSING_PATIENCE, wanted);
+    /// cancelling any at its Provider that no cancelled Run gave up. Those
+    /// `wanted` by another project's Run go on. The ledger behind `writer` has
+    /// every cancel that a Provider is yet to hear of once this returns, so
+    /// that the next engine asks.
+    pub(crate) fn leave(
+        &self,
+        project: ProjectId,
+        writer: &WriterClient,
+        wanted: impl Fn(&CacheKey) -> bool,
+    ) {
+        for id in self.live.leave(project, CLOSING_PATIENCE, wanted) {
+            // Changes nothing for a Job that is over or whose cancel it has.
+            let writer = writer.clone();
+            LedgerEntry { writer, id }.write(JobChange::CancelRequested);
+        }
     }
 
     /// Runs `call`, a call to a Provider outside any Job, on the runtime and
