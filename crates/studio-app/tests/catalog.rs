@@ -8,10 +8,13 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use common::TestRoot;
-use common::fal::{BETTER_ENDPOINT as SEEDREAM, ENDPOINT, fal_with, still_and_animation};
+use common::fal::{
+    BETTER_ENDPOINT as SEEDREAM, ENDPOINT, animations, fal_with, still_and_animation,
+};
 use common::film::Film;
 use common::headless::Headless;
 use common::secrecy::{KEY, set};
@@ -19,9 +22,10 @@ use common::studio::{InProcess, Studio};
 use serde_json::{Value, json};
 use studio_core::api::{Command, EngineEvent, Reply, Request, RunOutcome};
 use studio_core::{
-    CompileError, DagNode, Date, EndpointDescriptor, EndpointId, Error, Estimate, ParamValue,
-    ProviderId, Rational, Rejection, RejectionReason, Retirement, RoutingPolicy, RoutingPreset,
-    RunAcceptance, RunNeed, Usd,
+    CompileError, CostClass, DagNode, Date, EndpointDescriptor, EndpointId, Error, Estimate,
+    ExecCtx, ExecError, Executor, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue,
+    PortDecl, PortType, ProviderId, ProviderRegistry, Rational, Rejection, RejectionReason,
+    Retirement, RoutingPolicy, RoutingPreset, RunAcceptance, RunNeed, Usd, Values,
 };
 use studio_ml::loopback::{
     Asked, Body, Exchange, Fault, Loopback, Recording, Reply as Answer, Source,
@@ -575,54 +579,165 @@ fn still_and_video<'a>(studio: &'a mut dyn Studio, bundles: &Path) -> Film<'a> {
     film
 }
 
-/// The Run is agreed to at the price of the release. While it makes the still,
-/// fal says that the video is dearer.
-#[test]
-fn a_price_that_rises_after_a_run_was_agreed_to_stops_its_job() {
-    let mut all = still_and_animation();
+/// Hands on the image it is given once an Endpoint costs something else than
+/// in the catalog. So whatever comes after it was compiled at the old price.
+struct HoldForTheNews {
+    providers: Arc<ProviderRegistry>,
+}
+
+impl Executor for HoldForTheNews {
+    fn execute(&self, _: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError> {
+        let known = catalog();
+        let is_news = |now: &EndpointDescriptor| {
+            let old = known.iter().find(|old| old.id == now.id);
+            old.is_some_and(|old| old.price != now.price)
+        };
+        let begun = Instant::now();
+        while !self.providers.endpoints().iter().any(is_news) {
+            assert!(begun.elapsed() < Duration::from_secs(60), "no new price");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let image = inputs["image"].clone();
+        Ok(Values::from([("image".to_owned(), image)]))
+    }
+}
+
+/// An engine that has that as the Node type `hold`, takes `port` for fal, and
+/// asks it for prices if it is to `refresh` them.
+fn holding(port: u16, refresh: bool) -> TestRoot {
+    TestRoot::with_services(|services| {
+        let mut config = common::config(services.cache_dir.clone());
+        config.providers.loopback_port = Some(port);
+        config.providers.refresh_prices = refresh;
+        *services = studio_app::build_services(&config).unwrap();
+        let mut node_types = studio_app::nodes::node_types();
+        let hold = NodeTypeDescriptor {
+            id: NodeTypeId::new("hold"),
+            version: NodeVersion::Native(1),
+            inputs: vec![PortDecl::new("image", PortType::Image)],
+            outputs: vec![PortDecl::new("image", PortType::Image)],
+            params: BTreeMap::new(),
+            cost: CostClass::Cheap,
+            capability: None,
+        };
+        let providers = services.providers.clone();
+        let executor = Arc::new(HoldForTheNews { providers });
+        node_types.register(hold, executor).unwrap();
+        services.node_types = Arc::new(node_types);
+    })
+}
+
+/// A Shot that animates an imported picture for four seconds at 720p, which is
+/// 12 cents in the catalog. The Run asks above a dollar, and `cap` is the most
+/// one Job may cost.
+fn a_held_picture<'a>(studio: &'a mut InProcess, bundles: &Path, cap: Option<&str>) -> Film<'a> {
+    studio.request(Request::new(set("fal", KEY))).unwrap();
+    let mut film = Film::new(studio, bundles, 24, (1280, 720));
+    let policy = RoutingPolicy {
+        per_job_cap: cap.map(usd),
+        confirm_threshold: usd("1.00"),
+        ..RoutingPolicy::default()
+    };
+    let project = film.project;
+    film.send(Command::SetRoutingPolicy { project, policy });
+    let asset = film.import(&common::fal::picture());
+    let source = film.add("asset_source", [("asset", ParamValue::Asset(asset))]);
+    let hold = film.add("hold", []);
+    let words = ParamValue::Text(common::fal::PROMPT.to_owned());
+    let prompt = film.add("prompt", [("text", words)]);
+    let four = ParamValue::Rational(Rational::whole(4));
+    let video = film.add("image_to_video", [("duration", four)]);
+    film.connect((source, "media"), (hold, "image"));
+    film.connect((prompt, "text"), (video, "prompt"));
+    film.connect((hold, "image"), (video, "first_image"));
+    film.pin(video, VEO_FROM_IMAGE);
+    film.set_output(video);
+    film
+}
+
+/// Starts [`a_held_picture`] with what `accept` makes of the cost and the
+/// needs its user is shown. While the Run is held, fal says that a second
+/// costs twice as much, 24 cents in all. `check` sees how the Run ended.
+fn agreed_before_a_rise(
+    cap: Option<&str>,
+    accept: impl FnOnce(Usd, Vec<RunNeed>) -> RunAcceptance,
+    check: impl FnOnce(RunOutcome, &mut Film<'_>, &Loopback),
+) {
+    let shown = {
+        let root = holding(common::NOBODY, false);
+        let mut studio = InProcess::new(&root.engine);
+        let refused = a_held_picture(&mut studio, root.bundles(), cap).start(None);
+        let Err(Error::AcceptanceRequired { new_cost, needs }) = refused else {
+            panic!("expected to be asked, got {refused:?}");
+        };
+        assert!(
+            matches!(needs[..], [RunNeed::MediaConsent { .. }]),
+            "{needs:?}"
+        );
+        assert_eq!(new_cost, exactly("0.12"));
+        accept(new_cost.usd, needs)
+    };
+    let mut all = animations();
     all.push(terms(&[(VEO_FROM_IMAGE, 0.10, "seconds")], &[]));
     let vendor = Loopback::replay(all);
-    // The still is slow enough for the price to come in between.
-    vendor.script(
-        "queue.fal.run/fal-ai/z-image/turbo",
-        [Fault::Delay(Duration::from_secs(2))],
-    );
-    let root = asking(None, vendor.port());
+    let root = holding(vendor.port(), true);
     let mut studio = InProcess::new(&root.engine);
-    studio.request(Request::new(set("fal", KEY))).unwrap();
-    let mut film = still_and_video(&mut studio, root.bundles());
+    let mut film = a_held_picture(&mut studio, root.bundles(), cap);
 
-    film.send(Command::SetRoutingPolicy {
-        project: film.project,
-        policy: RoutingPolicy {
-            confirm_threshold: usd("0.05"),
-            ..RoutingPolicy::default()
-        },
-    });
-
-    // Four seconds at 720p are 12 cents, and 24 by the new price.
-    film.start(Some(RunAcceptance {
-        max_cost_usd: Some(usd("0.13")),
-        ..RunAcceptance::default()
-    }))
-    .unwrap();
+    film.start(Some(shown)).unwrap();
     let (outcome, _) = film.finish();
 
-    let RunOutcome::Failed { .. } = &outcome else {
-        panic!("expected it to stop, got {outcome:?}");
+    check(outcome, &mut film, &vendor);
+}
+
+/// That the Run ended before its Job was sent, saying `why`.
+fn stopped(outcome: &RunOutcome, film: &mut Film<'_>, vendor: &Loopback, why: &str) {
+    assert!(matches!(outcome, RunOutcome::Failed { .. }), "{outcome:?}");
+    let said = format!("{outcome:?}");
+    assert!(said.contains(why), "{said}");
+    assert_eq!(film.jobs(), []);
+    assert_eq!(asked(vendor), (1, 1));
+    assert_eq!(vendor.requests().len(), 2, "nothing else was sent");
+}
+
+/// The amount agreed to takes the place of the threshold, though it is lower.
+#[test]
+fn a_price_that_rises_above_what_was_agreed_to_stops_the_job_below_the_threshold_too() {
+    let as_shown = |cost, items| RunAcceptance {
+        max_cost_usd: Some(cost),
+        items,
     };
-    assert!(
-        format!("{outcome:?}").contains("Run it again to agree"),
-        "{outcome:?}"
-    );
-    let jobs = film.jobs();
-    assert_eq!(jobs.len(), 1, "only the still's: {jobs:?}");
-    let refused = film.start(Some(RunAcceptance {
-        max_cost_usd: Some(usd("0.13")),
-        ..RunAcceptance::default()
-    }));
-    assert!(
-        matches!(refused, Err(Error::AcceptanceRequired { .. })),
-        "{refused:?}"
-    );
+    agreed_before_a_rise(None, as_shown, |outcome, film, vendor| {
+        let why = "it would cost $0.24, above $0.12. Run it again to agree to that";
+        stopped(&outcome, film, vendor, why);
+    });
+}
+
+#[test]
+fn without_an_agreed_amount_the_threshold_alone_counts_after_a_rise() {
+    let without_an_amount = |_, items| RunAcceptance {
+        max_cost_usd: None,
+        items,
+    };
+    agreed_before_a_rise(None, without_an_amount, |outcome, film, _| {
+        assert_eq!(outcome, RunOutcome::Succeeded);
+        let [job] = &film.jobs()[..] else {
+            panic!("expected one Job");
+        };
+        assert_eq!(job.est_cost, exactly("0.24"), "at the new price");
+    });
+}
+
+/// The cap holds whatever was agreed to, for a pin too: nobody was warned that
+/// the pin would go past it.
+#[test]
+fn a_price_that_rises_above_the_job_cap_stops_the_job() {
+    let to_all = |_, items| RunAcceptance {
+        max_cost_usd: Some(usd("1.00")),
+        items,
+    };
+    agreed_before_a_rise(Some("0.20"), to_all, |outcome, film, vendor| {
+        let why = "its Job would cost $0.24, above the cap of $0.20";
+        stopped(&outcome, film, vendor, why);
+    });
 }

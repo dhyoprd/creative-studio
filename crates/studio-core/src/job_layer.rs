@@ -180,7 +180,7 @@ impl JobLayer {
                 }
             }
         };
-        let repriced = self.repriced(&order);
+        let repriced = self.repriced(&order)?;
         let node = repriced.as_ref().unwrap_or(order.node);
         let order = JobOrder {
             node,
@@ -259,19 +259,33 @@ impl JobLayer {
     }
 
     /// The Node of `order` with what its Job costs now, if its Provider has
-    /// changed the price since it was compiled.
-    fn repriced(&self, order: &JobOrder<'_>) -> Option<DagNode> {
-        let ask = order.asks?.0.get(&order.node.id)?;
+    /// changed the price since it was compiled. A new price that can't be told
+    /// for it is an error: the old one may be too low.
+    fn repriced(&self, order: &JobOrder<'_>) -> Result<Option<DagNode>, ExecError> {
         let endpoints = self.providers.endpoints();
-        let now = endpoints.iter().find(|e| e.id == order.endpoint.id)?;
-        if now.price == order.endpoint.price && now.est_cost_usd == order.endpoint.est_cost_usd {
-            return None;
-        }
-        Some(DagNode {
-            cost: Some(now.quote(&ask.wishes).ok()?.cost),
+        let same = |now: &&EndpointDescriptor| {
+            now.price == order.endpoint.price && now.est_cost_usd == order.endpoint.est_cost_usd
+        };
+        let now = endpoints.iter().find(|now| now.id == order.endpoint.id);
+        let Some(now) = now.filter(|now| !same(now)) else {
+            return Ok(None);
+        };
+        let untold = |why: &str| {
+            ExecError::failed(format!(
+                "its Job was not submitted, because {} has another price since the Run started, \
+                 and what the Job would cost by that can't be told: {why}",
+                now.id
+            ))
+        };
+        let ask = order.asks.and_then(|asks| asks.0.get(&order.node.id));
+        let ask = ask.ok_or_else(|| untold("nothing says what was asked for"))?;
+        let quote = now.quote(&ask.wishes);
+        let quote = quote.map_err(|unmet| untold(&unmet.to_string()))?;
+        Ok(Some(DagNode {
+            cost: Some(quote.cost),
             endpoint: Some(now.clone()),
             ..order.node.clone()
-        })
+        }))
     }
 
     /// The outputs of `live`, once it has made them, for `home`. `None` if it

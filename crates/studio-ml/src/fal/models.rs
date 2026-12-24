@@ -454,7 +454,8 @@ fn grok_lite_input(request: &JobRequest) -> Result<Value, ProviderError> {
 ///   nothing more, and a Take has none.
 /// - Limits: the `/api` page of each. It doesn't say how large a picture may
 ///   be.
-/// - Use: both pages say "Commercial use".
+/// - Use: both pages say "Commercial use", and no more than that. They quote
+///   no terms of the vendor.
 /// - It takes a seed. Nobody says that the same one gives the same video.
 fn wan(id: &str, capability: Capability, quality: f32) -> EndpointDescriptor {
     EndpointDescriptor {
