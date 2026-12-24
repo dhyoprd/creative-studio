@@ -82,6 +82,12 @@ fn wait_for_result(ui: &mut UiHarness, said: &str) {
     wait(ui, said, |ui| ui.mentions(said) && !ui.mentions("Asking "));
 }
 
+/// Clears `name`'s key, being sure of it.
+fn clear(ui: &mut UiHarness, name: &str) {
+    ui.click(&format!("Clear the {name} key"));
+    ui.click(&format!("Clear the {name} key for good"));
+}
+
 /// Pastes `text` into `name`'s key field.
 fn paste(ui: &mut UiHarness, name: &str, text: &str) {
     ui.harness.get_by_label(&format!("New {name} key")).focus();
@@ -133,7 +139,7 @@ fn a_key_is_saved_checked_replaced_and_cleared_with_no_project_open() {
         .collect();
     assert_eq!(sent, [format!("Key {KEY}"), format!("Key {NEW_KEY}")]);
 
-    ui.click("Clear the fal key");
+    clear(&mut ui, "fal");
     wait(&mut ui, "no key", |ui| !ui.mentions("A key is set"));
     assert_eq!(key_of(&ui, "fal"), KeyStatus::Missing);
     assert!(!ui.has("Clear the fal key"));
@@ -160,6 +166,42 @@ fn each_result_of_a_check_has_words_of_its_own() {
         wait_for_result(&mut ui, said);
     }
     assert_eq!(key_of(&ui, "elevenlabs"), set_with(Some(KeyCheck::Works)));
+}
+
+/// Many Providers show a key only once.
+#[test]
+fn clearing_asks_first_and_nothing_but_a_yes_clears() {
+    let mut ui = settings(&vendors());
+    paste(&mut ui, "fal", KEY);
+    ui.click("Save the fal key");
+    wait(&mut ui, "the key", |ui| ui.mentions("A key is set"));
+    let question = "Clear this key? You can't get it back from here.";
+    let focused = |ui: &UiHarness, label: &str| ui.harness.get_by_label(label).is_focused();
+
+    let refusals: [fn(&mut UiHarness); 3] = [
+        |ui| ui.click("Keep the fal key"),
+        // The keyboard is on Keep, so a stray Space or Enter keeps it too.
+        |ui| press(ui, Key::Space),
+        |ui| press(ui, Key::Escape),
+    ];
+    for refuse in refusals {
+        ui.click("Clear the fal key");
+        assert!(ui.has(question));
+        assert!(focused(&ui, "Keep the fal key"));
+        assert_eq!(key_of(&ui, "fal"), set_with(None), "it is only a question");
+
+        refuse(&mut ui);
+
+        assert!(!ui.has(question));
+        assert_eq!(windows(&ui), 1, "Escape answers no more than that");
+        assert!(focused(&ui, "Clear the fal key"));
+        assert_eq!(key_of(&ui, "fal"), set_with(None));
+    }
+
+    clear(&mut ui, "fal");
+    wait(&mut ui, "no key", |ui| !ui.mentions("A key is set"));
+    assert_eq!(key_of(&ui, "fal"), KeyStatus::Missing);
+    assert!(!ui.has(question));
 }
 
 /// The page hears of a key another client of the engine changed.
@@ -255,6 +297,9 @@ fn the_keyboard_alone_sets_and_checks_a_key() {
     wait_for_result(&mut ui, "Accepted: fal");
     assert!(focused(&ui, "Check the fal key"));
     press(&mut ui, Key::Tab);
+    press(&mut ui, Key::Space);
+    press(&mut ui, Key::Tab);
+    assert!(focused(&ui, "Clear the fal key for good"));
     press(&mut ui, Key::Space);
     wait(&mut ui, "no key", |ui| !ui.mentions("A key is set"));
     assert_eq!(key_of(&ui, "fal"), KeyStatus::Missing);
@@ -406,7 +451,7 @@ fn a_key_the_store_refuses_is_not_kept_in_the_field_either() {
     assert!(!ui.mentions(REMEDY), "that is over");
 
     *store.full.lock().unwrap() = unavailable();
-    ui.click("Clear the fal key");
+    clear(&mut ui, "fal");
     wait(&mut ui, "the refusal", |ui| ui.mentions("Not cleared: "));
     assert_eq!(key_of(&ui, "fal"), set_with(None));
 }
@@ -531,7 +576,7 @@ fn a_key_from_the_environment_or_a_file_says_so() {
     wait(&mut ui, "the key", |ui| {
         ui.mentions(&format!("in the file {}", file.display()))
     });
-    ui.click("Clear the ElevenLabs key");
+    clear(&mut ui, "ElevenLabs");
     wait(&mut ui, "no key", |ui| ui.has("No key is set."));
     assert_eq!(key_of(&ui, "elevenlabs"), KeyStatus::Missing);
 }

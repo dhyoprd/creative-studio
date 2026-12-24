@@ -94,7 +94,9 @@ impl Settings {
         if self.takes_escape
             && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {
-            if self.providers.forget_typed() {
+            if self.providers.keep_keys() {
+                // The answer to its question, and no more.
+            } else if self.providers.forget_typed() {
                 // The keyboard stays with this window.
                 self.summoned = true;
             } else {
@@ -146,6 +148,6 @@ impl Settings {
     fn close(&mut self) {
         self.open = false;
         self.takes_escape = false;
-        self.providers.forget_typed();
+        self.providers.leave();
     }
 }
