@@ -80,6 +80,7 @@ impl Frames {
     /// The frames of `request`. Refuses a duration that holds no frame or
     /// more than `u32::MAX`, and a frame size under [`MIN_SIDE`].
     pub fn new(request: &JobRequest) -> Result<Frames, ProviderError> {
+        let unsupported = |reason: String| ProviderError::Unsupported { reason };
         // A still has no time: it is one frame, shown for a second.
         let still = (Rational::whole(1), Rational::whole(1));
         let (frame_size, seed, (duration, rate), input) = match request {
@@ -105,13 +106,15 @@ impl Frames {
                 let time = (*duration, rate_of(*rate));
                 (frame_size, seed, time, Some(input))
             }
+            JobRequest::TextToSoundEffect { .. } => {
+                return Err(unsupported("the test Provider makes no sound".to_owned()));
+            }
             JobRequest::DepthEstimation { .. } => {
                 return Err(ProviderError::Unsupported {
                     reason: "the test Provider makes no depth maps".to_owned(),
                 });
             }
         };
-        let unsupported = |reason: String| ProviderError::Unsupported { reason };
         let (width, height) = (frame_size.width(), frame_size.height());
         if width < MIN_SIDE || height < MIN_SIDE {
             return Err(unsupported(format!(
@@ -425,6 +428,7 @@ fn content_hash(request: &JobRequest) -> u64 {
             eat(first_image.blob.to_hex().as_bytes());
             (prompt, Some((duration, rate)), frame_size, resolution, seed)
         }
+        JobRequest::TextToSoundEffect { .. } => unreachable!("a sound has no frames"),
         JobRequest::DepthEstimation { .. } => unreachable!("Frames::new refuses it"),
     };
     eat(&(prompt.len() as u64).to_le_bytes());

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use common::TestRoot;
+use common::elevenlabs::PROMPT;
 use common::secrecy::{KEY, clear, set};
 use common::ui::UiHarness;
 use common::weights::{depth_shot, host, id, manifest};
@@ -22,9 +23,10 @@ use studio_core::{
     CancelOutcome, Capability, Date, EndpointChoice, EndpointDescriptor, EndpointId, JobHandle,
     JobRequest, JobStatus, JobWorkspace, Limits, ModelId, Node, NodeId, NodePin, OutputRights,
     ParamValue, Price, PriceUnit, ProjectId, Provider, ProviderError, ProviderFuture, ProviderId,
-    ProviderRegistry, Reach, RejectionReason, Resolution, ResolutionChoice, Retirement,
+    ProviderRegistry, Rational, Reach, RejectionReason, Resolution, ResolutionChoice, Retirement,
     RoutingPolicy, RoutingPreset, ShotId, UsageTerms, Usd, size_in_words,
 };
+use studio_ml::loopback::{Loopback, Recording};
 use studio_ml::test_provider;
 use studio_ml::weights::fixtures::DEPTH;
 
@@ -210,6 +212,7 @@ fn the_providers_are_all_allowed_or_only_those_that_are_ticked() {
     let known: BTreeSet<ProviderId> = [Capability::TextToVideo, Capability::TextToImage]
         .into_iter()
         .chain([Capability::ImageToVideo, Capability::DepthEstimation])
+        .chain([Capability::TextToSoundEffect])
         .flat_map(|capability| {
             let project = None;
             let list = Command::ListEndpoints {
@@ -561,6 +564,67 @@ fn a_pin_that_retires_soon_shows_the_date_and_what_replaces_it() {
 
     let warning = format!("Warning: the pinned Endpoint retires on {on}, replaced by cloud/next");
     assert_eq!(ui.harness.query_all_by_label(&warning).count(), 2);
+}
+
+/// Whether `text` is there, once or more often.
+fn shows(ui: &UiHarness, text: &str) -> bool {
+    ui.harness.query_all_by_label(text).next().is_some()
+}
+
+/// As long as the Model likes, which no price for each second can say.
+#[test]
+fn a_sound_effect_shows_its_price_and_that_a_duration_of_0_is_the_models_choice() {
+    let vendor = Loopback::replay([Recording::load("elevenlabs/sound_made")]);
+    let port = Some(vendor.port());
+    let root = TestRoot::with_config(|config| config.providers.loopback_port = port);
+    root.send(set(studio_ml::ELEVENLABS, KEY)).unwrap();
+    let mut ui = selected(root, "sound_effect");
+    let title = ui.painted_at("Sound effect #2")[0].center();
+    ui.click_at(title);
+
+    assert!(ui.has("Sound effect (Node 2)"));
+    assert!(ui.has("Goes to elevenlabs/text-to-sound-v3"));
+    assert!(ui.has("Its Job costs $0.06"));
+    assert!(ui.has("0 s: the Model decides how long it is"));
+    assert!(ui.has("New cost $0.06"));
+
+    write(&mut ui, "Param duration", "5");
+    ui.wait_until("the price of 5 s", |ui| ui.has("Its Job costs $0.04"));
+    assert!(!ui.has("0 s: the Model decides how long it is"));
+    write(&mut ui, "Param duration", "31");
+    let limit = "It makes at most 30 s, not 31 s.";
+    // On the Node, in the Inspector and as a problem of the graph.
+    ui.wait_until("the limit", |ui| shows(ui, limit));
+
+    let params = [
+        (1, "text", ParamValue::Text(PROMPT.to_owned())),
+        (
+            2,
+            "duration",
+            ParamValue::Rational(Rational::new(1, 2).unwrap()),
+        ),
+    ];
+    for (node, name, value) in params {
+        let set = Command::SetParam {
+            project: ui.engine_project().0,
+            shot: shot_id(&ui),
+            node: NodeId(node),
+            name: name.to_owned(),
+            value: Some(value),
+        };
+        ui.root.apply(set).unwrap();
+    }
+    ui.wait_until("the price of half a second", |ui| ui.has("New cost <$0.01"));
+    ui.click("Run");
+    ui.wait_until("the Run to end", |ui| ui.has("Run succeeded"));
+    ui.click("Jobs");
+    for text in [
+        "Succeeded",
+        "elevenlabs/text-to-sound-v3",
+        "<$0.01 estimated",
+    ] {
+        assert!(shows(&ui, text), "{text}");
+    }
 }
 
 /// The Endpoints of a real catalogue, whose Jobs nobody runs here.

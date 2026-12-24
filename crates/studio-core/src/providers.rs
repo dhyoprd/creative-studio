@@ -28,6 +28,7 @@ pub enum Capability {
     TextToVideo,
     TextToImage,
     ImageToVideo,
+    TextToSoundEffect,
     /// How near each part of a picture is, as a depth Control Map.
     DepthEstimation,
 }
@@ -38,6 +39,7 @@ impl fmt::Display for Capability {
             Capability::TextToVideo => "text_to_video",
             Capability::TextToImage => "text_to_image",
             Capability::ImageToVideo => "image_to_video",
+            Capability::TextToSoundEffect => "text_to_sound_effect",
             Capability::DepthEstimation => "depth_estimation",
         })
     }
@@ -213,10 +215,16 @@ impl EndpointDescriptor {
     /// can ask it of every candidate.
     pub fn quote(&self, wishes: &Wishes) -> Result<Quote, LimitUnmet> {
         let fitted = self.limits.fit(wishes)?;
-        let made = wishes.made(&fitted);
-        let cost = match &self.price {
-            Some(price) => price.estimate(&made, fitted.resolution),
-            None => Estimate::exactly(Usd::from_f32(self.est_cost_usd)),
+        let mut made = wishes.made(&fitted);
+        if wishes.any_duration {
+            // The Model decides, so it may be its longest.
+            made.duration = self.limits.durations.longest();
+        }
+        let any_length = self.price.as_ref().and_then(|price| price.any_length);
+        let cost = match (&self.price, any_length) {
+            (_, Some(flat)) if wishes.any_duration => Estimate::exactly(flat),
+            (Some(price), _) => price.estimate(&made, fitted.resolution),
+            (None, _) => Estimate::exactly(Usd::from_f32(self.est_cost_usd)),
         };
         Ok(Quote { fitted, made, cost })
     }
@@ -445,6 +453,31 @@ mod tests {
             (made(720, 1280, 5), Estimate::exactly(usd("0.50")))
         );
         assert!(metered().quote(&wishes(hd, 11)).is_err());
+    }
+
+    #[test]
+    fn a_length_left_to_the_model_costs_its_own_price_or_as_much_as_the_longest() {
+        let left_open = Wishes {
+            any_duration: true,
+            ..Wishes::default()
+        };
+        let limitless = EndpointDescriptor {
+            limits: Limits::default(),
+            ..metered()
+        };
+
+        let mut flat = metered();
+        flat.price.as_mut().unwrap().any_length = Some(usd("0.07"));
+
+        let quote = metered().quote(&left_open).unwrap();
+        let unbounded = limitless.quote(&left_open).unwrap();
+        let flat = flat.quote(&left_open).unwrap();
+
+        assert_eq!(quote.fitted.duration, None, "nothing is asked for");
+        assert_eq!(quote.made.duration, Some(Rational::whole(10)));
+        assert_eq!(quote.cost, Estimate::exactly(usd("1.00")));
+        assert!(unbounded.cost.minimum);
+        assert_eq!(flat.cost, Estimate::exactly(usd("0.07")));
     }
 
     #[test]
