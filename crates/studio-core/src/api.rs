@@ -27,7 +27,7 @@ use crate::preview::FrameStreamId;
 use crate::pricing::Estimate;
 use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId, ProviderId};
 use crate::reuse::Reuse;
-use crate::routing::{Rejection, RoutingPolicy};
+use crate::routing::{EndpointChoice, ModelChoice, Rejection, RoutingPolicy};
 use crate::run::RunId;
 use crate::secrets::{ProviderKey, ProviderStatus};
 use crate::storyboard::{SceneId, ShotId};
@@ -375,6 +375,20 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<ProjectId>,
     },
+    /// What a Node may be pinned to: each Endpoint that offers the Capability
+    /// it asks for, and each of their Models, given all else it asks for now.
+    /// Its own pin changes nothing of that, and neither it nor its Shot need
+    /// compile. A Node that asks for no Capability has none.
+    ///
+    /// `list_endpoints` is about a Capability, not a Node: it leaves out the
+    /// Node's length, resolution and inputs, and gives the first reason alone,
+    /// be it one that a pin wins over. This gives every reason, and says which
+    /// those are. It agrees with what `compile` makes of each pin.
+    ListNodeEndpoints {
+        project: ProjectId,
+        shot: ShotId,
+        node: NodeId,
+    },
 
     // Work commands: they start async work and return its id.
     /// Compiles the Shot's Node Graph as of now and Runs it. Its events
@@ -689,6 +703,14 @@ pub enum Reply {
         /// One that needs none, or runs elsewhere, isn't among them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         weights: Vec<EndpointWeights>,
+    },
+    /// What a Node may be pinned to.
+    NodeEndpoints {
+        /// The Endpoints that offer its Capability, by id: what its Job costs
+        /// on each, and what stands against that.
+        endpoints: Vec<EndpointChoice>,
+        /// Their Models, by id, each with the Endpoint a pin to it means now.
+        models: Vec<ModelChoice>,
     },
     /// A Shot's Takes, oldest first.
     Takes {

@@ -13,7 +13,7 @@ use crate::asset;
 use crate::blobs::BlobStore;
 use crate::bundle::Bundle;
 use crate::cache::MemoryCache;
-use crate::compile::{CacheKey, DagNode, ExecutionDag, compile_asking, rejected};
+use crate::compile::{CacheKey, DagNode, ExecutionDag, choices, compile_asking, rejected};
 use crate::edit::{Change, Edit, Report};
 use crate::error::Error;
 use crate::events::EventBus;
@@ -50,6 +50,14 @@ pub(crate) enum ProjectOp {
     /// project's Routing Policy rules out.
     ListEndpoints {
         capability: Capability,
+        providers: Arc<ProviderRegistry>,
+        circumstances: Circumstances,
+    },
+    /// Lists what a Node may be pinned to.
+    ListNodeEndpoints {
+        shot: ShotId,
+        node: NodeId,
+        node_types: Arc<NodeRegistry>,
         providers: Arc<ProviderRegistry>,
         circumstances: Circumstances,
     },
@@ -614,6 +622,23 @@ impl Writer {
                         .cloned()
                         .collect(),
                 })
+            }
+            ProjectOp::ListNodeEndpoints {
+                shot,
+                node,
+                node_types,
+                providers,
+                circumstances,
+            } => {
+                let (endpoints, models) = choices(
+                    &self.state.project,
+                    shot,
+                    node,
+                    &node_types,
+                    providers.endpoints(),
+                    &circumstances,
+                )?;
+                Ok(Reply::NodeEndpoints { endpoints, models })
             }
             ProjectOp::ListJobs => {
                 let jobs = self.bundle.jobs()?;

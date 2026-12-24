@@ -148,7 +148,12 @@ impl<'a> UiHarness<'a> {
             // A burst of replies may take more frames than `run` allows for.
             self.harness.run_ok();
             if self.harness.state().is_settled() {
-                return;
+                // What the last of them brought may not be drawn yet: egui
+                // shows nothing of a new area in its first frame.
+                self.harness.run_ok();
+                if self.harness.state().is_settled() {
+                    return;
+                }
             }
             assert!(Instant::now() < deadline, "the workspace never settled");
             std::thread::sleep(Duration::from_millis(2));
@@ -398,12 +403,13 @@ impl<'a> UiHarness<'a> {
     }
 }
 
-/// The panels of M2's workspace, by their header.
-pub const PANELS: [&str; 6] = [
+/// The panels of the workspace, by their header.
+pub const PANELS: [&str; 7] = [
     "Storyboard",
     "Node Graph",
     "Preview Viewport",
     "Timeline",
     "Assets",
     "Inspector",
+    "Jobs",
 ];

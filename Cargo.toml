@@ -34,6 +34,8 @@ eframe = { version = "0.38.0", default-features = false, features = [
     # Without it, Copy and Paste reach no other app.
     "clipboard",
     "default_fonts",
+    # Without it, a link to a licence opens nothing.
+    "links",
     "persistence",
     "wayland",
     "wgpu_no_default_features",

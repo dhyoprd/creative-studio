@@ -111,8 +111,8 @@ pub use providers::{
 };
 pub use reuse::Reuse;
 pub use routing::{
-    Circumstances, KeyGap, NoDownload, Reach, Rejection, RejectionReason, RoutingPolicy,
-    RoutingPreset,
+    Circumstances, EndpointChoice, KeyGap, ModelChoice, NoDownload, Reach, Rejection,
+    RejectionReason, RoutingPolicy, RoutingPreset,
 };
 pub use run::{NodeHarness, RunId, Workers};
 pub use secrets::{

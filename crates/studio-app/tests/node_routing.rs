@@ -14,7 +14,7 @@ use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Event, Mutation, Reply, Request};
 use studio_core::{
     Capability, CompileError, CompileWarning, DagNode, EditRate, EndpointId, Error, Estimate,
-    Format, ModelId, NodeId, NodePin, NodeTypeId, PortRef, ProjectId, RejectionReason,
+    Format, ModelId, NodeId, NodePin, NodeTypeId, PortRef, ProjectId, ProviderId, RejectionReason,
     RoutingPolicy, RoutingPreset, ShotId, Usd,
 };
 use studio_ml::test_provider;
@@ -281,6 +281,78 @@ fn a_pin_wins_over_the_policy_and_says_so_over_json_rpc() {
     let engine = Headless::start();
 
     a_pin_wins_over_the_policy_and_says_so(&mut engine.client(), &engine.bundles());
+}
+
+fn what_a_node_may_be_pinned_to_is_listed(studio: &mut dyn Studio, bundles: &Path) {
+    const STILLS: &str = test_provider::TEXT_TO_IMAGE_ENDPOINT;
+    let mut bench = Bench::new(studio, bundles);
+    let (project, cap) = (bench.project, "0.005".parse().unwrap());
+    bench.change(Command::SetRoutingPolicy {
+        project,
+        policy: RoutingPolicy {
+            per_job_cap: Some(cap),
+            ..RoutingPolicy::default()
+        },
+    });
+    let list = |bench: &mut Bench<'_>, node| {
+        let list = Command::ListNodeEndpoints {
+            project: bench.project,
+            shot: bench.shot,
+            node,
+        };
+        bench.studio.request(Request::new(list))
+    };
+    // The cap leaves the Node no Endpoint, so its Shot doesn't compile.
+    let still = bench.still;
+    let Ok(Reply::NodeEndpoints { endpoints, models }) = list(&mut bench, still) else {
+        panic!("expected NodeEndpoints");
+    };
+
+    let of_test = endpoints
+        .iter()
+        .find(|c| c.endpoint.id.0 == STILLS)
+        .unwrap();
+    let estimate = Estimate::exactly("0.01".parse().unwrap());
+    assert_eq!(of_test.cost, Some(estimate));
+    assert_eq!(
+        of_test.against,
+        [RejectionReason::OverJobCap { estimate, cap }]
+    );
+    assert_eq!(of_test.ruled_out, []);
+    // fal has no key here, which no pin wins over.
+    let of_fal = endpoints.iter().find(|c| c.endpoint.provider.0 == "fal");
+    let provider = ProviderId("fal".to_owned());
+    assert_eq!(
+        of_fal.unwrap().ruled_out,
+        [RejectionReason::KeyMissing { provider }]
+    );
+    for choice in &models {
+        let means = (choice.model.0 == test_provider::MODEL).then(|| endpoint(STILLS));
+        assert_eq!(choice.endpoint, means, "{:?}", choice.model);
+    }
+
+    bench.pin_model(Some(test_provider::MODEL), false);
+    let pinned = bench.compile().unwrap();
+    assert_eq!(pinned.endpoint.map(|e| e.id), Some(endpoint(STILLS)));
+    let listed = list(&mut bench, still);
+    assert_eq!(listed, Ok(Reply::NodeEndpoints { endpoints, models }));
+    let node = NodeId(99);
+    assert_eq!(list(&mut bench, node), Err(Error::NodeNotFound { node }));
+}
+
+#[test]
+fn what_a_node_may_be_pinned_to_is_listed_in_process() {
+    let root = TestRoot::new();
+    let mut studio = InProcess::new(&root.engine);
+
+    what_a_node_may_be_pinned_to_is_listed(&mut studio, root.bundles());
+}
+
+#[test]
+fn what_a_node_may_be_pinned_to_is_listed_over_json_rpc() {
+    let engine = Headless::start();
+
+    what_a_node_may_be_pinned_to_is_listed(&mut engine.client(), &engine.bundles());
 }
 
 /// The warnings of the Shot's video, and the Endpoint it goes to.
