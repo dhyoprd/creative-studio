@@ -47,6 +47,7 @@ use crate::preview::PreviewSink;
 use crate::pricing::Estimate;
 use crate::providers::{EndpointId, ProviderId};
 use crate::reuse::{Reuse, Standing};
+use crate::routing::RejectionReason;
 use crate::services::Services;
 use crate::storyboard::ShotId;
 use crate::writer::{ShotLedger, WriterClient};
@@ -432,6 +433,45 @@ impl NodeEnv {
         Ok(())
     }
 
+    /// Whether the Job of `node` keeps to the project's per-Job cap, if it costs
+    /// something else by now than as `compiled`. What Routing let through at
+    /// the old price it might not at the new one. A pin wins over the cap only
+    /// where the Job was above it already, which its user was warned of.
+    fn within_job_cap(&self, compiled: &DagNode, node: &DagNode) -> Result<(), JobError> {
+        let (Some(standby), Some(estimate)) = (&self.standby, node.cost) else {
+            return Ok(());
+        };
+        if compiled.cost == node.cost {
+            return Ok(());
+        }
+        let policy = standby.writer.routing_policy().map_err(|error| {
+            ExecError::failed(format!(
+                "its Job was not submitted, because the Routing Policy can't be read: {error}"
+            ))
+        })?;
+        let Some(cap) = policy.per_job_cap.filter(|cap| estimate.usd > *cap) else {
+            return Ok(());
+        };
+        let is_pinned = || {
+            standby
+                .asks
+                .0
+                .get(&node.id)
+                .is_some_and(|ask| ask.pin.is_some())
+        };
+        if compiled.cost.is_some_and(|cost| cost.usd > cap) && is_pinned() {
+            return Ok(());
+        }
+        let reason = RejectionReason::OverJobCap { estimate, cap };
+        Err(JobError {
+            error: ExecError::failed(format!(
+                "its Job was not submitted, because its price has changed since the Run \
+                 started: {reason}"
+            )),
+            cause: Cause::Barred(Box::new(WhyMissed::RuledOut { reason })),
+        })
+    }
+
     /// Runs a Job for one Node, telling `supervisor` as it goes. The Run has
     /// `paid` that much for others that failed it.
     pub(crate) fn run_job(
@@ -440,7 +480,11 @@ impl NodeEnv {
         paid: Estimate,
         supervisor: &dyn Supervisor,
     ) -> Result<NodeOutputs, JobError> {
-        let may_submit = |node: &DagNode| self.may_submit(node, paid);
+        let compiled = order.node;
+        let may_submit = |node: &DagNode| {
+            self.within_job_cap(compiled, node)?;
+            self.may_submit(node, paid)
+        };
         self.jobs.run(order, &self.home, may_submit, supervisor)
     }
 

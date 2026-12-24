@@ -1004,7 +1004,8 @@ impl Event {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum EngineEvent {
-    /// A Provider's key was set, cleared or checked, or its Job limit changed.
+    /// A Provider's key was set, cleared or checked, its Job limit changed, or
+    /// it has other prices or retires other Endpoints than was known.
     ProviderUpdated { status: ProviderStatus },
     /// A local Model's weights are being downloaded or verified, or that ended
     /// one way or another, or they were deleted. Progress comes a few times a

@@ -4,13 +4,15 @@
 //!
 //! What a Job has made is fal's to keep, so this holds nothing about any Job:
 //! every poll and cancel goes by the handle alone, in this engine or the next.
-//! All it remembers is what [`links`] has, which it can do without.
+//! All it remembers is what [`links`] and [`terms`] have, which it can do
+//! without.
 
 mod client;
 mod links;
 mod models;
 mod queue;
 mod storage;
+mod terms;
 
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -34,6 +36,7 @@ use client::Client;
 use links::{Links, MediaId};
 use queue::{Ended, Outcome, Queue, Queued, Standing};
 use storage::Storage;
+pub(crate) use terms::Terms;
 
 /// How fal takes a key.
 /// <https://fal.ai/docs/api-reference/platform-apis/authentication>
@@ -85,16 +88,23 @@ pub(crate) struct Fal {
     http: Http,
     keys: Arc<dyn KeyReader>,
     storage: Storage,
+    terms: Terms,
 }
 
 impl Fal {
     /// One that remembers in `links_file`, if it is given one, what fal has
-    /// of the user's media.
-    pub fn new(http: Http, keys: Arc<dyn KeyReader>, links_file: Option<PathBuf>) -> Fal {
+    /// of the user's media, and that goes by `terms`.
+    pub fn new(
+        http: Http,
+        keys: Arc<dyn KeyReader>,
+        links_file: Option<PathBuf>,
+        terms: Terms,
+    ) -> Fal {
         Fal {
             http,
             keys,
             storage: Storage::new(Links::new(links_file)),
+            terms,
         }
     }
 
@@ -138,9 +148,12 @@ impl Fal {
                     reason: "it can't be given this picture".to_owned(),
                 });
             };
-            let link = self
-                .storage
-                .link(&client, given, picture.largest, workspace);
+            let link = self.storage.link(
+                &client,
+                given,
+                picture.largest.unwrap_or(u64::MAX),
+                workspace,
+            );
             input[picture.field] = unless_cancelled(workspace, link).await?.into();
         }
         if workspace.cancel.is_cancelled() {
@@ -169,7 +182,7 @@ impl Fal {
         let Outcome { ended, headers } = queue.result(&queued, error).await?;
         let price = models::model(&queued.model)
             .filter(|model| model.bills_by_price)
-            .and_then(|model| (model.endpoint)().price);
+            .and_then(|model| self.terms.endpoint(model).price);
         if let Some(usd) = price.and_then(|price| billed(&headers, &price)) {
             workspace.phases.charged(usd);
         }
@@ -238,7 +251,20 @@ impl Provider for Fal {
 
     fn endpoints(&self) -> Vec<EndpointDescriptor> {
         let models = models::MODELS.iter();
-        models.map(|model| (model.endpoint)()).collect()
+        models.map(|model| self.terms.endpoint(model)).collect()
+    }
+
+    fn is_refresh_due(&self) -> bool {
+        self.terms.is_due()
+    }
+
+    fn refresh(&self) -> ProviderFuture<'_, bool> {
+        Box::pin(async {
+            match read_key(&self.keys, &self.id()).await {
+                Ok(Some(key)) => self.terms.refresh(&self.http, key).await,
+                _ => false,
+            }
+        })
     }
 
     fn can_resume(&self) -> bool {
@@ -311,14 +337,14 @@ struct Output {
 
 /// fal's Models answer in one of these forms.
 ///
-/// A PNG of 4 megapixels, the most any of its Models here makes, has at most
-/// 32 million bytes of pixels, at 16 bits a channel. The longest video is 15
-/// seconds, and fits at 280 megabits a second, several times what a vendor
+/// A PNG of 8.3 megapixels, the most any of its Models here makes, has at most
+/// 67 million bytes of pixels, at 16 bits a channel. The longest video is 30
+/// seconds, and fits at 140 megabits a second, several times what a vendor
 /// spends on 1080p.
 const OUTPUTS: [Output; 2] = [
     Output {
         at: "/images/0/url",
-        largest: 64 << 20,
+        largest: 128 << 20,
         is_picture: true,
     },
     Output {

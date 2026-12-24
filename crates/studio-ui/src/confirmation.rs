@@ -345,6 +345,19 @@ impl Confirmation {
                          nobody can say now what it comes to.",
                     );
                 }
+                RunNeed::PriceInDoubt {
+                    provider,
+                    known,
+                    listed,
+                    ..
+                } => {
+                    ui.label(format!(
+                        "{} lists a far higher price than this app knows, which may be a \
+                         mistake. By that its Job would cost ${listed}, not ${known}. The new \
+                         cost above goes by what this app knows.",
+                        provider.0
+                    ));
+                }
                 // Every field by name, so that a new one can't go unsaid.
                 RunNeed::MediaConsent { endpoint: _, terms } => media(ui, terms.as_deref()),
                 RunNeed::Download { manifest, .. } => {
@@ -537,7 +550,9 @@ fn question(need: &RunNeed, named: &dyn Fn(NodeId) -> String) -> String {
     match need {
         // The main button asks for it.
         RunNeed::Cost { above } => format!("Pay more than ${above}"),
-        RunNeed::OpenCost { node } => format!("Pay whatever {} comes to", named(*node)),
+        RunNeed::OpenCost { node } | RunNeed::PriceInDoubt { node, .. } => {
+            format!("Pay whatever {} comes to", named(*node))
+        }
         RunNeed::MediaConsent { endpoint, .. } => format!("Send my media to {endpoint}"),
         RunNeed::Download { manifest, size: of } => {
             format!("Download {} for {}", size(*of), manifest.endpoint)
@@ -646,7 +661,7 @@ mod tests {
     use studio_core::api::Event as ApiEvent;
     use studio_core::{
         Connection, EditRate, Format, JobRecordId, MissedFallback, ModelId, Node, NodeEditor,
-        NodeTypeId, PortRef, ProjectId, RunId, WeightManifest,
+        NodeTypeId, PortRef, ProjectId, ProviderId, RunId, WeightManifest,
     };
 
     use super::*;
@@ -916,6 +931,12 @@ mod tests {
         let needs = [
             above("0.10"),
             RunNeed::OpenCost { node: NodeId(2) },
+            RunNeed::PriceInDoubt {
+                node: NodeId(1),
+                provider: ProviderId("fal".to_owned()),
+                known: usd("0.12"),
+                listed: usd("1.20"),
+            },
             RunNeed::MediaConsent {
                 endpoint: endpoint.clone(),
                 terms: Some("it is kept for a day".to_owned()),

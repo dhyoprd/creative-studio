@@ -66,6 +66,13 @@ pub struct ProvidersConfig {
     /// weights, `weights::fixtures::Z_IMAGE`. Used only if the build has the
     /// test Provider ([`HAS_TEST_PROVIDER`]).
     pub test_z_image: bool,
+    /// The per-user file in which fal's adapter keeps what fal last said that
+    /// its Models cost and when they retire. It can be deleted at any time.
+    /// Without one, the adapter remembers only as long as it lives.
+    pub fal_terms_file: Option<PathBuf>,
+    /// Whether to ask the cloud Providers what their Models cost now, at most
+    /// once a day. Otherwise what is last known holds, or else the catalog.
+    pub refresh_prices: bool,
 }
 
 /// How the test Provider's Jobs behave over time.
@@ -121,6 +128,7 @@ pub fn providers(
             http::Http::new(config),
             keys.clone(),
             config.fal_links_file.clone(),
+            fal::Terms::new(config.fal_terms_file.clone(), config.refresh_prices),
         )),
         Arc::new(elevenlabs::ElevenLabs::new(http::Http::new(config), keys)),
         Arc::new(LocalProvider::new(weights, devices)),
