@@ -188,8 +188,8 @@ impl MediaSink for TimedSink {
             });
             return Ok(());
         };
-        if pts <= last.pts {
-            return refused("not after the one before it");
+        if pts < last.pts {
+            return refused("earlier than the one before it");
         }
         let tick = nearest.max(last.tick + 1);
         if tick > nearest + 1 {

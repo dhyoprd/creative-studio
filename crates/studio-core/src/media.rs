@@ -357,7 +357,7 @@ pub trait MediaWriter: Send + Sync {
 
     /// Starts writing `file` as [`create`](MediaWriter::create) does, with
     /// Frames that each start at a time of their own, as those of a
-    /// variable-rate video do: the first at 0, every other one later than the
+    /// variable-rate video do: the first at 0, no other one earlier than the
     /// one before it, and the last one stops at `end`.
     ///
     /// The containers keep times to the millisecond, so a Frame can start up

@@ -538,14 +538,15 @@ fn frames_less_than_a_millisecond_apart_never_share_a_time() {
         .create_timed(&file, &encoding, at(100_000))
         .unwrap();
     // A recorder's glitch, and then the beat goes on.
-    for (index, micros) in [0, 40_000, 40_200, 80_000].into_iter().enumerate() {
+    let given = [0, 40_000, 40_200, 80_000, 80_000];
+    for (index, micros) in given.into_iter().enumerate() {
         sink.write_frame(&frame_at(format, index, at(micros)))
             .unwrap();
     }
     sink.finish().unwrap();
 
     let starts: Vec<_> = read_all(&file, format).1.iter().map(|f| f.pts).collect();
-    assert_eq!(starts, [0, 40_000, 41_000, 80_000].map(at));
+    assert_eq!(starts, [0, 40_000, 41_000, 80_000, 81_000].map(at));
 
     // Thousands a second would drift from their times, so they are refused.
     let mut sink = Writer::new()
@@ -559,6 +560,38 @@ fn frames_less_than_a_millisecond_apart_never_share_a_time() {
         matches!(refused, Some(MediaError::InvalidRequest { .. })),
         "{refused:?}"
     );
+}
+
+/// Only the second of them is moved. A third would be two milliseconds late,
+/// and a longer run could pass the next frame that has a time of its own.
+#[test]
+fn a_run_of_frames_at_one_time_is_refused_before_it_drifts() {
+    let format = PixelFormat::Nv12;
+    let at = |millis: i64| Rational::new(millis, 1000).unwrap();
+    let (_dir, file) = temp("run.mkv");
+    let mut sink = Writer::new()
+        .create_timed(&file, &encoding(VideoCodec::Ffv1, format), at(100))
+        .unwrap();
+    let mut write = |index, millis| sink.write_frame(&frame_at(format, index, at(millis)));
+    write(0, 0).unwrap();
+    write(1, 40).unwrap();
+    write(2, 40).unwrap();
+
+    for index in 3..10 {
+        let refused = write(index, 40);
+        assert!(
+            matches!(refused, Err(MediaError::InvalidRequest { .. })),
+            "frame {index}: {refused:?}"
+        );
+    }
+
+    // The next one of its own is where it belongs, however close it is.
+    write(3, 42).unwrap();
+    sink.finish().unwrap();
+    let read = read_all(&file, format).1;
+    let starts: Vec<_> = read.iter().map(|f| f.pts).collect();
+    assert_eq!(starts, [0, 40, 41, 42].map(at));
+    assert!(read[3].data == frame(format, 3).data);
 }
 
 #[test]
@@ -575,7 +608,7 @@ fn a_timed_frame_out_of_order_is_refused() {
     assert!(refused(write(5)), "the first one starts at 0");
     write(0).unwrap();
     write(50).unwrap();
-    for millis in [50, 20, 100, 120] {
+    for millis in [49, 20, 100, 120] {
         assert!(refused(write(millis)), "at {millis} ms");
     }
     write(99).unwrap();
