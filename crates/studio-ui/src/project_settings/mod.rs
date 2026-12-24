@@ -4,7 +4,7 @@
 
 mod routing_policy;
 
-use egui::Context;
+use egui::{Context, ScrollArea};
 use studio_core::{Project, RoutingPolicy, Spend};
 
 use crate::inspector::Endpoints;
@@ -91,12 +91,15 @@ impl ProjectSettings {
                 }
             });
             ui.separator();
-            match page {
-                Page::RoutingPolicy => {
-                    let policy = &project.routing_policy;
-                    routing_policy.show(ui, policy, endpoints, spend, &mut out);
-                }
-            }
+            ScrollArea::vertical()
+                .id_salt(page.title())
+                .auto_shrink(false)
+                .show(ui, |ui| match page {
+                    Page::RoutingPolicy => {
+                        let policy = &project.routing_policy;
+                        routing_policy.show(ui, policy, endpoints, spend, &mut out);
+                    }
+                });
         });
         if closed {
             self.close();

@@ -39,7 +39,7 @@ impl Summoned {
     }
 
     /// Draws the window if it is open, titled `title`, with `add` drawing what
-    /// is in it. `add` is told whether the window was just summoned, and then
+    /// is in it, which scrolls by itself. `add` is told whether the window was just summoned, and then
     /// gives the keyboard to its first widget. Says whether the user closed
     /// it.
     pub(crate) fn show(
@@ -65,8 +65,7 @@ impl Summoned {
             .collapsible(false)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
-            .default_size([560.0, 440.0])
-            .vscroll(true)
+            .default_size([560.0, 560.0])
             .show(ctx, |ui| add(ui, summoned));
         let keyboard = ctx.memory(|memory| memory.focused());
         let elsewhere = keyboard

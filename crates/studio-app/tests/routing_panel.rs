@@ -7,13 +7,14 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use common::TestRoot;
 use common::secrecy::{KEY, clear, set};
 use common::ui::UiHarness;
+use common::weights::{depth_shot, host, id, manifest};
 use egui::Key;
 use egui_kittest::kittest::Queryable;
 use studio_core::api::{Command, Reply};
@@ -21,10 +22,11 @@ use studio_core::{
     CancelOutcome, Capability, Date, EndpointChoice, EndpointDescriptor, EndpointId, JobHandle,
     JobRequest, JobStatus, JobWorkspace, Limits, ModelId, Node, NodeId, NodePin, OutputRights,
     ParamValue, Price, PriceUnit, ProjectId, Provider, ProviderError, ProviderFuture, ProviderId,
-    ProviderRegistry, Reach, Rejection, RejectionReason, Resolution, ResolutionChoice, Retirement,
-    RoutingPolicy, RoutingPreset, ShotId, UsageTerms, Usd,
+    ProviderRegistry, Reach, RejectionReason, Resolution, ResolutionChoice, Retirement,
+    RoutingPolicy, RoutingPreset, ShotId, UsageTerms, Usd, size_in_words,
 };
 use studio_ml::test_provider;
+use studio_ml::weights::fixtures::DEPTH;
 
 const SHOT: &str = "Lighthouse";
 const VIDEO: &str = "Text to video #2";
@@ -48,10 +50,15 @@ fn video_selected<'a>(root: TestRoot) -> UiHarness<'a> {
 
 /// The same with a Node of another type, and only the Shot selected.
 fn selected<'a>(root: TestRoot, node_type: &str) -> UiHarness<'a> {
+    let (project, bundle) = built(&root, node_type);
+    shown(root, project, &bundle)
+}
+
+/// The project of `bundle`, which `root` made, with its Shot selected.
+fn shown<'a>(root: TestRoot, project: ProjectId, bundle: &Path) -> UiHarness<'a> {
     let mut ui = UiHarness::restored_in(root, None);
-    let (project, bundle) = built(&ui.root, node_type);
     ui.root.apply_session(Command::CloseProject { project });
-    ui.dialogs.answer(&bundle);
+    ui.dialogs.answer(bundle);
     ui.menu("File", "Open Project…");
     ui.click("Shot");
     ui.click(SHOT);
@@ -359,7 +366,7 @@ fn a_node_is_pinned_to_a_model_or_an_endpoint_and_let_go() {
     assert!(ui.mentions("Only for a Model pin"));
 
     click(&mut ui, "Pinned Endpoint");
-    ui.click("Routed automatically");
+    click(&mut ui, "Routed automatically");
     assert_eq!(node(&ui).pin, None);
 }
 
@@ -406,15 +413,16 @@ fn the_inspector_says_why_an_endpoint_is_chosen_and_why_others_are_not() {
     };
     let routed = dag.nodes.iter().find(|node| node.id == NodeId(2)).unwrap();
     let chosen = &routed.endpoint.as_ref().unwrap().id;
-    let [Rejection { endpoint, reason }] = routed.rejected.as_slice() else {
-        panic!("the cap rules one out: {:?}", routed.rejected);
-    };
-    assert_eq!(endpoint.0, METERED);
+    let rejected = &routed.rejected;
+    let metered = rejected.iter().find(|r| r.endpoint.0 == METERED);
+    let reason = &metered.expect("the cap rules it out").reason;
     assert!(matches!(reason, RejectionReason::OverJobCap { .. }));
+    let (ruled_out, all) = (rejected.len(), choices(&ui).len());
+    assert_eq!(all - ruled_out, 2, "the cloud's have no key: {rejected:?}");
 
     assert!(ui.has(&format!("Goes to {chosen}")));
     assert!(ui.has("Why: it is best of 2 eligible Endpoints by the preset Economy."));
-    assert!(ui.has("Ruled out: 1 of 3 Endpoints"));
+    assert!(ui.has(&format!("Ruled out: {ruled_out} of {all} Endpoints")));
     assert!(ui.has(METERED));
     let mut words = reason.to_string();
     words[..1].make_ascii_uppercase();
@@ -474,8 +482,9 @@ fn a_node_with_no_endpoint_left_lists_what_ruled_out_every_one() {
     });
 
     let choices = choices(&ui);
-    assert_eq!(choices.len(), 3);
-    assert!(ui.has("Ruled out: 3 of 3 Endpoints"));
+    let all = choices.len();
+    assert!(all >= 3);
+    assert!(ui.has(&format!("Ruled out: {all} of {all} Endpoints")));
     for choice in &choices {
         assert!(ui.has(&choice.endpoint.id.0), "{}", choice.endpoint.id);
     }
@@ -663,4 +672,29 @@ fn twenty_endpoints_are_ruled_out_reason_by_reason() {
     let reason = "The project doesn't allow the Provider cloud.";
     let said = ui.harness.query_all_by_label(reason).count();
     assert_eq!(said, 1, "one reason is said once for all it is true of");
+}
+
+#[test]
+fn a_node_says_so_as_its_model_is_downloaded_and_deleted() {
+    let host = host();
+    let port = host.port();
+    let root = TestRoot::with_config(|config| config.providers.loopback_port = Some(port));
+    let ((project, _), bundle) = depth_shot(&root);
+    let mut ui = shown(root, project, &bundle);
+    let size = size_in_words(manifest(DEPTH).size());
+    let needs = format!("needs the Model first, a download of {size}");
+    ui.wait_until("what it needs", |ui| ui.mentions(&needs));
+
+    let download = Command::DownloadModel {
+        endpoint: id(DEPTH),
+        accept_licences: true,
+    };
+    ui.root.send(download).unwrap();
+    ui.wait_until("the Model to be there", |ui| !ui.mentions(&needs));
+
+    let delete = Command::DeleteModel {
+        endpoint: id(DEPTH),
+    };
+    ui.root.send(delete).unwrap();
+    ui.wait_until("what it needs again", |ui| ui.mentions(&needs));
 }
