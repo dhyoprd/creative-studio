@@ -15,7 +15,7 @@ use common::film::Film;
 use common::jobs::{Workspace, decode, failure, made, media, run};
 use common::local::{Local, endpoint, ml_fixture};
 use common::studio::InProcess;
-use common::videos::{Endless, film};
+use common::videos::{Endless, film, until_asked_for};
 use studio_app::nodes::POSE;
 use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
 use studio_core::{
@@ -225,6 +225,7 @@ async fn a_video_is_read_frame_by_frame_with_progress_and_stops_when_cancelled()
         }
         assert!(began.elapsed() < Duration::from_secs(60), "never so far");
     }
+    until_asked_for(5, &asked).await;
     let cancelled = provider.cancel(&job).await;
 
     assert_eq!(cancelled, Ok(CancelOutcome::Honoured));

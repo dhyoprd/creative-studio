@@ -41,6 +41,16 @@ pub struct Endless {
     pub scene: Frame,
 }
 
+/// Waits until an [`Endless`] that counts in `asked` was asked for its Frame
+/// number `count`. A Job says how far it is before it asks for the next one.
+pub async fn until_asked_for(count: usize, asked: &AtomicUsize) {
+    let began = Instant::now();
+    while asked.load(Ordering::SeqCst) < count {
+        assert!(began.elapsed() < Duration::from_secs(60), "never asked");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 struct EndlessFrames {
     spec: MediaSpec,
     reader: Endless,

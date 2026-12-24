@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use common::jobs::{Workspace, decode, failure, made, media, run, submit_and_finish};
 use common::local::{Local, endpoint, ml_fixture, rembrandts_landmarks};
-use common::videos::{Endless, film};
+use common::videos::{Endless, film, until_asked_for};
 use studio_app::nodes::node_types;
 use studio_core::{
     CancelOutcome, CancelSignal, Capability, ColorMeta, ColorRange, Face, FaceEmbedding,
@@ -232,6 +232,7 @@ async fn a_video_is_read_frame_by_frame_with_progress_and_stops_when_cancelled()
         }
         assert!(began.elapsed() < Duration::from_secs(60), "never so far");
     }
+    until_asked_for(5, &asked).await;
     let cancelled = provider.cancel(&job).await;
 
     assert_eq!(cancelled, Ok(CancelOutcome::Honoured));
