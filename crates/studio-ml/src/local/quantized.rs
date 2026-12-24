@@ -1,7 +1,9 @@
 //! The parts of Z-Image that are quantized: the blocks of its transformer, and
 //! Qwen3 as its text encoder. `candle-transformers` 0.11.1 has neither, so
-//! this is written to be offered to it: it needs nothing of this crate but
-//! [`Gguf`], which is asked as candle's `quantized_var_builder` is.
+//! it was offered to it in
+//! [huggingface/candle#4345](https://github.com/huggingface/candle/pull/4345).
+//! It needs nothing of this crate but [`Gguf`], which is asked as candle's
+//! `quantized_var_builder` is.
 //!
 //! The names of the tensors are those that GGUF files have. For the
 //! transformer they are the ones from before `diffusers`, where the queries,

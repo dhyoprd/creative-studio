@@ -188,8 +188,42 @@ The publisher's own pipeline is 1.8 % and 2 levels from itself when it computes
 in bf16 on a CPU. A Job computes in bf16 on a GPU and in 32 bits on a CPU.
 Nothing was measured on CUDA.
 
-The real weights have not been run (#138). `z_image.py tokens` prints how the
+`z_image.py tokens` prints how the
 publisher's real `tokenizer.json` reads the prompts of the tests.
+
+### On the real weights
+
+A test makes a picture with a build that users get. It downloads the weights
+from where the app does, checks them, and keeps them in a folder. It needs a Mac
+with room for the build:
+
+```sh
+mkdir models out
+export Z_IMAGE_MODELS=$PWD/models Z_IMAGE_OUT=$PWD/out \
+    Z_IMAGE_BUILD=local/z-image-turbo-q8_0 Z_IMAGE_WIDTH=512 Z_IMAGE_HEIGHT=512 \
+    Z_IMAGE_PROMPT='A lighthouse on a rocky coast at dusk'
+cargo test --release -p studio-app --test local_picture -- \
+    --ignored --nocapture with_its_real_weights
+venv/bin/python -I crates/studio-ml/reference/z_image.py real \
+    models/models tokenizer_config.json out q8 'A lighthouse on a rocky coast at dusk'
+```
+
+The second command makes the same picture with the publisher's pipeline, of the
+same noise and of the numbers that the quantized weights stand for, in 32 bits
+on the GPU. One block is there at a time, as they don't fit in 16 GB together.
+
+On 2026-12-25, on an M4 with 16 GB, for a prompt of a lighthouse with a sign that
+reads "OPEN":
+
+| Build | Picture | Time | Most memory | Off, of 255 |
+| --- | --- | --- | --- | --- |
+| Q8_0 | 512 × 512 | 82 s | | 0.23 on average, 33 at most, 0.02 % by more than 8 |
+| Q8_0 | 1280 × 720 | 299 s | 8.83 GB | |
+
+Both show the lighthouse, and the sign can be read. The time includes loading the
+weights. The memory is what macOS counts for the whole process, looked at once a
+second; by the catalog it is 8.65 GB, and 2 GB more for other programs. Q4_K and
+bf16 have not been run on their real weights, and nothing has on CUDA (#138).
 
 ### The review of the GGUF files
 

@@ -283,7 +283,12 @@ fn make(name: &str) -> Vec<u8> {
 /// The noise that the seed 7 makes a picture of 112 × 80 of with [`Z_IMAGE`],
 /// as a safetensors file: other implementations make other noise of a seed.
 pub fn latent_noise() -> Vec<u8> {
-    let noise = crate::local::noise(7, (4, 10, 14)).expect("noise");
+    latent_noise_of(7, (4, 10, 14))
+}
+
+/// The same for any `seed`, and a latent picture of channels × height × width.
+pub fn latent_noise_of(seed: u64, size: (usize, usize, usize)) -> Vec<u8> {
+    let noise = crate::local::noise(seed, size).expect("noise");
     let numbers = noise.flatten_all().and_then(|noise| noise.to_vec1::<f32>());
     let mut numbers = numbers.expect("numbers").into_iter();
     let tensor = [("noise".to_owned(), noise.dims().to_vec())];

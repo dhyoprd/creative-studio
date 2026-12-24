@@ -6,9 +6,11 @@
 
 mod common;
 
-use std::path::Path;
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use common::TestRoot;
 use common::jobs::{Workspace, decode, outputs, run};
@@ -18,10 +20,12 @@ use studio_core::api::{Command, Reply, Request};
 use studio_core::{
     CancelSignal, Capability, DeviceTier, EditRate, EndpointId, Format, Frame, FrameStreamId,
     JobPhase, JobRequest, JobStatus, PixelFormat, PreviewSink, Provider, ProviderError,
-    RejectionReason,
+    RejectionReason, WeightStore,
 };
-use studio_ml::local::{Devices, Z_IMAGE_TURBO};
-use studio_ml::weights::fixtures::{Z_IMAGE, Z_IMAGE_Q4, Z_IMAGE_Q8, Z_IMAGES};
+use studio_ml::ProvidersConfig;
+use studio_ml::local::{Devices, LocalProvider, Z_IMAGE_TURBO};
+use studio_ml::weights::fixtures::{Z_IMAGE, Z_IMAGE_Q4, Z_IMAGE_Q8, Z_IMAGES, latent_noise_of};
+use studio_ml::weights::{Store, StoreConfig, catalog};
 
 fn picture_of(prompt: &str, (width, height): (u32, u32), seed: u64) -> JobRequest {
     JobRequest::TextToImage {
@@ -229,4 +233,57 @@ fn the_real_model_says_which_device_it_misses_and_why() {
             other => panic!("expected NoDevice of {build}, got {other:?}"),
         }
     }
+}
+
+/// With the weights users get, from where users get them: `Z_IMAGE_MODELS` is
+/// the folder they are kept in, and what is missing there is downloaded. The
+/// picture and the noise it was made of go to `Z_IMAGE_OUT`, for
+/// `reference/z_image.py real` to compare with the publisher's own.
+#[tokio::test]
+#[ignore = "needs the GPU of a Mac and Z-Image-Turbo's real weights, a download of 6 to 33 GB"]
+async fn with_its_real_weights_it_makes_a_picture() {
+    let asked = |name: &str| std::env::var(name).expect(name);
+    let folder = PathBuf::from(asked("Z_IMAGE_MODELS"));
+    let out = PathBuf::from(asked("Z_IMAGE_OUT"));
+    let (build, prompt) = (asked("Z_IMAGE_BUILD"), asked("Z_IMAGE_PROMPT"));
+    let [width, height] = ["Z_IMAGE_WIDTH", "Z_IMAGE_HEIGHT"]
+        .map(|side| asked(side).parse::<u32>().expect("a number of pixels"));
+    let mut manifests = catalog().into_iter();
+    let manifest = manifests.find(|manifest| manifest.endpoint.0 == build);
+    let manifest = manifest.expect("a build users get");
+    let config = StoreConfig {
+        dir: folder.join("models"),
+        licences_file: folder.join("accepted-licences.json"),
+        jobs_download: false,
+    };
+    let weights = Store::new(config, catalog(), &ProvidersConfig::default());
+    let download = || {
+        let mut said = Instant::now();
+        weights.download(&manifest, &mut |progress| {
+            if said.elapsed() > Duration::from_secs(30) {
+                said = Instant::now();
+                println!("{progress:?}");
+            }
+            ControlFlow::Continue(())
+        })
+    };
+    // The store blocks, which a test's async runtime doesn't allow.
+    let downloaded = std::thread::scope(|scope| scope.spawn(download).join().expect("no panic"));
+    downloaded.expect("download the weights");
+    let devices = Devices::metal_only().expect("the GPU of a Mac");
+    let provider = LocalProvider::new(Arc::new(weights), devices);
+    let endpoint = endpoint(&provider, &build);
+    let latent = [height, width].map(|side| side.div_ceil(16) as usize * 2);
+    let noise = latent_noise_of(7, (16, latent[0], latent[1]));
+    std::fs::write(out.join("noise.safetensors"), noise).expect("write the noise");
+
+    let workspace = Workspace::new();
+    let began = Instant::now();
+    let request = picture_of(&prompt, (width, height), 7);
+    let made = outputs(&run(&provider, &endpoint, &request, &workspace).await);
+
+    println!("{build}: {width} x {height} in {:?}", began.elapsed());
+    let shown = picture(&made[0]);
+    assert_eq!((shown.width, shown.height), (width, height));
+    std::fs::copy(&made[0], out.join("picture.png")).expect("keep the picture");
 }
