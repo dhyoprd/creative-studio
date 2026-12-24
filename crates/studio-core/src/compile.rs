@@ -13,8 +13,10 @@ use crate::blobs::BlobHash;
 use crate::date::Date;
 use crate::error::Error;
 use crate::exec::MediaRef;
+use crate::fallback::{Ask, Asks};
 use crate::fitting::{Aspect, Fitted, LimitUnmet, ResolutionChoice, Wishes, seconds};
 use crate::graph::{Node, NodeGraph, NodeId, NodePin, ParamKind, ParamValue, PortRef};
+use crate::ledger::LastResult;
 use crate::media::MediaKind;
 use crate::model::{Format, Project, Revision};
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortType};
@@ -58,16 +60,19 @@ pub struct ExecutionDag {
 }
 
 impl ExecutionDag {
-    /// Warns on each Node whose Endpoint isn't the one in `last`: where the
-    /// Job ran that made its last result.
-    pub(crate) fn warn_of_reroutes(&mut self, last: &BTreeMap<NodeId, EndpointId>) {
+    /// Warns on each Node whose Endpoint isn't the one its `last` result came
+    /// from. A result the Node would still find, because it was made for this
+    /// very Node by an Endpoint that stood in, is left be: nothing runs again
+    /// for it. `asks` says what each Node takes.
+    pub(crate) fn warn_of_reroutes(&mut self, last: &BTreeMap<NodeId, LastResult>, asks: &Asks) {
         for node in &mut self.nodes {
             if let (Some(endpoint), Some(cost), Some(last)) =
                 (&node.endpoint, node.cost, last.get(&node.id))
-                && endpoint.id != *last
+                && endpoint.id != last.ran_on
+                && !(node.key == last.key && asks.take(&last.fallbacks))
             {
                 node.warnings.push(CompileWarning::Rerouted {
-                    last: last.clone(),
+                    last: last.ran_on.clone(),
                     cost,
                 });
             }
@@ -283,7 +288,9 @@ pub enum CompileWarning {
     OtherModel { pinned: ModelId },
     /// The last Job of the Node that made something ran on the Endpoint
     /// `last`, not on the one chosen now, whose Job costs `cost`. So a new
-    /// result may look different.
+    /// result may look different. If `last` only stood in for the one chosen
+    /// now, and nothing about the Node has changed since, there is no such
+    /// warning: a Run finds that result, and makes no new one.
     Rerouted { last: EndpointId, cost: Estimate },
 }
 
@@ -550,6 +557,27 @@ pub fn compile(
     endpoints: &[EndpointDescriptor],
     circumstances: &Circumstances,
 ) -> Result<ExecutionDag, Error> {
+    compile_asking(
+        project,
+        shot,
+        revision,
+        node_types,
+        endpoints,
+        circumstances,
+    )
+    .map(|(dag, _)| dag)
+}
+
+/// [`compile`], with what each Node asked Routing for, to ask it again once
+/// the Endpoint chosen has failed.
+pub(crate) fn compile_asking(
+    project: &Project,
+    shot: ShotId,
+    revision: Revision,
+    node_types: &NodeRegistry,
+    endpoints: &[EndpointDescriptor],
+    circumstances: &Circumstances,
+) -> Result<(ExecutionDag, Asks), Error> {
     let graph = &project
         .storyboard
         .shot(shot)
@@ -571,12 +599,14 @@ pub fn compile(
         },
         made: BTreeMap::new(),
         user_media: BTreeSet::new(),
+        asks: Asks::default(),
         errors: Vec::new(),
     };
     let mut nodes: Vec<DagNode> = order
         .into_iter()
         .filter_map(|id| compiler.node(graph.node(id)?))
         .collect();
+    let mut asks = compiler.asks;
     let mut errors = compiler.errors;
     errors.extend(connection_errors(graph, node_types, &project.assets));
     errors.extend(
@@ -592,15 +622,19 @@ pub fn compile(
         // Topological order: every upstream key is already known.
         node.key = node.content_key(&keys);
         keys.insert(node.id, node.key);
+        if let Some(ask) = asks.0.get_mut(&node.id) {
+            ask.key = node.key;
+        }
     }
     let cost = full_cost(&nodes);
-    Ok(ExecutionDag {
+    let dag = ExecutionDag {
         shot,
         revision,
         nodes,
         cost,
         est_cost_usd: cost.usd.as_f32(),
-    })
+    };
+    Ok((dag, asks))
 }
 
 /// Compiles one Node at a time, each after the Nodes that feed it, collecting
@@ -617,6 +651,8 @@ struct Compiler<'a> {
     made: BTreeMap<NodeId, Extent>,
     /// The Nodes so far whose outputs derive from the user's media.
     user_media: BTreeSet<NodeId>,
+    /// What each Node so far asked Routing for.
+    asks: Asks,
     errors: Vec<CompileError>,
 }
 
@@ -655,8 +691,10 @@ impl Compiler<'_> {
         let (mut endpoint, mut cost) = (None, None);
         let (mut warnings, mut rejected) = (Vec::new(), Vec::new());
         if let Some(capability) = node_type.capability
-            && let Some(routed) = self.route(node, capability, &params, &inputs)
+            && let wishes = self.wishes(capability, &params, &inputs)
+            && let Some(routed) = self.route(node, capability, &wishes)
         {
+            self.ask(node, capability, wishes, routed.quote.made, &inputs);
             self.made.insert(node.id, routed.quote.made);
             self.resolve(capability, &routed.quote.fitted, &mut params);
             endpoint = Some(routed.endpoint);
@@ -729,21 +767,47 @@ impl Compiler<'_> {
 
     /// The Endpoint Routing chooses for `node`, which asks for `capability`.
     /// Why there is none is recorded.
-    fn route(
-        &mut self,
-        node: &Node,
-        capability: Capability,
-        params: &BTreeMap<String, ParamValue>,
-        inputs: &[DagInput],
-    ) -> Option<Routed> {
-        let wishes = self.wishes(capability, params, inputs);
+    fn route(&mut self, node: &Node, capability: Capability, wishes: &Wishes) -> Option<Routed> {
         let (pin, others) = (node.pin.as_ref(), node.allow_other_models);
-        let routed = self.router.route(capability, pin, others, &wishes);
+        let routed = self.router.route(capability, pin, others, wishes);
         routed
             .map_err(|error| {
                 self.errors.push(routing_error(node.id, capability, error));
             })
             .ok()
+    }
+
+    /// Notes what `node` asked for with `wishes` and got `made` of, and that
+    /// the Nodes that feed its `inputs` settled that, as far as they did.
+    fn ask(
+        &mut self,
+        node: &Node,
+        capability: Capability,
+        wishes: Wishes,
+        made: Extent,
+        inputs: &[DagInput],
+    ) {
+        let source = wishes.source;
+        let is_as_large = wishes.frame_size.is_none() && source.frame_size.is_some();
+        let is_as_long = wishes.duration.is_none() && source.duration.is_some();
+        if is_as_large || is_as_long {
+            for input in inputs {
+                if let Some(ask) = self.asks.0.get_mut(&input.from.node) {
+                    ask.feeds.get_or_insert(node.id);
+                }
+            }
+        }
+        let ask = Ask {
+            // Set once every upstream key is known.
+            key: CacheKey(BlobHash::of(&[])),
+            capability,
+            pin: node.pin.clone(),
+            allow_other_models: node.allow_other_models,
+            wishes,
+            made,
+            feeds: None,
+        };
+        self.asks.0.insert(node.id, ask);
     }
 
     /// Replaces what a generation Node's `params` ask for with what was
@@ -756,24 +820,13 @@ impl Compiler<'_> {
         fitted: &Fitted,
         params: &mut BTreeMap<String, ParamValue>,
     ) {
-        params.remove(RESOLUTION_PARAM);
-        let resolution = fitted.resolution.map(ResolutionChoice::Named);
+        resolve_fitted(fitted, params);
         let edit_rate = match capability {
             Capability::TextToVideo | Capability::ImageToVideo => Some(self.project.edit_rate),
             Capability::TextToImage => None,
         };
-        let resolved = [
-            (
-                FRAME_SIZE_PARAM,
-                fitted.frame_size.map(ParamValue::FrameSize),
-            ),
-            (RESOLUTION_PARAM, resolution.map(ParamValue::Resolution)),
-            (DURATION_PARAM, fitted.duration.map(ParamValue::Rational)),
-            (EDIT_RATE_PARAM, edit_rate.map(ParamValue::EditRate)),
-        ];
-        for (name, value) in resolved {
-            params.extend(value.map(|value| (name.to_owned(), value)));
-        }
+        let edit_rate = edit_rate.map(ParamValue::EditRate);
+        params.extend(edit_rate.map(|rate| (EDIT_RATE_PARAM.to_owned(), rate)));
     }
 
     /// What a Node that asks for `capability` wants of its Endpoint, by its
@@ -882,6 +935,24 @@ impl Compiler<'_> {
             }
         }
         inputs
+    }
+}
+
+/// Replaces the size, resolution and length that `params` ask for with those
+/// `fitted` to an Endpoint.
+pub(crate) fn resolve_fitted(fitted: &Fitted, params: &mut BTreeMap<String, ParamValue>) {
+    params.remove(RESOLUTION_PARAM);
+    let resolution = fitted.resolution.map(ResolutionChoice::Named);
+    let resolved = [
+        (
+            FRAME_SIZE_PARAM,
+            fitted.frame_size.map(ParamValue::FrameSize),
+        ),
+        (RESOLUTION_PARAM, resolution.map(ParamValue::Resolution)),
+        (DURATION_PARAM, fitted.duration.map(ParamValue::Rational)),
+    ];
+    for (name, value) in resolved {
+        params.extend(value.map(|value| (name.to_owned(), value)));
     }
 }
 
@@ -2494,10 +2565,15 @@ mod tests {
         let warned = |last: &[(u64, &str)]| {
             let mut dag = compile_with(routed_video(None, false), &[of_model("a", "wan")]).unwrap();
             let before = dag.clone();
-            let last = last
-                .iter()
-                .map(|(node, id)| (NodeId(*node), EndpointId((*id).to_owned())));
-            dag.warn_of_reroutes(&last.collect());
+            let last = last.iter().map(|(node, id)| {
+                let last = LastResult {
+                    key: CacheKey(BlobHash::of(b"before an edit")),
+                    ran_on: EndpointId((*id).to_owned()),
+                    fallbacks: Default::default(),
+                };
+                (NodeId(*node), last)
+            });
+            dag.warn_of_reroutes(&last.collect(), &Asks::default());
             let warnings = std::mem::take(&mut dag.nodes[1].warnings);
             assert_eq!(dag, before, "nothing else changes");
             warnings
@@ -2517,6 +2593,39 @@ mod tests {
             rerouted[0].to_string(),
             "its last result came from b, not from the Endpoint chosen now, whose Job costs $0.25"
         );
+    }
+
+    #[test]
+    fn a_result_a_stand_in_made_for_this_very_node_is_no_reroute() {
+        let dag = compile_with(routed_video(None, false), &[of_model("a", "wan")]).unwrap();
+        let key = dag.nodes[1].key;
+        let warned = |key, pin: Option<NodePin>| {
+            let fallback = crate::fallback::tests::to("b", None);
+            let last = LastResult {
+                key,
+                ran_on: fallback.ran_on.clone(),
+                fallbacks: [(key, fallback)].into(),
+            };
+            let ask = Ask {
+                key,
+                capability: T2V,
+                pin,
+                allow_other_models: false,
+                wishes: Wishes::default(),
+                made: Extent::default(),
+                feeds: None,
+            };
+            let mut dag = dag.clone();
+            let asks = Asks([(NodeId(2), ask)].into());
+            dag.warn_of_reroutes(&[(NodeId(2), last)].into(), &asks);
+            !dag.nodes[1].warnings.is_empty()
+        };
+
+        assert!(!warned(key, None), "a Run finds it");
+        let edited = CacheKey(BlobHash::of(b"before an edit"));
+        assert!(warned(edited, None));
+        let pin = NodePin::Endpoint(EndpointId("a".to_owned()));
+        assert!(warned(key, Some(pin)), "the pin doesn't take it");
     }
 
     #[test]

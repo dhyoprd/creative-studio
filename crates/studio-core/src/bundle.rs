@@ -15,9 +15,12 @@ use crate::blobs::{BlobHash, BlobStore};
 use crate::compile::CacheKey;
 use crate::error::Error;
 use crate::export::{ExportId, ExportRecord};
+use crate::fallback::Fallbacks;
 use crate::graph::{NodeGraph, NodeId};
 use crate::jobs::JobHandle;
-use crate::ledger::{JobChange, JobRecord, JobRecordId, JobState, NewJob, Timestamp, Unfinished};
+use crate::ledger::{
+    JobChange, JobRecord, JobRecordId, JobState, LastResult, NewJob, Timestamp, Unfinished,
+};
 use crate::media::MediaSpec;
 use crate::model::{EditRate, Format, NextIds, Project, Revision, State};
 use crate::money::Usd;
@@ -189,13 +192,18 @@ const MIGRATIONS: &[&str] = &[
     // 11: whether each Asset is the user's media: imported, or made from what
     // is. Nobody recorded that of a Take's Assets before, so all count as it.
     "ALTER TABLE asset ADD COLUMN user_media INTEGER NOT NULL DEFAULT 1;",
+    // 12: the Jobs that went to another Endpoint than the one compiled. A
+    // Job's are the `Fallbacks` behind its result, its own included, and a
+    // Take's are those of its Nodes.
+    "ALTER TABLE job ADD COLUMN fallbacks TEXT NOT NULL DEFAULT '{}';
+     ALTER TABLE take ADD COLUMN fallbacks TEXT NOT NULL DEFAULT '[]';",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
 const JOB_RECORD: &str = "id, shot, node, cache_key, endpoint, ran_on, state, handle, \
                           est_cost, actual_cost, created_at, submitted_at, \
                           finished_at, error, dismissed, cancel_requested_at, \
-                          est_cost_is_minimum";
+                          est_cost_is_minimum, fallbacks";
 
 /// An open bundle. It holds SQLite's exclusive lock until dropped, so no
 /// other engine process can write the project meanwhile.
@@ -534,7 +542,7 @@ impl Bundle {
         }
         let mut statement = self
             .conn
-            .prepare("SELECT id, shot, compiled_at FROM take ORDER BY shot, position")
+            .prepare("SELECT id, shot, compiled_at, fallbacks FROM take ORDER BY shot, position")
             .map_err(Error::storage)?;
         let rows = statement
             .query_map([], |row| {
@@ -542,12 +550,16 @@ impl Bundle {
                     TakeId(unsigned(row, 0)?),
                     ShotId(unsigned(row, 1)?),
                     Revision(unsigned(row, 2)?),
+                    row.get::<_, String>(3)?,
                 ))
             })
             .map_err(Error::storage)?;
         for row in rows {
-            let (id, shot, compiled_at) =
+            let (id, shot, compiled_at, fallbacks) =
                 row.map_err(|error| self.reading("damaged Take rows", error))?;
+            let fallbacks = serde_json::from_str(&fallbacks).map_err(|error| {
+                self.damaged(format!("the fallbacks of Take {id} are damaged: {error}"))
+            })?;
             let owner = storyboard
                 .shot_mut(shot)
                 .map_err(|_| self.damaged(format!("Take {id} is of a missing Shot {shot}")))?;
@@ -555,6 +567,7 @@ impl Bundle {
                 id,
                 compiled_at,
                 outputs: outputs.remove(&id).unwrap_or_default(),
+                fallbacks,
             });
         }
         for shot in storyboard.shots() {
@@ -733,12 +746,13 @@ impl Bundle {
             .execute(
                 "INSERT INTO job (shot, node, cache_key, endpoint, ran_on, provider, local,
                                   request, ports, state, est_cost, est_cost_is_minimum,
-                                  created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                                  created_at, fallbacks)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     job.shot.map(|s| stored(s.0)).transpose()?,
                     job.node.map(|n| stored(n.0)).transpose()?,
                     job.key.0.to_hex(),
+                    job.chosen().0,
                     job.endpoint.id.0,
                     job.endpoint.provider.0,
                     job.endpoint.local,
@@ -748,6 +762,7 @@ impl Bundle {
                     stored(job.est_cost.usd.as_nanos())?,
                     job.est_cost.minimum,
                     stored(at.0)?,
+                    json(&job.fallbacks)?,
                 ],
             )
             .map_err(Error::storage)?;
@@ -813,9 +828,10 @@ impl Bundle {
         self.job_rows("WHERE state IN (?1, ?2) ORDER BY id", going, |row| {
             let record = self.job_record(row)?;
             Ok(Unfinished {
-                provider: ProviderId(self.job_column(row, 17)?),
-                local: self.job_column(row, 18)?,
-                ports: self.job_json(row, 19)?,
+                fallbacks: self.job_json(row, 17)?,
+                provider: ProviderId(self.job_column(row, 18)?),
+                local: self.job_column(row, 19)?,
+                ports: self.job_json(row, 20)?,
                 handle: self.optional_job_json(row, 7)?,
                 record,
             })
@@ -868,27 +884,28 @@ impl Bundle {
             .ok_or(Error::JobNotFound { job: id })
     }
 
-    /// Where the last Job of each Node of `shot` that made something ran. One
-    /// that failed or was cancelled left the Node's last result as it was,
-    /// and one still going has made nothing yet.
-    pub(crate) fn last_endpoints(
-        &self,
-        shot: ShotId,
-    ) -> Result<BTreeMap<NodeId, EndpointId>, Error> {
-        let mut statement = self
-            .conn
-            .prepare_cached(
-                "SELECT node, ran_on FROM job WHERE id IN (
-                    SELECT MAX(id) FROM job
-                    WHERE shot = ?1 AND node IS NOT NULL AND state = ?2
-                    GROUP BY node)",
-            )
-            .map_err(Error::storage)?;
+    /// Where the last result of each Node of `shot` came from: its last Job
+    /// that made something. One that failed or was cancelled left the Node's
+    /// last result as it was, and one still going has made nothing yet.
+    pub(crate) fn last_results(&self, shot: ShotId) -> Result<BTreeMap<NodeId, LastResult>, Error> {
         let of = params![stored(shot.0)?, word(JobState::Succeeded)?];
-        let last = statement.query_map(of, |row| {
-            Ok((NodeId(unsigned(row, 0)?), EndpointId(row.get(1)?)))
-        });
-        last.and_then(Iterator::collect).map_err(Error::storage)
+        let last = self.job_rows(
+            "WHERE id IN (
+                SELECT MAX(id) FROM job
+                WHERE shot = ?1 AND node IS NOT NULL AND state = ?2
+                GROUP BY node)",
+            of,
+            |row| {
+                let record = self.job_record(row)?;
+                let last = LastResult {
+                    key: record.key,
+                    ran_on: record.ran_on,
+                    fallbacks: self.job_json(row, 17)?,
+                };
+                Ok(record.node.map(|node| (node, last)))
+            },
+        )?;
+        Ok(last.into_iter().flatten().collect())
     }
 
     /// What `read` makes of each Job row that `which` selects.
@@ -922,6 +939,7 @@ impl Bundle {
         let key = BlobHash::from_hex(&key)
             .ok_or_else(|| self.damaged(format!("Job {id} names an invalid cache key {key:?}")))?;
         let handle: Option<JobHandle> = self.optional_job_json(row, 7)?;
+        let mut fallbacks: Fallbacks = self.job_json(row, 17)?;
         Ok(JobRecord {
             id,
             shot: optional(1)?.map(ShotId),
@@ -929,6 +947,7 @@ impl Bundle {
             key: CacheKey(key),
             endpoint: EndpointId(self.job_column(row, 4)?),
             ran_on: EndpointId(self.job_column(row, 5)?),
+            fallback: fallbacks.remove(&CacheKey(key)),
             state: serde_json::from_value(self.job_column::<String>(row, 6)?.into()).map_err(
                 |error| self.damaged(format!("the state of Job {id} is damaged: {error}")),
             )?,
@@ -1063,7 +1082,8 @@ impl Bundle {
         {
             let mut take_row = tx
                 .prepare(
-                    "INSERT INTO take (id, shot, position, compiled_at) VALUES (?1, ?2, ?3, ?4)",
+                    "INSERT INTO take (id, shot, position, compiled_at, fallbacks)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
                 )
                 .map_err(Error::storage)?;
             let mut output_row = tx
@@ -1080,6 +1100,7 @@ impl Bundle {
                             stored(shot.id.0)?,
                             stored(position as u64)?,
                             stored(take.compiled_at.0)?,
+                            json(&take.fallbacks)?,
                         ])
                         .map_err(Error::storage)?;
                     for (position, output) in take.outputs.iter().enumerate() {
@@ -1274,6 +1295,8 @@ fn migrate(conn: &mut Connection, migrations: &[&str], path: &Path) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fallback::Fallback;
+    use crate::fallback::tests::to;
     use crate::jobs::{FailureKind, JobFailure, JobId, JobRequest};
     use crate::ledger::JobEnd;
     use crate::node_types::{PortDecl, PortType};
@@ -1412,6 +1435,7 @@ mod tests {
             shot: Some(ShotId(1)),
             node: Some(NodeId(2)),
             key: CacheKey(BlobHash::of(b"a Node")),
+            fallbacks: Fallbacks::new(),
             endpoint: EndpointDescriptor {
                 est_cost_usd: 0.5,
                 quality: 0.5,
@@ -1558,7 +1582,7 @@ mod tests {
         let (made, node) = (|| Some(JobEnd::Succeeded), (Some(1), Some(2)));
 
         record(node, "first", made());
-        let fell_back = record(node, "second", made());
+        record(node, "second", made());
         record(node, "failed", Some(JobEnd::Failed(why())));
         record(node, "cancelled", Some(JobEnd::Cancelled));
         record(node, "expired", Some(JobEnd::Expired(why())));
@@ -1570,15 +1594,60 @@ mod tests {
         record((None, None), "outside any Run", made());
 
         let last = |bundle: &Bundle| {
-            let last = bundle.last_endpoints(ShotId(1)).unwrap().into_iter();
-            last.map(|(node, on)| (node.0, on.0)).collect::<Vec<_>>()
+            let last = bundle.last_results(ShotId(1)).unwrap().into_iter();
+            last.map(|(node, last)| (node.0, last.ran_on.0))
+                .collect::<Vec<_>>()
         };
         let own = (3, "its own".to_owned());
-        assert_eq!(last(&bundle), [(2, "second".to_owned()), own.clone()]);
-        let went_elsewhere = "UPDATE job SET ran_on = 'stand-in' WHERE id = ?1";
-        let id = stored(fell_back.0).unwrap();
-        bundle.conn.execute(went_elsewhere, [id]).unwrap();
-        assert_eq!(last(&bundle), [(2, "stand-in".to_owned()), own]);
+        assert_eq!(last(&bundle), [(2, "second".to_owned()), own]);
+    }
+
+    #[test]
+    fn a_job_that_fell_back_keeps_where_from_and_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_6_bundle(&path);
+        let (mut bundle, _, _) = Bundle::open(&path).unwrap();
+        let new = a_new_job();
+        let fallback = Fallback {
+            chosen: EndpointId("fake/first".to_owned()),
+            ..to("fake/video", None)
+        };
+        let upstream = CacheKey(BlobHash::of(b"what it works from"));
+        let fallbacks = Fallbacks::from([
+            (new.key, fallback.clone()),
+            (upstream, to("fake/still", None)),
+        ]);
+        let new = NewJob {
+            fallbacks: fallbacks.clone(),
+            ..new
+        };
+
+        let job = bundle.record_job(&new, Timestamp(5)).unwrap();
+
+        assert_eq!(job.endpoint.0, "fake/first");
+        assert_eq!(job.ran_on.0, "fake/video");
+        assert_eq!(job.fallback, Some(fallback));
+        let left = bundle.unfinished_jobs().unwrap();
+        assert_eq!(
+            left[0].fallbacks, fallbacks,
+            "for the cache, after a restart"
+        );
+        assert_eq!(left[0].record, job);
+        let handle = JobHandle::new(JobId("job".to_owned()), ());
+        for change in [
+            JobChange::Submitted(handle),
+            JobChange::Ended(JobEnd::Succeeded),
+        ] {
+            bundle.change_job(job.id, &change, Timestamp(6)).unwrap();
+        }
+        let last = bundle.last_results(ShotId(1)).unwrap();
+        let expected = LastResult {
+            key: new.key,
+            ran_on: EndpointId("fake/video".to_owned()),
+            fallbacks,
+        };
+        assert_eq!(last, [(NodeId(2), expected)].into());
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use crate::api::Mutation;
 use crate::asset::{Asset, AssetId, Ingested};
 use crate::error::Error;
+use crate::fallback::TakeFallback;
 use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
 use crate::model::{Project, Revision, State};
 use crate::node_types::NodeTypeId;
@@ -150,6 +151,7 @@ pub(crate) enum Change {
         shot: ShotId,
         compiled_at: Revision,
         media: Vec<TakeMedia>,
+        fallbacks: Vec<TakeFallback>,
     },
 }
 
@@ -474,6 +476,7 @@ impl Change {
                 shot,
                 compiled_at,
                 media,
+                fallbacks,
             } => {
                 let id = state.next_ids.take();
                 let mut assets = Vec::new();
@@ -499,6 +502,7 @@ impl Change {
                     id,
                     compiled_at,
                     outputs,
+                    fallbacks,
                 };
                 let edit = Edit::InsertTake {
                     shot,

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::blobs::BlobHash;
 use crate::compile::DagNode;
+use crate::fallback::{Attempt, Fallback};
 use crate::graph::ParamValue;
 use crate::job_layer::JobOrder;
 use crate::jobs::{FailureKind, JobId, JobPhase, JobRequest};
@@ -19,6 +20,8 @@ use crate::live_jobs::LiveJob;
 use crate::media::{Frame, FrameRequest, MediaKind, MediaSpec};
 use crate::node_types::{PortDecl, PortType};
 use crate::preview::FrameStreamId;
+use crate::pricing::Estimate;
+use crate::providers::EndpointId;
 use crate::run::{NodeEnv, RunId};
 use crate::time::Rational;
 
@@ -125,8 +128,12 @@ pub(crate) trait Supervisor: Sync {
         self.is_cancelled()
     }
 
-    /// The Provider accepted the Job as `job`.
-    fn submitted(&self, _job: &JobId) {}
+    /// The Job went to another Endpoint than the one compiled, where it is
+    /// estimated to cost `_cost`. Told before `submitted`.
+    fn fell_back(&self, _fallback: &Fallback, _cost: Estimate) {}
+
+    /// The Provider of `_endpoint` accepted the Job as `_job`.
+    fn submitted(&self, _job: &JobId, _endpoint: &EndpointId) {}
 
     /// The Job is `progress` of the way through, from 0 to 1, and in `phase`
     /// if its Provider has said so.
@@ -147,13 +154,17 @@ impl Supervisor for AtomicBool {
 pub struct ExecCtx<'a> {
     /// The Run this Node is part of.
     pub run: RunId,
-    /// The Node as compiled: its resolved params, seed, routed Endpoint and key.
+    /// The Node as compiled: its resolved params, seed, routed Endpoint and
+    /// key. If that Endpoint failed, this is run again with another, and with
+    /// the params as fitted to that one.
     pub node: &'a DagNode,
     /// The output ports of the Node's type.
     pub(crate) outputs: &'a [PortDecl],
     /// The Job that was already making the Node's outputs when its execution
     /// began, such as one resumed after a restart.
     pub(crate) live: Option<Arc<LiveJob>>,
+    /// This go at running the Node, which hears how its Job ends.
+    pub(crate) attempt: &'a Attempt,
     pub(crate) env: &'a NodeEnv,
     pub(crate) supervisor: &'a dyn Supervisor,
 }
@@ -221,11 +232,15 @@ impl ExecCtx<'_> {
         let order = JobOrder {
             node: self.node,
             endpoint,
+            fallbacks: &self.attempt.fallbacks,
+            asks: self.env.asks(),
             request,
             ports: ports.iter().map(port).collect::<Result<_, _>>()?,
             live: self.live.clone(),
         };
-        self.env.run_job(order, self.supervisor)
+        let paid = self.attempt.paid;
+        let result = self.env.run_job(order, paid, self.supervisor);
+        self.attempt.note(result)
     }
 }
 

@@ -9,9 +9,12 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use serde::{Deserialize, Serialize};
+
 use crate::blobs::{BlobHash, BlobStore};
 use crate::compile::CacheKey;
 use crate::exec::{Value, Values};
+use crate::fallback::{Fallbacks, NodeOutputs};
 use crate::node_types::CostClass;
 
 /// Where a cache hit came from.
@@ -24,10 +27,10 @@ pub(crate) enum Tier {
 /// One open project's memory tier, shared by its Runs. Its media are blobs
 /// of that project's bundle.
 #[derive(Default)]
-pub(crate) struct MemoryCache(Mutex<HashMap<CacheKey, Values>>);
+pub(crate) struct MemoryCache(Mutex<HashMap<CacheKey, NodeOutputs>>);
 
 impl MemoryCache {
-    fn entries(&self) -> MutexGuard<'_, HashMap<CacheKey, Values>> {
+    fn entries(&self) -> MutexGuard<'_, HashMap<CacheKey, NodeOutputs>> {
         // Every update is a single insert, so no panic leaves it half-changed.
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -63,10 +66,10 @@ impl NodeCache {
         &self,
         key: &CacheKey,
         cost: CostClass,
-    ) -> io::Result<Option<(Tier, Values)>> {
+    ) -> io::Result<Option<(Tier, NodeOutputs)>> {
         let remembered = self.memory.entries().get(key).cloned();
         if let Some(outputs) = remembered
-            && media(&outputs).all(|hash| self.blobs.path(hash).is_file())
+            && media(&outputs.values).all(|hash| self.blobs.path(hash).is_file())
         {
             return Ok(Some((Tier::Memory, outputs)));
         }
@@ -80,11 +83,11 @@ impl NodeCache {
     /// The outputs [`NodeCache::get`] would find under `key` if nothing of
     /// them is damaged. It copies nothing and checks no bytes, so it is cheap
     /// enough to ask on every edit.
-    pub(crate) fn peek(&self, key: &CacheKey, cost: CostClass) -> Option<Values> {
+    pub(crate) fn peek(&self, key: &CacheKey, cost: CostClass) -> Option<NodeOutputs> {
         let kept = |hash: &BlobHash| self.blobs.path(hash).is_file();
         let remembered = self.memory.entries().get(key).cloned();
         if let Some(outputs) = remembered
-            && media(&outputs).all(kept)
+            && media(&outputs.values).all(kept)
         {
             return Some(outputs);
         }
@@ -93,7 +96,7 @@ impl NodeCache {
         }
         let stored = self.disk.outputs(key).ok().flatten()?;
         let cached = self.disk.blobs();
-        let whole = media(&stored).all(|hash| kept(hash) || cached.path(hash).is_file());
+        let whole = media(&stored.values).all(|hash| kept(hash) || cached.path(hash).is_file());
         whole.then_some(stored)
     }
 
@@ -104,10 +107,10 @@ impl NodeCache {
         &self,
         key: CacheKey,
         cost: CostClass,
-        outputs: &Values,
+        outputs: &NodeOutputs,
         from: &BlobStore,
     ) -> io::Result<()> {
-        copy_media(outputs, from, &self.blobs)?;
+        copy_media(&outputs.values, from, &self.blobs)?;
         self.put(key, cost, outputs);
         Ok(())
     }
@@ -116,7 +119,7 @@ impl NodeCache {
     /// Expensive outputs the disk cache can't take stay in memory instead,
     /// so the open project still doesn't pay for them twice. Returns whether
     /// they are on disk.
-    pub(crate) fn put(&self, key: CacheKey, cost: CostClass, outputs: &Values) -> bool {
+    pub(crate) fn put(&self, key: CacheKey, cost: CostClass, outputs: &NodeOutputs) -> bool {
         if cost == CostClass::Expensive {
             match self.disk.store(&key, outputs, &self.blobs) {
                 Ok(()) => return true,
@@ -131,9 +134,11 @@ impl NodeCache {
         false
     }
 
-    /// Whether the disk cache has an entry for `key`.
-    pub(crate) fn is_on_disk(&self, key: &CacheKey) -> bool {
-        self.disk.entry(key).is_file()
+    /// The fallbacks behind what the disk cache has under `key`, if it has
+    /// anything.
+    pub(crate) fn on_disk(&self, key: &CacheKey) -> Option<Fallbacks> {
+        let stored = self.disk.outputs(key).ok().flatten();
+        stored.map(|outputs| outputs.fallbacks)
     }
 }
 
@@ -153,6 +158,25 @@ fn media(outputs: &Values) -> impl Iterator<Item = &BlobHash> {
         .values()
         .filter_map(Value::as_media)
         .map(|media| &media.blob)
+}
+
+/// What an entry of the disk cache holds. One without fallbacks is its values
+/// alone, as every entry was before there were any.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Entry<V, F> {
+    Plain(V),
+    FellBack { outputs: V, fallbacks: F },
+}
+
+impl From<Entry<Values, Fallbacks>> for NodeOutputs {
+    fn from(entry: Entry<Values, Fallbacks>) -> NodeOutputs {
+        let (values, fallbacks) = match entry {
+            Entry::Plain(values) => (values, Fallbacks::new()),
+            Entry::FellBack { outputs, fallbacks } => (outputs, fallbacks),
+        };
+        NodeOutputs { values, fallbacks }
+    }
 }
 
 /// The per-user disk cache: `nodes/<prefix>/<key>.json` holds the output
@@ -178,19 +202,20 @@ impl DiskCache {
 
     /// The outputs stored under `key`, whether or not their media is still
     /// there. `None` if there are none, or the entry is damaged.
-    fn outputs(&self, key: &CacheKey) -> io::Result<Option<Values>> {
+    fn outputs(&self, key: &CacheKey) -> io::Result<Option<NodeOutputs>> {
         let entry = found(std::fs::read(self.entry(key)))?;
-        Ok(entry.and_then(|entry| serde_json::from_slice(&entry).ok()))
+        let entry = entry.and_then(|entry| serde_json::from_slice(&entry).ok());
+        Ok(entry.map(|entry: Entry<Values, Fallbacks>| entry.into()))
     }
 
     /// The outputs stored under `key`, with their media in `into`. Anything
     /// missing or damaged makes this a miss; any other failure is an error.
-    fn load(&self, key: &CacheKey, into: &BlobStore) -> io::Result<Option<Values>> {
+    fn load(&self, key: &CacheKey, into: &BlobStore) -> io::Result<Option<NodeOutputs>> {
         let Some(outputs) = self.outputs(key)? else {
             return Ok(None);
         };
         let cached = self.blobs();
-        for hash in media(&outputs) {
+        for hash in media(&outputs.values) {
             if into.path(hash).is_file() {
                 continue;
             }
@@ -209,13 +234,20 @@ impl DiskCache {
         Ok(Some(outputs))
     }
 
-    fn store(&self, key: &CacheKey, outputs: &Values, from: &BlobStore) -> io::Result<()> {
-        copy_media(outputs, from, &self.blobs())?;
+    fn store(&self, key: &CacheKey, outputs: &NodeOutputs, from: &BlobStore) -> io::Result<()> {
+        let NodeOutputs { values, fallbacks } = outputs;
+        copy_media(values, from, &self.blobs())?;
+        let written = if fallbacks.is_empty() {
+            Entry::Plain(values)
+        } else {
+            let outputs = values;
+            Entry::FellBack { outputs, fallbacks }
+        };
         let entry = self.entry(key);
         let dir = entry.parent().expect("an entry has a prefix folder");
         std::fs::create_dir_all(dir)?;
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
-        file.write_all(&serde_json::to_vec(outputs)?)?;
+        file.write_all(&serde_json::to_vec(&written)?)?;
         file.as_file().sync_all()?;
         file.persist(&entry).map_err(|error| error.error)?;
         Ok(())
@@ -236,5 +268,36 @@ fn found<T>(result: io::Result<T>) -> io::Result<Option<T>> {
             Ok(None)
         }
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fallback::tests::to;
+
+    /// Entries are shared with engines from before there were fallbacks, and
+    /// theirs with this one.
+    #[test]
+    fn an_entry_without_fallbacks_is_its_values_alone_and_one_with_them_keeps_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = DiskCache {
+            root: dir.path().to_owned(),
+        };
+        let blobs = BlobStore::new(dir.path().join("bundle"));
+        let values = Values::from([("text".to_owned(), Value::Text("a line".to_owned()))]);
+        let stored = |of: &str, fallbacks| {
+            let key = CacheKey(BlobHash::of(of.as_bytes()));
+            let values = values.clone();
+            let outputs = NodeOutputs { values, fallbacks };
+            disk.store(&key, &outputs, &blobs).unwrap();
+            assert_eq!(disk.outputs(&key).unwrap(), Some(outputs));
+            std::fs::read_to_string(disk.entry(&key)).unwrap()
+        };
+
+        let plain = stored("plain", Fallbacks::new());
+        assert_eq!(plain, r#"{"text":{"text":"a line"}}"#);
+        let key = CacheKey(BlobHash::of(b"fell back"));
+        stored("fell back", [(key, to("b", None))].into());
     }
 }

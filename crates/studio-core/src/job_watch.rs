@@ -14,6 +14,7 @@ use crate::blobs::BlobStore;
 use crate::cache::NodeCache;
 use crate::error::Error;
 use crate::exec::{ExecError, MediaRef, Value, Values};
+use crate::fallback::{JobError, NodeOutputs};
 use crate::job_cancel::{CLOSING_PATIENCE, Cancelling};
 use crate::jobs::{
     FailureKind, JobFailure, JobHandle, JobInput, JobOutput, JobPhase, JobStatus, JobWorkspace,
@@ -238,7 +239,7 @@ impl Watch {
                     let live = live.clone();
                     blocking(move || entry.write_for(&live, JobChange::Ended(end))).await;
                 }
-                Err(ExecError::failed(reason))
+                Err(ExecError::failed(reason).into())
             }
         };
         if live.is_left() {
@@ -253,14 +254,14 @@ impl Watch {
         jobs.end(&live, result);
     }
 
-    async fn run(mut self) -> Result<Values, ExecError> {
+    async fn run(mut self) -> Result<Values, JobError> {
         let live = self.live.clone();
         let mut wait = FIRST_POLL_WAIT;
         let mut trouble_wait = FIRST_TROUBLE_WAIT;
         loop {
             let polled = tokio::select! {
                 biased;
-                () = live.left() => return Err(self.leave().await),
+                () = live.left() => return Err(self.leave().await.into()),
                 polled = self.poll() => polled,
             };
             let (trouble, hopeless) = match polled {
@@ -291,11 +292,17 @@ impl Watch {
                     Kept::Refused(reason) => {
                         let end = JobEnd::Failed(JobFailure::other(reason.clone()));
                         self.write(JobChange::Ended(end)).await;
-                        return Err(ExecError::failed(reason));
+                        return Err(ExecError::failed(reason).into());
                     }
                     Kept::NotYet(reason) => (JobFailure::other(reason), true),
                 },
                 Polled::Ended(end, error) => {
+                    let (on, billed) = (&live.order.endpoint, live.billed());
+                    let error = match &end {
+                        // It certainly is over: its Provider says so.
+                        JobEnd::Failed(why) => JobError::ended(error, why, on, self.local, billed),
+                        _ => error.into(),
+                    };
                     self.write(JobChange::Ended(end)).await;
                     return Err(error);
                 }
@@ -376,6 +383,7 @@ impl Watch {
     /// Ingests and caches what the Job made.
     async fn keep(&self, outputs: Vec<JobOutput>) -> Kept {
         let (home, ports, key) = (self.home.clone(), self.ports.clone(), self.live.key);
+        let fallbacks = self.live.order.fallbacks.clone();
         let reader = self.desk.media_reader.clone();
         let workspace = self.workspace.as_ref().expect("it was polled with one");
         let dir = workspace.given.dir.clone();
@@ -384,14 +392,15 @@ impl Watch {
                 Ok(values) => values,
                 Err(kept) => return kept,
             };
+            let outputs = NodeOutputs { values, fallbacks };
             let cached = home.project.is_none_or(|project| {
                 // What a Job makes is expensive, whatever its Node's type.
-                project.cache.put(key, CostClass::Expensive, &values)
+                project.cache.put(key, CostClass::Expensive, &outputs)
             });
             if cached {
-                Kept::OnDisk(values)
+                Kept::OnDisk(outputs.values)
             } else {
-                Kept::InMemory(values)
+                Kept::InMemory(outputs.values)
             }
         });
         let stopped = || Kept::Refused("ingesting the Job's output stopped".to_owned());

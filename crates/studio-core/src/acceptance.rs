@@ -8,8 +8,9 @@
 //! what a Run was let start on can change under it: a cached result turns out
 //! to be damaged, or the Run that was making one fails. See [`Clearance`].
 
-use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::{Mutex, MutexGuard};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -60,8 +61,9 @@ pub struct RunAcceptance {
     /// lower. Without it the threshold stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cost_usd: Option<Usd>,
-    /// The other needs agreed to, as the refusal listed them. One that the
-    /// Run doesn't have changes nothing, nor does a `cost` one.
+    /// The other needs agreed to, as the refusal listed them, and those that a
+    /// Job lacked to go to another Endpoint once its own had failed. One that
+    /// the Run doesn't come to have changes nothing, nor does a `cost` one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<RunNeed>,
 }
@@ -140,10 +142,12 @@ impl Terms {
         Ok(Clearance {
             terms: self,
             new_consents,
-            counted: Mutex::new(Counted {
-                keys: submitted.iter().map(|node| node.key).collect(),
-                cost: new_cost,
-            }),
+            counted: Mutex::new(Counted(
+                submitted
+                    .iter()
+                    .map(|node| (node.key, node.cost.unwrap_or_default()))
+                    .collect(),
+            )),
         })
     }
 
@@ -215,12 +219,30 @@ pub(crate) struct Clearance {
     counted: Mutex<Counted>,
 }
 
-/// What a Run submits, as far as anybody knows by now.
+/// What a Run submits, as far as anybody knows by now: for each key what its
+/// Jobs cost, those that failed before another took over included.
 #[derive(Debug)]
-struct Counted {
-    /// The keys whose Jobs are in `cost`.
-    keys: BTreeSet<CacheKey>,
-    cost: Estimate,
+struct Counted(BTreeMap<CacheKey, Estimate>);
+
+/// Why a Run may not submit a Job.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Refusal {
+    /// It would newly cost `new_cost` by now, and nobody agreed to `needs`.
+    Needs {
+        new_cost: Estimate,
+        needs: Vec<RunNeed>,
+    },
+    /// The ledger can't say what the Job would repeat.
+    Unreadable(String),
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refusal::Needs { new_cost, needs } => f.write_str(&in_words(*new_cost, needs)),
+            Refusal::Unreadable(error) => write!(f, "cannot read the Job ledger: {error}"),
+        }
+    }
 }
 
 impl Clearance {
@@ -230,31 +252,48 @@ impl Clearance {
         &self.new_consents
     }
 
-    /// Whether the Run may submit a Job for `node` now, or in words what it
-    /// would need.
-    pub(crate) fn check(&self, node: &DagNode, unknown: &impl UnknownJobs) -> Result<(), String> {
-        // Held throughout, so that Nodes checked together add up. No panic
-        // leaves it half-changed.
-        let mut counted = self.counted.lock().unwrap_or_else(|e| e.into_inner());
-        let mut cost = counted.cost;
-        if !counted.keys.contains(&node.key) {
-            cost = cost + node.cost.unwrap_or_default();
+    /// Whether the Run may submit a Job for `node` now, for which it has
+    /// `paid` that much already in Jobs that failed. It is all of what the Run
+    /// newly costs that has to be covered, and not that Job alone.
+    pub(crate) fn check(
+        &self,
+        node: &DagNode,
+        paid: Estimate,
+        unknown: &impl UnknownJobs,
+    ) -> Result<(), Refusal> {
+        // Held throughout, so that Nodes checked together add up.
+        let mut counted = self.counted();
+        let of_node = paid + node.cost.unwrap_or_default();
+        let others = counted.0.iter().filter(|(key, _)| **key != node.key);
+        let new_cost = others.map(|(_, cost)| *cost).sum::<Estimate>() + of_node;
+        let needs = self.terms.needs(&[node], new_cost, unknown);
+        let needs = needs.map_err(|error| Refusal::Unreadable(error.to_string()))?;
+        let needs = self.terms.unmet(&needs, new_cost);
+        if !needs.is_empty() {
+            return Err(Refusal::Needs { new_cost, needs });
         }
-        let needs = self.terms.needs(&[node], cost, unknown);
-        let needs = needs.map_err(|error| format!("cannot read the Job ledger: {error}"))?;
-        let unmet = self.terms.unmet(&needs, cost);
-        if !unmet.is_empty() {
-            return Err(in_words(cost, &unmet));
-        }
-        counted.keys.insert(node.key);
-        counted.cost = cost;
+        counted.0.insert(node.key, of_node);
         Ok(())
+    }
+
+    /// The Jobs for `key` have all failed by now, and cost `paid`: what the
+    /// last was expected to cost is free for others.
+    pub(crate) fn settle(&self, key: CacheKey, paid: Estimate) {
+        self.counted().0.insert(key, paid);
+    }
+
+    fn counted(&self) -> MutexGuard<'_, Counted> {
+        // Every update is a single insert.
+        self.counted.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What no Job has cost yet.
+    const FREE: Estimate = Estimate::exactly(Usd::ZERO);
     use crate::blobs::BlobHash;
     use crate::model::Revision;
     use crate::node_types::{NodeTypeId, NodeVersion};
@@ -460,16 +499,67 @@ mod tests {
         let start = || admitted(&nodes, &[2, 3, 4], &none, RunAcceptance::default()).unwrap();
 
         let run = start();
-        assert_eq!(run.check(&nodes[0], &none), Ok(()));
-        assert_eq!(run.check(&nodes[1], &none), Ok(()), "$1.00 in all");
-        assert_eq!(run.check(&nodes[1], &none), Ok(()), "counted once");
-        let over = run.check(&nodes[2], &none).unwrap_err();
+        assert_eq!(run.check(&nodes[0], FREE, &none), Ok(()));
+        assert_eq!(run.check(&nodes[1], FREE, &none), Ok(()), "$1.00 in all");
+        assert_eq!(run.check(&nodes[1], FREE, &none), Ok(()), "counted once");
+        let over = run.check(&nodes[2], FREE, &none).unwrap_err().to_string();
         assert!(over.contains("$1.01, above $1.00"), "{over}");
-        let sent = start().check(&nodes[3], &none).unwrap_err();
+        let sent = start()
+            .check(&nodes[3], FREE, &none)
+            .unwrap_err()
+            .to_string();
         assert!(sent.contains(FLUX), "{sent}");
         let lost = Ledger(vec![(NodeId(1), JobRecordId(7))]);
-        let repeated = start().check(&nodes[0], &lost).unwrap_err();
+        let repeated = start()
+            .check(&nodes[0], FREE, &lost)
+            .unwrap_err()
+            .to_string();
         assert!(repeated.contains("Job 7"), "{repeated}");
+    }
+
+    /// The first Job of a Node failed, and a dearer Endpoint is to take over.
+    #[test]
+    fn a_stand_in_is_held_to_all_of_what_the_run_costs() {
+        let none = Ledger(Vec::new());
+        let nodes = [node(1, KLING, exactly(40)), node(2, KLING, exactly(30))];
+        let dearer = |cents| DagNode {
+            cost: Some(exactly(cents)),
+            ..nodes[0].clone()
+        };
+        let start = |accepted| admitted(&nodes, &[], &none, accepted).unwrap();
+
+        let run = start(RunAcceptance::default());
+        assert_eq!(run.check(&nodes[0], FREE, &none), Ok(()));
+        let refused = |run: &Clearance, cents, paid| {
+            let refusal = run.check(&dearer(cents), paid, &none).unwrap_err();
+            let Refusal::Needs { new_cost, needs } = refusal else {
+                panic!("the ledger can be read");
+            };
+            (new_cost, needs)
+        };
+        // Alone it is below the threshold of $1.00, and the Run isn't.
+        let above = |cents| {
+            vec![RunNeed::Cost {
+                above: Usd::from_cents(cents),
+            }]
+        };
+        assert_eq!(refused(&run, 71, FREE), (exactly(101), above(100)));
+        assert_eq!(refused(&run, 31, exactly(40)), (exactly(101), above(100)));
+        assert_eq!(
+            run.check(&dearer(70), FREE, &none),
+            Ok(()),
+            "it cost nothing"
+        );
+        assert_eq!(run.check(&dearer(30), exactly(40), &none), Ok(()));
+        run.settle(nodes[0].key, exactly(40));
+        assert_eq!(run.check(&node(3, KLING, exactly(30)), FREE, &none), Ok(()));
+
+        let run = start(RunAcceptance {
+            max_cost_usd: Some(Usd::from_cents(80)),
+            ..RunAcceptance::default()
+        });
+        assert_eq!(refused(&run, 51, FREE), (exactly(81), above(80)));
+        assert_eq!(run.check(&dearer(50), FREE, &none), Ok(()));
     }
 
     /// One Node was given another request since, and one now makes the same
@@ -490,7 +580,7 @@ mod tests {
             let run = admitted(&nodes, &[], &ledger, agreeing_to(&needs)).unwrap();
 
             for node in nodes.iter().rev() {
-                assert_eq!(run.check(node, &ledger), Ok(()), "{:?}", node.id);
+                assert_eq!(run.check(node, FREE, &ledger), Ok(()), "{:?}", node.id);
             }
         }
     }
