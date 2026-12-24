@@ -23,5 +23,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         std::fs::write(&path, fixtures::bytes(&file.name))?;
         println!("{}", path.display());
     }
+    let noise = folder.join("latent_noise.safetensors");
+    std::fs::write(&noise, fixtures::latent_noise())?;
+    println!("{}", noise.display());
     Ok(())
 }

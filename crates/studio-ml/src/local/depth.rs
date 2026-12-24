@@ -18,9 +18,9 @@ use studio_core::{
     MediaRef, MediaSpec, PixelFormat, VideoCodec, VideoEncoding, VideoSpec, size_in_words,
 };
 
-use super::depth_anything::{DepthAnything, PATCH, Shape, Stopped, resize};
+use super::depth_anything::{DepthAnything, PATCH, Shape, resize};
 use super::kept_depths::{self, KeptDepths};
-use super::{NoResult, Task};
+use super::{NoResult, Stopped, Task};
 use crate::weights::Lease;
 
 /// The mean and the spread of each colour in the pictures the Model learnt
@@ -36,10 +36,10 @@ const MODEL_SHARE: f32 = 0.95;
 /// image, and of a video a video.
 pub(super) fn estimate(
     task: &Task,
+    shape: Shape,
     weights: &Lease,
     media: &MediaRef,
 ) -> Result<Vec<JobOutput>, NoResult> {
-    let shape = task.build.network;
     let size = media.spec.size();
     let size = size.ok_or_else(|| invalid("it makes the depth map of an image or a video only"))?;
     let seen = patches(size, &shape);
@@ -58,6 +58,7 @@ pub(super) fn estimate(
     let tensors = VarBuilder::from_tensors(tensors, DType::F32, &Device::Cpu);
     let estimator = Estimator {
         task,
+        steps: shape.steps(),
         model: DepthAnything::new(shape, &tensors)?,
         seen,
         size,
@@ -96,6 +97,8 @@ fn require_space(
 struct Estimator<'a> {
     task: &'a Task,
     model: DepthAnything,
+    /// How many steps it takes for each Frame.
+    steps: usize,
     /// The rows and columns of patches it sees a Frame as.
     seen: (usize, usize),
     /// The source's width and height, and the map's.
@@ -181,12 +184,11 @@ impl Estimator<'_> {
     /// The depth of `frame`, as large as the Model sees it. Tells `progress`
     /// after each step how much of it is done.
     fn depth(&self, frame: &Frame, progress: impl Fn(f32)) -> Result<Tensor, NoResult> {
-        let steps = self.task.build.network.steps();
         let mut done = 0;
         let depth = self.model.depth(&picture(frame, self.seen)?, || {
             self.task.go_on().map_err(|_| Stopped::Cancelled)?;
             done += 1;
-            progress(done as f32 / steps as f32);
+            progress(done as f32 / self.steps as f32);
             Ok(())
         })?;
         Ok(depth)

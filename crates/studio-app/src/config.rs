@@ -26,13 +26,16 @@ pub struct AppConfig {
     pub job_limits_file: PathBuf,
     /// How `studio-ml`'s Providers are set up.
     pub providers: ProvidersConfig,
+    /// Whether local Models may use the CPU only, whatever else there is.
+    pub cpu_only: bool,
 }
 
 impl AppConfig {
     /// Caching in `cache_dir`, with every Provider set up by default. Keys
     /// are kept in memory, and weights, consents and Job limits beside the
     /// cache, so a test or demo never touches the user's own;
-    /// [`Launch::from_args`] picks where the app keeps them.
+    /// [`Launch::from_args`] picks where the app keeps them. Models use the
+    /// CPU only, so that what is routed where doesn't depend on the machine.
     pub fn new(cache_dir: PathBuf) -> AppConfig {
         AppConfig {
             models: StoreConfig {
@@ -45,6 +48,7 @@ impl AppConfig {
             cache_dir,
             keys: KeyStorage::Memory,
             providers: ProvidersConfig::default(),
+            cpu_only: true,
         }
     }
 }
@@ -109,17 +113,17 @@ impl Launch {
     /// Reads `[--headless [--port <n>] [--token-file <path>]
     /// [--keys-file <path>] [--allow-model-downloads]] [--cache-dir <path>]
     /// [--models-dir <path>] [--licenses-file <path>] [--consents-file <path>]
-    /// [--job-limits-file <path>] [--no-price-refresh]`, and in a build with the test Provider,
-    /// `[--test-provider-latency-ms <n>] [--test-provider-progress-steps <n>]
-    /// [--test-loopback-port <n>] [--test-provider-cloud]
-    /// [--test-provider-metered] [--test-provider-other-model]`,
-    /// `--test-loopback-port` to send what is for a cloud Provider to this
-    /// machine. A headless engine downloads weights for a Job only with
-    /// `--allow-model-downloads`. With `--no-price-refresh`, cloud Providers
-    /// aren't asked what they charge now, and the prices last known are gone
-    /// by. Without `--headless` it is the
-    /// desktop workspace, which takes no server flags. The keys file is kept
-    /// beside the token file by default.
+    /// [--job-limits-file <path>] [--no-price-refresh] [--cpu-only]`, and in a
+    /// build with the test Provider, `[--test-provider-latency-ms <n>]
+    /// [--test-provider-progress-steps <n>] [--test-loopback-port <n>]
+    /// [--test-provider-cloud] [--test-provider-metered]
+    /// [--test-provider-other-model]`, `--test-loopback-port` to send what is
+    /// for a cloud Provider to this machine. A headless engine downloads weights
+    /// for a Job only with `--allow-model-downloads`. With `--no-price-refresh`,
+    /// cloud Providers aren't asked what they charge now, and the prices last
+    /// known are gone by. `--cpu-only` rules out the local Models that need a
+    /// GPU. Without `--headless` it is the desktop workspace, which takes no
+    /// server flags. The keys file is kept beside the token file by default.
     pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
         let mut headless = false;
         let (mut cache_dir, mut port) = (None, None);
@@ -128,6 +132,7 @@ impl Launch {
         let (mut consents_file, mut job_limits_file) = (None, None);
         let mut allow_model_downloads = false;
         let mut refresh_prices = true;
+        let mut cpu_only = false;
         let mut providers = ProvidersConfig::default();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -136,6 +141,7 @@ impl Launch {
                 Some("--headless") => headless = true,
                 Some("--allow-model-downloads") => allow_model_downloads = true,
                 Some("--no-price-refresh") => refresh_prices = false,
+                Some("--cpu-only") => cpu_only = true,
                 Some(flag @ "--cache-dir") => cache_dir = Some(PathBuf::from(value(flag)?)),
                 Some(flag @ "--consents-file") => {
                     consents_file = Some(PathBuf::from(value(flag)?));
@@ -236,6 +242,7 @@ impl Launch {
                     refresh_prices,
                     ..providers
                 },
+                cpu_only,
             },
             mode,
         })
@@ -449,6 +456,15 @@ mod tests {
         let licences = &launch.app.models.licences_file;
         assert!(!licences.starts_with(cache), "{}", licences.display());
         assert!(!licences.starts_with(models), "{}", licences.display());
+    }
+
+    #[test]
+    fn local_models_use_the_gpu_unless_told_not_to() {
+        let cpu_only = |args: &[&str]| launch(args).map(|launch| launch.app.cpu_only);
+
+        assert_eq!(cpu_only(&[]), Ok(false));
+        assert_eq!(cpu_only(&["--headless"]), Ok(false));
+        assert_eq!(cpu_only(&["--headless", "--cpu-only"]), Ok(true));
     }
 
     /// This crate's tests build `studio-ml` with the test Provider.

@@ -484,7 +484,7 @@ fn a_token_file_other_users_can_read_stops_the_engine_from_starting() {
     std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o644)).unwrap();
 
     let started = std::process::Command::new(env!("CARGO_BIN_EXE_studio-app"))
-        .arg("--headless")
+        .args(["--headless", "--cpu-only"])
         .args(["--port", "0"])
         .arg("--token-file")
         .arg(&token_file)

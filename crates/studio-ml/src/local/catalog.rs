@@ -2,12 +2,14 @@
 //! the manifest that pins its files and the network they go into (ADR-0023).
 
 use studio_core::{
-    Capability, DeviceNeed, DeviceTier, EndpointDescriptor, EndpointId, Licence, Limits, MediaKind,
-    ModelId, OutputRights, UsageTerms, WeightFile, WeightFormat, WeightHash, WeightManifest,
+    Aspect, Capability, DeviceNeed, DeviceTier, EndpointDescriptor, EndpointId, Licence, Limits,
+    MediaKind, ModelId, OutputRights, Resolution, UsageTerms, WeightFile, WeightFormat, WeightHash,
+    WeightManifest,
 };
 
 use super::depth_anything::Shape;
-use super::{DEPTH_ANYTHING_V2_SMALL, PROVIDER};
+use super::picture::{Working, ZImage};
+use super::{DEPTH_ANYTHING_V2_SMALL, PROVIDER, Z_IMAGE_TURBO_BF16, z_image};
 #[cfg(feature = "test-provider")]
 use crate::weights::fixtures;
 
@@ -15,29 +17,31 @@ use crate::weights::fixtures;
 pub(super) struct Build {
     pub endpoint: EndpointDescriptor,
     pub manifest: WeightManifest,
-    pub network: Shape,
+    pub network: Network,
 }
 
-/// Every build this Provider serves. That of the fixture weights is among
+/// The network a build's weights go into, with its sizes.
+pub(super) enum Network {
+    Depth(Shape),
+    ZImage(Box<ZImage>),
+}
+
+/// Every build this Provider can serve. Those of the fixture weights are among
 /// them only with the `test-provider` feature.
 pub(super) fn builds() -> Vec<Build> {
-    let small = depth(depth_anything_v2_small(), Shape::SMALL);
-    #[cfg(feature = "test-provider")]
-    {
-        vec![
-            small,
-            depth(fixtures::depth_manifest(), fixtures::depth::SHAPE),
-        ]
-    }
-    #[cfg(not(feature = "test-provider"))]
-    {
-        vec![small]
-    }
+    vec![
+        depth(depth_anything_v2_small(), Shape::SMALL),
+        z_image_turbo(),
+        #[cfg(feature = "test-provider")]
+        depth(fixtures::depth_manifest(), fixtures::depth::SHAPE),
+        #[cfg(feature = "test-provider")]
+        z_image_noise(),
+    ]
 }
 
 /// The manifests of the builds users get.
 pub(crate) fn manifests() -> Vec<WeightManifest> {
-    vec![depth_anything_v2_small()]
+    vec![depth_anything_v2_small(), z_image_turbo_bf16()]
 }
 
 /// The publisher's own safetensors file, as it is at the commit the URL names.
@@ -58,26 +62,263 @@ fn depth_anything_v2_small() -> WeightManifest {
             size: 99_173_660,
             sha256: WeightHash::from_hex(sha256).expect("a hash"),
             format: WeightFormat::Safetensors,
-            licence: Licence {
-                id: "Apache-2.0".to_owned(),
-                name: "Apache License 2.0".to_owned(),
-                url: "https://www.apache.org/licenses/LICENSE-2.0".to_owned(),
-                permissive: true,
-            },
+            licence: apache(),
             output_rights: OutputRights::Commercial,
             converted_from: None,
         }],
     }
 }
 
+fn apache() -> Licence {
+    Licence {
+        id: "Apache-2.0".to_owned(),
+        name: "Apache License 2.0".to_owned(),
+        url: "https://www.apache.org/licenses/LICENSE-2.0".to_owned(),
+        permissive: true,
+    }
+}
+
+/// The publisher's own files, as they are at the commit the URLs name. Their
+/// sizes and SHA-256 are those Hugging Face lists for them, read on 2026-12-24
+/// from <https://huggingface.co/api/models/Tongyi-MAI/Z-Image-Turbo?blobs=true>.
+/// The licence is the one its model card gives, Apache-2.0, which sets no
+/// conditions on what the Model makes.
+///
+/// The publisher has the transformer in 32 bits only, twice what is used of
+/// it: it becomes bf16 as it is loaded, just as the publisher's example does
+/// it. A conversion to bf16 would save 12.3 GB of the download, once one is
+/// reviewed or hosted by us (ADR-0035).
+fn z_image_turbo_bf16() -> WeightManifest {
+    let file = |path: &str, name: &str, size, sha256| WeightFile {
+        name: name.to_owned(),
+        source: format!(
+            "https://huggingface.co/Tongyi-MAI/Z-Image-Turbo/resolve/\
+             f332072aa78be7aecdf3ee76d5c247082da564a6/{path}"
+        ),
+        size,
+        sha256: WeightHash::from_hex(sha256).expect("a hash"),
+        format: match name {
+            "tokenizer.json" => WeightFormat::Tokenizer,
+            _ => WeightFormat::Safetensors,
+        },
+        licence: apache(),
+        output_rights: OutputRights::Commercial,
+        converted_from: None,
+    };
+    WeightManifest {
+        endpoint: EndpointId(Z_IMAGE_TURBO_BF16.to_owned()),
+        model: ModelId("z-image-turbo".to_owned()),
+        files: vec![
+            file(
+                "tokenizer/tokenizer.json",
+                "tokenizer.json",
+                11_422_654,
+                "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+            ),
+            file(
+                "text_encoder/model-00001-of-00003.safetensors",
+                "text_encoder-00001-of-00003.safetensors",
+                3_957_900_840,
+                "328a91d3122359d5547f9d79521205bc0a46e1f79a792dfe650e99fc2d651223",
+            ),
+            file(
+                "text_encoder/model-00002-of-00003.safetensors",
+                "text_encoder-00002-of-00003.safetensors",
+                3_987_450_520,
+                "6cd087b316306a68c562436b5492edbcf6e16c6dba3a1308279caa5a58e21ca5",
+            ),
+            file(
+                "text_encoder/model-00003-of-00003.safetensors",
+                "text_encoder-00003-of-00003.safetensors",
+                99_630_640,
+                "7ca841ee75b9c61267c0c6148fd8d096d3d21b6d3e161256a9b878154f91fc52",
+            ),
+            file(
+                "transformer/diffusion_pytorch_model-00001-of-00003.safetensors",
+                "transformer-00001-of-00003.safetensors",
+                9_973_693_184,
+                "95facd593e2549e8252acb571c653d57f7ddb7f1060d4e81712f152555a88804",
+            ),
+            file(
+                "transformer/diffusion_pytorch_model-00002-of-00003.safetensors",
+                "transformer-00002-of-00003.safetensors",
+                9_973_714_824,
+                "a4bbe43ee184a1fb5af4b412d27555f532893bdc3165b1149e304ed82b5d7015",
+            ),
+            file(
+                "transformer/diffusion_pytorch_model-00003-of-00003.safetensors",
+                "transformer-00003-of-00003.safetensors",
+                4_672_282_880,
+                "aba4e37a590e63210878160a718d916d80398f4e1f78ab6c9b2b2a00d92769fa",
+            ),
+            file(
+                "vae/diffusion_pytorch_model.safetensors",
+                "vae.safetensors",
+                167_666_902,
+                "f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3",
+            ),
+        ],
+    }
+}
+
+/// The bytes of the parts of Z-Image-Turbo in bf16: the `total_size` of the
+/// text encoder's index file, half that of the transformer's, which is in 32
+/// bits, and twice the numbers in the VAE's file.
+const TEXT_ENCODER: u64 = 8_044_936_192;
+const TRANSFORMER: u64 = 24_619_634_944 / 2;
+const VAE: u64 = 83_819_683 * 2;
+
+/// What computing takes beside them on a Mac, for a picture of 1280 × 720.
+/// It was measured with candle 0.11.1 on an M4, as what Metal had allocated at
+/// most, with a network of the real sizes and random numbers whose blocks
+/// shared their weights: 0.1 GB for a prompt of 512 tokens, 1.2 GB for a step
+/// and 1.6 GB for the largest preview, which can come together. Decoding took
+/// 6.42 GB for 896 × 512, and 1280 × 720 takes at most twice that: it has
+/// twice the pixels, and no buffer grows by more than one power of two, to
+/// which candle rounds them.
+const ON_METAL: Working = Working {
+    text: 1_000_000_000,
+    steps: 3_500_000_000,
+    decoding: 13_000_000_000,
+};
+
+/// The same on an NVIDIA GPU, which nobody has measured yet. It is reckoned
+/// from candle's code, which gives back memory at once and rounds nothing.
+///
+/// - A step: attention without a kernel of its own keeps 30 heads × 4128² × 2
+///   bytes, 1.0 GB, up to three times, and all else takes less than one more.
+/// - Decoding: a convolution copies 9 numbers for each of 256 channels of each
+///   pixel, 4.2 GB, beside at most four pictures of as many channels in 32
+///   bits, 3.8 GB. The attention in the middle is small.
+/// - 1 GB more for the driver, the kernels and the desktop.
+const ON_CUDA: Working = Working {
+    text: 2_000_000_000,
+    steps: 5_100_000_000,
+    decoding: 9_000_000_000,
+};
+
+/// The Endpoint of Z-Image-Turbo in bf16.
+fn z_image_turbo() -> Build {
+    let model = ZImage {
+        shape: z_image::Shape::turbo(),
+        largest: 1280 * 720,
+        on_metal: ON_METAL,
+        on_cuda: ON_CUDA,
+    };
+    let on = |tier, working: Working| {
+        // The most that is ever there at once: if they must, the parts take
+        // turns.
+        let phases = [
+            TEXT_ENCODER + working.text,
+            TRANSFORMER + VAE + working.steps,
+            VAE + working.decoding,
+        ];
+        DeviceNeed {
+            tier,
+            vram_bytes: phases.into_iter().max(),
+        }
+    };
+    let sides = [
+        (1, 1),
+        (4, 5),
+        (5, 4),
+        (3, 4),
+        (4, 3),
+        (2, 3),
+        (3, 2),
+        (9, 16),
+        (16, 9),
+    ];
+    let sides = sides.map(|(width, height)| Aspect::new(width, height).expect("no side of 0"));
+    let limits = Limits {
+        aspects: sides.into(),
+        resolutions: [512, 720]
+            .map(|side| Resolution::new(side).expect("not 0"))
+            .into(),
+        ..Limits::default()
+    };
+    text_to_image(
+        z_image_turbo_bf16(),
+        model,
+        limits,
+        vec![
+            on(DeviceTier::Cuda, ON_CUDA),
+            on(DeviceTier::Metal, ON_METAL),
+        ],
+    )
+}
+
+/// The Endpoint of the noise, for tests: for the CPU every machine has, or the
+/// GPU of a Mac if it is given nothing else.
+#[cfg(feature = "test-provider")]
+fn z_image_noise() -> Build {
+    let model = ZImage {
+        shape: fixtures::z_image::shape(),
+        largest: fixtures::z_image::LARGEST,
+        on_metal: Working::default(),
+        on_cuda: Working::default(),
+    };
+    let on = |tier| DeviceNeed {
+        tier,
+        vram_bytes: None,
+    };
+    text_to_image(
+        fixtures::z_image_manifest(),
+        model,
+        Limits::default(),
+        vec![on(DeviceTier::Cpu), on(DeviceTier::Metal)],
+    )
+}
+
+/// The Endpoint of a Z-Image build: free, for stills from a prompt.
+fn text_to_image(
+    manifest: WeightManifest,
+    model: ZImage,
+    limits: Limits,
+    devices: Vec<DeviceNeed>,
+) -> Build {
+    let endpoint = EndpointDescriptor {
+        local: true,
+        limits,
+        // Eight steps of 1280 × 720 took 290 s with random numbers on the GPU
+        // of an M4, which is slower than any with enough memory for it.
+        typical_latency_secs: Some(300.0),
+        // The rating is the Model's, so it is that of fal's Endpoint of it,
+        // where the source is. Without it, a user would pay fal for what their
+        // own machine makes for nothing.
+        quality: 0.41,
+        output_rights: Some(OutputRights::Commercial),
+        // It runs on the user's own machine, so there are no Provider's terms.
+        usage_terms: Some(UsageTerms::Commercial),
+        takes_seed: true,
+        // Every device makes its picture of the same noise, but rounds in its
+        // own way. The same machine repeats itself.
+        reproducible: false,
+        devices,
+        ..EndpointDescriptor::new(
+            &manifest.endpoint.0,
+            PROVIDER,
+            &manifest.model.0,
+            &version(&manifest),
+            &[Capability::TextToImage],
+        )
+    };
+    Build {
+        endpoint,
+        manifest,
+        network: Network::ZImage(Box::new(model)),
+    }
+}
+
+/// The version of a build: its files.
+fn version(manifest: &WeightManifest) -> String {
+    let hashes = manifest.files.iter().map(|file| file.sha256.to_string());
+    hashes.collect::<Vec<_>>().join("+")
+}
+
 /// The Endpoint of a Depth Anything V2 build: free, on any CPU, for images
 /// and videos.
 fn depth(manifest: WeightManifest, network: Shape) -> Build {
-    let hashes: Vec<_> = manifest
-        .files
-        .iter()
-        .map(|f| f.sha256.to_string())
-        .collect();
     let endpoint = EndpointDescriptor {
         local: true,
         limits: Limits {
@@ -104,13 +345,13 @@ fn depth(manifest: WeightManifest, network: Shape) -> Build {
             &manifest.endpoint.0,
             PROVIDER,
             &manifest.model.0,
-            &hashes.join("+"),
+            &version(&manifest),
             &[Capability::DepthEstimation],
         )
     };
     Build {
         endpoint,
         manifest,
-        network,
+        network: Network::Depth(network),
     }
 }

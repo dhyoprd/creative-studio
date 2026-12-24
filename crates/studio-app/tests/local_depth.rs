@@ -412,7 +412,12 @@ async fn a_download_holds_up_no_job_whose_weights_are_there() {
     let statuses = run(&*provider, &there, &request, &works).await;
 
     assert_eq!(outputs(&statuses).len(), 1);
-    assert!(!works.reported.phases().contains(&JobPhase::WaitingForSlot));
+    assert!(
+        !works
+            .reported
+            .phases()
+            .contains(&JobPhase::WaitingForDevice)
+    );
     let still = provider.poll(&downloading, &downloads.workspace).await;
     assert!(matches!(still, Ok(JobStatus::Running { .. })), "{still:?}");
     assert_eq!(downloads.reported.phases(), [JobPhase::DownloadingWeights]);
@@ -672,7 +677,7 @@ async fn one_job_at_a_time_and_a_waiting_one_can_be_cancelled() {
             workspace
                 .reported
                 .phases()
-                .contains(&JobPhase::WaitingForSlot)
+                .contains(&JobPhase::WaitingForDevice)
         };
         until("waiting", waits).await;
         assert!(!workspace.reported.phases().contains(&JobPhase::Running));

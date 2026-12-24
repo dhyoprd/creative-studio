@@ -3511,7 +3511,7 @@
         },
         {
           "const": "waiting_for_device",
-          "description": "Waiting for this machine's GPU.",
+          "description": "Waiting for its turn on the GPU or the CPU of this machine.",
           "type": "string"
         },
         {
@@ -5526,6 +5526,13 @@
             "needs": {
               "items": {
                 "$ref": "#/$defs/DeviceNeed"
+              },
+              "type": "array"
+            },
+            "unavailable": {
+              "description": "Why the machine has no device at all of a tier among `needs`.",
+              "items": {
+                "$ref": "#/$defs/UnavailableTier"
               },
               "type": "array"
             }
@@ -9227,6 +9234,23 @@
         }
       ]
     },
+    "UnavailableTier": {
+      "description": "A tier this machine can't run Models on.",
+      "properties": {
+        "reason": {
+          "description": "Why not, for people to read. It carries on \"Metal isn't available: \".",
+          "type": "string"
+        },
+        "tier": {
+          "$ref": "#/$defs/DeviceTier"
+        }
+      },
+      "required": [
+        "tier",
+        "reason"
+      ],
+      "type": "object"
+    },
     "UsageTerms": {
       "description": "What a Provider's terms allow of an Endpoint (ADR-0027).",
       "oneOf": [
@@ -9526,6 +9550,11 @@
         {
           "const": "onnx",
           "description": "One file with all of its tensors inside, using only the operators\nONNX Runtime brings.",
+          "type": "string"
+        },
+        {
+          "const": "tokenizer",
+          "description": "How a Model's prompts become numbers: the JSON file of Hugging Face's\n`tokenizers`. It holds no weights, but the Model is not the same\nwithout it, so it is pinned with them.",
           "type": "string"
         }
       ]
