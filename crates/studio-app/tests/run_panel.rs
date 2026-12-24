@@ -144,7 +144,7 @@ fn a_run_that_needs_acceptance_says_why_and_can_be_started_again() {
     ui.wait_until("the Run to succeed", |ui| ui.has("Run succeeded"));
 }
 
-/// Until the UI can set the budget, it says what stands in the way.
+/// It says what stands in the way, and where that is changed.
 #[test]
 fn a_run_over_the_budget_says_why_and_can_be_started_again() {
     let mut ui = UiHarness::open();
@@ -165,7 +165,7 @@ fn a_run_over_the_budget_says_why_and_can_be_started_again() {
     ui.wait_until("the reason", |ui| ui.mentions("budget of $0.00"));
 
     assert!(ui.mentions("was not started and nothing was spent"));
-    assert!(ui.mentions("Only a higher budget allows it"));
+    assert!(ui.mentions("Only a higher budget allows it: set it in File > Project Settings…"));
     assert!(takes(&ui).0.is_empty());
     set_budget(&ui, Usd::from_cents(1));
     ui.harness.run_ok();

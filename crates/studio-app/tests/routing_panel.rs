@@ -1,0 +1,666 @@
+//! Routing in the desktop workspace (#134): the project's Routing Policy is
+//! edited in its settings, a Node is pinned in the Inspector, and both say
+//! why an Endpoint is chosen or ruled out. Every gesture is driven through
+//! the headless UI, and what came of it is read back from the engine through
+//! the API.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use common::TestRoot;
+use common::secrecy::{KEY, clear, set};
+use common::ui::UiHarness;
+use egui::Key;
+use egui_kittest::kittest::Queryable;
+use studio_core::api::{Command, Reply};
+use studio_core::{
+    CancelOutcome, Capability, Date, EndpointChoice, EndpointDescriptor, EndpointId, JobHandle,
+    JobRequest, JobStatus, JobWorkspace, Limits, ModelId, Node, NodeId, NodePin, OutputRights,
+    ParamValue, Price, PriceUnit, ProjectId, Provider, ProviderError, ProviderFuture, ProviderId,
+    ProviderRegistry, Reach, Rejection, RejectionReason, Resolution, ResolutionChoice, Retirement,
+    RoutingPolicy, RoutingPreset, ShotId, UsageTerms, Usd,
+};
+use studio_ml::test_provider;
+
+const SHOT: &str = "Lighthouse";
+const VIDEO: &str = "Text to video #2";
+const PLAIN: &str = test_provider::ENDPOINT;
+const METERED: &str = test_provider::METERED_TEXT_TO_VIDEO_ENDPOINT;
+const OTHER: &str = test_provider::OTHER_MODEL_ENDPOINT;
+
+fn usd(written: &str) -> Usd {
+    written.parse().unwrap()
+}
+
+/// A project whose Shot "Lighthouse" has a prompt feeding a Text-to-video
+/// Node, over `root`, with that Shot and that Node selected.
+fn video_selected<'a>(root: TestRoot) -> UiHarness<'a> {
+    let mut ui = selected(root, "text_to_video");
+    let title = ui.painted_at(VIDEO)[0].center();
+    ui.click_at(title);
+    assert!(ui.has("Text to video (Node 2)"));
+    ui
+}
+
+/// The same with a Node of another type, and only the Shot selected.
+fn selected<'a>(root: TestRoot, node_type: &str) -> UiHarness<'a> {
+    let mut ui = UiHarness::restored_in(root, None);
+    let (project, bundle) = built(&ui.root, node_type);
+    ui.root.apply_session(Command::CloseProject { project });
+    ui.dialogs.answer(&bundle);
+    ui.menu("File", "Open Project…");
+    ui.click("Shot");
+    ui.click(SHOT);
+    // A Node is drawn once the canvas has measured it.
+    ui.harness.run_ok();
+    ui
+}
+
+fn built(root: &TestRoot, node_type: &str) -> (ProjectId, PathBuf) {
+    let (project, bundle, _) = root.create("Pilot", "");
+    let shot = root.create_shot(project, None, SHOT).unwrap();
+    let prompt = root.add_node(project, shot, "prompt", []);
+    let made = root.add_node(project, shot, node_type, []);
+    root.connect(project, shot, (prompt, "text"), (made, "prompt"));
+    root.set_output(project, shot, made);
+    (project, bundle)
+}
+
+fn policy(ui: &UiHarness) -> RoutingPolicy {
+    ui.engine_project().1.project.routing_policy
+}
+
+fn set_policy(ui: &mut UiHarness, change: impl FnOnce(&mut RoutingPolicy)) {
+    let project = ui.engine_project().0;
+    let mut policy = policy(ui);
+    change(&mut policy);
+    let set = Command::SetRoutingPolicy { project, policy };
+    ui.root.apply(set).unwrap();
+    ui.settle();
+}
+
+/// The generation Node of the only Shot, as the engine has it.
+fn node(ui: &UiHarness) -> Node {
+    let storyboard = ui.engine_project().1.project.storyboard;
+    let graph = &storyboard.unplaced[0].graph;
+    graph.node(NodeId(2)).unwrap().clone()
+}
+
+fn shot_id(ui: &UiHarness) -> ShotId {
+    ui.engine_project().1.project.storyboard.unplaced[0].id
+}
+
+/// What the engine says that Node may be pinned to.
+fn choices(ui: &UiHarness) -> Vec<EndpointChoice> {
+    let list = Command::ListNodeEndpoints {
+        project: ui.engine_project().0,
+        shot: shot_id(ui),
+        node: NodeId(2),
+    };
+    match ui.root.send(list) {
+        Ok(Reply::NodeEndpoints { endpoints, .. }) => endpoints,
+        other => panic!("expected NodeEndpoints, got {other:?}"),
+    }
+}
+
+/// Clicks what is labelled `label` in a panel or a window that scrolls.
+fn click(ui: &mut UiHarness, label: &str) {
+    ui.harness.get_by_label(label).scroll_to_me();
+    ui.settle();
+    ui.click(label);
+}
+
+/// Writes `text` in the box labelled `label` and lets go of it with Enter.
+fn write(ui: &mut UiHarness, label: &str, text: &str) {
+    let field = ui.harness.get_by_label(label);
+    field.focus();
+    field.type_text(text);
+    ui.settle();
+    ui.harness.key_press(Key::Enter);
+    ui.settle();
+}
+
+fn open_policy(ui: &mut UiHarness) {
+    ui.menu("File", "Project Settings…");
+    assert!(ui.has("Project Settings: Pilot"));
+}
+
+/// Makes one edit of the policy, which has to come to `changed`, and checks
+/// that one undo takes it back whole and one redo makes it again.
+fn one_step(
+    ui: &mut UiHarness,
+    edit: impl FnOnce(&mut UiHarness),
+    changed: impl FnOnce(&mut RoutingPolicy),
+) {
+    let before = policy(ui);
+    let mut after = before.clone();
+    changed(&mut after);
+    assert_ne!(before, after);
+
+    edit(ui);
+    assert_eq!(policy(ui), after);
+    ui.command(Key::Z);
+    assert_eq!(policy(ui), before, "one undo takes back one edit");
+    ui.command_shift(Key::Z);
+    assert_eq!(policy(ui), after);
+}
+
+#[test]
+fn every_rule_of_the_policy_is_edited_in_one_undo_step() {
+    let mut ui = video_selected(TestRoot::new());
+    open_policy(&mut ui);
+    assert_eq!(policy(&ui), RoutingPolicy::default());
+
+    let ui = &mut ui;
+    one_step(
+        ui,
+        |ui| click(ui, "Economy"),
+        |policy| policy.preset = RoutingPreset::Economy,
+    );
+    one_step(
+        ui,
+        |ui| click(ui, "Local only"),
+        |policy| policy.reach = Reach::LocalOnly,
+    );
+    one_step(
+        ui,
+        |ui| click(ui, "Only for commercial use"),
+        |policy| policy.commercial_only = true,
+    );
+    click(ui, "Per-Job cap: at most");
+    one_step(
+        ui,
+        |ui| write(ui, "Per-Job cap, in dollars", "$0.125"),
+        |policy| policy.per_job_cap = Some(usd("0.125")),
+    );
+    click(ui, "Budget: at most");
+    one_step(
+        ui,
+        |ui| write(ui, "Budget, in dollars", "20"),
+        |policy| policy.budget = Some(usd("20")),
+    );
+    one_step(
+        ui,
+        |ui| write(ui, "Ask above, in dollars", "2.5"),
+        |policy| policy.confirm_threshold = usd("2.5"),
+    );
+    one_step(
+        ui,
+        |ui| click(ui, "Per-Job cap: no limit"),
+        |policy| policy.per_job_cap = None,
+    );
+}
+
+#[test]
+fn the_providers_are_all_allowed_or_only_those_that_are_ticked() {
+    let mut ui = video_selected(TestRoot::new());
+    open_policy(&mut ui);
+    let test = || ProviderId("test".to_owned());
+    let known: BTreeSet<ProviderId> = [Capability::TextToVideo, Capability::TextToImage]
+        .into_iter()
+        .chain([Capability::ImageToVideo, Capability::DepthEstimation])
+        .flat_map(|capability| {
+            let project = None;
+            let list = Command::ListEndpoints {
+                capability,
+                project,
+            };
+            match ui.root.send(list) {
+                Ok(Reply::Endpoints { endpoints, .. }) => endpoints,
+                other => panic!("expected Endpoints, got {other:?}"),
+            }
+        })
+        .map(|endpoint| endpoint.provider)
+        .collect();
+    assert!(known.contains(&test()));
+
+    one_step(
+        &mut ui,
+        |ui| click(ui, "Only these Providers"),
+        |policy| policy.allowed_providers = Some(known),
+    );
+    one_step(
+        &mut ui,
+        |ui| click(ui, "Allow test"),
+        |policy| {
+            policy.allowed_providers.as_mut().unwrap().remove(&test());
+        },
+    );
+    one_step(
+        &mut ui,
+        |ui| click(ui, "Every Provider"),
+        |policy| policy.allowed_providers = None,
+    );
+}
+
+#[test]
+fn a_limit_of_nothing_is_not_the_same_as_no_limit() {
+    let mut ui = video_selected(TestRoot::new());
+    open_policy(&mut ui);
+    let (_, before) = ui.engine_project();
+
+    click(&mut ui, "Per-Job cap: at most");
+    let (_, after) = ui.engine_project();
+    assert_eq!(after.revision, before.revision, "no amount, so no change");
+    assert!(ui.has("There is no limit until you write an amount."));
+    write(&mut ui, "Per-Job cap, in dollars", "a little");
+    assert!(ui.mentions("an amount of dollars is written like 0.05"));
+    assert_eq!(policy(&ui).per_job_cap, None);
+
+    write(&mut ui, "Per-Job cap, in dollars", "0");
+    assert_eq!(policy(&ui).per_job_cap, Some(Usd::ZERO));
+    assert!(ui.has("$0 allows only what costs nothing."));
+}
+
+#[test]
+fn escape_drops_an_amount_half_written_and_then_closes_the_window() {
+    let mut ui = video_selected(TestRoot::new());
+    open_policy(&mut ui);
+    let field = ui.harness.get_by_label("Ask above, in dollars");
+    field.focus();
+    field.type_text("99");
+    ui.settle();
+
+    ui.harness.key_press(Key::Escape);
+    ui.settle();
+    assert!(ui.has("Project Settings: Pilot"));
+    assert_eq!(policy(&ui), RoutingPolicy::default());
+
+    ui.harness.key_press(Key::Escape);
+    ui.settle();
+    assert!(!ui.has("Project Settings: Pilot"));
+    assert_eq!(policy(&ui), RoutingPolicy::default());
+}
+
+#[test]
+fn the_budget_is_shown_with_what_was_billed_and_what_is_left_after_a_run() {
+    let mut ui = video_selected(TestRoot::new());
+    set_policy(&mut ui, |policy| policy.budget = Some(usd("1")));
+    open_policy(&mut ui);
+    assert!(ui.has("Billed so far: $0.00"));
+    assert!(ui.has("Left of the budget: $1.00"));
+
+    ui.click("Run");
+    ui.wait_until("the Run to end", |ui| ui.has("Run succeeded"));
+
+    let Ok(Reply::Jobs { spend, .. }) = ui.root.send(Command::ListJobs {
+        project: ui.engine_project().0,
+    }) else {
+        panic!("expected Jobs");
+    };
+    assert_eq!(spend.total().usd, usd("0.01"));
+    let billed = format!("Billed so far: ${}", spend.actual_usd);
+    ui.wait_until("what was billed", |ui| ui.has(&billed));
+    let estimated = format!("Estimated on top of that: ${}", spend.estimated.usd);
+    assert!(ui.has(&estimated));
+    assert!(ui.has("Left of the budget: $0.99"));
+}
+
+#[test]
+fn what_is_cached_costs_nothing_new_on_the_node_and_in_the_inspector() {
+    let mut ui = video_selected(TestRoot::new());
+    assert!(ui.has("New cost $0.01"));
+    assert!(!ui.has("cached"));
+
+    ui.click("Run");
+    ui.wait_until("the Run to end", |ui| ui.has("Run succeeded"));
+
+    assert!(ui.has("cached"), "on the Node, with no change of the graph");
+    assert!(ui.has("New cost $0.00"));
+    assert!(ui.has("Estimated cost $0.01"), "what it would cost anew");
+    assert!(ui.mentions("Cached: a Run costs nothing new."));
+}
+
+/// Two Endpoints of the test Model and one of another, for video. The
+/// metered one can't make a video as long or as large as some ask.
+fn three() -> TestRoot {
+    TestRoot::with_config(|config| {
+        config.providers.test_provider.metered = true;
+        config.providers.test_provider.other_model = true;
+    })
+}
+
+#[test]
+fn a_node_is_pinned_to_a_model_or_an_endpoint_and_let_go() {
+    let mut ui = video_selected(three());
+    let best = choices(&ui)
+        .into_iter()
+        .find(|choice| choice.endpoint.id.0 == OTHER)
+        .unwrap();
+    let model = best.endpoint.model.clone();
+
+    click(&mut ui, "Pinned Endpoint");
+    ui.click(&format!("Pin the Model {}", model.0));
+    let pin = |model: &ModelId| {
+        Some(NodePin::Model {
+            model: model.clone(),
+        })
+    };
+    assert_eq!(node(&ui).pin, pin(&model));
+    assert!(!node(&ui).allow_other_models);
+    let now = format!("Best of {} is now {OTHER}.", model.0);
+    assert!(ui.has(&now), "a Model pin says which Endpoint it means");
+
+    click(&mut ui, "Allow other Models");
+    assert!(node(&ui).allow_other_models);
+    assert_eq!(node(&ui).pin, pin(&model), "the pin stays");
+    ui.command(Key::Z);
+    assert!(!node(&ui).allow_other_models);
+
+    click(&mut ui, "Pinned Endpoint");
+    click(&mut ui, &format!("Pin {PLAIN}"));
+    let exact = Some(NodePin::Endpoint(EndpointId(PLAIN.to_owned())));
+    assert_eq!(node(&ui).pin, exact);
+    assert!(!ui.is_enabled("Allow other Models"), "it says so");
+    assert!(ui.mentions("Only for a Model pin"));
+
+    click(&mut ui, "Pinned Endpoint");
+    ui.click("Routed automatically");
+    assert_eq!(node(&ui).pin, None);
+}
+
+#[test]
+fn a_pin_that_cannot_work_is_not_offered_and_says_why() {
+    let mut ui = video_selected(three());
+    let shot = shot_id(&ui);
+    let long = Command::SetParam {
+        project: ui.engine_project().0,
+        shot,
+        node: NodeId(2),
+        name: "duration".to_owned(),
+        value: Some(ParamValue::Rational(studio_core::Rational::whole(30))),
+    };
+    ui.root.apply(long).unwrap();
+    ui.settle();
+    let choices = choices(&ui);
+    let metered = choices.iter().find(|c| c.endpoint.id.0 == METERED).unwrap();
+    let [reason] = metered.ruled_out.as_slice() else {
+        panic!("expected one reason, got {metered:?}");
+    };
+
+    click(&mut ui, "Pinned Endpoint");
+
+    assert!(!ui.is_enabled(&format!("Pin {METERED}")));
+    assert!(ui.is_enabled(&format!("Pin {PLAIN}")));
+    assert!(ui.has(&format!("Can't be pinned: {reason}")));
+}
+
+#[test]
+fn the_inspector_says_why_an_endpoint_is_chosen_and_why_others_are_not() {
+    let mut ui = video_selected(three());
+    set_policy(&mut ui, |policy| {
+        policy.per_job_cap = Some(usd("0.05"));
+        policy.preset = RoutingPreset::Economy;
+    });
+    let project = ui.engine_project().0;
+    let compile = Command::Compile {
+        project,
+        shot: shot_id(&ui),
+    };
+    let Ok(Reply::Compiled { dag, .. }) = ui.root.send(compile) else {
+        panic!("it compiles");
+    };
+    let routed = dag.nodes.iter().find(|node| node.id == NodeId(2)).unwrap();
+    let chosen = &routed.endpoint.as_ref().unwrap().id;
+    let [Rejection { endpoint, reason }] = routed.rejected.as_slice() else {
+        panic!("the cap rules one out: {:?}", routed.rejected);
+    };
+    assert_eq!(endpoint.0, METERED);
+    assert!(matches!(reason, RejectionReason::OverJobCap { .. }));
+
+    assert!(ui.has(&format!("Goes to {chosen}")));
+    assert!(ui.has("Why: it is best of 2 eligible Endpoints by the preset Economy."));
+    assert!(ui.has("Ruled out: 1 of 3 Endpoints"));
+    assert!(ui.has(METERED));
+    let mut words = reason.to_string();
+    words[..1].make_ascii_uppercase();
+    assert!(ui.has(&format!("{words}.")), "the engine's own words");
+    assert!(ui.has("A pin wins over this."));
+
+    // And so it does, which the Node then warns of.
+    click(&mut ui, "Pinned Endpoint");
+    click(&mut ui, &format!("Pin {METERED}"));
+    let warning = format!("Warning: the pin goes against the Routing Policy: {reason}");
+    let shown = ui.harness.query_all_by_label(&warning).count();
+    assert_eq!(shown, 2, "on the Node and in the Inspector");
+}
+
+#[test]
+fn a_pin_against_the_score_is_told_in_the_inspector_and_not_on_the_node() {
+    let mut ui = video_selected(three());
+
+    click(&mut ui, "Pinned Endpoint");
+    let routed = choices(&ui);
+    let unpinned = routed
+        .iter()
+        .find(|c| ui.has(&format!("Goes to {}", c.endpoint.id)));
+    let best = unpinned.unwrap().endpoint.id.clone();
+    let other = if best.0 == PLAIN { OTHER } else { PLAIN };
+    click(&mut ui, &format!("Pin {other}"));
+
+    let told = format!("Without the pin, {best} would be chosen");
+    assert_eq!(ui.harness.query_all_by_label_contains(&told).count(), 1);
+    assert!(!ui.mentions("Warning:"));
+}
+
+#[test]
+fn an_endpoint_other_than_the_last_is_warned_of_with_the_one_before_and_the_new_cost() {
+    let mut ui = video_selected(three());
+    click(&mut ui, "Pinned Endpoint");
+    click(&mut ui, &format!("Pin {PLAIN}"));
+    ui.click("Run");
+    ui.wait_until("the Run to end", |ui| ui.has("Run succeeded"));
+
+    click(&mut ui, "Pinned Endpoint");
+    click(&mut ui, &format!("Pin {OTHER}"));
+
+    let warning = format!(
+        "Warning: its last result came from {PLAIN}, not from the Endpoint chosen now, \
+         whose Job costs $0.02"
+    );
+    assert_eq!(ui.harness.query_all_by_label(&warning).count(), 2);
+}
+
+#[test]
+fn a_node_with_no_endpoint_left_lists_what_ruled_out_every_one() {
+    let mut ui = video_selected(three());
+
+    set_policy(&mut ui, |policy| {
+        policy.allowed_providers = Some(BTreeSet::new());
+    });
+
+    let choices = choices(&ui);
+    assert_eq!(choices.len(), 3);
+    assert!(ui.has("Ruled out: 3 of 3 Endpoints"));
+    for choice in &choices {
+        assert!(ui.has(&choice.endpoint.id.0), "{}", choice.endpoint.id);
+    }
+    assert!(ui.has("The project doesn't allow the Provider test."));
+    let short = "every Endpoint that offers text_to_video is ruled out for Node 2";
+    let sentence = "Every Endpoint that offers text_to_video is ruled out for Node 2.";
+    assert!(ui.has(sentence), "in the Inspector");
+    assert!(ui.has(&format!("{short}. The Inspector says why.")));
+}
+
+#[test]
+fn the_resolution_is_picked_from_what_the_endpoints_offer_and_reset() {
+    let mut ui = video_selected(three());
+    let resolution = |ui: &UiHarness| node(ui).params.get("resolution").cloned();
+    assert_eq!(resolution(&ui), None);
+
+    ui.click("Param resolution");
+    click(&mut ui, "Resolution 192p");
+
+    let named = ResolutionChoice::Named(Resolution::new(192).unwrap());
+    assert_eq!(resolution(&ui), Some(ParamValue::Resolution(named)));
+    ui.command(Key::Z);
+    assert_eq!(resolution(&ui), None, "one undo step");
+    ui.command_shift(Key::Z);
+    ui.click("Reset resolution");
+    assert_eq!(resolution(&ui), None);
+}
+
+#[test]
+fn a_key_that_is_set_or_cleared_changes_the_routing_shown() {
+    let root = with_catalogue(vec![keyed("fal/video")]);
+    let mut ui = video_selected(root);
+    let missing = "The Provider fal has no key.";
+    assert!(ui.has(missing));
+    let (_, before) = ui.engine_project();
+
+    ui.root.send(set("fal", KEY)).unwrap();
+    ui.wait_until("the key to count", |ui| ui.has("Goes to fal/video"));
+    assert!(!ui.has(missing));
+    ui.root.send(clear("fal")).unwrap();
+    ui.wait_until("the key to be missed", |ui| ui.has(missing));
+
+    let (_, after) = ui.engine_project();
+    assert_eq!(after.revision, before.revision, "no project changed");
+}
+
+#[test]
+fn a_pin_that_retires_soon_shows_the_date_and_what_replaces_it() {
+    let on = Date::of(SystemTime::now() + Duration::from_secs(30 * 24 * 60 * 60));
+    let retiring = EndpointDescriptor {
+        retirement: Some(Retirement {
+            on,
+            replacement: Some(EndpointId("cloud/next".to_owned())),
+        }),
+        ..cloud("cloud/last", "last", 40)
+    };
+    let mut ui = video_selected(with_catalogue(vec![
+        retiring,
+        cloud("cloud/next", "next", 50),
+    ]));
+
+    click(&mut ui, "Pinned Endpoint");
+    ui.click("Pin cloud/last");
+
+    let warning = format!("Warning: the pinned Endpoint retires on {on}, replaced by cloud/next");
+    assert_eq!(ui.harness.query_all_by_label(&warning).count(), 2);
+}
+
+/// The Endpoints of a real catalogue, whose Jobs nobody runs here.
+struct Catalogue(Vec<EndpointDescriptor>);
+
+/// The engine over a catalogue of `endpoints` alone.
+fn with_catalogue(endpoints: Vec<EndpointDescriptor>) -> TestRoot {
+    TestRoot::with_services(|services| {
+        let keyed = services.providers.keyed().to_vec();
+        let mut by_provider: std::collections::BTreeMap<ProviderId, Vec<_>> = Default::default();
+        for endpoint in endpoints {
+            let of = by_provider.entry(endpoint.provider.clone()).or_default();
+            of.push(endpoint);
+        }
+        let providers = by_provider
+            .into_values()
+            .map(|endpoints| Arc::new(Catalogue(endpoints)) as Arc<dyn Provider>);
+        let registry = ProviderRegistry::new(providers.collect());
+        services.providers = Arc::new(registry.with_keyed(keyed));
+    })
+}
+
+/// A cloud Endpoint for video of `model` at `cents` a second.
+fn cloud(id: &str, model: &str, cents: u64) -> EndpointDescriptor {
+    let provider = id.split('/').next().unwrap();
+    let checked = Date::new(2026, 12, 1).unwrap();
+    EndpointDescriptor {
+        quality: 0.5,
+        price: Some(Price::new(
+            Usd::from_cents(cents),
+            PriceUnit::OutputSecond,
+            checked,
+        )),
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Commercial),
+        ..EndpointDescriptor::new(id, provider, model, "1", &[Capability::TextToVideo])
+    }
+}
+
+/// One of fal's, which takes a Provider Key.
+fn keyed(id: &str) -> EndpointDescriptor {
+    cloud(id, "video", 10)
+}
+
+impl Provider for Catalogue {
+    fn id(&self) -> ProviderId {
+        self.0[0].provider.clone()
+    }
+
+    fn endpoints(&self) -> Vec<EndpointDescriptor> {
+        self.0.clone()
+    }
+
+    fn can_resume(&self) -> bool {
+        false
+    }
+
+    fn submit<'a>(
+        &'a self,
+        _: &'a EndpointDescriptor,
+        _: &'a JobRequest,
+        _: &'a JobWorkspace,
+    ) -> ProviderFuture<'a, Result<JobHandle, ProviderError>> {
+        unreachable!("no test runs a Job here")
+    }
+
+    fn poll<'a>(
+        &'a self,
+        _: &'a JobHandle,
+        _: &'a JobWorkspace,
+    ) -> ProviderFuture<'a, Result<JobStatus, ProviderError>> {
+        unreachable!("no test runs a Job here")
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        _: &'a JobHandle,
+    ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
+        unreachable!("no test runs a Job here")
+    }
+}
+
+/// Twenty Endpoints, most of them ruled out in one way or another.
+fn twenty() -> Vec<EndpointDescriptor> {
+    let small = Limits {
+        resolutions: vec![Resolution::new(480).unwrap()],
+        ..Limits::default()
+    };
+    (0..20_u64)
+        .map(|n| {
+            let provider = ["cloud", "studio", "fal"][n as usize % 3];
+            let id = format!("{provider}/film-{n:02}");
+            let mut endpoint = cloud(&id, &format!("film-{}", n / 2), 5 + 7 * n);
+            if n % 5 == 0 {
+                endpoint.limits = small.clone();
+            }
+            endpoint
+        })
+        .collect()
+}
+
+#[test]
+fn twenty_endpoints_are_ruled_out_reason_by_reason() {
+    let mut ui = video_selected(with_catalogue(twenty()));
+    set_policy(&mut ui, |policy| {
+        policy.allowed_providers = Some([ProviderId("studio".to_owned())].into());
+    });
+    let ruled_out = choices(&ui)
+        .iter()
+        .filter(|choice| !(choice.against.is_empty() && choice.ruled_out.is_empty()))
+        .count();
+    let heading = format!("Ruled out: {ruled_out} of 20 Endpoints");
+    assert!(ui.has(&heading));
+    assert!(!ui.has("cloud/film-00"), "so many are folded away");
+
+    click(&mut ui, &heading);
+
+    assert!(ui.has("cloud/film-00"));
+    let reason = "The project doesn't allow the Provider cloud.";
+    let said = ui.harness.query_all_by_label(reason).count();
+    assert_eq!(said, 1, "one reason is said once for all it is true of");
+}
