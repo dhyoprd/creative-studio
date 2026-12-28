@@ -172,11 +172,30 @@ fn cuda() -> Result<Compute, String> {
     if count == 0 {
         return Err("no NVIDIA GPU was found".to_owned());
     }
+    let unknown = |error| format!("the GPU can't be looked at: {error:?}");
+    let context = CudaContext::new(0).map_err(unknown)?;
+    new_enough(context.compute_capability().map_err(unknown)?)?;
+    let memory = context.total_mem().map_err(unknown)?;
     let device = Device::new_cuda(0).map_err(|error| cannot_be_set_up(&error))?;
-    let context = CudaContext::new(0);
-    let memory = context.and_then(|context| context.total_mem());
-    let memory = memory.map_err(|error| format!("its memory can't be told: {error:?}"))?;
     Ok(Compute::new(DeviceTier::Cuda, Some(memory as u64), device))
+}
+
+/// Ampere's, the oldest GPUs with bf16, which candle's kernels are compiled for
+/// (ADR-0035).
+#[cfg(any(feature = "cuda", test))]
+const OLDEST_CUDA: (i32, i32) = (8, 0);
+
+/// Whether an NVIDIA GPU of this compute capability can run our kernels.
+#[cfg(any(feature = "cuda", test))]
+fn new_enough(capability: (i32, i32)) -> Result<(), String> {
+    if capability >= OLDEST_CUDA {
+        return Ok(());
+    }
+    let ((oldest, minor), (major, its_minor)) = (OLDEST_CUDA, capability);
+    Err(format!(
+        "it takes an NVIDIA GPU of the RTX 30 series (Ampere, compute capability \
+         {oldest}.{minor}) or newer, and this one has {major}.{its_minor}"
+    ))
 }
 
 #[cfg(any(feature = "cuda", all(target_os = "macos", target_arch = "aarch64")))]
@@ -214,6 +233,21 @@ mod tests {
             let cuda = lacks.iter().find(|lack| lack.tier == DeviceTier::Cuda);
             assert_eq!(cuda.unwrap().reason, "this build leaves it out");
         }
+    }
+
+    #[test]
+    fn an_nvidia_gpu_older_than_ampere_is_told_why_it_isnt_used() {
+        for ampere_or_newer in [(8, 0), (8, 6), (8, 9), (12, 0)] {
+            assert_eq!(new_enough(ampere_or_newer), Ok(()));
+        }
+        for older in [(6, 1), (7, 0), (7, 5)] {
+            assert!(new_enough(older).is_err(), "{older:?}");
+        }
+        assert_eq!(
+            new_enough((7, 5)).unwrap_err(),
+            "it takes an NVIDIA GPU of the RTX 30 series (Ampere, compute capability 8.0) \
+             or newer, and this one has 7.5"
+        );
     }
 
     #[test]
