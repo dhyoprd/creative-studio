@@ -570,9 +570,9 @@ fn text_to_image(
     let endpoint = EndpointDescriptor {
         local: true,
         limits,
-        // About what a picture of 1280 × 720 takes on the GPU of an M4, by two
-        // of the eight steps and the decoding with made up numbers: 310 s in
-        // Q8_0 and 350 s in Q4_K. Others with enough memory are faster.
+        // About what a picture of 1280 × 720 takes on the GPU of an M4 with 16
+        // GB: 299 s in Q8_0, and 404 s and 444 s in Q4_K. Others with enough
+        // memory are faster.
         typical_latency_secs: Some(300.0),
         // The rating is the Model's, so it is that of fal's Endpoint of it,
         // where the source is. Without it, a user would pay fal for what their
