@@ -249,7 +249,8 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CUDA_HOME: /usr/local/cuda-13.4
-      # The oldest GPUs with bf16 (Ampere). Without it the build asks a GPU.
+      # Ampere, the oldest GPUs with bf16 and our floor (ADR-0035,
+      # `OLDEST_CUDA`). Without it the build asks a GPU.
       CUDA_COMPUTE_CAP: "80"
     steps:
       - uses: actions/checkout@v7

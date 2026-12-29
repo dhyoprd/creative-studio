@@ -219,11 +219,27 @@ reads "OPEN":
 | --- | --- | --- | --- | --- |
 | Q8_0 | 512 × 512 | 82 s | | 0.23 on average, 33 at most, 0.02 % by more than 8 |
 | Q8_0 | 1280 × 720 | 299 s | 8.83 GB | |
+| Q4_K | 512 × 512 | 90 s | 7.27 GB | 1.35 on average, 178 at most, 2.5 % by more than 8 |
+| Q4_K | 1280 × 720 | 404 s, 444 s | 9.59 GB, 9.46 GB | |
 
-Both show the lighthouse, and the sign can be read. The time includes loading the
-weights. The memory is what macOS counts for the whole process, looked at once a
-second; by the catalog it is 8.65 GB, and 2 GB more for other programs. Q4_K and
-bf16 have not been run on their real weights, and nothing has on CUDA (#138).
+Q4_K was run on 2026-12-28, with other programs open. All of them show the
+lighthouse, and the sign can be read. The time includes loading the weights. The
+memory is what macOS counts for the whole process, looked at once a second.
+
+By the catalog Q8_0 needs 8.65 GB, and Q4_K 5.84 GB, and 2 GB more for other
+programs. Q4_K took more than it needs, and more than Q8_0, because parts stay
+loaded while there is room: its text encoder fits beside its transformer on this
+Mac, and that of Q8_0 doesn't. By the sizes of the parts that makes 8.33 GB for
+the steps and 9.36 GB for decoding, where 8.6 GB and 9.6 GB were seen at most. It
+has not been run where there is only the room it needs.
+
+Q4_K is further from the publisher's picture than Q8_0. To the eye the two of
+Q4_K are the same picture; they differ along the edges of the lighthouse and the
+rocks, and hardly in the sky. One pass through the network with the fixture
+weights is further off in Q4_K too, by the table above. Where the rest comes from
+was not looked into.
+
+bf16 has not been run on its real weights, and nothing has on CUDA (#181).
 
 ### The review of the GGUF files
 

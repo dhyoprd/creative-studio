@@ -135,10 +135,10 @@ Select **Shot 1**. The toolbar reads **Estimated cost $0.13** and **New cost $0.
 | `local/z-image-turbo-q8_0` | 11.0 GB | 9.9 GiB | 9.2 GiB |
 | `local/z-image-turbo-q4_k` | 6.5 GB | 7.4 GiB | 6.6 GiB |
 
-macOS lets the GPU of a Mac with 16 GB use 11.8 GiB, so that one gets `q8_0`. The figures for CUDA are reckoned, not measured. For an NVIDIA GPU, add `--features studio-ml/cuda` to the launch command.
+macOS lets the GPU of a Mac with 16 GB use 11.8 GiB, so that one gets `q8_0`. The figures for CUDA are reckoned, not measured. For an NVIDIA GPU, which has to be of the RTX 30 series or newer, add `--features studio-ml/cuda` to the launch command.
 
 - *A GPU that is too small for all three.* The Node doesn't compile, and the Inspector says what each build needs and what this machine has. That is all there is to see.
-- *One that is large enough.* In **File → Project Settings…**, choose **Local only**. The Node now names the build it **Goes to**. Under **File → Settings…**, **Models**, download that one. Choose **Offline** again, turn the network off and click **Run**. The Preview Viewport shows the picture come along every other step, and the Shot gets its Take. It costs nothing, and takes five to six minutes on an M4, by trials with made up numbers. Nobody has run the real weights yet; that is [#138](https://github.com/dhyoprd/creative-studio/issues/138).
+- *One that is large enough.* In **File → Project Settings…**, choose **Local only**. The Node now names the build it **Goes to**. Under **File → Settings…**, **Models**, download that one. Choose **Offline** again, turn the network off and click **Run**. The Preview Viewport shows the picture come along every other step, and the Shot gets its Take. It costs nothing, and takes about five minutes on an M4 with 16 GB, as measured with `q8_0`. Nobody has run it on an NVIDIA GPU yet; that is [#181](https://github.com/dhyoprd/creative-studio/issues/181).
 
 Turn the network on again if it is off, and choose **Anywhere**.
 
