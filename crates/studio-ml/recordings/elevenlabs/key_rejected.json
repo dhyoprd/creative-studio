@@ -1,10 +1,6 @@
 {
   "source": {
-    "kind": "documentation",
-    "pages": [
-      "https://elevenlabs.io/docs/eleven-api/resources/errors"
-    ],
-    "read_on": "2026-12-23"
+    "kind": "recorded"
   },
   "exchanges": [
     {
@@ -14,18 +10,19 @@
         "key_header": "xi-api-key"
       },
       "response": {
-        "status": 401,
+        "status": 400,
         "headers": {
           "content-type": "application/json"
         },
         "body": {
           "json": {
             "detail": {
-              "type": "authentication_error",
               "code": "invalid_api_key",
-              "message": "The provided API key is invalid.",
+              "message": "API key is invalid.",
+              "param": "api_key",
+              "request_id": "scrubbed0001",
               "status": "invalid_api_key",
-              "request_id": "scrubbed0001"
+              "type": "authentication_error"
             }
           }
         }

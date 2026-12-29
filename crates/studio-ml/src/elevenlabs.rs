@@ -72,13 +72,45 @@ impl Detail {
             detail => serde_json::from_value(detail).unwrap_or_default(),
         }
     }
+
+    /// The error code, or `status` for older ElevenLabs errors.
+    fn code(&self) -> Option<&str> {
+        self.code.as_deref().or(self.status.as_deref())
+    }
+
+    /// Whether this refusal is about the key itself rather than permissions,
+    /// credit or the request.
+    fn is_about_the_key(&self) -> bool {
+        match self.code() {
+            Some(
+                "invalid_api_key"
+                | "missing_api_key"
+                | "invalid_authorization_header"
+                | "unauthorized"
+                | "sign_in_required",
+            ) => true,
+            Some("missing_permissions" | "insufficient_permissions") => false,
+            Some(_) => self.r#type.as_deref() == Some("authentication_error"),
+            None => self.r#type.as_deref() != Some("authorization_error"),
+        }
+    }
+
+    /// Whether this refusal explicitly says the error is about the key.
+    /// ElevenLabs answers an invalid `sk_...` key with 400 in practice, both
+    /// on `/v1/user` and on `/v1/sound-generation`.
+    fn is_explicitly_about_the_key(&self) -> bool {
+        self.is_about_the_key()
+            && (self.code().is_some() || self.r#type.as_deref() == Some("authentication_error"))
+    }
 }
 
 /// The documentation gives 401 to a bad key and 403 to a key without the
 /// permission. In practice a good key gets 401 too, with the status
 /// `missing_permissions` or `detected_unusual_activity`
-/// (<https://github.com/n8n-io/n8n/issues/17252> quotes one). So a 401 that
-/// names another reason than the key doesn't reject it.
+/// (<https://github.com/n8n-io/n8n/issues/17252> quotes one), and a bad
+/// `sk_...` key gets 400 with `invalid_api_key`. So a 401 that names another
+/// reason than the key doesn't reject it, and a 400 rejects it only when it
+/// names the key.
 ///
 /// Only a refusal that names the permission is put down to it. A 403 alone
 /// isn't enough: a key used from an address it isn't allowed from gets one
@@ -86,22 +118,9 @@ impl Detail {
 /// (<https://elevenlabs.io/docs/overview/administration/workspaces/api-keys#ip-allowlisting>).
 fn read_refusal(refusal: &Refusal) -> Option<KeyCheck> {
     let detail = Detail::of(refusal);
-    let kind = detail.r#type.as_deref();
-    let code = detail.code.or(detail.status);
-    let about_the_key = match code.as_deref() {
-        Some(
-            "invalid_api_key"
-            | "missing_api_key"
-            | "invalid_authorization_header"
-            | "unauthorized"
-            | "sign_in_required",
-        ) => true,
-        Some("missing_permissions" | "insufficient_permissions") => false,
-        Some(_) => kind == Some("authentication_error"),
-        None => kind != Some("authorization_error"),
-    };
-    let reason = match (refusal.status, code.as_deref()) {
-        (401, _) if about_the_key => return Some(KeyCheck::Rejected),
+    let reason = match (refusal.status, detail.code()) {
+        (400, _) if detail.is_explicitly_about_the_key() => return Some(KeyCheck::Rejected),
+        (401, _) if detail.is_about_the_key() => return Some(KeyCheck::Rejected),
         (401 | 403, Some("missing_permissions" | "insufficient_permissions")) => {
             "ElevenLabs knows this key but didn't allow it to be checked. It may still \
              generate; to check it, give it the User (read) permission at \
@@ -150,6 +169,27 @@ mod tests {
             "",
         ] {
             assert_eq!(read(401, bad_key), Some(KeyCheck::Rejected), "{bad_key}");
+        }
+    }
+
+    /// ElevenLabs answers an invalid `sk_...` key with 400 in practice, both
+    /// on `/v1/user` and on `/v1/sound-generation`.
+    #[test]
+    fn a_400_rejects_the_key_only_when_it_names_the_key() {
+        for bad_key in [
+            r#"{"detail":{"type":"authentication_error","code":"invalid_api_key","message":"API key is invalid.","status":"invalid_api_key","param":"api_key"}}"#,
+            r#"{"detail":{"status":"invalid_api_key"}}"#,
+            r#"{"detail":{"type":"authentication_error"}}"#,
+        ] {
+            assert_eq!(read(400, bad_key), Some(KeyCheck::Rejected), "{bad_key}");
+        }
+        for other in [
+            "",
+            r#"{"detail":"Bad request"}"#,
+            r#"{"detail":{"code":"quota_exceeded"}}"#,
+            r#"{"detail":{"type":"authorization_error","code":"missing_permissions"}}"#,
+        ] {
+            assert_eq!(read(400, other), None, "{other}");
         }
     }
 
