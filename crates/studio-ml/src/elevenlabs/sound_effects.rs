@@ -253,8 +253,9 @@ impl Provider for ElevenLabs {
 ///   It is dearest on Starter, at $6 for 30,000, which makes $0.008 a second
 ///   and $0.04 for one without a duration. The estimate is the highest of
 ///   these, so that it is never too low: $0.008 a second, or $0.06, the list
-///   price of the longest, for one without a duration. No page says how a
-///   part of a second is billed.
+///   price of the longest, for one without a duration. A live half-second call
+///   on 2026-12-29 returned `character-cost: 10` (20 credits a second,
+///   pro-rated), which is under this estimate.
 /// - What an answer says it cost is in credits, so it isn't reported.
 /// - Length: the reference says "at least 0.5 and at most 30" seconds. The
 ///   guide says from 0.1.
@@ -324,7 +325,7 @@ fn refused(refusal: &Refusal) -> ProviderError {
 
     let detail = Detail::of(refusal);
     let status = refusal.status;
-    let code = detail.code.as_deref().or(detail.status.as_deref());
+    let code = detail.code();
     let (kind, ours) = match (status, code) {
         (400..=403, Some("quota_exceeded" | "insufficient_credits")) | (402, _) => {
             (Some(NoCredit), "the ElevenLabs account has too few credits")
@@ -338,8 +339,11 @@ fn refused(refusal: &Refusal) -> ProviderError {
             "the ElevenLabs Provider Key lacks the permission for sound effects",
         ),
         // A good key, but nothing will be made with it for now.
-        (401, Some("detected_unusual_activity")) => {
+        (400 | 401, Some("detected_unusual_activity")) => {
             (None, "ElevenLabs has suspended the account's use")
+        }
+        (400, _) if detail.is_explicitly_about_the_key() => {
+            (Some(BadKey), "ElevenLabs doesn't accept the Provider Key")
         }
         (401, _) => (Some(BadKey), "ElevenLabs doesn't accept the Provider Key"),
         (403, _) => (
@@ -371,7 +375,7 @@ fn refused(refusal: &Refusal) -> ProviderError {
 impl Detail {
     /// `ours`, and then ElevenLabs' own words, or at least its code.
     fn words(&self, ours: &str, status: u16) -> String {
-        let code = self.code.as_deref().or(self.status.as_deref());
+        let code = self.code();
         match (&self.message, code) {
             (Some(message), _) => {
                 let mut said: String = message.chars().take(LONGEST_MESSAGE).collect();
@@ -408,6 +412,7 @@ mod tests {
     fn a_refusal_is_of_the_kind_its_code_says() {
         use FailureKind::*;
         for (status, code, kind) in [
+            (400, "invalid_api_key", Some(BadKey)),
             (401, "invalid_api_key", Some(BadKey)),
             (401, "missing_permissions", Some(BadKey)),
             (401, "quota_exceeded", Some(NoCredit)),

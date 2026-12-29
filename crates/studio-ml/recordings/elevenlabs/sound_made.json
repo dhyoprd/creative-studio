@@ -1,10 +1,6 @@
 {
   "source": {
-    "kind": "documentation",
-    "pages": [
-      "https://elevenlabs.io/docs/api-reference/text-to-sound-effects/convert"
-    ],
-    "read_on": "2026-12-24"
+    "kind": "recorded"
   },
   "exchanges": [
     {
@@ -17,15 +13,16 @@
         },
         "body": {
           "json": {
-            "text": "A foghorn over calm water",
+            "duration_seconds": 0.5,
             "model_id": "eleven_text_to_sound_v3",
-            "duration_seconds": 0.5
+            "text": "A foghorn over calm water"
           }
         }
       },
       "response": {
         "status": 200,
         "headers": {
+          "character-cost": "10",
           "content-type": "audio/mpeg"
         },
         "body": {

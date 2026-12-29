@@ -1,10 +1,6 @@
 {
   "source": {
-    "kind": "documentation",
-    "pages": [
-      "https://fal.ai/docs/platform-apis/v1/models/pricing"
-    ],
-    "read_on": "2026-12-23"
+    "kind": "recorded"
   },
   "exchanges": [
     {
@@ -20,16 +16,16 @@
         },
         "body": {
           "json": {
+            "has_more": false,
+            "next_cursor": null,
             "prices": [
               {
+                "currency": "USD",
                 "endpoint_id": "fal-ai/flux/dev",
-                "unit_price": 0.025,
-                "unit": "image",
-                "currency": "USD"
+                "unit": "megapixels",
+                "unit_price": 0.025
               }
-            ],
-            "next_cursor": null,
-            "has_more": false
+            ]
           }
         }
       }

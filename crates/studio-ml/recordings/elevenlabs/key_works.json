@@ -1,10 +1,6 @@
 {
   "source": {
-    "kind": "documentation",
-    "pages": [
-      "https://elevenlabs.io/docs/api-reference/user/get"
-    ],
-    "read_on": "2026-12-23"
+    "kind": "recorded"
   },
   "exchanges": [
     {
@@ -20,46 +16,51 @@
         },
         "body": {
           "json": {
-            "user_id": "scrubbed",
-            "workspace_id": "scrubbed",
+            "can_use_delayed_payment_methods": false,
+            "created_at": 1798531840,
+            "email": "scrubbed",
+            "first_name": "scrubbed",
+            "is_api_key_hashed": false,
+            "is_new_user": true,
+            "is_onboarding_checklist_completed": false,
+            "is_onboarding_completed": true,
+            "partnerstack_partner_default_link": null,
+            "picture": null,
+            "referral_link_code": null,
+            "seat_type": "workspace_admin",
+            "show_compliance_terms": false,
             "subscription": {
-              "tier": "trial",
-              "character_count": 17231,
-              "character_limit": 100000,
-              "max_character_limit_extension": 10000,
-              "max_credit_limit_extension": 10000,
-              "can_extend_character_limit": false,
               "allowed_to_extend_character_limit": false,
-              "voice_slots_used": 1,
-              "professional_voice_slots_used": 0,
-              "professional_voice_slots_used_in_workspace": 0,
-              "voice_limit": 120,
-              "voice_add_edit_counter": 212,
-              "professional_voice_limit": 1,
+              "billing_period": "monthly_period",
+              "can_extend_character_limit": false,
               "can_extend_voice_limit": false,
-              "can_use_instant_voice_cloning": true,
-              "can_use_professional_voice_cloning": true,
+              "can_use_instant_voice_cloning": false,
+              "can_use_professional_voice_cloning": false,
+              "character_count": 10,
+              "character_limit": 10000,
+              "character_refresh_period": "monthly_period",
+              "currency": "usd",
               "current_overage": {
                 "amount": "0",
                 "currency": "usd"
               },
+              "max_character_limit_extension": 0,
+              "max_credit_limit_extension": 0,
+              "max_voice_add_edits": 54,
+              "next_character_count_reset_unix": 1801167040,
+              "professional_voice_limit": 0,
+              "professional_voice_slots_used": 0,
+              "professional_voice_slots_used_in_workspace": 0,
               "status": "free",
-              "next_character_count_reset_unix": 1738356858,
-              "max_voice_add_edits": 230,
-              "currency": "usd",
-              "billing_period": "monthly_period",
-              "character_refresh_period": "monthly_period"
+              "tier": "free",
+              "voice_add_edit_counter": 0,
+              "voice_limit": 3,
+              "voice_slots_used": 0
             },
-            "is_onboarding_completed": true,
-            "is_onboarding_checklist_completed": true,
-            "email": "scrubbed",
-            "created_at": 1753999199,
-            "seat_type": "workspace_member",
-            "is_new_user": false,
-            "can_use_delayed_payment_methods": false,
-            "show_compliance_terms": false,
-            "first_name": "scrubbed",
-            "is_api_key_hashed": false
+            "subscription_extras": null,
+            "user_id": "scrubbed",
+            "workspace_id": "scrubbed",
+            "xi_api_key_preview": null
           }
         }
       }
