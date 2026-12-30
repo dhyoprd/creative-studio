@@ -460,6 +460,24 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_permission_behind_unauthorized_names_the_permission() {
+        let error = refusal(
+            401,
+            r#"{"detail":{"type":"authentication_error","code":"unauthorized","message":"Missing permission.","status":"missing_permissions"}}"#,
+        );
+        let ProviderError::Failed(failure) = error else {
+            panic!("expected Failed, got {error:?}");
+        };
+        assert_eq!(failure.kind, Some(FailureKind::BadKey));
+        assert!(
+            failure
+                .reason
+                .contains("lacks the permission for sound effects"),
+            "{failure}"
+        );
+    }
+
+    #[test]
     fn a_refusal_says_what_elevenlabs_says_in_all_its_forms() {
         for (body, said) in [
             (r#"{"detail":{"message":"Too long."}}"#, "Too long."),
