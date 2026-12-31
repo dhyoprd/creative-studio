@@ -1,5 +1,6 @@
 .DS_Store
 /target
+/live-checks/
 .env
 .scratch/
 /third_party/ffmpeg/dist/
