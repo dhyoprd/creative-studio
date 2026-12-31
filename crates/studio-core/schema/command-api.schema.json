@@ -1326,6 +1326,35 @@
           "type": "object"
         },
         {
+          "description": "A video on one of a Node's Control Map inputs ends before the video it\nis to steer does.",
+          "properties": {
+            "asked": {
+              "$ref": "#/$defs/Rational"
+            },
+            "given": {
+              "$ref": "#/$defs/Rational"
+            },
+            "kind": {
+              "$ref": "#/$defs/ControlKind"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "control_too_short",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "kind",
+            "given",
+            "asked"
+          ],
+          "type": "object"
+        },
+        {
           "description": "No Endpoint can fulfil the Capability the Node asks for: either none\noffers it, or every one that does was ruled out.",
           "properties": {
             "capability": {
@@ -5457,6 +5486,31 @@
           "required": [
             "limit",
             "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It would make a longer clip than the Control Map steers.",
+          "properties": {
+            "given": {
+              "$ref": "#/$defs/Rational"
+            },
+            "kind": {
+              "$ref": "#/$defs/ControlKind"
+            },
+            "limit": {
+              "const": "control_length",
+              "type": "string"
+            },
+            "made": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "limit",
+            "kind",
+            "given",
+            "made"
           ],
           "type": "object"
         },

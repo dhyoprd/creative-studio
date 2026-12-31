@@ -14,7 +14,7 @@ use crate::camera::{CameraPath, Set};
 use crate::camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish};
 use crate::character::{Character, CharacterId, Crop};
 use crate::character_lock::{self, DagCharacter, DagReference};
-use crate::control::{ControlKind, ControlWish, Strength};
+use crate::control::{ControlKind, ControlWish, Strength, is_short};
 use crate::date::Date;
 use crate::error::Error;
 use crate::exec::MediaRef;
@@ -524,6 +524,15 @@ pub enum CompileError {
         character: CharacterId,
         name: String,
     },
+    /// A video on one of a Node's Control Map inputs ends before the video it
+    /// is to steer does.
+    #[error("the {kind} map of Node {node} is {}, and the clip it is to steer is {}", seconds(*given), seconds(*asked))]
+    ControlTooShort {
+        node: NodeId,
+        kind: ControlKind,
+        given: Rational,
+        asked: Rational,
+    },
 
     /// No Endpoint can fulfil the Capability the Node asks for: either none
     /// offers it, or every one that does was ruled out.
@@ -623,6 +632,7 @@ impl CompileError {
             | CompileError::UnknownAsset { node, .. }
             | CompileError::UnknownCharacter { node, .. }
             | CompileError::CharacterWithoutReferences { node, .. }
+            | CompileError::ControlTooShort { node, .. }
             | CompileError::NoEligibleEndpoint { node, .. }
             | CompileError::UnknownEndpoint { node, .. }
             | CompileError::PinLacksCapability { node, .. }
@@ -897,7 +907,8 @@ impl<'a> Compiler<'a> {
         let (mut endpoint, mut cost, mut camera) = (None, None, None);
         let (mut warnings, mut rejected) = (Vec::new(), Vec::new());
         if let Some(capability) = node_type.capability
-            && let wishes = self.wishes(capability, &params, &inputs, &characters)
+            && let mut wishes = self.wishes(capability, &params, &inputs, &characters)
+            && let () = self.check_lengths(node.id, &mut wishes)
             && let Some(routed) = self.route(node, capability, &wishes)
         {
             character_lock::send(&mut characters, &routed.quote.fitted.references);
@@ -1083,13 +1094,16 @@ impl<'a> Compiler<'a> {
                 Some(ParamValue::Strength(strength)) => *strength,
                 _ => Strength::Auto,
             };
+            let is_still = capability == Capability::TextToImage;
+            let made = self.made.get(&input.from.node);
             Some(ControlWish {
                 kind,
-                media: match capability {
-                    Capability::TextToImage => MediaKind::Image,
-                    _ => MediaKind::Video,
+                media: match is_still {
+                    true => MediaKind::Image,
+                    false => MediaKind::Video,
                 },
                 strength,
+                length: made.and_then(|made| made.duration).filter(|_| !is_still),
             })
         });
         let picture = media.iter().find(|(port, _)| *port != PortType::Audio);
@@ -1129,6 +1143,26 @@ impl<'a> Compiler<'a> {
             characters: characters.iter().map(DagCharacter::wish).collect(),
             first_image: capability == Capability::ImageToVideo,
             controls: controls.collect(),
+        }
+    }
+
+    /// Records each Control Map in the `wishes` of `node` that is shorter than
+    /// what it asks for, whichever Endpoint makes it. Its length is then left
+    /// open, as it would rule out every Endpoint too.
+    fn check_lengths(&mut self, node: NodeId, wishes: &mut Wishes) {
+        let Some(asked) = wishes.duration else {
+            return;
+        };
+        for wish in &mut wishes.controls {
+            let kind = wish.kind;
+            if let Some(given) = wish.length.take_if(|given| is_short(*given, asked)) {
+                self.errors.push(CompileError::ControlTooShort {
+                    node,
+                    kind,
+                    given,
+                    asked,
+                });
+            }
         }
     }
 

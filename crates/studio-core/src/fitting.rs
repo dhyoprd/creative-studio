@@ -388,6 +388,13 @@ pub enum LimitUnmet {
     /// It has no setting for how strongly a Control Map steers.
     #[error("it has no strength to set, and the Node sets that of its {kind}")]
     ControlStrength { kind: ControlKind },
+    /// It would make a longer clip than the Control Map steers.
+    #[error("the clip it makes is {}, and the {kind} map only {}", seconds(*made), seconds(*given))]
+    ControlLength {
+        kind: ControlKind,
+        given: Rational,
+        made: Rational,
+    },
     /// It takes each of these parts of the request, but not the two together.
     #[error("it doesn't take {} together with {}", parts[0], parts[1])]
     Together { parts: [RequestPart; 2] },
@@ -420,7 +427,6 @@ impl Limits {
         }
         let references = self.characters.fit(&wishes.characters)?;
         warnings.extend(left_out(&wishes.characters, &references));
-        let controls = self.controls.fit(&wishes.controls)?;
         let both = |[a, b]: &&[RequestPart; 2]| wishes.has(*a) && wishes.has(*b);
         if let Some(&parts) = self.refuses.iter().find(both) {
             return Err(LimitUnmet::Together { parts });
@@ -462,6 +468,7 @@ impl Limits {
             }
             None => None,
         };
+        let controls = self.controls.fit(&wishes.controls, duration)?;
         let camera = match (&wishes.camera, duration) {
             (Some(camera), Some(duration)) => {
                 let losses = self.camera.losses(camera, duration);

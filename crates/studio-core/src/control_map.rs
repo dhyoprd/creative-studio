@@ -4,17 +4,22 @@
 use crate::asset;
 use crate::blobs::{BlobHash, BlobStore};
 use crate::compile::CacheKey;
-use crate::exec::{ExecError, MediaRef};
+use crate::exec::{ExecError, MediaRef, Supervisor};
 use crate::map_frames::failed;
-use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter, PixelFormat};
+use crate::media::{
+    Frame, FrameRequest, MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, VideoCodec,
+    VideoEncoding,
+};
 use crate::model::Format;
+use crate::time::Rational;
 
 /// The bytes of a pixel here: maps are read as RGB.
 const PIXEL: usize = 3;
 
-/// What the cache knows the map `of`, brought to `size`, by.
-pub(crate) fn key(of: &BlobHash, size: Format) -> CacheKey {
-    let keyed = ("control map", 1, of, size);
+/// What the cache knows the map `of`, brought to `size` and cut to `clip`
+/// seconds, by.
+pub(crate) fn key(of: &BlobHash, size: Format, clip: Option<Rational>) -> CacheKey {
+    let keyed = ("control map", 1, of, size, clip);
     let bytes = serde_json::to_vec(&keyed).expect("the keyed fields always serialise");
     CacheKey(BlobHash::of(&bytes))
 }
@@ -45,6 +50,82 @@ pub(crate) fn scaled_still(
     let file = workspace.path().join("map.png");
     writer
         .write_still(&file, &on_black(frame, size))
+        .map_err(failed("write the Control Map"))?;
+    let ingested = asset::ingest(blobs, reader, &file).map_err(failed("ingest the Control Map"))?;
+    Ok(MediaRef {
+        blob: ingested.blob,
+        spec: ingested.spec,
+    })
+}
+
+/// Whether a video map has a Frame that starts once a clip of `clip` seconds
+/// is over. Lengths are rounded, so half a Frame more is not one.
+pub(crate) fn goes_past(map: &MediaSpec, clip: Rational) -> bool {
+    let MediaSpec::Video(video) = map else {
+        return false;
+    };
+    let half = video.frame_rate.checked_mul(Rational::whole(2));
+    let half = half.and_then(Rational::recip).unwrap_or(Rational::ZERO);
+    let over = clip.checked_add(half);
+    over.is_some_and(|over| video.duration > over)
+}
+
+/// The video `map`, as [`scaled_still`] scales a still, up to `clip` seconds.
+/// Its Frames start when they did, and the last of them shows until the end.
+pub(crate) fn scaled_video(
+    blobs: &BlobStore,
+    reader: &dyn MediaReader,
+    writer: &dyn MediaWriter,
+    map: &MediaRef,
+    size: Format,
+    clip: Rational,
+    supervisor: &dyn Supervisor,
+) -> Result<MediaRef, ExecError> {
+    let MediaSpec::Video(video) = &map.spec else {
+        return Err(ExecError::failed("the Control Map is no video"));
+    };
+    let request = FrameRequest {
+        max_size: Some((size.width(), size.height())),
+        ..FrameRequest::new(PixelFormat::Rgb8)
+    };
+    let mut frames = reader
+        .open(&blobs.path(&map.blob), request)
+        .map_err(failed("open the Control Map"))?;
+    // Dropped with everything in it, however this ends.
+    let workspace = blobs.workspace().map_err(failed("make a workspace"))?;
+    let file = workspace.path().join("map.mkv");
+    let mut sink: Option<Box<dyn MediaSink>> = None;
+    while let Some(frame) = frames
+        .next_frame()
+        .map_err(failed("decode the Control Map"))?
+    {
+        if supervisor.is_cancelled() {
+            return Err(ExecError::Cancelled);
+        }
+        if frame.pts >= clip {
+            break;
+        }
+        let frame = on_black(frame, size);
+        let sink = match &mut sink {
+            Some(sink) => sink,
+            None => {
+                let encoding = VideoEncoding {
+                    codec: VideoCodec::Ffv1,
+                    width: frame.width,
+                    height: frame.height,
+                    frame_rate: video.frame_rate,
+                    format: frame.format,
+                    color: frame.color,
+                };
+                let created = writer.create_timed(&file, &encoding, clip);
+                sink.insert(created.map_err(failed("write the Control Map"))?)
+            }
+        };
+        sink.write_frame(&frame)
+            .map_err(failed("write the Control Map"))?;
+    }
+    sink.ok_or_else(|| ExecError::failed("the Control Map has no Frames"))?
+        .finish()
         .map_err(failed("write the Control Map"))?;
     let ingested = asset::ingest(blobs, reader, &file).map_err(failed("ingest the Control Map"))?;
     Ok(MediaRef {
@@ -140,7 +221,6 @@ fn nearest_two(from: u32, to: u32) -> Vec<(usize, usize, f32)> {
 mod tests {
     use super::*;
     use crate::media::{ColorMeta, ColorRange, YuvMatrix};
-    use crate::time::Rational;
 
     /// A picture of these greys, `width` of them to a line.
     fn greys(width: u32, greys: &[u8]) -> Frame {
@@ -189,9 +269,29 @@ mod tests {
     }
 
     #[test]
+    fn a_video_goes_past_a_clip_by_a_frame_and_not_by_rounding() {
+        let of = |millis| {
+            MediaSpec::Video(crate::media::VideoSpec {
+                width: 2,
+                height: 2,
+                codec: "ffv1".to_owned(),
+                frame_rate: Rational::whole(25),
+                frames: 1,
+                duration: Rational::new(millis, 1000).unwrap(),
+            })
+        };
+        let past = [900, 1000, 1001, 1040, 2000];
+        let past = past.map(|millis| goes_past(&of(millis), Rational::whole(1)));
+        assert_eq!(past, [false, false, false, true, true]);
+    }
+
+    #[test]
     fn a_key_tells_maps_and_sizes_apart() {
         let (one, other) = (BlobHash::of(b"one"), BlobHash::of(b"other"));
-        assert_ne!(key(&one, size(2, 2)), key(&other, size(2, 2)));
-        assert_ne!(key(&one, size(2, 2)), key(&one, size(2, 4)));
+        let still = key(&one, size(2, 2), None);
+        assert_ne!(still, key(&other, size(2, 2), None));
+        assert_ne!(still, key(&one, size(2, 4), None));
+        let cut = |seconds| key(&one, size(2, 2), Some(Rational::whole(seconds)));
+        assert_ne!(cut(1), cut(2));
     }
 }

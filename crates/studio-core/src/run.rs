@@ -54,6 +54,7 @@ use crate::reuse::{Reuse, Standing};
 use crate::routing::RejectionReason;
 use crate::services::Services;
 use crate::storyboard::ShotId;
+use crate::time::Rational;
 use crate::writer::{ShotLedger, WriterClient};
 
 /// A Run's id, unique within the engine session.
@@ -517,8 +518,30 @@ impl NodeEnv {
         if map.spec.size() == Some((size.width(), size.height())) {
             return Ok(map.clone());
         }
-        self.once(control_map::key(&map.blob, size), || {
+        self.once(control_map::key(&map.blob, size, None), || {
             control_map::scaled_still(&self.home.blobs, &*self.reader, &*self.writer, map, size)
+        })
+    }
+
+    /// As [`NodeEnv::scaled_map`], for a video that steers a clip of `clip`
+    /// seconds, and stops there. Stops between Frames once the `supervisor` is
+    /// cancelled.
+    pub(crate) fn scaled_video_map(
+        &self,
+        map: &MediaRef,
+        size: Format,
+        clip: Rational,
+        supervisor: &dyn Supervisor,
+    ) -> Result<MediaRef, ExecError> {
+        if map.spec.size() == Some((size.width(), size.height()))
+            && !control_map::goes_past(&map.spec, clip)
+        {
+            return Ok(map.clone());
+        }
+        self.once(control_map::key(&map.blob, size, Some(clip)), || {
+            let (reader, writer) = (&*self.reader, &*self.writer);
+            let blobs = &self.home.blobs;
+            control_map::scaled_video(blobs, reader, writer, map, size, clip, supervisor)
         })
     }
 

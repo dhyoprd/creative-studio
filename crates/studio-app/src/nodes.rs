@@ -122,15 +122,18 @@ fn text_to_video() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
         id: NodeTypeId::new(TEXT_TO_VIDEO),
         version: NodeVersion::Native(1),
-        inputs: vec![PortDecl::new("prompt", PortType::Text), camera()],
+        inputs: steered_by(
+            PortType::Video,
+            vec![PortDecl::new("prompt", PortType::Text), camera()],
+        ),
         outputs: vec![PortDecl::new("video", PortType::Video)],
-        params: BTreeMap::from([
+        params: with_strengths([
             default_duration(),
             default_resolution(),
             any_camera_fit(),
             no_characters(),
         ]),
-        added_params: BTreeSet::from([CAMERA_FIT_PARAM, CHARACTERS_PARAM].map(str::to_owned)),
+        added_params: added([CAMERA_FIT_PARAM, CHARACTERS_PARAM]),
         reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToVideo),
@@ -158,19 +161,22 @@ fn image_to_video() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
         id: NodeTypeId::new(IMAGE_TO_VIDEO),
         version: NodeVersion::Native(1),
-        inputs: vec![
-            PortDecl::new("first_image", PortType::Image),
-            PortDecl::new("prompt", PortType::Text),
-            camera(),
-        ],
+        inputs: steered_by(
+            PortType::Video,
+            vec![
+                PortDecl::new("first_image", PortType::Image),
+                PortDecl::new("prompt", PortType::Text),
+                camera(),
+            ],
+        ),
         outputs: vec![PortDecl::new("video", PortType::Video)],
-        params: BTreeMap::from([
+        params: with_strengths([
             default_duration(),
             default_resolution(),
             any_camera_fit(),
             no_characters(),
         ]),
-        added_params: BTreeSet::from([CAMERA_FIT_PARAM, CHARACTERS_PARAM].map(str::to_owned)),
+        added_params: added([CAMERA_FIT_PARAM, CHARACTERS_PARAM]),
         reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::ImageToVideo),
@@ -333,7 +339,7 @@ impl Executor for TestTint {
 fn text_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
     let node = Generation { ctx, inputs };
     Ok(JobRequest::TextToVideo {
-        controls: Vec::new(),
+        controls: ctx.controls(inputs)?,
         prompt: node.prompt()?,
         duration: node.duration()?,
         frame_size: node.frame_size()?,
@@ -364,7 +370,7 @@ fn text_to_image_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReques
 fn image_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
     let node = Generation { ctx, inputs };
     Ok(JobRequest::ImageToVideo {
-        controls: Vec::new(),
+        controls: ctx.controls(inputs)?,
         first_image: node.media("first_image", &[MediaKind::Image])?,
         prompt: node.prompt()?,
         duration: node.duration()?,
