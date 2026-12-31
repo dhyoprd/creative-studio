@@ -12,7 +12,7 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::camera_fit::CameraForm;
+use crate::camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish, all_lost};
 use crate::compile::CompileWarning;
 use crate::error::Error;
 use crate::media::MediaKind;
@@ -39,7 +39,8 @@ pub struct Limits {
     /// The most Frames of a video it works from. Without it, any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_frames: Option<u64>,
-    /// How it takes a camera, if it makes video.
+    /// How it takes a camera, if it makes video. In words unless it says
+    /// otherwise.
     #[serde(default, skip_serializing_if = "CameraForm::is_words")]
     pub camera: CameraForm,
 }
@@ -271,6 +272,8 @@ pub struct Wishes {
     /// How large and long that media is, for what `frame_size` and
     /// `duration` leave to it.
     pub source: Extent,
+    /// How the camera is to move, if a Set is wired in.
+    pub camera: Option<CameraWish>,
 }
 
 impl Wishes {
@@ -295,6 +298,8 @@ pub struct Fitted {
     pub resolution: Option<Resolution>,
     /// The seconds it makes, if the wishes named a duration.
     pub duration: Option<Rational>,
+    /// The form it takes the camera in, if one is wired in that moves.
+    pub camera: Option<CameraForm>,
     /// How it differs from what was asked.
     pub warnings: Vec<CompileWarning>,
 }
@@ -321,6 +326,9 @@ pub enum LimitUnmet {
     /// The video it would work from has too many Frames.
     #[error("it takes a video of at most {most} Frames, not {given}")]
     SourceFrames { given: u64, most: u64 },
+    /// It would lose some of the camera, and the Node takes only an exact one.
+    #[error("it would lose this of the camera: {}", all_lost(losses))]
+    Camera { losses: Vec<CameraLoss> },
 }
 
 impl Limits {
@@ -331,6 +339,9 @@ impl Limits {
     /// - **Resolution:** as [`ResolutionChoice`] says.
     /// - **Duration:** the shortest offered that is long enough, with a
     ///   warning if it is longer than asked. The Take is never trimmed.
+    /// - **Camera:** in the form these limits name, with a warning for each
+    ///   thing that is lost. If the wishes insist on an exact one, no motion
+    ///   and no lens change may be.
     pub fn fit(&self, wishes: &Wishes) -> Result<Fitted, LimitUnmet> {
         let mut warnings = Vec::new();
         let refused = |kind: &&MediaKind| !self.inputs.is_empty() && !self.inputs.contains(kind);
@@ -379,10 +390,25 @@ impl Limits {
             }
             None => None,
         };
+        let camera = match (&wishes.camera, duration) {
+            (Some(camera), Some(duration)) => {
+                let losses = self.camera.losses(camera, duration);
+                let motion = losses.iter().copied().filter(CameraLoss::is_of_motion);
+                let motion: Vec<CameraLoss> = motion.collect();
+                if camera.fit == CameraFit::Exact && !motion.is_empty() {
+                    return Err(LimitUnmet::Camera { losses: motion });
+                }
+                let lost = |loss| CompileWarning::CameraLoss { loss };
+                warnings.extend(losses.into_iter().map(lost));
+                (!camera.path.is_still()).then(|| self.camera.clone())
+            }
+            _ => None,
+        };
         Ok(Fitted {
             frame_size,
             resolution,
             duration,
+            camera,
             warnings,
         })
     }
@@ -532,6 +558,7 @@ mod tests {
         assert_eq!(
             fitted,
             Fitted {
+                camera: None,
                 frame_size: wishes.frame_size,
                 resolution: None,
                 duration: wishes.duration,

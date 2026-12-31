@@ -172,7 +172,7 @@ impl Loopback {
 
     /// Applies `faults`, one to each coming request whose URL contains
     /// `part`, in order. An exchange that a fault replaced or spoiled is
-    /// still there to be replayed.
+    /// still there to be replayed. A whole answer needs no exchange to replace.
     pub fn script(&self, part: &str, faults: impl IntoIterator<Item = Fault>) {
         let faults = faults.into_iter().map(|fault| (part.to_owned(), fault));
         lock(&self.state).faults.extend(faults);
@@ -213,7 +213,18 @@ impl State {
             .filter(matching)
             .map(|(at, _)| at)
             .reduce(|first, next| if self.replayed[first] { next } else { first });
+        let mut faults = self.faults.iter();
+        let fault = faults.position(|(part, _)| received.url.as_str().contains(part));
         let Some(at) = found else {
+            // An answer that was scripted for it needs no recorded one.
+            let is_answer = |at: &usize| matches!(self.faults[*at].1, Fault::Answer(_));
+            let scripted = fault
+                .filter(is_answer)
+                .and_then(|at| self.faults.remove(at));
+            if let Some((_, Fault::Answer(reply))) = scripted {
+                let reaction = answer(&reply, |_| {}, usize::MAX);
+                return (Hold::For(Duration::ZERO), reaction);
+            }
             self.unmatched.push(received);
             let reply = Reply {
                 status: 501,
@@ -226,12 +237,8 @@ impl State {
             );
         };
         let recorded = &ranged(&self.exchanges[at].response, &received);
-        let fault = self
-            .faults
-            .iter()
-            .position(|(part, _)| received.url.as_str().contains(part))
-            .and_then(|at| self.faults.remove(at))
-            .map(|(_, fault)| fault);
+        let fault = fault.and_then(|at| self.faults.remove(at));
+        let fault = fault.map(|(_, fault)| fault);
         let mut hold = Hold::For(Duration::ZERO);
         let reaction = match fault {
             Some(Fault::Answer(reply)) => answer(&reply, |_| {}, usize::MAX),

@@ -4,7 +4,8 @@
 //! feature. With [`TestProviderConfig::metered`] it serves three more, with
 //! limits, and prices of every other unit, with
 //! [`TestProviderConfig::other_model`] one of another Model, and with
-//! [`TestProviderConfig::steered`] one that follows a Camera Path. With
+//! [`TestProviderConfig::steered`] one that follows a Camera Path and one that
+//! knows Camera Moves by name. The others take a camera in words. With
 //! [`TestProviderConfig::cloud`] they all pass for cloud ones.
 //!
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
@@ -12,7 +13,8 @@
 //! and an image as a lossless still, so decoded frames match
 //! [`Frames::frame`] bit for bit. Those made from an image say which, as
 //! [`read_input_stamp`] reads it, and those that follow a Camera Path say
-//! where the camera is, as [`read_camera_stamp`] does. Its first
+//! where the camera is, or which Move it was told, as [`read_camera_stamp`]
+//! does. Its first
 //! [`TestProviderConfig::progress_steps`] polls report progress; the next one
 //! finishes it. The polls share the configured latency between them.
 //!
@@ -37,9 +39,9 @@ use studio_core::{
     Aspect, BlobHash, CameraForm, CancelOutcome, CancelSignal, Capability, Date, Durations,
     EndpointDescriptor, FailureKind, FrameRequest, JobFailure, JobHandle, JobId, JobInput,
     JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, Limits, MediaError, MediaKind,
-    MediaReader, MediaRef, ModelId, OutputRights, PixelFormat, Price, PriceUnit, Provider,
-    ProviderError, ProviderFuture, ProviderId, Rational, Resolution, ResolutionPrice, UsageTerms,
-    Usd, Value,
+    MediaReader, MediaRef, ModelId, MoveDirection, OutputRights, PixelFormat, Price, PriceUnit,
+    Provider, ProviderError, ProviderFuture, ProviderId, Rational, Resolution, ResolutionPrice,
+    UsageTerms, Usd, Value,
 };
 
 pub use frames::{
@@ -47,7 +49,7 @@ pub use frames::{
     read_stamp,
 };
 
-use crate::TestProviderConfig;
+use crate::{TestProviderConfig, camera};
 
 /// The test Provider's id.
 pub const PROVIDER: &str = "test";
@@ -74,6 +76,16 @@ pub const OTHER_MODEL: &str = "test-procedural-other";
 /// An Endpoint that follows a Camera Path, lens and all, for both
 /// `Capability::TextToVideo` and `Capability::ImageToVideo`.
 pub const CAMERA_PATH_ENDPOINT: &str = "test/camera-path";
+/// An Endpoint that takes one Camera Move in a clip, out of
+/// [`CAMERA_MOVES`], for the same Capabilities.
+pub const CAMERA_MOVES_ENDPOINT: &str = "test/camera-moves";
+/// The Moves [`CAMERA_MOVES_ENDPOINT`] has names for.
+pub const CAMERA_MOVES: [MoveDirection; 4] = [
+    MoveDirection::PanLeft,
+    MoveDirection::PanRight,
+    MoveDirection::DollyIn,
+    MoveDirection::DollyOut,
+];
 /// The procedural Model behind the others.
 pub const MODEL: &str = "test-procedural";
 /// The Model's fixed hash. Bump it whenever the frames for the same request change.
@@ -161,17 +173,30 @@ fn scripted(script: &str, marker: fn(FailureKind) -> String) -> Option<JobFailur
         .map(|kind| JobFailure::new(kind, format!("the prompt holds {}", marker(kind))))
 }
 
-/// `request` as `endpoint` takes it: only one that follows a path gets the
-/// camera.
-fn as_taken(endpoint: &EndpointDescriptor, request: &JobRequest) -> JobRequest {
+/// `request` as `endpoint` takes it, and the Move it is told by name, if any.
+/// Only one that follows a path gets the camera itself.
+fn as_taken(
+    endpoint: &EndpointDescriptor,
+    request: &JobRequest,
+) -> (JobRequest, Option<MoveDirection>) {
     let mut taken = request.clone();
-    if let JobRequest::TextToVideo { camera, .. } | JobRequest::ImageToVideo { camera, .. } =
-        &mut taken
-        && !matches!(endpoint.limits.camera, CameraForm::Path { .. })
-    {
-        *camera = None;
+    let form = &endpoint.limits.camera;
+    let (JobRequest::TextToVideo { prompt, camera, .. }
+    | JobRequest::ImageToVideo { prompt, camera, .. }) = &mut taken
+    else {
+        return (taken, None);
+    };
+    let mut named = None;
+    match form {
+        CameraForm::Path { .. } => return (taken, None),
+        CameraForm::Moves { .. } => {
+            let told = camera::of(request).map(|(path, clip)| form.told(path, clip));
+            named = told.and_then(|told| Some(told.first()?.direction));
+        }
+        CameraForm::Words => *prompt = camera::in_words(prompt, request).into_owned(),
     }
-    taken
+    *camera = None;
+    (taken, named)
 }
 
 fn prompt(request: &JobRequest) -> &str {
@@ -199,9 +224,10 @@ pub struct TestProvider {
     jobs: Mutex<HashMap<JobId, Arc<Job>>>,
 }
 
-/// What a Job does, which is also its handle's state: its request, the digest
-/// of its inputs if there are any, and its script.
-type Work = (JobRequest, Option<u64>, String);
+/// What a Job does, which is also its handle's state: its request, the Move it
+/// was told by name and the digest of its inputs, if there are any, and its
+/// script.
+type Work = (JobRequest, Option<MoveDirection>, Option<u64>, String);
 
 /// One Job this instance knows.
 #[derive(Debug)]
@@ -276,7 +302,7 @@ impl TestProvider {
                 reason: format!("{} does not offer {}", ours.id, request.capability()),
             });
         }
-        let request = &as_taken(&ours, request);
+        let (request, named) = &as_taken(&ours, request);
         Frames::new(request)?;
         let script = script(prompt(request), &endpoint.id.0);
         if let Some(refused) = scripted(&script, refuse_marker) {
@@ -304,7 +330,7 @@ impl TestProvider {
         }
         let number = self.next_job.fetch_add(1, Ordering::Relaxed);
         let id = JobId(format!("test-{:08x}-{number}", self.instance));
-        let work: Work = (request.clone(), digest, script);
+        let work: Work = (request.clone(), *named, digest, script);
         self.jobs()
             .insert(id.clone(), Arc::new(Job::new(work.clone())));
         Ok(if self.can_resume() {
@@ -357,7 +383,7 @@ impl TestProvider {
             }
         }
         let outcome = progress.finish().await;
-        if let Some(usd) = charge(&job.work.2) {
+        if let Some(usd) = charge(&job.work.3) {
             workspace.phases.charged(usd);
         }
         Ok(outcome)
@@ -403,7 +429,7 @@ impl Job {
     }
 
     fn scripted_failure(&self) -> Option<JobFailure> {
-        let (_, _, script) = &self.work;
+        let (.., script) = &self.work;
         scripted(script, fail_marker).or_else(|| {
             script
                 .contains(FAIL_MARKER)
@@ -467,13 +493,16 @@ fn read(input: &JobInput, reader: &dyn MediaReader, digest: u64) -> Result<u64, 
 /// Renders the Job into `file`, through the workspace's writer, with the
 /// extension of what it makes added.
 fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
-    let (request, digest, script) = &job.work;
+    let (request, named, digest, script) = &job.work;
     let mut generated = match Frames::new(request) {
         Ok(generated) => generated,
         Err(error) => return JobStatus::Failed(JobFailure::other(error.to_string())),
     };
     if let Some(digest) = digest {
         generated = generated.made_from(*digest);
+    }
+    if let Some(named) = named {
+        generated = generated.moving(*named);
     }
     if script.contains(PREVIEW_MARKER) {
         let stream = workspace.previews.open_stream();
@@ -591,16 +620,24 @@ fn metered() -> [EndpointDescriptor; 3] {
     ]
 }
 
-/// The Endpoint that follows a Camera Path.
-fn camera_path() -> EndpointDescriptor {
-    EndpointDescriptor {
+/// The Endpoints that take more than a prompt and a first image.
+fn steered() -> [EndpointDescriptor; 2] {
+    let follows = |id, camera| EndpointDescriptor {
         capabilities: vec![Capability::TextToVideo, Capability::ImageToVideo],
         limits: Limits {
-            camera: CameraForm::Path { lens: true },
+            camera,
             ..Limits::default()
         },
-        ..endpoint(CAMERA_PATH_ENDPOINT, Capability::TextToVideo)
-    }
+        ..endpoint(id, Capability::TextToVideo)
+    };
+    let moves = CameraForm::Moves {
+        named: CAMERA_MOVES.into(),
+        several: false,
+    };
+    [
+        follows(CAMERA_PATH_ENDPOINT, CameraForm::Path { lens: true }),
+        follows(CAMERA_MOVES_ENDPOINT, moves),
+    ]
 }
 
 impl Provider for TestProvider {
@@ -625,7 +662,7 @@ impl Provider for TestProvider {
             });
         }
         if self.config.steered {
-            endpoints.push(camera_path());
+            endpoints.extend(steered());
         }
         for endpoint in &mut endpoints {
             endpoint.local = !self.config.cloud;

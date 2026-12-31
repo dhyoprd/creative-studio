@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
 use crate::blobs::BlobHash;
-use crate::camera::Set;
+use crate::camera::{CameraPath, Set};
+use crate::camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish};
 use crate::date::Date;
 use crate::error::Error;
 use crate::exec::MediaRef;
@@ -48,6 +49,9 @@ pub const RESOLUTION_PARAM: &str = "resolution";
 /// A sound effect may ask for 0, which leaves its length to the Model.
 /// Compile then keeps the 0.
 pub const DURATION_PARAM: &str = "duration";
+/// The param of a Node with a camera that says how much of it an Endpoint may
+/// lose, as a [`CameraFit`].
+pub const CAMERA_FIT_PARAM: &str = "camera_fit";
 /// The resolved param compile gives each generation Node that makes video:
 /// the Edit Rate.
 pub const EDIT_RATE_PARAM: &str = "edit_rate";
@@ -181,6 +185,10 @@ pub struct DagNode {
     /// What its Job costs, for a Node that asks for a Capability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<Estimate>,
+    /// The form in which its Endpoint takes the camera wired into it. `None`
+    /// without one, or if that never moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<CameraForm>,
     /// Whether it works from the user's media: images, video or audio they
     /// imported, or that was made from such. If its Endpoint isn't on this
     /// machine, running it sends that there. Text isn't media, whatever it
@@ -332,6 +340,8 @@ pub enum CompileWarning {
         known: Usd,
         listed: Usd,
     },
+    /// The Endpoint makes nothing of this part of the camera wired in.
+    CameraLoss { loss: CameraLoss },
 }
 
 /// That `provider` lists more than was known, for a Job that would cost
@@ -385,6 +395,9 @@ impl fmt::Display for CompileWarning {
                 "a new result needs the Model first, a download of {}",
                 size_in_words(*size)
             ),
+            CompileWarning::CameraLoss { loss } => {
+                write!(f, "the Endpoint loses this of the camera: {loss}")
+            }
             CompileWarning::PriceInDoubt {
                 provider,
                 known,
@@ -821,7 +834,7 @@ impl<'a> Compiler<'a> {
         if makes_user_media {
             self.user_media.insert(node.id);
         }
-        let (mut endpoint, mut cost) = (None, None);
+        let (mut endpoint, mut cost, mut camera) = (None, None, None);
         let (mut warnings, mut rejected) = (Vec::new(), Vec::new());
         if let Some(capability) = node_type.capability
             && let wishes = self.wishes(capability, &params, &inputs)
@@ -832,6 +845,7 @@ impl<'a> Compiler<'a> {
             self.resolve(capability, &routed.quote.fitted, &mut params);
             endpoint = Some(routed.endpoint);
             cost = Some(routed.quote.cost);
+            camera = routed.quote.fitted.camera;
             warnings = routed.quote.fitted.warnings;
             warnings.extend(routed.warnings);
             rejected = routed.rejected;
@@ -855,6 +869,7 @@ impl<'a> Compiler<'a> {
             seed: node.seed,
             endpoint,
             cost,
+            camera,
             takes_user_media,
             makes_user_media,
             warnings,
@@ -999,6 +1014,14 @@ impl<'a> Compiler<'a> {
             Some(ParamValue::Rational(duration)) => Some(*duration),
             _ => None,
         };
+        let camera = self.camera(inputs).map(|path| CameraWish {
+            path: path.clone(),
+            fit: match params.get(CAMERA_FIT_PARAM) {
+                Some(ParamValue::CameraFit(fit)) => *fit,
+                _ => CameraFit::Any,
+            },
+            opens_on_an_image: capability == Capability::ImageToVideo,
+        });
         let any_duration =
             capability == Capability::TextToSoundEffect && duration == Some(Rational::ZERO);
         Wishes {
@@ -1011,7 +1034,21 @@ impl<'a> Compiler<'a> {
             any_duration,
             inputs: media.iter().filter_map(|(port, _)| kind(*port)).collect(),
             source,
+            camera,
         }
+    }
+
+    /// The Camera Path that one of `inputs` takes, if one takes any.
+    fn camera(&self, inputs: &[DagInput]) -> Option<&'a CameraPath> {
+        let types = |id: &NodeTypeId| self.node_types.get(id);
+        let is_from_the_set = |input: &DagInput| {
+            let source = self.graph.node(input.from.node)?;
+            let port = types(&source.node_type)?;
+            let is_camera = port.output(&input.from.port)? == PortType::Camera;
+            Some(port.reads_set && is_camera)
+        };
+        let has_it = inputs.iter().any(|i| is_from_the_set(i) == Some(true));
+        has_it.then_some(&self.set.camera)
     }
 
     /// Whether an Asset param names an Asset that is the user's media.
@@ -1710,6 +1747,7 @@ mod tests {
             from: PortRef::new(from, out),
         };
         let node = DagNode {
+            camera: None,
             id: NodeId(3),
             node_type: NodeTypeId::new("text_to_video"),
             version: NodeVersion::Native(1),

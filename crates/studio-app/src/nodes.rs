@@ -5,10 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use studio_core::{
-    AssetId, CameraPath, Capability, CostClass, DURATION_PARAM, EDIT_RATE_PARAM, EditRate, ExecCtx,
-    ExecError, Executor, FRAME_SIZE_PARAM, Format, FrameRequest, JobNode, JobRequest, MediaKind,
-    MediaRef, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PixelFormat,
-    PortDecl, PortType, RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Value, Values,
+    AssetId, CAMERA_FIT_PARAM, CameraFit, CameraPath, Capability, CostClass, DURATION_PARAM,
+    EDIT_RATE_PARAM, EditRate, ExecCtx, ExecError, Executor, FRAME_SIZE_PARAM, Format,
+    FrameRequest, JobNode, JobRequest, MediaKind, MediaRef, NodeRegistry, NodeTypeDescriptor,
+    NodeTypeId, NodeVersion, ParamValue, PixelFormat, PortDecl, PortType, RESOLUTION_PARAM,
+    Rational, Resolution, ResolutionChoice, Value, Values,
 };
 
 /// A text source Node: its `text` param on its `text` output.
@@ -120,8 +121,8 @@ fn text_to_video() -> NodeTypeDescriptor {
         version: NodeVersion::Native(1),
         inputs: vec![PortDecl::new("prompt", PortType::Text), camera()],
         outputs: vec![PortDecl::new("video", PortType::Video)],
-        params: BTreeMap::from([default_duration(), default_resolution()]),
-        added_params: BTreeSet::new(),
+        params: BTreeMap::from([default_duration(), default_resolution(), any_camera_fit()]),
+        added_params: BTreeSet::from([CAMERA_FIT_PARAM.to_owned()]),
         reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToVideo),
@@ -152,8 +153,8 @@ fn image_to_video() -> NodeTypeDescriptor {
             camera(),
         ],
         outputs: vec![PortDecl::new("video", PortType::Video)],
-        params: BTreeMap::from([default_duration(), default_resolution()]),
-        added_params: BTreeSet::new(),
+        params: BTreeMap::from([default_duration(), default_resolution(), any_camera_fit()]),
+        added_params: BTreeSet::from([CAMERA_FIT_PARAM.to_owned()]),
         reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::ImageToVideo),
@@ -204,6 +205,12 @@ fn default_duration() -> (String, ParamValue) {
 fn default_resolution() -> (String, ParamValue) {
     let auto = ParamValue::Resolution(ResolutionChoice::Auto);
     (RESOLUTION_PARAM.to_owned(), auto)
+}
+
+/// The `camera_fit` param of a Node with a `camera` input, with its default.
+fn any_camera_fit() -> (String, ParamValue) {
+    let any = ParamValue::CameraFit(CameraFit::Any);
+    (CAMERA_FIT_PARAM.to_owned(), any)
 }
 
 fn test_tint() -> NodeTypeDescriptor {

@@ -470,6 +470,7 @@ mod tests {
     /// A Node with a Job on the cloud Endpoint `endpoint`.
     fn node(id: u64, endpoint: &str, cost: Estimate) -> DagNode {
         DagNode {
+            camera: None,
             id: NodeId(id),
             node_type: NodeTypeId::new("any"),
             version: NodeVersion::Native(1),

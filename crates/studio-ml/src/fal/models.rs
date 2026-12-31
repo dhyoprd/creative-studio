@@ -1,6 +1,7 @@
 //! The Models this build offers on fal. Each is one entry of [`MODELS`]: what
 //! its Endpoint is, and how a request becomes the input fal documents for it.
 
+use std::borrow::Cow;
 use std::ops::RangeInclusive;
 
 use serde_json::{Value, json};
@@ -11,7 +12,7 @@ use studio_core::{
 };
 
 use super::storage::{MEDIA_TERMS, VIDEO_TERMS};
-use crate::FAL;
+use crate::{FAL, camera};
 
 /// One Model on fal.
 pub(super) struct Model {
@@ -641,7 +642,8 @@ struct Videos {
 
 /// One video, in the vendor's words.
 struct Asked<'a> {
-    prompt: &'a str,
+    /// With the camera in words, as each of these Models takes it.
+    prompt: Cow<'a, str>,
     /// Such as `16:9`.
     shape: String,
     /// Such as `720p`.
@@ -687,10 +689,11 @@ impl Videos {
             return Err(not_offered(request));
         };
         let unsupported = |reason| ProviderError::Unsupported { reason };
+        let prompt = camera::in_words(prompt, request);
         if prompt.chars().count() > self.longest_prompt {
             let longest = self.longest_prompt;
             return Err(unsupported(format!(
-                "it takes a prompt of up to {longest} characters"
+                "it takes a prompt of up to {longest} characters, with what it says of the camera"
             )));
         }
         let (width, height) = (frame_size.width(), frame_size.height());

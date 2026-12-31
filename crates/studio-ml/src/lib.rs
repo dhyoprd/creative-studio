@@ -11,6 +11,7 @@ use crate::key_check::{KeyChecks, KeyQuestion};
 use crate::local::{Devices, LocalProvider};
 use crate::weights::Store;
 
+mod camera;
 mod elevenlabs;
 mod fal;
 mod fetch;

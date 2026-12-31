@@ -12,6 +12,7 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::camera_fit::CameraForm;
 use crate::compile::CompileWarning;
 use crate::date::Date;
 use crate::fitting::{LimitUnmet, Wishes};
@@ -630,6 +631,7 @@ impl<'a> Router<'a> {
                 && a.endpoint.model == b.endpoint.model
                 && a.overridden.len() == b.overridden.len()
                 && a.makes_a_wider_shape() == b.makes_a_wider_shape()
+                && a.camera_rank() == b.camera_rank()
         };
         for first in 0..ranked.len() {
             let size = |at: &usize| (self.build_size(ranked[*at].endpoint), Reverse(*at));
@@ -906,6 +908,7 @@ fn ranked(preset: RoutingPreset, mut candidates: Vec<Candidate<'_>>) -> Vec<Cand
             candidate.overridden.len(),
             preset == RoutingPreset::Local && !candidate.endpoint.local,
             candidate.makes_a_wider_shape(),
+            candidate.camera_rank(),
             Reverse(score(candidate)),
             candidate.endpoint.id.clone(),
         )
@@ -935,6 +938,13 @@ impl Candidate<'_> {
     /// In seconds.
     fn latency(&self) -> Option<f64> {
         self.endpoint.typical_latency_secs.and_then(finite)
+    }
+
+    /// Lower the closer it follows the camera, and 0 for all of them if there
+    /// is none to follow.
+    fn camera_rank(&self) -> u8 {
+        let form = self.quote.fitted.camera.as_ref();
+        form.map_or(0, CameraForm::rank)
     }
 
     fn makes_a_wider_shape(&self) -> bool {
@@ -1551,6 +1561,68 @@ pub(crate) mod tests {
         for preset in [RoutingPreset::Quality, RoutingPreset::Economy] {
             assert_eq!(order(preset, &endpoints), ["vertical", "square"]);
         }
+    }
+
+    #[test]
+    fn the_shape_then_how_an_endpoint_follows_the_camera_then_the_score_decides() {
+        use crate::camera::CameraPath;
+        use crate::camera_fit::{CameraFit, CameraWish};
+        use crate::camera_moves::{CameraMove, MoveDirection};
+        let takes = |form, endpoint: EndpointDescriptor| EndpointDescriptor {
+            limits: Limits {
+                camera: form,
+                ..endpoint.limits.clone()
+            },
+            ..endpoint
+        };
+        let named = CameraForm::Moves {
+            named: MoveDirection::ALL.to_vec(),
+            several: true,
+        };
+        let mut wide = takes(CameraForm::Path { lens: true }, cloud("wide", 0.9, 1, 1.0));
+        wide.limits.aspects = vec![Aspect::new(16, 9).unwrap()];
+        // The worse it follows the camera, the better it is otherwise.
+        let endpoints = [
+            takes(CameraForm::Words, cloud("words", 0.9, 1, 1.0)),
+            takes(named, cloud("moves", 0.6, 50, 9.0)),
+            takes(
+                CameraForm::Path { lens: false },
+                cloud("path", 0.3, 90, 99.0),
+            ),
+            wide,
+        ];
+        let order = |camera: Option<CameraPath>| -> Vec<String> {
+            let wishes = Wishes {
+                camera: camera.map(|path| CameraWish {
+                    path,
+                    fit: CameraFit::Any,
+                    opens_on_an_image: true,
+                }),
+                ..wishes()
+            };
+            let policy = RoutingPolicy::default();
+            let circumstances = circumstances();
+            let router = Router {
+                policy: &policy,
+                endpoints: &endpoints,
+                circumstances: &circumstances,
+            };
+            let ranked = router.ranked(router.sort_out(T2V, &wishes, |_| false).0);
+            let ids = ranked.into_iter().map(|c| c.endpoint.id.0.clone());
+            ids.collect()
+        };
+
+        let dolly = CameraMove {
+            direction: MoveDirection::DollyIn,
+            amount: crate::camera::Millionths::new(2.0).unwrap(),
+            start: Rational::ZERO,
+            end: Rational::whole(2),
+        };
+        let moving = CameraPath::default().with_moves(&[dolly]).unwrap();
+        assert_eq!(order(Some(moving)), ["path", "moves", "words", "wide"]);
+        let by_score = ["words", "moves", "path", "wide"];
+        assert_eq!(order(None), by_score);
+        assert_eq!(order(Some(CameraPath::default())), by_score, "it rests");
     }
 
     #[test]

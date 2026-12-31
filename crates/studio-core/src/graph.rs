@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
+use crate::camera_fit::CameraFit;
 use crate::error::Error;
 use crate::fitting::ResolutionChoice;
 use crate::model::{EditRate, Format};
@@ -190,6 +191,8 @@ pub enum ParamValue {
     EditRate(EditRate),
     /// One of the project's Assets, which compile resolves to its media.
     Asset(AssetId),
+    /// How much of the camera a Node insists on.
+    CameraFit(CameraFit),
 }
 
 /// The type of a [`ParamValue`].
@@ -204,6 +207,7 @@ pub enum ParamKind {
     Resolution,
     EditRate,
     Asset,
+    CameraFit,
 }
 
 impl ParamValue {
@@ -218,6 +222,7 @@ impl ParamValue {
             ParamValue::Resolution(_) => ParamKind::Resolution,
             ParamValue::EditRate(_) => ParamKind::EditRate,
             ParamValue::Asset(_) => ParamKind::Asset,
+            ParamValue::CameraFit(_) => ParamKind::CameraFit,
         }
     }
 }
@@ -233,6 +238,7 @@ impl fmt::Display for ParamKind {
             ParamKind::Resolution => "resolution",
             ParamKind::EditRate => "edit_rate",
             ParamKind::Asset => "asset",
+            ParamKind::CameraFit => "camera fit",
         })
     }
 }

@@ -136,6 +136,21 @@
       ],
       "type": "object"
     },
+    "CameraFit": {
+      "description": "How much of a camera a Node insists on.",
+      "oneOf": [
+        {
+          "const": "any",
+          "description": "Routing prefers the Endpoint that follows it best, and compile says\nwhat is lost.",
+          "type": "string"
+        },
+        {
+          "const": "exact",
+          "description": "An Endpoint that would lose any of its motion or lens change is ruled\nout.",
+          "type": "string"
+        }
+      ]
+    },
     "CameraForm": {
       "description": "The form in which an Endpoint takes a camera. Its adapter turns a Camera\nPath into that.",
       "oneOf": [
@@ -213,6 +228,101 @@
         "camera"
       ],
       "type": "object"
+    },
+    "CameraLoss": {
+      "description": "What an Endpoint makes nothing of, of the camera wired into its Node.",
+      "oneOf": [
+        {
+          "description": "It takes only where the camera stands and looks, or doesn't take all\nof the lens, which changes.",
+          "properties": {
+            "loss": {
+              "const": "lens_change",
+              "type": "string"
+            }
+          },
+          "required": [
+            "loss"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Move it has no name for.",
+          "properties": {
+            "direction": {
+              "$ref": "#/$defs/MoveDirection"
+            },
+            "loss": {
+              "const": "unnamed_move",
+              "type": "string"
+            }
+          },
+          "required": [
+            "loss",
+            "direction"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Move after the only one it takes in a clip.",
+          "properties": {
+            "direction": {
+              "$ref": "#/$defs/MoveDirection"
+            },
+            "loss": {
+              "const": "further_move",
+              "type": "string"
+            }
+          },
+          "required": [
+            "loss",
+            "direction"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "How far, how fast and when exactly the camera moves.",
+          "properties": {
+            "loss": {
+              "const": "amounts_and_timing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "loss"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What the camera sees first. Nothing shows it, as there is no first\nimage.",
+          "properties": {
+            "loss": {
+              "const": "opening_framing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "loss"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What the camera does after the clip ends, at `end` seconds.",
+          "properties": {
+            "end": {
+              "$ref": "#/$defs/Rational"
+            },
+            "loss": {
+              "const": "after_the_end",
+              "type": "string"
+            }
+          },
+          "required": [
+            "loss",
+            "end"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "CameraMove": {
       "description": "A named camera movement over a span of a Shot.",
@@ -1374,6 +1484,23 @@
             "listed"
           ],
           "type": "object"
+        },
+        {
+          "description": "The Endpoint makes nothing of this part of the camera wired in.",
+          "properties": {
+            "loss": {
+              "$ref": "#/$defs/CameraLoss"
+            },
+            "warning": {
+              "const": "camera_loss",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "loss"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1671,6 +1798,17 @@
           },
           "description": "The media of each Asset param, by param name, as of compile.",
           "type": "object"
+        },
+        "camera": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CameraForm"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The form in which its Endpoint takes the camera wired into it. `None`\nwithout one, or if that never moves."
         },
         "cost": {
           "anyOf": [
@@ -3881,6 +4019,17 @@
     "Fallback": {
       "description": "How a Job came to run on another Endpoint than the one compiled for its\nNode.",
       "properties": {
+        "camera": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CameraForm"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The form in which `ran_on` took the camera, if it follows one less\nclosely than `chosen` does."
+        },
         "changed": {
           "description": "What `ran_on` was asked for otherwise than compile resolved it for\n`chosen`, because their limits differ. It is still what the graph asks\nfor, by the rules compile fits every request by.",
           "items": {
@@ -4642,6 +4791,26 @@
             "most"
           ],
           "type": "object"
+        },
+        {
+          "description": "It would lose some of the camera, and the Node takes only an exact one.",
+          "properties": {
+            "limit": {
+              "const": "camera",
+              "type": "string"
+            },
+            "losses": {
+              "items": {
+                "$ref": "#/$defs/CameraLoss"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "limit",
+            "losses"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -4657,7 +4826,7 @@
         },
         "camera": {
           "$ref": "#/$defs/CameraForm",
-          "description": "How it takes a camera, if it makes video."
+          "description": "How it takes a camera, if it makes video. In words unless it says\notherwise."
         },
         "durations": {
           "$ref": "#/$defs/Durations",
@@ -5467,7 +5636,8 @@
         "frame_size",
         "resolution",
         "edit_rate",
-        "asset"
+        "asset",
+        "camera_fit"
       ],
       "type": "string"
     },
@@ -5570,6 +5740,19 @@
           },
           "required": [
             "asset"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "How much of the camera a Node insists on.",
+          "properties": {
+            "camera_fit": {
+              "$ref": "#/$defs/CameraFit"
+            }
+          },
+          "required": [
+            "camera_fit"
           ],
           "type": "object"
         }
