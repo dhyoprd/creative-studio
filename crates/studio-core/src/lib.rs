@@ -28,6 +28,7 @@ mod events;
 mod exec;
 mod export;
 mod faces;
+mod fades;
 mod fallback;
 mod fitting;
 mod frame_subscriptions;
@@ -116,6 +117,7 @@ pub use export::{
     PlannedClip, SessionHost,
 };
 pub use faces::{Face, FaceEmbedding, FaceLandmarks, Faces, FacesInFrame, SamePerson, Similarity};
+pub use fades::{Fade, FadeShape, FadesInEffect};
 pub use fallback::{ChangedParam, FailedTry, Fallback, MissedFallback, TakeFallback, WhyMissed};
 pub use fitting::{
     Aspect, Durations, Fitted, FrameCounts, LimitUnmet, Limits, ResolutionChoice, Wishes,

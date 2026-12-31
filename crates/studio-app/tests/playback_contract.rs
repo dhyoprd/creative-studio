@@ -14,10 +14,10 @@ use std::time::{Duration, Instant};
 
 use studio_app::AppConfig;
 use studio_core::{
-    BlobHash, ClipSound, Format, Frame, FrameRequest, FrameStreamId, HeardClip, MediaReader,
-    PixelFormat, PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession,
-    PlaybackSound, PlaybackStopReason, PlaybackTrack, PreviewSink, Rational, SessionHost,
-    SoundLevels, TimeRange, TrackSound,
+    BlobHash, Format, Frame, FrameRequest, FrameStreamId, HeardClip, MediaReader, PixelFormat,
+    PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSound,
+    PlaybackStopReason, PlaybackTrack, PreviewSink, Rational, SessionHost, SoundLevels, TimeRange,
+    TrackSound,
 };
 use studio_media::{Decoding, ManualClock, ManualDevice, Reader, SoundDevice};
 use studio_render::TextureRegistry;
@@ -314,16 +314,13 @@ impl Rig {
             let file = counter().with_file_name("tone.wav");
             plan.sounds = vec![PlaybackTrack {
                 sound: TrackSound::default(),
-                clips: vec![HeardClip {
-                    clip: PlaybackClip {
-                        blob: BlobHash::of(&std::fs::read(&file).unwrap()),
-                        file,
-                        start: Rational::ZERO,
-                        end: plan.source_end,
-                        in_point: Rational::ZERO,
-                    },
-                    sound: ClipSound::default(),
-                }],
+                clips: vec![HeardClip::plain(PlaybackClip {
+                    blob: BlobHash::of(&std::fs::read(&file).unwrap()),
+                    file,
+                    start: Rational::ZERO,
+                    end: plan.source_end,
+                    in_point: Rational::ZERO,
+                })],
             }];
         }
         plan

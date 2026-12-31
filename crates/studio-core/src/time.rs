@@ -106,6 +106,12 @@ fn gcd(mut a: u128, mut b: u128) -> u128 {
     a
 }
 
+impl Default for Rational {
+    fn default() -> Rational {
+        Rational::ZERO
+    }
+}
+
 impl Ord for Rational {
     fn cmp(&self, other: &Self) -> Ordering {
         (i128::from(self.num) * i128::from(other.den))

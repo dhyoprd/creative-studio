@@ -396,12 +396,20 @@ pub enum Command {
         output: Option<NodeId>,
     },
     /// Changes how a Clip on an audio Track sounds, in what is given, which is
-    /// at least one value.
+    /// at least one value. Lengths are in seconds, and 0 is none. A fade needs
+    /// room in its Clip beside the others, and a crossfade also another Clip that
+    /// touches this one before it, and room in that.
     SetClipSound {
         project: ProjectId,
         clip: ClipId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gain: Option<Gain>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fade_in: Option<Rational>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fade_out: Option<Rational>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crossfade: Option<Rational>,
     },
     /// Changes how an audio Track sounds, in what is given, which is at least
     /// one value.

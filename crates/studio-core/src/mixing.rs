@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::media::SoundLayout;
+use crate::time::Rational;
 
 /// A change of level in hundredths of a decibel, from -6000 to 2400. 0 changes
 /// nothing.
@@ -111,12 +112,35 @@ pub struct ClipSound {
     /// Changes its level before the Clips of its Track add up.
     #[serde(default)]
     pub gain: Gain,
+    /// How long it rises from silence at its start, evenly, in seconds.
+    #[serde(default)]
+    pub fade_in: Rational,
+    /// How long it falls to silence until its end, or until its media runs out
+    /// before that.
+    #[serde(default)]
+    pub fade_out: Rational,
+    /// How long the Clip before flows into it, half of that on either side of
+    /// the cut. Both play what their source holds beyond the cut. It counts for
+    /// nothing while the two don't touch.
+    #[serde(default)]
+    pub crossfade: Rational,
 }
 
 impl ClipSound {
     /// Whether it leaves the Clip as its media is.
     pub fn is_default(&self) -> bool {
         *self == ClipSound::default()
+    }
+
+    /// Refuses a length below 0.
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        let lengths = [self.fade_in, self.fade_out, self.crossfade];
+        match lengths.into_iter().find(|&length| length < Rational::ZERO) {
+            None => Ok(()),
+            Some(length) => Err(Error::InvalidArgument {
+                reason: format!("a fade can't be shorter than 0, got {length}"),
+            }),
+        }
     }
 }
 

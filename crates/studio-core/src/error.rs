@@ -295,6 +295,15 @@ pub enum Error {
         node: NodeId,
     },
 
+    /// The fades of the Clip are longer than it together, or one of them
+    /// overlaps a crossfade.
+    #[error("the fades of Clip {clip} overlap, or are longer than it")]
+    FadesTooLong { clip: ClipId },
+
+    /// No Clip ends where the Clip starts, and it was to be crossfaded with that.
+    #[error("no Clip ends where Clip {clip} starts, to crossfade it with")]
+    NothingToCrossfade { clip: ClipId },
+
     /// The Track holds sound, and pictures were to go on it.
     #[error("Track {track} holds sound, not pictures")]
     TrackIsAudio { track: TrackId },
@@ -467,6 +476,8 @@ impl Error {
             Error::TrackIsAudio { .. } => 2011,
             Error::TrackIsVideo { .. } => 2012,
             Error::OutputIsSilent { .. } => 2013,
+            Error::FadesTooLong { .. } => 2014,
+            Error::NothingToCrossfade { .. } => 2015,
             Error::ExportNotRunning { .. } => 2100,
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
@@ -823,6 +834,16 @@ mod tests {
                 },
                 2013,
                 "output_is_silent",
+            ),
+            (
+                Error::FadesTooLong { clip: ClipId(1) },
+                2014,
+                "fades_too_long",
+            ),
+            (
+                Error::NothingToCrossfade { clip: ClipId(1) },
+                2015,
+                "nothing_to_crossfade",
             ),
             (
                 Error::ExportNotRunning {

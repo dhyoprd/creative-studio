@@ -92,7 +92,7 @@ impl Mixer {
 
     /// Puts into `out` what is heard of `tracks` from the `from`th sample on,
     /// however loud it gets: of each Track the sum of the Clips that play then,
-    /// each with its gain, then the Track's own gain, pan and mute, and then the
+    /// each with its gain and fades, then the Track's own gain, pan and mute, and then the
     /// sum of all.
     pub(crate) fn mix(
         &mut self,
@@ -137,7 +137,8 @@ impl Mixer {
         sum.clear();
         sum.resize(count * channels, 0.0);
         let mut is_heard = false;
-        for HeardClip { clip, sound } in &track.clips {
+        for heard in &track.clips {
+            let clip = &heard.clip;
             let (start, end) = (first_sample(clip.start), first_sample(clip.end));
             let (start, end) = (start.max(from), end.min(to));
             if start >= end {
@@ -147,23 +148,25 @@ impl Mixer {
                 continue;
             };
             let part = (start - from) as usize * channels..(end - from) as usize * channels;
-            self.add(clip, layout, at, sound.gain.factor(), &mut sum[part])?;
+            self.add(heard, layout, start, at, &mut sum[part])?;
             is_heard = true;
         }
         self.track = sum;
         Ok(is_heard)
     }
 
-    /// Adds the samples of `clip`'s media from the `at`th on to `out`, which is
-    /// in `layout`, each times `gain`. Past its end it is silent.
+    /// Adds to `out`, which is in `layout`, what is heard of `heard` from the
+    /// `from`th sample of all on, which is the `at`th of its media. Past its end
+    /// it is silent.
     fn add(
         &mut self,
-        clip: &PlaybackClip,
+        heard: &HeardClip,
         layout: SoundLayout,
+        from: u64,
         at: u64,
-        gain: f32,
         out: &mut [f32],
     ) -> Result<(), MediaError> {
+        let clip = &heard.clip;
         // What another Clip plays now isn't taken from it.
         let free = self.open.iter().enumerate().skip(self.used);
         let mut its = free.filter(|(_, open)| open.file == clip.file && open.layout == layout);
@@ -190,8 +193,14 @@ impl Mixer {
         if !open.has_read(at, out.len()) {
             open.read(at, out.len())?;
         }
-        for (sum, sample) in out.iter_mut().zip(&open.last) {
-            *sum += sample * gain;
+        let gain = heard.gain.factor();
+        let channels = layout.channels();
+        let played = open.last.chunks_exact(channels);
+        for ((sum, played), sample) in out.chunks_exact_mut(channels).zip(played).zip(from..) {
+            let level = gain * heard.fade(sample);
+            for (sum, played) in sum.iter_mut().zip(played) {
+                *sum += played * level;
+            }
         }
         self.open.insert(0, open);
         self.used += 1;
@@ -216,8 +225,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use studio_core::{
-        BlobHash, ClipSound, FrameRequest, FrameStream, Gain, MediaSpec, MediaWriter, Pan,
-        TrackSound,
+        BlobHash, FrameRequest, FrameStream, Gain, MediaSpec, MediaWriter, Pan, TrackSound,
     };
     use tempfile::TempDir;
 
@@ -340,10 +348,7 @@ mod tests {
             end,
             in_point: at(in_point, 1),
         };
-        HeardClip {
-            clip,
-            sound: ClipSound::default(),
-        }
+        HeardClip::plain(clip)
     }
 
     fn track<const N: usize>(layout: SoundLayout, clips: [HeardClip; N]) -> PlaybackTrack {
@@ -400,7 +405,7 @@ mod tests {
             let file = bench.file(name, layout, &samples);
             move |hundredths: i32| {
                 let mut placed = clip(&file, at(0, 1), at(4, 1), 0);
-                placed.sound.gain = Gain::new(hundredths).unwrap();
+                placed.gain = Gain::new(hundredths).unwrap();
                 placed
             }
         };
