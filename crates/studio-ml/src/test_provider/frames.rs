@@ -269,8 +269,16 @@ impl Frames {
         let (u, v) = ((frame_key >> 8) % 128, (frame_key >> 24) % 128);
         let (u, v) = (64 + u as u8, 64 + v as u8);
         let mut data = Vec::with_capacity(format.frame_len(self.width, self.height));
+        // Neighbouring lines are mostly the same, and copied.
+        let mut above = None;
         for y in 0..h {
             let row = (y as u64 * u64::from(ROWS) / h as u64) as u32;
+            let line = (row, y / 8);
+            let len = w * if self.still { 3 } else { 1 };
+            if above.replace(line) == Some(line) {
+                data.extend_from_within(data.len() - len..);
+                continue;
+            }
             for x in 0..w {
                 let column = (x as u64 * u64::from(COLUMNS) / w as u64) as u32;
                 let bit = (bits >> (row * COLUMNS + column)) & 1 == 1;
@@ -292,9 +300,8 @@ impl Frames {
             let followed = (self.camera.as_ref()).map(|path| CameraStamp::of(&path.at(pts)));
             let camera = followed.or(self.named.map(CameraStamp::told));
             let camera = camera.map(CameraStamp::bits);
-            for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x))) {
-                let cell = |at: usize, len: usize| (at * INPUT_GRID as usize / len) as u32;
-                let is_set = |bits: u64| (bits >> (cell(y, h) * INPUT_GRID + cell(x, w))) & 1 == 1;
+            let chroma = |cell: u32| {
+                let is_set = |bits: u64| (bits >> cell) & 1 == 1;
                 let (u, v) = match input.map(is_set) {
                     Some(true) => INPUT_CHROMA,
                     Some(false) => (INPUT_CHROMA.1, INPUT_CHROMA.0),
@@ -306,7 +313,17 @@ impl Frames {
                     Some(false) => -CAMERA_CHROMA,
                     None => 0,
                 };
-                data.extend([u, v].map(|chroma| (i32::from(chroma) + lift) as u8));
+                [u, v].map(|chroma| (i32::from(chroma) + lift) as u8)
+            };
+            let cell = |at: usize, len: usize| (at * INPUT_GRID as usize / len) as u32;
+            let mut above = None;
+            for y in 0..h {
+                let row = cell(y, h);
+                if above.replace(row) == Some(row) {
+                    data.extend_from_within(data.len() - w * 2..);
+                    continue;
+                }
+                data.extend((0..w).flat_map(|x| chroma(row * INPUT_GRID + cell(x, w))));
             }
         }
         Frame {
