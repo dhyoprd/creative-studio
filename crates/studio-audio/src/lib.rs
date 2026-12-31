@@ -8,7 +8,7 @@ use std::sync::Arc;
 use studio_core::{
     Capability, CostClass, DURATION_PARAM, ExecCtx, ExecError, Executor, JobNode, JobRequest,
     LANGUAGE_PARAM, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PortDecl, PortType,
-    Rational, VOICE_PARAM, Value, Values, text_length,
+    Rational, VOICE_PARAM, Value, Values, spoken_language, text_length,
 };
 
 pub use dsp::{FADE, GAIN, LOUDNESS_NORMALIZE, MIX, SILENCE_TRIM, TRIM_PAD_OFFSET};
@@ -104,14 +104,10 @@ fn text_to_speech_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReque
         let taken = endpoint.limits.speech.take_text(text_length(text));
         taken.map_err(|unmet| ExecError::failed(format!("{}: {unmet}", endpoint.id)))?;
     }
-    let language = match ctx.param(LANGUAGE_PARAM) {
-        Some(ParamValue::Text(tag)) => Some(tag.trim()).filter(|tag| !tag.is_empty()),
-        _ => None,
-    };
     Ok(JobRequest::TextToSpeech {
         text: text.to_owned(),
         voice: ctx.voice()?,
-        language: language.map(str::to_owned),
+        language: spoken_language(&ctx.node.params).map(str::to_owned),
         seed: ctx.node.seed,
     })
 }

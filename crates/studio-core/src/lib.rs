@@ -188,7 +188,7 @@ pub use secrets::{
 pub use services::Services;
 pub use speech::{
     DagVoice, DagVoiceReference, FittedVoice, SpeechLimits, SpeechWish, ToldVoice, VoiceChoice,
-    VoiceGap, VoiceSet, VoiceWish, text_length,
+    VoiceGap, VoiceRecording, VoiceSet, VoiceWish, spoken_language, text_length,
 };
 pub use storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 pub use take::{Take, TakeId, TakeOutput};

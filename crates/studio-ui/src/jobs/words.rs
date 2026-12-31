@@ -219,6 +219,12 @@ pub(super) fn fell_back(fallback: &Fallback, most: Option<usize>) -> Vec<String>
             sent.join(" and ")
         ));
     }
+    if let Some(sent) = fallback.voice_references {
+        let ran_on = &fallback.ran_on;
+        lines.push(format!(
+            "{ran_on} was sent only {sent} of the sounds of the Voice."
+        ));
+    }
     lines
 }
 
@@ -403,6 +409,15 @@ mod tests {
         assert_eq!(
             fell_back(&of_fewer, None)[2],
             "test/two was sent fewer images of the Characters: 2 and 1."
+        );
+        let of_less = Fallback {
+            voice_references: Some(1),
+            references: None,
+            ..of_fewer
+        };
+        assert_eq!(
+            fell_back(&of_less, None)[2],
+            "test/two was sent only 1 of the sounds of the Voice."
         );
     }
 }

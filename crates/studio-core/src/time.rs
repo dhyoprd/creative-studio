@@ -93,7 +93,9 @@ impl Rational {
 }
 
 /// A span of time in seconds: from `start` up to, but not at, `end`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 pub struct TimeRange {
     pub start: Rational,
     pub end: Rational,

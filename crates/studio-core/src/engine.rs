@@ -14,7 +14,7 @@ use crate::asset::AssetId;
 use crate::bundle::Bundle;
 use crate::camera::CameraPath;
 use crate::compile::{DagNode, ExecutionDag};
-use crate::consents::{Consents, Given};
+use crate::consents::{Consent, Consents};
 use crate::date::Date;
 use crate::drift::DriftOf;
 use crate::edit::Change;
@@ -115,7 +115,7 @@ impl Host for Weak<Inner> {
         self.upgrade().map(|inner| inner.circumstances())
     }
 
-    fn remember(&self, given: &Given) {
+    fn remember(&self, given: &Consent) {
         if let Some(inner) = self.upgrade() {
             inner.consents.add(given);
         }
@@ -1007,7 +1007,7 @@ impl Engine {
         let terms = Terms::new(
             policy.confirm_threshold,
             acceptance,
-            Given::default(),
+            Consent::default(),
             services.weights.clone(),
         );
         let jobs: Vec<&DagNode> = jobs.iter().collect();

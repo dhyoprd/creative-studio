@@ -957,7 +957,10 @@ mod tests {
             RunNeed::VoiceConsent {
                 voice: VoiceId(1),
                 name: "Mara".to_owned(),
-                recordings: vec![BlobHash::of(b"mara")],
+                recordings: vec![VoiceRecording {
+                    recording: BlobHash::of(b"mara"),
+                    range: None,
+                }],
             },
             RunNeed::Download {
                 size: manifest.size(),

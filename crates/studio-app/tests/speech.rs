@@ -16,7 +16,7 @@ use studio_core::{
     AssetId, BlobHash, CompileError, EndpointId, Error, FailureKind, LimitUnmet, MediaWriter,
     ModelId, NodeId, ParamValue, ProviderId, ProviderVoice, Rational, RejectionReason,
     RunAcceptance, RunNeed, SampleDepth, SoundFormat, SoundLayout, TimeRange, ToldVoice,
-    VoiceChoice, VoiceGap, VoiceId, VoiceReference, WhyMissed,
+    VoiceChoice, VoiceGap, VoiceId, VoiceRecording, VoiceReference, WhyMissed,
 };
 use studio_media::Writer;
 use studio_ml::test_provider::{
@@ -62,12 +62,15 @@ fn create_voice(film: &mut Film<'_>, name: &str) -> VoiceId {
     }
 }
 
+/// From one to another, both counted in half seconds.
+fn half_seconds(range: [i64; 2]) -> Option<TimeRange> {
+    let [start, end] = range.map(|half| Rational::new(half, 2).unwrap());
+    Some(TimeRange { start, end })
+}
+
 /// Has `voice` go by `asset`, or the part of it between two half seconds.
 fn refer(film: &mut Film<'_>, voice: VoiceId, asset: AssetId, halves: Option<[i64; 2]>) {
-    let range = halves.map(|halves| {
-        let [start, end] = halves.map(|half| Rational::new(half, 2).unwrap());
-        TimeRange { start, end }
-    });
+    let range = halves.and_then(half_seconds);
     film.send(Command::SetVoiceReferences {
         project: film.project,
         voice,
@@ -173,11 +176,7 @@ fn two_characters_speak(studio: &mut dyn Studio, bundles: &Path) {
         node.voice.unwrap().told,
         ToldVoice::Bound { bound_to } if bound_to.voice_id == "bo-1"
     ));
-    let cents = f64::from(u32::try_from(ANSWER.len()).unwrap()) * 0.01;
-    assert_eq!(
-        node.cost.unwrap().to_string(),
-        format!("${}", cents / 100.0)
-    );
+    assert_eq!(node.cost.unwrap().to_string(), "$0.0024", "24 characters");
     let heard = speech(film, bundles, Vec::new());
     assert_eq!(heard, SpokenStamp::by_id(ANSWER, "bo-1", node.seed));
 
@@ -194,7 +193,10 @@ fn two_characters_speak(studio: &mut dyn Studio, bundles: &Path) {
     let to_the_voice = RunNeed::VoiceConsent {
         voice: ana_voice,
         name: "Ana".to_owned(),
-        recordings: vec![content],
+        recordings: vec![VoiceRecording {
+            recording: content,
+            range: half_seconds([1, 3]),
+        }],
     };
     let both = vec![media.clone(), to_the_voice.clone()];
     assert_eq!(needs(film), both);
@@ -220,7 +222,18 @@ fn two_characters_speak(studio: &mut dyn Studio, bundles: &Path) {
     line(film, ana, "It wasn't me.");
     speech(film, bundles, Vec::new());
 
-    // Another recording may be of somebody else.
+    // Somebody else is heard in another part of the same recording.
+    let (cy, cy_voice) = cast(film, "Cy");
+    refer(film, cy_voice, recording, Some([3, 4]));
+    line(film, cy, "Nor me.");
+    let asked = needs(film);
+    assert!(
+        matches!(&asked[..], [RunNeed::VoiceConsent { voice, .. }] if *voice == cy_voice),
+        "{asked:?}"
+    );
+
+    // So may they be in another recording.
+    line(film, ana, "Nor was it him.");
     let other = bundles.join("other.wav");
     write(&other, SoundLayout::Mono, &[0.5; 9600]);
     let other = film.import(&other);

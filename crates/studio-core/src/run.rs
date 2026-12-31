@@ -25,7 +25,7 @@ use crate::cache::{NodeCache, Tier};
 use crate::character::Crop;
 use crate::character_lock::{self, TakeCharacter};
 use crate::compile::{CacheKey, DagNode, ExecutionDag, RunPlan};
-use crate::consents::Given;
+use crate::consents::Consent;
 use crate::control_map;
 use crate::crop;
 use crate::error::Error;
@@ -496,7 +496,7 @@ impl NodeEnv {
         })?;
         if let Some(standby) = &self.standby {
             // A stand-in was agreed to before anybody knew it would be used.
-            standby.host.remember(&Given::for_job_of(node));
+            standby.host.remember(&Consent::needed_for(node));
         }
         Ok(())
     }
@@ -951,7 +951,7 @@ struct Coordinator {
     cache: Arc<NodeCache>,
     writer: WriterClient,
     inbox: Receiver<Message>,
-    /// Given to the executions this Run listens to.
+    /// Consent to the executions this Run listens to.
     outbox: Sender<Message>,
     /// Set once this Run is to stop. Shared with those executions.
     stopped: StopFlag,

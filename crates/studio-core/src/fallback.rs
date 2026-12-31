@@ -15,7 +15,7 @@ use crate::camera_fit::CameraForm;
 use crate::character_lock;
 use crate::character_lock::CharacterWish;
 use crate::compile::{CacheKey, DagNode, resolve_fitted};
-use crate::consents::Given;
+use crate::consents::Consent;
 use crate::error::over_budget;
 use crate::exec::{ExecError, Values};
 use crate::fitting::{Fitted, Wishes, short_side};
@@ -355,7 +355,7 @@ pub(crate) trait Host: Send + Sync {
     fn circumstances(&self) -> Option<Circumstances>;
 
     /// Remembers what the user agreed to.
-    fn remember(&self, given: &Given);
+    fn remember(&self, given: &Consent);
 }
 
 /// What finds the Nodes of one Run another Endpoint.

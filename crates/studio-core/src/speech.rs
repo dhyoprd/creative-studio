@@ -3,14 +3,18 @@
 //! Endpoint as one of its Provider's own voices, which the Voice is bound to,
 //! or as the sounds of it to go by.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::asset::AssetId;
 use crate::blobs::BlobHash;
 use crate::character::CharacterId;
+use crate::compile::{CompileWarning, LANGUAGE_PARAM};
 use crate::exec::MediaRef;
 use crate::fitting::LimitUnmet;
+use crate::graph::ParamValue;
 use crate::providers::ProviderId;
 use crate::time::TimeRange;
 use crate::voice::{ProviderVoice, VoiceId};
@@ -185,14 +189,24 @@ impl SpeechLimits {
         })
     }
 
-    /// Whether it says it speaks `asked`, or the language that is a kind of:
-    /// one that speaks `pt` is asked for `pt-BR`.
+    /// Whether it says it speaks `asked`, or one of which that is a kind or
+    /// the other way around: `pt` and `pt-BR` go together, and `pt-BR` and
+    /// `pt-PT` don't.
     fn speaks(&self, asked: &str) -> bool {
-        let of = asked.split('-').next().unwrap_or(asked);
         let is_it = |offered: &String| {
-            offered.eq_ignore_ascii_case(asked) || offered.eq_ignore_ascii_case(of)
+            let mut parts = offered.split('-').zip(asked.split('-'));
+            parts.all(|(offered, asked)| offered.eq_ignore_ascii_case(asked))
         };
         self.languages.is_empty() || self.languages.iter().any(is_it)
+    }
+}
+
+/// The language that a Node with these `params` asks for, as a tag. `None` if
+/// it leaves that to the Model.
+pub fn spoken_language(params: &BTreeMap<String, ParamValue>) -> Option<&str> {
+    match params.get(LANGUAGE_PARAM) {
+        Some(ParamValue::Text(tag)) => Some(tag.trim()).filter(|tag| !tag.is_empty()),
+        _ => None,
     }
 }
 
@@ -243,6 +257,17 @@ pub struct DagVoiceReference {
     pub media: MediaRef,
 }
 
+/// A recording of somebody whose voice is used: a file, or the part of it in
+/// which they are heard. Somebody else may be heard in the rest.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+pub struct VoiceRecording {
+    pub recording: BlobHash,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<TimeRange>,
+}
+
 impl DagVoice {
     /// The sounds of it that its Endpoint is sent, in order.
     pub fn sent(&self) -> &[DagVoiceReference] {
@@ -252,15 +277,39 @@ impl DagVoice {
         }
     }
 
-    /// The recordings that its Endpoint is sent some of, each once.
-    pub(crate) fn recordings(&self) -> Vec<BlobHash> {
-        let mut recordings: Vec<BlobHash> = Vec::new();
-        for sent in self.sent() {
-            if !recordings.contains(&sent.media.blob) {
-                recordings.push(sent.media.blob);
-            }
-        }
-        recordings
+    /// All of the recordings of it, if its Endpoint is sent any. Another may
+    /// take more of them.
+    pub(crate) fn recordings(&self) -> Vec<VoiceRecording> {
+        let ToldVoice::References { sent, left_out } = &self.told else {
+            return Vec::new();
+        };
+        let all = sent.iter().chain(left_out);
+        let recordings = all.map(|reference| VoiceRecording {
+            recording: reference.media.blob,
+            range: reference.range,
+        });
+        recordings.collect()
+    }
+
+    /// What the user should know of how it is told, where the Voice is bound
+    /// to a voice of `bindings`.
+    fn warnings(&self, bindings: &[ProviderVoice]) -> Vec<CompileWarning> {
+        let ToldVoice::References { sent, left_out } = &self.told else {
+            return Vec::new();
+        };
+        let (voice, name) = (self.voice, &self.name);
+        let unlike = (!bindings.is_empty()).then(|| CompileWarning::VoiceNotAsBound {
+            voice,
+            name: name.clone(),
+        });
+        let count = |of: &[DagVoiceReference]| u32::try_from(of.len()).unwrap_or(u32::MAX);
+        let short = (!left_out.is_empty()).then(|| CompileWarning::VoiceReferencesLeftOut {
+            voice,
+            name: name.clone(),
+            sent: count(sent),
+            left_out: count(left_out),
+        });
+        unlike.into_iter().chain(short).collect()
     }
 
     /// Has it told as `fitted` to another Endpoint, which takes it in the same
@@ -298,8 +347,9 @@ impl VoiceOnOffer {
         }
     }
 
-    /// As the Endpoint is told it that it was `fitted` to.
-    pub(crate) fn told(self, fitted: &FittedVoice) -> DagVoice {
+    /// As the Endpoint is told it that it was `fitted` to, and what the user
+    /// should know of that.
+    pub(crate) fn told(self, fitted: &FittedVoice) -> (DagVoice, Vec<CompileWarning>) {
         let mut voice = DagVoice {
             voice: self.voice,
             name: self.name,
@@ -315,7 +365,8 @@ impl VoiceOnOffer {
             },
         };
         voice.tell(fitted);
-        voice
+        let warnings = voice.warnings(&self.bindings);
+        (voice, warnings)
     }
 }
 
@@ -438,10 +489,10 @@ mod tests {
             fitted.map_err(|unmet| unmet.to_string())
         };
 
-        for language in [None, Some("en"), Some("EN-gb"), Some("pt-br")] {
+        for language in [None, Some("en"), Some("EN-gb"), Some("pt-br"), Some("pt")] {
             assert_eq!(fits(language, Some(10)), Ok(None), "{language:?}");
         }
-        for language in ["pt", "de"] {
+        for language in ["pt-PT", "de"] {
             let told = format!("it doesn't speak {language}, only en, pt-BR");
             assert_eq!(fits(Some(language), None), Err(told));
         }

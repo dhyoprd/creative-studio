@@ -173,6 +173,8 @@ fn chosen(
             CompileWarning::CameraLoss { .. } => continue,
             // Said where the Characters are.
             CompileWarning::ReferencesLeftOut { .. } => continue,
+            // Said where the Voice is.
+            CompileWarning::VoiceReferencesLeftOut { .. } => continue,
             _ => warning(ui, each),
         };
     }

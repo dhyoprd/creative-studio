@@ -2314,6 +2314,60 @@
             "left_out"
           ],
           "type": "object"
+        },
+        {
+          "description": "The Endpoint takes fewer sounds than this Voice has. It is sent the\nfirst `sent` of them, and not the `left_out` after those.",
+          "properties": {
+            "left_out": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "name": {
+              "type": "string"
+            },
+            "sent": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "voice": {
+              "$ref": "#/$defs/VoiceId"
+            },
+            "warning": {
+              "const": "voice_references_left_out",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "voice",
+            "name",
+            "sent",
+            "left_out"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Voice is bound to a Provider's voice, and the Endpoint can't speak\nin that. It goes by the sounds of it, and may sound unlike the lines\nthat are spoken as it is bound.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "voice": {
+              "$ref": "#/$defs/VoiceId"
+            },
+            "warning": {
+              "const": "voice_not_as_bound",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning",
+            "voice",
+            "name"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -14877,7 +14931,7 @@
           "type": "object"
         },
         {
-          "description": "`recordings` of `voice` would be sent to an Endpoint that isn't on this\nmachine, to speak as whoever is heard in them, and the user has to be\nallowed to use that person's voice. Agreeing is remembered for this\nuser, for these recordings, in every project and at every Endpoint.",
+          "description": "Recordings of `voice` would be sent to an Endpoint that isn't on this\nmachine, to speak as whoever is heard in them, and the user has to be\nallowed to use that person's voice. Agreeing is remembered for this\nuser, for each of `recordings`, in every project and at every Endpoint.",
           "properties": {
             "name": {
               "description": "What the Voice is called.",
@@ -14888,8 +14942,9 @@
               "type": "string"
             },
             "recordings": {
+              "description": "All that there are of the Voice, of which an Endpoint may take only\nthe first.",
               "items": {
-                "$ref": "#/$defs/BlobHash"
+                "$ref": "#/$defs/VoiceRecording"
               },
               "type": "array"
             },
@@ -16295,6 +16350,28 @@
           "type": "object"
         }
       ]
+    },
+    "VoiceRecording": {
+      "description": "A recording of somebody whose voice is used: a file, or the part of it in\nwhich they are heard. Somebody else may be heard in the rest.",
+      "properties": {
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recording": {
+          "$ref": "#/$defs/BlobHash"
+        }
+      },
+      "required": [
+        "recording"
+      ],
+      "type": "object"
     },
     "VoiceReference": {
       "description": "One sound of a Voice.",

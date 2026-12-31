@@ -36,7 +36,8 @@ use crate::routing::{
     RoutingError,
 };
 use crate::speech::{
-    DagVoice, DagVoiceReference, SpeechWish, ToldVoice, VoiceChoice, VoiceOnOffer, text_length,
+    DagVoice, DagVoiceReference, SpeechWish, ToldVoice, VoiceChoice, VoiceOnOffer, spoken_language,
+    text_length,
 };
 use crate::time::{Rational, TimeRange};
 use crate::voice::{ProviderVoice, VoiceId};
@@ -421,6 +422,18 @@ pub enum CompileWarning {
         sent: u32,
         left_out: u32,
     },
+    /// The Endpoint takes fewer sounds than this Voice has. It is sent the
+    /// first `sent` of them, and not the `left_out` after those.
+    VoiceReferencesLeftOut {
+        voice: VoiceId,
+        name: String,
+        sent: u32,
+        left_out: u32,
+    },
+    /// The Voice is bound to a Provider's voice, and the Endpoint can't speak
+    /// in that. It goes by the sounds of it, and may sound unlike the lines
+    /// that are spoken as it is bound.
+    VoiceNotAsBound { voice: VoiceId, name: String },
 }
 
 /// That `provider` lists more than was known, for a Job that would cost
@@ -486,6 +499,21 @@ impl fmt::Display for CompileWarning {
                 f,
                 "the Endpoint takes only the first {sent} of the images of {name}: \
                  {left_out} left out"
+            ),
+            CompileWarning::VoiceReferencesLeftOut {
+                name,
+                sent,
+                left_out,
+                ..
+            } => write!(
+                f,
+                "the Endpoint takes only the first {sent} of the sounds of the Voice {name}: \
+                 {left_out} left out"
+            ),
+            CompileWarning::VoiceNotAsBound { name, .. } => write!(
+                f,
+                "the Endpoint goes by the sounds of the Voice {name} and not by the voice it is \
+                 bound to, so it may sound unlike it does elsewhere"
             ),
             CompileWarning::PriceInDoubt {
                 provider,
@@ -1079,11 +1107,15 @@ impl<'a> Compiler<'a> {
         let (mut warnings, mut rejected) = (Vec::new(), Vec::new());
         let mut wished = None;
         if let Some(capability) = node_type.capability {
-            let voice = offered.as_ref();
-            let mut wishes = self.wishes(capability, &params, &inputs, &characters, voice);
+            let mut wishes =
+                self.wishes(capability, &params, &inputs, &characters, offered.as_ref());
             self.check_lengths(node.id, &mut wishes);
             if capability == Capability::TextToSpeech {
                 self.check_text(node.id, &inputs);
+                // As it is sent, so that the key tells no two apart that
+                // aren't.
+                let language = spoken_language(&params).unwrap_or_default().to_owned();
+                params.insert(LANGUAGE_PARAM.to_owned(), ParamValue::Text(language));
             }
             wished = Some((capability, wishes));
         }
@@ -1092,9 +1124,10 @@ impl<'a> Compiler<'a> {
         {
             character_lock::send(&mut characters, &routed.quote.fitted.references);
             let fitted = routed.quote.fitted.voice.as_ref();
-            voice = offered
-                .zip(fitted)
-                .map(|(offered, fitted)| offered.told(fitted));
+            let told = offered.zip(fitted);
+            let told = told.map(|(offered, fitted)| offered.told(fitted));
+            let (told, of_voice) = told.unzip();
+            voice = told;
             self.ask(node, capability, wishes, &routed.quote, &inputs);
             self.made.insert(node.id, routed.quote.made);
             self.resolve(capability, &routed.quote.fitted, &mut params);
@@ -1102,6 +1135,7 @@ impl<'a> Compiler<'a> {
             cost = Some(routed.quote.cost);
             camera = routed.quote.fitted.camera;
             warnings = routed.quote.fitted.warnings;
+            warnings.extend(of_voice.into_iter().flatten());
             warnings.extend(routed.warnings);
             rejected = routed.rejected;
         }
@@ -1432,12 +1466,7 @@ impl<'a> Compiler<'a> {
             controls: controls.collect(),
             speech: (capability == Capability::TextToSpeech).then(|| SpeechWish {
                 voice: voice.map(VoiceOnOffer::wish),
-                language: match params.get(LANGUAGE_PARAM) {
-                    Some(ParamValue::Text(tag)) if !tag.trim().is_empty() => {
-                        Some(tag.trim().to_owned())
-                    }
-                    _ => None,
-                },
+                language: spoken_language(params).map(str::to_owned),
             }),
         }
     }
@@ -3892,6 +3921,13 @@ mod tests {
         };
         let refused = RejectionReason::LimitUnmet { unmet: unbound };
         assert_eq!(by_sounds.rejected[0].reason, refused);
+        let short = CompileWarning::VoiceReferencesLeftOut {
+            voice: MARA,
+            name: "Mara".to_owned(),
+            sent: 2,
+            left_out: 1,
+        };
+        assert_eq!(by_sounds.warnings, [short]);
 
         let mut project = speaking(VoiceChoice::Voice(BO));
         let by_id = spoken(&project);
@@ -3968,6 +4004,16 @@ mod tests {
             project.voices[1].bindings = vec![bound("test", "bo-2")];
         });
         assert_ne!(rebound, by_id);
+
+        let in_language = |tag: &str| {
+            let mut project = speaking(bo);
+            let tag = ParamValue::Text(tag.to_owned());
+            set_in(&mut project, SPOKEN, LANGUAGE_PARAM, tag);
+            spoken(&project).key
+        };
+        assert_eq!(in_language(" "), by_id);
+        assert_eq!(in_language(" en "), in_language("en"));
+        assert_ne!(in_language("en"), by_id);
     }
 
     #[test]
@@ -4072,8 +4118,15 @@ mod tests {
         // The other says it, as long as there is a sound to go by.
         let mut project = speaking(mara);
         project.voices[0].bindings = vec![bound("test", "mara-1")];
+        assert_eq!(spoken(&project).warnings, []);
         long(&mut project);
-        assert_eq!(spoken(&project).endpoint.unwrap().id.0, "sounds");
+        let node = spoken(&project);
+        assert_eq!(node.endpoint.unwrap().id.0, "sounds");
+        let unlike = CompileWarning::VoiceNotAsBound {
+            voice: MARA,
+            name: "Mara".to_owned(),
+        };
+        assert_eq!(node.warnings[0], unlike);
     }
 
     #[test]

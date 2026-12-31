@@ -9,16 +9,15 @@
 //! what a Run was let start on can change under it: a cached result turns out
 //! to be damaged, or the Run that was making one fails. See [`Clearance`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::blobs::BlobHash;
 use crate::compile::{CacheKey, DagNode, ExecutionDag, price_in_doubt};
-use crate::consents::Given;
+use crate::consents::Consent;
 use crate::error::Error;
 use crate::graph::NodeId;
 use crate::ledger::JobRecordId;
@@ -26,6 +25,7 @@ use crate::money::Usd;
 use crate::pricing::Estimate;
 use crate::providers::{EndpointId, ProviderId};
 use crate::reuse::Reuse;
+use crate::speech::VoiceRecording;
 use crate::voice::VoiceId;
 use crate::weights::{
     ConsentGap, Licence, WeightError, WeightManifest, WeightStore, size_in_words,
@@ -69,15 +69,17 @@ pub enum RunNeed {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         terms: Option<String>,
     },
-    /// `recordings` of `voice` would be sent to an Endpoint that isn't on this
+    /// Recordings of `voice` would be sent to an Endpoint that isn't on this
     /// machine, to speak as whoever is heard in them, and the user has to be
     /// allowed to use that person's voice. Agreeing is remembered for this
-    /// user, for these recordings, in every project and at every Endpoint.
+    /// user, for each of `recordings`, in every project and at every Endpoint.
     VoiceConsent {
         voice: VoiceId,
         /// What the Voice is called.
         name: String,
-        recordings: Vec<BlobHash>,
+        /// All that there are of the Voice, of which an Endpoint may take only
+        /// the first.
+        recordings: Vec<VoiceRecording>,
     },
     /// The weights in `manifest`, `size` bytes in all, aren't on this machine
     /// and would be downloaded: which files, from where, under which licence
@@ -170,7 +172,7 @@ pub(crate) struct Terms {
     threshold: Usd,
     accepted: RunAcceptance,
     /// What the user agreed to with an earlier Run.
-    consented: Given,
+    consented: Consent,
     weights: Weights,
 }
 
@@ -210,7 +212,7 @@ impl Terms {
     pub(crate) fn new(
         threshold: Usd,
         accepted: RunAcceptance,
-        consented: Given,
+        consented: Consent,
         weights: Arc<dyn WeightStore>,
     ) -> Terms {
         Terms {
@@ -245,9 +247,9 @@ impl Terms {
         if !self.unmet(&needs, new_cost).is_empty() {
             return Err(Error::AcceptanceRequired { new_cost, needs });
         }
-        let mut new_consents = Given::default();
+        let mut new_consents = Consent::default();
         for node in submitted {
-            new_consents.extend(&Given::for_job_of(node));
+            new_consents.extend(&Consent::needed_for(node));
         }
         let mut agreed_weights: Vec<WeightManifest> = Vec::new();
         for node in submitted {
@@ -304,7 +306,7 @@ impl Terms {
             need(doubted.unwrap_or(RunNeed::OpenCost { node: node.id }));
         }
         for node in nodes {
-            let asked = Given::for_job_of(node);
+            let asked = Consent::needed_for(node);
             if let Some(endpoint) = &node.endpoint
                 && !self.consented.media.is_superset(&asked.media)
             {
@@ -351,23 +353,9 @@ impl Terms {
     fn unmet(&self, needs: &[RunNeed], new_cost: Estimate) -> Vec<RunNeed> {
         let unmet = needs.iter().filter(|need| match need {
             RunNeed::Cost { .. } => new_cost.usd > self.limit(),
-            RunNeed::VoiceConsent { recordings, .. } => !self.may_use(recordings),
             agreed => !self.accepted.items.contains(agreed),
         });
         unmet.cloned().collect()
-    }
-
-    /// Whether all of `recordings` are among those agreed to for this Run. By
-    /// themselves: another Endpoint may be sent fewer of the same Voice.
-    fn may_use(&self, recordings: &[BlobHash]) -> bool {
-        let agreed = self.accepted.items.iter().filter_map(|need| match need {
-            RunNeed::VoiceConsent { recordings, .. } => Some(recordings),
-            _ => None,
-        });
-        let agreed: BTreeSet<&BlobHash> = agreed.flatten().chain(&self.consented.voices).collect();
-        recordings
-            .iter()
-            .all(|recording| agreed.contains(recording))
     }
 
     /// The most a Run may newly cost.
@@ -383,7 +371,7 @@ impl Terms {
 #[derive(Debug)]
 pub(crate) struct Clearance {
     terms: Terms,
-    new_consents: Given,
+    new_consents: Consent,
     agreed_weights: Vec<WeightManifest>,
     counted: Mutex<Counted>,
 }
@@ -423,7 +411,7 @@ impl fmt::Display for Refusal {
 impl Clearance {
     /// What the user agreed to for the Run to start, and may have agreed to
     /// before.
-    pub(crate) fn new_consents(&self) -> &Given {
+    pub(crate) fn new_consents(&self) -> &Consent {
         &self.new_consents
     }
 
@@ -474,6 +462,8 @@ impl Clearance {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::blobs::BlobHash;
     use crate::model::Revision;
@@ -582,7 +572,7 @@ mod tests {
             true => Standing::Cached,
             false => Standing::Missing,
         });
-        let terms = Terms::new(Usd::from_cents(100), accepted, Given::default(), weights);
+        let terms = Terms::new(Usd::from_cents(100), accepted, Consent::default(), weights);
         match terms.admit(&dag, &reuse, ledger) {
             Ok(clearance) => Ok(clearance),
             Err(Error::AcceptanceRequired { new_cost, needs }) => Err((new_cost, needs)),
