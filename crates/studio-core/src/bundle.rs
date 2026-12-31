@@ -236,6 +236,13 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE track ADD COLUMN gain INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE track ADD COLUMN pan INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE track ADD COLUMN muted INTEGER NOT NULL DEFAULT 0;",
+    // 21: how long Clips are faded in and out and crossfaded, which none was.
+    "ALTER TABLE clip ADD COLUMN fade_in_num INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE clip ADD COLUMN fade_in_den INTEGER NOT NULL DEFAULT 1;
+     ALTER TABLE clip ADD COLUMN fade_out_num INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE clip ADD COLUMN fade_out_den INTEGER NOT NULL DEFAULT 1;
+     ALTER TABLE clip ADD COLUMN crossfade_num INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE clip ADD COLUMN crossfade_den INTEGER NOT NULL DEFAULT 1;",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -717,7 +724,9 @@ impl Bundle {
             .conn
             .prepare(
                 "SELECT id, track, shot, pinned_take, asset,
-                        start_num, start_den, in_num, in_den, out_num, out_den, output, gain
+                        start_num, start_den, in_num, in_den, out_num, out_den, output, gain,
+                        fade_in_num, fade_in_den, fade_out_num, fade_out_den,
+                        crossfade_num, crossfade_den
                  FROM clip ORDER BY id",
             )
             .map_err(Error::storage)?;
@@ -737,7 +746,14 @@ impl Bundle {
                 };
                 let time =
                     |column| Ok::<_, rusqlite::Error>((row.get(column)?, row.get(column + 1)?));
-                let times = [time(5)?, time(7)?, time(9)?];
+                let times = [
+                    time(5)?,
+                    time(7)?,
+                    time(9)?,
+                    time(13)?,
+                    time(15)?,
+                    time(17)?,
+                ];
                 Ok((id, track, source, times, row.get::<_, i32>(12)?))
             })
             .map_err(Error::storage)?;
@@ -745,7 +761,7 @@ impl Bundle {
             let (id, track, source, times, gain) =
                 row.map_err(|error| self.reading("damaged Clip rows", error))?;
             let damaged = |error: Error| self.damaged(format!("Clip {id} is damaged: {error}"));
-            let [start, in_point, out_point] =
+            let [start, in_point, out_point, fade_in, fade_out, crossfade] =
                 times.map(|(num, den): (i64, u32)| Rational::new(num, den));
             let clip = Clip {
                 id,
@@ -755,8 +771,12 @@ impl Bundle {
                 out_point: out_point.map_err(damaged)?,
                 sound: ClipSound {
                     gain: Gain::new(gain).map_err(damaged)?,
+                    fade_in: fade_in.map_err(damaged)?,
+                    fade_out: fade_out.map_err(damaged)?,
+                    crossfade: crossfade.map_err(damaged)?,
                 },
             };
+            clip.sound.check().map_err(damaged)?;
             let kind = timeline.track(track).map_err(damaged)?.kind;
             (clip.check_source(kind, storyboard, assets)).map_err(damaged)?;
             timeline.insert_clip(track, clip).map_err(damaged)?;
@@ -1300,8 +1320,11 @@ fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<
         .prepare(
             "INSERT INTO clip (id, track, shot, pinned_take, asset,
                                start_num, start_den, in_num, in_den, out_num, out_den,
-                               output, gain)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                               output, gain,
+                               fade_in_num, fade_in_den, fade_out_num, fade_out_den,
+                               crossfade_num, crossfade_den)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                     ?14, ?15, ?16, ?17, ?18, ?19)",
         )
         .map_err(Error::storage)?;
     for (position, track) in timeline.tracks.iter().enumerate() {
@@ -1344,6 +1367,12 @@ fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<
                     clip.out_point.den(),
                     output.map(|node| stored(node.0)).transpose()?,
                     i32::from(clip.sound.gain),
+                    clip.sound.fade_in.num(),
+                    clip.sound.fade_in.den(),
+                    clip.sound.fade_out.num(),
+                    clip.sound.fade_out.den(),
+                    clip.sound.crossfade.num(),
+                    clip.sound.crossfade.den(),
                 ])
                 .map_err(Error::storage)?;
         }

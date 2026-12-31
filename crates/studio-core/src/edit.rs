@@ -10,8 +10,9 @@ use crate::camera::CameraPath;
 use crate::camera_moves::CameraMove;
 use crate::character::{self, Character, CharacterId, CharacterReference};
 use crate::error::Error;
+use crate::fades;
 use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
-use crate::mixing::{ClipSound, Gain, Pan, TrackSound};
+use crate::mixing::{ClipSound, ClipSoundChange, Gain, Pan, TrackSound};
 use crate::model::{Project, State};
 use crate::node_types::NodeTypeId;
 use crate::owner::{Owner, find_take};
@@ -167,7 +168,7 @@ pub(crate) enum Change {
     /// Sets of how a Clip sounds what is given.
     SetClipSound {
         clip: ClipId,
-        gain: Option<Gain>,
+        change: ClipSoundChange,
     },
     /// Sets of how a Track sounds what is given.
     SetTrackSound {
@@ -524,10 +525,19 @@ impl Change {
                 }
                 (Edit::ReplaceClip { track, clip }, None)
             }
-            Change::SetClipSound { clip, gain } => {
+            Change::SetClipSound { clip, change } => {
                 let (track, mut clip) = placed_on_audio(state, clip)?;
-                let gain = gain.ok_or_else(|| names_nothing("set_clip_sound"))?;
-                clip.sound.gain = gain;
+                if change.is_empty() {
+                    return Err(names_nothing("set_clip_sound"));
+                }
+                clip.sound = change.of(clip.sound);
+                clip.sound.check()?;
+                // Those that a trim left no room for don't stand in the way of
+                // the gain, or of taking one away.
+                if change.fades() {
+                    let placed = &state.project.timeline.track(track)?.clips;
+                    fades::ensure_fit(placed, &clip, change.crossfades())?;
+                }
                 (Edit::ReplaceClip { track, clip }, None)
             }
             Change::SetTrackSound {

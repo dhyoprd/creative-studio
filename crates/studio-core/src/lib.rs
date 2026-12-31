@@ -28,6 +28,7 @@ mod events;
 mod exec;
 mod export;
 mod faces;
+mod fades;
 mod fallback;
 mod fitting;
 mod frame_subscriptions;
@@ -116,6 +117,7 @@ pub use export::{
     PlannedClip, SessionHost,
 };
 pub use faces::{Face, FaceEmbedding, FaceLandmarks, Faces, FacesInFrame, SamePerson, Similarity};
+pub use fades::{Fade, FadeShape};
 pub use fallback::{ChangedParam, FailedTry, Fallback, MissedFallback, TakeFallback, WhyMissed};
 pub use fitting::{
     Aspect, Durations, Fitted, FrameCounts, LimitUnmet, Limits, ResolutionChoice, Wishes,
@@ -142,7 +144,7 @@ pub use media::{
     SampleSink, SampleStream, SoundFormat, SoundLayout, VideoCodec, VideoEncoding, VideoSound,
     VideoSpec, YuvMatrix,
 };
-pub use mixing::{ClipSound, Gain, Pan, TrackSound};
+pub use mixing::{ClipSound, ClipSoundChange, Gain, Pan, TrackSound};
 pub use model::{EditRate, Format, Project, ProjectId, Resolution, Revision};
 pub use money::Usd;
 pub use node_types::{

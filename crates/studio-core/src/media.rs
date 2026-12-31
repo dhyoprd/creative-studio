@@ -278,6 +278,19 @@ impl SoundFormat {
         sample_rate: 48_000,
         layout: SoundLayout::Stereo,
     };
+
+    /// The first sample that starts at or after `time`, counted from 0.
+    pub fn first_sample(self, time: Rational) -> u64 {
+        self.first_sample_of(time, 1)
+    }
+
+    /// The first sample that starts at or after `times` times `time`.
+    pub fn first_sample_of(self, time: Rational, times: u64) -> u64 {
+        let den = i128::from(time.den());
+        let samples = i128::from(time.num().max(0)) * i128::from(self.sample_rate);
+        let samples = samples.saturating_mul(i128::from(times));
+        u64::try_from(samples.saturating_add(den - 1) / den).unwrap_or(u64::MAX)
+    }
 }
 
 /// One decoded picture in host memory. The Tensor Bus handle (ADR-0009)

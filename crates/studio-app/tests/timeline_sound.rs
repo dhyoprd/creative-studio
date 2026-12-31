@@ -1,6 +1,7 @@
-//! Tickets #254 and #255: audio Tracks and Clips, and how loud they are. Sound
-//! is placed and set through the Command/Event API, and the Timeline is heard on
-//! a manual device, whose samples are compared with those of the files placed.
+//! Tickets #254 to #256: audio Tracks and Clips, how loud they are, and their
+//! fades. Sound is placed and set through the Command/Event API, and the
+//! Timeline is heard on a manual device, whose samples are compared with those
+//! of the files placed, or with levels worked out by hand.
 
 mod common;
 
@@ -13,9 +14,9 @@ use common::shot::{until_finished, yielded};
 use common::sounds::{RATE, fixture, read, write};
 use studio_core::api::{Command, Event, Reply, Request};
 use studio_core::{
-    AssetId, Clip, ClipId, ClipSound, ClipSource, Error, FrameStreamId, Gain, NodeId, Pan,
-    ParamValue, PlaybackSource, PlaybackStopReason, ProjectId, Rational, ShotId, SoundLayout,
-    TakeId, Timeline, Track, TrackId, TrackKind, TrackSound,
+    AssetId, Clip, ClipId, ClipSound, ClipSoundChange, ClipSource, Error, FrameStreamId, Gain,
+    NodeId, Pan, ParamValue, PlaybackSource, PlaybackStopReason, ProjectId, Rational, ShotId,
+    SoundLayout, TakeId, Timeline, Track, TrackId, TrackKind, TrackSound,
 };
 use studio_media::ManualDevice;
 
@@ -526,7 +527,10 @@ fn a_creator_sets_how_loud_a_clip_and_a_track_are_and_undoes_it() {
             Command::SetClipSound {
                 project,
                 clip,
-                gain: gain(2000),
+                change: ClipSoundChange {
+                    gain: gain(2000),
+                    ..ClipSoundChange::default()
+                },
             },
             [0.5625; 2],
         ),
@@ -593,7 +597,10 @@ fn only_what_is_on_an_audio_track_has_a_sound_to_set() {
     let clip = |clip, gain| Command::SetClipSound {
         project,
         clip,
-        gain,
+        change: ClipSoundChange {
+            gain,
+            ..ClipSoundChange::default()
+        },
     };
     let track = |track, muted| Command::SetTrackSound {
         project,
@@ -699,6 +706,289 @@ fn a_track_that_is_muted_or_panned_while_it_plays_goes_on_where_it_is() {
     let later = bench.device.take_played();
     assert_eq!(later[2 * 1999], rising(count + 1999));
     assert_eq!(bench.device.opened(), 1);
+}
+
+/// Compared to within what rounding makes of a level.
+fn assert_levels(heard: &[f32], expected: impl Fn(usize) -> f64) {
+    for (index, &sample) in heard.iter().enumerate() {
+        let expected = expected(index);
+        let off = (f64::from(sample) - expected).abs();
+        assert!(off < 1e-6, "{sample} for {expected} at {index}");
+    }
+}
+
+/// How far `index` is from one sample to another, from 0 to 1.
+fn part(index: usize, from: usize, to: usize) -> f64 {
+    let since = index as f64 - from as f64;
+    (since / (to - from) as f64).clamp(0.0, 1.0)
+}
+
+/// How loud what rises over a crossfade is, by how much of that is over. What
+/// falls is as loud as this for the rest of it.
+fn risen(part: f64) -> f64 {
+    (part * std::f64::consts::FRAC_PI_2).sin()
+}
+
+impl Bench {
+    /// What is given of a gain, a fade in, a fade out and a crossfade, in
+    /// samples.
+    fn fade(&self, clip: ClipId, lengths: [Option<i64>; 3]) -> Result<(), Error> {
+        let [fade_in, fade_out, crossfade] = lengths.map(|length| length.map(at));
+        self.root.apply(Command::SetClipSound {
+            project: self.project,
+            clip,
+            change: ClipSoundChange {
+                gain: None,
+                fade_in,
+                fade_out,
+                crossfade,
+            },
+        })?;
+        Ok(())
+    }
+
+    fn move_to(&self, clip: ClipId, start: i64) {
+        let moved = Command::MoveClip {
+            project: self.project,
+            clip,
+            track: None,
+            start: at(start),
+        };
+        self.root.apply(moved).unwrap();
+    }
+
+    /// All `count` samples of the Timeline, played to its end.
+    fn hear_all(&self, count: usize) -> Vec<f32> {
+        let (_, events) = self.play();
+        let heard = self.hear(count);
+        ended(&events);
+        heard
+    }
+
+    /// The samples of the Timeline from the `from`th on, up to `count`.
+    fn hear_from(&self, from: usize, count: usize) -> Vec<f32> {
+        let (stream, events) = self.play();
+        let seek = Command::SeekPlayback {
+            project: self.project,
+            stream,
+            time: at(from as i64),
+        };
+        self.root.send(seek).unwrap();
+        let heard = self.hear(count - from);
+        ended(&events);
+        heard
+    }
+
+    fn sound_of(&self, clip: ClipId) -> ClipSound {
+        self.timeline().clip(clip).unwrap().1.sound
+    }
+}
+
+#[test]
+fn a_clip_fades_in_and_out_and_a_trim_shortens_what_no_longer_fits() {
+    let bench = Bench::new();
+    let (root, project) = (&bench.root, bench.project);
+    let steady = bench.steady("steady.wav", 0.5, 4000);
+    let track = bench.add_track(STEREO);
+    let span = (at(1000), at(3000));
+    let clip = bench.place(track, asset(steady), at(100), span).unwrap();
+
+    bench.fade(clip, [Some(400), None, None]).unwrap();
+    bench.fade(clip, [None, Some(800), None]).unwrap();
+    let both = |index: usize| {
+        let (rises, falls) = (part(index, 100, 500), 1.0 - part(index, 1300, 2100));
+        0.5 * rises * falls
+    };
+    let heard = bench.hear_all(2100);
+    assert_eq!(&heard[..101], [0.0; 101]);
+    assert_eq!((heard[300], heard[1700]), (0.25, 0.25));
+    assert_levels(&heard, both);
+    for from in [101, 333, 1999] {
+        assert_eq!(bench.hear_from(from, 2100), heard[from..], "from {from}");
+    }
+    let set = bench.sound_of(clip);
+    assert_eq!((set.fade_in, set.fade_out), (at(400), at(800)));
+
+    // Each was one step.
+    root.undo(project).unwrap();
+    assert_eq!(bench.sound_of(clip).fade_out, Rational::ZERO);
+    let only_in = |index| 0.5 * part(index, 100, 500);
+    assert_levels(&bench.hear_all(2100), only_in);
+    root.apply(Command::Redo { project }).unwrap();
+
+    // A third and two thirds of 600 samples now.
+    let trim = Command::TrimClip {
+        project,
+        clip,
+        in_point: at(1000),
+        out_point: at(1600),
+    };
+    root.apply(trim).unwrap();
+    assert_levels(&bench.hear_all(700), |index| {
+        0.5 * part(index, 100, 300) * (1.0 - part(index, 300, 700))
+    });
+    assert_eq!(bench.sound_of(clip), set, "what is set stays");
+    // It still has its gain changed, and a fade taken away.
+    root.apply(Command::SetClipSound {
+        project,
+        clip,
+        change: ClipSoundChange {
+            gain: Some(Gain::NONE),
+            ..ClipSoundChange::default()
+        },
+    })
+    .unwrap();
+    let too_long = Err(Error::FadesTooLong { clip });
+    assert_eq!(bench.fade(clip, [Some(300), None, None]), too_long);
+    bench.fade(clip, [Some(0), None, None]).unwrap();
+    // The fade out alone is longer than the Clip, and takes all of it.
+    let falls = |index: usize| match index {
+        0..100 => 0.0,
+        _ => 0.5 * (1.0 - part(index, 100, 700)),
+    };
+    assert_levels(&bench.hear_all(700), falls);
+
+    bench.root.apply_session(Command::CloseProject { project });
+    let (project, _) = root.open(&root.bundles().join("Pilot.studio")).unwrap();
+    let kept = root.snapshot(project).project.timeline;
+    let kept = kept.clip(clip).unwrap().1.sound;
+    assert_eq!(
+        kept,
+        ClipSound {
+            fade_in: Rational::ZERO,
+            ..set
+        }
+    );
+}
+
+/// The cut is at 1000. The first plays on past it, as the second does from
+/// before it.
+#[test]
+fn a_crossfade_plays_what_both_hold_beyond_the_cut_while_they_touch() {
+    let bench = Bench::new();
+    let (root, project) = (&bench.root, bench.project);
+    // The first is over 100 samples after the cut, and the second has 200
+    // before it.
+    let one = bench.steady("one.wav", 0.25, 1100);
+    let two = bench.steady("two.wav", 0.5, 4000);
+    let (shot, take, _) = bench.take_of(&[one]);
+    let pinned = ClipSource::Shot {
+        shot,
+        pinned_take: Some(take),
+        output: None,
+    };
+    let track = bench.add_track(STEREO);
+    let first = bench.place(track, pinned, at(0), (at(0), at(1000)));
+    let first = first.unwrap();
+    let second = bench.place(track, asset(two), at(1000), (at(200), at(1200)));
+    let second = second.unwrap();
+    let cut = |index| match index {
+        0..1000 => 0.25,
+        _ => 0.5,
+    };
+    assert_levels(&bench.hear_all(2000), cut);
+
+    bench.fade(second, [None, None, Some(600)]).unwrap();
+
+    let crossfaded = |index: usize| {
+        let part = part(index, 700, 1300);
+        let one = if index < 1100 { 0.25 } else { 0.0 };
+        let two = if index < 800 { 0.0 } else { 0.5 };
+        one * risen(1.0 - part) + two * risen(part)
+    };
+    let heard = bench.hear_all(2000);
+    assert_levels(&heard, crossfaded);
+    // At the cut both have half of their power.
+    let halves = 0.75 * 0.5_f32.sqrt();
+    assert!((heard[1000] - halves).abs() < 1e-6);
+
+    // It is the same wherever playback starts.
+    for from in [701, 950, 1000, 1250] {
+        assert_eq!(bench.hear_from(from, 2000), heard[from..], "from {from}");
+    }
+
+    // Apart it counts for nothing, and is there again when they touch.
+    bench.move_to(second, 1001);
+    let apart = |index| match index {
+        0..1000 => 0.25,
+        1000 => 0.0,
+        _ => 0.5,
+    };
+    assert_levels(&bench.hear_all(2001), apart);
+    assert_eq!(bench.sound_of(second).crossfade, at(600));
+    bench.move_to(second, 1000);
+    assert_eq!(bench.hear_all(2000), heard);
+    let refused = Err(Error::FadesTooLong { clip: first });
+    assert_eq!(bench.fade(first, [None, Some(1), None]), refused);
+    let nothing = Err(Error::NothingToCrossfade { clip: first });
+    assert_eq!(bench.fade(first, [None, None, Some(2)]), nothing);
+    let negative = bench.fade(second, [Some(-1), None, None]);
+    assert!(
+        matches!(negative, Err(Error::InvalidArgument { .. })),
+        "{negative:?}"
+    );
+
+    bench.fade(second, [None, None, Some(0)]).unwrap();
+    assert_levels(&bench.hear_all(2000), cut);
+    root.undo(project).unwrap();
+    assert_eq!(bench.hear_all(2000), heard);
+}
+
+/// Its Take holds nothing from its in point on any more, but does before that.
+#[test]
+fn a_clip_whose_take_is_over_is_still_heard_before_the_cut() {
+    let bench = Bench::new();
+    let one = bench.steady("one.wav", 0.25, 2000);
+    let two = bench.steady("two.wav", 0.5, 900);
+    let (shot, ..) = bench.take_of(&[two]);
+    let track = bench.add_track(STEREO);
+    bench
+        .place(track, asset(one), at(0), (at(0), at(1000)))
+        .unwrap();
+    let over = (at(1000), at(2000));
+    let clip = bench.place(track, ClipSource::following(shot), at(1000), over);
+    bench.fade(clip.unwrap(), [None, None, Some(600)]).unwrap();
+
+    assert_levels(&bench.hear_all(2000), |index| {
+        let part = part(index, 700, 1300);
+        let one = if index < 1300 { 0.25 } else { 0.0 };
+        // Its last 100 samples before the in point are missing.
+        let two = if index < 900 { 0.5 } else { 0.0 };
+        match index {
+            0..700 => 0.25,
+            _ => one * risen(1.0 - part) + two * risen(part),
+        }
+    });
+}
+
+/// The Shot's selected Take is shorter than the Clip that follows it.
+#[test]
+fn a_clip_whose_take_is_over_early_fades_out_until_then() {
+    let bench = Bench::new();
+    let long = bench.steady("long.wav", 0.5, 2000);
+    let (shot, _, nodes) = bench.take_of(&[long]);
+    let track = bench.add_track(STEREO);
+    let span = (at(0), at(2000));
+    let clip = bench.place(track, ClipSource::following(shot), at(0), span);
+    bench.fade(clip.unwrap(), [None, Some(500), None]).unwrap();
+    assert_levels(&bench.hear_all(2000), |index| {
+        0.5 * (1.0 - part(index, 1500, 2000))
+    });
+
+    let short = bench.steady("short.wav", 0.5, 1000);
+    let set = Command::SetParam {
+        project: bench.project,
+        owner: shot.into(),
+        node: nodes[0],
+        name: "asset".to_owned(),
+        value: Some(ParamValue::Asset(short)),
+    };
+    bench.root.apply(set).unwrap();
+    bench.run(shot);
+
+    assert_levels(&bench.hear_all(2000), |index| {
+        0.5 * (1.0 - part(index, 500, 1000))
+    });
 }
 
 #[test]

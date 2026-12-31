@@ -564,8 +564,8 @@ impl Engine {
             Command::SetClipSound {
                 project,
                 clip,
-                gain,
-            } => self.change(project, expect, Change::SetClipSound { clip, gain }),
+                change,
+            } => self.change(project, expect, Change::SetClipSound { clip, change }),
             Command::SetTrackSound {
                 project,
                 track,

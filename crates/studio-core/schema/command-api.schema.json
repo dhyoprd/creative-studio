@@ -1149,6 +1149,30 @@
     "ClipSound": {
       "description": "How a Clip on an audio Track sounds.",
       "properties": {
+        "crossfade": {
+          "$ref": "#/$defs/Rational",
+          "default": {
+            "den": 1,
+            "num": 0
+          },
+          "description": "How long the Clip before flows into it, half of that on either side of\nthe cut. Both play what their source holds beyond the cut. It counts for\nnothing while the two don't touch."
+        },
+        "fade_in": {
+          "$ref": "#/$defs/Rational",
+          "default": {
+            "den": 1,
+            "num": 0
+          },
+          "description": "How long it rises from silence at its start, evenly, in seconds."
+        },
+        "fade_out": {
+          "$ref": "#/$defs/Rational",
+          "default": {
+            "den": 1,
+            "num": 0
+          },
+          "description": "How long it falls to silence until its end, or until its media runs out\nbefore that."
+        },
         "gain": {
           "$ref": "#/$defs/Gain",
           "default": 0,
@@ -4171,6 +4195,40 @@
             "error",
             "take",
             "node"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The fades of the Clip are longer than it together, or one of them\noverlaps a crossfade.",
+          "properties": {
+            "clip": {
+              "$ref": "#/$defs/ClipId"
+            },
+            "error": {
+              "const": "fades_too_long",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "clip"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No Clip ends where the Clip starts, and it was to be crossfaded with that.",
+          "properties": {
+            "clip": {
+              "$ref": "#/$defs/ClipId"
+            },
+            "error": {
+              "const": "nothing_to_crossfade",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "clip"
           ],
           "type": "object"
         },
@@ -11320,16 +11378,47 @@
           "type": "object"
         },
         {
-          "description": "Changes how a Clip on an audio Track sounds, in what is given, which is\nat least one value.",
+          "description": "Changes how a Clip on an audio Track sounds, in what is given, which is\nat least one value. Lengths are in seconds, and 0 is none. A fade needs\nroom in its Clip beside the others, and a crossfade also another Clip that\ntouches this one before it, and room in that.",
           "properties": {
             "method": {
               "const": "set_clip_sound",
               "type": "string"
             },
             "params": {
+              "description": "What to change of how a Clip sounds. What isn't given stays.",
               "properties": {
                 "clip": {
                   "$ref": "#/$defs/ClipId"
+                },
+                "crossfade": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Rational"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "fade_in": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Rational"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "fade_out": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Rational"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "gain": {
                   "anyOf": [

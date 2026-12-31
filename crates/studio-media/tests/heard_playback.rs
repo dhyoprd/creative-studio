@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use studio_core::{
-    BlobHash, ClipSound, Format, Frame, FrameStreamId, Gain, HeardClip, ListeningVolume,
-    MediaWriter, Pan, PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession,
-    PlaybackSink, PlaybackSound, PlaybackStopReason, PlaybackTrack, Rational, SilentReason,
-    SoundFormat, SoundLevel, SoundLevels, TimeRange, TrackSound,
+    BlobHash, Format, Frame, FrameStreamId, Gain, HeardClip, ListeningVolume, MediaWriter, Pan,
+    PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink,
+    PlaybackSound, PlaybackStopReason, PlaybackTrack, Rational, SilentReason, SoundFormat,
+    SoundLevel, SoundLevels, TimeRange, TrackSound,
 };
 use studio_media::{
     Decoding, DeviceError, ManualClock, ManualDevice, PlaybackClock, Player, Reader, SoundDevice,
@@ -186,10 +186,7 @@ impl Bench {
 fn track(clip: PlaybackClip) -> PlaybackTrack {
     PlaybackTrack {
         sound: TrackSound::default(),
-        clips: vec![HeardClip {
-            clip,
-            sound: ClipSound::default(),
-        }],
+        clips: vec![HeardClip::plain(clip)],
     }
 }
 

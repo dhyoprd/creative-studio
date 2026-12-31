@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::media::SoundLayout;
+use crate::time::Rational;
 
 /// A change of level in hundredths of a decibel, from -6000 to 2400. 0 changes
 /// nothing.
@@ -111,6 +112,18 @@ pub struct ClipSound {
     /// Changes its level before the Clips of its Track add up.
     #[serde(default)]
     pub gain: Gain,
+    /// How long it rises from silence at its start, evenly, in seconds.
+    #[serde(default)]
+    pub fade_in: Rational,
+    /// How long it falls to silence until its end, or until its media runs out
+    /// before that.
+    #[serde(default)]
+    pub fade_out: Rational,
+    /// How long the Clip before flows into it, half of that on either side of
+    /// the cut. Both play what their source holds beyond the cut. It counts for
+    /// nothing while the two don't touch.
+    #[serde(default)]
+    pub crossfade: Rational,
 }
 
 impl ClipSound {
@@ -118,6 +131,59 @@ impl ClipSound {
     pub fn is_default(&self) -> bool {
         *self == ClipSound::default()
     }
+
+    /// Refuses a length below 0.
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        let lengths = [self.fade_in, self.fade_out, self.crossfade];
+        match lengths.into_iter().find(|&length| length < Rational::ZERO) {
+            None => Ok(()),
+            Some(length) => Err(Error::InvalidArgument {
+                reason: format!("a fade can't be shorter than 0, got {length}"),
+            }),
+        }
+    }
+}
+
+/// What to change of how a Clip sounds. What isn't given stays.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClipSoundChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<Gain>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_in: Option<Rational>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_out: Option<Rational>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade: Option<Rational>,
+}
+
+impl ClipSoundChange {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == ClipSoundChange::default()
+    }
+
+    /// `sound` with what is given.
+    pub(crate) fn of(&self, sound: ClipSound) -> ClipSound {
+        ClipSound {
+            gain: self.gain.unwrap_or(sound.gain),
+            fade_in: self.fade_in.unwrap_or(sound.fade_in),
+            fade_out: self.fade_out.unwrap_or(sound.fade_out),
+            crossfade: self.crossfade.unwrap_or(sound.crossfade),
+        }
+    }
+
+    /// Whether it makes a fade or a crossfade, rather than taking one away.
+    pub(crate) fn fades(&self) -> bool {
+        is_long(self.fade_in) || is_long(self.fade_out) || self.crossfades()
+    }
+
+    pub(crate) fn crossfades(&self) -> bool {
+        is_long(self.crossfade)
+    }
+}
+
+fn is_long(length: Option<Rational>) -> bool {
+    length.is_some_and(|length| length > Rational::ZERO)
 }
 
 /// How an audio Track sounds.
