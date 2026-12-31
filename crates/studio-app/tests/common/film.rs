@@ -6,7 +6,7 @@ use std::path::Path;
 use studio_core::api::{Command, Event, Mutation, Reply, Request, RunOutcome, Snapshot};
 use studio_core::{
     AssetId, BlobHash, Character, CharacterId, EditRate, EndpointId, Error, Format, JobPhase,
-    JobRecord, MediaKind, MediaSpec, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId,
+    JobRecord, MediaKind, MediaSpec, NodeId, NodeTypeId, Owner, ParamValue, PortRef, ProjectId,
     RunAcceptance, RunId, ShotId,
 };
 
@@ -16,6 +16,9 @@ pub struct Film<'a> {
     pub studio: &'a mut dyn Studio,
     pub project: ProjectId,
     pub shot: ShotId,
+    /// Whose Node Graph is built and Run: that of `shot`, unless a test turns
+    /// to another.
+    pub owner: Owner,
 }
 
 impl<'a> Film<'a> {
@@ -41,6 +44,7 @@ impl<'a> Film<'a> {
             studio,
             project,
             shot: ShotId(0),
+            owner: ShotId(0).into(),
         };
         let created = film.send(Command::CreateShot {
             project,
@@ -51,7 +55,7 @@ impl<'a> Film<'a> {
         let Reply::ShotCreated { shot, .. } = created else {
             panic!("expected ShotCreated, got {created:?}");
         };
-        film.shot = shot;
+        (film.shot, film.owner) = (shot, shot.into());
         film
     }
 
@@ -67,6 +71,7 @@ impl<'a> Film<'a> {
             studio,
             project,
             shot,
+            owner: shot.into(),
         }
     }
 
@@ -122,7 +127,7 @@ impl<'a> Film<'a> {
     ) -> NodeId {
         let added = self.send(Command::AddNode {
             project: self.project,
-            owner: self.shot.into(),
+            owner: self.owner,
             node_type: NodeTypeId::new(node_type),
             params: params.map(|(name, value)| (name.to_owned(), value)).into(),
         });
@@ -135,7 +140,7 @@ impl<'a> Film<'a> {
     pub fn connect(&mut self, from: (NodeId, &str), to: (NodeId, &str)) {
         self.send(Command::Connect {
             project: self.project,
-            owner: self.shot.into(),
+            owner: self.owner,
             from: PortRef::new(from.0, from.1),
             to: PortRef::new(to.0, to.1),
         });
@@ -145,7 +150,7 @@ impl<'a> Film<'a> {
     pub fn set_param(&mut self, node: NodeId, name: &str, value: Option<ParamValue>) {
         self.send(Command::SetParam {
             project: self.project,
-            owner: self.shot.into(),
+            owner: self.owner,
             node,
             name: name.to_owned(),
             value,
@@ -155,7 +160,7 @@ impl<'a> Film<'a> {
     pub fn pin(&mut self, node: NodeId, endpoint: &str) {
         self.send(Command::PinEndpoint {
             project: self.project,
-            owner: self.shot.into(),
+            owner: self.owner,
             node,
             endpoint: Some(EndpointId(endpoint.to_owned())),
         });
@@ -164,17 +169,17 @@ impl<'a> Film<'a> {
     pub fn set_output(&mut self, node: NodeId) {
         self.send(Command::SetOutputNode {
             project: self.project,
-            owner: self.shot.into(),
+            owner: self.owner,
             node,
             output: true,
         });
     }
 
-    /// Starts a Run of the Shot, which may be refused.
+    /// Starts a Run of the owner, which may be refused.
     pub fn start(&mut self, acceptance: Option<RunAcceptance>) -> Result<RunId, Error> {
         let started = self.studio.request(Request::new(Command::Run {
             project: self.project,
-            owner: self.shot.into(),
+            owner: self.owner,
             targets: None,
             acceptance,
         }))?;
@@ -184,13 +189,13 @@ impl<'a> Film<'a> {
         }
     }
 
-    /// Runs the Shot, and returns how that ended.
+    /// Runs the owner, and returns how that ended.
     pub fn run(&mut self) -> RunOutcome {
         self.start(None).unwrap();
         self.finish().0
     }
 
-    /// Runs the Shot, which must fail, and returns every word about it.
+    /// Runs the owner, which must fail, and returns every word about it.
     pub fn run_in_vain(&mut self) -> String {
         match self.run() {
             outcome @ RunOutcome::Failed { .. } => format!("{outcome:?}"),
@@ -236,11 +241,8 @@ impl<'a> Film<'a> {
     }
 
     pub fn takes(&mut self) -> usize {
-        let (project, shot) = (self.project, self.shot);
-        match self.send(Command::ListTakes {
-            project,
-            owner: shot.into(),
-        }) {
+        let (project, owner) = (self.project, self.owner);
+        match self.send(Command::ListTakes { project, owner }) {
             Reply::Takes { takes, .. } => takes.len(),
             other => panic!("expected Takes, got {other:?}"),
         }

@@ -12,7 +12,7 @@ use crate::timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackK
 /// Refuses `clip` on `track` if it can't be there.
 fn ensure_fits(project: &Project, track: TrackId, clip: &Clip) -> Result<(), Error> {
     let kind = project.timeline.track(track)?.kind;
-    clip.check_source(kind, &project.storyboard, &project.assets)?;
+    clip.check_source(kind, project)?;
     project.timeline.room_for(track, clip).map(drop)
 }
 

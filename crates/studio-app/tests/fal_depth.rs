@@ -256,6 +256,7 @@ fn a_map_there_is_no_room_for_is_fetched_later(by_the_next_engine: bool) {
             studio: &mut studio,
             project,
             shot,
+            owner: shot.into(),
         };
         job_once(&mut film, |job| job.state == JobState::Succeeded);
         assert_eq!(film.takes(), 0, "its Run went with the engine");

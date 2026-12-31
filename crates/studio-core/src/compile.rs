@@ -26,9 +26,9 @@ use crate::media::{MediaKind, MediaSpec, VideoSound, VideoSpec};
 use crate::model::{Format, Project, Revision};
 use crate::money::Usd;
 use crate::node_types::{
-    NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamRange, PortType,
+    NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamRange, PortDecl, PortType,
 };
-use crate::owner::{Owned, Owner};
+use crate::owner::Owner;
 use crate::pricing::{Estimate, Extent};
 use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId, ProviderId, Quote};
 use crate::routing::{
@@ -497,6 +497,14 @@ pub enum CompileError {
     #[error("Node {node} is an Output Node but produces no media")]
     OutputNodeNotMedia { node: NodeId },
 
+    /// An Output Node of a Cue makes a picture, and a Cue is only heard.
+    #[error("Node {node} is an Output Node that makes a picture, and a Cue is audio only")]
+    PictureInCue { node: NodeId },
+
+    /// A Node of a Cue reads the Set, which only a Shot has.
+    #[error("Node {node} reads a Shot's Set, and a Cue has none")]
+    SetInCue { node: NodeId },
+
     /// A param is set that the Node's type doesn't take.
     #[error("Node {node} has no param {param:?}")]
     UnknownParam { node: NodeId, param: String },
@@ -663,6 +671,8 @@ impl CompileError {
             | CompileError::UnknownOutput { node, .. }
             | CompileError::UnconnectedInput { node, .. }
             | CompileError::OutputNodeNotMedia { node }
+            | CompileError::PictureInCue { node }
+            | CompileError::SetInCue { node }
             | CompileError::UnknownParam { node, .. }
             | CompileError::MistypedParam { node, .. }
             | CompileError::ParamsOutOfOrder { node, .. }
@@ -795,14 +805,13 @@ pub(crate) fn compile_asking(
     endpoints: &[EndpointDescriptor],
     circumstances: &Circumstances,
 ) -> Result<(ExecutionDag, Asks), Error> {
-    let found = project.owned(owner)?;
-    let graph = found.graph;
+    let mut compiler = Compiler::new(project, owner, node_types, endpoints, circumstances)?;
+    let graph = compiler.graph;
     let (order, cycles) = match topological_order(graph) {
         Ok(order) => (order, Vec::new()),
         // In any order: it won't compile, but what else is wrong is said too.
         Err(cycles) => (graph.nodes.iter().map(|node| node.id).collect(), cycles),
     };
-    let mut compiler = Compiler::new(project, found, node_types, endpoints, circumstances);
     let mut nodes: Vec<DagNode> = order
         .into_iter()
         .filter_map(|id| compiler.node(graph.node(id)?))
@@ -850,14 +859,13 @@ pub(crate) fn choices(
     endpoints: &[EndpointDescriptor],
     circumstances: &Circumstances,
 ) -> Result<(Vec<EndpointChoice>, Vec<ModelChoice>), Error> {
-    let found = project.owned(owner)?;
-    let graph = found.graph;
+    let mut compiler = Compiler::new(project, owner, node_types, endpoints, circumstances)?;
+    let graph = compiler.graph;
     let asking = graph.node(node).ok_or(Error::NodeNotFound { node })?;
     let node_type = node_types.get(&asking.node_type);
     let Some((node_type, capability)) = node_type.and_then(|t| Some((t, t.capability?))) else {
         return Ok(Default::default());
     };
-    let mut compiler = Compiler::new(project, found, node_types, endpoints, circumstances);
     // What feeds the Node decides how large and long its inputs are.
     let before = topological_order(graph).unwrap_or_default().into_iter();
     for id in before.take_while(|id| *id != node) {
@@ -874,6 +882,7 @@ pub(crate) fn choices(
 /// every problem it finds.
 struct Compiler<'a> {
     project: &'a Project,
+    owner: Owner,
     graph: &'a NodeGraph,
     /// The Shot's, for the Nodes that read it. A Cue has none.
     set: Option<&'a Set>,
@@ -920,13 +929,15 @@ impl KnownSound {
 impl<'a> Compiler<'a> {
     fn new(
         project: &'a Project,
-        owned: Owned<'a>,
+        owner: Owner,
         node_types: &'a NodeRegistry,
         endpoints: &'a [EndpointDescriptor],
         circumstances: &'a Circumstances,
-    ) -> Compiler<'a> {
-        Compiler {
+    ) -> Result<Compiler<'a>, Error> {
+        let owned = project.owned(owner)?;
+        Ok(Compiler {
             project,
+            owner,
             graph: owned.graph,
             set: owned.set,
             node_types,
@@ -940,7 +951,7 @@ impl<'a> Compiler<'a> {
             user_media: BTreeSet::new(),
             asks: Asks::default(),
             errors: Vec::new(),
-        }
+        })
     }
 
     /// The Node's DAG form, or `None` if its type is unknown. Its other
@@ -956,6 +967,16 @@ impl<'a> Compiler<'a> {
         if node.output && !node_type.outputs.iter().any(|p| p.ty.is_media()) {
             self.errors
                 .push(CompileError::OutputNodeNotMedia { node: node.id });
+        }
+        if self.owner.cue().is_some() {
+            let has_picture = |port: &PortDecl| kind(port.ty).is_some_and(MediaKind::has_picture);
+            if node.output && node_type.outputs.iter().any(has_picture) {
+                self.errors
+                    .push(CompileError::PictureInCue { node: node.id });
+            }
+            if node_type.reads_set {
+                self.errors.push(CompileError::SetInCue { node: node.id });
+            }
         }
         let inputs = self.inputs(node, node_type);
         let mut params = self.params(node, node_type, &inputs);
@@ -2009,6 +2030,7 @@ mod tests {
         };
         storyboard.insert_shot(shot, unplaced).unwrap();
         Project {
+            cues: Vec::new(),
             characters: Vec::new(),
             name: "Pilot".to_owned(),
             script: String::new(),

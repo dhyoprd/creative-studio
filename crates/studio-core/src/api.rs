@@ -16,6 +16,7 @@ use crate::camera::{CameraKey, CameraSample, CameraTimes};
 use crate::camera_moves::{CameraMove, CameraReading};
 use crate::character::{CharacterId, CharacterReference};
 use crate::compile::ExecutionDag;
+use crate::cue::CueId;
 use crate::drift::DriftSource;
 use crate::error::Error;
 use crate::export::{ExportCodec, ExportId, ExportRecord};
@@ -163,10 +164,42 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<u32>,
     },
-    /// Deletes a Shot together with its Node Graph.
+    /// Deletes a Shot together with its Node Graph. A Cue that is anchored to
+    /// it no longer is.
     DeleteShot {
         project: ProjectId,
         shot: ShotId,
+    },
+    /// Creates a Cue with an empty Node Graph, at position `index` among the
+    /// Cues or after the last.
+    CreateCue {
+        project: ProjectId,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    RenameCue {
+        project: ProjectId,
+        cue: CueId,
+        name: String,
+    },
+    /// Moves a Cue so that it is at position `index` among the Cues.
+    ReorderCue {
+        project: ProjectId,
+        cue: CueId,
+        index: u32,
+    },
+    /// Deletes a Cue together with its Node Graph.
+    DeleteCue {
+        project: ProjectId,
+        cue: CueId,
+    },
+    /// Replaces the Shots a Cue is anchored to as a whole, in the order given.
+    /// There may be none, and none may be named twice.
+    SetAnchoredShots {
+        project: ProjectId,
+        cue: CueId,
+        shots: Vec<ShotId>,
     },
     /// Replaces a Shot's virtual camera as a whole with the Camera Path
     /// through `keys`, given in any order, or without them with that of a
@@ -862,6 +895,11 @@ pub enum Reply {
         revision: Revision,
         shot: ShotId,
     },
+    /// `create_cue` was applied; the project is now at `revision`.
+    CueCreated {
+        revision: Revision,
+        cue: CueId,
+    },
     /// `create_character` was applied; the project is now at `revision`.
     CharacterCreated {
         revision: Revision,
@@ -1408,6 +1446,11 @@ pub enum Mutation {
     RenameShot,
     MoveShot,
     DeleteShot,
+    CreateCue,
+    RenameCue,
+    ReorderCue,
+    DeleteCue,
+    SetAnchoredShots,
     SetCamera,
     ApplyCameraMoves,
     CreateCharacter,

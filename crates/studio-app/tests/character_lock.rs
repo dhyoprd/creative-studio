@@ -278,8 +278,10 @@ fn a_fallback_keeps_the_character(studio: &mut dyn Studio, bundles: &Path) {
 
     // With that one down too there is nowhere to go.
     let views = only_on(CHARACTER_VIEWS_ENDPOINT, &refuse);
+    let shot = another_shot(film);
     let mut film = Film {
-        shot: another_shot(film),
+        shot,
+        owner: shot.into(),
         project: film.project,
         studio: &mut *film.studio,
     };

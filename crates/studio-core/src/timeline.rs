@@ -14,7 +14,7 @@ use crate::media::MediaSpec;
 use crate::mixing::{ClipSound, TrackSound};
 use crate::model::{EditRate, Project};
 use crate::owner::Owner;
-use crate::storyboard::{ShotId, Storyboard};
+use crate::storyboard::ShotId;
 use crate::take::{Take, TakeId};
 use crate::time::Rational;
 
@@ -182,17 +182,13 @@ impl Clip {
     /// an imported Asset, and an out point past the end of an imported
     /// video or sound. A Shot's Takes differ in length and the selected one can
     /// change, so its Clips aren't bounded.
-    pub(crate) fn check_source(
-        &self,
-        kind: TrackKind,
-        storyboard: &Storyboard,
-        assets: &[Asset],
-    ) -> Result<(), Error> {
+    pub(crate) fn check_source(&self, kind: TrackKind, project: &Project) -> Result<(), Error> {
         match self.source {
             ClipSource::Shot {
                 shot, pinned_take, ..
             } => {
-                let target = storyboard.shot(shot).ok_or(Error::ShotNotFound { shot })?;
+                let found = project.storyboard.shot(shot);
+                let target = found.ok_or(Error::ShotNotFound { shot })?;
                 if let Some(take) = pinned_take
                     && target.take(take).is_none()
                 {
@@ -203,20 +199,13 @@ impl Clip {
                 }
             }
             ClipSource::Asset { asset } => {
-                let target = assets
-                    .iter()
-                    .find(|a| a.id == asset)
-                    .ok_or(Error::AssetNotFound { asset })?;
-                // Placed this way it would neither follow its Shot's
-                // selected Take nor stop the Shot being deleted.
-                let generated = storyboard
-                    .shots()
-                    .flat_map(|shot| &shot.takes)
-                    .flat_map(|take| &take.outputs)
-                    .any(|output| output.asset == asset);
-                if generated {
+                let target = project.asset(asset)?;
+                // Placed this way it would neither follow its Shot's or Cue's
+                // selected Take nor stop that being deleted.
+                let holds = |take: &Take| take.outputs.iter().any(|made| made.asset == asset);
+                if let Some((owner, _)) = project.takes().find(|(_, take)| holds(take)) {
                     return Err(Error::InvalidArgument {
-                        reason: format!("Asset {asset} is a Take's media: place its Shot instead"),
+                        reason: format!("Asset {asset} is a Take's media: place {owner} instead"),
                     });
                 }
                 if let Some(end) = limit(kind, &target.spec)
@@ -645,12 +634,13 @@ pub(crate) mod tests {
     /// A project at 24 fps with nothing in it.
     pub(crate) fn project() -> Project {
         Project {
+            cues: Vec::new(),
             characters: Vec::new(),
             name: "Pilot".into(),
             script: String::new(),
             edit_rate: EditRate::new(24, 1).unwrap(),
             primary_format: Format::new(1080, 1920).unwrap(),
-            storyboard: Storyboard::default(),
+            storyboard: crate::storyboard::Storyboard::default(),
             assets: Vec::new(),
             timeline: Timeline::default(),
             routing_policy: Default::default(),

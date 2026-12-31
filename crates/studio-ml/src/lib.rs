@@ -99,6 +99,8 @@ pub struct TestProviderConfig {
     pub steered: bool,
     /// Whether it also finds made-up faces and tells them apart.
     pub faces: bool,
+    /// Whether it also makes sounds.
+    pub sounds: bool,
     /// Whether its Endpoints say that they aren't on this machine, as a cloud
     /// Provider's do. Nothing leaves it all the same.
     pub cloud: bool,

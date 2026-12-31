@@ -525,6 +525,7 @@ pub(crate) mod tests {
 
     pub(crate) fn project() -> Project {
         Project {
+            cues: Vec::new(),
             characters: Vec::new(),
             name: "Pilot".to_owned(),
             script: String::new(),

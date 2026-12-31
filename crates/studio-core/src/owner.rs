@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::asset::Asset;
 use crate::camera::Set;
-use crate::cue::CueId;
+use crate::cue::{self, CueId};
 use crate::error::Error;
 use crate::graph::NodeGraph;
 use crate::model::Project;
@@ -156,7 +156,15 @@ impl Project {
                     selected_take: shot.selected_take,
                 })
             }
-            Owner::Cue(_) => Err(owner.not_found()),
+            Owner::Cue(cue) => {
+                let cue = self.cue(cue).ok_or(owner.not_found())?;
+                Ok(Owned {
+                    graph: &cue.graph,
+                    set: None,
+                    takes: &cue.takes,
+                    selected_take: cue.selected_take,
+                })
+            }
         }
     }
 
@@ -171,7 +179,14 @@ impl Project {
                     selected_take: &mut shot.selected_take,
                 })
             }
-            Owner::Cue(_) => Err(owner.not_found()),
+            Owner::Cue(cue) => {
+                let cue = cue::find(&mut self.cues, cue)?;
+                Ok(OwnedMut {
+                    graph: &mut cue.graph,
+                    takes: &mut cue.takes,
+                    selected_take: &mut cue.selected_take,
+                })
+            }
         }
     }
 
@@ -182,7 +197,16 @@ impl Project {
 
     /// Everything that owns a Node Graph.
     pub(crate) fn owners(&self) -> impl Iterator<Item = Owner> {
-        self.storyboard.shots().map(|shot| Owner::Shot(shot.id))
+        let shots = self.storyboard.shots().map(|shot| Owner::Shot(shot.id));
+        shots.chain(self.cues.iter().map(|cue| Owner::Cue(cue.id)))
+    }
+
+    /// Every Take, with whose it is.
+    pub(crate) fn takes(&self) -> impl Iterator<Item = (Owner, &Take)> {
+        self.owners().flat_map(|owner| {
+            let takes = self.owned(owner).map_or(&[][..], |owned| owned.takes);
+            takes.iter().map(move |take| (owner, take))
+        })
     }
 }
 

@@ -107,7 +107,7 @@ pub use control::{
     ControlKind, ControlLimits, ControlMap, ControlWish, FittedControl, Share, Strength,
     StrengthRange,
 };
-pub use cue::CueId;
+pub use cue::{Cue, CueId};
 pub use date::Date;
 pub use drift::{CharacterDrift, Drift, DriftSource, DriftVerdict, Likeness, NotScorable};
 pub use engine::Engine;

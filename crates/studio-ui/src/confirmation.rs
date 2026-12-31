@@ -971,6 +971,7 @@ mod tests {
             Confirmation::for_stand_ins(SHOT, None, stand_ins)
         };
         let project = Project {
+            cues: Vec::new(),
             characters: Vec::new(),
             name: "A film".to_owned(),
             script: String::new(),

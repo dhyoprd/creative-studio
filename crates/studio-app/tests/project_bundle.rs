@@ -182,6 +182,7 @@ fn a_snapshot_returns_the_project_at_the_current_revision() {
         Snapshot {
             revision: Revision(1),
             project: Project {
+                cues: Vec::new(),
                 characters: Vec::new(),
                 name: "Pilot".into(),
                 script: "Draft one.".into(),

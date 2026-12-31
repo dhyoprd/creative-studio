@@ -15,7 +15,7 @@ use crate::asset::{Asset, AssetId};
 use crate::blobs::{BlobHash, BlobStore};
 use crate::character::{Character, CharacterId};
 use crate::compile::CacheKey;
-use crate::cue::CueId;
+use crate::cue::{Cue, CueId};
 use crate::error::Error;
 use crate::export::{ExportId, ExportRecord};
 use crate::fallback::Fallbacks;
@@ -245,6 +245,33 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE clip ADD COLUMN crossfade_den INTEGER NOT NULL DEFAULT 1;",
     // 22: the Clip that each is linked with, which none was.
     "ALTER TABLE clip ADD COLUMN linked INTEGER;",
+    // 23: Cues, each with its Node Graph and the Shots it is anchored to in
+    // their serde form, and their Takes. A Take is a Shot's or a Cue's.
+    "ALTER TABLE project ADD COLUMN next_cue INTEGER NOT NULL DEFAULT 1;
+     CREATE TABLE cue (
+        id INTEGER PRIMARY KEY,
+        position INTEGER NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        anchored_shots TEXT NOT NULL,
+        node_graph TEXT NOT NULL,
+        selected_take INTEGER
+     );
+     CREATE TABLE new_take (
+        id INTEGER PRIMARY KEY,
+        shot INTEGER REFERENCES shot (id),
+        cue INTEGER REFERENCES cue (id),
+        position INTEGER NOT NULL,
+        compiled_at INTEGER NOT NULL,
+        fallbacks TEXT NOT NULL,
+        characters TEXT NOT NULL,
+        UNIQUE (shot, position),
+        UNIQUE (cue, position),
+        CHECK ((shot IS NULL) <> (cue IS NULL))
+     );
+     INSERT INTO new_take (id, shot, position, compiled_at, fallbacks, characters)
+        SELECT id, shot, position, compiled_at, fallbacks, characters FROM take;
+     DROP TABLE take;
+     ALTER TABLE new_take RENAME TO take;",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -292,7 +319,6 @@ impl Bundle {
         std::fs::create_dir(path.join(BLOBS)).map_err(Error::storage)?;
         let mut conn = Connection::open(path.join(DATABASE)).map_err(Error::storage)?;
         lock(&conn, path)?;
-        enforce_foreign_keys(&conn)?;
         conn.pragma_update(None, "application_id", APPLICATION_ID)
             .map_err(Error::storage)?;
         migrate(&mut conn, MIGRATIONS, path)?;
@@ -337,7 +363,6 @@ impl Bundle {
         )
         .map_err(Error::storage)?;
         lock(&conn, path)?;
-        enforce_foreign_keys(&conn)?;
         let application_id: i32 = conn
             .pragma_query_value(None, "application_id", |row| row.get(0))
             .map_err(|error| opening(error, path))?;
@@ -386,12 +411,14 @@ impl Bundle {
             next_clip,
             routing_policy,
             next_character,
+            next_cue,
         ) = self
             .conn
             .query_row(
                 "SELECT name, script, edit_rate_num, edit_rate_den,
                         format_width, format_height, revision, next_scene, next_shot,
-                        next_asset, next_take, next_track, next_clip, routing_policy, next_character
+                        next_asset, next_take, next_track, next_clip, routing_policy, next_character,
+                        next_cue
                  FROM project WHERE id = 1",
                 [],
                 |row| {
@@ -411,6 +438,7 @@ impl Bundle {
                         unsigned(row, 12)?,
                         row.get::<_, String>(13)?,
                         unsigned(row, 14)?,
+                        unsigned(row, 15)?,
                     ))
                 },
             )
@@ -422,24 +450,26 @@ impl Bundle {
             })?;
         let invalid = |error: Error| self.damaged(format!("its project row is damaged: {error}"));
         let assets = self.load_assets()?;
-        let mut storyboard = self.load_storyboard()?;
-        self.load_takes(&mut storyboard, &assets)?;
-        let timeline = self.load_timeline(&storyboard, &assets)?;
-        let project = Project {
+        let storyboard = self.load_storyboard()?;
+        let mut project = Project {
             name,
             script,
             edit_rate: EditRate::new(rate_num, rate_den).map_err(invalid)?,
             primary_format: Format::new(width, height).map_err(invalid)?,
+            cues: self.load_cues(&storyboard)?,
             storyboard,
             characters: self.load_characters()?,
             assets,
-            timeline,
+            timeline: Timeline::default(),
             routing_policy: serde_json::from_str(&routing_policy)
                 .map_err(|error| self.damaged(format!("its Routing Policy is damaged: {error}")))?,
         };
+        self.load_takes(&mut project)?;
+        project.timeline = self.load_timeline(&project)?;
         let stored_ids = NextIds {
             scene: SceneId(next_scene),
             shot: ShotId(next_shot),
+            cue: CueId(next_cue),
             asset: AssetId(next_asset),
             take: TakeId(next_take),
             track: TrackId(next_track),
@@ -486,10 +516,7 @@ impl Bundle {
                     },
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
-                    match row.get::<_, Option<i64>>(4)? {
-                        None => None,
-                        Some(_) => Some(TakeId(unsigned(row, 4)?)),
-                    },
+                    optional_unsigned(row, 4)?.map(TakeId),
                     row.get::<_, String>(5)?,
                 ))
             })
@@ -526,6 +553,55 @@ impl Bundle {
             shots.push(shot);
         }
         Ok(storyboard)
+    }
+
+    /// Reads the Cues in their stored order, without their Takes. Each Shot one
+    /// is anchored to must be in `storyboard`.
+    fn load_cues(&self, storyboard: &Storyboard) -> Result<Vec<Cue>, Error> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, name, anchored_shots, node_graph, selected_take
+                 FROM cue ORDER BY position",
+            )
+            .map_err(Error::storage)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    CueId(unsigned(row, 0)?),
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    optional_unsigned(row, 4)?.map(TakeId),
+                ))
+            })
+            .map_err(Error::storage)?;
+        rows.map(|row| {
+            let (id, name, shots, graph, selected_take) =
+                row.map_err(|error| self.reading("damaged Cue rows", error))?;
+            let anchored_shots: Vec<ShotId> = serde_json::from_str(&shots).map_err(|error| {
+                self.damaged(format!(
+                    "the anchored Shots of Cue {id} are damaged: {error}"
+                ))
+            })?;
+            let missing = |shot: &&ShotId| storyboard.shot(**shot).is_none();
+            if let Some(shot) = anchored_shots.iter().find(missing) {
+                let what = format!("Cue {id} is anchored to a missing Shot {shot}");
+                return Err(self.damaged(what));
+            }
+            let graph = serde_json::from_str(&graph).map_err(|error| {
+                self.damaged(format!("the Node Graph of Cue {id} is damaged: {error}"))
+            })?;
+            Ok(Cue {
+                id,
+                name,
+                anchored_shots,
+                graph,
+                takes: Vec::new(),
+                selected_take,
+            })
+        })
+        .collect()
     }
 
     /// Reads the Characters in their stored order. One that names an Asset
@@ -603,10 +679,10 @@ impl Bundle {
         Ok(assets)
     }
 
-    /// Reads each Shot's Takes, in order, into `storyboard`. Every Take
-    /// must belong to a Shot and link only to `assets`, and every selected
-    /// Take must be one of its Shot's.
-    fn load_takes(&self, storyboard: &mut Storyboard, assets: &[Asset]) -> Result<(), Error> {
+    /// Reads the Takes of each Shot and Cue, in order, into `project`. Every
+    /// Take must belong to one that is there and link only to the project's
+    /// Assets, and every selected Take must be one of its owner's.
+    fn load_takes(&self, project: &mut Project) -> Result<(), Error> {
         let mut outputs: BTreeMap<TakeId, Vec<TakeOutput>> = BTreeMap::new();
         let mut statement = self
             .conn
@@ -628,7 +704,7 @@ impl Bundle {
             let key = BlobHash::from_hex(&key).ok_or_else(|| {
                 self.damaged(format!("Take {take} names an invalid cache key {key:?}"))
             })?;
-            if !assets.iter().any(|a| a.id == asset) {
+            if project.asset(asset).is_err() {
                 return Err(self.damaged(format!("Take {take} names a missing Asset {asset}")));
             }
             outputs.entry(take).or_default().push(TakeOutput {
@@ -640,34 +716,38 @@ impl Bundle {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT id, shot, compiled_at, fallbacks, characters
-                 FROM take ORDER BY shot, position",
+                "SELECT id, shot, compiled_at, fallbacks, characters, cue
+                 FROM take ORDER BY position",
             )
             .map_err(Error::storage)?;
         let rows = statement
             .query_map([], |row| {
                 Ok((
                     TakeId(unsigned(row, 0)?),
-                    ShotId(unsigned(row, 1)?),
+                    optional_unsigned(row, 1)?.map(|shot| Owner::Shot(ShotId(shot))),
                     Revision(unsigned(row, 2)?),
                     row.get::<_, String>(3)?,
                     row.get::<_, String>(4)?,
+                    optional_unsigned(row, 5)?.map(|cue| Owner::Cue(CueId(cue))),
                 ))
             })
             .map_err(Error::storage)?;
         for row in rows {
-            let (id, shot, compiled_at, fallbacks, characters) =
+            let (id, shot, compiled_at, fallbacks, characters, cue) =
                 row.map_err(|error| self.reading("damaged Take rows", error))?;
+            let owner = shot
+                .or(cue)
+                .ok_or_else(|| self.damaged(format!("Take {id} is of no Shot or Cue")))?;
             let fallbacks = serde_json::from_str(&fallbacks).map_err(|error| {
                 self.damaged(format!("the fallbacks of Take {id} are damaged: {error}"))
             })?;
             let characters = serde_json::from_str(&characters).map_err(|error| {
                 self.damaged(format!("the Characters of Take {id} are damaged: {error}"))
             })?;
-            let owner = storyboard
-                .shot_mut(shot)
-                .map_err(|_| self.damaged(format!("Take {id} is of a missing Shot {shot}")))?;
-            owner.takes.push(Take {
+            let owned = project
+                .owned_mut(owner)
+                .map_err(|_| self.damaged(format!("Take {id} is of {owner}, which is missing")))?;
+            owned.takes.push(Take {
                 id,
                 compiled_at,
                 outputs: outputs.remove(&id).unwrap_or_default(),
@@ -675,13 +755,13 @@ impl Bundle {
                 characters,
             });
         }
-        for shot in storyboard.shots() {
-            if let Some(take) = shot.selected_take
-                && !shot.takes.iter().any(|t| t.id == take)
+        for owner in project.owners() {
+            let owned = project.owned(owner)?;
+            if let Some(take) = owned.selected_take
+                && owned.take(take).is_none()
             {
                 return Err(self.damaged(format!(
-                    "Shot {} selects Take {take}, which is not one of its own",
-                    shot.id
+                    "{owner} selects Take {take}, which is not one of its own"
                 )));
             }
         }
@@ -691,7 +771,7 @@ impl Bundle {
     /// Reads the Tracks from the bottom up, then puts each Clip on its Track.
     /// Every Clip must be one the engine would have placed: its times sound,
     /// its source present, and clear of the other Clips on its Track.
-    fn load_timeline(&self, storyboard: &Storyboard, assets: &[Asset]) -> Result<Timeline, Error> {
+    fn load_timeline(&self, project: &Project) -> Result<Timeline, Error> {
         let mut timeline = Timeline::default();
         let mut tracks = self
             .conn
@@ -782,7 +862,7 @@ impl Bundle {
             };
             clip.sound.check().map_err(damaged)?;
             let kind = timeline.track(track).map_err(damaged)?.kind;
-            (clip.check_source(kind, storyboard, assets)).map_err(damaged)?;
+            (clip.check_source(kind, project)).map_err(damaged)?;
             timeline.insert_clip(track, clip).map_err(damaged)?;
         }
         (timeline.check_links()).map_err(|error| self.damaged(error.to_string()))?;
@@ -1160,7 +1240,7 @@ impl Bundle {
             "UPDATE project SET script = ?1, revision = ?2, next_scene = ?3, next_shot = ?4,
                                 next_asset = ?5, next_take = ?6, next_track = ?7,
                                 next_clip = ?8, routing_policy = ?9,
-                                next_character = ?10
+                                next_character = ?10, next_cue = ?11
              WHERE id = 1",
             params![
                 project.script,
@@ -1173,13 +1253,14 @@ impl Bundle {
                 stored(state.next_ids.clip.0)?,
                 written(&project.routing_policy)?,
                 stored(state.next_ids.character.0)?,
+                stored(state.next_ids.cue.0)?,
             ],
         )
         .map_err(Error::storage)?;
         // Rows go before the rows they reference.
         tx.execute_batch(
             "DELETE FROM clip; DELETE FROM track; DELETE FROM take_output; DELETE FROM take;
-             DELETE FROM shot; DELETE FROM scene; DELETE FROM asset;
+             DELETE FROM shot; DELETE FROM cue; DELETE FROM scene; DELETE FROM asset;
              DELETE FROM character;",
         )
         .map_err(Error::storage)?;
@@ -1248,6 +1329,27 @@ impl Bundle {
             insert_shots(None, &project.storyboard.unplaced)?;
         }
         {
+            let mut cue_row = tx
+                .prepare(
+                    "INSERT INTO cue (id, position, name, anchored_shots, node_graph,
+                                      selected_take)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )
+                .map_err(Error::storage)?;
+            for (position, cue) in project.cues.iter().enumerate() {
+                cue_row
+                    .execute(params![
+                        stored(cue.id.0)?,
+                        stored(position as u64)?,
+                        cue.name,
+                        json(&cue.anchored_shots)?,
+                        json(&cue.graph)?,
+                        cue.selected_take.map(|t| stored(t.0)).transpose()?,
+                    ])
+                    .map_err(Error::storage)?;
+            }
+        }
+        {
             let mut asset_row = tx
                 .prepare(
                     "INSERT INTO asset (id, name, blob, spec, user_media)
@@ -1272,8 +1374,9 @@ impl Bundle {
         {
             let mut take_row = tx
                 .prepare(
-                    "INSERT INTO take (id, shot, position, compiled_at, fallbacks, characters)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO take (id, shot, position, compiled_at, fallbacks, characters,
+                                       cue)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 )
                 .map_err(Error::storage)?;
             let mut output_row = tx
@@ -1282,16 +1385,18 @@ impl Bundle {
                      VALUES (?1, ?2, ?3, ?4, ?5)",
                 )
                 .map_err(Error::storage)?;
-            for shot in project.storyboard.shots() {
-                for (position, take) in shot.takes.iter().enumerate() {
+            for owner in project.owners() {
+                let [shot, cue] = owner_columns(owner)?;
+                for (position, take) in project.owned(owner)?.takes.iter().enumerate() {
                     take_row
                         .execute(params![
                             stored(take.id.0)?,
-                            stored(shot.id.0)?,
+                            shot,
                             stored(position as u64)?,
                             stored(take.compiled_at.0)?,
                             json(&take.fallbacks)?,
                             json(&take.characters)?,
+                            cue,
                         ])
                         .map_err(Error::storage)?;
                     for (position, output) in take.outputs.iter().enumerate() {
@@ -1389,7 +1494,7 @@ fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<
 /// The serde form of `value`, for a column.
 fn json(value: &impl Serialize) -> Result<String, Error> {
     serde_json::to_string(value).map_err(|error| Error::Internal {
-        message: format!("cannot serialise a Job: {error}"),
+        message: format!("cannot serialise what a column holds: {error}"),
     })
 }
 
@@ -1454,9 +1559,9 @@ fn validate_name(name: &str) -> Result<(), Error> {
     }
 }
 
-/// Makes SQLite enforce the schema's `REFERENCES`, which it doesn't by default.
-fn enforce_foreign_keys(conn: &Connection) -> Result<(), Error> {
-    conn.pragma_update(None, "foreign_keys", true)
+/// Whether SQLite is to enforce the schema's `REFERENCES`.
+fn enforce_foreign_keys(conn: &Connection, enforced: bool) -> Result<(), Error> {
+    conn.pragma_update(None, "foreign_keys", enforced)
         .map_err(Error::storage)
 }
 
@@ -1485,6 +1590,9 @@ fn opening(error: rusqlite::Error, path: &Path) -> Error {
 
 /// Applies every migration past the bundle's schema version, each in its own
 /// transaction, and refuses a bundle from a newer engine without touching it.
+/// `REFERENCES` are enforced from then on, but not before: a table that others
+/// refer to can only be made anew without that
+/// (<https://www.sqlite.org/lang_altertable.html#otheralter>).
 fn migrate(conn: &mut Connection, migrations: &[&str], path: &Path) -> Result<(), Error> {
     let version: u32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -1497,6 +1605,7 @@ fn migrate(conn: &mut Connection, migrations: &[&str], path: &Path) -> Result<()
             engine_version,
         });
     }
+    enforce_foreign_keys(conn, false)?;
     for (step, sql) in (version..).zip(&migrations[version as usize..]) {
         let tx = conn.transaction().map_err(Error::storage)?;
         tx.execute_batch(sql).map_err(Error::storage)?;
@@ -1504,7 +1613,7 @@ fn migrate(conn: &mut Connection, migrations: &[&str], path: &Path) -> Result<()
             .map_err(Error::storage)?;
         tx.commit().map_err(Error::storage)?;
     }
-    Ok(())
+    enforce_foreign_keys(conn, true)
 }
 
 #[cfg(test)]
@@ -1645,10 +1754,10 @@ mod tests {
         .unwrap();
     }
 
-    /// A bundle as M4's engine wrote it, before audio Tracks, with one Clip on
-    /// each of two Tracks.
+    /// A bundle as M4's engine wrote it, before audio Tracks and Cues, with two
+    /// Takes and one Clip on each of two Tracks.
     #[test]
-    fn a_version_18_bundle_opens_with_its_tracks_and_clips_as_they_were() {
+    fn a_version_18_bundle_opens_with_its_takes_and_clips_as_they_were() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Pilot.studio");
         std::fs::create_dir(&path).unwrap();
@@ -1663,24 +1772,46 @@ mod tests {
                VALUES (1, 'Pilot', '', 24, 1, 1080, 1920, 5, 2, 8, 4);
                INSERT INTO shot (id, scene, position, name, node_graph)
                VALUES (1, NULL, 0, 'Lighthouse', '{"next_node":1,"nodes":[],"connections":[]}');
+               INSERT INTO take (id, shot, position, compiled_at)
+               VALUES (4, 1, 1, 3), (9, 1, 0, 2);
+               UPDATE shot SET selected_take = 9;
                INSERT INTO track (id, position, kind) VALUES (3, 1, 'video'), (7, 0, 'video');
                INSERT INTO clip (id, track, shot, start_num, start_den, in_num, in_den,
-                                 out_num, out_den)
-               VALUES (1, 3, 1, 1, 3, 0, 1, 1001, 1000), (3, 7, 1, 0, 1, 1, 24, 2, 1);"#,
+                                 out_num, out_den, pinned_take)
+               VALUES (1, 3, 1, 1, 3, 0, 1, 1001, 1000, NULL),
+                      (3, 7, 1, 0, 1, 1, 24, 2, 1, 4);"#,
         )
         .unwrap();
         drop(conn);
 
-        let (bundle, state, _) = Bundle::open(&path).unwrap();
+        let (mut bundle, state, revision) = Bundle::open(&path).unwrap();
+        let cues = "INSERT INTO take (id, cue, position, compiled_at, fallbacks, characters)
+                    VALUES (10, 1, 0, 1, '[]', '[]')";
+        let nobodys = bundle.conn.execute(cues, []);
+        assert!(nobodys.is_err(), "there is no such Cue");
+        bundle.save(&state, revision).unwrap();
         drop(bundle);
 
+        assert_eq!(state.project.cues, []);
+        let shot = &state.project.storyboard.unplaced[0];
+        let takes: Vec<_> = shot
+            .takes
+            .iter()
+            .map(|t| (t.id.0, t.compiled_at.0))
+            .collect();
+        assert_eq!(takes, [(9, 2), (4, 3)]);
+        assert_eq!(shot.selected_take, Some(TakeId(9)));
         let r = |num, den| Rational::new(num, den).unwrap();
-        let track = |id, clip, start, in_point, out_point| Track {
+        let track = |id, clip, pinned_take, start, in_point, out_point| Track {
             id: TrackId(id),
             kind: TrackKind::Video,
             clips: vec![Clip {
                 id: ClipId(clip),
-                source: ClipSource::following(ShotId(1)),
+                source: ClipSource::Shot {
+                    shot: ShotId(1),
+                    pinned_take,
+                    output: None,
+                },
                 start,
                 in_point,
                 out_point,
@@ -1689,8 +1820,8 @@ mod tests {
             }],
         };
         let expected = [
-            track(7, 3, r(0, 1), r(1, 24), r(2, 1)),
-            track(3, 1, r(1, 3), r(0, 1), r(1001, 1000)),
+            track(7, 3, Some(TakeId(4)), r(0, 1), r(1, 24), r(2, 1)),
+            track(3, 1, None, r(1, 3), r(0, 1), r(1001, 1000)),
         ];
         assert_eq!(state.project.timeline.tracks, expected);
     }

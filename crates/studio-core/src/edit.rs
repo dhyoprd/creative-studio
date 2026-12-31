@@ -9,6 +9,7 @@ use crate::asset::{Asset, AssetId, Ingested};
 use crate::camera::CameraPath;
 use crate::camera_moves::CameraMove;
 use crate::character::{self, Character, CharacterId, CharacterReference};
+use crate::cue::{self, Cue, CueId};
 use crate::error::Error;
 use crate::fades;
 use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
@@ -59,6 +60,25 @@ pub(crate) enum Change {
     },
     DeleteShot {
         shot: ShotId,
+    },
+    CreateCue {
+        name: String,
+        index: Option<usize>,
+    },
+    RenameCue {
+        cue: CueId,
+        name: String,
+    },
+    ReorderCue {
+        cue: CueId,
+        index: usize,
+    },
+    DeleteCue {
+        cue: CueId,
+    },
+    SetAnchoredShots {
+        cue: CueId,
+        shots: Vec<ShotId>,
     },
     SetCamera {
         shot: ShotId,
@@ -212,6 +232,7 @@ pub(crate) enum Change {
 pub(crate) enum Report {
     Scene(SceneId),
     Shot(ShotId),
+    Cue(CueId),
     Character(CharacterId),
     Node(NodeId),
     Asset(AssetId),
@@ -250,6 +271,11 @@ impl Change {
             Change::RenameShot { .. } => Mutation::RenameShot,
             Change::MoveShot { .. } => Mutation::MoveShot,
             Change::DeleteShot { .. } => Mutation::DeleteShot,
+            Change::CreateCue { .. } => Mutation::CreateCue,
+            Change::RenameCue { .. } => Mutation::RenameCue,
+            Change::ReorderCue { .. } => Mutation::ReorderCue,
+            Change::DeleteCue { .. } => Mutation::DeleteCue,
+            Change::SetAnchoredShots { .. } => Mutation::SetAnchoredShots,
             Change::SetCamera { .. } => Mutation::SetCamera,
             Change::ApplyCameraMoves { .. } => Mutation::ApplyCameraMoves,
             Change::CreateCharacter { .. } => Mutation::CreateCharacter,
@@ -297,7 +323,15 @@ impl Change {
             }
             Change::RenameScene { scene, name } => (Edit::RenameScene { scene, name }, None),
             Change::ReorderScene { scene, index } => (Edit::ReorderScene { scene, index }, None),
-            Change::DeleteScene { scene } => (Edit::RemoveScene { scene }, None),
+            Change::DeleteScene { scene } => {
+                let scenes = &state.project.storyboard.scenes;
+                let found = scenes.iter().find(|found| found.id == scene);
+                let shots = found.map_or(&[][..], |scene| &scene.shots);
+                let shots = Vec::from_iter(shots.iter().map(|shot| shot.id));
+                let mut edits = without_anchors(&state.project, &shots);
+                edits.push(Edit::RemoveScene { scene });
+                (Edit::All(edits), None)
+            }
             Change::CreateShot { name, slot } => {
                 let id = state.next_ids.shot();
                 let shot = Shot::new(id, name);
@@ -305,7 +339,22 @@ impl Change {
             }
             Change::RenameShot { shot, name } => (Edit::RenameShot { shot, name }, None),
             Change::MoveShot { shot, to } => (Edit::MoveShot { shot, to }, None),
-            Change::DeleteShot { shot } => (Edit::RemoveShot { shot }, None),
+            Change::DeleteShot { shot } => {
+                let mut edits = without_anchors(&state.project, &[shot]);
+                edits.push(Edit::RemoveShot { shot });
+                (Edit::All(edits), None)
+            }
+            Change::CreateCue { name, index } => {
+                let id = state.next_ids.cue();
+                let cue = Cue::new(id, name);
+                (Edit::InsertCue { cue, index }, Some(Report::Cue(id)))
+            }
+            Change::RenameCue { cue, name } => (Edit::RenameCue { cue, name }, None),
+            Change::ReorderCue { cue, index } => (Edit::ReorderCue { cue, index }, None),
+            Change::DeleteCue { cue } => (Edit::RemoveCue { cue }, None),
+            Change::SetAnchoredShots { cue, shots } => {
+                (Edit::SetAnchoredShots { cue, shots }, None)
+            }
             Change::SetCamera { shot, camera } => (Edit::SetCamera { shot, camera }, None),
             Change::ApplyCameraMoves { shot, moves } => {
                 let set = &state.project.storyboard.shot_mut(shot)?.set;
@@ -819,6 +868,21 @@ impl Change {
     }
 }
 
+/// What takes `shots`, which are to go, out of every Cue anchored to them.
+fn without_anchors(project: &Project, shots: &[ShotId]) -> Vec<Edit> {
+    let anchored = |cue: &&Cue| cue.anchored_shots.iter().any(|shot| shots.contains(shot));
+    let cues = project.cues.iter().filter(anchored);
+    let edits = cues.map(|cue| {
+        let mut left = cue.anchored_shots.clone();
+        left.retain(|shot| !shots.contains(shot));
+        Edit::SetAnchoredShots {
+            cue: cue.id,
+            shots: left,
+        }
+    });
+    edits.collect()
+}
+
 /// A copy of a Clip on the Timeline and the Track it is on.
 fn placed(state: &State, clip: ClipId) -> Result<(TrackId, Clip), Error> {
     let (track, found) = state
@@ -911,6 +975,25 @@ pub(crate) enum Edit {
     MoveShot {
         shot: ShotId,
         to: Slot,
+    },
+    InsertCue {
+        cue: Cue,
+        index: Option<usize>,
+    },
+    RemoveCue {
+        cue: CueId,
+    },
+    RenameCue {
+        cue: CueId,
+        name: String,
+    },
+    ReorderCue {
+        cue: CueId,
+        index: usize,
+    },
+    SetAnchoredShots {
+        cue: CueId,
+        shots: Vec<ShotId>,
     },
     SetCamera {
         shot: ShotId,
@@ -1103,6 +1186,30 @@ impl Edit {
                 shot,
                 to: storyboard.move_shot(shot, to)?,
             },
+            Edit::InsertCue { cue, index } => {
+                let id = cue.id;
+                cue::insert(&mut project.cues, cue, index)?;
+                Edit::RemoveCue { cue: id }
+            }
+            Edit::RemoveCue { cue } => {
+                let (cue, index) = cue::remove(&mut project.cues, cue)?;
+                Edit::InsertCue {
+                    cue,
+                    index: Some(index),
+                }
+            }
+            Edit::RenameCue { cue, name } => Edit::RenameCue {
+                cue,
+                name: cue::rename(&mut project.cues, cue, name)?,
+            },
+            Edit::ReorderCue { cue, index } => Edit::ReorderCue {
+                cue,
+                index: cue::reorder(&mut project.cues, cue, index)?,
+            },
+            Edit::SetAnchoredShots { cue, shots } => Edit::SetAnchoredShots {
+                cue,
+                shots: cue::anchor(&mut project.cues, cue, shots, storyboard)?,
+            },
             Edit::SetCamera { shot, camera } => Edit::SetCamera {
                 shot,
                 camera: storyboard.set_camera(shot, camera)?,
@@ -1248,8 +1355,8 @@ impl Edit {
             Edit::InsertClip { track, clip } => {
                 let id = clip.id;
                 let kind = timeline.track(track)?.kind;
-                clip.check_source(kind, storyboard, &project.assets)?;
-                timeline.insert_clip(track, clip)?;
+                clip.check_source(kind, project)?;
+                project.timeline.insert_clip(track, clip)?;
                 Edit::RemoveClip { clip: id }
             }
             Edit::RemoveClip { clip } => {
@@ -1258,8 +1365,8 @@ impl Edit {
             }
             Edit::ReplaceClip { track, clip } => {
                 let kind = timeline.track(track)?.kind;
-                clip.check_source(kind, storyboard, &project.assets)?;
-                let (track, clip) = timeline.replace_clip(track, clip)?;
+                clip.check_source(kind, project)?;
+                let (track, clip) = project.timeline.replace_clip(track, clip)?;
                 Edit::ReplaceClip { track, clip }
             }
             Edit::SetTrackSound { track, sound } => {

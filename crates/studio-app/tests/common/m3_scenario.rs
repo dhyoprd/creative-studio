@@ -839,6 +839,7 @@ pub fn reopen<'a>(studio: &'a mut dyn Studio, bundle: &Path, project: ProjectId)
         studio,
         project,
         shot: ShotId(0),
+        owner: ShotId(0).into(),
     }
 }
 

@@ -264,8 +264,8 @@ impl Storyboard {
     }
 }
 
-/// A Scene or Shot needs a name that isn't blank.
-fn check_name(kind: &str, name: &str) -> Result<(), Error> {
+/// A Scene, Shot or Cue needs a name that isn't blank.
+pub(crate) fn check_name(kind: &str, name: &str) -> Result<(), Error> {
     if name.trim().is_empty() {
         return Err(Error::InvalidArgument {
             reason: format!("a {kind} needs a name that isn't blank"),
@@ -275,7 +275,7 @@ fn check_name(kind: &str, name: &str) -> Result<(), Error> {
 }
 
 /// The position to insert at among `len` items: `index`, or the end.
-fn insertion(index: Option<usize>, len: usize, kind: &str) -> Result<usize, Error> {
+pub(crate) fn insertion(index: Option<usize>, len: usize, kind: &str) -> Result<usize, Error> {
     match index {
         None => Ok(len),
         Some(index) if index <= len => Ok(index),
@@ -284,7 +284,7 @@ fn insertion(index: Option<usize>, len: usize, kind: &str) -> Result<usize, Erro
 }
 
 /// The error for a position past `last`.
-fn out_of_range(kind: &str, index: usize, last: usize) -> Error {
+pub(crate) fn out_of_range(kind: &str, index: usize, last: usize) -> Error {
     Error::InvalidArgument {
         reason: format!("{kind} position {index} is out of range: the last position is {last}"),
     }
