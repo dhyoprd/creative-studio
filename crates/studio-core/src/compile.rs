@@ -12,7 +12,7 @@ use crate::asset::{Asset, AssetId};
 use crate::blobs::BlobHash;
 use crate::camera::{CameraPath, Set};
 use crate::camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish};
-use crate::character::{Character, CharacterId};
+use crate::character::{Character, CharacterId, Crop};
 use crate::character_lock::{self, DagCharacter, DagReference};
 use crate::date::Date;
 use crate::error::Error;
@@ -257,7 +257,7 @@ impl DagNode {
             /// A Character counts by its name and the images that are sent,
             /// which is all an Endpoint learns of it.
             #[serde(skip_serializing_if = "Vec::is_empty")]
-            characters: Vec<(&'a str, Vec<&'a BlobHash>)>,
+            characters: Vec<(&'a str, Vec<(&'a BlobHash, Option<&'a Crop>)>)>,
         }
         let is_unused = |name: &String, value: &ParamValue| {
             node_type.is_some_and(|node_type| {
@@ -302,8 +302,9 @@ impl DagNode {
                 .characters
                 .iter()
                 .map(|character| {
-                    let blobs = character.sent.iter().map(|sent| &sent.media.blob);
-                    (character.name.as_str(), blobs.collect())
+                    let sent = character.sent.iter();
+                    let images = sent.map(|sent| (&sent.media.blob, sent.crop.as_ref()));
+                    (character.name.as_str(), images.collect())
                 })
                 .collect(),
         };
@@ -3178,7 +3179,15 @@ mod tests {
         let renamed = keys(|project| project.characters[0].name = "Anna".to_owned());
         let turned = keys(|project| project.characters[0].references.swap(0, 1));
         let fewer = keys(|project| project.characters[0].references.truncate(1));
-        for [other, same] in [renamed, turned, fewer] {
+        let cropped = keys(|project| {
+            project.characters[0].references[1].crop = Some(crate::character::Crop {
+                x: 0,
+                y: 0,
+                width: 8,
+                height: 8,
+            });
+        });
+        for [other, same] in [renamed, turned, fewer, cropped] {
             assert_ne!(other, shown);
             assert_eq!(same, nobody);
         }

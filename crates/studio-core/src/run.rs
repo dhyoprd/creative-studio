@@ -21,7 +21,10 @@ use crate::acceptance::{Clearance, Refusal};
 use crate::api::{Event, NodeOutcome, RunOutcome};
 use crate::blobs::BlobStore;
 use crate::cache::{NodeCache, Tier};
+use crate::character::Crop;
+use crate::character_lock::{self, TakeCharacter};
 use crate::compile::{CacheKey, DagNode, ExecutionDag, RunPlan};
+use crate::crop;
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::exec::{ExecCtx, ExecError, MediaRef, Supervisor, Value, Values};
@@ -39,9 +42,9 @@ use crate::ledger::{JobRecord, Unfinished};
 use crate::live_jobs::LiveJob;
 use crate::map_frames::{FrameIo, map_frames};
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
-use crate::model::ProjectId;
+use crate::model::{ProjectId, Revision};
 use crate::models::WeightNews;
-use crate::node_types::{NodeRegistry, NodeTypeDescriptor, PortDecl, PortType};
+use crate::node_types::{CostClass, NodeRegistry, NodeTypeDescriptor, PortDecl, PortType};
 use crate::pool::WorkerPool;
 use crate::preview::PreviewSink;
 use crate::pricing::Estimate;
@@ -94,6 +97,18 @@ pub(crate) struct TakeMedia {
     pub(crate) media: MediaRef,
     /// Whether it derives from the user's media.
     pub(crate) user_media: bool,
+}
+
+/// What a Run of a Shot made, for the Take that keeps it.
+#[derive(Debug, Clone)]
+pub(crate) struct NewTake {
+    /// The project revision the Run compiled.
+    pub(crate) compiled_at: Revision,
+    pub(crate) media: Vec<TakeMedia>,
+    /// The fallbacks behind the media.
+    pub(crate) fallbacks: Vec<TakeFallback>,
+    /// The Characters behind the media.
+    pub(crate) characters: Vec<TakeCharacter>,
 }
 
 /// The engine's Run machinery: its worker pools and Job layer.
@@ -486,6 +501,30 @@ impl NodeEnv {
             self.may_submit(node, paid)
         };
         self.jobs.run(order, &self.home, may_submit, supervisor)
+    }
+
+    /// Cuts `crop` out of `still`, or finds it as it was cut before: it is
+    /// remembered as any Cheap output is.
+    pub(crate) fn cut_out(&self, still: &MediaRef, crop: Crop) -> Result<MediaRef, ExecError> {
+        const CUT: &str = "image";
+        let key = crop::key(&still.blob, crop);
+        let cache = self.home.project.as_ref().map(|project| &project.cache);
+        if let Some(cache) = cache {
+            let cut = cache.get(&key, CostClass::Cheap).ok().flatten();
+            let cut = cut.and_then(|(_, outputs)| outputs.values.get(CUT)?.as_media().cloned());
+            if let Some(cut) = cut {
+                return Ok(cut);
+            }
+        }
+        let cut = crop::cut_out(&self.home.blobs, &*self.reader, &*self.writer, still, crop)?;
+        if let Some(cache) = cache {
+            let outputs = NodeOutputs {
+                values: Values::from([(CUT.to_owned(), Value::Media(cut.clone()))]),
+                fallbacks: Fallbacks::new(),
+            };
+            cache.put(key, CostClass::Cheap, &outputs);
+        }
+        Ok(cut)
     }
 
     /// Maps the Frames of `input` into a new video, stopping once the
@@ -1081,11 +1120,13 @@ impl Coordinator {
             let node = node.id;
             Some(TakeFallback { node, fallback })
         });
-        let (shot, compiled_at) = (self.dag.shot, self.dag.revision);
-        match self
-            .writer
-            .keep_take(shot, compiled_at, media, behind.collect())
-        {
+        let made = NewTake {
+            compiled_at: self.dag.revision,
+            media,
+            characters: character_lock::behind(&self.dag, &fallbacks),
+            fallbacks: behind.collect(),
+        };
+        match self.writer.keep_take(self.dag.shot, made) {
             Ok(take) => (RunOutcome::Succeeded, Some(take)),
             Err(error) => (
                 RunOutcome::Failed {

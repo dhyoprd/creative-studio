@@ -11,12 +11,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::blobs::BlobHash;
 use crate::camera::{CameraPath, Set};
+use crate::character_lock::DagReference;
 use crate::compile::DagNode;
 use crate::faces::{FaceEmbedding, Faces};
 use crate::fallback::{Attempt, Fallback};
 use crate::graph::ParamValue;
 use crate::job_layer::JobOrder;
-use crate::jobs::{FailureKind, JobId, JobPhase, JobRequest};
+use crate::jobs::{CharacterImages, FailureKind, JobId, JobPhase, JobRequest};
 use crate::media::{Frame, FrameRequest, MediaKind, MediaSpec};
 use crate::node_types::{PortDecl, PortType};
 use crate::poses::PoseTrack;
@@ -214,6 +215,23 @@ impl ExecCtx<'_> {
     /// The Set of the Node's Shot, as of compile, if its type reads it.
     pub fn set(&self) -> Option<&Set> {
         self.node.set.as_ref()
+    }
+
+    /// The Characters compile resolved for the Node, in order, with the images
+    /// its Endpoint is sent. A reference with a crop is cut from its original
+    /// at full quality, and one without is as it is.
+    pub fn characters(&self) -> Result<Vec<CharacterImages>, ExecError> {
+        let image = |sent: &DagReference| match sent.crop {
+            Some(crop) => self.env.cut_out(&sent.media, crop),
+            None => Ok(sent.media.clone()),
+        };
+        let shown = self.node.characters.iter().map(|character| {
+            Ok(CharacterImages {
+                name: character.name.clone(),
+                images: character.sent.iter().map(image).collect::<Result<_, _>>()?,
+            })
+        });
+        shown.collect()
     }
 
     /// Whether the executor should stop because nobody wants its result any

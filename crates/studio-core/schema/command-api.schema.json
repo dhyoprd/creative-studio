@@ -10917,6 +10917,13 @@
     "Take": {
       "description": "One generated result of a Shot: the Assets one Run produced, and how.",
       "properties": {
+        "characters": {
+          "description": "The Characters its media was made with, over every Node behind it, in\nthe Execution DAG's order. A Take from before Characters has none.",
+          "items": {
+            "$ref": "#/$defs/TakeCharacter"
+          },
+          "type": "array"
+        },
         "compiled_at": {
           "$ref": "#/$defs/Revision",
           "description": "The project revision whose Node Graph the Run compiled."
@@ -10943,6 +10950,35 @@
         "id",
         "compiled_at",
         "outputs"
+      ],
+      "type": "object"
+    },
+    "TakeCharacter": {
+      "description": "A Character that a Take was made with: what one of the Nodes behind its\nmedia showed of it. One that several Nodes showed has a record for each.",
+      "properties": {
+        "character": {
+          "$ref": "#/$defs/CharacterId"
+        },
+        "name": {
+          "description": "Its name then, which the Endpoint was told.",
+          "type": "string"
+        },
+        "node": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "sent": {
+          "description": "The references whose images the Endpoint that made it was sent, in\norder, with their crops as they were then.",
+          "items": {
+            "$ref": "#/$defs/CharacterReference"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "node",
+        "character",
+        "name",
+        "sent"
       ],
       "type": "object"
     },

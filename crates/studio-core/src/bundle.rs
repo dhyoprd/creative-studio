@@ -210,6 +210,8 @@ const MIGRATIONS: &[&str] = &[
         name TEXT NOT NULL,
         images TEXT NOT NULL
     );",
+    // 15: the Characters behind each Take, in their serde form.
+    "ALTER TABLE take ADD COLUMN characters TEXT NOT NULL DEFAULT '[]';",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -597,7 +599,10 @@ impl Bundle {
         }
         let mut statement = self
             .conn
-            .prepare("SELECT id, shot, compiled_at, fallbacks FROM take ORDER BY shot, position")
+            .prepare(
+                "SELECT id, shot, compiled_at, fallbacks, characters
+                 FROM take ORDER BY shot, position",
+            )
             .map_err(Error::storage)?;
         let rows = statement
             .query_map([], |row| {
@@ -606,14 +611,18 @@ impl Bundle {
                     ShotId(unsigned(row, 1)?),
                     Revision(unsigned(row, 2)?),
                     row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
                 ))
             })
             .map_err(Error::storage)?;
         for row in rows {
-            let (id, shot, compiled_at, fallbacks) =
+            let (id, shot, compiled_at, fallbacks, characters) =
                 row.map_err(|error| self.reading("damaged Take rows", error))?;
             let fallbacks = serde_json::from_str(&fallbacks).map_err(|error| {
                 self.damaged(format!("the fallbacks of Take {id} are damaged: {error}"))
+            })?;
+            let characters = serde_json::from_str(&characters).map_err(|error| {
+                self.damaged(format!("the Characters of Take {id} are damaged: {error}"))
             })?;
             let owner = storyboard
                 .shot_mut(shot)
@@ -623,6 +632,7 @@ impl Bundle {
                 compiled_at,
                 outputs: outputs.remove(&id).unwrap_or_default(),
                 fallbacks,
+                characters,
             });
         }
         for shot in storyboard.shots() {
@@ -1163,8 +1173,8 @@ impl Bundle {
         {
             let mut take_row = tx
                 .prepare(
-                    "INSERT INTO take (id, shot, position, compiled_at, fallbacks)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    "INSERT INTO take (id, shot, position, compiled_at, fallbacks, characters)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 )
                 .map_err(Error::storage)?;
             let mut output_row = tx
@@ -1182,6 +1192,7 @@ impl Bundle {
                             stored(position as u64)?,
                             stored(take.compiled_at.0)?,
                             json(&take.fallbacks)?,
+                            json(&take.characters)?,
                         ])
                         .map_err(Error::storage)?;
                     for (position, output) in take.outputs.iter().enumerate() {
@@ -1845,6 +1856,7 @@ mod tests {
     #[test]
     fn a_bundle_from_before_characters_opens_with_none_and_can_then_keep_some() {
         use crate::character::CharacterReference;
+        use crate::character_lock::TakeCharacter;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Pilot.studio");
@@ -1853,10 +1865,23 @@ mod tests {
         let adds_them = |step: &&str| step.contains("CREATE TABLE character");
         let before = MIGRATIONS.iter().position(adds_them).unwrap();
         migrate(&mut conn, &MIGRATIONS[..before], &path).unwrap();
+        let old_take = "INSERT INTO take (id, shot, position, compiled_at) VALUES (1, 1, 0, 2)";
+        conn.execute(old_take, []).unwrap();
         drop(conn);
 
         let (mut bundle, mut state, revision) = Bundle::open(&path).unwrap();
         let given = state.project.characters.clone();
+        let take = &mut state.project.storyboard.unplaced[0].takes[0];
+        let given_take = take.characters.clone();
+        take.characters.push(TakeCharacter {
+            node: NodeId(3),
+            character: CharacterId(2),
+            name: "Ana".to_owned(),
+            sent: vec![CharacterReference {
+                asset: AssetId(9),
+                crop: None,
+            }],
+        });
         let deleted = state.next_ids.character();
         // One whose reference isn't there is kept: compile says what is wrong.
         state.project.characters = ["Ana", "Bo"]
@@ -1875,6 +1900,7 @@ mod tests {
         let (_, reopened, _) = Bundle::open(&path).unwrap();
 
         assert_eq!(given, []);
+        assert_eq!(given_take, []);
         assert_eq!(reopened.project, state.project);
         assert_eq!(deleted, CharacterId(1));
         assert_eq!(reopened.next_ids.character, CharacterId(4));

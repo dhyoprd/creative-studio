@@ -2,16 +2,19 @@
 //! what an Endpoint takes of them, and which images it is then sent. The lock
 //! is those images alone.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::asset::AssetId;
-use crate::character::{CharacterId, Crop};
-use crate::compile::CompileWarning;
+use crate::character::{CharacterId, CharacterReference, Crop};
+use crate::compile::{CompileWarning, ExecutionDag};
 use crate::exec::MediaRef;
+use crate::fallback::Fallbacks;
 use crate::fitting::LimitUnmet;
+use crate::graph::NodeId;
 
 /// What an Endpoint takes of Characters. The default is nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -154,6 +157,15 @@ pub struct DagReference {
     pub media: MediaRef,
 }
 
+impl DagReference {
+    fn reference(&self) -> CharacterReference {
+        CharacterReference {
+            asset: self.asset,
+            crop: self.crop,
+        }
+    }
+}
+
 impl DagCharacter {
     pub(crate) fn wish(&self) -> CharacterWish {
         // One that compiles has some.
@@ -172,6 +184,50 @@ impl DagCharacter {
         let sent = usize::try_from(sent).unwrap_or(usize::MAX);
         self.left_out = self.sent.split_off(sent.min(self.sent.len()));
     }
+}
+
+/// A Character that a Take was made with: what one of the Nodes behind its
+/// media showed of it. One that several Nodes showed has a record for each.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TakeCharacter {
+    pub node: NodeId,
+    pub character: CharacterId,
+    /// Its name then, which the Endpoint was told.
+    pub name: String,
+    /// The references whose images the Endpoint that made it was sent, in
+    /// order, with their crops as they were then.
+    pub sent: Vec<CharacterReference>,
+}
+
+/// The Characters behind the media of the Output Nodes of `dag`, in its
+/// order. What a Node was made by, now or when its result was cached, is in
+/// the `fallbacks` behind that media: it may have been sent fewer images than
+/// `dag` says.
+pub(crate) fn behind(dag: &ExecutionDag, fallbacks: &Fallbacks) -> Vec<TakeCharacter> {
+    // Every Node comes after those that feed it.
+    let mut feeding = BTreeSet::new();
+    for node in dag.nodes.iter().rev() {
+        if node.output || feeding.contains(&node.id) {
+            feeding.extend(node.inputs.iter().map(|input| input.from.node));
+            feeding.insert(node.id);
+        }
+    }
+    let nodes = dag.nodes.iter().filter(|node| feeding.contains(&node.id));
+    let shown = nodes.flat_map(|node| {
+        let fallback = fallbacks.get(&node.key);
+        let fewer = fallback.and_then(|fallback| fallback.references.as_ref());
+        node.characters.iter().enumerate().map(move |(i, shown)| {
+            let sent = fewer.and_then(|fewer| fewer.get(i));
+            let sent = sent.map_or(shown.sent.len(), |&sent| sent as usize);
+            TakeCharacter {
+                node: node.id,
+                character: shown.character,
+                name: shown.name.clone(),
+                sent: (shown.sent.iter().take(sent).map(DagReference::reference)).collect(),
+            }
+        })
+    });
+    shown.collect()
 }
 
 /// Has each of `characters` send as many of its references as `sent` says.

@@ -10,13 +10,12 @@ use crate::camera::CameraPath;
 use crate::camera_moves::CameraMove;
 use crate::character::{self, Character, CharacterId, CharacterReference};
 use crate::error::Error;
-use crate::fallback::TakeFallback;
 use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
-use crate::model::{Project, Revision, State};
+use crate::model::{Project, State};
 use crate::node_types::NodeTypeId;
 use crate::providers::{EndpointId, ModelId};
 use crate::routing::RoutingPolicy;
-use crate::run::TakeMedia;
+use crate::run::{NewTake, TakeMedia};
 use crate::seed::{SeededClip, Seeding};
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Slot};
 use crate::take::{Take, TakeId, TakeOutput};
@@ -174,9 +173,7 @@ pub(crate) enum Change {
     /// blobs, and makes it the selected Take.
     AddTake {
         shot: ShotId,
-        compiled_at: Revision,
-        media: Vec<TakeMedia>,
-        fallbacks: Vec<TakeFallback>,
+        made: NewTake,
     },
 }
 
@@ -537,12 +534,13 @@ impl Change {
                 },
                 None,
             ),
-            Change::AddTake {
-                shot,
-                compiled_at,
-                media,
-                fallbacks,
-            } => {
+            Change::AddTake { shot, made } => {
+                let NewTake {
+                    compiled_at,
+                    media,
+                    fallbacks,
+                    characters,
+                } = made;
                 let id = state.next_ids.take();
                 let mut assets = Vec::new();
                 let mut outputs = Vec::new();
@@ -568,6 +566,7 @@ impl Change {
                     compiled_at,
                     outputs,
                     fallbacks,
+                    characters,
                 };
                 let edit = Edit::InsertTake {
                     shot,
