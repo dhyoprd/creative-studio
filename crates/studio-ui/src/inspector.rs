@@ -15,7 +15,7 @@ use studio_core::{
     Asset, AssetId, CAMERA_FIT_PARAM, CameraFit, Capability, CharacterId, ControlKind,
     DURATION_PARAM, DriftSource, EditRate, EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM,
     Format, Millionths, ModelId, Node, NodeGraph, NodeId, NodeTypeDescriptor, ParamKind,
-    ParamRange, ParamValue, Project, ProjectId, RESOLUTION_PARAM, Rational, Resolution,
+    ParamRange, ParamValue, Place, Project, ProjectId, RESOLUTION_PARAM, Rational, Resolution,
     ResolutionChoice, Share, Shot, ShotId, Strength, TakeId,
 };
 
@@ -30,6 +30,7 @@ use crate::{Panel, set_viewport, timeline};
 mod camera;
 mod cast;
 mod clip;
+mod inputs;
 mod routing;
 
 pub(crate) use routing::Choices;
@@ -249,7 +250,11 @@ impl InspectorPanel {
             self.output(ui, node, out);
             return;
         };
+        let of_inputs = |name: &String| declared.inputs.iter().any(|p| p.params.contains(name));
         for (name, default) in &declared.params {
+            if of_inputs(name) {
+                continue;
+            }
             let control = ControlKind::of_strength_param(name);
             if control.is_some_and(|kind| !is_fed(&shot.graph, node.id, kind.input())) {
                 continue;
@@ -285,6 +290,7 @@ impl InspectorPanel {
                 aside(ui, "0 s: the Model decides how long it is");
             }
         }
+        self.inputs(ui, project, &shot.graph, (node, declared), shown, out);
         if declared.reads_set {
             let (path, rate) = (&shot.set.camera, project.edit_rate);
             match camera::numbers(ui, &mut self.drafts, path, shown.playhead, rate) {
@@ -376,6 +382,14 @@ impl InspectorPanel {
                 let id = ui.make_persistent_id(("param", node.id, name));
                 if let Some(typed) = self.drafts.text_box(ui, id, &label, text, Entry::Prose) {
                     change = Some(Some(ParamValue::Text(typed)));
+                }
+            }
+            ParamValue::Place(place) => {
+                let salt = (node.id, name);
+                match self.place(ui, salt, &label, *place, range) {
+                    Some(Ok(place)) => change = Some(Some(ParamValue::Place(place))),
+                    Some(Err(why)) => out.refused = Some(format!("{name}: {why}")),
+                    None => {}
                 }
             }
             scalar => {
@@ -517,6 +531,13 @@ pub(crate) fn format_param(value: &ParamValue) -> String {
         }
         ParamValue::Strength(strength) => strength.to_string(),
         ParamValue::Number(number) => number.value().to_string(),
+        ParamValue::Place(place) => {
+            let seconds = format_param(&ParamValue::Rational(place.seconds()));
+            match place {
+                Place::At(_) => seconds,
+                Place::After(_) => format!("after {seconds}"),
+            }
+        }
     }
 }
 
@@ -585,6 +606,16 @@ pub(crate) fn parse_param(kind: ParamKind, written: &str) -> Result<ParamValue, 
             .and_then(Millionths::new)
             .map(ParamValue::Number)
             .ok_or_else(|| format!("“{text}” is not a number: write it like 0.4.")),
+        ParamKind::Place => {
+            let after = text.strip_prefix("after").map(str::trim);
+            let place = rational(after.unwrap_or(text)).map(|seconds| match after {
+                Some(_) => Place::After(seconds),
+                None => Place::At(seconds),
+            });
+            place
+                .map(ParamValue::Place)
+                .ok_or_else(|| format!("“{text}” is not a place: write it like 2.5, or after 0.5."))
+        }
     }
 }
 
@@ -750,6 +781,8 @@ mod tests {
             ParamValue::Resolution(ResolutionChoice::Named(Resolution::new(720).unwrap())),
             ParamValue::EditRate(EditRate::new(24000, 1001).unwrap()),
             ParamValue::EditRate(EditRate::new(24, 1).unwrap()),
+            ParamValue::Place(Place::At(Rational::new(5, 2).unwrap())),
+            ParamValue::Place(Place::After(Rational::new(-1, 2).unwrap())),
         ];
         for value in values {
             let written = format_param(&value);

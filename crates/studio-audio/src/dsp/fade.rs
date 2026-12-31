@@ -7,7 +7,7 @@ use studio_core::{
     SoundLengths, Values,
 };
 
-use super::{HOUR, Input, change_level, length, one_to_one, same_length};
+use super::{AUDIO, HOUR, Input, change_level, length, one_to_one, same_length};
 
 /// Fades the sound on its `audio` input in from silence over `fade_in` seconds,
 /// and out to silence over its last `fade_out`. Both rise and fall evenly, and
@@ -33,7 +33,7 @@ pub(super) struct Fade;
 
 impl Executor for Fade {
     fn execute(&self, ctx: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError> {
-        let input = Input::of(inputs)?;
+        let input = Input::of(inputs, AUDIO)?;
         let curve = Curve {
             rises: length(&ctx.node.params, FADE_IN),
             falls: length(&ctx.node.params, FADE_OUT),

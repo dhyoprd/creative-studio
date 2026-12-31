@@ -4,6 +4,7 @@
 
 mod fade;
 mod gain;
+mod mix;
 mod trim;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +12,7 @@ use std::sync::Arc;
 
 pub use fade::FADE;
 pub use gain::GAIN;
+pub use mix::MIX;
 use studio_core::{
     CostClass, ExecCtx, ExecError, Executor, MediaError, MediaRef, NodeTypeDescriptor, NodeTypeId,
     NodeVersion, ParamRange, ParamValue, PortDecl, PortType, Rational, SoundFormat, SoundLayout,
@@ -18,7 +20,7 @@ use studio_core::{
 };
 pub use trim::TRIM_PAD_OFFSET;
 
-/// The one input and the one output of a Node that changes a sound.
+/// The one output of them all, and the one input of those that change a sound.
 const AUDIO: &str = "audio";
 /// The rate they all write, in samples a second.
 const RATE: u32 = SoundFormat::PROJECT.sample_rate;
@@ -30,6 +32,7 @@ pub(crate) fn node_types() -> Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> {
         (gain::descriptor(), Arc::new(gain::Gain)),
         (fade::descriptor(), Arc::new(fade::Fade)),
         (trim::descriptor(), Arc::new(trim::Trim)),
+        (mix::descriptor(), Arc::new(mix::Mix)),
     ]
 }
 
@@ -43,11 +46,26 @@ fn one_to_one<const N: usize>(
         let name = name.to_owned();
         ((name.clone(), default), (name, range))
     });
-    let (params, ranges): (BTreeMap<_, _>, BTreeMap<_, _>) = names.unzip();
+    let (params, ranges) = names.unzip();
+    node_type(
+        id,
+        vec![PortDecl::new(AUDIO, PortType::Audio)],
+        params,
+        ranges,
+    )
+}
+
+/// A DSP Node type that makes one sound of what is on its `inputs`.
+fn node_type(
+    id: &str,
+    inputs: Vec<PortDecl>,
+    params: BTreeMap<String, ParamValue>,
+    ranges: BTreeMap<String, ParamRange>,
+) -> NodeTypeDescriptor {
     NodeTypeDescriptor {
         id: NodeTypeId::new(id),
         version: NodeVersion::Native(1),
-        inputs: vec![PortDecl::new(AUDIO, PortType::Audio)],
+        inputs,
         outputs: vec![PortDecl::new(AUDIO, PortType::Audio)],
         params,
         added_params: BTreeSet::new(),
@@ -59,8 +77,8 @@ fn one_to_one<const N: usize>(
     }
 }
 
-/// The sound on the one input, what it is read and written as, and how many
-/// samples each channel of it has then.
+/// The sound on an input, what it is read and written as if it is the only
+/// one, and how many samples each channel of it has then.
 struct Input<'a> {
     media: &'a MediaRef,
     format: SoundFormat,
@@ -68,8 +86,8 @@ struct Input<'a> {
 }
 
 impl<'a> Input<'a> {
-    fn of(inputs: &'a Values) -> Result<Input<'a>, ExecError> {
-        let media = inputs.get(AUDIO).and_then(Value::as_media);
+    fn of(inputs: &'a Values, port: &str) -> Result<Input<'a>, ExecError> {
+        let media = inputs.get(port).and_then(Value::as_media);
         let media = media.ok_or_else(|| ExecError::failed("there is no sound to work on"))?;
         let sound = (media.spec.sound()).ok_or_else(|| ExecError::silent(&media.spec))?;
         Ok(Input {
@@ -119,9 +137,14 @@ fn unreadable(error: MediaError) -> ExecError {
 
 /// How many samples there are in `seconds`, to the nearest one.
 fn samples(seconds: Rational) -> u64 {
+    u64::try_from(samples_from(seconds)).unwrap_or(0)
+}
+
+/// How many samples it is to `seconds` from now, less than 0 if that is past.
+fn samples_from(seconds: Rational) -> i64 {
     let den = i128::from(seconds.den());
     let samples = i128::from(seconds.num()) * i128::from(RATE);
-    u64::try_from((samples + den / 2).div_euclid(den)).unwrap_or(0)
+    i64::try_from((samples + den / 2).div_euclid(den)).unwrap_or(0)
 }
 
 /// How long `samples` play, in seconds.

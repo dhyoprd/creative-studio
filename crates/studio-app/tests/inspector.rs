@@ -10,8 +10,8 @@ use egui::{Key, Pos2};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::Command;
 use studio_core::{
-    AssetId, EndpointId, Millionths, Node, NodeId, NodePin, ParamValue, ProjectId, Rational, Share,
-    ShotId, Storyboard, Strength,
+    AssetId, EndpointId, Millionths, Node, NodeId, NodePin, ParamValue, Place, ProjectId, Rational,
+    Share, ShotId, Storyboard, Strength,
 };
 
 /// Opens a project in the workspace after `setup` has built it through the
@@ -308,6 +308,52 @@ fn a_connected_control_maps_strength_is_edited_and_shown_as_it_is_sent() {
     );
     select_node(&mut ui, "Text to image #2");
     ui.wait_until("the strength asked for", |ui| ui.has("Sent as 0.5 now"));
+}
+
+/// Each input that is connected has its three settings together, and says which
+/// one it follows.
+#[test]
+fn a_mix_shows_the_settings_of_each_connected_input_together() {
+    let mut ui = UiHarness::open();
+    let mut mix = NodeId(0);
+    open_project(&mut ui, |root, project| {
+        let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+        mix = root.add_node(project, shot, "mix", []);
+        let source = root.add_node(project, shot, "asset_source", []);
+        for input in ["audio_1", "audio_3"] {
+            root.connect(project, shot, (source, "media"), (mix, input));
+        }
+    });
+    select_the_shot(&mut ui);
+    select_node(&mut ui, "Mix #1");
+    for setting in ["gain", "place", "silenced"] {
+        let shown = |input| {
+            let label = format!("{input}_{setting}");
+            ui.harness.query_all_by_label(&label).count() > 0
+        };
+        assert!(shown("audio_3"));
+        assert!(!shown("audio_2"), "nothing is on it");
+    }
+    assert!(!ui.mentions("Follows"), "both are placed from the start");
+
+    // A place counts from the start or from the end of the input before.
+    ui.click("Param audio_3_place counts");
+    ui.click("Place after the input before");
+    assert!(ui.has("Follows audio_1"), "nothing is on audio_2");
+    select_node(&mut ui, "Mix #1");
+    set_param(&mut ui, "Param audio_3_place", "-0.5");
+    let overlaps = ParamValue::Place(Place::After(Rational::new(-1, 2).unwrap()));
+    assert_eq!(node(&ui, mix).params.get("audio_3_place"), Some(&overlaps));
+
+    // Nothing is before the start.
+    select_node(&mut ui, "Mix #1");
+    set_param(&mut ui, "Param audio_1_place", "-0.5");
+    assert!(ui.mentions("nothing can be before the start"));
+    select_node(&mut ui, "Mix #1");
+    ui.click("Param audio_3_place counts");
+    ui.click("Place from the start");
+    let start = ParamValue::Place(Place::START);
+    assert_eq!(node(&ui, mix).params.get("audio_3_place"), Some(&start));
 }
 
 #[test]

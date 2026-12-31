@@ -141,6 +141,17 @@ impl<'a> Film<'a> {
         });
     }
 
+    /// Sets a param, or without a `value` returns it to its default.
+    pub fn set_param(&mut self, node: NodeId, name: &str, value: Option<ParamValue>) {
+        self.send(Command::SetParam {
+            project: self.project,
+            owner: self.shot.into(),
+            node,
+            name: name.to_owned(),
+            value,
+        });
+    }
+
     pub fn pin(&mut self, node: NodeId, endpoint: &str) {
         self.send(Command::PinEndpoint {
             project: self.project,

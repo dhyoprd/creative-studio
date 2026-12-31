@@ -11,7 +11,7 @@ use studio_core::{
     Values,
 };
 
-pub use dsp::{FADE, GAIN, TRIM_PAD_OFFSET};
+pub use dsp::{FADE, GAIN, MIX, TRIM_PAD_OFFSET};
 
 /// A generic Job Node for `Capability::TextToSoundEffect`: a sound effect
 /// from its `prompt` input, on its `audio` output. It is at least `duration`

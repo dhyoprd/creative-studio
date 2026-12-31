@@ -127,6 +127,11 @@ pub struct PortDecl {
     /// exist. No output is optional.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// The params that say what to do with what this input is given, in the
+    /// order to show them. While nothing is connected to it they stand for
+    /// nothing, and are no part of the cache key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<String>,
 }
 
 impl PortDecl {
@@ -136,6 +141,7 @@ impl PortDecl {
             name: name.to_owned(),
             ty,
             optional: false,
+            params: Vec::new(),
         }
     }
 
@@ -144,6 +150,14 @@ impl PortDecl {
         PortDecl {
             optional: true,
             ..PortDecl::new(name, ty)
+        }
+    }
+
+    /// This input, with `params` that say what to do with what it is given.
+    pub fn with_params<const N: usize>(self, params: [&str; N]) -> PortDecl {
+        PortDecl {
+            params: params.map(str::to_owned).into(),
+            ..self
         }
     }
 }
@@ -215,12 +229,14 @@ impl ParamRange {
     /// Whether `value` is in it, as whatever isn't a number is.
     pub fn holds(&self, value: &ParamValue) -> bool {
         // Exactly: in millionths of the value's denominator.
+        let exactly = |seconds: Rational| {
+            let one = i128::from(Millionths::ONE.millionths());
+            (i128::from(seconds.num()) * one, i128::from(seconds.den()))
+        };
         let (millionths, den) = match value {
             ParamValue::Number(number) => (i128::from(number.millionths()), 1),
-            ParamValue::Rational(rational) => {
-                let one = i128::from(Millionths::ONE.millionths());
-                (i128::from(rational.num()) * one, i128::from(rational.den()))
-            }
+            ParamValue::Rational(rational) => exactly(*rational),
+            ParamValue::Place(place) => exactly(place.seconds()),
             _ => return true,
         };
         let bound = |end: Millionths| i128::from(end.millionths()) * den;
@@ -256,7 +272,7 @@ pub struct NodeTypeDescriptor {
     /// the second.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ordered_params: Vec<[String; 2]>,
-    /// What each of the number and seconds `params` that has a range is
+    /// What each of the number, seconds and place `params` that has a range is
     /// measured in, and how far it goes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ranges: BTreeMap<String, ParamRange>,

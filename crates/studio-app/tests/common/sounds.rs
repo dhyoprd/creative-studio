@@ -1,9 +1,18 @@
 //! Sounds that tests write, and what the engine makes of them, read back.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use studio_core::{MediaReader, MediaWriter, SoundFormat, SoundLayout};
+use studio_core::api::{Command, Reply, RunOutcome};
+use studio_core::{
+    AudioSpec, CompileError, DagNode, Error, MediaReader, MediaSpec, MediaWriter, Millionths,
+    NodeId, ParamValue, Rational, SoundFormat, SoundLayout,
+};
 use studio_media::{Decoding, Reader, Writer};
+
+use super::film::Film;
+use super::headless::Headless;
+use super::studio::{InProcess, Studio};
+use super::{TestRoot, blob};
 
 pub const RATE: u32 = SoundFormat::PROJECT.sample_rate;
 
@@ -34,5 +43,106 @@ pub fn read(file: &Path, layout: SoundLayout) -> Vec<f32> {
             return samples;
         }
         samples.extend_from_slice(&block[..count * layout.channels()]);
+    }
+}
+
+/// How far a sample may be from what it should be.
+pub const TOLERANCE: f32 = 1e-6;
+
+pub fn in_process(check: fn(&mut dyn Studio, &Path)) {
+    let root = TestRoot::new();
+    check(&mut InProcess::new(&root.engine), root.bundles());
+}
+
+pub fn over_json_rpc(check: fn(&mut dyn Studio, &Path)) {
+    let engine = Headless::start_with(tempfile::tempdir().unwrap(), &[]);
+    check(&mut engine.client(), &engine.bundles());
+}
+
+pub fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../studio-media/tests/fixtures")
+        .join(name)
+}
+
+pub fn number(value: f64) -> ParamValue {
+    ParamValue::Number(Millionths::new(value).unwrap())
+}
+
+pub fn millis(value: i64) -> ParamValue {
+    ParamValue::Rational(Rational::new(value, 1000).unwrap())
+}
+
+/// A film whose Shot has an Asset source of `file`.
+pub fn film_of<'a>(studio: &'a mut dyn Studio, bundles: &Path, file: &Path) -> (Film<'a>, NodeId) {
+    let mut film = Film::new(studio, bundles, 24, (128, 96));
+    let source = source(&mut film, file);
+    (film, source)
+}
+
+/// Adds an Asset source of `file`.
+pub fn source(film: &mut Film<'_>, file: &Path) -> NodeId {
+    let asset = ParamValue::Asset(film.import(file));
+    film.add("asset_source", [("asset", asset)])
+}
+
+/// Adds a `node_type` that is fed by the output `port` of `from`.
+pub fn fed<const N: usize>(
+    film: &mut Film<'_>,
+    node_type: &str,
+    from: (NodeId, &str),
+    params: [(&str, ParamValue); N],
+) -> NodeId {
+    let node = film.add(node_type, params);
+    film.connect(from, (node, "audio"));
+    node
+}
+
+/// Runs the Shot for the sound that `node` makes, as its only Output Node.
+pub fn heard(
+    film: &mut Film<'_>,
+    bundles: &Path,
+    node: NodeId,
+    layout: SoundLayout,
+) -> (AudioSpec, Vec<f32>) {
+    film.set_output(node);
+    assert_eq!(film.run(), RunOutcome::Succeeded);
+    let (spec, newest) = film.assets().pop().unwrap();
+    let MediaSpec::Audio(spec) = spec else {
+        panic!("expected audio, got {spec:?}");
+    };
+    let file = blob(&bundles.join("Lighthouse.studio"), &newest.to_hex());
+    (spec, read(&file, layout))
+}
+
+pub fn refusals(film: &mut Film<'_>) -> Vec<CompileError> {
+    let (project, owner) = (film.project, film.shot.into());
+    let Error::GraphInvalid { errors, .. } = film.refusal(Command::Compile { project, owner })
+    else {
+        panic!("expected GraphInvalid");
+    };
+    errors
+}
+
+/// How long compile says that the sound of `node` is.
+pub fn known_length(film: &mut Film<'_>, node: NodeId) -> Option<Rational> {
+    compiled(film, node).sound_length
+}
+
+/// What compile makes of `node`.
+pub fn compiled(film: &mut Film<'_>, node: NodeId) -> DagNode {
+    let (project, owner) = (film.project, film.shot.into());
+    let Reply::Compiled { dag, .. } = film.send(Command::Compile { project, owner }) else {
+        panic!("expected Compiled");
+    };
+    let mut nodes = dag.nodes.into_iter();
+    nodes.find(|of| of.id == node).unwrap()
+}
+
+pub fn assert_close(heard: &[f32], expected: &[f32]) {
+    assert_eq!(heard.len(), expected.len());
+    let apart = |(heard, expected): (&f32, &f32)| (heard - expected).abs() > TOLERANCE;
+    if let Some(at) = heard.iter().zip(expected).position(apart) {
+        panic!("{} and not {} at {at}", heard[at], expected[at]);
     }
 }

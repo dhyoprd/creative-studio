@@ -7,7 +7,7 @@ use studio_core::{
     SoundLengths, Values,
 };
 
-use super::{HOUR, Input, input_samples, length, one_to_one, seconds, unreadable};
+use super::{AUDIO, HOUR, Input, input_samples, length, one_to_one, seconds, unreadable};
 
 /// Keeps the sound on its `audio` input from `in_point` to `out_point`, starts
 /// that `offset` seconds later, and fills up with silence to `length`.
@@ -49,7 +49,7 @@ pub(super) struct Trim;
 
 impl Executor for Trim {
     fn execute(&self, ctx: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError> {
-        let input = Input::of(inputs)?;
+        let input = Input::of(inputs, AUDIO)?;
         let plan = Plan::of(&ctx.node.params);
         let kept = plan.keeps(input.samples).map_err(ExecError::failed)?;
         let total = plan.total(kept);

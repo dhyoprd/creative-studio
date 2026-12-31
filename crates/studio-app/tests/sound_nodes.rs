@@ -3,109 +3,19 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use common::TestRoot;
 use common::film::Film;
-use common::headless::Headless;
-use common::sounds::{self, RATE};
-use common::studio::{InProcess, Studio};
-use common::{TestRoot, blob};
-use studio_core::api::{Command, Reply, RunOutcome};
-use studio_core::{
-    AudioSpec, CompileError, Error, MediaSpec, Millionths, NodeId, ParamRange, ParamUnit,
-    ParamValue, Rational, SoundLayout,
+use common::sounds::{
+    self, RATE, assert_close, fed, film_of, fixture, heard, in_process, known_length, millis,
+    number, over_json_rpc, refusals,
 };
-
-/// How far a sample may be from what it should be.
-const TOLERANCE: f32 = 1e-6;
-
-fn in_process(check: fn(&mut dyn Studio, &Path)) {
-    let root = TestRoot::new();
-    check(&mut InProcess::new(&root.engine), root.bundles());
-}
-
-fn over_json_rpc(check: fn(&mut dyn Studio, &Path)) {
-    let engine = Headless::start_with(tempfile::tempdir().unwrap(), &[]);
-    check(&mut engine.client(), &engine.bundles());
-}
-
-fn fixture(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../studio-media/tests/fixtures")
-        .join(name)
-}
-
-fn number(value: f64) -> ParamValue {
-    ParamValue::Number(Millionths::new(value).unwrap())
-}
-
-fn millis(value: i64) -> ParamValue {
-    ParamValue::Rational(Rational::new(value, 1000).unwrap())
-}
-
-/// A film whose Shot has an Asset source of `file`.
-fn film_of<'a>(studio: &'a mut dyn Studio, bundles: &Path, file: &Path) -> (Film<'a>, NodeId) {
-    let mut film = Film::new(studio, bundles, 24, (128, 96));
-    let asset = ParamValue::Asset(film.import(file));
-    let source = film.add("asset_source", [("asset", asset)]);
-    (film, source)
-}
-
-/// Adds a `node_type` that is fed by the output `port` of `from`.
-fn fed<const N: usize>(
-    film: &mut Film<'_>,
-    node_type: &str,
-    from: (NodeId, &str),
-    params: [(&str, ParamValue); N],
-) -> NodeId {
-    let node = film.add(node_type, params);
-    film.connect(from, (node, "audio"));
-    node
-}
-
-/// Runs the Shot for the sound that `node` makes, as its only Output Node.
-fn heard(
-    film: &mut Film<'_>,
-    bundles: &Path,
-    node: NodeId,
-    layout: SoundLayout,
-) -> (AudioSpec, Vec<f32>) {
-    film.set_output(node);
-    assert_eq!(film.run(), RunOutcome::Succeeded);
-    let (spec, newest) = film.assets().pop().unwrap();
-    let MediaSpec::Audio(spec) = spec else {
-        panic!("expected audio, got {spec:?}");
-    };
-    let file = blob(&bundles.join("Lighthouse.studio"), &newest.to_hex());
-    (spec, sounds::read(&file, layout))
-}
-
-fn refusals(film: &mut Film<'_>) -> Vec<CompileError> {
-    let (project, owner) = (film.project, film.shot.into());
-    let Error::GraphInvalid { errors, .. } = film.refusal(Command::Compile { project, owner })
-    else {
-        panic!("expected GraphInvalid");
-    };
-    errors
-}
-
-/// How long compile says that the sound of `node` is.
-fn known_length(film: &mut Film<'_>, node: NodeId) -> Option<Rational> {
-    let (project, owner) = (film.project, film.shot.into());
-    let Reply::Compiled { dag, .. } = film.send(Command::Compile { project, owner }) else {
-        panic!("expected Compiled");
-    };
-    let mut nodes = dag.nodes.into_iter();
-    nodes.find(|of| of.id == node).unwrap().sound_length
-}
-
-fn assert_close(heard: &[f32], expected: &[f32]) {
-    assert_eq!(heard.len(), expected.len());
-    let apart = |(heard, expected): (&f32, &f32)| (heard - expected).abs() > TOLERANCE;
-    if let Some(at) = heard.iter().zip(expected).position(apart) {
-        panic!("{} and not {} at {at}", heard[at], expected[at]);
-    }
-}
+use common::studio::{InProcess, Studio};
+use studio_core::api::{Command, RunOutcome};
+use studio_core::{
+    AudioSpec, CompileError, ParamRange, ParamUnit, ParamValue, Rational, SoundLayout,
+};
 
 /// Ten times as loud it is far over full scale, and a tenth of that is what it
 /// was: nothing was cut off in between.

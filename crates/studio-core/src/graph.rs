@@ -17,6 +17,7 @@ use crate::error::Error;
 use crate::fitting::ResolutionChoice;
 use crate::model::{EditRate, Format};
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId, PortType};
+use crate::place::Place;
 use crate::providers::{EndpointId, ModelId};
 use crate::time::Rational;
 
@@ -204,6 +205,8 @@ pub enum ParamValue {
     Strength(Strength),
     /// A number in whatever unit its param is in.
     Number(Millionths),
+    /// When what an input is given starts.
+    Place(Place),
 }
 
 /// The type of a [`ParamValue`].
@@ -222,6 +225,7 @@ pub enum ParamKind {
     Characters,
     Strength,
     Number,
+    Place,
 }
 
 impl ParamValue {
@@ -240,6 +244,7 @@ impl ParamValue {
             ParamValue::Characters(_) => ParamKind::Characters,
             ParamValue::Strength(_) => ParamKind::Strength,
             ParamValue::Number(_) => ParamKind::Number,
+            ParamValue::Place(_) => ParamKind::Place,
         }
     }
 }
@@ -259,6 +264,7 @@ impl fmt::Display for ParamKind {
             ParamKind::Characters => "characters",
             ParamKind::Strength => "strength",
             ParamKind::Number => "number",
+            ParamKind::Place => "place",
         })
     }
 }
