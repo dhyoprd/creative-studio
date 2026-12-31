@@ -14,7 +14,8 @@
 
 # Nothing implicit: no programs, docs, network, devices, filters or
 # auto-detected system libraries. Only the components listed below are built.
-# libswresample stays: the Opus decoder needs it.
+# libswresample stays: the Opus decoder needs it, and it converts between
+# sample rates and channel layouts.
 --disable-programs
 --disable-doc
 --disable-network
@@ -26,18 +27,21 @@
 # External libraries. zlib backs the PNG and TIFF decoders.
 --enable-zlib
 --enable-libdav1d
+--enable-libopus
 --enable-libsvtav1
 --enable-libvpx
 
 --enable-protocol=file
 
 # Import: demuxers, parsers and decoders for common image, video and audio files.
---enable-demuxer=matroska,mov,avi,mpegts,image2,image_png_pipe,image_jpeg_pipe,image_webp_pipe,image_tiff_pipe,image_bmp_pipe,gif,wav,mp3,flac,ogg,aac
---enable-parser=h264,hevc,vp8,vp9,av1,mpeg4video,mpegvideo,mjpeg,dnxhd,prores,png,webp,gif,bmp,aac,mpegaudio,opus,vorbis,flac
+--enable-demuxer=matroska,mov,avi,mpegts,image2,image_png_pipe,image_jpeg_pipe,image_webp_pipe,image_tiff_pipe,image_bmp_pipe,gif,wav,aiff,mp3,flac,ogg,aac
+--enable-parser=h264,hevc,vp8,vp9,av1,mpeg4video,mpegvideo,mjpeg,dnxhd,prores,png,webp,gif,bmp,aac,ac3,mpegaudio,opus,vorbis,flac
 --enable-decoder=h264,hevc,vp8,vp9,libvpx_vp9,libdav1d,prores,mpeg2video,mpeg4,mjpeg,dnxhd,ffv1,png,webp,tiff,bmp,gif,rawvideo
---enable-decoder=aac,mp3float,opus,vorbis,flac,alac,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_s16be,pcm_s24be
+--enable-decoder=aac,ac3,eac3,mp3float,opus,vorbis,flac,alac
+--enable-decoder=pcm_u8,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_f64le,pcm_s16be,pcm_s24be,pcm_s32be,pcm_f32be,pcm_alaw,pcm_mulaw
 
 # Export and intermediates: FFV1, AV1 (SVT-AV1) and VP9 (libvpx) in Matroska/WebM.
 # Proxy MJPEG: native mjpeg encoder for background playback proxies.
---enable-encoder=ffv1,libsvtav1,libvpx_vp9,mjpeg
---enable-muxer=matroska,webm
+# Sound: Opus (libopus) in Exports, and PCM in WAV between Nodes and for Providers.
+--enable-encoder=ffv1,libsvtav1,libvpx_vp9,mjpeg,libopus,pcm_s16le,pcm_f32le
+--enable-muxer=matroska,webm,wav

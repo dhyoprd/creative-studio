@@ -9,7 +9,7 @@
 #
 # CI runs this same script on macOS, Linux and Windows. On Windows it runs in
 # an MSYS2 UCRT64 shell. It needs a C compiler, make, pkg-config, nasm, meson,
-# ninja, cmake, curl, patch and perl. dav1d, libvpx and SVT-AV1 are built from pinned
+# ninja, cmake, curl, patch and perl. dav1d, libvpx, SVT-AV1 and Opus are built from pinned
 # sources as static libraries and linked into the FFmpeg shared libraries, so
 # the install prefix holds everything studio-media needs at run time.
 set -euo pipefail
@@ -175,6 +175,19 @@ build_svtav1() {
     cmake --install "$work/build/svtav1"
 }
 
+build_opus() {
+    log "Opus $OPUS_VERSION"
+    fetch opus "$OPUS_URL" "$OPUS_SHA256"
+    rm -rf "$work/build/opus"
+    cmake -S "$src/opus" -B "$work/build/opus" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$deps" -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DOPUS_BUILD_SHARED_LIBRARY=OFF -DOPUS_BUILD_PROGRAMS=OFF -DOPUS_BUILD_TESTING=OFF
+    cmake --build "$work/build/opus" --parallel "$jobs"
+    cmake --install "$work/build/opus"
+}
+
 build_ffmpeg() {
     log "FFmpeg $FFMPEG_VERSION"
     fetch ffmpeg "$FFMPEG_URL" "$FFMPEG_SHA256"
@@ -205,6 +218,7 @@ build_ffmpeg() {
 build_dav1d
 build_libvpx
 build_svtav1
+build_opus
 build_ffmpeg
 
 if [ "$os" = windows ]; then
@@ -215,11 +229,12 @@ fi
 
 # Licence texts that must travel with the binaries, and how they were built.
 lic=$prefix/share/licenses
-mkdir -p "$lic"/{ffmpeg,dav1d,libvpx,svt-av1}
+mkdir -p "$lic"/{ffmpeg,dav1d,libvpx,svt-av1,opus}
 cp "$src/ffmpeg/COPYING.LGPLv2.1" "$src/ffmpeg/LICENSE.md" "$lic/ffmpeg/"
 cp "$src/dav1d/COPYING" "$lic/dav1d/"
 cp "$src/libvpx/LICENSE" "$src/libvpx/PATENTS" "$lic/libvpx/"
 cp "$src/svtav1/LICENSE.md" "$src/svtav1/PATENTS.md" "$lic/svt-av1/"
+cp "$src/opus/COPYING" "$lic/opus/"
 
 info=$prefix/share/ffmpeg-build.txt
 {
@@ -227,6 +242,7 @@ info=$prefix/share/ffmpeg-build.txt
     echo "dav1d $DAV1D_VERSION ($DAV1D_URL, sha256 $DAV1D_SHA256)"
     echo "libvpx $LIBVPX_VERSION ($LIBVPX_URL, sha256 $LIBVPX_SHA256)"
     echo "SVT-AV1 $SVTAV1_VERSION ($SVTAV1_URL, sha256 $SVTAV1_SHA256)"
+    echo "Opus $OPUS_VERSION ($OPUS_URL, sha256 $OPUS_SHA256)"
     echo "Built on $os $arch"
     echo
     echo "configure $(grep -m1 '^FFMPEG_CONFIGURATION=' "$work/build/ffmpeg/ffbuild/config.mak" | cut -d= -f2-)"
