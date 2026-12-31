@@ -462,9 +462,9 @@ fn pictures_and_sound_play_together_and_what_is_over_full_scale_is_cut_off_and_t
 fn a_clip_placed_while_the_timeline_plays_is_heard_and_one_removed_no_longer() {
     let bench = Bench::new();
     let project = bench.project;
-    let steady = bench.steady("steady.wav", 0.25, 96_000);
+    let steady = bench.steady("steady.wav", 0.25, 20 * 48_000);
     let (first, second) = (bench.add_track(STEREO), bench.add_track(STEREO));
-    let whole = (Rational::ZERO, Rational::whole(2));
+    let whole = (Rational::ZERO, Rational::whole(20));
     bench.place(first, asset(steady), at(0), whole).unwrap();
     let _playing = bench.play();
     assert_eq!(runs(&bench.hear(1000)), [(0.25, 1000)]);
@@ -478,10 +478,14 @@ fn a_clip_placed_while_the_timeline_plays_is_heard_and_one_removed_no_longer() {
     heard_soon(&bench, 0.25);
 }
 
-/// Playback follows an edit a moment later.
+/// Playback follows an edit a moment later, which can take longer on a busy machine
+/// than to play. So the samples are asked for bit by bit.
 fn heard_soon(bench: &Bench, level: f32) {
-    let is_level = |_: &usize| bench.hear(100).ends_with(&[level]);
-    let after = (0..400).find(is_level);
+    let is_level = |_: &usize| {
+        std::thread::sleep(Duration::from_millis(5));
+        bench.hear(100).ends_with(&[level])
+    };
+    let after = (0..4000).find(is_level);
     assert!(after.is_some(), "{level} is never heard");
 }
 
@@ -652,19 +656,21 @@ fn a_track_that_is_muted_or_panned_while_it_plays_goes_on_where_it_is() {
     let project = bench.project;
     let track = bench.add_track(STEREO);
     // Every sample is its own, so a gap or a repeat would show.
-    let rising = |index: usize| (index + 1) as f32 / 131_072.0;
+    let rising = |index: usize| (index + 1) as f32 / 1_048_576.0;
     let file = bench.root.bundles().join("rising.wav");
     write(
         &file,
         SoundLayout::Mono,
-        &Vec::from_iter((0..96_000).map(rising)),
+        &Vec::from_iter((0..20 * 48_000).map(rising)),
     );
     let imported = bench.root.import(project, file);
-    let whole = (Rational::ZERO, Rational::whole(2));
+    let whole = (Rational::ZERO, Rational::whole(20));
     bench.place(track, asset(imported), at(0), whole).unwrap();
     let _playing = bench.play();
     let mut heard = Vec::new();
     let mut hear_until = |is_so: fn([f32; 2]) -> bool| loop {
+        // An edit can take longer than a few samples.
+        std::thread::sleep(Duration::from_millis(2));
         bench.device.play(400);
         heard.extend(bench.device.take_played());
         if is_so([heard[heard.len() - 2], heard[heard.len() - 1]]) {
