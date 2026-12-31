@@ -56,6 +56,10 @@ test-provider = ["studio-ml/test-provider"]
 name = "record_exchanges"
 test = true
 
+[[example]]
+name = "m4_live_checks"
+test = true
+
 [dev-dependencies]
 egui.workspace = true
 egui_kittest.workspace = true
