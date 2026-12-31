@@ -4,7 +4,7 @@
 use studio_core::{
     Aspect, Capability, ConvertedFrom, DeviceNeed, DeviceTier, EndpointDescriptor, EndpointId,
     Licence, Limits, MediaKind, ModelId, OriginalFile, OutputRights, PoseTrack, Resolution,
-    UsageTerms, WeightFile, WeightFormat, WeightHash, WeightManifest,
+    SamePerson, Similarity, UsageTerms, WeightFile, WeightFormat, WeightHash, WeightManifest,
 };
 
 use super::depth_anything::Shape;
@@ -642,7 +642,15 @@ fn face_embedding(manifest: WeightManifest) -> Build {
     let typical = 0.1;
     let crops = vec![MediaKind::Image];
     let capability = Capability::FaceEmbedding;
-    on_any_cpu(manifest, Network::SFace, capability, crops, typical)
+    let mut build = on_any_cpu(manifest, Network::SFace, capability, crops, typical);
+    build.endpoint.same_person = Some(SamePerson {
+        // What its publisher calls the same identity, on the LFW photos:
+        // <https://github.com/opencv/opencv_zoo/blob/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_recognition_sface/sface.py>.
+        likely: Similarity::from_millionths(363_000).expect("in range"),
+        // Ours, some way above that, to be checked on real Takes.
+        sure: Similarity::from_millionths(500_000).expect("in range"),
+    });
+    build
 }
 
 /// The Endpoint of a DWPose build, for images and videos.

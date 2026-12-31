@@ -67,6 +67,8 @@ pub enum PortType {
     /// Where faces are. No Node type has a port of it: it is what a Job of an
     /// analysis gives.
     Faces,
+    /// Whose a face is. No Node type has a port of it either.
+    FaceEmbedding,
 }
 
 impl PortType {
@@ -74,7 +76,11 @@ impl PortType {
     pub fn is_media(self) -> bool {
         !matches!(
             self,
-            PortType::Text | PortType::PoseTrack | PortType::Camera | PortType::Faces
+            PortType::Text
+                | PortType::PoseTrack
+                | PortType::Camera
+                | PortType::Faces
+                | PortType::FaceEmbedding
         )
     }
 
@@ -98,6 +104,7 @@ impl fmt::Display for PortType {
             PortType::PoseTrack => "pose track",
             PortType::Camera => "camera",
             PortType::Faces => "faces",
+            PortType::FaceEmbedding => "face embedding",
         })
     }
 }

@@ -20,9 +20,9 @@ use studio_core::{
     Crop, Error, JobState, Reach, ReferenceNote, RejectionReason, RoutingPolicy, RunAcceptance,
     RunNeed,
 };
-use studio_ml::local::YUNET;
+use studio_ml::local::{SFACE, YUNET};
 use studio_ml::loopback::Loopback;
-use studio_ml::test_provider::{FACE_DETECTION_ENDPOINT, MadeUpFace};
+use studio_ml::test_provider::{FACE_DETECTION_ENDPOINT, FACE_EMBEDDING_ENDPOINT, MadeUpFace};
 use studio_ml::weights::{catalog, fixtures};
 
 const RATE: u32 = 24;
@@ -101,10 +101,12 @@ fn a_reference_is_noted_by_the_faces_it_shows(studio: &mut dyn Studio, bundles: 
     assert!(said.is_sorted(), "{said:?}");
     assert_eq!(said.last(), Some(&1.0));
     let jobs = film.jobs_of(analysis);
-    assert_eq!(jobs.len(), 3, "one for each picture");
+    let ran_on = |id: &str| jobs.iter().filter(|job| job.ran_on.0 == id).count();
+    assert_eq!(ran_on(FACE_DETECTION_ENDPOINT), 3, "one for each picture");
+    assert_eq!(ran_on(FACE_EMBEDDING_ENDPOINT), 3, "one for each face");
+    assert_eq!(jobs.len(), 6);
     for job in jobs {
         assert_eq!((job.shot, job.node), (None, None));
-        assert_eq!(job.ran_on.0, FACE_DETECTION_ENDPOINT);
         assert_eq!(job.state, JobState::Succeeded);
         let of = job.analysis.unwrap().subject;
         assert_eq!(of, AnalysisSubject::References { character: mara });
@@ -144,7 +146,8 @@ fn asking_again_runs_nothing(studio: &mut dyn Studio, bundles: &Path) {
     ];
     let mara = film.cast("Mara", &files);
     let first = film.references_of(mara);
-    assert_eq!(film.jobs().len(), 2);
+    let jobs = film.jobs().len();
+    assert_eq!(jobs, 5, "two pictures of three faces");
 
     let again = film.references_of(mara);
     let twin = film.cast("Mara's twin", &files[1..]);
@@ -152,7 +155,7 @@ fn asking_again_runs_nothing(studio: &mut dyn Studio, bundles: &Path) {
 
     assert_eq!(again, first);
     assert_eq!(twins[0].note, first[1].note);
-    assert_eq!(film.jobs().len(), 2);
+    assert_eq!(film.jobs().len(), jobs);
     let nobody = film.create_character("Nobody");
     assert_eq!(film.references_of(nobody), []);
 }
@@ -308,6 +311,38 @@ fn a_model_is_downloaded_once_it_is_agreed_to(film: &mut Film, rembrandt: Charac
     };
     assert_eq!(film.jobs_of(analysis)[0].ran_on.0, YUNET);
     assert_eq!(film.references_of(rembrandt)[0].note, None);
+}
+
+/// To compare references with each other takes a second Model.
+fn all_that_is_missing_is_asked_for_at_once(film: &mut Film, rembrandt: CharacterId) {
+    let mut references = film.characters()[0].references.clone();
+    references.push(references[0]);
+    film.set_references(rembrandt, &references);
+
+    let look = film.look_at(rembrandt, None);
+    let refused = film.refusal(look);
+
+    let Error::AcceptanceRequired { needs, .. } = refused else {
+        panic!("expected AcceptanceRequired, got {refused:?}");
+    };
+    let named: Vec<_> = needs
+        .iter()
+        .map(|need| match need {
+            RunNeed::Download { manifest, .. } => manifest.endpoint.0.as_str(),
+            other => panic!("expected a download, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(named, [YUNET, SFACE]);
+}
+
+#[test]
+fn all_that_is_missing_is_asked_for_at_once_in_process() {
+    with_a_model_to_download(false, true, all_that_is_missing_is_asked_for_at_once);
+}
+
+#[test]
+fn all_that_is_missing_is_asked_for_at_once_over_json_rpc() {
+    with_a_model_to_download(true, true, all_that_is_missing_is_asked_for_at_once);
 }
 
 #[test]

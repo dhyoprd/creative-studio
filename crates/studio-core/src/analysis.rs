@@ -24,7 +24,7 @@ use crate::compile::{CacheKey, DagNode};
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::exec::{ExecError, GivesUp, MediaRef, Supervisor, Value, Values};
-use crate::faces::Faces;
+use crate::faces::{FaceEmbedding, FaceLandmarks, Faces};
 use crate::fallback::{Fallbacks, JobError, NodeOutputs};
 use crate::graph::NodeId;
 use crate::in_flight::{StopFlag, Stopped};
@@ -32,6 +32,8 @@ use crate::job_layer::{JobLayer, JobOrder};
 use crate::job_watch::{JobHome, JobProject};
 use crate::jobs::{FailureKind, JobPhase, JobRequest};
 use crate::ledger::JobRecordId;
+use crate::map_frames::failed;
+use crate::media::{Frame, FrameRequest, MediaReader, PixelFormat};
 use crate::model::ProjectId;
 use crate::node_types::{CostClass, NodeTypeId, NodeVersion, PortDecl, PortType};
 use crate::pricing::Estimate;
@@ -98,6 +100,11 @@ pub enum Findings {
     References {
         character: CharacterId,
         references: Vec<ReferenceFindings>,
+        /// The same references in the order to send them in, each cut to the
+        /// Character's face with some room around it. Those without a face
+        /// come last, as they were. It is a suggestion: nothing has it until a
+        /// client sets the Character's references to it.
+        suggested: Vec<CharacterReference>,
     },
 }
 
@@ -128,8 +135,9 @@ pub(crate) trait Inquiry: Send + Sync {
     /// and it names no ids either.
     fn answer(&self, lab: &Lab<'_>) -> Result<String, ExecError>;
 
-    /// What an answer means in this project, or `None` if it can't be read.
-    fn findings(&self, answer: &str) -> Option<Findings>;
+    /// What an answer of `experts` means in this project, or `None` if it
+    /// can't be read.
+    fn findings(&self, answer: &str, experts: &Experts) -> Option<Findings>;
 }
 
 /// The Endpoints that an analysis asks, by Capability.
@@ -226,6 +234,7 @@ pub(crate) struct Analysis {
     /// Its project, whose cache and ledger it uses.
     pub(crate) project: JobProject,
     pub(crate) jobs: Arc<JobLayer>,
+    pub(crate) reader: Arc<dyn MediaReader>,
     pub(crate) events: EventBus,
 }
 
@@ -339,7 +348,9 @@ impl Analysis {
         let cache = &self.project.cache;
         let known = cached(cache, &key)?;
         let known = known.as_ref().and_then(Value::as_text);
-        if let Some(findings) = known.and_then(|answer| self.inquiry.findings(answer)) {
+        if let Some(findings) =
+            known.and_then(|answer| self.inquiry.findings(answer, &self.experts))
+        {
             return Ok(findings);
         }
         let home = JobHome {
@@ -352,9 +363,10 @@ impl Analysis {
             stopped,
             steps: AtomicU32::new(1),
             done: AtomicU32::new(0),
+            said: AtomicU32::new(0),
         };
         let answer = self.inquiry.answer(&lab)?;
-        let findings = self.inquiry.findings(&answer);
+        let findings = self.inquiry.findings(&answer, &self.experts);
         let findings = findings.ok_or_else(|| ExecError::failed("the findings make no sense"))?;
         let outputs = NodeOutputs {
             values: Values::from([(FOUND.to_owned(), Value::Text(answer))]),
@@ -379,7 +391,7 @@ pub(crate) fn is_known(
         .as_ref()
         .and_then(|outputs| outputs.values.get(FOUND));
     let answer = answer.and_then(Value::as_text);
-    answer.is_some_and(|answer| inquiry.findings(answer).is_some())
+    answer.is_some_and(|answer| inquiry.findings(answer, experts).is_some())
 }
 
 /// What an analysis or one of its Jobs found before under `key`.
@@ -397,6 +409,8 @@ pub(crate) struct Lab<'a> {
     /// How many steps the answer takes, and how many of them are done.
     steps: AtomicU32,
     done: AtomicU32,
+    /// How far it last said that it was, in millionths.
+    said: AtomicU32,
 }
 
 impl Lab<'_> {
@@ -420,6 +434,33 @@ impl Lab<'_> {
                 "the Model found no faces but something else",
             )),
         }
+    }
+
+    /// Whose the face in `still` with these `landmarks` is.
+    pub(crate) fn embedding(
+        &self,
+        still: &MediaRef,
+        landmarks: &FaceLandmarks,
+    ) -> Result<FaceEmbedding, ExecError> {
+        let request = JobRequest::FaceEmbedding {
+            crop: still.clone(),
+            landmarks: *landmarks,
+        };
+        match self.ask(request, PortType::FaceEmbedding)? {
+            Value::FaceEmbedding(embedding) => Ok(embedding),
+            _ => Err(ExecError::failed("the Model gave no embedding")),
+        }
+    }
+
+    /// The picture that the still `media` is, in RGB.
+    pub(crate) fn still(&self, media: &MediaRef) -> Result<Frame, ExecError> {
+        let file = self.home.blobs.path(&media.blob);
+        let request = FrameRequest::new(PixelFormat::Rgb8);
+        let mut frames = (self.analysis.reader)
+            .open(&file, request)
+            .map_err(failed("open the image"))?;
+        let frame = frames.next_frame().map_err(failed("decode the image"))?;
+        frame.ok_or_else(|| ExecError::failed("the image has no picture"))
     }
 
     /// What the expert for `request` answers, which is a value of type `ty`:
@@ -482,10 +523,13 @@ impl Lab<'_> {
         let steps = self.steps.load(Ordering::Relaxed).max(1);
         let done = self.done.load(Ordering::Relaxed);
         let progress = (done as f32 + part.clamp(0.0, 1.0)) / steps as f32;
+        // It may turn out to take more steps than it thought.
+        let now = (progress.min(1.0) * 1e6) as u32;
+        let progress = self.said.fetch_max(now, Ordering::Relaxed).max(now) as f32 / 1e6;
         self.analysis.events.publish(&Event::AnalysisProgress {
             project: self.analysis.project.id,
             analysis: self.analysis.id,
-            progress: progress.min(1.0),
+            progress,
             phase,
         });
     }

@@ -122,13 +122,22 @@ impl Film<'_> {
 
     /// What is found of the references of `character`.
     pub fn references_of(&mut self, character: CharacterId) -> Vec<ReferenceFindings> {
+        self.suggestion_for(character).0
+    }
+
+    /// [`Film::references_of`] and in which order, cut to what, to send them.
+    pub fn suggestion_for(
+        &mut self,
+        character: CharacterId,
+    ) -> (Vec<ReferenceFindings>, Vec<CharacterReference>) {
         let command = self.look_at(character, None);
         let Findings::References {
             character: of,
             references,
+            suggested,
         } = self.analyze(command);
         assert_eq!(of, character);
-        references
+        (references, suggested)
     }
 
     /// The Jobs of `analysis`, by the ledger.

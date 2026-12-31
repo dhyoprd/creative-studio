@@ -2758,6 +2758,17 @@
           ],
           "description": "When it goes away, if its Provider has said so."
         },
+        "same_person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SamePerson"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For one that embeds faces, how alike those of one person are to it.\n`None` if nobody has said."
+        },
         "takes_seed": {
           "default": false,
           "description": "Whether it takes a Node's seed.",
@@ -4854,12 +4865,20 @@
                 "$ref": "#/$defs/ReferenceFindings"
               },
               "type": "array"
+            },
+            "suggested": {
+              "description": "The same references in the order to send them in, each cut to the\nCharacter's face with some room around it. Those without a face\ncome last, as they were. It is a suggestion: nothing has it until a\nclient sets the Character's references to it.",
+              "items": {
+                "$ref": "#/$defs/CharacterReference"
+              },
+              "type": "array"
             }
           },
           "required": [
             "of",
             "character",
-            "references"
+            "references",
+            "suggested"
           ],
           "type": "object"
         }
@@ -7039,6 +7058,11 @@
           "const": "faces",
           "description": "Where faces are. No Node type has a port of it: it is what a Job of an\nanalysis gives.",
           "type": "string"
+        },
+        {
+          "const": "face_embedding",
+          "description": "Whose a face is. No Node type has a port of it either.",
+          "type": "string"
         }
       ]
     },
@@ -7340,6 +7364,19 @@
           "required": [
             "note",
             "faces"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It shows one face, which most of the other references that show one\ndon't: it may be somebody else's.",
+          "properties": {
+            "note": {
+              "const": "unlike_the_others",
+              "type": "string"
+            }
+          },
+          "required": [
+            "note"
           ],
           "type": "object"
         }
@@ -11411,6 +11448,24 @@
         }
       ]
     },
+    "SamePerson": {
+      "description": "How alike two faces are to an embedding Model if they are one person's. It\nis about how to read what the Model says, and not part of that: what is\nremembered stays right when it changes.",
+      "properties": {
+        "likely": {
+          "$ref": "#/$defs/Similarity",
+          "description": "From here on they more likely are than not."
+        },
+        "sure": {
+          "$ref": "#/$defs/Similarity",
+          "description": "From here on there is no doubt."
+        }
+      },
+      "required": [
+        "likely",
+        "sure"
+      ],
+      "type": "object"
+    },
     "Scene": {
       "description": "A narrative unit of the Storyboard set in one continuous place and time.",
       "properties": {
@@ -11577,6 +11632,11 @@
       "description": "A Shot's id within its project. Like [`SceneId`], never reused.",
       "format": "uint64",
       "minimum": 0,
+      "type": "integer"
+    },
+    "Similarity": {
+      "description": "How alike two faces are to a Model: the cosine of the angle between their\nembeddings, in millionths, from -1,000,000 to 1,000,000. It says nothing of\nwhose they are.",
+      "format": "int32",
       "type": "integer"
     },
     "Snapshot": {

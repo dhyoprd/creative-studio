@@ -252,6 +252,7 @@ impl Runner {
                 ..self.job_project(project, None, writer)
             },
             jobs: self.jobs.clone(),
+            reader: self.services.media_reader.clone(),
             events,
         };
         let started = self.analyses.start(analysis);

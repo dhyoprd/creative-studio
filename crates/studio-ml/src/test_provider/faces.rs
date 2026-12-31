@@ -108,9 +108,13 @@ pub(super) fn embed(
         false
     })?;
     let person = person.ok_or("the nose is outside the crop")?;
+    Ok(embedding_of(person))
+}
+
+/// What this Provider makes of the face of `person`.
+pub fn embedding_of(person: u8) -> FaceEmbedding {
     let direction = f32::from(person) / 255.0 * std::f32::consts::PI;
-    FaceEmbedding::new(&[direction.cos(), direction.sin()])
-        .ok_or_else(|| "the face gives no direction".to_owned())
+    FaceEmbedding::new(&[direction.cos(), direction.sin()]).expect("its length is 1")
 }
 
 /// Gives each Frame of `input` to `look`, in RGB, until it has seen enough.

@@ -147,6 +147,74 @@ impl FaceEmbedding {
     }
 }
 
+impl FaceEmbedding {
+    /// How alike this face and `other` are, by the same Model.
+    pub fn similarity(&self, other: &FaceEmbedding) -> Similarity {
+        let products = self.numbers().zip(other.numbers());
+        let cosine: f64 = products.map(|(a, b)| f64::from(a) * f64::from(b)).sum();
+        Similarity::new(cosine as f32).unwrap_or(Similarity(0))
+    }
+}
+
+/// How alike two faces are to a Model: the cosine of the angle between their
+/// embeddings, in millionths, from -1,000,000 to 1,000,000. It says nothing of
+/// whose they are.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(try_from = "i32", into = "i32")]
+pub struct Similarity(#[schemars(range(min = -1_000_000, max = 1_000_000))] i32);
+
+impl Similarity {
+    /// From -1 to 1, or the nearest to it. `None` if it is no number.
+    pub fn new(cosine: f32) -> Option<Similarity> {
+        millionths(cosine.clamp(-1.0, 1.0)).map(Similarity)
+    }
+
+    /// In millionths. `None` if that is out of range.
+    pub const fn from_millionths(millionths: i32) -> Option<Similarity> {
+        match millionths {
+            -1_000_000..=1_000_000 => Some(Similarity(millionths)),
+            _ => None,
+        }
+    }
+
+    pub fn millionths(self) -> i32 {
+        self.0
+    }
+
+    /// From -1 to 1.
+    pub fn cosine(self) -> f32 {
+        share(self.0)
+    }
+}
+
+impl TryFrom<i32> for Similarity {
+    type Error = String;
+
+    fn try_from(millionths: i32) -> Result<Similarity, String> {
+        Similarity::from_millionths(millionths)
+            .ok_or_else(|| format!("{millionths} millionths is no cosine"))
+    }
+}
+
+impl From<Similarity> for i32 {
+    fn from(similarity: Similarity) -> i32 {
+        similarity.0
+    }
+}
+
+/// How alike two faces are to an embedding Model if they are one person's. It
+/// is about how to read what the Model says, and not part of that: what is
+/// remembered stays right when it changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SamePerson {
+    /// From here on they more likely are than not.
+    pub likely: Similarity,
+    /// From here on there is no doubt.
+    pub sure: Similarity,
+}
+
 impl fmt::Debug for FaceEmbedding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "FaceEmbedding({} numbers)", self.0.len())

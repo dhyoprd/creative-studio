@@ -1413,7 +1413,8 @@ fn kind(port: PortType) -> Option<MediaKind> {
         | PortType::Frames
         | PortType::PoseTrack
         | PortType::Camera
-        | PortType::Faces => None,
+        | PortType::Faces
+        | PortType::FaceEmbedding => None,
     }
 }
 
