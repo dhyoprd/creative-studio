@@ -364,6 +364,48 @@ impl Engine {
                 };
                 self.change(project, expect, change)
             }
+            Command::SetCharacterVoice {
+                project,
+                character,
+                voice,
+            } => self.change(
+                project,
+                expect,
+                Change::SetCharacterVoice { character, voice },
+            ),
+            Command::CreateVoice { project, name } => {
+                self.change(project, expect, Change::CreateVoice { name })
+            }
+            Command::RenameVoice {
+                project,
+                voice,
+                name,
+            } => self.change(project, expect, Change::RenameVoice { voice, name }),
+            Command::DeleteVoice { project, voice } => {
+                self.change(project, expect, Change::DeleteVoice { voice })
+            }
+            Command::SetVoiceDescription {
+                project,
+                voice,
+                description,
+            } => {
+                let change = Change::SetVoiceDescription { voice, description };
+                self.change(project, expect, change)
+            }
+            Command::SetVoiceReferences {
+                project,
+                voice,
+                references,
+            } => {
+                let change = Change::SetVoiceReferences { voice, references };
+                self.change(project, expect, change)
+            }
+            Command::AddVoiceBinding { project, voice, of } => {
+                self.change(project, expect, Change::AddVoiceBinding { voice, of })
+            }
+            Command::RemoveVoiceBinding { project, voice, of } => {
+                self.change(project, expect, Change::RemoveVoiceBinding { voice, of })
+            }
             Command::AddNode {
                 project,
                 owner,
@@ -643,6 +685,9 @@ impl Engine {
             }
             Command::CueFit { project, cue } => {
                 self.to_writer(project, expect, ProjectOp::CueFit(cue))
+            }
+            Command::ListVoices { project } => {
+                self.to_writer(project, expect, ProjectOp::ListVoices)
             }
             Command::ListTakes { project, owner } => {
                 self.to_writer(project, expect, ProjectOp::ListTakes(owner))
@@ -1319,6 +1364,7 @@ impl Inner {
         primary_format: Format,
     ) -> Result<Reply, Error> {
         let project = Project {
+            voices: Vec::new(),
             cues: Vec::new(),
             characters: Vec::new(),
             name,

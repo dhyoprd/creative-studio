@@ -88,6 +88,7 @@ mod tests {
             crop: None,
         };
         Character {
+            voice: None,
             id: CharacterId(1),
             name: "Mara".to_owned(),
             references: [1, 2, 3].map(reference).to_vec(),

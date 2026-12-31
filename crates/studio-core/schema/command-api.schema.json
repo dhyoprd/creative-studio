@@ -818,6 +818,17 @@
             "$ref": "#/$defs/CharacterReference"
           },
           "type": "array"
+        },
+        "voice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VoiceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Voice it speaks in, which others may too."
         }
       },
       "required": [
@@ -3629,6 +3640,40 @@
             },
             "problem": {
               "$ref": "#/$defs/CharacterProblem"
+            }
+          },
+          "required": [
+            "error",
+            "problem"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The project has no Voice with this id.",
+          "properties": {
+            "error": {
+              "const": "voice_not_found",
+              "type": "string"
+            },
+            "voice": {
+              "$ref": "#/$defs/VoiceId"
+            }
+          },
+          "required": [
+            "error",
+            "voice"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No Voice can be as asked.",
+          "properties": {
+            "error": {
+              "const": "voice_refused",
+              "type": "string"
+            },
+            "problem": {
+              "$ref": "#/$defs/VoiceProblem"
             }
           },
           "required": [
@@ -7618,6 +7663,14 @@
             "rename_character",
             "delete_character",
             "set_character_references",
+            "set_character_voice",
+            "create_voice",
+            "rename_voice",
+            "delete_voice",
+            "set_voice_description",
+            "set_voice_references",
+            "add_voice_binding",
+            "remove_voice_binding",
             "add_node",
             "remove_node",
             "connect",
@@ -8098,6 +8151,52 @@
           "type": "string"
         }
       ]
+    },
+    "OwnedVoice": {
+      "description": "A Voice, and who speaks in it.",
+      "properties": {
+        "bindings": {
+          "description": "The voices that Providers have for it, in the order they were added.",
+          "items": {
+            "$ref": "#/$defs/VoiceBinding"
+          },
+          "type": "array"
+        },
+        "characters": {
+          "description": "The Characters that own it, in the order of the cast.",
+          "items": {
+            "$ref": "#/$defs/CharacterId"
+          },
+          "type": "array"
+        },
+        "description": {
+          "description": "What it is like, in words. That alone can't speak.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/VoiceId"
+        },
+        "name": {
+          "description": "No other Voice of the project has it.",
+          "type": "string"
+        },
+        "references": {
+          "description": "The sounds of it, in order. An Endpoint that takes fewer gets the first\nones.",
+          "items": {
+            "$ref": "#/$defs/VoiceReference"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "characters"
+      ],
+      "type": "object"
     },
     "Pan": {
       "description": "Where a Track is heard between the sides, from -100, which is only on the\nleft, to 100, which is only on the right. 0 is the centre and changes\nnothing.",
@@ -8750,6 +8849,13 @@
         },
         "timeline": {
           "$ref": "#/$defs/Timeline"
+        },
+        "voices": {
+          "description": "Those it is spoken in, in the order they were made.",
+          "items": {
+            "$ref": "#/$defs/Voice"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -9376,6 +9482,27 @@
           "type": "object"
         },
         {
+          "description": "`create_voice` was applied; the project is now at `revision`.",
+          "properties": {
+            "reply": {
+              "const": "voice_created",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            },
+            "voice": {
+              "$ref": "#/$defs/VoiceId"
+            }
+          },
+          "required": [
+            "reply",
+            "revision",
+            "voice"
+          ],
+          "type": "object"
+        },
+        {
           "description": "`add_track` was applied; the project is now at `revision`.",
           "properties": {
             "reply": {
@@ -9845,6 +9972,26 @@
           },
           "required": [
             "reply"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The project's Voices.",
+          "properties": {
+            "reply": {
+              "const": "voices",
+              "type": "string"
+            },
+            "voices": {
+              "items": {
+                "$ref": "#/$defs/OwnedVoice"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "reply",
+            "voices"
           ],
           "type": "object"
         },
@@ -11176,6 +11323,299 @@
                 "project",
                 "character",
                 "references"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Has a Character speak in a Voice, or without one in none. Others may\nspeak in it too.",
+          "properties": {
+            "method": {
+              "const": "set_character_voice",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "character": {
+                  "$ref": "#/$defs/CharacterId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "voice": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/VoiceId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "project",
+                "character"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Creates a Voice with only a name, after the others. No other Voice may\nhave its name, and spaces around it are dropped.",
+          "properties": {
+            "method": {
+              "const": "create_voice",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Renames a Voice. A name must not be blank, nor another Voice's.",
+          "properties": {
+            "method": {
+              "const": "rename_voice",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "voice": {
+                  "$ref": "#/$defs/VoiceId"
+                }
+              },
+              "required": [
+                "project",
+                "voice",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Deletes a Voice, even one that Characters speak in, who then have none.\nUndo gives it back to them.",
+          "properties": {
+            "method": {
+              "const": "delete_voice",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "voice": {
+                  "$ref": "#/$defs/VoiceId"
+                }
+              },
+              "required": [
+                "project",
+                "voice"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Says in words what a Voice is like, or without them nothing. That alone\ncan't speak.",
+          "properties": {
+            "method": {
+              "const": "set_voice_description",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "voice": {
+                  "$ref": "#/$defs/VoiceId"
+                }
+              },
+              "required": [
+                "project",
+                "voice"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Replaces a Voice's references as a whole, in the order given. Each must be\nan audio Asset, and a range must be some of it.",
+          "properties": {
+            "method": {
+              "const": "set_voice_references",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "references": {
+                  "items": {
+                    "$ref": "#/$defs/VoiceReference"
+                  },
+                  "type": "array"
+                },
+                "voice": {
+                  "$ref": "#/$defs/VoiceId"
+                }
+              },
+              "required": [
+                "project",
+                "voice",
+                "references"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Has a Voice speak with one of a Provider's ready-made voices. It holds for\nevery Endpoint of the Provider that has the same set of voices, and takes\nthe place of another ready-made voice from that set. Whether the Provider\nhas such a voice isn't checked.",
+          "properties": {
+            "method": {
+              "const": "add_voice_binding",
+              "type": "string"
+            },
+            "params": {
+              "description": "A voice as its Provider knows it.",
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "provider": {
+                  "$ref": "#/$defs/ProviderId"
+                },
+                "set": {
+                  "description": "Which of the Provider's sets of voices it is in, as its Endpoints declare\nit. A Provider that has a single one doesn't name it.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "voice": {
+                  "$ref": "#/$defs/VoiceId"
+                },
+                "voice_id": {
+                  "description": "The Provider's own id of it.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "voice",
+                "provider",
+                "voice_id"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Has a Voice no longer speak with one of a Provider's voices.",
+          "properties": {
+            "method": {
+              "const": "remove_voice_binding",
+              "type": "string"
+            },
+            "params": {
+              "description": "A voice as its Provider knows it.",
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "provider": {
+                  "$ref": "#/$defs/ProviderId"
+                },
+                "set": {
+                  "description": "Which of the Provider's sets of voices it is in, as its Endpoints declare\nit. A Provider that has a single one doesn't name it.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "voice": {
+                  "$ref": "#/$defs/VoiceId"
+                },
+                "voice_id": {
+                  "description": "The Provider's own id of it.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "voice",
+                "provider",
+                "voice_id"
               ],
               "type": "object"
             }
@@ -12615,6 +13055,31 @@
               "required": [
                 "project",
                 "cue"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The project's Voices, in the order they were made, each with the Characters\nthat speak in it.",
+          "properties": {
+            "method": {
+              "const": "list_voices",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project"
               ],
               "type": "object"
             }
@@ -14538,6 +15003,23 @@
       ],
       "type": "object"
     },
+    "SoundRange": {
+      "description": "A part of a sound, in seconds from its start.",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/Rational",
+          "description": "After `start`."
+        },
+        "start": {
+          "$ref": "#/$defs/Rational"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
     "Spend": {
       "description": "What a project has spent on Jobs, to the exact amount.",
       "properties": {
@@ -15123,6 +15605,259 @@
         "frame_rate",
         "frames",
         "duration"
+      ],
+      "type": "object"
+    },
+    "Voice": {
+      "description": "Somebody who speaks, the same in every Shot and Cue.",
+      "properties": {
+        "bindings": {
+          "description": "The voices that Providers have for it, in the order they were added.",
+          "items": {
+            "$ref": "#/$defs/VoiceBinding"
+          },
+          "type": "array"
+        },
+        "description": {
+          "description": "What it is like, in words. That alone can't speak.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/VoiceId"
+        },
+        "name": {
+          "description": "No other Voice of the project has it.",
+          "type": "string"
+        },
+        "references": {
+          "description": "The sounds of it, in order. An Endpoint that takes fewer gets the first\nones.",
+          "items": {
+            "$ref": "#/$defs/VoiceReference"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "VoiceBinding": {
+      "description": "A voice that a Provider has, which a Voice speaks with there. It holds for\nevery Endpoint of the Provider that has the same set of voices.",
+      "oneOf": [
+        {
+          "description": "The Provider offers it, to every account.",
+          "properties": {
+            "made": {
+              "const": "ready_made",
+              "type": "string"
+            }
+          },
+          "required": [
+            "made"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/ProviderId"
+        },
+        "set": {
+          "description": "Which of the Provider's sets of voices it is in, as its Endpoints declare\nit. A Provider that has a single one doesn't name it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "voice_id": {
+          "description": "The Provider's own id of it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "voice_id"
+      ],
+      "type": "object"
+    },
+    "VoiceId": {
+      "description": "A Voice's id within its project. Like Character ids, never reused.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "VoiceProblem": {
+      "description": "Why a Voice can't be as asked.",
+      "oneOf": [
+        {
+          "properties": {
+            "problem": {
+              "const": "blank_name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "problem": {
+              "const": "name_taken",
+              "type": "string"
+            },
+            "voice": {
+              "$ref": "#/$defs/VoiceId"
+            }
+          },
+          "required": [
+            "problem",
+            "name",
+            "voice"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "problem": {
+              "const": "unknown_asset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "asset"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "problem": {
+              "const": "not_audio",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "asset"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "problem": {
+              "const": "empty_range",
+              "type": "string"
+            },
+            "range": {
+              "$ref": "#/$defs/SoundRange"
+            }
+          },
+          "required": [
+            "problem",
+            "asset",
+            "range"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Some of the range lies outside its sound, which is this long.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "duration": {
+              "$ref": "#/$defs/Rational"
+            },
+            "problem": {
+              "const": "range_outside",
+              "type": "string"
+            },
+            "range": {
+              "$ref": "#/$defs/SoundRange"
+            }
+          },
+          "required": [
+            "problem",
+            "asset",
+            "range",
+            "duration"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "problem": {
+              "const": "blank_binding",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "problem": {
+              "const": "not_bound",
+              "type": "string"
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            },
+            "voice_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "provider",
+            "voice_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "VoiceReference": {
+      "description": "One sound of a Voice.",
+      "properties": {
+        "asset": {
+          "$ref": "#/$defs/AssetId",
+          "description": "An audio Asset."
+        },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SoundRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The part of it to go by. Without one it is all of it."
+        }
+      },
+      "required": [
+        "asset"
       ],
       "type": "object"
     },

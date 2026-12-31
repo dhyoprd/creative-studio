@@ -10,6 +10,8 @@ use crate::asset::{Asset, AssetId};
 use crate::error::Error;
 use crate::media::MediaSpec;
 use crate::model::Project;
+use crate::ordered::{self, NameProblem};
+use crate::voice::VoiceId;
 
 /// A Character's id within its project. Like Scene and Shot ids, never
 /// reused.
@@ -35,6 +37,9 @@ pub struct Character {
     /// The images that show it. The first is the main view, and an Endpoint
     /// that takes fewer gets the first ones.
     pub references: Vec<CharacterReference>,
+    /// The Voice it speaks in, which others may too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<VoiceId>,
 }
 
 /// One image that shows a Character.
@@ -94,33 +99,21 @@ pub enum CharacterProblem {
     },
 }
 
-/// The name to keep for a Character asked to be called `name`: the same words
-/// on one line, since it goes into a line of the prompt.
-fn kept_name(name: &str) -> String {
-    name.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// `name` as it is kept, if the Character `id`, or a new one, can have it among
+/// `name` as it is kept, on one line since it goes into a line of the prompt, if the Character `id`, or a new one, can have it among
 /// `characters`.
 fn usable_name(
     characters: &[Character],
     id: Option<CharacterId>,
     name: &str,
 ) -> Result<String, CharacterProblem> {
-    let name = kept_name(name);
-    if name.is_empty() {
-        return Err(CharacterProblem::BlankName);
-    }
-    let taken = characters
-        .iter()
-        .find(|other| Some(other.id) != id && other.name == name);
-    match taken {
-        Some(other) => Err(CharacterProblem::NameTaken {
+    let others = characters.iter().map(|other| (other.id, &*other.name));
+    ordered::unique_name(others, id, name).map_err(|problem| match problem {
+        NameProblem::Blank => CharacterProblem::BlankName,
+        NameProblem::Taken { name, by } => CharacterProblem::NameTaken {
             name,
-            character: other.id,
-        }),
-        None => Ok(name),
-    }
+            character: by,
+        },
+    })
 }
 
 impl Project {
@@ -238,6 +231,7 @@ mod tests {
                 id,
                 name: name.to_owned(),
                 references: Vec::new(),
+                voice: None,
             };
             insert(&mut cast, character, None).unwrap();
         }

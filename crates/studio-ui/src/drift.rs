@@ -473,6 +473,7 @@ mod tests {
 
     fn mara() -> Character {
         Character {
+            voice: None,
             id: CharacterId(1),
             name: "Mara".to_owned(),
             references: Vec::new(),

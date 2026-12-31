@@ -1,0 +1,448 @@
+//! Voices: the named speaking identities of a project (ADR-0027). A Voice
+//! belongs to no Provider: it is a description, sounds of somebody speaking, and
+//! the voices that Providers have for it.
+
+use std::fmt;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::asset::{Asset, AssetId};
+use crate::character::CharacterId;
+use crate::error::Error;
+use crate::media::MediaSpec;
+use crate::model::Project;
+use crate::ordered::{self, NameProblem};
+use crate::providers::ProviderId;
+use crate::time::Rational;
+
+/// A Voice's id within its project. Like Character ids, never reused.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct VoiceId(pub u64);
+
+impl fmt::Display for VoiceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Somebody who speaks, the same in every Shot and Cue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Voice {
+    pub id: VoiceId,
+    /// No other Voice of the project has it.
+    pub name: String,
+    /// What it is like, in words. That alone can't speak.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The sounds of it, in order. An Endpoint that takes fewer gets the first
+    /// ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<VoiceReference>,
+    /// The voices that Providers have for it, in the order they were added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<VoiceBinding>,
+}
+
+/// One sound of a Voice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct VoiceReference {
+    /// An audio Asset.
+    pub asset: AssetId,
+    /// The part of it to go by. Without one it is all of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<SoundRange>,
+}
+
+/// A part of a sound, in seconds from its start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct SoundRange {
+    pub start: Rational,
+    /// After `start`.
+    pub end: Rational,
+}
+
+impl fmt::Display for SoundRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (start, end) = (in_seconds(&self.start), in_seconds(&self.end));
+        write!(f, "from {start} to {end} s")
+    }
+}
+
+/// `time` to the hundredth, for a message.
+fn in_seconds(time: &Rational) -> String {
+    let seconds = time.num() as f64 / f64::from(time.den());
+    format!("{seconds:.2}")
+}
+
+/// A voice that a Provider has, which a Voice speaks with there. It holds for
+/// every Endpoint of the Provider that has the same set of voices.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct VoiceBinding {
+    #[serde(flatten)]
+    pub of: ProviderVoice,
+    #[serde(flatten)]
+    pub made: VoiceMade,
+}
+
+/// A voice as its Provider knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct ProviderVoice {
+    pub provider: ProviderId,
+    /// Which of the Provider's sets of voices it is in, as its Endpoints declare
+    /// it. A Provider that has a single one doesn't name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<String>,
+    /// The Provider's own id of it.
+    pub voice_id: String,
+}
+
+/// How the voice of a [`VoiceBinding`] came to be.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "made", rename_all = "snake_case")]
+pub enum VoiceMade {
+    /// The Provider offers it, to every account.
+    ReadyMade,
+}
+
+/// A Voice, and who speaks in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OwnedVoice {
+    #[serde(flatten)]
+    pub voice: Voice,
+    /// The Characters that own it, in the order of the cast.
+    pub characters: Vec<CharacterId>,
+}
+
+/// Why a Voice can't be as asked.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "problem", rename_all = "snake_case")]
+pub enum VoiceProblem {
+    #[error("its name is blank")]
+    BlankName,
+    #[error("Voice {voice} is already named {name:?}")]
+    NameTaken { name: String, voice: VoiceId },
+    #[error("Asset {asset}, a reference, does not exist")]
+    UnknownAsset { asset: AssetId },
+    #[error("Asset {asset}, a reference, is not audio")]
+    NotAudio { asset: AssetId },
+    #[error("the range of Asset {asset}, {range}, has nothing in it")]
+    EmptyRange { asset: AssetId, range: SoundRange },
+    /// Some of the range lies outside its sound, which is this long.
+    #[error("the range of Asset {asset}, {range}, is not inside its {} s", in_seconds(.duration))]
+    RangeOutside {
+        asset: AssetId,
+        range: SoundRange,
+        duration: Rational,
+    },
+    #[error("a binding needs a Provider and the id of one of its voices")]
+    BlankBinding,
+    #[error("it isn't bound to the voice {voice_id:?} of {provider:?}")]
+    NotBound {
+        provider: ProviderId,
+        voice_id: String,
+    },
+}
+
+impl VoiceReference {
+    /// Whether it is audio among the project's `assets`, with a range that is
+    /// some of it.
+    fn check(&self, assets: &[Asset]) -> Result<(), VoiceProblem> {
+        let asset = self.asset;
+        let found = assets.iter().find(|a| a.id == asset);
+        let found = found.ok_or(VoiceProblem::UnknownAsset { asset })?;
+        let MediaSpec::Audio(audio) = &found.spec else {
+            return Err(VoiceProblem::NotAudio { asset });
+        };
+        let Some(range) = self.range else {
+            return Ok(());
+        };
+        if range.start >= range.end {
+            return Err(VoiceProblem::EmptyRange { asset, range });
+        }
+        if range.start < Rational::ZERO || range.end > audio.duration {
+            return Err(VoiceProblem::RangeOutside {
+                asset,
+                range,
+                duration: audio.duration,
+            });
+        }
+        Ok(())
+    }
+}
+
+impl ProviderVoice {
+    /// As it is kept: without the spaces that come along when an id is pasted.
+    fn kept(self) -> Result<ProviderVoice, VoiceProblem> {
+        let trimmed = |text: String| text.trim().to_owned();
+        let kept = ProviderVoice {
+            provider: ProviderId(trimmed(self.provider.0)),
+            set: self.set.map(trimmed).filter(|set| !set.is_empty()),
+            voice_id: trimmed(self.voice_id),
+        };
+        if kept.provider.0.is_empty() || kept.voice_id.is_empty() {
+            return Err(VoiceProblem::BlankBinding);
+        }
+        Ok(kept)
+    }
+
+    fn is_in_the_set_of(&self, other: &ProviderVoice) -> bool {
+        self.provider == other.provider && self.set == other.set
+    }
+}
+
+impl Project {
+    pub fn voice(&self, voice: VoiceId) -> Result<&Voice, Error> {
+        let found = self.voices.iter().find(|found| found.id == voice);
+        found.ok_or(Error::VoiceNotFound { voice })
+    }
+
+    /// `name` as it is kept if the Voice `id` takes it, or a new one does if that
+    /// is `None`; or why it can't.
+    pub fn voice_name(&self, id: Option<VoiceId>, name: &str) -> Result<String, VoiceProblem> {
+        usable_name(&self.voices, id, name)
+    }
+
+    /// The Voices, each with the Characters that own it.
+    pub fn owned_voices(&self) -> Vec<OwnedVoice> {
+        let owned = |voice: &Voice| OwnedVoice {
+            voice: voice.clone(),
+            characters: self.speaking_in(voice.id),
+        };
+        self.voices.iter().map(owned).collect()
+    }
+
+    fn speaking_in(&self, voice: VoiceId) -> Vec<CharacterId> {
+        let own = self.characters.iter().filter(|c| c.voice == Some(voice));
+        own.map(|character| character.id).collect()
+    }
+
+    /// The bindings of the Voice `id` once `of` is one, as a ready-made voice.
+    /// A Voice has one such in each set, so it takes the place of another.
+    pub(crate) fn bindings_with(
+        &self,
+        id: VoiceId,
+        of: ProviderVoice,
+    ) -> Result<Vec<VoiceBinding>, Error> {
+        let of = of.kept()?;
+        let mut bindings = self.voice(id)?.bindings.clone();
+        let is_replaced =
+            |b: &VoiceBinding| matches!(b.made, VoiceMade::ReadyMade) && b.of.is_in_the_set_of(&of);
+        let place = bindings.iter().position(is_replaced);
+        let binding = VoiceBinding {
+            of,
+            made: VoiceMade::ReadyMade,
+        };
+        match place {
+            Some(place) => bindings[place] = binding,
+            None => bindings.push(binding),
+        }
+        Ok(bindings)
+    }
+
+    /// The bindings of the Voice `id` without that to `of`.
+    pub(crate) fn bindings_without(
+        &self,
+        id: VoiceId,
+        of: ProviderVoice,
+    ) -> Result<Vec<VoiceBinding>, Error> {
+        let of = of.kept()?;
+        let mut bindings = self.voice(id)?.bindings.clone();
+        let before = bindings.len();
+        bindings.retain(|binding| binding.of != of);
+        if bindings.len() == before {
+            return Err(Error::from(VoiceProblem::NotBound {
+                provider: of.provider,
+                voice_id: of.voice_id,
+            }));
+        }
+        Ok(bindings)
+    }
+
+    /// Puts `voice` at `index` among the Voices, or after the last, and gives it
+    /// to `characters`.
+    pub(crate) fn insert_voice(
+        &mut self,
+        mut voice: Voice,
+        index: Option<usize>,
+        characters: &[CharacterId],
+    ) -> Result<(), Error> {
+        let id = voice.id;
+        if self.voice(id).is_ok() {
+            return Err(Error::Internal {
+                message: format!("Voice {id} already exists"),
+            });
+        }
+        voice.name = usable_name(&self.voices, Some(id), &voice.name)?;
+        let index = index.unwrap_or(self.voices.len()).min(self.voices.len());
+        self.voices.insert(index, voice);
+        for character in &mut self.characters {
+            if characters.contains(&character.id) {
+                character.voice = Some(id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes a Voice away, also from the Characters that own it. Says where it
+    /// was, and who they are.
+    pub(crate) fn remove_voice(
+        &mut self,
+        id: VoiceId,
+    ) -> Result<(Voice, usize, Vec<CharacterId>), Error> {
+        let index = self.voices.iter().position(|voice| voice.id == id);
+        let index = index.ok_or(Error::VoiceNotFound { voice: id })?;
+        let characters = self.speaking_in(id);
+        for character in &mut self.characters {
+            character.voice = character.voice.filter(|&voice| voice != id);
+        }
+        Ok((self.voices.remove(index), index, characters))
+    }
+
+    /// Gives a Character this Voice, or none, and returns the one it had.
+    pub(crate) fn set_character_voice(
+        &mut self,
+        character: CharacterId,
+        voice: Option<VoiceId>,
+    ) -> Result<Option<VoiceId>, Error> {
+        if let Some(voice) = voice {
+            self.voice(voice)?;
+        }
+        let found = self.characters.iter_mut().find(|c| c.id == character);
+        let found = found.ok_or(Error::CharacterNotFound { character })?;
+        Ok(std::mem::replace(&mut found.voice, voice))
+    }
+}
+
+/// `name` as it is kept, if the Voice `id`, or a new one, can have it among
+/// `voices`.
+fn usable_name(voices: &[Voice], id: Option<VoiceId>, name: &str) -> Result<String, VoiceProblem> {
+    let others = voices.iter().map(|other| (other.id, &*other.name));
+    ordered::unique_name(others, id, name).map_err(|problem| match problem {
+        NameProblem::Blank => VoiceProblem::BlankName,
+        NameProblem::Taken { name, by } => VoiceProblem::NameTaken { name, voice: by },
+    })
+}
+
+/// Gives a Voice another name, and returns the one it had.
+pub(crate) fn rename(voices: &mut [Voice], id: VoiceId, name: &str) -> Result<String, Error> {
+    find(voices, id)?;
+    let name = usable_name(voices, Some(id), name)?;
+    Ok(std::mem::replace(&mut find(voices, id)?.name, name))
+}
+
+/// Describes a Voice so, and returns how it was described. Blank words describe
+/// nothing.
+pub(crate) fn describe(
+    voices: &mut [Voice],
+    id: VoiceId,
+    description: Option<String>,
+) -> Result<Option<String>, Error> {
+    let voice = find(voices, id)?;
+    let description = description.filter(|text| !text.trim().is_empty());
+    Ok(std::mem::replace(&mut voice.description, description))
+}
+
+/// Gives a Voice these references instead, and returns those it had.
+pub(crate) fn set_references(
+    voices: &mut [Voice],
+    id: VoiceId,
+    references: Vec<VoiceReference>,
+    assets: &[Asset],
+) -> Result<Vec<VoiceReference>, Error> {
+    let voice = find(voices, id)?;
+    for reference in &references {
+        reference.check(assets)?;
+    }
+    Ok(std::mem::replace(&mut voice.references, references))
+}
+
+/// Gives a Voice these bindings instead, and returns those it had.
+pub(crate) fn set_bindings(
+    voices: &mut [Voice],
+    id: VoiceId,
+    bindings: Vec<VoiceBinding>,
+) -> Result<Vec<VoiceBinding>, Error> {
+    let voice = find(voices, id)?;
+    Ok(std::mem::replace(&mut voice.bindings, bindings))
+}
+
+fn find(voices: &mut [Voice], id: VoiceId) -> Result<&mut Voice, Error> {
+    let found = voices.iter_mut().find(|voice| voice.id == id);
+    found.ok_or(Error::VoiceNotFound { voice: id })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blobs::BlobHash;
+    use crate::media::AudioSpec;
+
+    fn seconds(num: i64) -> Rational {
+        Rational::whole(num)
+    }
+
+    /// Asset 1, a sound of ten seconds.
+    fn recording() -> Vec<Asset> {
+        vec![Asset {
+            id: AssetId(1),
+            name: "mara.wav".to_owned(),
+            blob: BlobHash::of(b"wav"),
+            spec: MediaSpec::Audio(AudioSpec {
+                codec: "pcm_s16le".to_owned(),
+                sample_rate: 48_000,
+                channels: 1,
+                duration: seconds(10),
+            }),
+            user_media: true,
+        }]
+    }
+
+    #[test]
+    fn a_range_is_some_of_its_sound() {
+        let asset = AssetId(1);
+        let check = |start, end| {
+            let (start, end) = (seconds(start), seconds(end));
+            let range = SoundRange { start, end };
+            let of_it = VoiceReference {
+                asset,
+                range: Some(range),
+            };
+            (range, of_it.check(&recording()))
+        };
+        for (start, end) in [(0, 10), (0, 1), (9, 10)] {
+            assert_eq!(check(start, end).1, Ok(()), "{start} to {end}");
+        }
+        for (start, end) in [(3, 3), (4, 3), (12, 11)] {
+            let (range, checked) = check(start, end);
+            assert_eq!(checked, Err(VoiceProblem::EmptyRange { asset, range }));
+        }
+        for (start, end) in [(-1, 3), (9, 11), (10, 11)] {
+            let (range, checked) = check(start, end);
+            let duration = seconds(10);
+            let problem = VoiceProblem::RangeOutside {
+                asset,
+                range,
+                duration,
+            };
+            assert_eq!(checked, Err(problem));
+        }
+    }
+
+    #[test]
+    fn a_pasted_voice_id_loses_the_spaces_around_it() {
+        let of = |provider: &str, set: Option<&str>, voice_id: &str| ProviderVoice {
+            provider: ProviderId(provider.to_owned()),
+            set: set.map(str::to_owned),
+            voice_id: voice_id.to_owned(),
+        };
+        let kept = of("elevenlabs", Some(" "), " abc\n").kept();
+        assert_eq!(kept, Ok(of("elevenlabs", None, "abc")));
+        for blank in [of(" ", None, "abc"), of("elevenlabs", None, " ")] {
+            assert_eq!(blank.kept(), Err(VoiceProblem::BlankBinding));
+        }
+    }
+}

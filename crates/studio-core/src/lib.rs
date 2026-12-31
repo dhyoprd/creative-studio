@@ -81,6 +81,7 @@ mod take;
 mod tensor;
 mod time;
 mod timeline;
+mod voice;
 mod waveforms;
 mod weights;
 mod writer;
@@ -188,6 +189,10 @@ pub use tensor::{DType, Device, HostStager, StageError, SyncToken, TensorHandle}
 pub use time::{Rational, TimeRange};
 pub use timeline::{
     Clip, ClipId, ClipSource, Placed, PlacedTake, Timeline, Track, TrackId, TrackKind,
+};
+pub use voice::{
+    OwnedVoice, ProviderVoice, SoundRange, Voice, VoiceBinding, VoiceId, VoiceMade, VoiceProblem,
+    VoiceReference,
 };
 pub use waveforms::Waveform;
 pub use weights::{

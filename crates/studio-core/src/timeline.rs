@@ -732,6 +732,7 @@ pub(crate) mod tests {
     /// A project at 24 fps with nothing in it.
     pub(crate) fn project() -> Project {
         Project {
+            voices: Vec::new(),
             cues: Vec::new(),
             characters: Vec::new(),
             name: "Pilot".into(),

@@ -13,6 +13,30 @@ pub(crate) fn check_name(kind: &str, name: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Why something can't be named as asked.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NameProblem<Id> {
+    Blank,
+    Taken { name: String, by: Id },
+}
+
+/// `name` as it is kept, which is the same words on one line, if the one that is
+/// `id`, or a new one, can have it beside `others`.
+pub(crate) fn unique_name<'a, Id: PartialEq>(
+    mut others: impl Iterator<Item = (Id, &'a str)>,
+    id: Option<Id>,
+    name: &str,
+) -> Result<String, NameProblem<Id>> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Err(NameProblem::Blank);
+    }
+    match others.find(|(other, taken)| id.as_ref() != Some(other) && *taken == name) {
+        Some((by, _)) => Err(NameProblem::Taken { name, by }),
+        None => Ok(name),
+    }
+}
+
 /// The position to insert at among `len` items: `index`, or the end.
 pub(crate) fn insertion(index: Option<usize>, len: usize, kind: &str) -> Result<usize, Error> {
     match index {

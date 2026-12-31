@@ -96,6 +96,7 @@ fn a_client_manages_the_cast(studio: &mut dyn Studio, bundles: &Path) {
     }
 
     let character = |id, name: &str, references: &[CharacterReference]| Character {
+        voice: None,
         id,
         name: name.to_owned(),
         references: references.to_vec(),

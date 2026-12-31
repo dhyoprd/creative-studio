@@ -38,6 +38,7 @@ use crate::time::Rational;
 use crate::timeline::{
     Clip, ClipId, ClipSource, Placed, PlacedTake, Timeline, Track, TrackId, TrackKind,
 };
+use crate::voice::{Voice, VoiceId};
 
 const DATABASE: &str = "project.sqlite";
 const BLOBS: &str = "blobs";
@@ -310,6 +311,19 @@ const MIGRATIONS: &[&str] = &[
                crossfade_num, crossfade_den, linked FROM clip;
      DROP TABLE clip;
      ALTER TABLE new_clip RENAME TO clip;",
+    // 25: Voices, each with its reference sounds and its bindings, in order, in
+    // their serde form, and the one each Character speaks in, which none did.
+    // `references` is a word of SQL's.
+    "ALTER TABLE project ADD COLUMN next_voice INTEGER NOT NULL DEFAULT 1;
+     CREATE TABLE voice (
+        id INTEGER PRIMARY KEY,
+        position INTEGER NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        description TEXT,
+        sounds TEXT NOT NULL,
+        bindings TEXT NOT NULL
+     );
+     ALTER TABLE character ADD COLUMN voice INTEGER REFERENCES voice (id);",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -478,13 +492,14 @@ impl Bundle {
             routing_policy,
             next_character,
             next_cue,
+            next_voice,
         ) = self
             .conn
             .query_row(
                 "SELECT name, script, edit_rate_num, edit_rate_den,
                         format_width, format_height, revision, next_scene, next_shot,
                         next_asset, next_take, next_track, next_clip, routing_policy, next_character,
-                        next_cue
+                        next_cue, next_voice
                  FROM project WHERE id = 1",
                 [],
                 |row| {
@@ -505,6 +520,7 @@ impl Bundle {
                         row.get::<_, String>(13)?,
                         unsigned(row, 14)?,
                         unsigned(row, 15)?,
+                        unsigned(row, 16)?,
                     ))
                 },
             )
@@ -525,6 +541,7 @@ impl Bundle {
             cues: self.load_cues(&storyboard)?,
             storyboard,
             characters: self.load_characters()?,
+            voices: self.load_voices()?,
             assets,
             timeline: Timeline::default(),
             routing_policy: serde_json::from_str(&routing_policy)
@@ -541,6 +558,7 @@ impl Bundle {
             track: TrackId(next_track),
             clip: ClipId(next_clip),
             character: CharacterId(next_character),
+            voice: VoiceId(next_voice),
         };
         // Never trust a counter behind the ids already in use.
         let next_ids = stored_ids.past(&project);
@@ -675,7 +693,7 @@ impl Bundle {
     fn load_characters(&self) -> Result<Vec<Character>, Error> {
         let mut statement = self
             .conn
-            .prepare("SELECT id, name, images FROM character ORDER BY position")
+            .prepare("SELECT id, name, images, voice FROM character ORDER BY position")
             .map_err(Error::storage)?;
         let rows = statement
             .query_map([], |row| {
@@ -683,11 +701,12 @@ impl Bundle {
                     CharacterId(unsigned(row, 0)?),
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    optional_unsigned(row, 3)?.map(VoiceId),
                 ))
             })
             .map_err(Error::storage)?;
         rows.map(|row| {
-            let (id, name, images) =
+            let (id, name, images, voice) =
                 row.map_err(|error| self.reading("damaged Character rows", error))?;
             let references = serde_json::from_str(&images).map_err(|error| {
                 self.damaged(format!(
@@ -698,6 +717,44 @@ impl Bundle {
                 id,
                 name,
                 references,
+                voice,
+            })
+        })
+        .collect()
+    }
+
+    /// Reads the Voices in their stored order. One that names an Asset which isn't
+    /// there is kept, as a Character that does is.
+    fn load_voices(&self) -> Result<Vec<Voice>, Error> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id, name, description, sounds, bindings FROM voice ORDER BY position")
+            .map_err(Error::storage)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    VoiceId(unsigned(row, 0)?),
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(Error::storage)?;
+        rows.map(|row| {
+            let (id, name, description, sounds, bindings) =
+                row.map_err(|error| self.reading("damaged Voice rows", error))?;
+            let damaged = |what: &str, error: serde_json::Error| {
+                self.damaged(format!("the {what} of Voice {id} are damaged: {error}"))
+            };
+            Ok(Voice {
+                id,
+                name,
+                description,
+                references: serde_json::from_str(&sounds)
+                    .map_err(|error| damaged("references", error))?,
+                bindings: serde_json::from_str(&bindings)
+                    .map_err(|error| damaged("bindings", error))?,
             })
         })
         .collect()
@@ -1296,7 +1353,7 @@ impl Bundle {
             "UPDATE project SET script = ?1, revision = ?2, next_scene = ?3, next_shot = ?4,
                                 next_asset = ?5, next_take = ?6, next_track = ?7,
                                 next_clip = ?8, routing_policy = ?9,
-                                next_character = ?10, next_cue = ?11
+                                next_character = ?10, next_cue = ?11, next_voice = ?12
              WHERE id = 1",
             params![
                 project.script,
@@ -1310,6 +1367,7 @@ impl Bundle {
                 written(&project.routing_policy)?,
                 stored(state.next_ids.character.0)?,
                 stored(state.next_ids.cue.0)?,
+                stored(state.next_ids.voice.0)?,
             ],
         )
         .map_err(Error::storage)?;
@@ -1317,13 +1375,34 @@ impl Bundle {
         tx.execute_batch(
             "DELETE FROM clip; DELETE FROM track; DELETE FROM take_output; DELETE FROM take;
              DELETE FROM shot; DELETE FROM cue; DELETE FROM scene; DELETE FROM asset;
-             DELETE FROM character;",
+             DELETE FROM character; DELETE FROM voice;",
         )
         .map_err(Error::storage)?;
         {
+            let mut voice_row = tx
+                .prepare(
+                    "INSERT INTO voice (id, position, name, description, sounds, bindings)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )
+                .map_err(Error::storage)?;
+            for (position, voice) in project.voices.iter().enumerate() {
+                voice_row
+                    .execute(params![
+                        stored(voice.id.0)?,
+                        stored(position as u64)?,
+                        voice.name,
+                        voice.description,
+                        json(&voice.references)?,
+                        json(&voice.bindings)?,
+                    ])
+                    .map_err(Error::storage)?;
+            }
+        }
+        {
             let mut character_row = tx
                 .prepare(
-                    "INSERT INTO character (id, position, name, images) VALUES (?1, ?2, ?3, ?4)",
+                    "INSERT INTO character (id, position, name, images, voice)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
                 )
                 .map_err(Error::storage)?;
             for (position, character) in project.characters.iter().enumerate() {
@@ -1333,6 +1412,7 @@ impl Bundle {
                         stored(position as u64)?,
                         character.name,
                         json(&character.references)?,
+                        character.voice.map(|voice| stored(voice.0)).transpose()?,
                     ])
                     .map_err(Error::storage)?;
             }
@@ -1878,6 +1958,7 @@ mod tests {
         drop(bundle);
 
         assert_eq!(state.project.cues, []);
+        assert_eq!(state.project.voices, []);
         let shot = &state.project.storyboard.unplaced[0];
         let takes: Vec<_> = shot
             .takes
@@ -2286,6 +2367,7 @@ mod tests {
                     asset: AssetId(9),
                     crop: None,
                 }],
+                voice: None,
             })
             .into();
         state.project.characters.reverse();
@@ -2298,6 +2380,62 @@ mod tests {
         assert_eq!(reopened.project, state.project);
         assert_eq!(deleted, CharacterId(1));
         assert_eq!(reopened.next_ids.character, CharacterId(4));
+    }
+
+    #[test]
+    fn a_bundle_from_before_voices_opens_with_none_and_can_then_keep_some() {
+        use crate::providers::ProviderId;
+        use crate::voice::{ProviderVoice, SoundRange, VoiceBinding, VoiceMade, VoiceReference};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_6_bundle(&path);
+        let mut conn = Connection::open(path.join(DATABASE)).unwrap();
+        let adds_them = |step: &&str| step.contains("CREATE TABLE voice");
+        let before = MIGRATIONS.iter().position(adds_them).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..before], &path).unwrap();
+        let ana = "INSERT INTO character (id, position, name, images) VALUES (1, 0, 'Ana', '[]')";
+        conn.execute(ana, []).unwrap();
+        drop(conn);
+
+        let (mut bundle, mut state, revision) = Bundle::open(&path).unwrap();
+        assert_eq!(state.project.voices, []);
+        assert_eq!(state.project.characters[0].voice, None);
+        let deleted = state.next_ids.voice();
+        let range = SoundRange {
+            start: Rational::ZERO,
+            end: Rational::whole(2),
+        };
+        state.project.voices = ["Mara", "Bo"]
+            .map(|name| Voice {
+                id: state.next_ids.voice(),
+                name: name.to_owned(),
+                description: Some("Low and dry".to_owned()),
+                references: vec![VoiceReference {
+                    asset: AssetId(9),
+                    range: Some(range),
+                }],
+                bindings: vec![VoiceBinding {
+                    of: ProviderVoice {
+                        provider: ProviderId("elevenlabs".to_owned()),
+                        set: None,
+                        voice_id: "abc".to_owned(),
+                    },
+                    made: VoiceMade::ReadyMade,
+                }],
+            })
+            .into();
+        state.project.voices.reverse();
+        state.project.characters[0].voice = Some(state.project.voices[0].id);
+        bundle.save(&state, revision.next()).unwrap();
+        // The rows of both are written again.
+        bundle.save(&state, revision.next().next()).unwrap();
+        drop(bundle);
+        let (_, reopened, _) = Bundle::open(&path).unwrap();
+
+        assert_eq!(reopened.project, state.project);
+        assert_eq!(deleted, VoiceId(1));
+        assert_eq!(reopened.next_ids.voice, VoiceId(4));
     }
 
     #[test]
