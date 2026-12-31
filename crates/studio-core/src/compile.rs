@@ -12,6 +12,8 @@ use crate::asset::{Asset, AssetId};
 use crate::blobs::BlobHash;
 use crate::camera::{CameraPath, Set};
 use crate::camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish};
+use crate::character::{Character, CharacterId};
+use crate::character_lock::{self, DagCharacter, DagReference};
 use crate::date::Date;
 use crate::error::Error;
 use crate::exec::MediaRef;
@@ -24,7 +26,7 @@ use crate::model::{Format, Project, Revision};
 use crate::money::Usd;
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortType};
 use crate::pricing::{Estimate, Extent};
-use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId, ProviderId};
+use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId, ProviderId, Quote};
 use crate::routing::{
     Circumstances, EndpointChoice, ModelChoice, Rejection, RejectionReason, Routed, Router,
     RoutingError,
@@ -52,6 +54,10 @@ pub const DURATION_PARAM: &str = "duration";
 /// The param of a Node with a camera that says how much of it an Endpoint may
 /// lose, as a [`CameraFit`].
 pub const CAMERA_FIT_PARAM: &str = "camera_fit";
+/// The param with which a generation Node names the project's Characters that
+/// are to be recognisable in what it makes, in order. Compile resolves it to
+/// the Node's [`DagNode::characters`].
+pub const CHARACTERS_PARAM: &str = "characters";
 /// The resolved param compile gives each generation Node that makes video:
 /// the Edit Rate.
 pub const EDIT_RATE_PARAM: &str = "edit_rate";
@@ -189,6 +195,10 @@ pub struct DagNode {
     /// without one, or if that never moves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<CameraForm>,
+    /// The Characters of its `characters` param as of compile, in order, each
+    /// with the references its Endpoint is sent and those it isn't.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub characters: Vec<DagCharacter>,
     /// Whether it works from the user's media: images, video or audio they
     /// imported, or that was made from such. If its Endpoint isn't on this
     /// machine, running it sends that there. Text isn't media, whatever it
@@ -244,6 +254,10 @@ impl DagNode {
             assets: Vec<(&'a str, &'a BlobHash)>,
             #[serde(skip_serializing_if = "Option::is_none")]
             set: Option<&'a Set>,
+            /// A Character counts by its name and the images that are sent,
+            /// which is all an Endpoint learns of it.
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            characters: Vec<(&'a str, Vec<&'a BlobHash>)>,
         }
         let is_unused = |name: &String, value: &ParamValue| {
             node_type.is_some_and(|node_type| {
@@ -256,7 +270,9 @@ impl DagNode {
             params: self
                 .params
                 .iter()
-                .filter(|(_, value)| !matches!(value, ParamValue::Asset(_)))
+                .filter(|(_, value)| {
+                    !matches!(value, ParamValue::Asset(_) | ParamValue::Characters(_))
+                })
                 .filter(|(name, value)| !is_unused(name, value))
                 .map(|(name, value)| (name.as_str(), value))
                 .collect(),
@@ -282,6 +298,14 @@ impl DagNode {
                 .map(|(name, media)| (name.as_str(), &media.blob))
                 .collect(),
             set: self.set.as_ref(),
+            characters: self
+                .characters
+                .iter()
+                .map(|character| {
+                    let blobs = character.sent.iter().map(|sent| &sent.media.blob);
+                    (character.name.as_str(), blobs.collect())
+                })
+                .collect(),
         };
         let bytes = serde_json::to_vec(&keyed).expect("the keyed fields always serialise");
         CacheKey(BlobHash::of(&bytes))
@@ -342,6 +366,14 @@ pub enum CompileWarning {
     },
     /// The Endpoint makes nothing of this part of the camera wired in.
     CameraLoss { loss: CameraLoss },
+    /// The Endpoint takes fewer images than this Character has. It is sent
+    /// the first `sent` of them, and not the `left_out` after those.
+    ReferencesLeftOut {
+        character: CharacterId,
+        name: String,
+        sent: u32,
+        left_out: u32,
+    },
 }
 
 /// That `provider` lists more than was known, for a Job that would cost
@@ -398,6 +430,16 @@ impl fmt::Display for CompileWarning {
             CompileWarning::CameraLoss { loss } => {
                 write!(f, "the Endpoint loses this of the camera: {loss}")
             }
+            CompileWarning::ReferencesLeftOut {
+                name,
+                sent,
+                left_out,
+                ..
+            } => write!(
+                f,
+                "the Endpoint takes only the first {sent} of the images of {name}: \
+                 {left_out} left out"
+            ),
             CompileWarning::PriceInDoubt {
                 provider,
                 known,
@@ -464,6 +506,20 @@ pub enum CompileError {
     /// A param names an Asset the project doesn't have.
     #[error("Node {node} uses the unknown Asset {asset}")]
     UnknownAsset { node: NodeId, asset: AssetId },
+    /// A Node asks for a Character the project doesn't have, such as one that
+    /// was deleted.
+    #[error("Node {node} uses Character {character}, which does not exist")]
+    UnknownCharacter {
+        node: NodeId,
+        character: CharacterId,
+    },
+    /// A Node asks for a Character that has no image to recognise it by.
+    #[error("Node {node} uses the Character {name}, which has no references")]
+    CharacterWithoutReferences {
+        node: NodeId,
+        character: CharacterId,
+        name: String,
+    },
 
     /// No Endpoint can fulfil the Capability the Node asks for: either none
     /// offers it, or every one that does was ruled out.
@@ -561,6 +617,8 @@ impl CompileError {
             | CompileError::MistypedParam { node, .. }
             | CompileError::NoAsset { node, .. }
             | CompileError::UnknownAsset { node, .. }
+            | CompileError::UnknownCharacter { node, .. }
+            | CompileError::CharacterWithoutReferences { node, .. }
             | CompileError::NoEligibleEndpoint { node, .. }
             | CompileError::UnknownEndpoint { node, .. }
             | CompileError::PinLacksCapability { node, .. }
@@ -753,7 +811,8 @@ pub(crate) fn choices(
     }
     let params = compiler.params(asking, node_type);
     let inputs = compiler.inputs(asking, node_type);
-    let wishes = compiler.wishes(capability, &params, &inputs);
+    let characters = compiler.characters(node, &params);
+    let wishes = compiler.wishes(capability, &params, &inputs, &characters);
     Ok(compiler.router.choices(capability, &wishes))
 }
 
@@ -823,24 +882,22 @@ impl<'a> Compiler<'a> {
         if let Some(source) = node_type.source_param().and_then(|p| assets.get(p)) {
             self.made.insert(node.id, Extent::of(&source.spec));
         }
-        let names_user_media = self.names_user_media(&params);
+        let mut characters = self.characters(node.id, &params);
         let derived = |input: &&DagInput| self.user_media.contains(&input.from.node);
         let is_media = |input: &DagInput| {
             let port = node_type.input(&input.port);
             port.is_some_and(PortType::is_media)
         };
-        let takes_user_media = names_user_media || inputs.iter().filter(derived).any(is_media);
-        let makes_user_media = names_user_media || inputs.iter().any(|input| derived(&input));
-        if makes_user_media {
-            self.user_media.insert(node.id);
-        }
+        let mut takes_user_media = inputs.iter().filter(derived).any(is_media);
+        let mut makes_user_media = inputs.iter().any(|input| derived(&input));
         let (mut endpoint, mut cost, mut camera) = (None, None, None);
         let (mut warnings, mut rejected) = (Vec::new(), Vec::new());
         if let Some(capability) = node_type.capability
-            && let wishes = self.wishes(capability, &params, &inputs)
+            && let wishes = self.wishes(capability, &params, &inputs, &characters)
             && let Some(routed) = self.route(node, capability, &wishes)
         {
-            self.ask(node, capability, wishes, routed.quote.made, &inputs);
+            character_lock::send(&mut characters, &routed.quote.fitted.references);
+            self.ask(node, capability, wishes, &routed.quote, &inputs);
             self.made.insert(node.id, routed.quote.made);
             self.resolve(capability, &routed.quote.fitted, &mut params);
             endpoint = Some(routed.endpoint);
@@ -849,6 +906,12 @@ impl<'a> Compiler<'a> {
             warnings = routed.quote.fitted.warnings;
             warnings.extend(routed.warnings);
             rejected = routed.rejected;
+        }
+        if self.names_user_media(&params, &characters) {
+            (takes_user_media, makes_user_media) = (true, true);
+        }
+        if makes_user_media {
+            self.user_media.insert(node.id);
         }
         if let (None, Some(pin)) = (node_type.capability, &node.pin) {
             let (node, pin) = (node.id, pin.clone());
@@ -870,6 +933,7 @@ impl<'a> Compiler<'a> {
             endpoint,
             cost,
             camera,
+            characters,
             takes_user_media,
             makes_user_media,
             warnings,
@@ -926,16 +990,21 @@ impl<'a> Compiler<'a> {
             .ok()
     }
 
-    /// Notes what `node` asked for with `wishes` and got `made` of, and that
-    /// the Nodes that feed its `inputs` settled that, as far as they did.
+    /// Notes what `node` asked for with `wishes` and got a `quote` for, and
+    /// that the Nodes that feed its `inputs` settled that, as far as they did.
+    /// Its key covers the images of its Characters that are sent and no
+    /// others, so another Endpoint is asked with those alone.
     fn ask(
         &mut self,
         node: &Node,
         capability: Capability,
-        wishes: Wishes,
-        made: Extent,
+        mut wishes: Wishes,
+        quote: &Quote,
         inputs: &[DagInput],
     ) {
+        for (wish, &sent) in wishes.characters.iter_mut().zip(&quote.fitted.references) {
+            wish.images = wish.images.map(|_| sent);
+        }
         let source = wishes.source;
         let is_as_large = wishes.frame_size.is_none() && source.frame_size.is_some();
         let is_as_long = wishes.duration.is_none() && source.duration.is_some();
@@ -953,7 +1022,7 @@ impl<'a> Compiler<'a> {
             pin: node.pin.clone(),
             allow_other_models: node.allow_other_models,
             wishes,
-            made,
+            made: quote.made,
             feeds: None,
         };
         self.asks.0.insert(node.id, ask);
@@ -984,12 +1053,13 @@ impl<'a> Compiler<'a> {
     }
 
     /// What a Node that asks for `capability` wants of its Endpoint, by its
-    /// `params` and by what feeds its `inputs`.
+    /// `params`, by what feeds its `inputs` and by its `characters`.
     fn wishes(
         &self,
         capability: Capability,
         params: &BTreeMap<String, ParamValue>,
         inputs: &[DagInput],
+        characters: &[DagCharacter],
     ) -> Wishes {
         let media: Vec<(PortType, Extent)> = inputs
             .iter()
@@ -1035,6 +1105,8 @@ impl<'a> Compiler<'a> {
             inputs: media.iter().filter_map(|(port, _)| kind(*port)).collect(),
             source,
             camera,
+            characters: characters.iter().map(DagCharacter::wish).collect(),
+            first_image: capability == Capability::ImageToVideo,
         }
     }
 
@@ -1051,12 +1123,91 @@ impl<'a> Compiler<'a> {
         has_it.then_some(&self.set.camera)
     }
 
-    /// Whether an Asset param names an Asset that is the user's media.
-    fn names_user_media(&self, params: &BTreeMap<String, ParamValue>) -> bool {
-        let assets = &self.project.assets;
-        params.values().any(|value| {
-            matches!(value, ParamValue::Asset(named)
-                if assets.iter().any(|asset| asset.id == *named && asset.user_media))
+    /// Whether an Asset param, or a reference that is sent of one of its
+    /// `characters`, names an Asset that is the user's media.
+    fn names_user_media(
+        &self,
+        params: &BTreeMap<String, ParamValue>,
+        characters: &[DagCharacter],
+    ) -> bool {
+        let assets = params.values().filter_map(|value| match value {
+            ParamValue::Asset(asset) => Some(*asset),
+            _ => None,
+        });
+        let sent = characters.iter().flat_map(|character| &character.sent);
+        let named: BTreeSet<AssetId> = assets.chain(sent.map(|sent| sent.asset)).collect();
+        let mut theirs = self.project.assets.iter().filter(|asset| asset.user_media);
+        theirs.any(|asset| named.contains(&asset.id))
+    }
+
+    /// The Characters that the `characters` param of `node` names, each once,
+    /// with all their references to send: none for one that something is wrong
+    /// with.
+    fn characters(
+        &mut self,
+        node: NodeId,
+        params: &BTreeMap<String, ParamValue>,
+    ) -> Vec<DagCharacter> {
+        let Some(ParamValue::Characters(named)) = params.get(CHARACTERS_PARAM) else {
+            return Vec::new();
+        };
+        let mut characters: Vec<DagCharacter> = Vec::new();
+        for &character in named {
+            if characters.iter().any(|known| known.character == character) {
+                continue;
+            }
+            let found = self.project.characters.iter().find(|c| c.id == character);
+            let name = found.map_or_else(|| character.to_string(), |found| found.name.clone());
+            characters.push(DagCharacter {
+                character,
+                sent: self.references(node, character, found),
+                name,
+                left_out: Vec::new(),
+            });
+        }
+        characters
+    }
+
+    /// The references of `character`, which was `found` in the project or
+    /// not. None at all if something is wrong with them, which is recorded.
+    fn references(
+        &mut self,
+        node: NodeId,
+        character: CharacterId,
+        found: Option<&Character>,
+    ) -> Vec<DagReference> {
+        let Some(found) = found else {
+            let unknown = CompileError::UnknownCharacter { node, character };
+            self.errors.push(unknown);
+            return Vec::new();
+        };
+        if found.references.is_empty() {
+            self.errors.push(CompileError::CharacterWithoutReferences {
+                node,
+                character,
+                name: found.name.clone(),
+            });
+        }
+        let shown = found.references.iter().map(|reference| {
+            let asset = reference.asset;
+            let media = self.media(asset);
+            let media = media.ok_or(CompileError::UnknownAsset { node, asset })?;
+            let crop = reference.crop;
+            Ok(DagReference { asset, crop, media })
+        });
+        let shown: Result<Vec<DagReference>, CompileError> = shown.collect();
+        shown.unwrap_or_else(|error| {
+            self.errors.push(error);
+            Vec::new()
+        })
+    }
+
+    /// The media of one of the project's Assets.
+    fn media(&self, asset: AssetId) -> Option<MediaRef> {
+        let found = self.project.assets.iter().find(|a| a.id == asset)?;
+        Some(MediaRef {
+            blob: found.blob,
+            spec: found.spec.clone(),
         })
     }
 
@@ -1078,12 +1229,8 @@ impl<'a> Compiler<'a> {
                 });
                 continue;
             }
-            match self.project.assets.iter().find(|a| a.id == asset) {
-                Some(found) => {
-                    let media = MediaRef {
-                        blob: found.blob,
-                        spec: found.spec.clone(),
-                    };
+            match self.media(asset) {
+                Some(media) => {
                     assets.insert(name.clone(), media);
                 }
                 None => self.errors.push(CompileError::UnknownAsset { node, asset }),
@@ -1371,6 +1518,8 @@ fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::character::CharacterReference;
+    use crate::character_lock::CharacterLimits;
     use crate::date::Date;
     use crate::fitting::{Durations, Limits};
     use crate::graph::Connection;
@@ -1748,6 +1897,7 @@ mod tests {
             from: PortRef::new(from, out),
         };
         let node = DagNode {
+            characters: Vec::new(),
             camera: None,
             id: NodeId(3),
             node_type: NodeTypeId::new("text_to_video"),
@@ -2887,6 +3037,200 @@ mod tests {
             .collect();
         assert_eq!(same, [true, false, false], "the prompt, the Set, the video");
         assert_eq!(keys(&unwired)[2], keys(&unwired_far)[2]);
+    }
+
+    const ANA: CharacterId = CharacterId(1);
+    const REX: CharacterId = CharacterId(2);
+
+    /// A project of two Characters, whose only Shot makes a video of `shown`
+    /// and one of nobody. Ana has the images 1, 2 and 3, and Rex has 4.
+    fn casting(shown: &[CharacterId]) -> Project {
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        for characters in [shown, &[]] {
+            let video = graph.add("cast_video");
+            graph.connect(prompt, "text", video, "prompt");
+            let characters = ParamValue::Characters(characters.to_vec());
+            graph.set(video, CHARACTERS_PARAM, characters);
+        }
+        let mut project = project(graph);
+        project.assets = (1..=4)
+            .map(|id| Asset {
+                id: AssetId(id),
+                name: format!("{id}.png"),
+                blob: BlobHash::of(&id.to_le_bytes()),
+                spec: MediaSpec::Image(ImageSpec {
+                    width: 64,
+                    height: 64,
+                    codec: "png".to_owned(),
+                }),
+                user_media: id == 4,
+            })
+            .collect();
+        let character = |id, name: &str, assets: &[u64]| Character {
+            id,
+            name: name.to_owned(),
+            references: assets
+                .iter()
+                .map(|&id| CharacterReference {
+                    asset: AssetId(id),
+                    crop: None,
+                })
+                .collect(),
+        };
+        project.characters = vec![
+            character(ANA, "Ana", &[1, 2, 3]),
+            character(REX, "Rex", &[4]),
+        ];
+        project
+    }
+
+    /// `project` compiled with one Endpoint that takes no Characters, `none`,
+    /// and one that takes two, of two images each, `pairs`.
+    fn cast(project: &Project) -> Result<ExecutionDag, Error> {
+        let mut registry = registry();
+        let mut cast_video = registry
+            .get(&NodeTypeId::new("text_to_video"))
+            .unwrap()
+            .clone();
+        cast_video.id = NodeTypeId::new("cast_video");
+        let name = CHARACTERS_PARAM.to_owned();
+        cast_video.added_params.insert(name.clone());
+        let nobody = ParamValue::Characters(Vec::new());
+        cast_video.params.insert(name, nobody);
+        let executor = std::sync::Arc::new(crate::run::tests::NoOp);
+        registry.register(cast_video, executor).unwrap();
+        let mut pairs = endpoint("pairs", &[T2V]);
+        pairs.quality = 0.0;
+        pairs.limits.characters = CharacterLimits {
+            most: 2,
+            images_each: 2,
+            images: 4,
+            fewest_each: 1,
+            needed: false,
+        };
+        compile(
+            project,
+            SHOT,
+            Revision(1),
+            &registry,
+            &[endpoint("none", &[T2V]), pairs],
+            &circumstances(),
+        )
+    }
+
+    #[test]
+    fn characters_go_to_an_endpoint_that_takes_them_with_their_first_references() {
+        let dag = cast(&casting(&[REX, ANA, REX])).unwrap();
+
+        let [_, shown, nobody] = &dag.nodes[..] else {
+            panic!("expected three Nodes, got {dag:?}");
+        };
+        let of = |node: &DagNode| node.endpoint.as_ref().unwrap().id.0.clone();
+        assert_eq!((of(shown), of(nobody)), ("pairs".into(), "none".into()));
+        let assets = |references: &[DagReference]| -> Vec<u64> {
+            references.iter().map(|r| r.asset.0).collect()
+        };
+        let characters: Vec<_> = shown
+            .characters
+            .iter()
+            .map(|c| (c.name.as_str(), assets(&c.sent), assets(&c.left_out)))
+            .collect();
+        assert_eq!(
+            characters,
+            [("Rex", vec![4], vec![]), ("Ana", vec![1, 2], vec![3])],
+            "in the Node's order, each once"
+        );
+        let short = CompileWarning::ReferencesLeftOut {
+            character: ANA,
+            name: "Ana".to_owned(),
+            sent: 2,
+            left_out: 1,
+        };
+        assert_eq!(shown.warnings, [short]);
+        let refused = RejectionReason::LimitUnmet {
+            unmet: LimitUnmet::Characters { asked: 2, most: 0 },
+        };
+        assert_eq!(shown.rejected[0].reason, refused);
+        assert!(nobody.characters.is_empty());
+        // Rex's photo is the user's own.
+        let theirs = |node: &DagNode| (node.takes_user_media, node.makes_user_media);
+        assert_eq!(theirs(shown), (true, true));
+        assert_eq!(theirs(nobody), (false, false));
+        let generated = cast(&casting(&[ANA])).unwrap();
+        assert_eq!(theirs(&generated.nodes[1]), (false, false));
+    }
+
+    #[test]
+    fn a_key_covers_the_names_and_images_that_are_sent_and_nothing_else() {
+        let keys = |change: fn(&mut Project)| {
+            let mut project = casting(&[ANA]);
+            change(&mut project);
+            let nodes = cast(&project).unwrap().nodes;
+            [nodes[1].key, nodes[2].key]
+        };
+        let [shown, nobody] = keys(|_| {});
+        let sent_again = keys(|project| project.characters[0].references.truncate(2));
+        let of_others = keys(|project| project.characters[1].name = "Max".to_owned());
+        for same in [sent_again, of_others] {
+            assert_eq!(same, [shown, nobody]);
+        }
+        let renamed = keys(|project| project.characters[0].name = "Anna".to_owned());
+        let turned = keys(|project| project.characters[0].references.swap(0, 1));
+        let fewer = keys(|project| project.characters[0].references.truncate(1));
+        for [other, same] in [renamed, turned, fewer] {
+            assert_ne!(other, shown);
+            assert_eq!(same, nobody);
+        }
+
+        // Nobody asked for is as before there were any.
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        let video = graph.add("cast_video");
+        graph.connect(prompt, "text", video, "prompt");
+        let unset = cast(&project(graph)).unwrap();
+        assert_eq!(unset.nodes[1].key, nobody);
+    }
+
+    #[test]
+    fn a_character_nobody_can_be_shown_is_an_error_that_names_it() {
+        let node = NodeId(2);
+        let mut project = casting(&[ANA, CharacterId(9)]);
+        project.characters[0].references.clear();
+        let bare = CompileError::CharacterWithoutReferences {
+            node,
+            character: ANA,
+            name: "Ana".to_owned(),
+        };
+        let deleted = CompileError::UnknownCharacter {
+            node,
+            character: CharacterId(9),
+        };
+        assert_eq!(errors(cast(&project)), [bare.clone(), deleted.clone()]);
+        assert_eq!(bare.nodes(), [node]);
+        assert_eq!(deleted.nodes(), [node]);
+
+        let mut project = casting(&[REX]);
+        project.assets.pop();
+        let asset = AssetId(4);
+        let unknown = CompileError::UnknownAsset { node, asset };
+        assert_eq!(errors(cast(&project)), [unknown]);
+    }
+
+    #[test]
+    fn no_pin_gets_characters_past_an_endpoint_that_takes_none() {
+        let mut project = casting(&[ANA]);
+        let graph = &mut project.storyboard.shot_mut(SHOT).unwrap().graph;
+        let none = EndpointId("none".to_owned());
+        let pin = NodePin::Endpoint(none.clone());
+        graph.set_routing(NodeId(2), Some(pin), false).unwrap();
+
+        let refused = CompileError::LimitUnmet {
+            node: NodeId(2),
+            endpoint: none,
+            unmet: LimitUnmet::Characters { asked: 1, most: 0 },
+        };
+        assert_eq!(errors(cast(&project)), [refused]);
     }
 
     #[test]

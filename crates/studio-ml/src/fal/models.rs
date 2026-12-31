@@ -742,6 +742,7 @@ mod tests {
 
     fn still(width: u32, height: u32) -> JobRequest {
         JobRequest::TextToImage {
+            characters: Vec::new(),
             prompt: "A lighthouse at dusk".to_owned(),
             frame_size: Format::new(width, height).unwrap(),
             resolution: None,
@@ -818,6 +819,7 @@ mod tests {
 
     fn video(seconds: Rational, size: (u32, u32), short_side: u32) -> JobRequest {
         JobRequest::TextToVideo {
+            characters: Vec::new(),
             prompt: "A lighthouse at dusk".to_owned(),
             duration: seconds,
             frame_size: Format::new(size.0, size.1).unwrap(),
@@ -838,11 +840,13 @@ mod tests {
             rate,
             camera,
             seed,
+            ..
         } = video
         else {
             unreachable!("{video:?}");
         };
         JobRequest::ImageToVideo {
+            characters: Vec::new(),
             first_image: MediaRef {
                 blob: BlobHash::of(b"a picture"),
                 spec: MediaSpec::Image(ImageSpec {
@@ -1035,6 +1039,7 @@ mod tests {
     #[test]
     fn what_a_model_cannot_make_is_refused_before_it_is_sent() {
         let video = JobRequest::TextToVideo {
+            characters: Vec::new(),
             prompt: "A lighthouse at dusk".to_owned(),
             duration: Rational::whole(4),
             frame_size: Format::new(1080, 1920).unwrap(),

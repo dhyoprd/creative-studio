@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
 use crate::camera_fit::CameraFit;
+use crate::character::CharacterId;
 use crate::error::Error;
 use crate::fitting::ResolutionChoice;
 use crate::model::{EditRate, Format};
@@ -193,6 +194,9 @@ pub enum ParamValue {
     Asset(AssetId),
     /// How much of the camera a Node insists on.
     CameraFit(CameraFit),
+    /// Some of the project's Characters, in order, which compile resolves to
+    /// their names and references. One that is named again counts once.
+    Characters(Vec<CharacterId>),
 }
 
 /// The type of a [`ParamValue`].
@@ -208,6 +212,7 @@ pub enum ParamKind {
     EditRate,
     Asset,
     CameraFit,
+    Characters,
 }
 
 impl ParamValue {
@@ -223,6 +228,7 @@ impl ParamValue {
             ParamValue::EditRate(_) => ParamKind::EditRate,
             ParamValue::Asset(_) => ParamKind::Asset,
             ParamValue::CameraFit(_) => ParamKind::CameraFit,
+            ParamValue::Characters(_) => ParamKind::Characters,
         }
     }
 }
@@ -239,6 +245,7 @@ impl fmt::Display for ParamKind {
             ParamKind::EditRate => "edit_rate",
             ParamKind::Asset => "asset",
             ParamKind::CameraFit => "camera fit",
+            ParamKind::Characters => "characters",
         })
     }
 }

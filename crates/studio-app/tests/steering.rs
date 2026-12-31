@@ -289,7 +289,7 @@ fn the_camera_decides_and_its_losses_are_named(studio: &mut dyn Studio, bundles:
     let ours = rejected
         .iter()
         .filter(|r| r.endpoint.0.starts_with("test/"));
-    assert_eq!(ours.clone().count(), 3);
+    assert_eq!(ours.clone().count(), 4);
     for Rejection { endpoint, reason } in ours {
         let RejectionReason::LimitUnmet {
             unmet: LimitUnmet::Camera { losses },

@@ -47,6 +47,10 @@ pub enum JobRequest {
         /// turns it into what its Endpoint takes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         camera: Option<CameraPath>,
+        /// Who is to be recognisable. An adapter ties each name to its images
+        /// in the terms of its Endpoint.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        characters: Vec<CharacterImages>,
         seed: u64,
     },
     /// A still from a text prompt.
@@ -55,6 +59,10 @@ pub enum JobRequest {
         frame_size: Format,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resolution: Option<Resolution>,
+        /// Who is to be recognisable. An adapter ties each name to its images
+        /// in the terms of its Endpoint.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        characters: Vec<CharacterImages>,
         seed: u64,
     },
     /// Video that starts on a still and goes on as a text prompt says.
@@ -73,6 +81,10 @@ pub enum JobRequest {
         /// turns it into what its Endpoint takes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         camera: Option<CameraPath>,
+        /// Who is to be recognisable. An adapter ties each name to its images
+        /// in the terms of its Endpoint.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        characters: Vec<CharacterImages>,
         seed: u64,
     },
     /// A sound effect from a text prompt.
@@ -118,6 +130,15 @@ pub enum JobRequest {
     },
 }
 
+/// A Character as a request shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct CharacterImages {
+    /// What the prompt calls it.
+    pub name: String,
+    /// The images that show it, by reference. The first is the main view.
+    pub images: Vec<MediaRef>,
+}
+
 impl JobRequest {
     /// The Capability this request asks for.
     pub fn capability(&self) -> Capability {
@@ -133,20 +154,45 @@ impl JobRequest {
         }
     }
 
+    /// The Characters this request shows, in order.
+    pub fn characters(&self) -> &[CharacterImages] {
+        match self {
+            JobRequest::TextToVideo { characters, .. }
+            | JobRequest::TextToImage { characters, .. }
+            | JobRequest::ImageToVideo { characters, .. } => characters,
+            JobRequest::TextToSoundEffect { .. }
+            | JobRequest::DepthEstimation { .. }
+            | JobRequest::FaceDetection { .. }
+            | JobRequest::FaceEmbedding { .. }
+            | JobRequest::PoseEstimation { .. } => &[],
+        }
+    }
+
     /// The media this request works from, by reference. The Job layer puts
-    /// each in the Job's [`JobWorkspace`] as a [`JobInput`].
+    /// each in the Job's [`JobWorkspace`] as a [`JobInput`], in this order: a
+    /// first image, and then the images of each Character.
     pub fn inputs(&self) -> Vec<&MediaRef> {
         match self {
-            JobRequest::TextToVideo { .. }
-            | JobRequest::TextToImage { .. }
-            | JobRequest::TextToSoundEffect { .. } => Vec::new(),
-            JobRequest::ImageToVideo { first_image, .. } => vec![first_image],
+            JobRequest::TextToSoundEffect { .. } => Vec::new(),
+            JobRequest::TextToVideo { characters, .. }
+            | JobRequest::TextToImage { characters, .. } => images(characters).collect(),
+            JobRequest::ImageToVideo {
+                first_image,
+                characters,
+                ..
+            } => std::iter::once(first_image)
+                .chain(images(characters))
+                .collect(),
             JobRequest::DepthEstimation { media }
             | JobRequest::FaceDetection { media }
             | JobRequest::PoseEstimation { media } => vec![media],
             JobRequest::FaceEmbedding { crop, .. } => vec![crop],
         }
     }
+}
+
+fn images(characters: &[CharacterImages]) -> impl Iterator<Item = &MediaRef> {
+    characters.iter().flat_map(|character| &character.images)
 }
 
 /// A Job's id, as the Provider that runs it assigned it.
@@ -455,6 +501,7 @@ mod tests {
     #[test]
     fn a_text_to_video_request_carries_its_frame_size_and_rate() {
         let request = JobRequest::TextToVideo {
+            characters: Vec::new(),
             prompt: "A lighthouse at dusk".into(),
             duration: Rational::whole(4),
             frame_size: Format::new(1080, 1920).unwrap(),
@@ -483,6 +530,7 @@ mod tests {
     #[test]
     fn a_resolution_is_the_pixels_along_the_shorter_side() {
         let request = JobRequest::TextToImage {
+            characters: Vec::new(),
             prompt: "A lighthouse at dusk".into(),
             frame_size: Format::new(1080, 1920).unwrap(),
             resolution: Resolution::new(720),
@@ -550,6 +598,7 @@ mod tests {
             }),
         };
         let request = JobRequest::ImageToVideo {
+            characters: Vec::new(),
             first_image: still.clone(),
             prompt: "The lamp turns".into(),
             duration: Rational::whole(4),

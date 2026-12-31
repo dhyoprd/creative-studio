@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 use egui::{RichText, Role, Ui, WidgetInfo};
 use studio_core::api::Command;
 use studio_core::{
-    Asset, AssetId, CameraFit, Capability, DURATION_PARAM, EditRate, EndpointDescriptor,
-    EndpointId, FRAME_SIZE_PARAM, Format, ModelId, Node, NodeId, NodeTypeDescriptor, ParamKind,
-    ParamValue, Project, ProjectId, RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Shot,
-    ShotId, TakeId,
+    Asset, AssetId, CameraFit, Capability, CharacterId, DURATION_PARAM, EditRate,
+    EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM, Format, ModelId, Node, NodeId,
+    NodeTypeDescriptor, ParamKind, ParamValue, Project, ProjectId, RESOLUTION_PARAM, Rational,
+    Resolution, ResolutionChoice, Shot, ShotId, TakeId,
 };
 
 use crate::compiled::Compiled;
@@ -419,6 +419,10 @@ pub(crate) fn format_param(value: &ParamValue) -> String {
         ParamValue::EditRate(rate) => format!("{}/{}", rate.num(), rate.den()),
         ParamValue::Asset(asset) => asset.to_string(),
         ParamValue::CameraFit(fit) => fit.to_string(),
+        ParamValue::Characters(characters) => {
+            let ids: Vec<String> = characters.iter().map(ToString::to_string).collect();
+            ids.join(", ")
+        }
     }
 }
 
@@ -467,6 +471,12 @@ pub(crate) fn parse_param(kind: ParamKind, written: &str) -> Result<ParamValue, 
             .find(|fit| text.eq_ignore_ascii_case(&fit.to_string()))
             .map(ParamValue::CameraFit)
             .ok_or_else(|| format!("“{text}” is not a camera fit: write any or exact.")),
+        ParamKind::Characters => {
+            let ids = text.split(',').map(str::trim).filter(|id| !id.is_empty());
+            let ids: Result<_, _> = ids.map(|id| id.parse().map(CharacterId)).collect();
+            ids.map(ParamValue::Characters)
+                .map_err(|_| format!("“{text}” names no Characters: write their ids like 1, 2."))
+        }
     }
 }
 

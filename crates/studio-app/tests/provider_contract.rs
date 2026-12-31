@@ -17,15 +17,16 @@ use common::jobs::{
 use common::local::{Local, depth_fixture, ml_fixture, rembrandts_landmarks};
 use common::secrecy::KEY;
 use studio_core::{
-    BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, EditRate, EndpointDescriptor,
-    EndpointId, FaceLandmarks, FailureKind, Format, JobHandle, JobId, JobOutput, JobPhase,
-    JobRequest, JobStatus, MediaReader, MediaRef, MediaSpec, Millionths, MoveDirection,
-    PixelFormat, Provider, ProviderError, Rational, Value,
+    BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, CharacterImages, EditRate,
+    EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format, JobHandle, JobId,
+    JobOutput, JobPhase, JobRequest, JobStatus, MediaReader, MediaRef, MediaSpec, Millionths,
+    MoveDirection, PixelFormat, Provider, ProviderError, Rational, Value,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Fault, Loopback, Recording};
 use studio_ml::test_provider::{
-    CAMERA_MOVES_ENDPOINT, CAMERA_PATH_ENDPOINT, CameraStamp, read_camera_stamp,
+    CAMERA_MOVES_ENDPOINT, CAMERA_PATH_ENDPOINT, CHARACTER_VIEWS_ENDPOINT, CHARACTERS_ENDPOINT,
+    CameraStamp, InputStamp, read_camera_stamp, read_input_stamp,
 };
 use studio_ml::weights::fixtures;
 
@@ -658,8 +659,48 @@ macro_rules! camera_suite {
     };
 }
 
+/// Shows the Endpoint two images of one Character and, if it takes two, one of
+/// another, and checks that they arrive in that order under their names.
+async fn takes_the_characters_it_declares(subject: Subject) {
+    let request = &subject.request;
+    let takes = subject.endpoint.limits.characters;
+    let shown = request.characters();
+    assert_eq!(shown.len(), takes.most.min(2) as usize);
+    let workspace = subject.workspace(request);
+    let (provider, endpoint) = (subject.provider.as_ref(), &subject.endpoint);
+
+    let files = outputs(&run(provider, endpoint, request, &workspace).await);
+
+    let blobs: Vec<Vec<BlobHash>> = shown
+        .iter()
+        .map(|character| character.images.iter().map(|image| image.blob).collect())
+        .collect();
+    let names = shown.iter().map(|character| character.name.as_str());
+    let shown: Vec<_> = names.zip(blobs.iter().map(Vec::as_slice)).collect();
+    let first_image = match request {
+        JobRequest::ImageToVideo { first_image, .. } => Some(&first_image.blob),
+        _ => None,
+    };
+    let stamp = InputStamp::shown(first_image, &shown);
+    let (_, frames) = decode(&files[0], PixelFormat::Rgb8);
+    for frame in &frames {
+        assert_eq!(read_input_stamp(frame), Some(stamp));
+    }
+}
+
+/// The check of an Endpoint that takes Characters, beside the rest.
+macro_rules! character_suite {
+    ($name:ident, $subject:expr) => {
+        #[tokio::test]
+        async fn $name() {
+            takes_the_characters_it_declares($subject).await;
+        }
+    };
+}
+
 fn text_to_video(prompt: &str, seed: u64) -> JobRequest {
     JobRequest::TextToVideo {
+        characters: Vec::new(),
         prompt: prompt.to_owned(),
         duration: Rational::new(1, 2).unwrap(),
         frame_size: Format::new(128, 96).unwrap(),
@@ -672,6 +713,7 @@ fn text_to_video(prompt: &str, seed: u64) -> JobRequest {
 
 fn text_to_image(prompt: &str, seed: u64) -> JobRequest {
     JobRequest::TextToImage {
+        characters: Vec::new(),
         prompt: prompt.to_owned(),
         frame_size: Format::new(128, 96).unwrap(),
         resolution: None,
@@ -681,6 +723,7 @@ fn text_to_image(prompt: &str, seed: u64) -> JobRequest {
 
 fn image_to_video(first_image: &str, prompt: &str, seed: u64) -> JobRequest {
     JobRequest::ImageToVideo {
+        characters: Vec::new(),
         first_image: media(&fixture(first_image)),
         prompt: prompt.to_owned(),
         duration: Rational::new(1, 2).unwrap(),
@@ -931,6 +974,61 @@ fn following_a_camera(id: &str) -> Subject {
     subject
 }
 
+/// `request`, showing Ana from two sides and, if there are to be `two`, Rex.
+fn showing(mut request: JobRequest, two: bool) -> JobRequest {
+    let images = |files: &[&str]| files.iter().map(|file| media(&fixture(file))).collect();
+    let mut shown = vec![CharacterImages {
+        name: "Ana".to_owned(),
+        images: images(&["quadrants.png", "quadrants.jpg"]),
+    }];
+    if two {
+        shown.push(CharacterImages {
+            name: "Rex".to_owned(),
+            images: vec![media(&fal::picture())],
+        });
+    }
+    match &mut request {
+        JobRequest::TextToVideo { characters, .. }
+        | JobRequest::TextToImage { characters, .. }
+        | JobRequest::ImageToVideo { characters, .. } => *characters = shown,
+        other => panic!("{other:?} shows nobody"),
+    }
+    request
+}
+
+/// The test Provider by its Endpoint `id`, one of those that take Characters,
+/// for what `request` asks for.
+fn recognising(id: &str, request: fn(&str, u64) -> JobRequest) -> Subject {
+    let mut subject = test_provider(false, request);
+    let mut endpoints = subject.provider.endpoints().into_iter();
+    subject.endpoint = endpoints.find(|e| e.id.0 == id).unwrap();
+    let two = subject.endpoint.limits.characters.most > 1;
+    let show = |request: &JobRequest| showing(request.clone(), two);
+    subject.request = show(&subject.request);
+    subject.cancelled = show(&subject.cancelled);
+    subject.others = subject.others.iter().map(show).collect();
+    for (failing, _) in &mut subject.failing {
+        *failing = show(failing);
+    }
+    let mut turned = subject.request.clone();
+    let mut renamed = subject.request.clone();
+    for (request, is_turned) in [(&mut turned, true), (&mut renamed, false)] {
+        if let JobRequest::TextToVideo { characters, .. }
+        | JobRequest::TextToImage { characters, .. }
+        | JobRequest::ImageToVideo { characters, .. } = request
+        {
+            match is_turned {
+                true => characters[0].images.reverse(),
+                false => characters[0].name = "Anna".to_owned(),
+            }
+        }
+    }
+    subject.others.extend([turned, renamed]);
+    subject.files = ["quadrants.png", "quadrants.jpg"].map(fixture).into();
+    subject.files.push(fal::picture());
+    subject
+}
+
 /// The local Provider by its Endpoint for depth, on fixture weights that were
 /// downloaded and checked as real ones are. It maps `file`, and `other`.
 fn mapping_depth(file: PathBuf, other: PathBuf) -> Subject {
@@ -1109,6 +1207,36 @@ camera_suite!(
     animating(false)
 );
 camera_suite!(fal_filming_takes_a_camera_in_words, fal_filming());
+contract_suite!(
+    the_test_provider_showing_characters,
+    recognising(CHARACTERS_ENDPOINT, text_to_image)
+);
+input_suite!(
+    the_test_provider_given_characters,
+    recognising(CHARACTERS_ENDPOINT, text_to_video)
+);
+contract_suite!(
+    the_test_provider_showing_a_character_from_two_sides,
+    recognising(CHARACTER_VIEWS_ENDPOINT, text_to_video)
+);
+character_suite!(
+    the_test_provider_takes_characters_for_a_still,
+    recognising(CHARACTERS_ENDPOINT, text_to_image)
+);
+character_suite!(
+    the_test_provider_takes_characters_for_a_video,
+    recognising(CHARACTERS_ENDPOINT, text_to_video)
+);
+character_suite!(
+    the_test_provider_takes_characters_beside_a_first_image,
+    recognising(CHARACTERS_ENDPOINT, |prompt, seed| {
+        image_to_video("quadrants.png", prompt, seed)
+    })
+);
+character_suite!(
+    the_test_provider_takes_a_character_from_two_sides,
+    recognising(CHARACTER_VIEWS_ENDPOINT, text_to_image)
+);
 camera_suite!(fal_animating_takes_a_camera_in_words, fal_animating());
 input_suite!(the_test_provider_given_an_image, animating(false));
 input_suite!(the_forgetful_test_provider_given_an_image, animating(true));

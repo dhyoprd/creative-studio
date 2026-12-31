@@ -897,6 +897,7 @@ mod tests {
     /// A Node that `slow` makes.
     fn film(slow: &Slow) -> DagNode {
         DagNode {
+            characters: Vec::new(),
             camera: None,
             id: NodeId(1),
             node_type: NodeTypeId::new("film"),
@@ -926,6 +927,7 @@ mod tests {
             fallbacks: &NONE,
             asks: None,
             request: JobRequest::TextToVideo {
+                characters: Vec::new(),
                 prompt: "a lighthouse".to_owned(),
                 duration: Rational::whole(1),
                 frame_size: Format::new(2, 2).unwrap(),

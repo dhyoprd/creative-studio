@@ -201,12 +201,14 @@ impl What {
         let (frame_size, resolution) = self.size();
         match self {
             What::Still | What::Seedream => JobRequest::TextToImage {
+                characters: Vec::new(),
                 prompt,
                 frame_size,
                 resolution,
                 seed,
             },
             What::Video | What::Veo | What::Wan => JobRequest::TextToVideo {
+                characters: Vec::new(),
                 prompt,
                 duration,
                 frame_size,
@@ -216,6 +218,7 @@ impl What {
                 seed,
             },
             What::Animation | What::WanAnimation => JobRequest::ImageToVideo {
+                characters: Vec::new(),
                 first_image: inputs[0].media.clone(),
                 prompt,
                 duration,

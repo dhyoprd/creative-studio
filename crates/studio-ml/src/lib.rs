@@ -12,6 +12,7 @@ use crate::local::{Devices, LocalProvider};
 use crate::weights::Store;
 
 mod camera;
+mod characters;
 mod elevenlabs;
 mod fal;
 mod fetch;

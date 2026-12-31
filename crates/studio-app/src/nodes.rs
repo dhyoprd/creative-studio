@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use studio_core::{
-    AssetId, CAMERA_FIT_PARAM, CameraFit, CameraPath, Capability, CostClass, DURATION_PARAM,
-    EDIT_RATE_PARAM, EditRate, ExecCtx, ExecError, Executor, FRAME_SIZE_PARAM, Format,
-    FrameRequest, JobNode, JobRequest, MediaKind, MediaRef, NodeRegistry, NodeTypeDescriptor,
-    NodeTypeId, NodeVersion, ParamValue, PixelFormat, PortDecl, PortType, RESOLUTION_PARAM,
-    Rational, Resolution, ResolutionChoice, Value, Values,
+    AssetId, CAMERA_FIT_PARAM, CHARACTERS_PARAM, CameraFit, CameraPath, Capability,
+    CharacterImages, CostClass, DURATION_PARAM, EDIT_RATE_PARAM, EditRate, ExecCtx, ExecError,
+    Executor, FRAME_SIZE_PARAM, Format, FrameRequest, JobNode, JobRequest, MediaKind, MediaRef,
+    NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PixelFormat, PortDecl,
+    PortType, RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Value, Values,
 };
 
 /// A text source Node: its `text` param on its `text` output.
@@ -20,11 +20,12 @@ pub const ASSET_SOURCE: &str = "asset_source";
 /// A generic Job Node for `Capability::TextToVideo`: video from its
 /// `prompt` input, at least `duration` seconds long, at the `resolution`
 /// asked for and the frame size and Edit Rate compile resolves. The camera
-/// moves as its `camera` input says, if that is connected.
+/// moves as its `camera` input says, if that is connected, and the project's
+/// `characters` it names are recognisable.
 pub const TEXT_TO_VIDEO: &str = "text_to_video";
 /// A generic Job Node for `Capability::TextToImage`: a still from its
 /// `prompt` input, on its `image` output, at the `resolution` asked for and
-/// the frame size compile resolves.
+/// the frame size compile resolves, of the project's `characters` it names.
 pub const TEXT_TO_IMAGE: &str = "text_to_image";
 /// A generic Job Node for `Capability::ImageToVideo`: video that starts on
 /// its `first_image` input and goes on as its `prompt` input says, with the
@@ -121,8 +122,13 @@ fn text_to_video() -> NodeTypeDescriptor {
         version: NodeVersion::Native(1),
         inputs: vec![PortDecl::new("prompt", PortType::Text), camera()],
         outputs: vec![PortDecl::new("video", PortType::Video)],
-        params: BTreeMap::from([default_duration(), default_resolution(), any_camera_fit()]),
-        added_params: BTreeSet::from([CAMERA_FIT_PARAM.to_owned()]),
+        params: BTreeMap::from([
+            default_duration(),
+            default_resolution(),
+            any_camera_fit(),
+            no_characters(),
+        ]),
+        added_params: BTreeSet::from([CAMERA_FIT_PARAM, CHARACTERS_PARAM].map(str::to_owned)),
         reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToVideo),
@@ -135,8 +141,8 @@ fn text_to_image() -> NodeTypeDescriptor {
         version: NodeVersion::Native(1),
         inputs: vec![PortDecl::new("prompt", PortType::Text)],
         outputs: vec![PortDecl::new("image", PortType::Image)],
-        params: BTreeMap::from([default_resolution()]),
-        added_params: BTreeSet::new(),
+        params: BTreeMap::from([default_resolution(), no_characters()]),
+        added_params: BTreeSet::from([CHARACTERS_PARAM.to_owned()]),
         reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToImage),
@@ -153,8 +159,13 @@ fn image_to_video() -> NodeTypeDescriptor {
             camera(),
         ],
         outputs: vec![PortDecl::new("video", PortType::Video)],
-        params: BTreeMap::from([default_duration(), default_resolution(), any_camera_fit()]),
-        added_params: BTreeSet::from([CAMERA_FIT_PARAM.to_owned()]),
+        params: BTreeMap::from([
+            default_duration(),
+            default_resolution(),
+            any_camera_fit(),
+            no_characters(),
+        ]),
+        added_params: BTreeSet::from([CAMERA_FIT_PARAM, CHARACTERS_PARAM].map(str::to_owned)),
         reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::ImageToVideo),
@@ -211,6 +222,12 @@ fn default_resolution() -> (String, ParamValue) {
 fn any_camera_fit() -> (String, ParamValue) {
     let any = ParamValue::CameraFit(CameraFit::Any);
     (CAMERA_FIT_PARAM.to_owned(), any)
+}
+
+/// The `characters` param of a Node that generates pictures, with its default.
+fn no_characters() -> (String, ParamValue) {
+    let none = ParamValue::Characters(Vec::new());
+    (CHARACTERS_PARAM.to_owned(), none)
 }
 
 fn test_tint() -> NodeTypeDescriptor {
@@ -289,6 +306,7 @@ fn text_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReques
         resolution: node.resolution(),
         rate: node.rate()?,
         camera: node.camera(),
+        characters: node.characters(),
         seed: ctx.node.seed,
     })
 }
@@ -301,6 +319,7 @@ fn text_to_image_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReques
         prompt: node.prompt()?,
         frame_size: node.frame_size()?,
         resolution: node.resolution(),
+        characters: node.characters(),
         seed: ctx.node.seed,
     })
 }
@@ -317,6 +336,7 @@ fn image_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReque
         resolution: node.resolution(),
         rate: node.rate()?,
         camera: node.camera(),
+        characters: node.characters(),
         seed: ctx.node.seed,
     })
 }
@@ -368,6 +388,16 @@ impl Generation<'_> {
     fn camera(&self) -> Option<CameraPath> {
         let camera = self.inputs.get("camera").and_then(Value::as_camera);
         camera.cloned()
+    }
+
+    /// The Characters compile resolved, with the images the Endpoint is sent.
+    fn characters(&self) -> Vec<CharacterImages> {
+        let characters = self.ctx.node.characters.iter();
+        let shown = characters.map(|character| CharacterImages {
+            name: character.name.clone(),
+            images: (character.sent.iter().map(|sent| sent.media.clone())).collect(),
+        });
+        shown.collect()
     }
 
     fn duration(&self) -> Result<Rational, ExecError> {

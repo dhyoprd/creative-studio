@@ -179,6 +179,14 @@ pub(super) fn fell_back(fallback: &Fallback, most: Option<usize>) -> Vec<String>
     if let Some(form) = &fallback.camera {
         lines.push(format!("{} takes {form} only.", fallback.ran_on));
     }
+    if let Some(sent) = &fallback.references {
+        let sent: Vec<String> = sent.iter().map(ToString::to_string).collect();
+        lines.push(format!(
+            "{} was sent fewer images of the Characters: {}.",
+            fallback.ran_on,
+            sent.join(" and ")
+        ));
+    }
     lines
 }
 
@@ -324,6 +332,7 @@ mod tests {
     #[test]
     fn a_fallback_names_each_endpoint_that_failed_and_how() {
         let fallback = Fallback {
+            references: None,
             camera: None,
             chosen: EndpointId("test/one".to_owned()),
             ran_on: EndpointId("test/two".to_owned()),
@@ -352,6 +361,15 @@ mod tests {
         assert_eq!(
             fell_back(&in_words, None)[2],
             "test/two takes the camera in words only."
+        );
+        let of_fewer = Fallback {
+            references: Some(vec![2, 1]),
+            camera: None,
+            ..in_words
+        };
+        assert_eq!(
+            fell_back(&of_fewer, None)[2],
+            "test/two was sent fewer images of the Characters: 2 and 1."
         );
     }
 }

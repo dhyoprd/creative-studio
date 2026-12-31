@@ -1,8 +1,8 @@
 //! The test Provider's procedural frames: a pure function of the request,
 //! each carrying a large-block stamp of the seed and the frame index that
 //! survives AV1 and VP9 compression, so a test can decode any media made
-//! from them and tell which Take and frame it shows. Those made from an
-//! image carry a second stamp, in their colour, that says which image, and
+//! from them and tell which Take and frame it shows. Those made from
+//! images carry a second stamp, in their colour, that says which images, and
 //! those that follow a Camera Path a third, beside it, that says where the
 //! camera is.
 
@@ -36,7 +36,7 @@ pub struct Stamp {
 
 /// The input stamp's grid, over the colour of a frame: 8 by 8 cells, each
 /// one bit. Bits 0–47 hold the stamp and 48–63 a check over it.
-const INPUT_GRID: u32 = 8;
+const INPUT_GRID: u32 = ROWS;
 /// A cell's U and V: these for 1, and swapped for 0.
 const INPUT_CHROMA: (u8, u8) = (160, 96);
 /// The camera stamp shares that grid and those bits. A cell says its bit by
@@ -44,7 +44,9 @@ const INPUT_CHROMA: (u8, u8) = (160, 96);
 /// leaves what lies between them to the input stamp.
 const CAMERA_CHROMA: i32 = 24;
 
-/// Which image a frame was made from: the start of its blob's hash.
+/// Which images a frame was made from: for a first image alone the start of
+/// its blob's hash, and with Characters the start of a hash over the first
+/// image, if any, and the name and images of each, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InputStamp(u64);
 
@@ -53,6 +55,33 @@ impl InputStamp {
     pub fn of(blob: &BlobHash) -> InputStamp {
         let start = u64::from_str_radix(&blob.to_hex()[..12], 16);
         InputStamp(start.expect("a hash is written in hex digits"))
+    }
+
+    /// The stamp of frames that start on `first_image`, if there is one, and
+    /// were shown `characters`: the name of each, and its images.
+    pub fn shown(first_image: Option<&BlobHash>, characters: &[(&str, &[BlobHash])]) -> InputStamp {
+        InputStamp::of(&BlobHash::of(&written(&(first_image, characters))))
+    }
+
+    /// The stamp of what `request` works from, if that is any image.
+    fn of_request(request: &JobRequest) -> Option<InputStamp> {
+        let first_image = match request {
+            JobRequest::ImageToVideo { first_image, .. } => Some(&first_image.blob),
+            _ => None,
+        };
+        if request.characters().is_empty() {
+            return first_image.map(InputStamp::of);
+        }
+        let images = request.characters().iter().map(|character| {
+            let blobs: Vec<BlobHash> = character.images.iter().map(|image| image.blob).collect();
+            (character.name.as_str(), blobs)
+        });
+        let images: Vec<(&str, Vec<BlobHash>)> = images.collect();
+        let characters: Vec<(&str, &[BlobHash])> = images
+            .iter()
+            .map(|(name, blobs)| (*name, &blobs[..]))
+            .collect();
+        Some(InputStamp::shown(first_image, &characters))
     }
 
     /// The 64 bits it is drawn from.
@@ -94,9 +123,9 @@ impl CameraStamp {
     }
 }
 
-/// What a hash over part of a camera is made of: its serde form.
-fn written(camera: &impl serde::Serialize) -> Vec<u8> {
-    serde_json::to_vec(camera).expect("a camera is plain data")
+/// What a hash over part of a request is made of: its serde form.
+fn written(part: &impl serde::Serialize) -> Vec<u8> {
+    serde_json::to_vec(part).expect("a request is plain data")
 }
 
 /// The frames the test Provider renders for one request, at its size. For a
@@ -107,7 +136,7 @@ fn written(camera: &impl serde::Serialize) -> Vec<u8> {
 pub struct Frames {
     /// Whether this is a still's one frame.
     still: bool,
-    /// The image it was made from, if any.
+    /// The images it was made from, if any.
     input: Option<InputStamp>,
     /// The Camera Path it follows, if any.
     camera: Option<CameraPath>,
@@ -129,29 +158,24 @@ impl Frames {
         let unsupported = |reason: String| ProviderError::Unsupported { reason };
         // A still has no time: it is one frame, shown for a second.
         let still = (Rational::whole(1), Rational::whole(1));
-        let (frame_size, seed, (duration, rate), input) = match request {
+        let (frame_size, seed, (duration, rate)) = match request {
             JobRequest::TextToVideo {
                 duration,
                 frame_size,
                 rate,
                 seed,
                 ..
-            } => (frame_size, seed, (*duration, rate_of(*rate)), None),
+            } => (frame_size, seed, (*duration, rate_of(*rate))),
             JobRequest::TextToImage {
                 frame_size, seed, ..
-            } => (frame_size, seed, still, None),
+            } => (frame_size, seed, still),
             JobRequest::ImageToVideo {
-                first_image,
                 duration,
                 frame_size,
                 rate,
                 seed,
                 ..
-            } => {
-                let input = InputStamp::of(&first_image.blob);
-                let time = (*duration, rate_of(*rate));
-                (frame_size, seed, time, Some(input))
-            }
+            } => (frame_size, seed, (*duration, rate_of(*rate))),
             JobRequest::TextToSoundEffect { .. } => {
                 return Err(unsupported("the test Provider makes no sound".to_owned()));
             }
@@ -180,7 +204,7 @@ impl Frames {
         })?;
         Ok(Frames {
             still: matches!(request, JobRequest::TextToImage { .. }),
-            input,
+            input: InputStamp::of_request(request),
             camera: match request {
                 JobRequest::TextToVideo { camera, .. }
                 | JobRequest::ImageToVideo { camera, .. } => camera.clone(),
@@ -269,6 +293,7 @@ impl Frames {
         let (u, v) = ((frame_key >> 8) % 128, (frame_key >> 24) % 128);
         let (u, v) = (64 + u as u8, 64 + v as u8);
         let mut data = Vec::with_capacity(format.frame_len(self.width, self.height));
+        let input = self.input.map(InputStamp::bits);
         // Neighbouring lines are mostly the same, and copied.
         let mut above = None;
         for y in 0..h {
@@ -287,8 +312,15 @@ impl Frames {
                 let texture = (block % (2 * TEXTURE as u64 + 1)) as i32 - TEXTURE;
                 let luma = (base + texture) as u8;
                 if self.still {
-                    // Green, most of the brightness, holds the stamp.
-                    data.extend_from_slice(&[u, luma, v]);
+                    // Green, most of the brightness, holds the stamp. That of
+                    // the images is in how much more blue than red there is.
+                    let cell = row * INPUT_GRID + (x * INPUT_GRID as usize / w) as u32;
+                    let (blue, red) = match input.map(|bits| (bits >> cell) & 1 == 1) {
+                        Some(true) => INPUT_CHROMA,
+                        Some(false) => (INPUT_CHROMA.1, INPUT_CHROMA.0),
+                        None => (v, u),
+                    };
+                    data.extend_from_slice(&[red, luma, blue]);
                 } else {
                     data.push(luma);
                 }
@@ -296,7 +328,6 @@ impl Frames {
         }
         if !self.still {
             let (w, h) = (w.div_ceil(2), h.div_ceil(2));
-            let input = self.input.map(InputStamp::bits);
             let followed = (self.camera.as_ref()).map(|path| CameraStamp::of(&path.at(pts)));
             let camera = followed.or(self.named.map(CameraStamp::told));
             let camera = camera.map(CameraStamp::bits);
@@ -398,7 +429,7 @@ pub fn read_stamp(frame: &Frame) -> Option<Stamp> {
     (stamp_bits(stamp) == bits).then_some(stamp)
 }
 
-/// Reads which image a frame rendered by [`Frames`] was made from, after any
+/// Reads which images a frame rendered by [`Frames`] was made from, after any
 /// lossless or lossy encoding and in any layout, or `None` if it was made
 /// from none.
 pub fn read_input_stamp(frame: &Frame) -> Option<InputStamp> {
@@ -521,8 +552,11 @@ fn content_hash(request: &JobRequest) -> u64 {
     let mut hash = FOLD_START;
     let mut eat = |bytes: &[u8]| hash = fold(hash, bytes);
     // Only what a request has is hashed: a still no time, and a request
-    // without a resolution or a camera as before there were any, which
+    // without a resolution, a camera or Characters as before there were any, which
     // `MODEL_HASH` keeps.
+    if !request.characters().is_empty() {
+        eat(&written(&request.characters()));
+    }
     let (prompt, time, size, resolution, seed, camera) = match request {
         JobRequest::TextToVideo {
             prompt,
@@ -532,6 +566,7 @@ fn content_hash(request: &JobRequest) -> u64 {
             rate,
             seed,
             camera,
+            ..
         } => (
             prompt,
             Some((duration, rate)),
@@ -545,6 +580,7 @@ fn content_hash(request: &JobRequest) -> u64 {
             frame_size,
             resolution,
             seed,
+            ..
         } => (prompt, None, frame_size, resolution, seed, None),
         JobRequest::ImageToVideo {
             first_image,
@@ -555,6 +591,7 @@ fn content_hash(request: &JobRequest) -> u64 {
             rate,
             seed,
             camera,
+            ..
         } => {
             eat(first_image.blob.to_hex().as_bytes());
             (
@@ -603,12 +640,13 @@ fn mix(mut z: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use studio_core::{Format, ImageSpec, MediaRef, MediaSpec, Resolution};
+    use studio_core::{CharacterImages, Format, ImageSpec, MediaRef, MediaSpec, Resolution};
 
     use super::*;
 
     fn request() -> JobRequest {
         JobRequest::TextToVideo {
+            characters: Vec::new(),
             prompt: "A lighthouse at dusk".into(),
             duration: Rational::new(1, 2).unwrap(),
             frame_size: Format::new(128, 96).unwrap(),
@@ -649,6 +687,7 @@ mod tests {
             unreachable!("it asks for a video")
         };
         let generated = Frames::new(&JobRequest::TextToVideo {
+            characters: Vec::new(),
             prompt,
             duration: Rational::new(1, 10).unwrap(),
             frame_size,
@@ -682,6 +721,7 @@ mod tests {
         };
         let variants = [
             JobRequest::TextToVideo {
+                characters: Vec::new(),
                 prompt: "A lighthouse at dawn".into(),
                 duration,
                 frame_size,
@@ -691,6 +731,7 @@ mod tests {
                 seed,
             },
             JobRequest::TextToVideo {
+                characters: Vec::new(),
                 prompt: prompt.clone(),
                 duration: Rational::new(13, 24).unwrap(),
                 frame_size,
@@ -700,6 +741,7 @@ mod tests {
                 seed,
             },
             JobRequest::TextToVideo {
+                characters: Vec::new(),
                 prompt: prompt.clone(),
                 duration,
                 frame_size: Format::new(128, 128).unwrap(),
@@ -709,6 +751,7 @@ mod tests {
                 seed,
             },
             JobRequest::TextToVideo {
+                characters: Vec::new(),
                 prompt: prompt.clone(),
                 duration,
                 frame_size,
@@ -718,6 +761,7 @@ mod tests {
                 seed,
             },
             JobRequest::TextToVideo {
+                characters: Vec::new(),
                 prompt: prompt.clone(),
                 duration,
                 frame_size,
@@ -727,6 +771,7 @@ mod tests {
                 seed: seed + 1,
             },
             JobRequest::TextToVideo {
+                characters: Vec::new(),
                 prompt: prompt.clone(),
                 duration,
                 frame_size,
@@ -808,6 +853,7 @@ mod tests {
             unreachable!("it asks for a video")
         };
         let tiny = JobRequest::TextToVideo {
+            characters: Vec::new(),
             prompt: prompt.clone(),
             duration,
             frame_size: Format::new(32, 96).unwrap(),
@@ -817,6 +863,7 @@ mod tests {
             seed,
         };
         let instant = JobRequest::TextToVideo {
+            characters: Vec::new(),
             prompt,
             duration: Rational::ZERO,
             frame_size: Format::new(128, 96).unwrap(),
@@ -835,6 +882,7 @@ mod tests {
     }
     fn still_request(prompt: &str) -> JobRequest {
         JobRequest::TextToImage {
+            characters: Vec::new(),
             prompt: prompt.into(),
             frame_size: Format::new(128, 96).unwrap(),
             resolution: None,
@@ -845,6 +893,7 @@ mod tests {
     /// A request to animate the image whose bytes are `image`.
     fn animate(image: &[u8]) -> JobRequest {
         JobRequest::ImageToVideo {
+            characters: Vec::new(),
             first_image: MediaRef {
                 blob: BlobHash::of(image),
                 spec: MediaSpec::Image(ImageSpec {
@@ -915,6 +964,57 @@ mod tests {
             let first = read_camera_stamp(&steered[0]);
             assert_ne!(first, read_camera_stamp(&steered[1]), "it moves");
         }
+    }
+
+    #[test]
+    fn stills_and_videos_say_who_they_were_shown_in_order() {
+        let [first, front, side, dog] =
+            [&b"first"[..], b"front", b"side", b"dog"].map(BlobHash::of);
+        let image = |blob: &BlobHash| MediaRef {
+            blob: *blob,
+            spec: MediaSpec::Image(ImageSpec {
+                width: 128,
+                height: 96,
+                codec: "png".to_owned(),
+            }),
+        };
+        let shown = |cast: &[(&str, &[BlobHash])]| -> Vec<CharacterImages> {
+            let shown = cast.iter().map(|(name, blobs)| CharacterImages {
+                name: (*name).to_owned(),
+                images: blobs.iter().map(image).collect(),
+            });
+            shown.collect()
+        };
+        let ana: (&str, &[BlobHash]) = ("Ana", &[front, side]);
+        let rex: (&str, &[BlobHash]) = ("Rex", &[dog]);
+        let mut stamps = Vec::new();
+        for cast in [[ana, rex], [rex, ana]] {
+            for (mut plain, start) in [
+                (still_request("A quay"), None),
+                (request(), None),
+                (animate(b"first"), Some(&first)),
+            ] {
+                let without = frames(&plain);
+                if let JobRequest::TextToImage { characters, .. }
+                | JobRequest::TextToVideo { characters, .. }
+                | JobRequest::ImageToVideo { characters, .. } = &mut plain
+                {
+                    *characters = shown(&cast);
+                }
+                let with = frames(&plain);
+
+                let stamp = InputStamp::shown(start, &cast);
+                for (with, without) in with.iter().zip(&without) {
+                    assert_eq!(read_input_stamp(with), Some(stamp));
+                    assert_eq!(read_stamp(with), read_stamp(without));
+                    assert_ne!(with.data, without.data);
+                }
+                stamps.push(stamp);
+            }
+        }
+        stamps.sort_by_key(|stamp| stamp.0);
+        stamps.dedup();
+        assert_eq!(stamps.len(), 4, "the order and the first image count");
     }
 
     #[test]

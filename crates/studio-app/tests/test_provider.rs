@@ -23,6 +23,7 @@ use studio_ml::test_provider::{
 
 fn request(width: u32, height: u32, seed: u64) -> JobRequest {
     JobRequest::TextToVideo {
+        characters: Vec::new(),
         prompt: "A lighthouse at dusk".to_owned(),
         duration: Rational::new(1, 2).unwrap(),
         frame_size: Format::new(width, height).unwrap(),
@@ -36,6 +37,7 @@ fn request(width: u32, height: u32, seed: u64) -> JobRequest {
 /// A small request whose prompt holds `marker`.
 fn scripted(marker: &str) -> JobRequest {
     JobRequest::TextToVideo {
+        characters: Vec::new(),
         prompt: format!("A lighthouse {marker}"),
         duration: Rational::new(1, 2).unwrap(),
         frame_size: Format::new(128, 96).unwrap(),
@@ -48,6 +50,7 @@ fn scripted(marker: &str) -> JobRequest {
 
 fn still_request() -> JobRequest {
     JobRequest::TextToImage {
+        characters: Vec::new(),
         prompt: "A lighthouse at dusk".to_owned(),
         frame_size: Format::new(128, 96).unwrap(),
         resolution: None,
@@ -58,6 +61,7 @@ fn still_request() -> JobRequest {
 /// A request to animate the image in `file`.
 fn animate(file: &Path, width: u32, height: u32) -> JobRequest {
     JobRequest::ImageToVideo {
+        characters: Vec::new(),
         first_image: media(file),
         prompt: "The lamp turns".to_owned(),
         duration: Rational::new(1, 2).unwrap(),

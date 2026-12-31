@@ -102,6 +102,7 @@ impl Executor for Echo {
 fn node_types() -> NodeRegistry {
     let request = |ctx: &ExecCtx<'_>, _: &Values| {
         Ok(JobRequest::TextToVideo {
+            characters: Vec::new(),
             prompt: "scripted".to_owned(),
             duration: Rational::whole(1),
             frame_size: Format::new(2, 2).unwrap(),

@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::acceptance::{RunNeed, in_words};
 use crate::camera_fit::CameraForm;
+use crate::character_lock;
+use crate::character_lock::CharacterWish;
 use crate::compile::{CacheKey, DagNode, resolve_fitted};
 use crate::error::over_budget;
 use crate::exec::{ExecError, Values};
@@ -57,6 +59,10 @@ pub struct Fallback {
     /// closely than `chosen` does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera: Option<CameraForm>,
+    /// How many images of each of the Node's Characters `ran_on` was sent, in
+    /// order, if it takes fewer than `chosen`. It is always the first ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub references: Option<Vec<u32>>,
 }
 
 /// An Endpoint that failed a Node's Job, and how.
@@ -505,7 +511,7 @@ impl<'a> Tries<'a> {
         let mut missed = self.barred.clone();
         for (endpoint, quote) in stand_ins.ranked {
             let Some(why) = unfit(ask, model, endpoint, &quote) else {
-                return Ok(Box::new(self.stand_in(chosen, endpoint, &quote)));
+                return Ok(Box::new(self.stand_in(ask, chosen, endpoint, &quote)));
             };
             missed.push(MissedFallback {
                 endpoint: endpoint.id.clone(),
@@ -531,6 +537,7 @@ impl<'a> Tries<'a> {
     /// The Node as `endpoint` is asked for it, for `quote`.
     fn stand_in(
         &self,
+        ask: &Ask,
         chosen: &EndpointDescriptor,
         endpoint: &EndpointDescriptor,
         quote: &Quote,
@@ -544,7 +551,9 @@ impl<'a> Tries<'a> {
             tried: self.tried.clone(),
             changed: changed(&self.node.params, &node.params),
             camera: lesser(self.node.camera.as_ref(), quote.fitted.camera.as_ref()),
+            references: fewer(&ask.wishes.characters, &quote.fitted.references),
         };
+        character_lock::send(&mut node.characters, &quote.fitted.references);
         node.endpoint = Some(endpoint.clone());
         node.cost = Some(quote.cost);
         node.camera = quote.fitted.camera.clone();
@@ -640,6 +649,13 @@ fn lesser(compiled: Option<&CameraForm>, taken: Option<&CameraForm>) -> Option<C
     (taken.rank() > compiled.rank()).then(|| taken.clone())
 }
 
+/// How many images of each Character are `sent`, if that isn't all that was
+/// compiled to be.
+fn fewer(compiled: &[CharacterWish], sent: &[u32]) -> Option<Vec<u32>> {
+    let all = compiled.iter().map(|wish| wish.images.unwrap_or_default());
+    (!all.eq(sent.iter().copied())).then(|| sent.to_vec())
+}
+
 fn in_order(tried: &[FailedTry]) -> String {
     let tried: Vec<String> = tried.iter().map(ToString::to_string).collect();
     tried.join(", then ")
@@ -677,6 +693,7 @@ pub(crate) mod tests {
     pub(crate) fn to(ran_on: &str, other_model: Option<&str>) -> Fallback {
         Fallback {
             camera: None,
+            references: None,
             chosen: EndpointId("a".to_owned()),
             ran_on: EndpointId(ran_on.to_owned()),
             other_model: other_model.map(|model| ModelId(model.to_owned())),

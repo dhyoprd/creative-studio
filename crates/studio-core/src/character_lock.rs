@@ -1,0 +1,282 @@
+//! The Character Lock at compile (ADR-0022): the Characters a Node asks for,
+//! what an Endpoint takes of them, and which images it is then sent. The lock
+//! is those images alone.
+
+use std::fmt;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::asset::AssetId;
+use crate::character::{CharacterId, Crop};
+use crate::compile::CompileWarning;
+use crate::exec::MediaRef;
+use crate::fitting::LimitUnmet;
+
+/// What an Endpoint takes of Characters. The default is nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct CharacterLimits {
+    /// The most Characters it takes at once.
+    pub most: u32,
+    /// The most images it takes of each.
+    pub images_each: u32,
+    /// The most images it takes of all of them together.
+    pub images: u32,
+    /// The fewest images it needs of each: 2 if it wants to see a Character
+    /// from more than one side.
+    pub fewest_each: u32,
+    /// Whether it makes nothing without a Character.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needed: bool,
+}
+
+/// A part of a request that not every other goes with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestPart {
+    /// The image a video starts on.
+    FirstImage,
+    /// The reference images of Characters.
+    Characters,
+}
+
+impl fmt::Display for RequestPart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            RequestPart::FirstImage => "a first image",
+            RequestPart::Characters => "Characters",
+        })
+    }
+}
+
+/// A Character that a Node asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CharacterWish {
+    pub character: CharacterId,
+    pub name: String,
+    /// How many images there are of it. `None` if that isn't known, because
+    /// something is wrong with it.
+    pub images: Option<u32>,
+}
+
+impl CharacterLimits {
+    pub(crate) fn is_nothing(&self) -> bool {
+        *self == CharacterLimits::default()
+    }
+
+    /// The most Characters that can each be shown well enough.
+    fn most_shown(&self) -> u32 {
+        self.most.min(self.images / self.fewest_each.max(1))
+    }
+
+    /// How many images of each of `wished` are sent, in order, or why this
+    /// Endpoint can't take them. Those of one Character are its first ones.
+    /// If there is no room for all, every Character's first image goes before
+    /// any one's second, and so on.
+    pub(crate) fn fit(&self, wished: &[CharacterWish]) -> Result<Vec<u32>, LimitUnmet> {
+        let asked = count(wished.len());
+        if asked == 0 && self.needed {
+            return Err(LimitUnmet::CharacterNeeded);
+        }
+        let most = self.most_shown();
+        if asked > most {
+            return Err(LimitUnmet::Characters { asked, most });
+        }
+        let fewest = self.fewest_each;
+        let too_few = |wish: &&CharacterWish| wish.images.is_some_and(|images| images < fewest);
+        if let Some(wish) = wished.iter().find(too_few) {
+            return Err(LimitUnmet::CharacterImages {
+                character: wish.character,
+                name: wish.name.clone(),
+                given: wish.images.unwrap_or_default(),
+                fewest,
+            });
+        }
+        let mut sent = vec![0; wished.len()];
+        let mut room = self.images;
+        for shown in 0..self.images_each {
+            let mut added = false;
+            for (sent, wish) in sent.iter_mut().zip(wished) {
+                if room > 0 && wish.images.is_some_and(|images| images > shown) {
+                    *sent += 1;
+                    room -= 1;
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+        Ok(sent)
+    }
+}
+
+/// A warning for each of `wished` of which not every image is `sent`.
+pub(crate) fn left_out(wished: &[CharacterWish], sent: &[u32]) -> Vec<CompileWarning> {
+    let each = wished.iter().zip(sent);
+    let short = each.filter_map(|(wish, &sent)| {
+        let left_out = wish.images?.checked_sub(sent)?;
+        (left_out > 0).then(|| CompileWarning::ReferencesLeftOut {
+            character: wish.character,
+            name: wish.name.clone(),
+            sent,
+            left_out,
+        })
+    });
+    short.collect()
+}
+
+fn count(items: usize) -> u32 {
+    u32::try_from(items).unwrap_or(u32::MAX)
+}
+
+/// A Character of a Node as compile resolved it, with what the Node's
+/// Endpoint is sent of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DagCharacter {
+    pub character: CharacterId,
+    /// Its name as of compile, which the Endpoint is told.
+    pub name: String,
+    /// The references that are sent, in order. The first is the main view.
+    pub sent: Vec<DagReference>,
+    /// Those the Endpoint has no room for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<DagReference>,
+}
+
+/// A reference of a [`DagCharacter`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DagReference {
+    pub asset: AssetId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<Crop>,
+    /// The media of the Asset.
+    pub media: MediaRef,
+}
+
+impl DagCharacter {
+    pub(crate) fn wish(&self) -> CharacterWish {
+        // One that compiles has some.
+        let images = count(self.sent.len() + self.left_out.len());
+        CharacterWish {
+            character: self.character,
+            name: self.name.clone(),
+            images: (images > 0).then_some(images),
+        }
+    }
+
+    /// Moves references between those sent and those left out, so that the
+    /// first `sent` of them all are sent.
+    fn send_first(&mut self, sent: u32) {
+        self.sent.append(&mut self.left_out);
+        let sent = usize::try_from(sent).unwrap_or(usize::MAX);
+        self.left_out = self.sent.split_off(sent.min(self.sent.len()));
+    }
+}
+
+/// Has each of `characters` send as many of its references as `sent` says.
+pub(crate) fn send(characters: &mut [DagCharacter], sent: &[u32]) {
+    for (character, &sent) in characters.iter_mut().zip(sent) {
+        character.send_first(sent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wished(images: &[u32]) -> Vec<CharacterWish> {
+        let wish = |(index, &images): (usize, &u32)| CharacterWish {
+            character: CharacterId(index as u64 + 1),
+            name: format!("C{}", index + 1),
+            images: Some(images),
+        };
+        images.iter().enumerate().map(wish).collect()
+    }
+
+    const TWO_BY_THREE: CharacterLimits = CharacterLimits {
+        most: 2,
+        images_each: 3,
+        images: 4,
+        fewest_each: 1,
+        needed: false,
+    };
+
+    #[test]
+    fn every_main_view_goes_before_anyones_second_image() {
+        for (images, sent) in [
+            (&[][..], &[][..]),
+            (&[1], &[1]),
+            (&[9], &[3]),
+            (&[2, 2], &[2, 2]),
+            (&[3, 3], &[2, 2]),
+            (&[3, 1], &[3, 1]),
+            (&[1, 9], &[1, 3]),
+        ] {
+            assert_eq!(TWO_BY_THREE.fit(&wished(images)).unwrap(), sent);
+        }
+    }
+
+    #[test]
+    fn what_is_left_out_is_said_for_each_character() {
+        let wished = wished(&[3, 1]);
+
+        let warnings = left_out(&wished, &[1, 1]);
+
+        let short = CompileWarning::ReferencesLeftOut {
+            character: CharacterId(1),
+            name: "C1".to_owned(),
+            sent: 1,
+            left_out: 2,
+        };
+        assert_eq!(warnings, [short]);
+    }
+
+    #[test]
+    fn an_endpoint_that_cannot_take_them_or_needs_more_says_so() {
+        let views = CharacterLimits {
+            fewest_each: 2,
+            needed: true,
+            ..TWO_BY_THREE
+        };
+        let nothing = CharacterLimits::default();
+        let characters = |asked, most| LimitUnmet::Characters { asked, most };
+        for (limits, images, unmet) in [
+            (nothing, &[1][..], characters(1, 0)),
+            (TWO_BY_THREE, &[1, 1, 1], characters(3, 2)),
+            (views, &[], LimitUnmet::CharacterNeeded),
+            // Three images are room for one Character with two of them.
+            (
+                CharacterLimits { images: 3, ..views },
+                &[2, 2],
+                characters(2, 1),
+            ),
+            (
+                views,
+                &[2, 1],
+                LimitUnmet::CharacterImages {
+                    character: CharacterId(2),
+                    name: "C2".to_owned(),
+                    given: 1,
+                    fewest: 2,
+                },
+            ),
+        ] {
+            assert_eq!(limits.fit(&wished(images)), Err(unmet), "{limits:?}");
+        }
+        assert_eq!(nothing.fit(&[]), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_character_with_something_wrong_rules_no_endpoint_out() {
+        let views = CharacterLimits {
+            fewest_each: 2,
+            ..TWO_BY_THREE
+        };
+        let mut wished = wished(&[2, 2]);
+        wished[0].images = None;
+
+        assert_eq!(views.fit(&wished).unwrap(), [0, 2]);
+        assert!(left_out(&wished, &[0, 2]).is_empty());
+    }
+}
