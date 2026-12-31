@@ -42,8 +42,8 @@ impl<'a> Film<'a> {
         };
         studio.watch(project);
         let mut film = Film::of(studio, project, ShotId(0));
-        film.shot = film.create_shot("Lighthouse");
-        film.owner = film.shot.into();
+        let shot = film.create_shot("Lighthouse");
+        film.turn_to(shot);
         film
     }
 
@@ -66,6 +66,12 @@ impl<'a> Film<'a> {
         };
         studio.watch(project);
         Film::of(studio, project, shot)
+    }
+
+    /// From here on, `shot` is the one that is built and Run.
+    pub fn turn_to(&mut self, shot: ShotId) {
+        self.shot = shot;
+        self.owner = shot.into();
     }
 
     /// Another Shot, unplaced.
