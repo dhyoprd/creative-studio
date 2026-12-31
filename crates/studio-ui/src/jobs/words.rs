@@ -95,7 +95,7 @@ fn subject(subject: &AnalysisSubject, project: &Project) -> String {
         AnalysisSubject::Drift { source, characters } => {
             let characters: Vec<String> = characters.iter().map(name).collect();
             let characters = characters.join(" and ");
-            format!("{characters} in {}", media_name(project, *source))
+            format!("{characters} in {}", media_name(project, (*source).into()))
         }
     }
 }

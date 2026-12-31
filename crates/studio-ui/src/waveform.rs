@@ -26,13 +26,13 @@ struct Wanted {
 #[derive(Debug, Default)]
 pub(crate) struct WaveformView {
     wanted: Option<Wanted>,
-    stage: Stage,
+    answer: Answer,
     /// The last one the engine told, and what it is of.
     last: Option<(Wanted, Waveform)>,
 }
 
 #[derive(Debug, Default)]
-enum Stage {
+enum Answer {
     /// To be asked for.
     #[default]
     Due,
@@ -52,7 +52,7 @@ impl WaveformView {
     /// there.
     pub(crate) fn sync(&mut self, project: ProjectId, ask: &mut dyn FnMut(Command) -> Ticket) {
         if let Some(wanted) = self.wanted
-            && matches!(self.stage, Stage::Due)
+            && matches!(self.answer, Answer::Due)
         {
             let ticket = ask(Command::GetWaveform {
                 project,
@@ -60,7 +60,7 @@ impl WaveformView {
                 range: wanted.range,
                 points: wanted.points,
             });
-            self.stage = Stage::Asked {
+            self.answer = Answer::Asked {
                 ticket,
                 is_ready: false,
             };
@@ -69,21 +69,21 @@ impl WaveformView {
 
     /// Takes in the answer to `ticket`, and says whether that was its own.
     pub(crate) fn answered(&mut self, ticket: Ticket, result: &Result<Reply, Error>) -> bool {
-        let is_ready = match self.stage {
-            Stage::Asked {
+        let is_ready = match self.answer {
+            Answer::Asked {
                 ticket: own,
                 is_ready,
             } if own == ticket => is_ready,
             _ => return false,
         };
-        self.stage = match result {
+        self.answer = match result {
             Ok(Reply::Waveform { waveform, .. }) => {
                 self.last = self.wanted.map(|wanted| (wanted, waveform.clone()));
-                Stage::Told
+                Answer::Told
             }
-            Ok(_) if is_ready => Stage::Due,
-            Ok(_) => Stage::Pending,
-            Err(error) => Stage::Failed(sentence(&error.to_string())),
+            Ok(_) if is_ready => Answer::Due,
+            Ok(_) => Answer::Pending,
+            Err(error) => Answer::Failed(sentence(&error.to_string())),
         };
         true
     }
@@ -95,10 +95,10 @@ impl WaveformView {
         if self.wanted.is_none_or(|wanted| wanted.asset != *asset) {
             return;
         }
-        match &mut self.stage {
-            Stage::Asked { is_ready, .. } => *is_ready = true,
-            Stage::Pending => self.stage = Stage::Due,
-            Stage::Due | Stage::Told | Stage::Failed(_) => {}
+        match &mut self.answer {
+            Answer::Asked { is_ready, .. } => *is_ready = true,
+            Answer::Pending => self.answer = Answer::Due,
+            Answer::Due | Answer::Told | Answer::Failed(_) => {}
         }
     }
 
@@ -113,7 +113,7 @@ impl WaveformView {
         };
         if self.wanted != Some(wanted) {
             self.wanted = Some(wanted);
-            self.stage = Stage::Due;
+            self.answer = Answer::Due;
         }
         let of_it = |(of, _): &&(Wanted, Waveform)| of.asset == asset && of.range == range;
         if let Some((_, waveform)) = self.last.as_ref().filter(of_it) {
@@ -121,8 +121,8 @@ impl WaveformView {
             ui.painter().add(drawn(waveform, area, colour));
             return;
         }
-        let (text, colour) = match &self.stage {
-            Stage::Failed(why) => (why.as_str(), legible::warning(ui.visuals())),
+        let (text, colour) = match &self.answer {
+            Answer::Failed(why) => (why.as_str(), legible::warning(ui.visuals())),
             _ => ("Making the waveform…", ui.visuals().weak_text_color()),
         };
         let text = egui::RichText::new(text).color(colour);

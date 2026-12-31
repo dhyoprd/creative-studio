@@ -21,7 +21,7 @@ mod node_graph;
 mod outside;
 mod panel;
 mod playback;
-mod preview;
+mod preview_panel;
 mod project_settings;
 mod projection;
 mod reach;

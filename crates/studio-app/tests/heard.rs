@@ -277,6 +277,7 @@ fn playback_is_told_to_loop_and_to_stop_looping() {
         })
     };
 
+    let events = bench.root.engine.subscribe();
     bench.device.play(10_000);
     let looping = true;
     let done = Ok(Reply::PlaybackLoopSet { stream, looping });
@@ -287,12 +288,9 @@ fn playback_is_told_to_loop_and_to_stop_looping() {
 
     let heard = bench.device.take_played();
     assert_heard(&heard, &sound_of(&file, 24_000).repeat(2));
+    while !matches!(next(&events), Event::PlaybackStopped { .. }) {}
     let ended = Error::PlaybackNotRunning { stream };
-    let refused = || set(bench.project, true).err() == Some(ended.clone());
-    let deadline = std::time::Instant::now() + PATIENCE;
-    while !refused() {
-        assert!(std::time::Instant::now() < deadline, "it never ended");
-    }
+    assert_eq!(set(bench.project, true), Err(ended));
 }
 
 #[test]

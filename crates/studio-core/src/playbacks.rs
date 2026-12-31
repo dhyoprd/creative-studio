@@ -144,14 +144,13 @@ impl Playbacks {
         project: ProjectId,
         stream: FrameStreamId,
         looping: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<(), PlaybackError> {
         let live = |live: &&mut Live| live.project == project;
         (self.sessions().get_mut(&stream).filter(live))
-            .ok_or(Error::PlaybackNotRunning { stream })?
+            .ok_or(PlaybackError::NotRunning)?
             .request
             .looping = looping;
-        self.replan_session(project, stream);
-        Ok(())
+        self.replan_session(project, stream)
     }
 
     /// Replans each live playback of `project` as of the current revision.
@@ -160,20 +159,25 @@ impl Playbacks {
             |(stream, live): (&FrameStreamId, &Live)| (live.project == project).then_some(*stream);
         let streams = Vec::from_iter(self.sessions().iter().filter_map(of_project));
         for stream in streams {
-            self.replan_session(project, stream);
+            // One that can't play on has announced its stop.
+            let _ = self.replan_session(project, stream);
         }
     }
 
     /// Replans the session on `stream` by its request and the project as they
     /// are now, or stops it if it can no longer play. The sessions lock is
     /// dropped before planning or calling the session.
-    fn replan_session(&self, project: ProjectId, stream: FrameStreamId) {
+    fn replan_session(
+        &self,
+        project: ProjectId,
+        stream: FrameStreamId,
+    ) -> Result<(), PlaybackError> {
         // So that no older plan comes after a newer one.
         let _one_at_a_time = lock(&self.replanning);
         let (mut request, session, writer) = {
             let sessions = self.sessions();
             let Some(live) = sessions.get(&stream).filter(|l| l.project == project) else {
-                return;
+                return Err(PlaybackError::NotRunning);
             };
             let session = Arc::clone(&live.session);
             (live.request.clone(), session, live.writer.clone())
@@ -184,15 +188,17 @@ impl Playbacks {
         request.start = request.range.map_or(Rational::ZERO, |range| range.start);
         let updated = match writer.plan_playback(None, request) {
             Ok(plan) if self.is_live(project, stream, &session) => session.update_plan(plan),
-            Ok(_) => return,
+            Ok(_) => Err(PlaybackError::NotRunning),
             Err(error) => Err(PlaybackError::Failed {
                 reason: error.to_string(),
             }),
         };
-        if let Err(PlaybackError::Failed { reason }) = updated {
+        if let Err(PlaybackError::Failed { reason }) = &updated {
+            let reason = reason.clone();
             let reason = PlaybackStopReason::Failed { reason };
             self.stop_if_live(project, stream, &session, reason);
         }
+        updated
     }
 
     /// Whether `session` is still the live session on `stream` of `project`.

@@ -15,12 +15,14 @@ use common::sounds::{fixture, write};
 use common::ui::{MemoryStorage, UiHarness};
 use egui::{Key, Modifiers, Pos2, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
-use studio_core::api::{Command, Event};
+use studio_core::api::{Command, Event, Reply};
 use studio_core::{
-    AssetId, ListeningVolume, ParamValue, PlaybackStopReason, ProjectId, Rational, SoundLayout,
+    AssetId, ClipSource, ListeningVolume, ParamValue, PlaybackStopReason, ProjectId, Rational,
+    SoundLayout, TrackKind,
 };
 use studio_media::ManualDevice;
 
+const PATIENCE: Duration = Duration::from_secs(30);
 const RATE: usize = 48_000;
 /// The sound's length: two seconds.
 const SAMPLES: usize = 2 * RATE;
@@ -82,6 +84,16 @@ impl<'a> Bench<'a> {
         assert_eq!(heard, expected, "from {from}");
     }
 
+    /// The next position the engine tells of.
+    fn position(&self) -> Rational {
+        loop {
+            let event = self.events.recv_timeout(PATIENCE).unwrap();
+            if let Event::PlaybackPosition { pts, .. } = event {
+                return pts;
+            }
+        }
+    }
+
     /// Where the waveform shows `time`, in seconds.
     fn at(&self, time: f32) -> Pos2 {
         let area = self.ui.rect("Waveform of “speech.wav”");
@@ -122,8 +134,14 @@ fn an_audio_asset_plays_as_a_waveform_and_is_paused_looped_and_sought() {
     assert!((shown.width() - area.width()).abs() < 1.0);
     assert!(shown.height() < area.height() * 0.6);
 
+    while bench.events.try_recv().is_ok() {}
     bench.ui.click_at(bench.at(1.5));
     bench.assert_plays_from(72_000);
+    // It is told four times a second.
+    bench.hear(RATE * 3 / 10);
+    let told = bench.position();
+    let sought = Rational::new(3, 2).unwrap();
+    assert!(told >= sought && told < Rational::whole(2), "{told}");
 
     bench.ui.click("Pause");
     assert_eq!(bench.device.ask(100), 0);
@@ -142,7 +160,7 @@ fn an_audio_asset_plays_as_a_waveform_and_is_paused_looped_and_sought() {
     bench.ui.click("Loop");
     bench.hear(SAMPLES - 100);
     loop {
-        match bench.events.recv_timeout(Duration::from_secs(30)).unwrap() {
+        match bench.events.recv_timeout(PATIENCE).unwrap() {
             Event::PlaybackStopped { reason, .. } => {
                 assert_eq!(reason, PlaybackStopReason::Ended);
                 break;
@@ -171,6 +189,68 @@ fn dragging_over_the_waveform_is_silent_and_stays_where_it_ends() {
     assert_eq!(bench.device.ask(100), 0);
     bench.ui.click("Play");
     bench.assert_plays_from(60_000);
+}
+
+/// The Timeline had the focus all along, and gets the viewport back.
+#[test]
+fn turning_to_the_timeline_ends_what_was_played_instead() {
+    let mut bench = Bench::open(None, |root, project| {
+        speech(root, project);
+        let kind = TrackKind::Video;
+        let added = root.send(Command::AddTrack { project, kind });
+        let Ok(Reply::TrackAdded { track, .. }) = added else {
+            panic!("expected TrackAdded, got {added:?}");
+        };
+        let picture = root.import(project, fixture("quadrants.png"));
+        let clip = Command::PlaceClip {
+            project,
+            track,
+            source: ClipSource::Asset { asset: picture },
+            start: Rational::ZERO,
+            in_point: Rational::ZERO,
+            out_point: Rational::whole(4),
+        };
+        root.send(clip).unwrap();
+    });
+    bench.ui.click("Edit");
+    let ruler = bench.ui.rect("Timeline ruler");
+    let two_seconds = pos2(ruler.left() + 2.0 * 96.0, ruler.center().y);
+    bench.ui.click_at(two_seconds);
+    bench.ui.click("Assets");
+    bench.ui.click("Play speech.wav");
+    bench.assert_plays_from(0);
+    assert!(bench.ui.has("Waveform of “speech.wav”"));
+
+    let ruler = bench.ui.rect("Timeline ruler");
+    bench
+        .ui
+        .click_at(pos2(ruler.left() + 96.0, ruler.center().y));
+
+    assert!(!bench.ui.has("Waveform of “speech.wav”"));
+    let is_timeline = |ui: &mut UiHarness| ui.has("of 00:00:04:00");
+    bench.ui.wait_until("the Timeline", is_timeline);
+    assert_eq!(bench.device.ask(100), 0);
+    assert!(bench.position() >= Rational::whole(1));
+}
+
+#[test]
+fn the_waveform_asks_for_a_place_once_even_at_its_end() {
+    let mut bench = Bench::open(None, speech);
+    bench.ui.click("Play speech.wav");
+    bench.assert_plays_from(0);
+    let (from, to) = (bench.at(1.0), bench.at(1.9999));
+    bench.ui.harness.drag_at(from);
+    bench.ui.harness.hover_at(to);
+    bench.ui.settle();
+    while bench.events.try_recv().is_ok() {}
+
+    for _ in 0..10 {
+        bench.ui.settle();
+    }
+
+    let again = bench.events.try_iter();
+    let again = Vec::from_iter(again.filter(|e| matches!(e, Event::PlaybackPosition { .. })));
+    assert_eq!(again, []);
 }
 
 #[test]
@@ -244,6 +324,7 @@ fn the_volume_is_kept_for_the_user_and_not_in_the_project() {
 
     bench.ui.click("Mute");
     assert_eq!(bench.hear(10), [0.0; 10]);
+    assert!(bench.ui.has("Nothing is heard: it is muted."));
     bench.ui.click("Mute");
     assert_eq!(bench.hear(1), [sample(111) * gain]);
     assert_eq!(bench.ui.engine_project().1, before);

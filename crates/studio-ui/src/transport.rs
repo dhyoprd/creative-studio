@@ -22,18 +22,18 @@ pub(crate) struct Shown {
     pub(crate) listening: Listening,
 }
 
-/// What one frame of the transport asks for.
-#[derive(Debug, Default, PartialEq)]
-pub(crate) struct Outcome {
+/// What the user asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Ask {
     /// Play what is paused or over, or pause what plays.
-    pub(crate) toggle: bool,
-    pub(crate) looping: Option<bool>,
-    pub(crate) listening: Option<Listening>,
+    Toggle,
+    Loop(bool),
+    Listen(Listening),
 }
 
 /// Draws the transport along the bottom of `ui`, which has the rest left.
-pub(crate) fn show(ui: &mut Ui, shown: &Shown) -> Outcome {
-    let mut out = Outcome::default();
+pub(crate) fn show(ui: &mut Ui, shown: &Shown) -> Option<Ask> {
+    let mut ask = None;
     egui::Panel::bottom(ui.make_persistent_id("transport"))
         .resizable(false)
         .show(ui, |ui| {
@@ -42,27 +42,32 @@ pub(crate) fn show(ui: &mut Ui, shown: &Shown) -> Outcome {
                 ui.label(RichText::new(silence).color(colour));
             }
             ui.horizontal(|ui| {
-                controls(ui, shown, &mut out);
+                ask = controls(ui, shown);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    out.listening = listening(ui, shown.listening);
+                    let changed = listening(ui, shown.listening);
+                    ask = ask.or(changed.map(Ask::Listen));
                 });
             });
         });
-    out
+    ask
 }
 
-fn controls(ui: &mut Ui, shown: &Shown, out: &mut Outcome) {
+fn controls(ui: &mut Ui, shown: &Shown) -> Option<Ask> {
     let (play, does) = match shown.is_playing {
         true => ("Pause", "Pause (Space)"),
         false => ("Play", "Play (Space)"),
     };
-    out.toggle = ui.button(play).on_hover_text(does).clicked();
+    let toggle = ui.button(play).on_hover_text(does);
     let looping = switch(ui, "Loop", shown.is_looping);
     let looping = looping.on_hover_text("Start over at the end");
-    out.looping = looping.clicked().then_some(!shown.is_looping);
     let at = |time| timecode::format(time, shown.rate);
     ui.label(at(shown.position));
     ui.weak(format!("of {}", at(shown.length)));
+    if toggle.clicked() {
+        Some(Ask::Toggle)
+    } else {
+        looping.clicked().then_some(Ask::Loop(!shown.is_looping))
+    }
 }
 
 /// The volume and whether it is muted, if the user changed them. Drawn from

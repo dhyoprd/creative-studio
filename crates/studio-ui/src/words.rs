@@ -1,18 +1,24 @@
 //! The engine's words, as the panels print them, and what they call things.
 
-use studio_core::{DriftSource, Project};
+use studio_core::{PlaybackSource, Project, TakeId};
 
-/// What the user knows a Take or an Asset by.
-pub(crate) fn media_name(project: &Project, source: DriftSource) -> String {
+/// What the user knows by which name, of all that plays.
+pub(crate) fn media_name(project: &Project, source: PlaybackSource) -> String {
+    let of = |take: Option<TakeId>, name: &str| match take {
+        Some(take) => format!("Take {take} of “{name}”"),
+        None => format!("“{name}”"),
+    };
     match source {
-        DriftSource::Take { shot, take } => match project.storyboard.shot(shot) {
-            Some(shot) => format!("Take {take} of “{}”", shot.name),
+        PlaybackSource::Shot { shot, take } => match project.storyboard.shot(shot) {
+            Some(shot) => of(take, &shot.name),
             None => "a Take of a Shot that was deleted".to_owned(),
         },
-        DriftSource::Asset { asset } => match project.asset(asset) {
+        PlaybackSource::Cue { cue, take } => of(take, &format!("Cue {cue}")),
+        PlaybackSource::Asset { asset } => match project.asset(asset) {
             Ok(asset) => format!("“{}”", asset.name),
             Err(_) => format!("Asset {asset}"),
         },
+        PlaybackSource::Timeline => "the Timeline".to_owned(),
     }
 }
 

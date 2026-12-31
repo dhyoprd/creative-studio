@@ -595,7 +595,7 @@ fn several_playbacks_run_at_once_and_are_controlled_independently() {
 
     let frame2 = r(2, 24);
     let frame4 = r(4, 24);
-    let a = start_playback(&root, project, source.clone(), Rational::ZERO, true);
+    let a = start_playback(&root, project, source, Rational::ZERO, true);
     let b = start_playback(&root, project, source, frame2, true);
     assert_ne!(a, b, "each playback gets its own stream");
 

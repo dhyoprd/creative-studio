@@ -3,17 +3,18 @@
 
 use egui::{Rect, Role, Sense, Ui, WidgetInfo};
 use studio_core::{
-    AssetId, EditRate, FrameStreamId, Project, Rational, ShotId, SilentReason, TimeRange,
+    AssetId, EditRate, FrameStreamId, ListeningVolume, Project, Rational, ShotId, SilentReason,
+    TimeRange,
 };
 
 use crate::listening::Listening;
-use crate::playback::PlaybackUi;
+use crate::playback::{PlaybackUi, Sound};
 use crate::ruler::{self, Scale};
 use crate::snap::{frame, seconds};
 use crate::transport;
 use crate::viewport::{Previews, Viewport};
 use crate::waveform::WaveformView;
-use crate::words::media_name;
+use crate::words::{ended, media_name};
 
 /// What the panel is drawn from.
 pub(crate) struct Shown<'a> {
@@ -28,10 +29,7 @@ pub(crate) struct Shown<'a> {
 /// What the user asked for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Ask {
-    /// Play what is paused or over, or pause what plays.
-    Toggle,
-    Loop(bool),
-    Listen(Listening),
+    Transport(transport::Ask),
     /// Go there, and play on if it plays.
     Seek(Rational),
     /// Go there and stay.
@@ -54,9 +52,9 @@ pub(crate) fn show(
     let held = |stream: &FrameStreamId| viewport.is_showing(*stream);
     let running = playback.stream().filter(held);
     let live = shot.and_then(|shot| previews.live(shot));
-    let ended = playback.ended_stream().filter(held);
+    let over = playback.ended_stream().filter(held);
     let preview = shot.and_then(|shot| previews.of(shot));
-    let stream = running.or(live).or(ended).or(preview);
+    let stream = running.or(live).or(over).or(preview);
 
     let at = match running {
         Some(stream) if playback.is_playing() => viewport.showing_at(stream),
@@ -66,7 +64,7 @@ pub(crate) fn show(
     let length = playback.length(project).filter(|&l| l > Rational::ZERO);
     let mut ask = None;
     if let Some(length) = length {
-        let outcome = transport::show(
+        let asked = transport::show(
             ui,
             &transport::Shown {
                 is_playing: playback.is_playing(),
@@ -74,29 +72,26 @@ pub(crate) fn show(
                 position: at,
                 length,
                 rate: project.edit_rate,
-                silence: playback.silence().map(why_silent),
+                silence: silence(project, playback, listening),
                 listening,
             },
         );
-        let looping = outcome.looping.map(Ask::Loop);
-        let listening = outcome.listening.map(Ask::Listen);
-        ask = outcome.toggle.then_some(Ask::Toggle);
-        ask = ask.or(looping).or(listening);
+        ask = asked.map(Ask::Transport);
     }
     // While a Run goes on, what it makes is what to watch.
     let is_watching = running.is_none() && live.is_some();
     match playback.heard_alone(project).zip(length) {
         Some((sound, length)) if !is_watching => {
-            let name = playback.media().map(|media| media_name(project, media));
-            let name = name.unwrap_or_else(|| sound.name.clone());
-            let room = Heard {
-                name,
+            let source = playback.source();
+            let shown = Heard {
+                name: source.map_or_else(String::new, |source| media_name(project, source)),
                 sound: sound.id,
                 at,
+                last: playback.last_frame(project).unwrap_or(Rational::ZERO),
                 length,
                 rate: project.edit_rate,
             };
-            ask.or(heard(ui, &room, waveform))
+            ask.or(heard(ui, &shown, waveform))
         }
         _ => {
             viewport.show(ui, stream, project.primary_format);
@@ -105,12 +100,18 @@ pub(crate) fn show(
     }
 }
 
-fn why_silent(reason: &SilentReason) -> String {
-    let why = match reason {
-        SilentReason::Headless => "this engine plays no sound",
-        SilentReason::NoOutput { reason } => reason,
+/// Why nothing is heard of what plays, although it has sound.
+fn silence(project: &Project, playback: &PlaybackUi, listening: Listening) -> Option<String> {
+    let sound = playback.sound(project)?;
+    let why = match (sound, playback.silence()) {
+        (Sound::Unreadable { note }, _) => note,
+        (_, Some(SilentReason::NoOutput { reason })) => reason,
+        (_, Some(SilentReason::Headless)) => "this engine plays no sound",
+        _ if listening.is_muted => "it is muted",
+        _ if listening.volume == ListeningVolume::SILENT => "the volume is at zero",
+        _ => return None,
     };
-    format!("Nothing is heard: {why}.")
+    Some(format!("Nothing is heard: {}", ended(why)))
 }
 
 /// What plays without a picture.
@@ -119,6 +120,7 @@ struct Heard {
     sound: AssetId,
     /// Where it is, out of its whole length.
     at: Rational,
+    last: Rational,
     length: Rational,
     rate: EditRate,
 }
@@ -130,6 +132,7 @@ fn heard(ui: &mut Ui, shown: &Heard, waveform: &mut WaveformView) -> Option<Ask>
         ref name,
         sound,
         at,
+        last,
         length,
         rate,
     } = *shown;
@@ -152,14 +155,10 @@ fn heard(ui: &mut Ui, shown: &Heard, waveform: &mut WaveformView) -> Option<Ask>
     title(ui, room, name);
 
     let label = format!("Waveform of {name}");
-    response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(Role::Slider, true, &label);
-        info.value = Some(seconds(at));
-        info
-    });
+    response.widget_info(|| WidgetInfo::labeled(Role::Image, true, &label));
     let to = response.interact_pointer_pos()?;
     let to = scale.at(to.x).clamp(0.0, seconds(length));
-    let to = frame(to, rate)?;
+    let to = frame(to, rate)?.min(last);
     let is_new = to != at;
     if response.clicked() {
         Some(Ask::Seek(to))

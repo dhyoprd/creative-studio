@@ -596,7 +596,7 @@ pub enum Command {
         time: Rational,
     },
     /// Has playback on `stream` start over at its end from now on, or stop
-    /// there. What is heard goes on without a gap.
+    /// there. It goes on from where it is.
     SetPlaybackLoop {
         project: ProjectId,
         stream: FrameStreamId,

@@ -11896,7 +11896,7 @@
           "type": "object"
         },
         {
-          "description": "Has playback on `stream` start over at its end from now on, or stop\nthere. What is heard goes on without a gap.",
+          "description": "Has playback on `stream` start over at its end from now on, or stop\nthere. It goes on from where it is.",
           "properties": {
             "method": {
               "const": "set_playback_loop",
