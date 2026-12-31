@@ -1081,7 +1081,11 @@ fn laid_out(
     files: &[PathBuf],
 ) -> JobRequest {
     let takes = &endpoint.limits.controls;
-    let kinds = takes.images.iter().take(takes.most as usize);
+    let kinds = match &request {
+        JobRequest::TextToImage { .. } => &takes.images,
+        _ => &takes.videos,
+    };
+    let kinds = kinds.iter().take(takes.most as usize);
     let maps = kinds.zip(files).map(|(&kind, file)| ControlMap {
         kind,
         strength: takes.strength.map(|range| range.auto),
@@ -1099,12 +1103,23 @@ fn laid_out(
 /// The test Provider by its Endpoint `id`, one of those that take Control
 /// Maps, for what `request` asks for.
 fn following_maps(id: &str, request: fn(&str, u64) -> JobRequest) -> Subject {
+    let maps = ["quadrants.png", "quadrants.jpg"];
+    following(id, request, maps)
+}
+
+/// As [`following_maps`], for a video, which is steered by videos.
+fn following_moving_maps(id: &str, request: fn(&str, u64) -> JobRequest) -> Subject {
+    let maps = ["counter-vp9.webm", "counter-h264.mp4"];
+    following(id, request, maps)
+}
+
+fn following(id: &str, request: fn(&str, u64) -> JobRequest, maps: [&str; 2]) -> Subject {
     let mut subject = test_provider(false, request);
     let mut endpoints = subject.provider.endpoints().into_iter();
     subject.endpoint = endpoints.find(|e| e.id.0 == id).unwrap();
-    subject.files = ["quadrants.png", "quadrants.jpg"].map(fixture).into();
-    let steer = |request: &JobRequest| laid_out(request.clone(), &subject.endpoint, &subject.files);
-    let swapped: Vec<PathBuf> = subject.files.iter().rev().cloned().collect();
+    let maps: Vec<PathBuf> = maps.map(fixture).into();
+    let steer = |request: &JobRequest| laid_out(request.clone(), &subject.endpoint, &maps);
+    let swapped: Vec<PathBuf> = maps.iter().rev().cloned().collect();
     let by_another = laid_out(subject.request.clone(), &subject.endpoint, &swapped);
     subject.request = steer(&subject.request);
     subject.cancelled = steer(&subject.cancelled);
@@ -1113,6 +1128,10 @@ fn following_maps(id: &str, request: fn(&str, u64) -> JobRequest) -> Subject {
         *failing = steer(failing);
     }
     subject.others.push(by_another);
+    subject.files = maps;
+    if let JobRequest::ImageToVideo { .. } = &subject.request {
+        subject.files.push(fixture("quadrants.png"));
+    }
     subject
 }
 
@@ -1305,6 +1324,28 @@ input_suite!(
 contract_suite!(
     the_test_provider_following_a_layout,
     following_maps(LAYOUT_ENDPOINT, text_to_image)
+);
+contract_suite!(
+    the_test_provider_making_video_by_control_maps,
+    following_moving_maps(CONTROL_MAPS_ENDPOINT, |prompt, seed| {
+        image_to_video("quadrants.png", prompt, seed)
+    })
+);
+input_suite!(
+    the_test_provider_given_moving_control_maps,
+    following_moving_maps(CONTROL_MAPS_ENDPOINT, |prompt, seed| {
+        image_to_video("quadrants.png", prompt, seed)
+    })
+);
+control_suite!(
+    the_test_provider_takes_control_maps_beside_a_first_image,
+    following_moving_maps(CONTROL_MAPS_ENDPOINT, |prompt, seed| {
+        image_to_video("quadrants.png", prompt, seed)
+    })
+);
+control_suite!(
+    the_test_provider_takes_one_layout_for_a_video,
+    following_moving_maps(LAYOUT_ENDPOINT, text_to_video)
 );
 control_suite!(
     the_test_provider_takes_control_maps_for_a_still,

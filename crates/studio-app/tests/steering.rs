@@ -22,8 +22,8 @@ use studio_core::{
 };
 use studio_ml::test_provider::{
     CAMERA_MOVES, CAMERA_MOVES_ENDPOINT, CAMERA_PATH_ENDPOINT, CameraStamp,
-    IMAGE_TO_VIDEO_ENDPOINT, InputStamp, only_on, read_camera_stamp, read_input_stamp,
-    refuse_marker,
+    IMAGE_TO_VIDEO_ENDPOINT, InputStamp, LAYOUT_ENDPOINT, only_on, read_camera_stamp,
+    read_input_stamp, refuse_marker,
 };
 
 fn in_process(check: fn(&mut dyn Studio, &Path)) {
@@ -174,7 +174,7 @@ fn a_camera_has_its_place(studio: &mut dyn Studio, bundles: &Path) {
         .map(|t| {
             (
                 t.id.0.as_str(),
-                t.inputs.iter().all(|i| i.optional == (i.name == "camera")),
+                (t.inputs.iter()).any(|i| i.name == "camera" && i.optional),
             )
         })
         .collect();
@@ -286,10 +286,11 @@ fn the_camera_decides_and_its_losses_are_named(studio: &mut dyn Studio, bundles:
     };
     let end = Rational::whole(1);
     let after = CameraLoss::AfterTheEnd { end };
+    // One that makes nothing without a Control Map is ruled out for that.
     let ours = rejected
         .iter()
-        .filter(|r| r.endpoint.0.starts_with("test/"));
-    assert_eq!(ours.clone().count(), 4);
+        .filter(|r| r.endpoint.0.starts_with("test/") && r.endpoint.0 != LAYOUT_ENDPOINT);
+    assert_eq!(ours.clone().count(), 5);
     for Rejection { endpoint, reason } in ours {
         let RejectionReason::LimitUnmet {
             unmet: LimitUnmet::Camera { losses },

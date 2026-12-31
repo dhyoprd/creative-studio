@@ -10,6 +10,7 @@ use crate::camera::Millionths;
 use crate::exec::MediaRef;
 use crate::fitting::{LimitUnmet, kind_name};
 use crate::media::MediaKind;
+use crate::time::Rational;
 
 /// What a Control Map holds.
 #[derive(
@@ -170,6 +171,20 @@ pub struct ControlWish {
     /// Whether it is an image or a video.
     pub media: MediaKind,
     pub strength: Strength,
+    /// How many seconds of video it is, if that is known.
+    pub length: Option<Rational>,
+}
+
+/// A video map may be this much shorter than its clip: containers
+/// round their times, and a rate rarely divides a length. Its last Frame is
+/// then shown for a moment longer.
+const SLACK_MILLIS: i64 = 50;
+
+/// Whether a map of `length` seconds ends before a clip of `clip` seconds.
+pub(crate) fn is_short(length: Rational, clip: Rational) -> bool {
+    let slack = Rational::new(SLACK_MILLIS, 1000).unwrap_or(Rational::ZERO);
+    let covered = length.checked_add(slack);
+    covered.is_some_and(|covered| covered < clip)
 }
 
 /// The strength of a Control Map as an Endpoint is asked for it.
@@ -199,8 +214,13 @@ impl ControlLimits {
     }
 
     /// Each of `wished` with the strength this Endpoint is asked for, or why
-    /// it can't take them.
-    pub(crate) fn fit(&self, wished: &[ControlWish]) -> Result<Vec<FittedControl>, LimitUnmet> {
+    /// it can't take them. `clip` is how many seconds it makes, if it makes
+    /// video.
+    pub(crate) fn fit(
+        &self,
+        wished: &[ControlWish],
+        clip: Option<Rational>,
+    ) -> Result<Vec<FittedControl>, LimitUnmet> {
         if wished.is_empty() && self.needed {
             return Err(LimitUnmet::ControlNeeded);
         }
@@ -217,6 +237,14 @@ impl ControlLimits {
         if asked > self.most {
             let most = self.most;
             return Err(LimitUnmet::Controls { asked, most });
+        }
+        for wish in wished {
+            if let (Some(given), Some(made)) = (wish.length, clip)
+                && is_short(given, made)
+            {
+                let kind = wish.kind;
+                return Err(LimitUnmet::ControlLength { kind, given, made });
+            }
         }
         let fitted = wished
             .iter()
@@ -256,6 +284,7 @@ mod tests {
             kind,
             media: MediaKind::Image,
             strength,
+            length: None,
         }
     }
 
@@ -284,7 +313,9 @@ mod tests {
     #[test]
     fn a_strength_is_a_share_of_what_is_offered_or_what_is_recommended() {
         let strengths = |wished| {
-            let fitted = two().fit(&[wish(ControlKind::Depth, wished)]).unwrap();
+            let fitted = two()
+                .fit(&[wish(ControlKind::Depth, wished)], None)
+                .unwrap();
             fitted[0].strength.unwrap()
         };
         assert_eq!(strengths(Strength::Auto), number(1.2));
@@ -296,11 +327,11 @@ mod tests {
             strength: None,
             ..two()
         };
-        let auto = fixed.fit(&[wish(ControlKind::Edges, Strength::Auto)]);
+        let auto = fixed.fit(&[wish(ControlKind::Edges, Strength::Auto)], None);
         assert_eq!(auto.unwrap()[0].strength, None);
         let kind = ControlKind::Edges;
         assert_eq!(
-            fixed.fit(&[wish(kind, share(0.5))]),
+            fixed.fit(&[wish(kind, share(0.5))], None),
             Err(LimitUnmet::ControlStrength { kind })
         );
     }
@@ -312,17 +343,26 @@ mod tests {
         let nothing = ControlLimits::default();
         let refused = |kind, media| Err(LimitUnmet::Control { kind, media });
 
-        assert_eq!(nothing.fit(&[]), Ok(vec![]));
+        assert_eq!(nothing.fit(&[], None), Ok(vec![]));
         let still = MediaKind::Image;
-        assert_eq!(nothing.fit(&[depth]), refused(ControlKind::Depth, still));
-        assert_eq!(two().fit(&[depth, pose]), refused(ControlKind::Pose, still));
+        assert_eq!(
+            nothing.fit(&[depth], None),
+            refused(ControlKind::Depth, still)
+        );
+        assert_eq!(
+            two().fit(&[depth, pose], None),
+            refused(ControlKind::Pose, still)
+        );
         let moving = ControlWish {
             media: MediaKind::Video,
             ..depth
         };
         let video = MediaKind::Video;
-        assert_eq!(two().fit(&[moving]), refused(ControlKind::Depth, video));
-        assert_eq!(two().fit(&[depth, edges]).unwrap().len(), 2);
+        assert_eq!(
+            two().fit(&[moving], None),
+            refused(ControlKind::Depth, video)
+        );
+        assert_eq!(two().fit(&[depth, edges], None).unwrap().len(), 2);
 
         let one = ControlLimits {
             most: 1,
@@ -330,9 +370,33 @@ mod tests {
             ..two()
         };
         let too_many = LimitUnmet::Controls { asked: 2, most: 1 };
-        assert_eq!(one.fit(&[depth, edges]), Err(too_many.clone()));
+        assert_eq!(one.fit(&[depth, edges], None), Err(too_many.clone()));
         assert_eq!(too_many.to_string(), "it takes one Control Map, not 2");
-        assert_eq!(one.fit(&[]), Err(LimitUnmet::ControlNeeded));
+        assert_eq!(one.fit(&[], None), Err(LimitUnmet::ControlNeeded));
+    }
+
+    #[test]
+    fn a_map_must_last_as_long_as_the_clip_that_is_made() {
+        let limits = ControlLimits {
+            videos: vec![ControlKind::Pose],
+            most: 1,
+            ..ControlLimits::default()
+        };
+        let clip = Some(Rational::whole(4));
+        let fit = |millis| {
+            let given = Rational::new(millis, 1000).unwrap();
+            let pose = ControlWish {
+                media: MediaKind::Video,
+                length: Some(given),
+                ..wish(ControlKind::Pose, Strength::Auto)
+            };
+            limits.fit(&[pose], clip).map_err(|unmet| unmet.to_string())
+        };
+        for long_enough in [9000, 4000, 3999, 3960] {
+            assert!(fit(long_enough).is_ok(), "{long_enough} ms");
+        }
+        let short = fit(3000).unwrap_err();
+        assert_eq!(short, "the clip it makes is 4 s, and the pose map only 3 s");
     }
 
     #[test]

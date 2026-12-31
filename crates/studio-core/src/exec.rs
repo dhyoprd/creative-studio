@@ -12,10 +12,11 @@ use serde::{Deserialize, Serialize};
 use crate::blobs::BlobHash;
 use crate::camera::{CameraPath, Set};
 use crate::character_lock::DagReference;
-use crate::compile::{DagNode, FRAME_SIZE_PARAM};
-use crate::control::{ControlKind, ControlMap};
+use crate::compile::{DURATION_PARAM, DagNode, FRAME_SIZE_PARAM};
+use crate::control::{ControlKind, ControlMap, is_short};
 use crate::faces::{FaceEmbedding, Faces};
 use crate::fallback::{Attempt, Fallback};
+use crate::fitting::seconds;
 use crate::graph::ParamValue;
 use crate::job_layer::JobOrder;
 use crate::jobs::{CharacterImages, FailureKind, JobId, JobPhase, JobRequest};
@@ -236,7 +237,8 @@ impl ExecCtx<'_> {
     }
 
     /// The Control Maps on the Node's `inputs`, each as strong as compile
-    /// resolved and scaled to the frame size it resolved.
+    /// resolved and scaled to the frame size it resolved. A video is cut to
+    /// the length compile resolved, and one that is shorter is an error.
     pub fn controls(&self, inputs: &Values) -> Result<Vec<ControlMap>, ExecError> {
         let maps = ControlKind::ALL.into_iter().filter_map(|kind| {
             let map = inputs.get(kind.input()).and_then(Value::as_media)?;
@@ -250,10 +252,25 @@ impl ExecCtx<'_> {
                 Some(ParamValue::Number(strength)) => Some(*strength),
                 _ => None,
             };
+            let media = match (&map.spec, self.param(DURATION_PARAM)) {
+                (MediaSpec::Video(video), Some(ParamValue::Rational(clip))) => {
+                    let given = video.duration;
+                    if is_short(given, *clip) {
+                        return Err(ExecError::failed(format!(
+                            "the {kind} map is {}, and the clip it is to steer is {}",
+                            seconds(given),
+                            seconds(*clip)
+                        )));
+                    }
+                    self.env
+                        .scaled_video_map(map, *size, *clip, self.supervisor)?
+                }
+                _ => self.env.scaled_map(map, *size)?,
+            };
             Ok(ControlMap {
                 kind,
                 strength,
-                media: self.env.scaled_map(map, *size)?,
+                media,
             })
         });
         sent.collect()

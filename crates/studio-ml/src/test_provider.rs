@@ -42,8 +42,8 @@ use studio_core::{
     JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase, JobRequest, JobStatus,
     JobWorkspace, Limits, MediaError, MediaKind, MediaReader, MediaRef, Millionths, ModelId,
     MoveDirection, OutputRights, PixelFormat, Price, PriceUnit, Provider, ProviderError,
-    ProviderFuture, ProviderId, Rational, Resolution, ResolutionPrice, StrengthRange, UsageTerms,
-    Usd, Value,
+    ProviderFuture, ProviderId, Rational, RequestPart, Resolution, ResolutionPrice, StrengthRange,
+    UsageTerms, Usd, Value,
 };
 
 pub use frames::{
@@ -97,10 +97,12 @@ pub const CHARACTERS_ENDPOINT: &str = "test/characters";
 /// `Capability::TextToVideo`.
 pub const CHARACTER_VIEWS_ENDPOINT: &str = "test/character-views";
 /// An Endpoint that takes up to two Control Maps of any kind, at a strength
-/// from 0 to 2, for `Capability::TextToImage`.
+/// from 0 to 2, for `Capability::TextToImage`, `Capability::TextToVideo` and
+/// `Capability::ImageToVideo`.
 pub const CONTROL_MAPS_ENDPOINT: &str = "test/control-maps";
 /// An Endpoint that makes nothing without a Control Map, takes one of depth or
-/// edges, and has no setting for its strength, for the same Capability.
+/// edges, and has no setting for its strength, for the same Capabilities. It
+/// takes no first image beside it.
 pub const LAYOUT_ENDPOINT: &str = "test/layout";
 /// What [`CONTROL_MAPS_ENDPOINT`] recommends as a strength.
 pub const CONTROL_STRENGTH: Millionths = Millionths::from_millionths(800_000).expect("in range");
@@ -656,6 +658,11 @@ fn steered() -> [EndpointDescriptor; 6] {
         },
         ..endpoint(id, Capability::TextToVideo)
     };
+    let pictures = vec![
+        Capability::TextToImage,
+        Capability::TextToVideo,
+        Capability::ImageToVideo,
+    ];
     let moves = CameraForm::Moves {
         named: CAMERA_MOVES.into(),
         several: false,
@@ -664,11 +671,7 @@ fn steered() -> [EndpointDescriptor; 6] {
         follows(CAMERA_PATH_ENDPOINT, CameraForm::Path { lens: true }),
         follows(CAMERA_MOVES_ENDPOINT, moves),
         EndpointDescriptor {
-            capabilities: vec![
-                Capability::TextToImage,
-                Capability::TextToVideo,
-                Capability::ImageToVideo,
-            ],
+            capabilities: pictures.clone(),
             limits: Limits {
                 characters: CharacterLimits {
                     most: 2,
@@ -698,9 +701,11 @@ fn steered() -> [EndpointDescriptor; 6] {
             ..endpoint(CHARACTER_VIEWS_ENDPOINT, Capability::TextToImage)
         },
         EndpointDescriptor {
+            capabilities: pictures.clone(),
             limits: Limits {
                 controls: ControlLimits {
                     images: ControlKind::ALL.into(),
+                    videos: ControlKind::ALL.into(),
                     most: 2,
                     strength: Some(StrengthRange {
                         min: Millionths::ZERO,
@@ -714,9 +719,12 @@ fn steered() -> [EndpointDescriptor; 6] {
             ..endpoint(CONTROL_MAPS_ENDPOINT, Capability::TextToImage)
         },
         EndpointDescriptor {
+            capabilities: pictures,
             limits: Limits {
+                refuses: vec![[RequestPart::FirstImage, RequestPart::ControlMaps]],
                 controls: ControlLimits {
                     images: vec![ControlKind::Depth, ControlKind::Edges],
+                    videos: vec![ControlKind::Depth, ControlKind::Edges],
                     most: 1,
                     needed: true,
                     ..ControlLimits::default()

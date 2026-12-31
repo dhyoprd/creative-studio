@@ -1,5 +1,5 @@
-//! Ticket #206: Control Maps steer a still, whether a Node made them or they
-//! were imported, in process and over JSON-RPC.
+//! Ticket #206 and #207: Control Maps steer a still or a video, whether a
+//! Node made them or they were imported, in process and over JSON-RPC.
 
 mod common;
 
@@ -12,10 +12,12 @@ use common::studio::{InProcess, Studio};
 use common::{TestRoot, files_under};
 use studio_core::api::{Command, Reply, Request, RunOutcome};
 use studio_core::{
-    BlobHash, CompileError, ControlKind, DagNode, Error, FailureKind, Frame, LimitUnmet, MediaKind,
-    Millionths, NodeId, ParamValue, PixelFormat, Reach, RejectionReason, RoutingPolicy,
-    RunAcceptance, RunNeed, Share, Strength,
+    BlobHash, ColorMeta, ColorRange, CompileError, ControlKind, DagNode, Error, FailureKind, Frame,
+    LimitUnmet, MediaKind, MediaSpec, MediaWriter, Millionths, NodeId, ParamValue, PixelFormat,
+    PortRef, Rational, Reach, RejectionReason, RequestPart, RoutingPolicy, RunAcceptance, RunNeed,
+    Share, Strength, VideoCodec, VideoEncoding, YuvMatrix,
 };
+use studio_media::Writer;
 use studio_ml::loopback::Loopback;
 use studio_ml::test_provider::{
     CONTROL_MAPS_ENDPOINT, CONTROL_STRENGTH, InputStamp, LAYOUT_ENDPOINT, TEXT_TO_IMAGE_ENDPOINT,
@@ -126,22 +128,24 @@ fn blobs(bundles: &Path) -> Vec<(BlobHash, PathBuf)> {
     hashed.collect()
 }
 
-/// The images that the newest still says it followed, one for each of `maps`.
+/// The maps that the newest `made` says it followed, one for each of `maps`,
+/// beside `first_image`: what each file says of itself, and its Frames.
 fn followed(
     film: &mut Film,
     bundles: &Path,
+    made: MediaKind,
+    first_image: Option<BlobHash>,
     maps: &[(ControlKind, Option<Millionths>)],
-) -> Vec<Frame> {
+) -> Vec<(MediaSpec, Vec<Frame>)> {
     let media = film.media();
-    let (_, newest) = media
-        .iter()
-        .rfind(|(kind, _)| *kind == MediaKind::Image)
-        .unwrap();
+    let newest = media.iter().rfind(|(kind, _)| *kind == made).unwrap().1;
     let blobs = blobs(bundles);
-    let read = |file: &Path| decode(file, PixelFormat::Rgb8).1.remove(0);
-    let (_, made) = blobs.iter().find(|(blob, _)| blob == newest).unwrap();
-    let stamp = read_input_stamp(&read(made)).expect("it was given images");
-    // One map at a time, it is tried with every image there is.
+    let read = |file: &Path| decode(file, PixelFormat::Rgb8);
+    let (_, file) = blobs.iter().find(|(blob, _)| *blob == newest).unwrap();
+    let stamps: Vec<_> = read(file).1.iter().map(read_input_stamp).collect();
+    let stamp = stamps[0].expect("it was given images");
+    assert!(stamps.iter().all(|each| *each == Some(stamp)));
+    // One map at a time, it is tried with every file there is.
     let mut tried: Vec<Vec<usize>> = vec![vec![]];
     for _ in maps {
         let longer = |tried: &Vec<usize>| {
@@ -150,15 +154,25 @@ fn followed(
         };
         tried = tried.iter().flat_map(longer).collect();
     }
-    let given = |images: &&Vec<usize>| {
-        let maps = maps.iter().zip(*images);
+    let given = |files: &&Vec<usize>| {
+        let maps = maps.iter().zip(*files);
         let maps: Vec<_> = maps
             .map(|(&(kind, strength), &at)| (kind, strength, blobs[at].0))
             .collect();
-        InputStamp::given(None, &[], &maps) == stamp
+        InputStamp::given(first_image.as_ref(), &[], &maps) == stamp
     };
-    let images = tried.iter().find(given).expect("it followed these maps");
-    images.iter().map(|&at| read(&blobs[at].1)).collect()
+    let files = tried.iter().find(given).expect("it followed these maps");
+    files.iter().map(|&at| read(&blobs[at].1)).collect()
+}
+
+/// As [`followed`], for a still and the only Frame of each map.
+fn laid_out(
+    film: &mut Film,
+    bundles: &Path,
+    maps: &[(ControlKind, Option<Millionths>)],
+) -> Vec<Frame> {
+    let maps = followed(film, bundles, MediaKind::Image, None, maps).into_iter();
+    maps.map(|(_, mut frames)| frames.remove(0)).collect()
 }
 
 fn number(value: f64) -> Millionths {
@@ -207,7 +221,7 @@ fn a_photos_depth_steers_a_still(studio: &mut dyn Studio, bundles: &Path) {
         .iter()
         .filter(|need| matches!(need, RunNeed::MediaConsent { .. }));
     assert_eq!(consents.count(), 1, "{needs:?}");
-    let [map] = &followed(film, bundles, &[(DEPTH, Some(number(0.5)))])[..] else {
+    let [map] = &laid_out(film, bundles, &[(DEPTH, Some(number(0.5)))])[..] else {
         panic!("expected one map");
     };
     assert_eq!((map.width, map.height), (128, 96));
@@ -244,7 +258,7 @@ fn an_imported_pose_steers_a_still(studio: &mut dyn Studio, bundles: &Path) {
     film.connect((map, "media"), (still, POSE.input()));
     run(film);
     let auto = Some(CONTROL_STRENGTH);
-    let [pose] = &followed(film, bundles, &[(POSE, auto)])[..] else {
+    let [pose] = &laid_out(film, bundles, &[(POSE, auto)])[..] else {
         panic!("expected one map");
     };
     assert_eq!((pose.width, pose.height), (128, 96), "twice as large");
@@ -316,7 +330,7 @@ fn a_fallback_keeps_the_map(studio: &mut dyn Studio, bundles: &Path) {
     };
     assert_eq!(changed.param, EDGES.strength_param());
     assert_eq!(changed.asked, None);
-    assert_eq!(followed(film, bundles, &[(EDGES, None)]).len(), 1);
+    assert_eq!(laid_out(film, bundles, &[(EDGES, None)]).len(), 1);
 }
 
 #[test]
@@ -327,6 +341,201 @@ fn a_fallback_keeps_the_map_in_process() {
 #[test]
 fn a_fallback_keeps_the_map_over_json_rpc() {
     over_json_rpc(a_fallback_keeps_the_map);
+}
+
+/// Writes footage of `millis` at a variable rate, and returns when each of its
+/// Frames starts.
+fn shoot(file: &Path, millis: i64) -> Vec<Rational> {
+    let at = |millis| Rational::new(millis, 1000).unwrap();
+    let color = ColorMeta {
+        matrix: YuvMatrix::Bt709,
+        range: ColorRange::Full,
+    };
+    let encoding = VideoEncoding {
+        codec: VideoCodec::Ffv1,
+        width: 96,
+        height: 54,
+        // So the first half second is as long to a Node that evens it out.
+        frame_rate: Rational::whole(8),
+        format: PixelFormat::Rgb8,
+        color,
+    };
+    let mut sink = Writer::new()
+        .create_timed(file, &encoding, at(millis))
+        .unwrap();
+    let starts = [0, 33, 233, 250, 700, 950, 1200, 1700].into_iter();
+    let starts = starts.filter(|start| *start < millis).map(at);
+    for (index, pts) in starts.clone().enumerate() {
+        let column = |x: usize| [(x * 2) as u8, 255 - (x * 2) as u8, 30 * index as u8];
+        sink.write_frame(&Frame {
+            pts,
+            width: 96,
+            height: 54,
+            format: PixelFormat::Rgb8,
+            color,
+            data: (0..96 * 54).flat_map(|at| column(at % 96)).collect(),
+        })
+        .unwrap();
+    }
+    sink.finish().unwrap();
+    starts.collect()
+}
+
+/// A one-second video from an imported still, the only output of its Shot.
+fn moving(film: &mut Film) -> NodeId {
+    let text = ParamValue::Text("A quay".to_owned());
+    let prompt = film.add("prompt", [("text", text)]);
+    let first = source(film, &quadrants());
+    let second = ParamValue::Rational(Rational::whole(1));
+    let video = film.add("image_to_video", [("duration", second)]);
+    film.connect((prompt, "text"), (video, "prompt"));
+    film.connect((first, "media"), (video, "first_image"));
+    film.set_output(video);
+    video
+}
+
+/// The depth of footage steers a video from another first image: cut to the
+/// clip, scaled to its size with nothing cropped, and in time.
+fn the_depth_of_footage_steers_a_video(studio: &mut dyn Studio, bundles: &Path) {
+    let film = &mut Film::new(studio, bundles, 24, (128, 96));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("footage.mkv");
+    let starts = shoot(&file, 2000);
+    let footage = source(film, &file);
+    let depth = film.add("depth_map", []);
+    film.pin(depth, fixtures::DEPTH);
+    film.connect((footage, "media"), (depth, "media"));
+    let video = moving(film);
+    film.connect((depth, "depth"), (video, DEPTH.input()));
+    set_strength(film, video, DEPTH, Some(0.75));
+
+    let steered = compiled(film, video).unwrap();
+    assert_eq!(
+        steered.endpoint.as_ref().unwrap().id.0,
+        CONTROL_MAPS_ENDPOINT
+    );
+    assert_eq!(
+        steered.params[DEPTH.strength_param()],
+        ParamValue::Number(number(1.5))
+    );
+    let layout = |r: &&studio_core::Rejection| r.endpoint.0 == LAYOUT_ENDPOINT;
+    let refused = steered.rejected.iter().find(layout).unwrap();
+    let unmet = LimitUnmet::Together {
+        parts: [RequestPart::FirstImage, RequestPart::ControlMaps],
+    };
+    assert_eq!(refused.reason, RejectionReason::LimitUnmet { unmet });
+
+    run(film);
+    let first = BlobHash::of(&std::fs::read(quadrants()).unwrap());
+    let map = (DEPTH, Some(number(1.5)));
+    let mut maps = followed(film, bundles, MediaKind::Video, Some(first), &[map]);
+    let (MediaSpec::Video(spec), frames) = maps.remove(0) else {
+        panic!("expected a video");
+    };
+    assert_eq!((spec.width, spec.height), (128, 96));
+    assert_eq!(spec.duration, Rational::whole(1));
+    let kept = starts.iter().filter(|start| **start < Rational::whole(1));
+    let kept: Vec<_> = kept.copied().collect();
+    assert_eq!(frames.iter().map(|f| f.pts).collect::<Vec<_>>(), kept);
+    for frame in &frames {
+        // The footage is wider: 128 by 72, in the middle.
+        let is_black = |lines: std::ops::Range<usize>| {
+            let line = 128 * 3;
+            let lines = &frame.data[lines.start * line..lines.end * line];
+            lines.iter().all(|&grey| grey == 0)
+        };
+        assert!(is_black(0..12) && !is_black(12..84) && is_black(84..96));
+    }
+}
+
+#[test]
+fn the_depth_of_footage_steers_a_video_in_process() {
+    in_process(the_depth_of_footage_steers_a_video);
+}
+
+#[test]
+fn the_depth_of_footage_steers_a_video_over_json_rpc() {
+    over_json_rpc(the_depth_of_footage_steers_a_video);
+}
+
+/// A map that ends before the clip does is a mistake, told at compile if its
+/// length is known by then, and before the Job is submitted if not.
+fn a_map_may_not_end_before_its_clip(studio: &mut dyn Studio, bundles: &Path) {
+    let film = &mut Film::new(studio, bundles, 24, (128, 96));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("footage.mkv");
+    shoot(&file, 500);
+    let footage = source(film, &file);
+    let video = moving(film);
+    film.connect((footage, "media"), (video, POSE.input()));
+
+    let errors = compiled(film, video).unwrap_err();
+    let half = Rational::new(1, 2).unwrap();
+    let short = CompileError::ControlTooShort {
+        node: video,
+        kind: POSE,
+        given: half,
+        asked: Rational::whole(1),
+    };
+    assert_eq!(errors, [short]);
+    let said = errors[0].to_string();
+    assert!(said.contains("1/2 s") && said.contains("1 s"), "{said}");
+
+    // A Node that may change what it is given hides how long that is.
+    let (project, shot) = (film.project, film.shot);
+    let port = |node, port: &str| PortRef {
+        node,
+        port: port.to_owned(),
+    };
+    film.send(Command::Disconnect {
+        project,
+        shot,
+        from: port(footage, "media"),
+        to: port(video, POSE.input()),
+    });
+    let tint = film.add("test_tint", []);
+    film.connect((footage, "media"), (tint, "frames"));
+    film.connect((tint, "video"), (video, POSE.input()));
+    compiled(film, video).unwrap();
+    let agreed = RunAcceptance {
+        items: vec![RunNeed::MediaConsent {
+            endpoint: studio_core::EndpointId(CONTROL_MAPS_ENDPOINT.to_owned()),
+            terms: None,
+        }],
+        ..RunAcceptance::default()
+    };
+    film.start(Some(agreed.clone())).unwrap();
+    let RunOutcome::Failed { reason, .. } = film.finish().0 else {
+        panic!("it followed half a map");
+    };
+    let why = "the pose map is 1/2 s, and the clip it is to steer is 1 s";
+    assert!(reason.contains(why), "{reason}");
+    assert_eq!(film.jobs(), [], "nothing was submitted");
+
+    film.send(Command::SetParam {
+        project,
+        shot,
+        node: video,
+        name: "duration".to_owned(),
+        value: Some(ParamValue::Rational(half)),
+    });
+    film.start(Some(agreed)).unwrap();
+    assert_eq!(film.finish().0, RunOutcome::Succeeded);
+    let first = BlobHash::of(&std::fs::read(quadrants()).unwrap());
+    let map = (POSE, Some(CONTROL_STRENGTH));
+    let maps = followed(film, bundles, MediaKind::Video, Some(first), &[map]);
+    assert_eq!(maps[0].0.size(), Some((128, 96)));
+    assert_eq!(maps[0].1.len(), 4);
+}
+
+#[test]
+fn a_map_may_not_end_before_its_clip_in_process() {
+    in_process(a_map_may_not_end_before_its_clip);
+}
+
+#[test]
+fn a_map_may_not_end_before_its_clip_over_json_rpc() {
+    over_json_rpc(a_map_may_not_end_before_its_clip);
 }
 
 /// The one image Model that runs here takes no Control Maps, and says so.
