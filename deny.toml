@@ -87,4 +87,5 @@ unknown-git = "deny"
 allow-git = [
     "https://github.com/dhyoprd/egui-scale",
     "https://github.com/dhyoprd/egui-snarl",
+    "https://github.com/dhyoprd/transform-gizmo",
 ]
