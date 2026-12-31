@@ -201,9 +201,12 @@ fn counter() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../studio-media/tests/fixtures/counter-vp9.webm")
 }
 
-/// An Asset source of the imported [`counter`] feeding a Test Tint, compiled
-/// in two projects, taking the Node `node_of` picks.
-fn media_subject(node_of: fn(NodeId, NodeId) -> NodeId) -> Subject {
+/// An Asset source of the imported [`counter`] feeding the input `port` of a
+/// `node_type`, compiled in two projects, taking the Node `node_of` picks.
+fn media_subject(
+    (node_type, port): (&str, &str),
+    node_of: fn(NodeId, NodeId) -> NodeId,
+) -> Subject {
     let root = Arc::new(TestRoot::new());
     let compiled = |name: &str| {
         let (project, _, _) = root.create(name, "");
@@ -211,13 +214,13 @@ fn media_subject(node_of: fn(NodeId, NodeId) -> NodeId) -> Subject {
         let asset = ParamValue::Asset(root.import(project, counter()));
         let asset = [("asset", asset)];
         let source = root.add_node(project, shot, "asset_source", asset);
-        let tint = root.add_node(project, shot, "test_tint", []);
-        root.connect(project, shot, (source, "media"), (tint, "frames"));
+        let mapped = root.add_node(project, shot, node_type, []);
+        root.connect(project, shot, (source, "media"), (mapped, port));
         let Reply::Compiled { dag, .. } = root.send(Command::Compile { project, shot }).unwrap()
         else {
             panic!("expected Compiled");
         };
-        let id = node_of(source, tint);
+        let id = node_of(source, mapped);
         dag.nodes.into_iter().find(|n| n.id == id).unwrap()
     };
     let (node, twin) = (compiled("Pilot"), compiled("Sequel"));
@@ -231,18 +234,19 @@ fn media_subject(node_of: fn(NodeId, NodeId) -> NodeId) -> Subject {
 }
 
 fn asset_source() -> Subject {
-    media_subject(|source, _| source)
+    media_subject(("test_tint", "frames"), |source, _| source)
 }
 
-fn test_tint() -> Subject {
-    let mut subject = media_subject(|_, tint| tint);
+/// A per-frame `node_type`, given the [`counter`] on its input `port`.
+fn per_frame(node_type: &str, port: &str) -> Subject {
+    let mut subject = media_subject((node_type, port), |_, mapped| mapped);
     let bytes = std::fs::read(counter()).unwrap();
     let media = MediaRef {
         blob: BlobHash::of(&bytes),
         spec: Reader::new(Decoding::Software).probe(&counter()).unwrap(),
     };
     subject.blobs = vec![(media.blob, counter())];
-    subject.inputs = Values::from([("frames".to_owned(), Value::Media(media))]);
+    subject.inputs = Values::from([(port.to_owned(), Value::Media(media))]);
     warm_up_previews(&subject.root);
     subject
 }
@@ -317,6 +321,7 @@ contract_suite! {
     prompt_node => prompt();
     set_source_node => set_source();
     asset_source_node => asset_source();
-    test_tint_node => test_tint();
+    test_tint_node => per_frame("test_tint", "frames");
+    edges_node => per_frame("edges", "media");
     text_to_video_node => text_to_video();
 }

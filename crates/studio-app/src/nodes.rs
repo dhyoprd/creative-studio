@@ -77,6 +77,7 @@ pub fn node_types() -> NodeRegistry {
     ];
     types.extend(studio_audio::node_types());
     types.extend(studio_3d::node_types());
+    types.extend(studio_vfx::node_types());
     if studio_ml::HAS_TEST_PROVIDER {
         types.push((test_tint(), Arc::new(TestTint)));
     }
@@ -90,6 +91,7 @@ pub fn node_types() -> NodeRegistry {
 
 fn prompt() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
+        ordered_params: Vec::new(),
         id: NodeTypeId::new(PROMPT),
         version: NodeVersion::Native(1),
         inputs: Vec::new(),
@@ -104,6 +106,7 @@ fn prompt() -> NodeTypeDescriptor {
 
 fn asset_source() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
+        ordered_params: Vec::new(),
         id: NodeTypeId::new(ASSET_SOURCE),
         version: NodeVersion::Native(1),
         inputs: Vec::new(),
@@ -120,6 +123,7 @@ fn asset_source() -> NodeTypeDescriptor {
 
 fn text_to_video() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
+        ordered_params: Vec::new(),
         id: NodeTypeId::new(TEXT_TO_VIDEO),
         version: NodeVersion::Native(1),
         inputs: steered_by(
@@ -142,6 +146,7 @@ fn text_to_video() -> NodeTypeDescriptor {
 
 fn text_to_image() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
+        ordered_params: Vec::new(),
         id: NodeTypeId::new(TEXT_TO_IMAGE),
         version: NodeVersion::Native(1),
         inputs: steered_by(
@@ -159,6 +164,7 @@ fn text_to_image() -> NodeTypeDescriptor {
 
 fn image_to_video() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
+        ordered_params: Vec::new(),
         id: NodeTypeId::new(IMAGE_TO_VIDEO),
         version: NodeVersion::Native(1),
         inputs: steered_by(
@@ -185,6 +191,7 @@ fn image_to_video() -> NodeTypeDescriptor {
 
 fn depth_map() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
+        ordered_params: Vec::new(),
         id: NodeTypeId::new(DEPTH_MAP),
         version: NodeVersion::Native(1),
         inputs: vec![PortDecl::new("media", PortType::Frames)],
@@ -200,6 +207,7 @@ fn depth_map() -> NodeTypeDescriptor {
 
 fn pose() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
+        ordered_params: Vec::new(),
         id: NodeTypeId::new(POSE),
         version: NodeVersion::Native(1),
         inputs: vec![PortDecl::new("media", PortType::Frames)],
@@ -271,10 +279,11 @@ fn added<const N: usize>(names: [&str; N]) -> BTreeSet<String> {
 
 fn test_tint() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
+        ordered_params: Vec::new(),
         id: NodeTypeId::new(TEST_TINT),
         version: NodeVersion::Native(1),
         inputs: vec![PortDecl::new("frames", PortType::Frames)],
-        outputs: vec![PortDecl::new("video", PortType::Video)],
+        outputs: vec![PortDecl::new("video", PortType::Frames)],
         params: BTreeMap::new(),
         added_params: BTreeSet::new(),
         reads_set: false,

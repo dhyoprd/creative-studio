@@ -314,6 +314,7 @@ fn demanding(host: &Loopback) -> TestRoot {
             unreachable!("nothing Runs it")
         };
         let open_ended = NodeTypeDescriptor {
+            ordered_params: Vec::new(),
             id: NodeTypeId::new("open_ended"),
             version: NodeVersion::Native(1),
             inputs: vec![PortDecl::new("prompt", PortType::Text)],

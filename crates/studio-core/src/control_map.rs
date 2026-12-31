@@ -5,11 +5,8 @@ use crate::asset;
 use crate::blobs::{BlobHash, BlobStore};
 use crate::compile::CacheKey;
 use crate::exec::{ExecError, MediaRef, Supervisor};
-use crate::map_frames::failed;
-use crate::media::{
-    Frame, FrameRequest, MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, VideoCodec,
-    VideoEncoding,
-};
+use crate::map_frames::{FrameIo, failed, map_frames};
+use crate::media::{Frame, FrameRequest, MediaReader, MediaSpec, MediaWriter, PixelFormat};
 use crate::model::Format;
 use crate::time::Rational;
 
@@ -73,65 +70,18 @@ pub(crate) fn goes_past(map: &MediaSpec, clip: Rational) -> bool {
 /// The video `map`, as [`scaled_still`] scales a still, up to `clip` seconds.
 /// Its Frames start when they did, and the last of them shows until the end.
 pub(crate) fn scaled_video(
-    blobs: &BlobStore,
-    reader: &dyn MediaReader,
-    writer: &dyn MediaWriter,
+    io: &FrameIo<'_>,
+    supervisor: &dyn Supervisor,
     map: &MediaRef,
     size: Format,
     clip: Rational,
-    supervisor: &dyn Supervisor,
 ) -> Result<MediaRef, ExecError> {
-    let MediaSpec::Video(video) = &map.spec else {
-        return Err(ExecError::failed("the Control Map is no video"));
-    };
     let request = FrameRequest {
         max_size: Some((size.width(), size.height())),
         ..FrameRequest::new(PixelFormat::Rgb8)
     };
-    let mut frames = reader
-        .open(&blobs.path(&map.blob), request)
-        .map_err(failed("open the Control Map"))?;
-    // Dropped with everything in it, however this ends.
-    let workspace = blobs.workspace().map_err(failed("make a workspace"))?;
-    let file = workspace.path().join("map.mkv");
-    let mut sink: Option<Box<dyn MediaSink>> = None;
-    while let Some(frame) = frames
-        .next_frame()
-        .map_err(failed("decode the Control Map"))?
-    {
-        if supervisor.is_cancelled() {
-            return Err(ExecError::Cancelled);
-        }
-        if frame.pts >= clip {
-            break;
-        }
-        let frame = on_black(frame, size);
-        let sink = match &mut sink {
-            Some(sink) => sink,
-            None => {
-                let encoding = VideoEncoding {
-                    codec: VideoCodec::Ffv1,
-                    width: frame.width,
-                    height: frame.height,
-                    frame_rate: video.frame_rate,
-                    format: frame.format,
-                    color: frame.color,
-                };
-                let created = writer.create_timed(&file, &encoding, clip);
-                sink.insert(created.map_err(failed("write the Control Map"))?)
-            }
-        };
-        sink.write_frame(&frame)
-            .map_err(failed("write the Control Map"))?;
-    }
-    sink.ok_or_else(|| ExecError::failed("the Control Map has no Frames"))?
-        .finish()
-        .map_err(failed("write the Control Map"))?;
-    let ingested = asset::ingest(blobs, reader, &file).map_err(failed("ingest the Control Map"))?;
-    Ok(MediaRef {
-        blob: ingested.blob,
-        spec: ingested.spec,
-    })
+    let scale = |frame| Ok(on_black(frame, size));
+    map_frames(io, supervisor, map, request, Some(clip), scale)
 }
 
 /// An RGB `frame`, no larger than `size`, brought to that size: as large as

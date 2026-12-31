@@ -1,6 +1,6 @@
 //! Lifting a per-frame operation over media (ADR-0015): the input's Frames
-//! are read one at a time, mapped, and written losslessly as a new video, so
-//! the media of a Node never has to fit in memory. The first mapped Frame is
+//! are read one at a time, mapped, and written losslessly as they came, so the
+//! media of a Node never has to fit in memory. The first mapped Frame is
 //! previewed (ADR-0018); staging device Frames joins with `HostStager`, and
 //! until then every Frame is in host memory.
 
@@ -21,42 +21,43 @@ pub(crate) struct FrameIo<'a> {
     pub(crate) blobs: &'a BlobStore,
     pub(crate) reader: &'a dyn MediaReader,
     pub(crate) writer: &'a dyn MediaWriter,
-    /// Where the first mapped Frame is previewed.
-    pub(crate) previews: &'a dyn PreviewSink,
+    /// Where the first mapped Frame is previewed, if it is.
+    pub(crate) previews: Option<&'a dyn PreviewSink>,
 }
 
 /// Reads `input` from `io.blobs` as `request` asks, and writes what `map`
-/// makes of each of its Frames as an FFV1 video, ingested into `io.blobs`.
-/// The video runs at the input's frame rate, a variable-rate input at its
-/// average; a still gives one Frame, shown for a second. The first mapped
-/// Frame goes to `io.previews` on a stream of its own, which the `supervisor`
-/// is told of. Stops between Frames once the `supervisor` is cancelled,
-/// keeping nothing.
+/// makes of each of its Frames, ingested into `io.blobs`: a video as FFV1, each
+/// Frame at the time it had, and a still as a PNG. A video is cut at `end`, if
+/// there is one, and else is as long as it was. The first mapped Frame goes to
+/// `io.previews` on a stream of its own, which the `supervisor` is told of.
+/// Stops between Frames once the `supervisor` is cancelled, keeping nothing.
 pub(crate) fn map_frames(
     io: &FrameIo<'_>,
     supervisor: &dyn Supervisor,
     input: &MediaRef,
     request: FrameRequest,
+    end: Option<Rational>,
     mut map: impl FnMut(Frame) -> Result<Frame, ExecError>,
 ) -> Result<MediaRef, ExecError> {
-    let frame_rate = match &input.spec {
-        MediaSpec::Video(video) => video.frame_rate,
-        MediaSpec::Image(_) => Rational::whole(1),
+    let video = match &input.spec {
+        MediaSpec::Video(video) => Some(video),
+        MediaSpec::Image(_) => None,
         // Compile refuses the connection that would bring it here.
         MediaSpec::Audio(_) => return Err(ExecError::failed("audio has no Frames")),
     };
-    let frame_time = frame_rate
-        .recip()
-        .ok_or_else(|| ExecError::failed("the input has no frame rate"))?;
+    let end = end.or(video.map(|video| video.duration));
     // Dropped with everything in it, however this ends.
     let workspace = io.blobs.workspace().map_err(failed("make a workspace"))?;
-    let file = workspace.path().join("mapped.mkv");
+    let file = workspace.path().join(match video {
+        Some(_) => "mapped.mkv",
+        None => "mapped.png",
+    });
     let mut frames = io
         .reader
         .open(&io.blobs.path(&input.blob), request)
         .map_err(failed("open the input"))?;
     let mut sink: Option<Box<dyn MediaSink>> = None;
-    let mut index = 0;
+    let mut has_any = false;
     loop {
         if supervisor.is_cancelled() {
             return Err(ExecError::Cancelled);
@@ -64,38 +65,47 @@ pub(crate) fn map_frames(
         let Some(frame) = frames.next_frame().map_err(failed("decode the input"))? else {
             break;
         };
-        let mut mapped = map(frame)?;
-        mapped.pts = frame_time
-            .checked_mul(Rational::whole(index))
-            .ok_or_else(|| ExecError::failed("the input is too long"))?;
-        if index == 0 {
-            let stream = io.previews.open_stream();
-            io.previews.push(stream, &mapped);
-            supervisor.previewed(stream, mapped.pts);
+        if has_any && end.is_some_and(|end| frame.pts >= end) {
+            break;
         }
-        let sink = match &mut sink {
-            Some(sink) => sink,
+        let pts = frame.pts;
+        let mapped = Frame { pts, ..map(frame)? };
+        if !has_any && let Some(previews) = io.previews {
+            let stream = previews.open_stream();
+            previews.push(stream, &mapped);
+            supervisor.previewed(stream, pts);
+        }
+        has_any = true;
+        let sink = match (&mut sink, video, end) {
+            (Some(sink), ..) => sink,
             // The first mapped Frame says what the video holds.
-            None => {
+            (None, Some(video), Some(end)) => {
                 let encoding = VideoEncoding {
                     codec: VideoCodec::Ffv1,
                     width: mapped.width,
                     height: mapped.height,
-                    frame_rate,
+                    frame_rate: video.frame_rate,
                     format: mapped.format,
                     color: mapped.color,
                 };
-                let created = io.writer.create(&file, &encoding);
+                let created = io.writer.create_timed(&file, &encoding, end);
                 sink.insert(created.map_err(failed("write the output"))?)
+            }
+            (None, ..) => {
+                let written = io.writer.write_still(&file, &mapped);
+                written.map_err(failed("write the output"))?;
+                break;
             }
         };
         sink.write_frame(&mapped)
             .map_err(failed("write the output"))?;
-        index += 1;
     }
-    sink.ok_or_else(|| ExecError::failed("the input has no frames"))?
-        .finish()
-        .map_err(failed("write the output"))?;
+    if !has_any {
+        return Err(ExecError::failed("the input has no frames"));
+    }
+    if let Some(sink) = sink {
+        sink.finish().map_err(failed("write the output"))?;
+    }
     let ingested =
         asset::ingest(io.blobs, io.reader, &file).map_err(failed("ingest the output"))?;
     Ok(MediaRef {
@@ -117,7 +127,7 @@ mod tests {
     use super::*;
     use crate::blobs::BlobHash;
     use crate::media::{
-        ColorMeta, ColorRange, FrameStream, ImageSpec, MediaError, PixelFormat, YuvMatrix,
+        ColorMeta, ColorRange, FrameStream, MediaError, PixelFormat, VideoSpec, YuvMatrix,
     };
 
     use crate::preview::FrameStreamId;
@@ -141,10 +151,13 @@ mod tests {
     }
 
     fn spec() -> MediaSpec {
-        MediaSpec::Image(ImageSpec {
+        MediaSpec::Video(VideoSpec {
             width: 1,
             height: 1,
             codec: "fake".to_owned(),
+            frame_rate: Rational::whole(2),
+            frames: 2,
+            duration: Rational::whole(1),
         })
     }
 
@@ -195,7 +208,7 @@ mod tests {
 
     impl MediaWriter for TwoFrames {
         fn create(&self, _: &Path, _: &VideoEncoding) -> Result<Box<dyn MediaSink>, MediaError> {
-            Ok(Box::new(TwoFrames))
+            unimplemented!("map_frames keeps each Frame's time")
         }
 
         fn create_timed(
@@ -204,11 +217,11 @@ mod tests {
             _: &VideoEncoding,
             _: Rational,
         ) -> Result<Box<dyn MediaSink>, MediaError> {
-            unimplemented!("map_frames writes at a constant rate")
+            Ok(Box::new(TwoFrames))
         }
 
         fn write_still(&self, _: &Path, _: &Frame) -> Result<(), MediaError> {
-            unimplemented!("map_frames writes videos")
+            unimplemented!("it reads a video")
         }
     }
 
@@ -237,13 +250,14 @@ mod tests {
             blobs: &blobs,
             reader: &TwoFrames,
             writer: &TwoFrames,
-            previews: &NoPreviews,
+            previews: Some(&NoPreviews),
         };
         let result = map_frames(
             &io,
             &cancel,
             &input,
             FrameRequest::new(PixelFormat::Rgb8),
+            None,
             |frame| {
                 mapped += 1;
                 cancel.store(true, Ordering::Relaxed);

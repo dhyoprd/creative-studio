@@ -612,6 +612,7 @@ fn holding(port: u16, refresh: bool) -> TestRoot {
         *services = studio_app::build_services(&config).unwrap();
         let mut node_types = studio_app::nodes::node_types();
         let hold = NodeTypeDescriptor {
+            ordered_params: Vec::new(),
             id: NodeTypeId::new("hold"),
             version: NodeVersion::Native(1),
             inputs: vec![PortDecl::new("image", PortType::Image)],

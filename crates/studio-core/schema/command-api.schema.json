@@ -1238,6 +1238,31 @@
           "type": "object"
         },
         {
+          "description": "Of two params, the one that may not be more than the other is.",
+          "properties": {
+            "high": {
+              "type": "string"
+            },
+            "low": {
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "params_out_of_order",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "low",
+            "high"
+          ],
+          "type": "object"
+        },
+        {
           "description": "An Asset param is not set.",
           "properties": {
             "node": {
@@ -6263,6 +6288,18 @@
           "description": "Every input that isn't optional must be connected.",
           "items": {
             "$ref": "#/$defs/PortDecl"
+          },
+          "type": "array"
+        },
+        "ordered_params": {
+          "description": "Pairs of its number `params` of which the first may not be more than\nthe second.",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
           },
           "type": "array"
         },
