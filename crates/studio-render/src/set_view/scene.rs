@@ -1,0 +1,334 @@
+//! What is drawn of a Set: the ground, a person, and from outside the camera
+//! with its path and keys.
+
+use studio_core::{Camera, CameraKey, CameraPath, Format, Millionths, Rational};
+
+use super::view::{View, along, dot};
+
+/// Colours in linear light.
+type Colour = [f32; 3];
+const GRID: Colour = [0.06, 0.06, 0.07];
+/// Every tenth line of the grid.
+const TENTH: Colour = [0.16, 0.16, 0.18];
+const X_AXIS: Colour = [0.45, 0.08, 0.08];
+const Z_AXIS: Colour = [0.08, 0.16, 0.50];
+const PERSON: Colour = [0.42, 0.36, 0.30];
+const PATH: Colour = [0.05, 0.55, 0.65];
+const KEY: Colour = [0.10, 0.75, 0.85];
+const CAMERA: Colour = [1.0, 0.62, 0.10];
+
+/// How many metres of grid there are to each side.
+const GRID_REACH: i64 = 40;
+/// The most pieces a path is drawn in, and the most between two keys.
+const PIECES: usize = 4096;
+const PIECES_OF_A_SPAN: usize = 48;
+
+/// A line of its own width.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Line {
+    pub from: [f64; 3],
+    pub to: [f64; 3],
+    pub colour: Colour,
+    /// In pixels.
+    pub width: f32,
+    /// Whether it gets fainter away from the middle of the grid.
+    pub fades: bool,
+}
+
+/// A corner of a triangle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Corner {
+    pub at: [f64; 3],
+    pub normal: [f64; 3],
+    pub colour: Colour,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Scene {
+    pub lines: Vec<Line>,
+    /// Three for each triangle.
+    pub corners: Vec<Corner>,
+    /// The middle of the grid.
+    pub middle: [f64; 3],
+}
+
+impl Scene {
+    /// The ground about what is under `view`, and a person who stands where
+    /// the world begins and faces along z.
+    pub fn new(view: &View) -> Scene {
+        let middle = [view.at[0].round(), 0.0, view.at[2].round()];
+        let mut scene = Scene {
+            middle,
+            ..Scene::default()
+        };
+        scene.ground();
+        scene.person();
+        scene
+    }
+
+    fn line(&mut self, from: [f64; 3], to: [f64; 3], colour: Colour, width: f32) {
+        self.lines.push(Line {
+            from,
+            to,
+            colour,
+            width,
+            fades: false,
+        });
+    }
+
+    /// Lines a metre apart.
+    fn ground(&mut self) {
+        let reach = GRID_REACH as f64;
+        let [x, _, z] = self.middle;
+        for n in -GRID_REACH..=GRID_REACH {
+            let (across, along) = (x + n as f64, z + n as f64);
+            let look = |at: f64, axis| match at {
+                0.0 => (axis, 2.0),
+                at if at % 10.0 == 0.0 => (TENTH, 1.5),
+                _ => (GRID, 1.0),
+            };
+            // The axis z is where x is 0.
+            for ((colour, width), from, to) in [
+                (
+                    look(across, Z_AXIS),
+                    [across, 0.0, z - reach],
+                    [across, 0.0, z + reach],
+                ),
+                (
+                    look(along, X_AXIS),
+                    [x - reach, 0.0, along],
+                    [x + reach, 0.0, along],
+                ),
+            ] {
+                self.lines.push(Line {
+                    from,
+                    to,
+                    colour,
+                    width,
+                    fades: true,
+                });
+            }
+        }
+    }
+
+    /// 1.75 metres high.
+    fn person(&mut self) {
+        let limbs = [
+            // The head, the neck and the body.
+            ([0.0, 1.61, 0.0], [0.0, 1.65, 0.01], 0.10),
+            ([0.0, 1.42, 0.0], [0.0, 1.55, 0.0], 0.05),
+            ([-0.06, 1.28, 0.0], [0.06, 1.28, 0.0], 0.13),
+            ([-0.03, 1.05, 0.0], [0.03, 1.05, 0.0], 0.12),
+        ];
+        for (from, to, radius) in limbs {
+            self.limb(from, to, radius);
+        }
+        for side in [-1.0, 1.0] {
+            let limbs = [
+                // The leg, the foot, and the arm above and below its elbow.
+                ([0.09 * side, 0.90, 0.0], [0.11 * side, 0.10, 0.0], 0.075),
+                ([0.11 * side, 0.05, 0.0], [0.12 * side, 0.05, 0.16], 0.05),
+                ([0.20 * side, 1.36, 0.0], [0.27 * side, 1.08, 0.0], 0.045),
+                ([0.27 * side, 1.08, 0.0], [0.28 * side, 0.82, 0.06], 0.04),
+            ];
+            for (from, to, radius) in limbs {
+                self.limb(from, to, radius);
+            }
+        }
+    }
+
+    /// A rod with round ends.
+    fn limb(&mut self, from: [f64; 3], to: [f64; 3], radius: f64) {
+        const AROUND: usize = 12;
+        const ROUND: usize = 4;
+        let axis = unit([0, 1, 2].map(|i| to[i] - from[i]));
+        let aside = unit(match axis[1].abs() > 0.9 {
+            true => cross(axis, [1.0, 0.0, 0.0]),
+            false => cross(axis, [0.0, 1.0, 0.0]),
+        });
+        let other = cross(axis, aside);
+        // Rings from one tip to the other: which end each is about, and how
+        // far along the axis its normals lean.
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let lean = |n: usize| quarter * n as f64 / ROUND as f64;
+        let begin = (0..=ROUND).map(|n| (from, lean(n) - quarter));
+        let rings: Vec<_> = begin.chain((0..=ROUND).map(|n| (to, lean(n)))).collect();
+        let corner = |(end, lean): ([f64; 3], f64), turn: usize| {
+            let turn = std::f64::consts::TAU * turn as f64 / AROUND as f64;
+            let round = along([0.0; 3], aside, turn.cos() * lean.cos());
+            let round = along(round, other, turn.sin() * lean.cos());
+            let normal = along(round, axis, lean.sin());
+            Corner {
+                at: along(end, normal, radius),
+                normal,
+                colour: PERSON,
+            }
+        };
+        for two in rings.windows(2) {
+            for turn in 0..AROUND {
+                let [a, b] = [corner(two[0], turn), corner(two[0], turn + 1)];
+                let [c, d] = [corner(two[1], turn), corner(two[1], turn + 1)];
+                self.corners.extend([a, b, c, c, b, d]);
+            }
+        }
+    }
+
+    /// Where the camera goes, by core's own evaluator.
+    pub fn path(&mut self, path: &CameraPath) {
+        let keys = path.keys();
+        let pieces = (PIECES / keys.len()).clamp(1, PIECES_OF_A_SPAN);
+        for two in keys.windows(2) {
+            let mut from = position(&two[0].camera);
+            for piece in 1..=pieces {
+                let to = position(&between(path, two, piece, pieces));
+                if from != to {
+                    self.line(from, to, PATH, 2.0);
+                }
+                from = to;
+            }
+        }
+    }
+
+    /// A mark at each key, as large in the picture wherever it is. Those at
+    /// `time` are larger.
+    pub fn keys(&mut self, path: &CameraPath, time: Rational, view: &View) {
+        for key in path.keys() {
+            let at = position(&key.camera);
+            let share = if key.time == time { 0.014 } else { 0.008 };
+            let size = share * view.distance(at);
+            for side in 0..8 {
+                let sign = |bit: usize| if side >> bit & 1 == 0 { 1.0 } else { -1.0 };
+                let tips = [0, 1, 2].map(|axis| {
+                    let mut tip = at;
+                    tip[axis] += sign(axis) * size;
+                    tip
+                });
+                let normal = unit([sign(0), sign(1), sign(2)]);
+                self.corners.extend(tips.map(|at| Corner {
+                    at,
+                    normal,
+                    colour: KEY,
+                }));
+            }
+        }
+    }
+
+    /// The camera as the lines from its lens to the corners of its picture,
+    /// with a mark on the upper edge.
+    pub fn camera(&mut self, camera: &Camera, format: Format) {
+        const LENGTH: f64 = 0.7;
+        let at = position(camera);
+        let [right, up, back] = camera.axes();
+        let half = View::through(camera, format).half_at(LENGTH);
+        let middle = along(at, back, -LENGTH);
+        let point = |x: f64, y: f64| {
+            let across = along(middle, right, x * half[0]);
+            along(across, up, y * half[1])
+        };
+        let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+        let corners = corners.map(|(x, y)| point(x, y));
+        for (n, corner) in corners.into_iter().enumerate() {
+            self.line(at, corner, CAMERA, 2.5);
+            self.line(corner, corners[(n + 1) % 4], CAMERA, 2.5);
+        }
+        let mark = [point(-0.4, 1.1), point(0.4, 1.1), point(0.0, 1.6)];
+        self.corners.extend(mark.map(|at| Corner {
+            at,
+            normal: back,
+            colour: CAMERA,
+        }));
+    }
+}
+
+/// The camera `piece` of `pieces` of the way from the first of `two` keys to
+/// the second.
+fn between(path: &CameraPath, two: &[CameraKey], piece: usize, pieces: usize) -> Camera {
+    let share = Rational::new(piece as i64, pieces as u32).ok();
+    let time = share.and_then(|share| {
+        let span = two[1].time.checked_sub(two[0].time)?;
+        two[0].time.checked_add(span.checked_mul(share)?)
+    });
+    // Times too fine to be split are close enough to go straight.
+    time.map_or(two[1].camera, |time| path.at(time))
+}
+
+pub(super) fn position(camera: &Camera) -> [f64; 3] {
+    camera.position.map(Millionths::value)
+}
+
+fn unit(vector: [f64; 3]) -> [f64; 3] {
+    let length = dot(vector, vector).sqrt();
+    vector.map(|x| x / length)
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::set_view::view::Orbit;
+
+    fn scene() -> Scene {
+        Scene::new(&View::outside(&Orbit::default(), 1.0))
+    }
+
+    #[test]
+    fn the_person_stands_on_the_ground_and_is_1_75_metres_high() {
+        let scene = scene();
+        let heights = scene.corners.iter().map(|corner| corner.at[1]);
+        let highest = heights.clone().fold(f64::MIN, f64::max);
+        let lowest = heights.fold(f64::MAX, f64::min);
+        assert!((highest - 1.75).abs() < 0.01, "{highest}");
+        assert!(lowest.abs() < 0.01, "{lowest}");
+    }
+
+    #[test]
+    fn the_ground_has_a_line_at_every_metre() {
+        let mut across: Vec<_> = (scene().lines.iter())
+            .filter(|line| line.from[0] == line.to[0])
+            .map(|line| line.from[0])
+            .collect();
+        across.sort_by(f64::total_cmp);
+        assert_eq!(across.len(), 81);
+        assert!(across.windows(2).all(|two| two[1] - two[0] == 1.0));
+        assert!(across.contains(&0.0));
+    }
+
+    /// The line goes through what core says, however the camera curves.
+    #[test]
+    fn the_path_is_drawn_through_the_cameras_that_core_gives() {
+        let key = |time, x, z| CameraKey {
+            time: Rational::whole(time),
+            camera: Camera {
+                position: [x, 1.5, z].map(|value| Millionths::new(value).unwrap()),
+                ..Camera::default()
+            },
+        };
+        let path = CameraPath::new(vec![key(0, 0.0, 4.0), key(1, 3.0, 3.0), key(4, 3.0, -2.0)]);
+        let path = path.unwrap();
+        let mut scene = scene();
+        let before = scene.lines.len();
+
+        scene.path(&path);
+
+        let drawn = &scene.lines[before..];
+        assert_eq!(drawn.len(), 2 * PIECES_OF_A_SPAN);
+        let half = path.at(Rational::new(1, 2).unwrap());
+        assert_eq!(drawn[PIECES_OF_A_SPAN / 2].from, position(&half));
+        assert_eq!(drawn.last().unwrap().to, position(&path.keys()[2].camera));
+    }
+
+    #[test]
+    fn a_camera_that_stands_still_has_no_path() {
+        let mut scene = scene();
+        let before = scene.lines.len();
+        scene.path(&CameraPath::default());
+        assert_eq!(scene.lines.len(), before);
+    }
+}

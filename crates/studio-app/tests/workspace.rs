@@ -165,7 +165,7 @@ tiles:{(2):Pane(Storyboard),
 invisible:[]),height:None,width:None))"#;
 
 #[test]
-fn a_layout_stored_before_the_jobs_panel_takes_it_in_and_loses_nothing() {
+fn a_layout_stored_before_some_panels_takes_them_in_and_loses_nothing() {
     let mut storage = MemoryStorage::default();
     let stored = LAYOUT_BEFORE_JOBS.replace('\n', "");
     (storage.0).insert("workspace_layout".to_owned(), stored);
@@ -179,6 +179,8 @@ fn a_layout_stored_before_the_jobs_panel_takes_it_in_and_loses_nothing() {
     assert!(top(&ui, "Timeline") > top(&ui, "Assets"), "the Edit preset");
     assert_eq!(top(&ui, "Jobs"), top(&ui, "Assets"), "a tab beside Assets");
     assert!(ui.shows_whole("Jobs"));
+    let set = top(&ui, "Set Viewport");
+    assert_eq!(set, top(&ui, "Node Graph"), "a tab beside the Node Graph");
     let headers = ui.headers();
 
     let storage = ui.save();

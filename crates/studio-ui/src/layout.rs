@@ -13,7 +13,7 @@ pub enum Preset {
     /// Planning: the Storyboard has the room.
     #[default]
     Story,
-    /// Generating: the Node Graph has the room.
+    /// Generating: the Node Graph and the Set Viewport have the room.
     Shot,
     /// Editing: the Timeline spans the window under the Preview Viewport.
     Edit,
@@ -46,7 +46,9 @@ impl Default for Layout {
 
 impl Layout {
     pub(crate) fn of(preset: Preset) -> Layout {
-        use Panel::{Assets, Inspector, Jobs, NodeGraph, PreviewViewport, Storyboard, Timeline};
+        use Panel::{
+            Assets, Inspector, Jobs, NodeGraph, PreviewViewport, SetViewport, Storyboard, Timeline,
+        };
 
         let mut tiles = Tiles::default();
         let t = &mut tiles;
@@ -54,7 +56,7 @@ impl Layout {
             Preset::Story => {
                 let storyboard = pane(t, Storyboard);
                 let viewport = pane(t, PreviewViewport);
-                let below = tabs(t, &[NodeGraph, Timeline]);
+                let below = tabs(t, &[NodeGraph, SetViewport, Timeline]);
                 let middle = split(t, LinearDir::Vertical, &[(viewport, 1.0), (below, 1.0)]);
                 let inspector = pane(t, Inspector);
                 let below = tabs(t, &[Assets, Jobs]);
@@ -64,7 +66,7 @@ impl Layout {
             }
             Preset::Shot => {
                 let left = tabs(t, &[Storyboard, Assets]);
-                let graph = pane(t, NodeGraph);
+                let graph = tabs(t, &[NodeGraph, SetViewport]);
                 let below = tabs(t, &[Timeline, Jobs]);
                 let middle = split(t, LinearDir::Vertical, &[(graph, 3.0), (below, 1.0)]);
                 let viewport = pane(t, PreviewViewport);
@@ -79,7 +81,7 @@ impl Layout {
                 let inspector = pane(t, Inspector);
                 let columns = [(left, 1.0), (viewport, 2.0), (inspector, 1.0)];
                 let above = split(t, LinearDir::Horizontal, &columns);
-                let below = tabs(t, &[Timeline, NodeGraph, Jobs]);
+                let below = tabs(t, &[Timeline, NodeGraph, SetViewport, Jobs]);
                 split(t, LinearDir::Vertical, &[(above, 3.0), (below, 2.0)])
             }
         };
@@ -165,16 +167,22 @@ fn split(tiles: &mut Tiles<Panel>, dir: LinearDir, children: &[(TileId, f32)]) -
 mod tests {
     use super::*;
 
-    /// `layout` as a build that had no Jobs panel would have it.
-    fn without_jobs(mut layout: Layout) -> Layout {
+    /// The panels that some stored layout lacks.
+    fn added() -> impl Iterator<Item = (Panel, Panel)> {
+        let panels = Panel::ALL.into_iter();
+        panels.filter_map(|panel| Some((panel, panel.beside()?)))
+    }
+
+    /// `layout` as a build that had no `panel` would have it.
+    fn without(mut layout: Layout, panel: Panel) -> Layout {
         let tiles = &mut layout.tree.tiles;
-        let jobs = tiles.find_pane(&Panel::Jobs).unwrap();
-        let parent = tiles.parent_of(jobs).unwrap();
+        let pane = tiles.find_pane(&panel).unwrap();
+        let parent = tiles.parent_of(pane).unwrap();
         let Some(Tile::Container(parent)) = tiles.get_mut(parent) else {
             panic!("a parent is a container");
         };
-        parent.remove_child(jobs);
-        tiles.remove(jobs);
+        parent.remove_child(pane);
+        tiles.remove(pane);
         layout
     }
 
@@ -189,17 +197,26 @@ mod tests {
         panes.map(|pane| *tiles.get_pane(pane).unwrap()).collect()
     }
 
+    /// Each alone, and all of them, as a layout of the first build lacks.
     #[test]
     fn a_layout_from_before_a_panel_takes_it_in_behind_its_neighbour() {
-        for preset in Preset::ALL {
-            let old = without_jobs(Layout::of(preset));
+        let all: Vec<_> = added().collect();
+        let mut lacking: Vec<_> = added().map(|one| vec![one]).collect();
+        lacking.push(all);
+        for (preset, lacking) in (Preset::ALL.into_iter())
+            .flat_map(|preset| lacking.iter().map(move |lacking| (preset, lacking)))
+        {
+            let panels = lacking.iter().map(|&(panel, _)| panel);
+            let old = panels.fold(Layout::of(preset), without);
             assert!(!old.is_whole());
             let active = old.tree.active_tiles();
 
             let new = old.completed().unwrap();
 
-            let tabs = tabbed_with(&new, Panel::Jobs);
-            assert!(tabs.contains(&Panel::Assets), "{preset:?}: {tabs:?}");
+            for &(panel, beside) in lacking {
+                let tabs = tabbed_with(&new, panel);
+                assert!(tabs.contains(&beside), "{preset:?}: {tabs:?}");
+            }
             assert_eq!(new.preset, preset);
             let still = new.tree.active_tiles();
             for tile in active {
@@ -208,23 +225,37 @@ mod tests {
         }
     }
 
+    /// Where a user of a stored layout finds a panel is where a new user does.
+    #[test]
+    fn every_preset_has_an_added_panel_where_a_stored_layout_gets_it() {
+        for (preset, (panel, beside)) in (Preset::ALL.into_iter())
+            .flat_map(|preset| added().map(move |added| (preset, added)))
+            .filter(|(_, (panel, _))| *panel != Panel::Jobs)
+        {
+            let tabs = tabbed_with(&Layout::of(preset), panel);
+            assert!(tabs.contains(&beside), "{preset:?}: {tabs:?}");
+        }
+    }
+
     #[test]
     fn a_neighbour_with_no_tab_bar_gets_one_for_the_two() {
-        // Assets directly in a split, as a preset nobody has drawn yet has it.
-        let mut tiles = Tiles::default();
-        let children: Vec<_> = (Panel::ALL.into_iter())
-            .filter(|&panel| panel != Panel::Jobs)
-            .map(|panel| (pane(&mut tiles, panel), 1.0))
-            .collect();
-        let root = split(&mut tiles, LinearDir::Horizontal, &children);
-        let old = Layout {
-            preset: Preset::Edit,
-            tree: Tree::new(egui::Id::unique("test"), root, tiles),
-        };
+        // All directly in a split, as a preset nobody has drawn yet has them.
+        for (added, beside) in added() {
+            let mut tiles = Tiles::default();
+            let children: Vec<_> = (Panel::ALL.into_iter())
+                .filter(|&panel| panel != added)
+                .map(|panel| (pane(&mut tiles, panel), 1.0))
+                .collect();
+            let root = split(&mut tiles, LinearDir::Horizontal, &children);
+            let old = Layout {
+                preset: Preset::Edit,
+                tree: Tree::new(egui::Id::unique("test"), root, tiles),
+            };
 
-        let new = old.completed().unwrap();
+            let new = old.completed().unwrap();
 
-        assert_eq!(tabbed_with(&new, Panel::Jobs), [Panel::Assets, Panel::Jobs]);
+            assert_eq!(tabbed_with(&new, added), [beside, added]);
+        }
     }
 
     #[test]

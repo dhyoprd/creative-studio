@@ -172,6 +172,18 @@ impl Display {
                 pass.draw(0..3, 0..1);
             }
         }
+        self.tonemap(gpu, &mut encoder, canvas, target);
+        gpu.queue.submit([encoder.finish()]);
+    }
+
+    /// Has `encoder` tonemap `canvas` into `target`.
+    pub(crate) fn tonemap(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        canvas: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+    ) {
         let bindings = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("canvas"),
             layout: &self.tonemap.get_bind_group_layout(0),
@@ -180,13 +192,10 @@ impl Display {
                 resource: wgpu::BindingResource::TextureView(canvas),
             }],
         });
-        {
-            let mut pass = pass(&mut encoder, "tonemap", target);
-            pass.set_pipeline(&self.tonemap);
-            pass.set_bind_group(0, &bindings, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        gpu.queue.submit([encoder.finish()]);
+        let mut pass = pass(encoder, "tonemap", target);
+        pass.set_pipeline(&self.tonemap);
+        pass.set_bind_group(0, &bindings, &[]);
+        pass.draw(0..3, 0..1);
     }
 }
 

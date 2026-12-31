@@ -161,7 +161,7 @@ impl Viewport {
 }
 
 /// The largest rectangle of `format`'s shape centred in `room`.
-fn letterboxed(room: Rect, format: Format) -> Rect {
+pub(crate) fn letterboxed(room: Rect, format: Format) -> Rect {
     let aspect = format.width() as f32 / format.height() as f32;
     let size = if room.width() / room.height() > aspect {
         vec2(room.height() * aspect, room.height())

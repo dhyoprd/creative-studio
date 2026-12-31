@@ -6,7 +6,6 @@
 
 mod draw;
 mod gesture;
-mod snap;
 
 pub(crate) use draw::source_name;
 
@@ -17,10 +16,11 @@ use studio_core::{
     Clip, ClipId, ClipSource, Project, ProjectId, Rational, TakeId, TrackId, TrackKind,
 };
 
-use self::draw::{HANDLE, HEADER, LANE, REACH, RULER, Scale};
+use self::draw::{HANDLE, HEADER, LANE, REACH};
 use self::gesture::{Drag, Grip, Pointer};
+use crate::ruler::{self, RULER, Scale};
 use crate::selection::Selection;
-use crate::{Panel, assets, storyboard, timecode};
+use crate::{Panel, assets, snap, storyboard, timecode};
 
 /// A change the user made to the Timeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -338,7 +338,7 @@ impl TimelinePanel {
                 }
             }
             self.dragging(ui, drawn, &lanes, panel, out);
-            draw::playhead(ui, scale.x(self.playhead), area.top(), area.bottom());
+            ruler::playhead(ui, scale.x(self.playhead), area.top(), area.bottom());
         });
         self.offset = shown.state.clamped_offset().x;
         self.width = shown.inner_rect.width();
@@ -361,7 +361,7 @@ impl TimelinePanel {
         let response = ui.interact(ruler, ui.scope_id().with("ruler"), Sense::click_and_drag());
         response.widget_info(|| WidgetInfo::labeled(egui::Role::Slider, true, "Timeline ruler"));
         self.seek(&response, drawn, out);
-        draw::ruler(ui, ruler, scale, project.edit_rate);
+        ruler::ruler(ui, ruler, scale, project.edit_rate);
     }
 
     fn seek(&mut self, response: &Response, drawn: Drawn<'_>, out: &mut Outcome) {
@@ -426,7 +426,7 @@ impl TimelinePanel {
             selection,
             scale,
         } = drawn;
-        let rect = scale.clip(clip, lane.area.top());
+        let rect = draw::clip_box(scale, clip, lane.area.top());
         // Narrow Clips keep a middle to be moved by.
         let handle = HANDLE.min(rect.width() / 3.0);
         let grip_at = |x: f32| {
@@ -510,7 +510,7 @@ impl TimelinePanel {
         } else if let Some(planned) = planned
             && let Some(lane) = lanes.iter().find(|lane| lane.track == planned.track)
         {
-            let rect = scale.clip(&planned.clip, lane.area.top());
+            let rect = draw::clip_box(scale, &planned.clip, lane.area.top());
             draw::ghost(ui, rect, planned.edge.map(|edge| scale.x(edge)));
         }
     }
