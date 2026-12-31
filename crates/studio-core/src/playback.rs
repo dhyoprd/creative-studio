@@ -1,6 +1,6 @@
 //! Playback (ADR-0018): playing a Shot's or a Cue's Take, an imported Asset or the
-//! Timeline, as frames on a stream, without changing the project or its
-//! revision.
+//! Timeline, as frames on a stream and as sound, without changing the project
+//! or its revision.
 
 use std::path::PathBuf;
 
@@ -11,14 +11,13 @@ use crate::asset::{Asset, AssetId};
 use crate::blobs::{BlobHash, BlobStore};
 use crate::cue::CueId;
 use crate::error::Error;
-use crate::media::Frame;
+use crate::media::{Frame, MediaKind};
 use crate::model::{Format, Project};
 use crate::owner::Owner;
 use crate::preview::FrameStreamId;
 use crate::storyboard::ShotId;
 use crate::take::TakeId;
 use crate::time::{Rational, TimeRange};
-use crate::timeline::ClipSource;
 
 /// What a client asked to play: a Shot's or a Cue's Take, an imported Asset
 /// or the Timeline.
@@ -43,17 +42,59 @@ pub enum PlaybackSource {
     Timeline,
 }
 
-/// The media of `take` of `owner`, or of its selected Take without one.
-fn take_to_play(project: &Project, owner: Owner, take: Option<TakeId>) -> Result<&Asset, Error> {
-    let invalid = |reason: String| Error::InvalidArgument { reason };
-    let owned = project.owned(owner)?;
-    let take = take
-        .or(owned.selected_take)
-        .ok_or_else(|| invalid(format!("{owner} has no Take to play")))?;
-    let found = (owned.take(take)).ok_or(Error::TakeNotFound { owner, take })?;
-    project
-        .take_picture(owner, found)?
-        .ok_or_else(|| invalid(format!("{owner} Take {take} has no output to play")))
+/// What is seen and what is heard of a source that isn't the Timeline. There is
+/// at least one of the two.
+struct Single<'a> {
+    picture: Option<&'a Asset>,
+    sound: Option<&'a Asset>,
+}
+
+impl<'a> Single<'a> {
+    fn of_asset(project: &'a Project, asset: AssetId) -> Result<Single<'a>, Error> {
+        let asset = project.asset(asset)?;
+        Ok(Single {
+            picture: Some(asset).filter(|asset| asset.kind().has_picture()),
+            sound: Some(asset).filter(|asset| asset.spec.sound().is_some()),
+        })
+    }
+
+    /// Of `take` of `owner`, or of its selected Take without one.
+    fn of_take(
+        project: &'a Project,
+        owner: Owner,
+        take: Option<TakeId>,
+    ) -> Result<Single<'a>, Error> {
+        let invalid = |reason: String| Error::InvalidArgument { reason };
+        let owned = project.owned(owner)?;
+        let take = take
+            .or(owned.selected_take)
+            .ok_or_else(|| invalid(format!("{owner} has no Take to play")))?;
+        let found = (owned.take(take)).ok_or(Error::TakeNotFound { owner, take })?;
+        let picture = match project.take_picture(owner, found) {
+            Err(Error::TakeIsAudioOnly { .. }) => None,
+            picture => picture?,
+        };
+        let sound = project.take_sound(found);
+        if picture.is_none() && sound.is_none() {
+            return Err(invalid(format!(
+                "{owner} Take {take} has no output to play"
+            )));
+        }
+        Ok(Single { picture, sound })
+    }
+
+    /// How long its picture and its sound last. It plays for as long as the
+    /// longer of the two, and a still shows for as long as there is sound.
+    fn lengths(&self, project: &Project) -> (Rational, Rational) {
+        let sound = self.sound.and_then(|asset| asset.spec.sound());
+        let sound = sound.map_or(Rational::ZERO, |sound| sound.duration);
+        let picture = match self.picture.map(|asset| asset.kind()) {
+            None => Rational::ZERO,
+            Some(MediaKind::Image) if sound > Rational::ZERO => sound,
+            Some(_) => project.media_length(self.picture),
+        };
+        (picture, sound)
+    }
 }
 
 /// One planned stretch of a source's media, with its file resolved.
@@ -71,8 +112,8 @@ pub struct PlaybackClip {
     pub in_point: Rational,
 }
 
-/// Everything a playback session needs to show a source: its frame rate,
-/// Format, and the media to play.
+/// Everything a playback session needs to show a source and let it be heard:
+/// its frame rate, Format, and the media to play.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaybackPlan {
     /// The Edit Rate, in frames per second.
@@ -82,6 +123,9 @@ pub struct PlaybackPlan {
     /// The Clips to show, bottom-most first; one hidden under a higher Clip
     /// is among them.
     pub clips: Vec<PlaybackClip>,
+    /// What is heard, each for as long as its Clip lasts and all of them at
+    /// once where they overlap.
+    pub sounds: Vec<PlaybackClip>,
     /// Where in the source's time playback starts, in seconds.
     pub start: Rational,
     /// The part of the source to play, or all of it if `None`.
@@ -118,8 +162,8 @@ impl PlaybackPlan {
     }
 
     /// Plans playback of `request`'s source in `project`. Refused if the
-    /// source doesn't exist, has no Take or media, is only audio, or if
-    /// `start` or `range` doesn't fall in it.
+    /// source doesn't exist, has no Take or media, or if `start` or `range`
+    /// doesn't fall in it.
     pub(crate) fn new(
         project: &Project,
         blobs: &BlobStore,
@@ -128,29 +172,33 @@ impl PlaybackPlan {
         let invalid = |reason: String| Error::InvalidArgument { reason };
         let rate = project.edit_rate;
         let frame_rate = Rational::new(i64::from(rate.num()), rate.den())?;
-        let whole = |asset: &Asset| {
-            let end = project.media_length(Some(asset));
-            let clip = PlaybackClip {
+        let whole = |asset: Option<&Asset>, end: Rational| {
+            let clip = asset.map(|asset| PlaybackClip {
                 blob: asset.blob,
                 file: blobs.path(&asset.blob),
                 start: Rational::ZERO,
                 end,
                 in_point: Rational::ZERO,
-            };
-            (vec![clip], end)
+            });
+            Vec::from_iter(clip)
+        };
+        let single = |single: Single<'_>| {
+            let (seen, heard) = single.lengths(project);
+            (
+                whole(single.picture, seen),
+                whole(single.sound, heard),
+                seen.max(heard),
+            )
         };
 
-        let (clips, source_end) = match &request.source {
+        let (clips, sounds, source_end) = match &request.source {
             &PlaybackSource::Shot { shot, take } => {
-                whole(take_to_play(project, Owner::Shot(shot), take)?)
+                single(Single::of_take(project, shot.into(), take)?)
             }
             &PlaybackSource::Cue { cue, take } => {
-                whole(take_to_play(project, Owner::Cue(cue), take)?)
+                single(Single::of_take(project, Owner::Cue(cue), take)?)
             }
-            &PlaybackSource::Asset { asset } => {
-                let imported = project.picture(&ClipSource::Asset { asset })?;
-                whole(imported.ok_or(Error::AssetNotFound { asset })?)
-            }
+            &PlaybackSource::Asset { asset } => single(Single::of_asset(project, asset)?),
             PlaybackSource::Timeline => {
                 if project.timeline.clips().next().is_none() {
                     return Err(invalid("the Timeline has nothing to play".to_owned()));
@@ -181,7 +229,7 @@ impl PlaybackPlan {
                         in_point: clip.in_point,
                     });
                 }
-                (clips, source_end)
+                (clips, Vec::new(), source_end)
             }
         };
         if source_end <= Rational::ZERO {
@@ -222,6 +270,7 @@ impl PlaybackPlan {
             frame_rate,
             format: project.primary_format,
             clips,
+            sounds,
             start: request.start,
             range: request.range,
             looping: request.looping,
@@ -255,6 +304,86 @@ pub enum PlaybackStopReason {
     Failed { reason: String },
 }
 
+/// Whether the sound of a playback is heard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PlaybackSound {
+    /// It plays on the system's default output, which is also the clock that
+    /// the picture follows.
+    Heard,
+    /// Nothing is heard, and playback goes on by the system's clock.
+    Silent { reason: SilentReason },
+}
+
+/// Why nothing is heard of a playback that has sound.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SilentReason {
+    /// The engine is headless, and never opens an output.
+    Headless,
+    /// The system has no output that can play it now, for `reason`. Playback
+    /// moves to one as soon as there is one.
+    NoOutput { reason: String },
+}
+
+/// How loud one channel got.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SoundLevel {
+    /// Its highest sample, where full scale is 1.
+    pub peak: f32,
+    /// Whether it went over full scale, where it is cut off when it is played.
+    pub is_over: bool,
+}
+
+impl SoundLevel {
+    pub fn of(peak: f32) -> SoundLevel {
+        SoundLevel {
+            peak,
+            is_over: peak > 1.0,
+        }
+    }
+}
+
+/// How loud playback is listened to, from 0, which is silent, to 100, which
+/// changes nothing. It is no part of any project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "u8", into = "u8")]
+#[schemars(with = "u8")]
+pub struct ListeningVolume(u8);
+
+impl ListeningVolume {
+    pub const FULL: ListeningVolume = ListeningVolume(100);
+
+    pub fn new(percent: u8) -> Result<ListeningVolume, Error> {
+        match percent {
+            0..=100 => Ok(ListeningVolume(percent)),
+            _ => Err(Error::InvalidArgument {
+                reason: format!("a listening volume goes from 0 to 100, not {percent}"),
+            }),
+        }
+    }
+
+    /// What samples are multiplied by. It is the cube of the volume, so that
+    /// each step sounds about as large.
+    pub fn gain(self) -> f32 {
+        (f32::from(self.0) / 100.0).powi(3)
+    }
+}
+
+impl TryFrom<u8> for ListeningVolume {
+    type Error = Error;
+
+    fn try_from(percent: u8) -> Result<ListeningVolume, Error> {
+        ListeningVolume::new(percent)
+    }
+}
+
+impl From<ListeningVolume> for u8 {
+    fn from(volume: ListeningVolume) -> u8 {
+        volume.0
+    }
+}
+
 /// Why a playback operation failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PlaybackError {
@@ -268,8 +397,13 @@ pub enum PlaybackError {
 
 /// What a playback session tells the engine as it shows frames and stops.
 pub trait PlaybackObserver: Send + Sync {
-    /// The playback is now showing `pts`, in seconds.
-    fn position(&self, stream: FrameStreamId, pts: Rational);
+    /// The playback is now showing `pts`, in seconds. `levels` are the highest
+    /// of the left and right channel since this was last told, or `None` while
+    /// nothing is heard. The listening volume doesn't change them.
+    fn position(&self, stream: FrameStreamId, pts: Rational, levels: Option<[SoundLevel; 2]>);
+
+    /// The playback has sound, and from now on it is heard or it isn't.
+    fn sound(&self, stream: FrameStreamId, sound: PlaybackSound);
 
     /// The playback stopped for `reason`, having dropped `dropped_frames`.
     fn stopped(&self, stream: FrameStreamId, reason: PlaybackStopReason, dropped_frames: u64);

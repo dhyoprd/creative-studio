@@ -11,37 +11,34 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use studio_core::{
     ExportControl, ExportError, ExportPlan, Frame, FrameRequest, FrameStream, HostStager,
-    MediaReader, MediaSink, MediaWriter, PixelFormat, PlaybackError, PlaybackObserver,
-    PlaybackPlan, PlaybackSession, PlaybackSink, SessionHost, TensorHandle, VideoEncoding,
+    ListeningVolume, MediaReader, MediaSink, MediaWriter, PixelFormat, PlaybackError,
+    PlaybackObserver, PlaybackPlan, PlaybackSession, SessionHost, TensorHandle, VideoEncoding,
 };
-use studio_media::PlaybackClock;
-use studio_render::{Compositor, Renderer, TextureRegistry};
+use studio_media::Player;
+use studio_render::{Compositor, Renderer};
 
 pub(crate) struct Session {
     reader: Arc<dyn MediaReader>,
     writer: Arc<dyn MediaWriter>,
     renderer: Arc<Renderer>,
-    previews: Arc<TextureRegistry>,
-    clock: Arc<dyn PlaybackClock>,
+    player: Player,
     /// One per device-owning engine; M1 has the renderer alone.
     stagers: Vec<Arc<dyn HostStager>>,
 }
 
 impl Session {
-    pub(crate) fn with_clock(
+    pub(crate) fn new(
         reader: Arc<dyn MediaReader>,
         writer: Arc<dyn MediaWriter>,
         renderer: Arc<Renderer>,
-        previews: Arc<TextureRegistry>,
-        clock: Arc<dyn PlaybackClock>,
+        player: Player,
     ) -> Session {
         Session {
             reader,
             writer,
             stagers: vec![renderer.clone()],
             renderer,
-            previews,
-            clock,
+            player,
         }
     }
 
@@ -145,13 +142,11 @@ impl SessionHost for Session {
         plan: PlaybackPlan,
         observer: Arc<dyn PlaybackObserver>,
     ) -> Result<Arc<dyn PlaybackSession>, PlaybackError> {
-        studio_media::start_playback(
-            plan,
-            self.reader.clone(),
-            self.previews.clone() as Arc<dyn PlaybackSink>,
-            self.clock.clone(),
-            observer,
-        )
+        self.player.start(plan, observer)
+    }
+
+    fn set_listening_volume(&self, volume: ListeningVolume) {
+        self.player.set_volume(volume);
     }
 }
 
@@ -204,7 +199,7 @@ mod tests {
         FrameStream, MediaError, MediaReader, MediaSpec, PixelFormat, PlannedClip, PlaybackStream,
         Rational, SessionHost,
     };
-    use studio_media::{Decoding, Reader, SystemClock, Writer};
+    use studio_media::{Decoding, Player, Reader, SystemClock, Writer};
     use studio_render::{Renderer, TextureRegistry};
 
     use super::Session;
@@ -292,12 +287,13 @@ mod tests {
         let output = out_dir.path().join("export.webm");
 
         let spy = Arc::new(SpyReader::with_cache(cache.path().to_path_buf()));
-        let session = Session::with_clock(
+        let previews = Arc::new(TextureRegistry::new());
+        let clock = Arc::new(SystemClock::new());
+        let session = Session::new(
             spy.clone(),
             Arc::new(Writer::new()),
             Arc::new(Renderer::new()),
-            Arc::new(TextureRegistry::new()),
-            Arc::new(SystemClock::new()),
+            Player::new(spy.clone(), previews, clock, None),
         );
         let plan = ExportPlan {
             settings: ExportSettings {

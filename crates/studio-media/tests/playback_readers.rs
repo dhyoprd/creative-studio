@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 use studio_core::{
     BlobHash, Format, Frame, FrameRequest, FrameStream, FrameStreamId, MediaError, MediaReader,
     MediaSpec, PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession,
-    PlaybackSink, PlaybackStopReason, PlaybackStream, Rational,
+    PlaybackSink, PlaybackSound, PlaybackStopReason, PlaybackStream, Rational, SoundLevel,
 };
-use studio_media::{Decoding, ManualClock, Reader, start_playback};
+use studio_media::{Decoding, ManualClock, Player, Reader};
 
 const FPS: u32 = 24;
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -135,7 +135,8 @@ impl PlaybackSink for Sink {
 struct Quiet;
 
 impl PlaybackObserver for Quiet {
-    fn position(&self, _: FrameStreamId, _: Rational) {}
+    fn position(&self, _: FrameStreamId, _: Rational, _: Option<[SoundLevel; 2]>) {}
+    fn sound(&self, _: FrameStreamId, _: PlaybackSound) {}
     fn stopped(&self, _: FrameStreamId, _: PlaybackStopReason, _: u64) {}
 }
 
@@ -210,6 +211,7 @@ impl Rig {
             frame_rate: Rational::whole(i64::from(FPS)),
             format: Format::new(64, 48).unwrap(),
             clips,
+            sounds: Vec::new(),
             start: Rational::ZERO,
             range: None,
             looping,
@@ -224,14 +226,9 @@ impl Rig {
             log: self.log.clone(),
             slow: self.slow.clone(),
         };
-        let session = start_playback(
-            plan,
-            Arc::new(reader),
-            self.sink.clone(),
-            self.clock.clone(),
-            Arc::new(Quiet),
-        )
-        .unwrap();
+        let (sink, clock) = (self.sink.clone(), self.clock.clone());
+        let player = Player::new(Arc::new(reader), sink, clock, None);
+        let session = player.start(plan, Arc::new(Quiet)).unwrap();
         session.resume().unwrap();
         session
     }

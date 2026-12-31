@@ -172,7 +172,7 @@ fn a_sound_becomes_a_take_that_the_timeline_refuses(
         looping: false,
         paused: true,
     }));
-    assert_eq!(played, Err(audio_only));
+    assert!(matches!(played, Ok(Reply::PlaybackStarted { .. })));
 }
 
 #[test]

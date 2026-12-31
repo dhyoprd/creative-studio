@@ -313,8 +313,8 @@ impl Project {
     /// first Output Node of its pinned or selected Take whose media has one.
     /// `None` if there is no such Asset or Take. Refused with
     /// [`Error::AssetIsAudio`] or [`Error::TakeIsAudioOnly`] if it is only
-    /// audio, which can't be played or placed yet. This is the one rule for
-    /// what shows; everything that plays, places or Exports asks it.
+    /// audio, which shows nothing. This is the one rule for what shows;
+    /// everything that plays, places or Exports asks it.
     pub fn picture(&self, source: &ClipSource) -> Result<Option<&Asset>, Error> {
         let held = |asset: AssetId| self.assets.iter().find(|a| a.id == asset);
         match *source {
@@ -348,6 +348,18 @@ impl Project {
                 take: take.id,
             }),
         }
+    }
+
+    /// The sound of `take`: that of its first Output Node whose media is audio,
+    /// or else that of the video it shows. `None` if it has none, or none that
+    /// is known yet. This is the one rule for what is heard of a Take.
+    pub(crate) fn take_sound(&self, take: &Take) -> Option<&Asset> {
+        let held = |asset: AssetId| self.assets.iter().find(|a| a.id == asset);
+        let mut media = take.outputs.iter().filter_map(|output| held(output.asset));
+        let audio = media.clone().find(|asset| !asset.kind().has_picture());
+        let picture = || media.find(|asset| asset.kind().has_picture());
+        let sound = audio.or_else(picture)?;
+        sound.spec.sound().map(|_| sound)
     }
 
     /// When `clip` stops showing anything on the Timeline: its end, or sooner

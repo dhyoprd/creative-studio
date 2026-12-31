@@ -4005,7 +4005,7 @@
           "type": "object"
         },
         {
-          "description": "The Asset is audio, which can't be played or placed on the Timeline\nuntil audio Tracks and playback arrive.",
+          "description": "The Asset is audio, which has no picture, where one is needed: on a\nvideo Track, for one.",
           "properties": {
             "asset": {
               "$ref": "#/$defs/AssetId"
@@ -4022,7 +4022,7 @@
           "type": "object"
         },
         {
-          "description": "The Take's media is all audio, which can't be played or placed on the\nTimeline until audio Tracks and playback arrive.",
+          "description": "The Take's media is all audio, which has no picture, where one is\nneeded: on a video Track, for one.",
           "oneOf": [
             {
               "properties": {
@@ -4937,6 +4937,18 @@
               "const": "playback_position",
               "type": "string"
             },
+            "levels": {
+              "description": "The highest level of the left and of the right channel since the\nlast of these events. Absent while nothing is heard.",
+              "items": {
+                "$ref": "#/$defs/SoundLevel"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "project": {
               "$ref": "#/$defs/ProjectId"
             },
@@ -4952,6 +4964,31 @@
             "project",
             "stream",
             "pts"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The playback on `stream` has sound, and from now on it is heard or it\nisn't.",
+          "properties": {
+            "event": {
+              "const": "playback_sound",
+              "type": "string"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "sound": {
+              "$ref": "#/$defs/PlaybackSound"
+            },
+            "stream": {
+              "$ref": "#/$defs/FrameStreamId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "stream",
+            "sound"
           ],
           "type": "object"
         },
@@ -6641,6 +6678,13 @@
       },
       "type": "object"
     },
+    "ListeningVolume": {
+      "description": "How loud playback is listened to, from 0, which is silent, to 100, which\nchanges nothing. It is no part of any project.",
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    },
     "MediaKind": {
       "description": "What kind of media an Asset holds. Image sequences and 3D join with their\nmilestones.",
       "oneOf": [
@@ -7713,6 +7757,41 @@
           },
           "required": [
             "after"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PlaybackSound": {
+      "description": "Whether the sound of a playback is heard.",
+      "oneOf": [
+        {
+          "description": "It plays on the system's default output, which is also the clock that\nthe picture follows.",
+          "properties": {
+            "state": {
+              "const": "heard",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Nothing is heard, and playback goes on by the system's clock.",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/SilentReason"
+            },
+            "state": {
+              "const": "silent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "reason"
           ],
           "type": "object"
         }
@@ -9218,6 +9297,23 @@
           "required": [
             "reply",
             "stream"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Every playback is listened to at `volume`.",
+          "properties": {
+            "reply": {
+              "const": "listening_volume_set",
+              "type": "string"
+            },
+            "volume": {
+              "$ref": "#/$defs/ListeningVolume"
+            }
+          },
+          "required": [
+            "reply",
+            "volume"
           ],
           "type": "object"
         },
@@ -11635,7 +11731,7 @@
           "type": "object"
         },
         {
-          "description": "Plays a Shot's Take or an Asset on a new stream. Frames follow as\n`playback_position` events, ending with `playback_stopped`. It bumps\nno revision. A Take holding picture and sound plays its picture; only\naudio is refused for now.",
+          "description": "Plays a Take, an Asset or the Timeline on a new stream. Frames follow\nas `playback_position` events, ending with `playback_stopped`. It bumps\nno revision. The sound of a Take is its first Output Node that is\naudio, or else that of its video. A `playback_sound` event says whether\nwhat has sound is heard: a headless engine is always silent.",
           "properties": {
             "method": {
               "const": "start_playback",
@@ -11747,7 +11843,7 @@
           "type": "object"
         },
         {
-          "description": "Seeks playback on `stream` to `time`.",
+          "description": "Seeks playback on `stream` to `time`. That is silent while it is paused.",
           "properties": {
             "method": {
               "const": "seek_playback",
@@ -11798,6 +11894,31 @@
               "required": [
                 "project",
                 "stream"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Listens to every playback at `volume`, from 0 to 100, from now on. It\nis for this engine until it ends, no part of any project, and changes\nneither an Export nor the levels that are told.",
+          "properties": {
+            "method": {
+              "const": "set_listening_volume",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "volume": {
+                  "$ref": "#/$defs/ListeningVolume"
+                }
+              },
+              "required": [
+                "volume"
               ],
               "type": "object"
             }
@@ -12942,6 +13063,41 @@
       "minimum": 0,
       "type": "integer"
     },
+    "SilentReason": {
+      "description": "Why nothing is heard of a playback that has sound.",
+      "oneOf": [
+        {
+          "description": "The engine is headless, and never opens an output.",
+          "properties": {
+            "kind": {
+              "const": "headless",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The system has no output that can play it now, for `reason`. Playback\nmoves to one as soon as there is one.",
+          "properties": {
+            "kind": {
+              "const": "no_output",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Similarity": {
       "description": "How alike two faces are to a Model: the cosine of the angle between their\nembeddings, in millionths, from -1,000,000 to 1,000,000. It says nothing of\nwhose they are.",
       "format": "int32",
@@ -12960,6 +13116,25 @@
       "required": [
         "revision",
         "project"
+      ],
+      "type": "object"
+    },
+    "SoundLevel": {
+      "description": "How loud one channel got.",
+      "properties": {
+        "is_over": {
+          "description": "Whether it went over full scale, where it is cut off when it is played.",
+          "type": "boolean"
+        },
+        "peak": {
+          "description": "Its highest sample, where full scale is 1.",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "peak",
+        "is_over"
       ],
       "type": "object"
     },

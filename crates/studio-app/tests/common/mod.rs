@@ -31,6 +31,7 @@ use studio_core::{
     AssetId, EditRate, Engine, Error, Format, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId,
     Revision, RunId, SceneId, Services, ShotId, Storyboard,
 };
+use studio_media::{ManualDevice, SoundDevice};
 use studio_render::TextureRegistry;
 use tempfile::TempDir;
 
@@ -87,11 +88,26 @@ impl TestRoot {
         let mut config = config(cache.path().join("cache"));
         configure(&mut config);
         let previews = Arc::new(TextureRegistry::new());
-        let engine = studio_app::compose_with(&config, previews.clone()).expect("compose");
+        let engine = studio_app::compose_with(&config, previews.clone(), None).expect("compose");
         Self {
             engine,
             previews,
             bundles,
+            cache,
+        }
+    }
+
+    /// A fresh root whose playback is heard on `device`.
+    pub fn heard_on(device: &ManualDevice) -> Self {
+        let cache = tempfile::tempdir().expect("temporary cache directory");
+        let previews = Arc::new(TextureRegistry::new());
+        let device: Arc<dyn SoundDevice> = Arc::new(device.clone());
+        let config = config(cache.path().join("cache"));
+        let engine = studio_app::compose_with(&config, previews.clone(), Some(device));
+        Self {
+            engine: engine.expect("compose"),
+            previews,
+            bundles: tempfile::tempdir().expect("temporary bundle directory"),
             cache,
         }
     }

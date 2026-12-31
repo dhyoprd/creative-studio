@@ -1,6 +1,7 @@
 //! Engine: the only crate that decodes and encodes media, through an LGPL-only FFmpeg (ADR-0013, ADR-0015).
 
 mod audio;
+mod device;
 mod jpeg;
 #[expect(
     unsafe_code,
@@ -8,6 +9,7 @@ mod jpeg;
 )]
 pub mod libav;
 mod license;
+mod mixer;
 mod playback;
 mod proxy;
 mod reader;
@@ -15,8 +17,9 @@ mod still;
 mod video;
 mod writer;
 
+pub use device::{ManualDevice, SoundDevice, SoundFeed, SoundOutput, SystemDevice};
 pub use jpeg::{JpegImage, encode_jpeg};
 pub use license::{License, LicenseKind};
-pub use playback::{ManualClock, PlaybackClock, SystemClock, start_playback};
+pub use playback::{ManualClock, PlaybackClock, Player, SystemClock};
 pub use reader::{Decoding, Reader};
 pub use writer::Writer;

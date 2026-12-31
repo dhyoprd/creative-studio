@@ -193,6 +193,7 @@ impl Runs {
             // Playback is the Preview Viewport's own.
             | Event::PlaybackStarted { .. }
             | Event::PlaybackPosition { .. }
+            | Event::PlaybackSound { .. }
             | Event::PlaybackPaused { .. }
             | Event::PlaybackStopped { .. } => {}
         }

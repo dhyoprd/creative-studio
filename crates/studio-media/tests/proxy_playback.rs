@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 
 use studio_core::{
     BlobHash, Format, Frame, FrameRequest, FrameStreamId, MediaReader, PixelFormat, PlaybackClip,
-    PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink,
-    PlaybackStopReason, Rational,
+    PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink, PlaybackSound,
+    PlaybackStopReason, Rational, SoundLevel,
 };
-use studio_media::{Decoding, ManualClock, PlaybackClock, Reader, start_playback};
+use studio_media::{Decoding, ManualClock, PlaybackClock, Player, Reader};
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -79,6 +79,7 @@ fn plan_with_end(format: Format, source_end: Rational) -> PlaybackPlan {
             end: source_end,
             in_point: Rational::ZERO,
         }],
+        sounds: Vec::new(),
         start: Rational::ZERO,
         range: None,
         looping: false,
@@ -170,7 +171,9 @@ impl TestObserver {
 }
 
 impl PlaybackObserver for TestObserver {
-    fn position(&self, _stream: FrameStreamId, _pts: Rational) {}
+    fn position(&self, _: FrameStreamId, _: Rational, _: Option<[SoundLevel; 2]>) {}
+
+    fn sound(&self, _: FrameStreamId, _: PlaybackSound) {}
 
     fn stopped(&self, stream: FrameStreamId, reason: PlaybackStopReason, dropped_frames: u64) {
         lock(&self.stops).push(Stopped {
@@ -235,7 +238,8 @@ impl Rig {
         let sink: Arc<dyn PlaybackSink> = self.sink.clone();
         let clock: Arc<dyn PlaybackClock> = self.clock.clone();
         let observer: Arc<dyn PlaybackObserver> = self.observer.clone();
-        start_playback(plan, reader, sink, clock, observer).expect("start playback")
+        let player = Player::new(reader, sink, clock, None);
+        player.start(plan, observer).expect("start playback")
     }
 
     fn wait_for_proxy(&self) {

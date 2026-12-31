@@ -117,6 +117,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
 
+      # cpal plays sound through ALSA on Linux and builds against its headers.
+      # No test opens a sound device: this machine has none.
+      - name: Install the ALSA headers (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y libasound2-dev
+
       # bindgen (in ffmpeg-sys-next) needs libclang; the Windows image ships LLVM here.
       - name: Point bindgen at libclang (Windows)
         if: runner.os == 'Windows'
