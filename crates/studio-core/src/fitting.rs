@@ -21,7 +21,9 @@ use crate::error::Error;
 use crate::media::MediaKind;
 use crate::model::{EditRate, Format, Resolution};
 use crate::pricing::Extent;
+use crate::speech::{FittedVoice, SpeechLimits, SpeechWish, VoiceGap};
 use crate::time::Rational;
+use crate::voice::VoiceId;
 
 /// What an Endpoint can take and make. The default is no limit at all: it
 /// makes any shape, size and length it is asked for.
@@ -68,6 +70,10 @@ pub struct Limits {
     /// The parts of a request that it takes one of each pair of, but not both.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refuses: Vec<[RequestPart; 2]>,
+    /// What it takes of Voices and text, if it speaks. No Voice unless it says
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "SpeechLimits::is_nothing")]
+    pub speech: SpeechLimits,
 }
 
 /// How many Frames an Endpoint makes a video of: `min`, and every `step`
@@ -331,6 +337,8 @@ pub struct Wishes {
     pub first_image: bool,
     /// The Control Maps that are to steer it.
     pub controls: Vec<ControlWish>,
+    /// How it is to be said, for a Node that speaks. Its text is in `source`.
+    pub speech: Option<SpeechWish>,
 }
 
 impl Wishes {
@@ -353,6 +361,7 @@ impl Wishes {
                 Some(_) => fitted.frames,
                 None => self.source.frames,
             },
+            text_length: self.source.text_length,
         }
     }
 }
@@ -375,6 +384,8 @@ pub struct Fitted {
     pub references: Vec<u32>,
     /// The strength of each Control Map, in the order of the wishes.
     pub controls: Vec<FittedControl>,
+    /// How it speaks in the Voice wished for, if there is one.
+    pub voice: Option<FittedVoice>,
     /// How it differs from what was asked.
     pub warnings: Vec<CompileWarning>,
 }
@@ -464,6 +475,19 @@ pub enum LimitUnmet {
     /// It takes each of these parts of the request, but not the two together.
     #[error("it doesn't take {} together with {}", parts[0], parts[1])]
     Together { parts: [RequestPart; 2] },
+    /// It can't speak in the Voice.
+    #[error("it can't speak as {name}: {why}")]
+    Voice {
+        voice: VoiceId,
+        name: String,
+        why: VoiceGap,
+    },
+    /// It doesn't speak the language, a tag such as `en`.
+    #[error("it doesn't speak {asked}, only {}", list(offered))]
+    Language { asked: String, offered: Vec<String> },
+    /// The text is longer than it takes, in characters. No text is ever split.
+    #[error("it takes at most {most} characters of text, not {given}")]
+    TextLength { given: u32, most: u32 },
 }
 
 impl Limits {
@@ -481,6 +505,9 @@ impl Limits {
     /// - **Characters:** all of them, with the first of the images there are
     ///   of each, and a warning if that isn't all.
     /// - **Control Maps:** all of them, each as strong as asked.
+    ///
+    /// How it speaks goes by its Provider too, so
+    /// [`EndpointDescriptor::quote`](crate::EndpointDescriptor::quote) says it.
     pub fn fit(&self, wishes: &Wishes) -> Result<Fitted, LimitUnmet> {
         let mut warnings = Vec::new();
         let refused = |kind: &&MediaKind| !self.inputs.is_empty() && !self.inputs.contains(kind);
@@ -579,6 +606,7 @@ impl Limits {
             camera,
             references,
             controls,
+            voice: None,
             warnings,
         })
     }
@@ -742,6 +770,7 @@ mod tests {
         assert_eq!(
             fitted,
             Fitted {
+                voice: None,
                 frames: None,
                 controls: Vec::new(),
                 camera: None,
@@ -990,6 +1019,7 @@ mod tests {
     #[test]
     fn what_takes_its_size_and_length_from_its_source_is_as_large_and_long() {
         let source = Extent {
+            text_length: None,
             frame_size: Some(size(640, 360)),
             duration: Some(whole(7)),
             frames: Some(168),

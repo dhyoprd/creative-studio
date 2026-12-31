@@ -371,7 +371,7 @@ fn a_level_over_full_scale_stays_marked_until_it_is_cleared() {
 
     // The second one is no louder than an eighth.
     ui.wait_until("the quiet Clip", |ui| {
-        device.play(4800);
+        device.play(480);
         ui.mentions("Level: left -18")
     });
     assert!(ui.has("Clear over full scale: left"));

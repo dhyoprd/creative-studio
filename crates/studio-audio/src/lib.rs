@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use studio_core::{
     Capability, CostClass, DURATION_PARAM, ExecCtx, ExecError, Executor, JobNode, JobRequest,
-    NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PortDecl, PortType, Rational, Value,
-    Values,
+    LANGUAGE_PARAM, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PortDecl, PortType,
+    Rational, VOICE_PARAM, Value, Values, text_length,
 };
 
 pub use dsp::{FADE, GAIN, LOUDNESS_NORMALIZE, MIX, SILENCE_TRIM, TRIM_PAD_OFFSET};
@@ -18,12 +18,24 @@ pub use dsp::{FADE, GAIN, LOUDNESS_NORMALIZE, MIX, SILENCE_TRIM, TRIM_PAD_OFFSET
 /// seconds long, or as long as the Model finds right if that is 0.
 pub const SOUND_EFFECT: &str = "sound_effect";
 
+/// A generic Job Node for `Capability::TextToSpeech`: the text on its `text`
+/// input, said on its `audio` output in the Voice that its `voice` param
+/// names, or that the Character has whom it names. It speaks the `language`
+/// asked for, or the one the Model hears in the text if that is blank.
+pub const TEXT_TO_SPEECH: &str = "text_to_speech";
+
 /// This crate's Node types, for `studio-app` to register.
 pub fn node_types() -> Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> {
-    let mut types: Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> = vec![(
-        sound_effect(),
-        Arc::new(JobNode::new(sound_effect_request, &["audio"])),
-    )];
+    let mut types: Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> = vec![
+        (
+            sound_effect(),
+            Arc::new(JobNode::new(sound_effect_request, &["audio"])),
+        ),
+        (
+            text_to_speech(),
+            Arc::new(JobNode::new(text_to_speech_request, &["audio"])),
+        ),
+    ];
     types.extend(dsp::node_types());
     types
 }
@@ -45,6 +57,26 @@ fn sound_effect() -> NodeTypeDescriptor {
     }
 }
 
+fn text_to_speech() -> NodeTypeDescriptor {
+    let params = [
+        (VOICE_PARAM, ParamValue::Voice(None)),
+        (LANGUAGE_PARAM, ParamValue::Text(String::new())),
+    ];
+    NodeTypeDescriptor {
+        ordered_params: Vec::new(),
+        ranges: BTreeMap::new(),
+        id: NodeTypeId::new(TEXT_TO_SPEECH),
+        version: NodeVersion::Native(1),
+        inputs: vec![PortDecl::new("text", PortType::Text)],
+        outputs: vec![PortDecl::new("audio", PortType::Audio)],
+        params: params.map(|(name, value)| (name.to_owned(), value)).into(),
+        added_params: BTreeSet::new(),
+        reads_set: false,
+        cost: CostClass::Expensive,
+        capability: Some(Capability::TextToSpeech),
+    }
+}
+
 /// The Sound effect Node's Job: its prompt input, the duration compile
 /// resolved, if it asks for one, and its seed.
 fn sound_effect_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
@@ -56,6 +88,30 @@ fn sound_effect_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest
     Ok(JobRequest::TextToSoundEffect {
         prompt: prompt.ok_or_else(|| missing("prompt text"))?.to_owned(),
         duration: Some(*duration).filter(|&duration| duration != Rational::ZERO),
+        seed: ctx.node.seed,
+    })
+}
+
+/// The Text to speech Node's Job: its text as it is, the Voice compile
+/// resolved, its language, if it has one, and its seed. Text that wasn't known
+/// at compile is only now held against what the Endpoint takes.
+fn text_to_speech_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
+    let missing = |what| ExecError::failed(format!("the {TEXT_TO_SPEECH} Node has no {what}"));
+    let text = inputs.get("text").and_then(Value::as_text);
+    let text = text.filter(|text| !text.trim().is_empty());
+    let text = text.ok_or_else(|| missing("text to speak"))?;
+    if let Some(endpoint) = &ctx.node.endpoint {
+        let taken = endpoint.limits.speech.take_text(text_length(text));
+        taken.map_err(|unmet| ExecError::failed(format!("{}: {unmet}", endpoint.id)))?;
+    }
+    let language = match ctx.param(LANGUAGE_PARAM) {
+        Some(ParamValue::Text(tag)) => Some(tag.trim()).filter(|tag| !tag.is_empty()),
+        _ => None,
+    };
+    Ok(JobRequest::TextToSpeech {
+        text: text.to_owned(),
+        voice: ctx.voice()?,
+        language: language.map(str::to_owned),
         seed: ctx.node.seed,
     })
 }

@@ -16,7 +16,7 @@ use studio_core::{
     DURATION_PARAM, DriftSource, EditRate, EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM,
     Format, Millionths, ModelId, Node, NodeGraph, NodeId, NodeTypeDescriptor, Owned, Owner,
     ParamKind, ParamRange, ParamValue, Place, Project, ProjectId, RESOLUTION_PARAM, Rational,
-    Resolution, ResolutionChoice, Share, Strength, TakeId,
+    Resolution, ResolutionChoice, Share, Strength, TakeId, VoiceChoice,
 };
 
 use crate::compiled::Compiled;
@@ -34,6 +34,7 @@ mod cast;
 mod clip;
 mod inputs;
 mod routing;
+mod voice;
 
 pub(crate) use routing::Choices;
 
@@ -396,6 +397,12 @@ impl InspectorPanel {
                 let cast = asked.set.map(ParamValue::Characters);
                 change = cast.map(Some).or(change);
             }
+            ParamValue::Voice(choice) => {
+                let routed = shown.compiled.and_then(|c| c.node(node.id));
+                let picked = voice::show(ui, project, node.id, &label, *choice, routed);
+                let picked = picked.map(|choice| ParamValue::Voice(Some(choice)));
+                change = picked.map(Some).or(change);
+            }
             ParamValue::Text(text) => {
                 let id = ui.make_persistent_id(("param", node.id, name));
                 if let Some(typed) = self.drafts.text_box(ui, id, &label, text, Entry::Prose) {
@@ -547,6 +554,11 @@ pub(crate) fn format_param(value: &ParamValue) -> String {
             let ids: Vec<String> = characters.iter().map(ToString::to_string).collect();
             ids.join(", ")
         }
+        ParamValue::Voice(choice) => match choice {
+            Some(VoiceChoice::Voice(id)) => format!("Voice {id}"),
+            Some(VoiceChoice::Character(id)) => format!("Character {id}"),
+            None => "nobody".to_owned(),
+        },
         ParamValue::Strength(strength) => strength.to_string(),
         ParamValue::Number(number) => number.value().to_string(),
         ParamValue::Place(place) => {
@@ -606,6 +618,7 @@ pub(crate) fn parse_param(kind: ParamKind, written: &str) -> Result<ParamValue, 
             })
         }
         ParamKind::Asset => Err("An Asset is picked from the project's Assets.".to_owned()),
+        ParamKind::Voice => Err("Whoever speaks is picked from the project's Voices.".to_owned()),
         ParamKind::CameraFit => CameraFit::ALL
             .into_iter()
             .find(|fit| text.eq_ignore_ascii_case(&fit.to_string()))

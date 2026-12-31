@@ -188,6 +188,7 @@ fn hashed(keyed: &impl Serialize) -> CacheKey {
 /// layer and Run acceptance know Jobs: by a Node, which no Node Graph has.
 fn node(expert: &EndpointDescriptor, asked: &impl Serialize) -> DagNode {
     DagNode {
+        voice: None,
         id: NodeId(0),
         node_type: NodeTypeId::new("analysis"),
         version: NodeVersion::Native(1),

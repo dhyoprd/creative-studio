@@ -21,14 +21,14 @@ use studio_core::{
     BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, ControlKind, ControlMap, EditRate,
     EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format, JobHandle, JobId,
     JobOutput, JobPhase, JobRequest, JobStatus, MediaReader, MediaRef, MediaSpec, Millionths,
-    MoveDirection, PixelFormat, Provider, ProviderError, Rational, Resolution, Value,
+    MoveDirection, PixelFormat, Provider, ProviderError, Rational, Resolution, Value, VoiceSource,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Fault, Loopback, Recording};
 use studio_ml::test_provider::{
     CAMERA_MOVES_ENDPOINT, CAMERA_PATH_ENDPOINT, CHARACTER_VIEWS_ENDPOINT, CHARACTERS_ENDPOINT,
-    CONTROL_MAPS_ENDPOINT, CameraStamp, InputStamp, LAYOUT_ENDPOINT, read_camera_stamp,
-    read_input_stamp,
+    CONTROL_MAPS_ENDPOINT, CameraStamp, InputStamp, LAYOUT_ENDPOINT, SPEECH_ENDPOINT,
+    VOICES_ENDPOINT, read_camera_stamp, read_input_stamp,
 };
 use studio_ml::weights::fixtures;
 
@@ -170,6 +170,7 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
             assert!(duration.is_none_or(|asked| made.unwrap() >= asked));
             return;
         }
+        JobRequest::TextToSpeech { .. } => return is_speech(made),
         JobRequest::DepthEstimation { media } => return is_the_map_of(&media.spec, made),
         JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }
@@ -218,6 +219,7 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
             assert!(duration.is_none_or(|asked| sound.duration == asked));
             return;
         }
+        JobRequest::TextToSpeech { .. } => return is_speech(made),
     };
     assert_eq!(made.size(), Some((frame_size.width(), frame_size.height())));
     match (made, time) {
@@ -231,6 +233,15 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
         }
         _ => panic!("{request:?} made {made:?}"),
     }
+}
+
+/// Whether `made` is a sound of some length: how long a text takes to say is up
+/// to the Model.
+fn is_speech(made: &MediaSpec) {
+    let MediaSpec::Audio(sound) = made else {
+        panic!("speech is {made:?}");
+    };
+    assert!(sound.duration > Rational::ZERO, "{sound:?}");
 }
 
 /// Whether `made` is as large as `source`, and a video with as many Frames
@@ -1336,6 +1347,50 @@ fn recognising(id: &str, request: fn(&str, u64) -> JobRequest) -> Subject {
     subject
 }
 
+/// `text`, said in one of the test Provider's own voices.
+fn said_by(voice: &str, text: &str, seed: u64) -> JobRequest {
+    JobRequest::TextToSpeech {
+        text: text.to_owned(),
+        voice: VoiceSource::Id(voice.to_owned()),
+        language: Some("en".to_owned()),
+        seed,
+    }
+}
+
+/// `text`, said in the voice heard in these fixtures.
+fn said_like(files: &[&str], text: &str, seed: u64) -> JobRequest {
+    let sounds = files.iter().map(|file| media(&fixture(file)));
+    JobRequest::TextToSpeech {
+        text: text.to_owned(),
+        voice: VoiceSource::References(sounds.collect()),
+        language: None,
+        seed,
+    }
+}
+
+/// The test Provider speaking in a voice of its own.
+fn speaking_by_id() -> Subject {
+    let mut subject = test_provider(false, |text, seed| said_by("mara", text, seed));
+    let mut endpoints = subject.provider.endpoints().into_iter();
+    subject.endpoint = endpoints.find(|e| e.id.0 == VOICES_ENDPOINT).unwrap();
+    let in_another = said_by("bo", "A lighthouse at dusk", 7);
+    subject.others.push(in_another);
+    subject
+}
+
+/// The test Provider speaking in a voice it hears in two sounds.
+fn speaking_by_sounds() -> Subject {
+    let mut subject = test_provider(false, |text, seed| {
+        said_like(&["tone.wav", "clicks.flac"], text, seed)
+    });
+    let mut endpoints = subject.provider.endpoints().into_iter();
+    subject.endpoint = endpoints.find(|e| e.id.0 == SPEECH_ENDPOINT).unwrap();
+    let less = said_like(&["tone.wav"], "A lighthouse at dusk", 7);
+    subject.others.push(less);
+    subject.files = ["tone.wav", "clicks.flac"].map(fixture).into();
+    subject
+}
+
 /// `request`, steered by as many maps as `endpoint` takes, one of each file
 /// in `files`.
 fn laid_out(
@@ -1557,6 +1612,12 @@ contract_suite!(
         duration: Rational::new(1, 2).ok(),
         seed,
     })
+);
+contract_suite!(the_test_provider_speaking_by_id, speaking_by_id());
+contract_suite!(the_test_provider_speaking_by_sounds, speaking_by_sounds());
+input_suite!(
+    the_test_provider_given_sounds_of_a_voice,
+    speaking_by_sounds()
 );
 contract_suite!(the_test_provider_animating, animating(false));
 contract_suite!(

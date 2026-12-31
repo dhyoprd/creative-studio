@@ -19,6 +19,7 @@ use crate::model::{EditRate, Format};
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId, PortType};
 use crate::place::Place;
 use crate::providers::{EndpointId, ModelId};
+use crate::speech::VoiceChoice;
 use crate::time::Rational;
 
 /// A Node's id within its Node Graph. Ids are never reused, even after a
@@ -207,6 +208,9 @@ pub enum ParamValue {
     Number(Millionths),
     /// When what an input is given starts.
     Place(Place),
+    /// Who speaks, which compile resolves to a Voice. `None` until somebody is
+    /// chosen.
+    Voice(Option<VoiceChoice>),
 }
 
 /// The type of a [`ParamValue`].
@@ -226,6 +230,7 @@ pub enum ParamKind {
     Strength,
     Number,
     Place,
+    Voice,
 }
 
 impl ParamValue {
@@ -245,6 +250,7 @@ impl ParamValue {
             ParamValue::Strength(_) => ParamKind::Strength,
             ParamValue::Number(_) => ParamKind::Number,
             ParamValue::Place(_) => ParamKind::Place,
+            ParamValue::Voice(_) => ParamKind::Voice,
         }
     }
 }
@@ -265,6 +271,7 @@ impl fmt::Display for ParamKind {
             ParamKind::Strength => "strength",
             ParamKind::Number => "number",
             ParamKind::Place => "place",
+            ParamKind::Voice => "voice",
         })
     }
 }

@@ -105,6 +105,16 @@ pub enum JobRequest {
         duration: Option<Rational>,
         seed: u64,
     },
+    /// `text` said aloud, word for word, in one Voice.
+    TextToSpeech {
+        /// As its author wrote it, with whatever the Model reads into it.
+        text: String,
+        voice: VoiceSource,
+        /// A tag such as `en`. Without one the Model tells by the text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        language: Option<String>,
+        seed: u64,
+    },
     /// The depth Control Map of `media`: media of the same kind and size, in
     /// greys that are brighter the nearer what they stand for is. Depth is
     /// relative. The nearest of the whole input is white and the farthest is
@@ -149,6 +159,16 @@ pub struct CharacterImages {
     pub images: Vec<MediaRef>,
 }
 
+/// What a request says of the Voice to speak in.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceSource {
+    /// The voice that its Provider knows by this id.
+    Id(String),
+    /// Whoever speaks in these sounds, by reference. The first counts most.
+    References(Vec<MediaRef>),
+}
+
 impl JobRequest {
     /// The Capability this request asks for.
     pub fn capability(&self) -> Capability {
@@ -157,6 +177,7 @@ impl JobRequest {
             JobRequest::TextToImage { .. } => Capability::TextToImage,
             JobRequest::ImageToVideo { .. } => Capability::ImageToVideo,
             JobRequest::TextToSoundEffect { .. } => Capability::TextToSoundEffect,
+            JobRequest::TextToSpeech { .. } => Capability::TextToSpeech,
             JobRequest::DepthEstimation { .. } => Capability::DepthEstimation,
             JobRequest::FaceDetection { .. } => Capability::FaceDetection,
             JobRequest::FaceEmbedding { .. } => Capability::FaceEmbedding,
@@ -171,6 +192,7 @@ impl JobRequest {
             | JobRequest::TextToImage { characters, .. }
             | JobRequest::ImageToVideo { characters, .. } => characters,
             JobRequest::TextToSoundEffect { .. }
+            | JobRequest::TextToSpeech { .. }
             | JobRequest::DepthEstimation { .. }
             | JobRequest::FaceDetection { .. }
             | JobRequest::FaceEmbedding { .. }
@@ -185,6 +207,7 @@ impl JobRequest {
             | JobRequest::TextToImage { controls, .. }
             | JobRequest::ImageToVideo { controls, .. } => controls,
             JobRequest::TextToSoundEffect { .. }
+            | JobRequest::TextToSpeech { .. }
             | JobRequest::DepthEstimation { .. }
             | JobRequest::FaceDetection { .. }
             | JobRequest::FaceEmbedding { .. }
@@ -195,7 +218,7 @@ impl JobRequest {
     /// The media this request works from, by reference. The Job layer puts
     /// each in the Job's [`JobWorkspace`] as a [`JobInput`], in this order: a
     /// first image, then the images of each Character, and then the Control
-    /// Maps.
+    /// Maps. Speech works from the sounds of its Voice.
     pub fn inputs(&self) -> Vec<&MediaRef> {
         let first = match self {
             JobRequest::ImageToVideo { first_image, .. } => Some(first_image),
@@ -203,6 +226,10 @@ impl JobRequest {
         };
         match self {
             JobRequest::TextToSoundEffect { .. } => Vec::new(),
+            JobRequest::TextToSpeech { voice, .. } => match voice {
+                VoiceSource::Id(_) => Vec::new(),
+                VoiceSource::References(sounds) => sounds.iter().collect(),
+            },
             JobRequest::TextToVideo { .. }
             | JobRequest::TextToImage { .. }
             | JobRequest::ImageToVideo { .. } => {

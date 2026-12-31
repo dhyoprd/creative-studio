@@ -16,7 +16,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::blobs::BlobHash;
 use crate::compile::{CacheKey, DagNode, ExecutionDag, price_in_doubt};
+use crate::consents::Given;
 use crate::error::Error;
 use crate::graph::NodeId;
 use crate::ledger::JobRecordId;
@@ -24,6 +26,7 @@ use crate::money::Usd;
 use crate::pricing::Estimate;
 use crate::providers::{EndpointId, ProviderId};
 use crate::reuse::Reuse;
+use crate::voice::VoiceId;
 use crate::weights::{
     ConsentGap, Licence, WeightError, WeightManifest, WeightStore, size_in_words,
 };
@@ -65,6 +68,16 @@ pub enum RunNeed {
         /// Endpoint's `media_terms`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         terms: Option<String>,
+    },
+    /// `recordings` of `voice` would be sent to an Endpoint that isn't on this
+    /// machine, to speak as whoever is heard in them, and the user has to be
+    /// allowed to use that person's voice. Agreeing is remembered for this
+    /// user, for these recordings, in every project and at every Endpoint.
+    VoiceConsent {
+        voice: VoiceId,
+        /// What the Voice is called.
+        name: String,
+        recordings: Vec<BlobHash>,
     },
     /// The weights in `manifest`, `size` bytes in all, aren't on this machine
     /// and would be downloaded: which files, from where, under which licence
@@ -125,6 +138,10 @@ pub(crate) fn in_words(new_cost: Estimate, needs: &[RunNeed]) -> String {
             let terms = terms.unwrap_or_default();
             format!("it would send your media to {endpoint} for the first time{terms}")
         }
+        RunNeed::VoiceConsent { name, .. } => format!(
+            "it would send recordings of the Voice {name}, whose voice you have to be allowed \
+             to use"
+        ),
         RunNeed::Download { manifest, size } => format!(
             "it would download {}, the weights of {}",
             size_in_words(*size),
@@ -152,8 +169,8 @@ pub(crate) struct Terms {
     /// The project's confirm threshold.
     threshold: Usd,
     accepted: RunAcceptance,
-    /// The Endpoints that may be sent the user's media since an earlier Run.
-    consented: BTreeSet<EndpointId>,
+    /// What the user agreed to with an earlier Run.
+    consented: Given,
     weights: Weights,
 }
 
@@ -193,7 +210,7 @@ impl Terms {
     pub(crate) fn new(
         threshold: Usd,
         accepted: RunAcceptance,
-        consented: BTreeSet<EndpointId>,
+        consented: Given,
         weights: Arc<dyn WeightStore>,
     ) -> Terms {
         Terms {
@@ -228,13 +245,10 @@ impl Terms {
         if !self.unmet(&needs, new_cost).is_empty() {
             return Err(Error::AcceptanceRequired { new_cost, needs });
         }
-        let new_consents = needs
-            .into_iter()
-            .filter_map(|need| match need {
-                RunNeed::MediaConsent { endpoint, .. } => Some(endpoint),
-                _ => None,
-            })
-            .collect();
+        let mut new_consents = Given::default();
+        for node in submitted {
+            new_consents.extend(&Given::for_job_of(node));
+        }
         let mut agreed_weights: Vec<WeightManifest> = Vec::new();
         for node in submitted {
             if let Some((manifest, gap)) = self.weights.to_download(node)
@@ -290,14 +304,22 @@ impl Terms {
             need(doubted.unwrap_or(RunNeed::OpenCost { node: node.id }));
         }
         for node in nodes {
+            let asked = Given::for_job_of(node);
             if let Some(endpoint) = &node.endpoint
-                && node.takes_user_media
-                && !endpoint.local
-                && !self.consented.contains(&endpoint.id)
+                && !self.consented.media.is_superset(&asked.media)
             {
                 need(RunNeed::MediaConsent {
                     endpoint: endpoint.id.clone(),
                     terms: endpoint.media_terms.clone(),
+                });
+            }
+            if let Some(voice) = &node.voice
+                && !self.consented.voices.is_superset(&asked.voices)
+            {
+                need(RunNeed::VoiceConsent {
+                    voice: voice.voice,
+                    name: voice.name.clone(),
+                    recordings: voice.recordings(),
                 });
             }
         }
@@ -329,9 +351,23 @@ impl Terms {
     fn unmet(&self, needs: &[RunNeed], new_cost: Estimate) -> Vec<RunNeed> {
         let unmet = needs.iter().filter(|need| match need {
             RunNeed::Cost { .. } => new_cost.usd > self.limit(),
+            RunNeed::VoiceConsent { recordings, .. } => !self.may_use(recordings),
             agreed => !self.accepted.items.contains(agreed),
         });
         unmet.cloned().collect()
+    }
+
+    /// Whether all of `recordings` are among those agreed to for this Run. By
+    /// themselves: another Endpoint may be sent fewer of the same Voice.
+    fn may_use(&self, recordings: &[BlobHash]) -> bool {
+        let agreed = self.accepted.items.iter().filter_map(|need| match need {
+            RunNeed::VoiceConsent { recordings, .. } => Some(recordings),
+            _ => None,
+        });
+        let agreed: BTreeSet<&BlobHash> = agreed.flatten().chain(&self.consented.voices).collect();
+        recordings
+            .iter()
+            .all(|recording| agreed.contains(recording))
     }
 
     /// The most a Run may newly cost.
@@ -347,7 +383,7 @@ impl Terms {
 #[derive(Debug)]
 pub(crate) struct Clearance {
     terms: Terms,
-    new_consents: Vec<EndpointId>,
+    new_consents: Given,
     agreed_weights: Vec<WeightManifest>,
     counted: Mutex<Counted>,
 }
@@ -385,9 +421,9 @@ impl fmt::Display for Refusal {
 }
 
 impl Clearance {
-    /// The Endpoints the Run was let send the user's media to for the first
-    /// time.
-    pub(crate) fn new_consents(&self) -> &[EndpointId] {
+    /// What the user agreed to for the Run to start, and may have agreed to
+    /// before.
+    pub(crate) fn new_consents(&self) -> &Given {
         &self.new_consents
     }
 
@@ -479,6 +515,7 @@ mod tests {
     /// A Node with a Job on the cloud Endpoint `endpoint`.
     fn node(id: u64, endpoint: &str, cost: Estimate) -> DagNode {
         DagNode {
+            voice: None,
             characters: Vec::new(),
             camera: None,
             id: NodeId(id),
@@ -545,7 +582,7 @@ mod tests {
             true => Standing::Cached,
             false => Standing::Missing,
         });
-        let terms = Terms::new(Usd::from_cents(100), accepted, BTreeSet::new(), weights);
+        let terms = Terms::new(Usd::from_cents(100), accepted, Given::default(), weights);
         match terms.admit(&dag, &reuse, ledger) {
             Ok(clearance) => Ok(clearance),
             Err(Error::AcceptanceRequired { new_cost, needs }) => Err((new_cost, needs)),
@@ -953,7 +990,8 @@ mod tests {
 
         let run = admitted(&nodes, &[], &Ledger(Vec::new()), accepted).unwrap();
 
-        assert_eq!(run.new_consents(), [EndpointId(KLING.to_owned())]);
+        let to_kling = BTreeSet::from([EndpointId(KLING.to_owned())]);
+        assert_eq!(run.new_consents().media, to_kling);
     }
 
     #[test]

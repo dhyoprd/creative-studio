@@ -313,6 +313,13 @@ impl Executor for Prompt {
             Value::Text(text.clone()),
         )]))
     }
+
+    fn text(&self, params: &BTreeMap<String, ParamValue>) -> Option<String> {
+        match params.get("text") {
+            Some(ParamValue::Text(text)) => Some(text.clone()),
+            _ => None,
+        }
+    }
 }
 
 /// Puts the Asset its param names on the `media` output.

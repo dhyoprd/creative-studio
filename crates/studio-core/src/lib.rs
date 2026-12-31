@@ -26,6 +26,7 @@ mod edit;
 mod engine;
 mod error;
 mod events;
+mod excerpt;
 mod exec;
 mod export;
 mod faces;
@@ -76,6 +77,7 @@ mod seed;
 mod services;
 mod sound_io;
 mod sounds;
+mod speech;
 mod storyboard;
 mod take;
 mod tensor;
@@ -104,7 +106,8 @@ pub use character_lock::{
 };
 pub use compile::{
     CAMERA_FIT_PARAM, CHARACTERS_PARAM, CacheKey, CompileError, CompileWarning, DURATION_PARAM,
-    DagInput, DagNode, EDIT_RATE_PARAM, ExecutionDag, FRAME_SIZE_PARAM, RESOLUTION_PARAM, compile,
+    DagInput, DagNode, EDIT_RATE_PARAM, ExecutionDag, FRAME_SIZE_PARAM, LANGUAGE_PARAM,
+    RESOLUTION_PARAM, VOICE_PARAM, compile,
 };
 pub use control::{
     ControlKind, ControlLimits, ControlMap, ControlWish, FittedControl, Share, Strength,
@@ -139,15 +142,15 @@ pub use graph::{
 pub use job_slots::JobLimit;
 pub use jobs::{
     CancelOutcome, CancelSignal, CharacterImages, FailureKind, JobFailure, JobHandle, JobId,
-    JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, PhaseSink,
+    JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, PhaseSink, VoiceSource,
 };
 pub use ledger::{JobRecord, JobRecordId, JobState, Spend, Timestamp};
 pub use machine::{ComputeDevice, DeviceNeed, DeviceTier, Machine, UnavailableTier};
 pub use media::{
     AudioSpec, ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError,
     MediaKind, MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, PlaybackStream,
-    SampleSink, SampleStream, SoundFormat, SoundLayout, VideoCodec, VideoEncoding, VideoSound,
-    VideoSpec, YuvMatrix,
+    SampleDepth, SampleSink, SampleStream, SoundFormat, SoundLayout, VideoCodec, VideoEncoding,
+    VideoSound, VideoSpec, YuvMatrix,
 };
 pub use mixing::{ClipSound, ClipSoundChange, Gain, Pan, TrackSound};
 pub use model::{EditRate, Format, Project, ProjectId, Resolution, Revision};
@@ -183,6 +186,10 @@ pub use secrets::{
     ProviderKey, ProviderStatus, SecretError, SecretStore,
 };
 pub use services::Services;
+pub use speech::{
+    DagVoice, DagVoiceReference, FittedVoice, SpeechLimits, SpeechWish, ToldVoice, VoiceChoice,
+    VoiceGap, VoiceSet, VoiceWish, text_length,
+};
 pub use storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 pub use take::{Take, TakeId, TakeOutput};
 pub use tensor::{DType, Device, HostStager, StageError, SyncToken, TensorHandle};

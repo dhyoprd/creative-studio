@@ -10,7 +10,8 @@ use studio_core::{
     BlobHash, CancelSignal, Crop, EndpointDescriptor, Frame, FrameRequest, FrameStreamId,
     JobFailure, JobHandle, JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace,
     MediaError, MediaReader, MediaRef, MediaSink, MediaSpec, MediaWriter, PhaseSink, PixelFormat,
-    PreviewSink, Provider, ProviderError, Rational, SampleSink, SoundFormat, VideoEncoding,
+    PreviewSink, Provider, ProviderError, Rational, SampleDepth, SampleSink, SoundFormat,
+    VideoEncoding,
 };
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::ProvidersConfig;
@@ -64,9 +65,10 @@ impl MediaWriter for RecordingWriter {
         &self,
         file: &Path,
         format: SoundFormat,
+        depth: SampleDepth,
     ) -> Result<Box<dyn SampleSink>, MediaError> {
         self.created.lock().unwrap().push(file.to_owned());
-        Writer::new().create_sound(file, format)
+        Writer::new().create_sound(file, format, depth)
     }
 
     fn write_still(&self, file: &Path, frame: &Frame) -> Result<(), MediaError> {

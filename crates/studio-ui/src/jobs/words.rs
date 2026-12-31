@@ -364,6 +364,7 @@ mod tests {
     #[test]
     fn a_fallback_names_each_endpoint_that_failed_and_how() {
         let fallback = Fallback {
+            voice_references: None,
             references: None,
             camera: None,
             chosen: EndpointId("test/one".to_owned()),

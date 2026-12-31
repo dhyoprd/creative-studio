@@ -192,7 +192,7 @@ impl Frames {
                 seed,
                 ..
             } => (frame_size, seed, (*duration, rate_of(*rate))),
-            JobRequest::TextToSoundEffect { .. } => {
+            JobRequest::TextToSoundEffect { .. } | JobRequest::TextToSpeech { .. } => {
                 return Err(unsupported("a sound has no frames".to_owned()));
             }
             analysis @ (JobRequest::DepthEstimation { .. }
@@ -622,7 +622,9 @@ fn content_hash(request: &JobRequest) -> u64 {
                 camera.as_ref(),
             )
         }
-        JobRequest::TextToSoundEffect { .. } => unreachable!("a sound has no frames"),
+        JobRequest::TextToSoundEffect { .. } | JobRequest::TextToSpeech { .. } => {
+            unreachable!("a sound has no frames")
+        }
         JobRequest::DepthEstimation { .. }
         | JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }

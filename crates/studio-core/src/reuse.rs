@@ -79,6 +79,7 @@ mod tests {
 
     fn node(id: u64, key: &str, cost: Option<Estimate>) -> DagNode {
         DagNode {
+            voice: None,
             characters: Vec::new(),
             camera: None,
             sound_length: None,

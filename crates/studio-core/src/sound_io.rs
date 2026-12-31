@@ -5,7 +5,7 @@ use crate::asset;
 use crate::blobs::BlobStore;
 use crate::exec::{ExecError, MediaRef, Supervisor};
 use crate::map_frames::failed;
-use crate::media::{MediaError, MediaReader, MediaWriter, SampleStream, SoundFormat};
+use crate::media::{MediaError, MediaReader, MediaWriter, SampleDepth, SampleStream, SoundFormat};
 
 /// The samples of each channel in one block.
 const BLOCK: usize = 8192;
@@ -38,12 +38,13 @@ impl SoundIo<'_> {
         &self,
         supervisor: &dyn Supervisor,
         format: SoundFormat,
+        depth: SampleDepth,
         mut fill: impl FnMut(&mut [f32]) -> Result<usize, ExecError>,
     ) -> Result<MediaRef, ExecError> {
         // Dropped with everything in it, however this ends.
         let workspace = self.blobs.workspace().map_err(failed("make a workspace"))?;
         let file = workspace.path().join("made.wav");
-        let sink = self.writer.create_sound(&file, format);
+        let sink = self.writer.create_sound(&file, format, depth);
         let mut sink = sink.map_err(failed("write the output"))?;
         let channels = format.layout.channels();
         let mut block = vec![0.0; BLOCK * channels];
@@ -122,6 +123,7 @@ mod tests {
             &self,
             file: &Path,
             _: SoundFormat,
+            _: SampleDepth,
         ) -> Result<Box<dyn SampleSink>, MediaError> {
             std::fs::write(file, b"a sound").unwrap();
             Ok(Box::new(Files))
@@ -151,11 +153,16 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut asked = 0;
 
-        let result = io.make(&cancel, SoundFormat::PROJECT, |block| {
-            asked += 1;
-            cancel.store(asked == after, Ordering::Relaxed);
-            Ok(if asked > 2 { 0 } else { block.len() / 2 })
-        });
+        let result = io.make(
+            &cancel,
+            SoundFormat::PROJECT,
+            SampleDepth::Float32,
+            |block| {
+                asked += 1;
+                cancel.store(asked == after, Ordering::Relaxed);
+                Ok(if asked > 2 { 0 } else { block.len() / 2 })
+            },
+        );
 
         assert_eq!(result, Err(ExecError::Cancelled));
         let staging = dir.path().join(".staging");
