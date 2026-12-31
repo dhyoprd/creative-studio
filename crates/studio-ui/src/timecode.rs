@@ -57,6 +57,16 @@ pub(crate) fn parse(written: &str, rate: EditRate) -> Option<Rational> {
     Rational::new(frames.checked_mul(i64::from(rate.den()))?, rate.num()).ok()
 }
 
+/// How long something is, for a person to read and change: as a timecode, or in
+/// seconds if that is no whole number of frames.
+pub(crate) fn length(time: Rational, rate: EditRate) -> String {
+    let shown = format(time, rate);
+    match parse(&shown, rate) == Some(time) {
+        true => shown,
+        false => format!("{:.4} s", time.num() as f64 / f64::from(time.den())),
+    }
+}
+
 /// The whole frames a second of timecode counts.
 pub(crate) fn nominal(rate: EditRate) -> u32 {
     let (num, den) = (u64::from(rate.num()), u64::from(rate.den()));

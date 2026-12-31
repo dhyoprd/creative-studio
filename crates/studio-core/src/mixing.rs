@@ -163,7 +163,7 @@ impl ClipSoundChange {
     }
 
     /// `sound` with what is given.
-    pub(crate) fn of(&self, sound: ClipSound) -> ClipSound {
+    pub fn of(&self, sound: ClipSound) -> ClipSound {
         ClipSound {
             gain: self.gain.unwrap_or(sound.gain),
             fade_in: self.fade_in.unwrap_or(sound.fade_in),

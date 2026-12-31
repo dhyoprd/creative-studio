@@ -8,11 +8,13 @@ use egui::{Pos2, Rect, Shape, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::{Command, Reply};
 use studio_core::{
-    Clip, ClipId, ClipSource, ParamValue, ProjectId, Rational, ShotId, Timeline, TrackId, TrackKind,
+    AssetId, Clip, ClipId, ClipSource, ParamValue, ProjectId, Rational, ShotId, SoundLayout,
+    Timeline, TrackId, TrackKind, TrackSound,
 };
 
 use super::TestRoot;
 use super::shot::{Shot, until_finished, yielded};
+use super::sounds::{self, RATE};
 use super::ui::UiHarness;
 
 /// The zoom the panel opens at, in points per second: 4 a frame at 24 fps.
@@ -25,7 +27,14 @@ pub fn r(num: i64, den: u32) -> Rational {
 /// Opens a project in the Edit layout after `setup` has built it through the
 /// engine, as a project the user made earlier.
 pub fn open_project<'a>(setup: impl FnOnce(&TestRoot, ProjectId)) -> UiHarness<'a> {
-    let mut ui = UiHarness::open();
+    open_project_in(UiHarness::open(), setup)
+}
+
+/// [`open_project`] in the workspace that is `ui`.
+pub fn open_project_in<'a>(
+    mut ui: UiHarness<'a>,
+    setup: impl FnOnce(&TestRoot, ProjectId),
+) -> UiHarness<'a> {
     let (project, bundle, _) = ui.root.create("Pilot", "");
     setup(&ui.root, project);
     ui.root.apply_session(Command::CloseProject { project });
@@ -194,4 +203,35 @@ pub fn hatching(ui: &UiHarness, area: Rect) -> usize {
             is_slanted && area.expand(1.0).contains_rect(clipped.clip_rect)
         })
         .count()
+}
+
+/// Imports a sound of four seconds, named "speech.wav".
+pub fn speech(root: &TestRoot, project: ProjectId) -> AssetId {
+    sound(root, project, "speech.wav", 4 * RATE)
+}
+
+pub fn sound(root: &TestRoot, project: ProjectId, name: &str, samples: u32) -> AssetId {
+    let file = root.bundles().join(name);
+    let samples: Vec<f32> = (0..samples)
+        .map(|at| 0.5 * (at as f32 * 0.05).sin())
+        .collect();
+    sounds::write(&file, SoundLayout::Mono, &samples);
+    root.import(project, file)
+}
+
+pub fn add_audio_track(root: &TestRoot, project: ProjectId) -> TrackId {
+    add_track_of(root, project, TrackKind::Audio(TrackSound::default()))
+}
+
+/// Places the first second of `asset` on `track`.
+pub fn place_asset(
+    root: &TestRoot,
+    project: ProjectId,
+    track: TrackId,
+    asset: AssetId,
+    start: Rational,
+    with_sound: bool,
+) {
+    let source = ClipSource::Asset { asset };
+    place_first(root, project, track, source, (start, r(1, 1)), with_sound);
 }

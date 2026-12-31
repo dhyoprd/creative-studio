@@ -118,7 +118,7 @@ pub use export::{
     Exported, PlannedClip, SessionHost,
 };
 pub use faces::{Face, FaceEmbedding, FaceLandmarks, Faces, FacesInFrame, SamePerson, Similarity};
-pub use fades::{Fade, FadeShape};
+pub use fades::{Fade, FadeShape, FadesInEffect};
 pub use fallback::{ChangedParam, FailedTry, Fallback, MissedFallback, TakeFallback, WhyMissed};
 pub use fitting::{
     Aspect, Durations, Fitted, FrameCounts, LimitUnmet, Limits, ResolutionChoice, Wishes,

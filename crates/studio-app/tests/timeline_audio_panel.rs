@@ -8,52 +8,20 @@ mod common;
 use std::path::Path;
 
 use common::TestRoot;
-use common::sounds::{self, RATE};
+use common::sounds::RATE;
 use common::timeline_ui::{
-    ZOOM, add_track, add_track_of, at, clip, clip_rect, drag_by, focus_paused_timeline, hatching,
-    narrated, open_project, place, place_first, r, shot_with_take, timeline,
+    ZOOM, add_audio_track, add_track, at, clip, clip_rect, drag_by, focus_paused_timeline,
+    hatching, narrated, open_project, place, place_asset, r, shot_with_take, sound, speech,
+    timeline,
 };
 use common::ui::UiHarness;
 use egui::{Rect, Shape, vec2};
-use studio_core::{
-    AssetId, ClipId, ClipSource, ProjectId, Rational, SoundLayout, TrackId, TrackKind, TrackSound,
-};
-
-/// Imports a sound of four seconds, named "speech.wav".
-fn speech(root: &TestRoot, project: ProjectId) -> AssetId {
-    sound(root, project, "speech.wav", 4 * RATE)
-}
-
-fn sound(root: &TestRoot, project: ProjectId, name: &str, samples: u32) -> AssetId {
-    let file = root.bundles().join(name);
-    let samples: Vec<f32> = (0..samples)
-        .map(|at| 0.5 * (at as f32 * 0.05).sin())
-        .collect();
-    sounds::write(&file, SoundLayout::Mono, &samples);
-    root.import(project, file)
-}
+use studio_core::{AssetId, ClipId, ProjectId, Rational, SoundLayout, TrackKind, TrackSound};
 
 /// Imports a video of one second that has sound.
 fn talking(root: &TestRoot, project: ProjectId) -> AssetId {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../studio-media/tests/fixtures");
     root.import(project, fixtures.join("counter-sound.webm"))
-}
-
-fn add_audio_track(root: &TestRoot, project: ProjectId) -> TrackId {
-    add_track_of(root, project, TrackKind::Audio(TrackSound::default()))
-}
-
-/// Places the first second of `asset` on `track`.
-fn place_asset(
-    root: &TestRoot,
-    project: ProjectId,
-    track: TrackId,
-    asset: AssetId,
-    start: Rational,
-    with_sound: bool,
-) {
-    let source = ClipSource::Asset { asset };
-    place_first(root, project, track, source, (start, r(1, 1)), with_sound);
 }
 
 /// A video at 2 s as Clip 1 on "Video 1", with its sound as Clip 2, linked

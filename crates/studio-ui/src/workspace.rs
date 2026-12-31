@@ -545,6 +545,9 @@ impl Workspace {
         open.jobs.event(event);
         open.characters.suggestions.event(event);
         open.scores.event(event);
+        open.timeline
+            .meter
+            .event(event, open.playback.timeline_stream());
         open.playback.event(event);
         open.waveform.event(event);
         open.timeline.waveforms.event(event);
@@ -1054,7 +1057,7 @@ impl Workspace {
                 self.ask_playback(|playback, id, project| playback.play(id, project, source));
             }
             Intent::Select(selection) => {
-                if !matches!(selection, Selection::Clip(_)) {
+                if !selection.is_on_timeline() {
                     self.timeline_focused = false;
                 }
                 self.selection = selection;

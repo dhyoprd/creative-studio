@@ -19,8 +19,6 @@ const LINE: f32 = 16.0;
 /// has room for it.
 const LINK: f32 = 14.0;
 const LINK_ROOM: f32 = 24.0;
-/// The width of the column that names the Tracks.
-pub(super) const HEADER: f32 = 64.0;
 /// How near, in points, the playhead and Clip edges catch a drag.
 pub(super) const REACH: f32 = 8.0;
 /// How wide, in points, the handle at each edge of a Clip is.

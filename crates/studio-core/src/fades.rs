@@ -5,9 +5,10 @@
 
 use crate::error::Error;
 use crate::media::SoundFormat;
+use crate::model::Project;
 use crate::playback::HeardClip;
 use crate::time::Rational;
-use crate::timeline::Clip;
+use crate::timeline::{Clip, Track};
 
 /// A rise from silence or a fall to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +32,7 @@ pub enum FadeShape {
 impl FadeShape {
     /// How loud a rise is once `part` of it is over, from 0 to 1. A fall is as
     /// loud as this with the same part left.
-    fn level(self, part: f64) -> f64 {
+    pub fn level(self, part: f64) -> f64 {
         match self {
             FadeShape::Even => part,
             FadeShape::EvenPower => (part * std::f64::consts::FRAC_PI_2).sin(),
@@ -78,14 +79,14 @@ impl HeardClip {
 /// don't. What is longer than there is room for is shortened, each by the same
 /// share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FadesInEffect {
+pub struct FadesInEffect {
     /// How far the crossfade with the Clip before reaches to either side of the
     /// cut.
-    pub(crate) reach_before: u64,
+    pub reach_before: u64,
     /// The same with the Clip after.
-    pub(crate) reach_after: u64,
-    pub(crate) fade_in: u64,
-    pub(crate) fade_out: u64,
+    pub reach_after: u64,
+    pub fade_in: u64,
+    pub fade_out: u64,
 }
 
 impl FadesInEffect {
@@ -109,6 +110,15 @@ impl FadesInEffect {
             fade_in,
             fade_out,
         }
+    }
+}
+
+impl Project {
+    /// What counts of the fades of the `index`th Clip of `track`. `None` if
+    /// there is no such Clip, or its times can't be held exactly.
+    pub fn fades_in_effect(&self, track: &Track, index: usize) -> Option<FadesInEffect> {
+        let end = self.media_end(track.kind, track.clips.get(index)?)?;
+        Some(FadesInEffect::of(&track.clips, index, end))
     }
 }
 

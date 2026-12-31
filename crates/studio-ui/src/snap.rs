@@ -14,7 +14,7 @@ pub(crate) enum Grid {
 
 impl Grid {
     /// The time on it nearest `at` seconds.
-    fn nearest(self, at: f64) -> Option<Rational> {
+    pub(crate) fn nearest(self, at: f64) -> Option<Rational> {
         match self {
             Grid::Frames(rate) => frame(at, rate),
             Grid::Samples => {

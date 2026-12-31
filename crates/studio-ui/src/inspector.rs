@@ -223,6 +223,10 @@ impl InspectorPanel {
                     egui::ScrollArea::vertical()
                         .show(ui, |ui| self.clip(ui, project, clip, &mut out));
                 }
+                None if let Some(track) = selection.track_in(project) => {
+                    egui::ScrollArea::vertical()
+                        .show(ui, |ui| self.track(ui, project, track, &mut out));
+                }
                 None => {
                     ui.centered_and_justified(|ui| ui.heading(Panel::Inspector.empty_heading()));
                 }
