@@ -20,6 +20,7 @@ use crate::exec::{ExecError, MediaRef};
 use crate::faces::{Face, FaceEmbedding, SamePerson, Similarity};
 use crate::matching::best_match;
 use crate::model::Project;
+use crate::playback::PlaybackSource;
 use crate::providers::Capability;
 use crate::references::{Shown, json, shown};
 use crate::samples;
@@ -40,6 +41,18 @@ pub enum DriftSource {
     Take { shot: ShotId, take: TakeId },
     /// An image or a video.
     Asset { asset: AssetId },
+}
+
+impl From<DriftSource> for PlaybackSource {
+    fn from(source: DriftSource) -> PlaybackSource {
+        match source {
+            DriftSource::Take { shot, take } => PlaybackSource::Shot {
+                shot,
+                take: Some(take),
+            },
+            DriftSource::Asset { asset } => PlaybackSource::Asset { asset },
+        }
+    }
 }
 
 /// How well some media kept one Character.

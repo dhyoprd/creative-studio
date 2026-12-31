@@ -11,7 +11,7 @@ use std::sync::Arc;
 use eframe::egui_wgpu::{RenderState, wgpu};
 use egui::{Color32, Rect, Sense, TextureId, Ui, Vec2, pos2, vec2};
 use studio_core::api::Event;
-use studio_core::{Format, FrameStreamId, Owner, RunId, ShotId};
+use studio_core::{Format, FrameStreamId, Owner, Rational, RunId, ShotId};
 use studio_render::{Ring, TextureRegistry};
 
 use crate::Panel;
@@ -101,6 +101,11 @@ impl Viewport {
     /// Whether the registry still holds `stream`'s ring.
     pub(crate) fn is_showing(&self, stream: FrameStreamId) -> bool {
         self.registry.holds(stream)
+    }
+
+    /// The time of the latest Frame of `stream`.
+    pub(crate) fn showing_at(&self, stream: FrameStreamId) -> Option<Rational> {
+        self.registry.showing_at(stream)
     }
 
     /// Lets go of the textures of every stream not in `wanted`, so that a

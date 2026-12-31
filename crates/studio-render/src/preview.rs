@@ -60,6 +60,8 @@ struct Stream {
     canvas: wgpu::TextureView,
     /// Held while drawing, so one stream's Frames show in order.
     shown: Mutex<Option<Shown>>,
+    /// The time of the latest Frame shown.
+    showing_at: Mutex<Option<Rational>>,
     /// When it was last drawn on or taken to be drawn, in the registry's
     /// count of uses.
     used: AtomicU64,
@@ -221,6 +223,12 @@ impl TextureRegistry {
         )
     }
 
+    /// The time of the latest Frame `stream` showed. It doesn't wait for one
+    /// that is being drawn.
+    pub fn showing_at(&self, stream: FrameStreamId) -> Option<Rational> {
+        *lock(&self.stream(stream)?.showing_at)
+    }
+
     /// The latest Frame `stream` showed, as its display texture holds it:
     /// `Rgba8`, in the ring's size, encoded for an SDR display.
     pub fn read_back(&self, stream: FrameStreamId) -> Option<Frame> {
@@ -280,6 +288,7 @@ impl TextureRegistry {
             };
             display.render(gpu, picture, at, &stream.canvas, &target);
             *shown = Some(Shown { slot, pts });
+            *lock(&stream.showing_at) = Some(pts);
             ring.presented.store(slot, Ordering::Release);
             // Before anybody can read the Frame back: whoever did, and was
             // told of it only then, would take it for another.
@@ -325,6 +334,7 @@ impl TextureRegistry {
             },
             canvas: canvas_texture(gpu, width, height),
             shown: Mutex::new(None),
+            showing_at: Mutex::new(None),
             used: AtomicU64::new(order),
         });
         streams.insert(id, stream.clone());

@@ -13,8 +13,8 @@ use egui_tiles::{Behavior, SimplificationOptions, TileId, UiResponse};
 use studio_core::api::{Command, EngineEvent, Event, Reply, Request};
 use studio_core::{
     Capability, ClipId, DriftSource, EndpointId, Engine, Error, FrameStreamId, ModelState, NodeId,
-    NodeTypeDescriptor, Owner, Project, ProjectId, Rational, Revision, RoutingPolicy,
-    RunAcceptance, ShotId, Timestamp,
+    NodeTypeDescriptor, Owner, PlaybackSource, Project, ProjectId, Rational, Revision,
+    RoutingPolicy, RunAcceptance, ShotId, Timestamp,
 };
 use studio_render::TextureRegistry;
 
@@ -31,9 +31,11 @@ use crate::inspector::{self, Choices, Endpoints, InspectorPanel};
 use crate::jobs::{self, JobsPanel};
 use crate::layout::{Layout, Preset};
 use crate::legible;
+use crate::listening::Listening;
 use crate::new_project::{Filled, NewProject};
 use crate::node_graph::{self, NodeGraphPanel, RunAction, Shown};
 use crate::playback::{PlaybackKey, PlaybackUi};
+use crate::preview_panel;
 use crate::project_settings::ProjectSettings;
 use crate::projection::Projection;
 use crate::recent::RecentProjects;
@@ -43,13 +45,17 @@ use crate::set_viewport::{self, Screen, SetViewport};
 use crate::settings::Settings;
 use crate::storyboard::{Edit, StoryboardPanel};
 use crate::timeline::{self, TimelinePanel};
+use crate::transport;
 use crate::viewport::{Previews, Viewport};
+use crate::waveform::WaveformView;
 
 /// How long closing the window waits for the engine to say it is done.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 
 /// Where eframe keeps the layout among the user's UI state.
 const LAYOUT: &str = "workspace_layout";
+/// Where eframe keeps how loud the user listens.
+const LISTENING: &str = "listening";
 /// Where eframe keeps the recent projects.
 const RECENT: &str = "recent_projects";
 
@@ -103,6 +109,8 @@ struct Open {
     jobs: JobsPanel,
     /// Playback of the selected Shot's Take in the Preview Viewport.
     playback: PlaybackUi,
+    /// The waveform of what plays there, if it has no picture.
+    waveform: WaveformView,
     /// The Export dialog and the Export it follows.
     export: crate::export::ExportDialog,
     /// The project's own settings.
@@ -198,6 +206,10 @@ enum Intent {
     TimelineFocus,
     /// A playback control from the Preview Viewport's keyboard.
     Playback(PlaybackKey),
+    /// Something the user did in the Preview Viewport itself.
+    Viewport(preview_panel::Ask),
+    /// Play a Take or Asset in the Preview Viewport from its start.
+    Play(PlaybackSource),
     Select(Selection),
     /// Show a Take or Asset at a time in the Preview Viewport.
     Look(DriftSource, Rational),
@@ -213,6 +225,7 @@ pub struct Workspace {
     client: Client,
     dialogs: Box<dyn Dialogs>,
     recent: RecentProjects,
+    listening: Listening,
     open: Option<Open>,
     /// Every Node type the engine has registered, which the Node Graph's
     /// add-Node menu lists.
@@ -257,11 +270,18 @@ impl Workspace {
             .unwrap_or_default();
         let client = Client::new(engine, cc.egui_ctx.clone());
         client.send(Request::new(Command::ListNodeTypes));
+        let listening = cc
+            .storage
+            .and_then(|storage| eframe::get_value::<Listening>(storage, LISTENING))
+            .unwrap_or_default();
+        let volume = listening.heard_at();
+        client.send(Request::new(Command::SetListeningVolume { volume }));
         Workspace {
             layout,
             client,
             dialogs,
             recent,
+            listening,
             open: None,
             node_types: Vec::new(),
             endpoints: Endpoints::new(),
@@ -526,6 +546,7 @@ impl Workspace {
         open.characters.suggestions.event(event);
         open.scores.event(event);
         open.playback.event(event);
+        open.waveform.event(event);
         if let Some(pts) = open.playback.timeline_position() {
             open.timeline.set_playhead(pts);
         }
@@ -540,13 +561,23 @@ impl Workspace {
                 suggestions,
                 ..
             } = &mut open.characters;
-            picture.answered(ticket, &result)
+            open.waveform.answered(ticket, &result)
+                || picture.answered(ticket, &result)
                 || suggestions.answered(ticket, &result)
                 || open.scores.answered(ticket, &result)
         });
         if !is_theirs {
             self.settings.answered(ticket, result);
         }
+    }
+
+    /// Asks for the waveform that the Preview Viewport shows.
+    fn sync_waveform(&mut self) {
+        let Some(open) = &mut self.open else { return };
+        let client = &self.client;
+        (open.waveform).sync(open.projection.project_id(), &mut |command| {
+            client.send_aside(Request::new(command))
+        });
     }
 
     /// Plays the picture that the Characters panel shows, and no other, and
@@ -616,7 +647,7 @@ impl Workspace {
                 return;
             }
         }
-        if is_playback_command(&request.command) {
+        if playback_of(&request.command).is_some() {
             match &result {
                 Ok(reply) => self.playback_replied(&request, reply),
                 Err(error) => self.refused(&request, error),
@@ -660,6 +691,7 @@ impl Workspace {
                     set_viewport: SetViewport::default(),
                     jobs: JobsPanel::default(),
                     playback: PlaybackUi::new(),
+                    waveform: WaveformView::default(),
                     export: crate::export::ExportDialog::new(),
                     settings: ProjectSettings::new(),
                     scores: Scores::default(),
@@ -747,15 +779,8 @@ impl Workspace {
     fn playback_replied(&mut self, request: &Request, reply: &Reply) {
         let commands = {
             let Some(open) = &mut self.open else { return };
-            let project = match &request.command {
-                Command::StartPlayback { project, .. }
-                | Command::PausePlayback { project, .. }
-                | Command::ResumePlayback { project, .. }
-                | Command::SeekPlayback { project, .. }
-                | Command::StopPlayback { project, .. } => *project,
-                _ => return,
-            };
-            if open.projection.project_id() != project {
+            let of = playback_of(&request.command).map(|(project, _)| project);
+            if of != Some(open.projection.project_id()) {
                 return;
             }
             let Open {
@@ -851,21 +876,15 @@ impl Workspace {
             if let Some(open) = &mut self.open
                 && open.projection.project_id() == *project
             {
-                open.playback.start_refused(*project, source);
+                open.playback.start_refused(*project, *source);
             }
-        } else if let Command::PausePlayback { project, stream }
-        | Command::ResumePlayback { project, stream }
-        | Command::SeekPlayback {
-            project, stream, ..
-        }
-        | Command::StopPlayback { project, stream } = &request.command
-        {
+        } else if let Some((project, Some(stream))) = playback_of(&request.command) {
             // A playback that ended before the command arrived needs no telling.
             if matches!(error, Error::PlaybackNotRunning { .. }) {
                 if let Some(open) = &mut self.open
-                    && open.projection.project_id() == *project
+                    && open.projection.project_id() == project
                 {
-                    open.playback.not_running(*stream);
+                    open.playback.not_running(stream);
                 }
                 return;
             }
@@ -987,14 +1006,19 @@ impl Workspace {
                     .map(|edit| move |project| edit.command(project)),
             ),
             Intent::Scrub(time) => {
-                self.timeline_focused = true;
-                self.scrub(time);
+                self.focus_timeline();
+                self.ask_playback(|playback, _, project| playback.scrub_timeline(project, time));
             }
             Intent::TimelineFocus => {
-                self.timeline_focused = true;
+                self.focus_timeline();
                 self.restart_timeline();
             }
             Intent::Playback(key) => self.playback_key(key),
+            Intent::Viewport(ask) => self.viewport_asked(ask),
+            Intent::Play(source) => {
+                self.layout.show(Panel::PreviewViewport);
+                self.ask_playback(|playback, id, project| playback.play(id, project, source));
+            }
             Intent::Select(selection) => {
                 if !matches!(selection, Selection::Clip(_)) {
                     self.timeline_focused = false;
@@ -1112,81 +1136,69 @@ impl Workspace {
         }
     }
 
-    /// Restarts the Timeline playing from its playhead when the user focuses
-    /// it and its playback had stopped. It changes nothing of the project, so
-    /// it expects no revision.
+    /// The Timeline is what the user works on now, and plays instead of what
+    /// they went to look at.
+    fn focus_timeline(&mut self) {
+        self.timeline_focused = true;
+        if let Some(open) = &mut self.open {
+            open.playback.back_to_timeline();
+        }
+    }
+
     /// Shows `source` at `time` in the Preview Viewport.
     fn look(&mut self, source: DriftSource, time: Rational) {
+        self.layout.show(Panel::PreviewViewport);
+        self.ask_playback(|playback, id, project| playback.look(id, project, source.into(), time));
+    }
+
+    /// Restarts the Timeline playing from its playhead when the user focuses
+    /// it and its playback had stopped.
+    fn restart_timeline(&mut self) {
+        let Some(open) = &self.open else { return };
+        let playhead = open.timeline.playhead();
+        self.ask_playback(|playback, _, project| playback.restart_timeline(project, playhead));
+    }
+
+    fn playback_key(&mut self, key: PlaybackKey) {
+        self.ask_playback(|playback, _, project| playback.key(project, key));
+    }
+
+    /// Does what the user asked for in the Preview Viewport.
+    fn viewport_asked(&mut self, ask: preview_panel::Ask) {
+        use preview_panel::Ask;
+        match ask {
+            Ask::Transport(transport::Ask::Toggle) => self.playback_key(PlaybackKey::Toggle),
+            Ask::Transport(transport::Ask::Loop(looping)) => {
+                self.ask_playback(|playback, _, _| Vec::from_iter(playback.set_looping(looping)))
+            }
+            Ask::Seek(time) => {
+                self.ask_playback(|playback, _, project| playback.seek(project, time));
+            }
+            Ask::Scrub(time) => {
+                self.ask_playback(|playback, _, project| playback.scrub(project, time));
+            }
+            Ask::Transport(transport::Ask::Listen(listening)) => {
+                self.listening = listening;
+                let volume = listening.heard_at();
+                (self.client).send(Request::new(Command::SetListeningVolume { volume }));
+            }
+        }
+    }
+
+    /// Sends what `asks` wants of the playback in the Preview Viewport. It
+    /// changes nothing of the project, so it expects no revision.
+    fn ask_playback(
+        &mut self,
+        asks: impl FnOnce(&mut PlaybackUi, ProjectId, &Project) -> Vec<Command>,
+    ) {
         let Some(open) = &mut self.open else { return };
         let Some(project) = open.projection.project() else {
             return;
         };
-        self.layout.show(Panel::PreviewViewport);
-        let id = open.projection.project_id();
-        for command in open.playback.look(id, project, source, time) {
-            self.client.send(Request::new(command));
+        let commands = asks(&mut open.playback, open.projection.project_id(), project);
+        if let Some(pts) = open.playback.timeline_position() {
+            open.timeline.set_playhead(pts);
         }
-    }
-
-    fn restart_timeline(&mut self) {
-        let commands = {
-            let Some(open) = &mut self.open else { return };
-            let Open {
-                projection,
-                timeline,
-                playback,
-                ..
-            } = open;
-            let Some(project) = projection.project() else {
-                return;
-            };
-            playback.restart_timeline(project, timeline.playhead())
-        };
-        for command in commands {
-            self.client.send(Request::new(command));
-        }
-    }
-
-    /// Sends what a playback key asks of the running session. It changes
-    /// nothing of the project, so it expects no revision.
-    fn playback_key(&mut self, key: PlaybackKey) {
-        let commands = {
-            let Some(open) = &mut self.open else { return };
-            let Open {
-                projection,
-                timeline,
-                playback,
-                ..
-            } = open;
-            let Some(project) = projection.project() else {
-                return;
-            };
-            let commands = playback.key(project, key);
-            if let Some(pts) = playback.timeline_position() {
-                timeline.set_playhead(pts);
-            }
-            commands
-        };
-        for command in commands {
-            self.client.send(Request::new(command));
-        }
-    }
-
-    /// Sends what a Timeline scrub asks of the running session, if any. It
-    /// changes nothing of the project, so it expects no revision.
-    fn scrub(&mut self, time: Rational) {
-        let commands = {
-            let Some(open) = &mut self.open else { return };
-            let Open {
-                projection,
-                playback,
-                ..
-            } = open;
-            let Some(project) = projection.project() else {
-                return;
-            };
-            playback.scrub(project, time)
-        };
         for command in commands {
             self.client.send(Request::new(command));
         }
@@ -1463,6 +1475,7 @@ impl eframe::App for Workspace {
                 recent: &self.recent,
                 node_types: &self.node_types,
                 viewport: &mut self.viewport,
+                listening: self.listening,
                 screen: &mut self.screen,
                 settled,
                 intents: &mut intents,
@@ -1509,11 +1522,13 @@ impl eframe::App for Workspace {
         }
         self.sync_playback();
         self.sync_characters();
+        self.sync_waveform();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, LAYOUT, &self.layout);
         eframe::set_value(storage, RECENT, &self.recent);
+        eframe::set_value(storage, LISTENING, &self.listening);
     }
 
     fn on_exit(&mut self) {
@@ -1648,21 +1663,29 @@ fn action_name(command: &Command) -> &'static str {
         Command::PausePlayback { .. } => "Pausing the playback",
         Command::ResumePlayback { .. } => "Resuming the playback",
         Command::SeekPlayback { .. } => "Seeking the playback",
+        Command::SetPlaybackLoop { .. } => "Looping the playback",
+        Command::SetListeningVolume { .. } => "Changing the listening volume",
         Command::StopPlayback { .. } => "Stopping the playback",
         _ => "The request",
     }
 }
 
-/// Whether `command` drives a playback session, which bumps no revision.
-fn is_playback_command(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::StartPlayback { .. }
-            | Command::PausePlayback { .. }
-            | Command::ResumePlayback { .. }
-            | Command::SeekPlayback { .. }
-            | Command::StopPlayback { .. }
-    )
+/// The project whose playback `command` drives, if it does, which bumps no
+/// revision, and the stream of the session, unless it is to start one.
+fn playback_of(command: &Command) -> Option<(ProjectId, Option<FrameStreamId>)> {
+    match *command {
+        Command::StartPlayback { project, .. } => Some((project, None)),
+        Command::PausePlayback { project, stream }
+        | Command::ResumePlayback { project, stream }
+        | Command::SeekPlayback {
+            project, stream, ..
+        }
+        | Command::SetPlaybackLoop {
+            project, stream, ..
+        }
+        | Command::StopPlayback { project, stream } => Some((project, Some(stream))),
+        _ => None,
+    }
 }
 
 /// How the dock draws each panel.
@@ -1672,6 +1695,7 @@ struct Panels<'a> {
     recent: &'a RecentProjects,
     node_types: &'a [NodeTypeDescriptor],
     viewport: &'a mut Viewport,
+    listening: Listening,
     screen: &'a mut Screen,
     /// Nothing is in flight, and what is shown is as new as what is known.
     settled: bool,
@@ -1721,6 +1745,8 @@ impl Behavior<Panel> for Panels<'_> {
                 if let Some(project) = open.projection.project() {
                     let outcome = assets::show(ui, project, &mut open.scores);
                     self.intents.extend(looks(&outcome.scores));
+                    let play = outcome.play.map(|asset| PlaybackSource::Asset { asset });
+                    self.intents.extend(play.map(Intent::Play));
                     if outcome.import {
                         self.intents.push(Intent::ImportFromDialog);
                     }
@@ -1742,6 +1768,12 @@ impl Behavior<Panel> for Panels<'_> {
                     let outcome =
                         (open.inspector).show(ui, project, self.selection, shown, &mut open.scores);
                     self.intents.extend(looks(&outcome.scores));
+                    let play = shot.zip(outcome.play);
+                    let play = play.map(|(shot, take)| PlaybackSource::Shot {
+                        shot,
+                        take: Some(take),
+                    });
+                    self.intents.extend(play.map(Intent::Play));
                     if outcome.characters {
                         self.intents.push(Intent::ShowPanel(Panel::Characters));
                     }
@@ -1828,19 +1860,15 @@ impl Behavior<Panel> for Panels<'_> {
             }
             (Panel::PreviewViewport, Some(open)) => {
                 if let Some(project) = open.projection.project() {
-                    let playback = open
-                        .playback
-                        .stream()
-                        .filter(|&stream| self.viewport.is_showing(stream));
-                    let shot = self.selection.shot();
-                    let live = shot.and_then(|shot| open.previews.live(shot));
-                    let ended = open
-                        .playback
-                        .ended_stream()
-                        .filter(|&stream| self.viewport.is_showing(stream));
-                    let preview = shot.and_then(|shot| open.previews.of(shot));
-                    let stream = playback.or(live).or(ended).or(preview);
-                    self.viewport.show(ui, stream, project.primary_format);
+                    let shown = preview_panel::Shown {
+                        project,
+                        shot: self.selection.shot(),
+                        playback: &open.playback,
+                        previews: &open.previews,
+                        listening: self.listening,
+                    };
+                    let ask = preview_panel::show(ui, &shown, self.viewport, &mut open.waveform);
+                    self.intents.extend(ask.map(Intent::Viewport));
                 } else {
                     ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
                 }

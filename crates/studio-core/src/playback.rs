@@ -21,7 +21,7 @@ use crate::time::{Rational, TimeRange};
 
 /// What a client asked to play: a Shot's or a Cue's Take, an imported Asset
 /// or the Timeline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PlaybackSource {
     /// A Shot's Take: `take` if given, else the Shot's selected Take.
@@ -43,13 +43,30 @@ pub enum PlaybackSource {
 }
 
 /// What is seen and what is heard of a source that isn't the Timeline. There is
-/// at least one of the two.
-struct SeenAndHeard<'a> {
-    picture: Option<&'a Asset>,
-    sound: Option<&'a Asset>,
+/// at least one of the two. This is the one rule for that, which clients use
+/// too.
+#[derive(Debug, Clone, Copy)]
+pub struct SeenAndHeard<'a> {
+    pub picture: Option<&'a Asset>,
+    pub sound: Option<&'a Asset>,
 }
 
 impl<'a> SeenAndHeard<'a> {
+    /// What `source` plays now, or `None` if it is the Timeline. An error says
+    /// why there is nothing to play.
+    pub fn of(
+        project: &'a Project,
+        source: &PlaybackSource,
+    ) -> Result<Option<SeenAndHeard<'a>>, Error> {
+        match *source {
+            PlaybackSource::Shot { shot, take } => Self::of_take(project, shot.into(), take),
+            PlaybackSource::Cue { cue, take } => Self::of_take(project, Owner::Cue(cue), take),
+            PlaybackSource::Asset { asset } => Self::of_asset(project, asset),
+            PlaybackSource::Timeline => return Ok(None),
+        }
+        .map(Some)
+    }
+
     fn of_asset(project: &'a Project, asset: AssetId) -> Result<SeenAndHeard<'a>, Error> {
         let asset = project.asset(asset)?;
         Ok(SeenAndHeard {
@@ -85,7 +102,7 @@ impl<'a> SeenAndHeard<'a> {
 
     /// How long it plays: for as long as the longer of the two. A still has no
     /// length of its own where there is sound.
-    fn length(&self, project: &Project) -> Rational {
+    pub fn length(&self, project: &Project) -> Rational {
         let sound = self.sound_length();
         let is_still = |asset: &Asset| asset.kind() == MediaKind::Image;
         match self.picture {
@@ -186,22 +203,15 @@ impl PlaybackPlan {
             });
             Vec::from_iter(clip)
         };
-        let single = |media: SeenAndHeard<'_>| {
-            let end = media.length(project);
-            // A video holds its last frame while its sound goes on.
-            let picture = whole(media.picture, end);
-            (picture, whole(media.sound, media.sound_length()), end)
-        };
 
-        let (clips, sounds, source_end) = match &request.source {
-            &PlaybackSource::Shot { shot, take } => {
-                single(SeenAndHeard::of_take(project, shot.into(), take)?)
+        let (clips, sounds, source_end) = match SeenAndHeard::of(project, &request.source)? {
+            Some(media) => {
+                let end = media.length(project);
+                // A video holds its last frame while its sound goes on.
+                let picture = whole(media.picture, end);
+                (picture, whole(media.sound, media.sound_length()), end)
             }
-            &PlaybackSource::Cue { cue, take } => {
-                single(SeenAndHeard::of_take(project, Owner::Cue(cue), take)?)
-            }
-            &PlaybackSource::Asset { asset } => single(SeenAndHeard::of_asset(project, asset)?),
-            PlaybackSource::Timeline => {
+            None => {
                 if project.timeline.clips().next().is_none() {
                     return Err(invalid("the Timeline has nothing to play".to_owned()));
                 }
@@ -362,6 +372,7 @@ pub struct ListeningVolume(u8);
 
 impl ListeningVolume {
     pub const FULL: ListeningVolume = ListeningVolume(100);
+    pub const SILENT: ListeningVolume = ListeningVolume(0);
 
     pub fn new(percent: u8) -> Result<ListeningVolume, Error> {
         match percent {

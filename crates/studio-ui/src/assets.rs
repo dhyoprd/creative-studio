@@ -14,12 +14,15 @@ use studio_core::{
 
 use crate::Panel;
 use crate::drift::{self, Scores};
+use crate::rows::action;
 
 /// What one frame of the panel asks for.
 #[derive(Debug, Default)]
 pub(crate) struct Outcome {
     /// The user asked to pick files to import.
     pub(crate) import: bool,
+    /// The Asset to play.
+    pub(crate) play: Option<AssetId>,
     /// What the user wants after looking at the scores.
     pub(crate) scores: drift::Outcome,
 }
@@ -48,8 +51,13 @@ pub(crate) fn show(ui: &mut Ui, project: &Project, scores: &mut Scores) -> Outco
             for asset in &project.assets {
                 let source = DriftSource::Asset { asset: asset.id };
                 row(ui, asset, |ui| {
+                    let name = &asset.name;
+                    let plays = asset.kind() != MediaKind::Image;
+                    if plays && action(ui, "Play", &format!("Play {name}")).clicked() {
+                        out.play = Some(asset.id);
+                    }
                     if asset.kind().has_picture() {
-                        scores.menu(ui, project, source, &asset.name);
+                        scores.menu(ui, project, source, name);
                     }
                 });
                 let shown = scores.show(ui, project, source, &asset.name);
@@ -88,7 +96,7 @@ fn row(ui: &mut Ui, asset: &Asset, buttons: impl FnOnce(&mut Ui)) {
     response.on_hover_text(if asset.kind().has_picture() {
         "Drag into the Node Graph or onto a Track"
     } else {
-        "Drag into the Node Graph. Audio can't be played or placed on a Track yet"
+        "Drag into the Node Graph. Audio can't be placed on a Track yet"
     });
 }
 

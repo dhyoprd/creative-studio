@@ -151,8 +151,8 @@ pub use owner::{Owned, Owner};
 pub use place::Place;
 pub use playback::{
     ListeningVolume, PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession,
-    PlaybackSink, PlaybackSound, PlaybackSource, PlaybackStopReason, SilentReason, SoundLevel,
-    SoundLevels,
+    PlaybackSink, PlaybackSound, PlaybackSource, PlaybackStopReason, SeenAndHeard, SilentReason,
+    SoundLevel, SoundLevels,
 };
 pub use poses::{Keypoint, Pose, PoseTrack, PosesInFrame};
 pub use positions::{Confidence, Coordinate, Point};

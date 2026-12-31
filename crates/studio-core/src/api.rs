@@ -595,6 +595,14 @@ pub enum Command {
         stream: FrameStreamId,
         time: Rational,
     },
+    /// Has playback on `stream` start over at its end from now on, or stop
+    /// there. It goes on from where it is.
+    SetPlaybackLoop {
+        project: ProjectId,
+        stream: FrameStreamId,
+        #[serde(rename = "loop")]
+        looping: bool,
+    },
     /// Stops playback on `stream`.
     StopPlayback {
         project: ProjectId,
@@ -925,6 +933,12 @@ pub enum Reply {
     /// The playback seeked.
     PlaybackSeeked {
         stream: FrameStreamId,
+    },
+    /// The playback starts over at its end, or stops there.
+    PlaybackLoopSet {
+        stream: FrameStreamId,
+        #[serde(rename = "loop")]
+        looping: bool,
     },
     /// The playback stopped.
     PlaybackStopped {

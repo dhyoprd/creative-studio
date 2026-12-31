@@ -260,6 +260,39 @@ fn what_has_no_sound_opens_no_device() {
     assert_eq!(bench.device.opened(), 0);
 }
 
+/// It is asked for while it plays, and nothing is lost or heard twice for it.
+#[test]
+fn playback_is_told_to_loop_and_to_stop_looping() {
+    let bench = Bench::new();
+    let file = bench.root.bundles().join("rising.wav");
+    let rising = Vec::from_iter((1..=24_000).map(|index| index as f32 / 32_768.0));
+    write(&file, SoundLayout::Mono, &rising);
+    let asset = bench.import(&file);
+    let stream = bench.play(PlaybackSource::Asset { asset });
+    let set = |project, looping| {
+        bench.root.send(Command::SetPlaybackLoop {
+            project,
+            stream,
+            looping,
+        })
+    };
+
+    let events = bench.root.engine.subscribe();
+    bench.device.play(10_000);
+    let looping = true;
+    let done = Ok(Reply::PlaybackLoopSet { stream, looping });
+    assert_eq!(set(bench.project, looping), done);
+    bench.device.play(24_000);
+    assert!(set(bench.project, false).is_ok());
+    bench.device.play(14_000);
+
+    let heard = bench.device.take_played();
+    assert_heard(&heard, &sound_of(&file, 24_000).repeat(2));
+    while !matches!(next(&events), Event::PlaybackStopped { .. }) {}
+    let ended = Error::PlaybackNotRunning { stream };
+    assert_eq!(set(bench.project, true), Err(ended));
+}
+
 #[test]
 fn the_listening_volume_changes_what_is_heard_and_neither_levels_nor_the_project() {
     let bench = Bench::new();
