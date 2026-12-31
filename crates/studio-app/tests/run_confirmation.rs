@@ -320,6 +320,7 @@ fn demanding(host: &Loopback) -> TestRoot {
             outputs: vec![PortDecl::new("video", PortType::Video)],
             params: BTreeMap::new(),
             added_params: BTreeSet::new(),
+            reads_set: false,
             cost: CostClass::Expensive,
             capability: Some(Capability::TextToVideo),
         };

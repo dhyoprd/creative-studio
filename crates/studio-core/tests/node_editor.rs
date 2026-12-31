@@ -31,6 +31,7 @@ fn prompt() -> NodeTypeDescriptor {
         outputs: vec![PortDecl::new("text", PortType::Text)],
         params: BTreeMap::from([("text".to_owned(), ParamValue::Text(String::new()))]),
         added_params: BTreeSet::new(),
+        reads_set: false,
         cost: CostClass::Cheap,
         capability: None,
     }
@@ -44,6 +45,7 @@ fn text_to_video() -> NodeTypeDescriptor {
         outputs: vec![PortDecl::new("video", PortType::Video)],
         params: BTreeMap::new(),
         added_params: BTreeSet::new(),
+        reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToVideo),
     }

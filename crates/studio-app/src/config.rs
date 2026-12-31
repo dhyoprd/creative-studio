@@ -117,7 +117,8 @@ impl Launch {
     /// build with the test Provider, `[--test-provider-latency-ms <n>]
     /// [--test-provider-progress-steps <n>] [--test-loopback-port <n>]
     /// [--test-provider-cloud] [--test-provider-metered]
-    /// [--test-provider-other-model] [--test-z-image]`, `--test-loopback-port`
+    /// [--test-provider-other-model] [--test-provider-steered]
+    /// [--test-z-image]`, `--test-loopback-port`
     /// to send what is for a cloud Provider to this machine, and
     /// `--test-z-image` to make pictures with fixture weights too. A headless
     /// engine downloads weights for a Job only with `--allow-model-downloads`.
@@ -175,6 +176,9 @@ impl Launch {
                 Some("--test-provider-other-model") if studio_ml::HAS_TEST_PROVIDER => {
                     providers.test_provider.other_model = true;
                 }
+                Some("--test-provider-steered") if studio_ml::HAS_TEST_PROVIDER => {
+                    providers.test_provider.steered = true;
+                }
                 Some("--test-z-image") if studio_ml::HAS_TEST_PROVIDER => {
                     providers.test_z_image = true;
                 }
@@ -188,6 +192,7 @@ impl Launch {
                     | "--test-provider-cloud"
                     | "--test-provider-metered"
                     | "--test-provider-other-model"
+                    | "--test-provider-steered"
                     | "--test-z-image"
                     | "--test-loopback-port"),
                 ) => require_test_build(flag)?,
@@ -487,6 +492,7 @@ mod tests {
             "--test-provider-cloud",
             "--test-provider-metered",
             "--test-provider-other-model",
+            "--test-provider-steered",
             "--test-z-image",
             "--test-loopback-port",
             "4000",
@@ -502,6 +508,7 @@ mod tests {
         assert!(test_provider.cloud);
         assert!(test_provider.metered);
         assert!(test_provider.other_model);
+        assert!(test_provider.steered);
     }
 
     #[test]

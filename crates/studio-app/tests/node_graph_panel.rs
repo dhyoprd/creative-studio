@@ -34,6 +34,7 @@ fn with_an_optional_input() -> TestRoot {
         let mut styled = node_types.get(&video).unwrap().clone();
         let executor = node_types.executor(&video).unwrap().clone();
         styled.id = NodeTypeId::new("styled");
+        styled.inputs.truncate(1);
         styled
             .inputs
             .push(PortDecl::optional("style", PortType::Text));
@@ -438,6 +439,7 @@ fn metered() -> TestRoot {
             outputs: vec![PortDecl::new("video", PortType::Video)],
             params: BTreeMap::new(),
             added_params: BTreeSet::new(),
+            reads_set: false,
             cost: CostClass::Expensive,
             capability: Some(Capability::TextToVideo),
         };
@@ -554,7 +556,7 @@ fn a_drag_moves_a_node_in_one_undoable_step() {
 fn wired_positions() -> (studio_core::EditorPosition, studio_core::EditorPosition) {
     (
         studio_core::EditorPosition { x: 0, y: 0 },
-        studio_core::EditorPosition { x: 280, y: 0 },
+        studio_core::EditorPosition { x: 320, y: 0 },
     )
 }
 
@@ -690,6 +692,9 @@ fn a_node_the_engine_changes_elsewhere_is_drawn_where_the_project_has_it() {
     ui.settle();
 
     let after = header(&ui, "Prompt #1");
-    assert!(after.x > before.x + 100.0 && after.y > before.y + 100.0);
+    // By 120 and 100 canvas units, at whatever the zoom is.
+    let moved = after - before;
+    assert!(moved.y > 50.0, "{moved:?}");
+    assert!((moved.x / moved.y - 1.2).abs() < 0.02, "{moved:?}");
     let _ = Role::Button;
 }

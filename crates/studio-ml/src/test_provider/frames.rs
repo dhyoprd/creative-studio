@@ -2,11 +2,13 @@
 //! each carrying a large-block stamp of the seed and the frame index that
 //! survives AV1 and VP9 compression, so a test can decode any media made
 //! from them and tell which Take and frame it shows. Those made from an
-//! image carry a second stamp, in their colour, that says which image.
+//! image carry a second stamp, in their colour, that says which image, and
+//! those that follow a Camera Path a third, beside it, that says where the
+//! camera is.
 
 use studio_core::{
-    BlobHash, ColorMeta, ColorRange, EditRate, Frame, JobRequest, PixelFormat, ProviderError,
-    Rational, VideoCodec, VideoEncoding, YuvMatrix,
+    BlobHash, Camera, CameraPath, ColorMeta, ColorRange, EditRate, Frame, JobRequest, PixelFormat,
+    ProviderError, Rational, VideoCodec, VideoEncoding, YuvMatrix,
 };
 
 /// The stamp's grid: 16 columns by 8 rows of cells, each one bit.
@@ -37,6 +39,10 @@ pub struct Stamp {
 const INPUT_GRID: u32 = 8;
 /// A cell's U and V: these for 1, and swapped for 0.
 const INPUT_CHROMA: (u8, u8) = (160, 96);
+/// The camera stamp shares that grid and those bits. A cell says its bit by
+/// how far U and V both lie above the middle for 1, or below it for 0, which
+/// leaves what lies between them to the input stamp.
+const CAMERA_CHROMA: i32 = 24;
 
 /// Which image a frame was made from: the start of its blob's hash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -51,10 +57,36 @@ impl InputStamp {
 
     /// The 64 bits it is drawn from.
     fn bits(self) -> u64 {
-        // Told apart from a frame of one tint, which reads as equal bits.
-        let check = mix(self.0 ^ u64::from(SYNC)) & 0xffff;
-        self.0 | (check << 48)
+        checked(self.0)
     }
+}
+
+/// The 48 bits of `stamp` with a check over them, which tells them apart from
+/// a frame of one tint, as that reads as equal bits.
+fn checked(stamp: u64) -> u64 {
+    let check = mix(stamp ^ u64::from(SYNC)) & 0xffff;
+    stamp | (check << 48)
+}
+
+/// Where the camera is in a frame: the start of a hash over all of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CameraStamp(u64);
+
+impl CameraStamp {
+    /// The stamp of a frame seen by `camera`.
+    pub fn of(camera: &Camera) -> CameraStamp {
+        CameraStamp(mix(fold(FOLD_START, &written(camera))) & 0xffff_ffff_ffff)
+    }
+
+    /// The 64 bits it is drawn from.
+    fn bits(self) -> u64 {
+        checked(self.0)
+    }
+}
+
+/// What a hash over part of a camera is made of: its serde form.
+fn written(camera: &impl serde::Serialize) -> Vec<u8> {
+    serde_json::to_vec(camera).expect("a camera is plain data")
 }
 
 /// The frames the test Provider renders for one request, at its size. For a
@@ -67,6 +99,8 @@ pub struct Frames {
     still: bool,
     /// The image it was made from, if any.
     input: Option<InputStamp>,
+    /// The Camera Path it follows, if any.
+    camera: Option<CameraPath>,
     seed: u64,
     width: u32,
     height: u32,
@@ -135,6 +169,11 @@ impl Frames {
         Ok(Frames {
             still: matches!(request, JobRequest::TextToImage { .. }),
             input,
+            camera: match request {
+                JobRequest::TextToVideo { camera, .. }
+                | JobRequest::ImageToVideo { camera, .. } => camera.clone(),
+                _ => None,
+            },
             seed: *seed,
             width,
             height,
@@ -189,6 +228,10 @@ impl Frames {
     pub fn frame(&self, index: u32) -> Frame {
         assert!(index < self.count, "frame {index} of {}", self.count);
         let (w, h) = (self.width as usize, self.height as usize);
+        let pts = self
+            .frame_time
+            .checked_mul(Rational::whole(i64::from(index)))
+            .expect("u32 frames at an Edit Rate fit");
         let bits = stamp_bits(Stamp {
             seed: self.seed,
             frame: index,
@@ -223,22 +266,27 @@ impl Frames {
         if !self.still {
             let (w, h) = (w.div_ceil(2), h.div_ceil(2));
             let input = self.input.map(InputStamp::bits);
+            let camera = self.camera.as_ref().map(|path| path.at(pts));
+            let camera = camera.map(|camera| CameraStamp::of(&camera).bits());
             for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x))) {
                 let cell = |at: usize, len: usize| (at * INPUT_GRID as usize / len) as u32;
-                data.extend_from_slice(&match input {
-                    None => [u, v],
-                    Some(bits) if (bits >> (cell(y, h) * INPUT_GRID + cell(x, w))) & 1 == 1 => {
-                        [INPUT_CHROMA.0, INPUT_CHROMA.1]
-                    }
-                    Some(_) => [INPUT_CHROMA.1, INPUT_CHROMA.0],
-                });
+                let is_set = |bits: u64| (bits >> (cell(y, h) * INPUT_GRID + cell(x, w))) & 1 == 1;
+                let (u, v) = match input.map(is_set) {
+                    Some(true) => INPUT_CHROMA,
+                    Some(false) => (INPUT_CHROMA.1, INPUT_CHROMA.0),
+                    None if camera.is_some() => (128, 128),
+                    None => (u, v),
+                };
+                let lift = match camera.map(is_set) {
+                    Some(true) => CAMERA_CHROMA,
+                    Some(false) => -CAMERA_CHROMA,
+                    None => 0,
+                };
+                data.extend([u, v].map(|chroma| (i32::from(chroma) + lift) as u8));
             }
         }
         Frame {
-            pts: self
-                .frame_time
-                .checked_mul(Rational::whole(i64::from(index)))
-                .expect("u32 frames at an Edit Rate fit"),
+            pts,
             width: self.width,
             height: self.height,
             format,
@@ -313,6 +361,18 @@ pub fn read_stamp(frame: &Frame) -> Option<Stamp> {
 /// lossless or lossy encoding and in any layout, or `None` if it was made
 /// from none.
 pub fn read_input_stamp(frame: &Frame) -> Option<InputStamp> {
+    read_grid(frame, blueness).map(InputStamp)
+}
+
+/// Reads where the camera is in a frame rendered by [`Frames`], as
+/// [`read_input_stamp`] reads its image, or `None` if it follows no path.
+pub fn read_camera_stamp(frame: &Frame) -> Option<CameraStamp> {
+    read_grid(frame, purpleness).map(CameraStamp)
+}
+
+/// Reads the 48 bits of a stamp over the colour of `frame`, of which `lean`
+/// gives each pixel's: above 0 for 1. `None` if their check fails.
+fn read_grid(frame: &Frame, lean: fn(&Frame, usize, usize) -> i32) -> Option<u64> {
     let (w, h) = (frame.width as usize, frame.height as usize);
     if w < MIN_SIDE as usize
         || h < MIN_SIDE as usize
@@ -328,20 +388,37 @@ pub fn read_input_stamp(frame: &Frame) -> Option<InputStamp> {
             let quarter = |n: usize| (4 * i + n) * len / (4 * INPUT_GRID as usize);
             quarter(1)..quarter(3)
         };
-        let blueness: i64 = middle(row, h)
+        let leaning: i64 = middle(row, h)
             .flat_map(|y| middle(column, w).map(move |x| (x, y)))
-            .map(|(x, y)| i64::from(blueness(frame, x, y)))
+            .map(|(x, y)| i64::from(lean(frame, x, y)))
             .sum();
-        if blueness > 0 {
+        if leaning > 0 {
             bits |= 1 << cell;
         }
     }
-    let stamp = InputStamp(bits & 0xffff_ffff_ffff);
-    (stamp.bits() == bits).then_some(stamp)
+    let stamp = bits & 0xffff_ffff_ffff;
+    (checked(stamp) == bits).then_some(stamp)
 }
 
 /// How much more blue than red a pixel is, whatever the layout.
 fn blueness(frame: &Frame, x: usize, y: usize) -> i32 {
+    let (blue, red) = blue_and_red(frame, x, y);
+    blue - red
+}
+
+/// How much more blue and red than green a pixel is, whatever the layout.
+fn purpleness(frame: &Frame, x: usize, y: usize) -> i32 {
+    let (blue, red) = blue_and_red(frame, x, y);
+    match frame.format {
+        PixelFormat::P010 | PixelFormat::Nv12 => blue + red - 256,
+        PixelFormat::Rgb8 | PixelFormat::Rgba8 => {
+            blue + red - 2 * i32::from(brightness(frame, x, y))
+        }
+    }
+}
+
+/// How blue and how red a pixel is: its U and V, or its B and R.
+fn blue_and_red(frame: &Frame, x: usize, y: usize) -> (i32, i32) {
     let (w, h) = (frame.width as usize, frame.height as usize);
     // Where the pixel's pair of U and V starts, counted in samples.
     let chroma = w * h + 2 * (y / 2 * w.div_ceil(2) + x / 2);
@@ -352,7 +429,7 @@ fn blueness(frame: &Frame, x: usize, y: usize) -> i32 {
         PixelFormat::Rgb8 => (3 * (y * w + x) + 2, 3 * (y * w + x)),
         PixelFormat::Rgba8 => (4 * (y * w + x) + 2, 4 * (y * w + x)),
     };
-    i32::from(frame.data[blue]) - i32::from(frame.data[red])
+    (i32::from(frame.data[blue]), i32::from(frame.data[red]))
 }
 
 /// A pixel's brightness from 0 to 255, full range, whatever the layout.
@@ -403,8 +480,9 @@ fn content_hash(request: &JobRequest) -> u64 {
     let mut hash = FOLD_START;
     let mut eat = |bytes: &[u8]| hash = fold(hash, bytes);
     // Only what a request has is hashed: a still no time, and a request
-    // without a resolution as before there were any, which `MODEL_HASH` keeps.
-    let (prompt, time, size, resolution, seed) = match request {
+    // without a resolution or a camera as before there were any, which
+    // `MODEL_HASH` keeps.
+    let (prompt, time, size, resolution, seed, camera) = match request {
         JobRequest::TextToVideo {
             prompt,
             duration,
@@ -412,13 +490,21 @@ fn content_hash(request: &JobRequest) -> u64 {
             resolution,
             rate,
             seed,
-        } => (prompt, Some((duration, rate)), frame_size, resolution, seed),
+            camera,
+        } => (
+            prompt,
+            Some((duration, rate)),
+            frame_size,
+            resolution,
+            seed,
+            camera.as_ref(),
+        ),
         JobRequest::TextToImage {
             prompt,
             frame_size,
             resolution,
             seed,
-        } => (prompt, None, frame_size, resolution, seed),
+        } => (prompt, None, frame_size, resolution, seed, None),
         JobRequest::ImageToVideo {
             first_image,
             prompt,
@@ -427,9 +513,17 @@ fn content_hash(request: &JobRequest) -> u64 {
             resolution,
             rate,
             seed,
+            camera,
         } => {
             eat(first_image.blob.to_hex().as_bytes());
-            (prompt, Some((duration, rate)), frame_size, resolution, seed)
+            (
+                prompt,
+                Some((duration, rate)),
+                frame_size,
+                resolution,
+                seed,
+                camera.as_ref(),
+            )
         }
         JobRequest::TextToSoundEffect { .. } => unreachable!("a sound has no frames"),
         JobRequest::DepthEstimation { .. }
@@ -452,6 +546,9 @@ fn content_hash(request: &JobRequest) -> u64 {
     eat(&seed.to_le_bytes());
     if let Some(resolution) = resolution {
         eat(&resolution.short_side().to_le_bytes());
+    }
+    if let Some(camera) = camera {
+        eat(&written(camera));
     }
     hash
 }
@@ -476,6 +573,7 @@ mod tests {
             frame_size: Format::new(128, 96).unwrap(),
             resolution: None,
             rate: EditRate::new(24, 1).unwrap(),
+            camera: None,
             seed: 0xdead_beef_0123_4567,
         }
     }
@@ -515,6 +613,7 @@ mod tests {
             frame_size,
             resolution: None,
             rate,
+            camera: None,
             seed,
         })
         .unwrap();
@@ -547,6 +646,7 @@ mod tests {
                 frame_size,
                 resolution: None,
                 rate,
+                camera: None,
                 seed,
             },
             JobRequest::TextToVideo {
@@ -555,6 +655,7 @@ mod tests {
                 frame_size,
                 resolution: None,
                 rate,
+                camera: None,
                 seed,
             },
             JobRequest::TextToVideo {
@@ -563,6 +664,7 @@ mod tests {
                 frame_size: Format::new(128, 128).unwrap(),
                 resolution: None,
                 rate,
+                camera: None,
                 seed,
             },
             JobRequest::TextToVideo {
@@ -571,6 +673,7 @@ mod tests {
                 frame_size,
                 resolution: None,
                 rate: EditRate::new(25, 1).unwrap(),
+                camera: None,
                 seed,
             },
             JobRequest::TextToVideo {
@@ -579,6 +682,7 @@ mod tests {
                 frame_size,
                 resolution: None,
                 rate,
+                camera: None,
                 seed: seed + 1,
             },
             JobRequest::TextToVideo {
@@ -587,6 +691,7 @@ mod tests {
                 frame_size,
                 resolution: Resolution::new(720),
                 rate,
+                camera: None,
                 seed,
             },
         ];
@@ -667,6 +772,7 @@ mod tests {
             frame_size: Format::new(32, 96).unwrap(),
             resolution: None,
             rate,
+            camera: None,
             seed,
         };
         let instant = JobRequest::TextToVideo {
@@ -675,6 +781,7 @@ mod tests {
             frame_size: Format::new(128, 96).unwrap(),
             resolution: None,
             rate,
+            camera: None,
             seed,
         };
 
@@ -710,6 +817,7 @@ mod tests {
             frame_size: Format::new(128, 96).unwrap(),
             resolution: None,
             rate: EditRate::new(24, 1).unwrap(),
+            camera: None,
             seed: 7,
         }
     }
@@ -724,6 +832,48 @@ mod tests {
         assert_eq!(read_stamp(&still), Some(Stamp { seed: 7, frame: 0 }));
         assert_eq!(read_input_stamp(&still), None);
         assert_ne!(frames(&still_request("A harbour"))[0].data, still.data);
+    }
+
+    /// `request`, along a path that goes from the origin 6 m ahead in the
+    /// half second it lasts.
+    fn followed(mut request: JobRequest) -> (JobRequest, CameraPath) {
+        let end = Rational::new(1, 2).unwrap();
+        let ahead = studio_core::CameraMove {
+            direction: studio_core::MoveDirection::DollyIn,
+            amount: studio_core::Millionths::new(6.0).unwrap(),
+            start: Rational::ZERO,
+            end,
+        };
+        let path = CameraPath::default().with_moves(&[ahead]).unwrap();
+        if let JobRequest::TextToVideo { camera, .. } | JobRequest::ImageToVideo { camera, .. } =
+            &mut request
+        {
+            *camera = Some(path.clone());
+        }
+        (request, path)
+    }
+
+    #[test]
+    fn frames_that_follow_a_path_say_where_the_camera_is_beside_the_other_stamps() {
+        for (plain, image) in [
+            (request(), None),
+            (animate(b"one"), Some(InputStamp::of(&BlobHash::of(b"one")))),
+        ] {
+            let unsteered = frames(&plain);
+            let (request, path) = followed(plain);
+            let steered = frames(&request);
+
+            assert_eq!(steered.len(), 12);
+            for (index, (steered, unsteered)) in steered.iter().zip(&unsteered).enumerate() {
+                let camera = CameraStamp::of(&path.at(steered.pts));
+                assert_eq!(read_camera_stamp(steered), Some(camera), "frame {index}");
+                assert_eq!(read_input_stamp(steered), image, "frame {index}");
+                assert_eq!(read_stamp(steered), read_stamp(unsteered));
+                assert_eq!(read_camera_stamp(unsteered), None);
+            }
+            let first = read_camera_stamp(&steered[0]);
+            assert_ne!(first, read_camera_stamp(&steered[1]), "it moves");
+        }
     }
 
     #[test]

@@ -12,6 +12,7 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::camera::CameraPath;
 use crate::exec::{MediaRef, Value};
 use crate::faces::FaceLandmarks;
 use crate::media::{MediaReader, MediaWriter};
@@ -33,8 +34,7 @@ use crate::time::Rational;
 pub enum JobRequest {
     /// Video from a text prompt. The frame size follows the project's primary
     /// Format and the rate is its Edit Rate, which compile resolves into the
-    /// Node's params; they refine ADR-0019's shape additively. The camera
-    /// joins with Camera Paths (M4).
+    /// Node's params; they refine ADR-0019's shape additively.
     TextToVideo {
         prompt: String,
         /// Seconds.
@@ -43,6 +43,10 @@ pub enum JobRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resolution: Option<Resolution>,
         rate: EditRate,
+        /// How the camera is to move, as the Shot's author set it. An adapter
+        /// turns it into what its Endpoint takes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        camera: Option<CameraPath>,
         seed: u64,
     },
     /// A still from a text prompt.
@@ -65,6 +69,10 @@ pub enum JobRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resolution: Option<Resolution>,
         rate: EditRate,
+        /// How the camera is to move, as the Shot's author set it. An adapter
+        /// turns it into what its Endpoint takes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        camera: Option<CameraPath>,
         seed: u64,
     },
     /// A sound effect from a text prompt.
@@ -452,6 +460,7 @@ mod tests {
             frame_size: Format::new(1080, 1920).unwrap(),
             resolution: None,
             rate: EditRate::new(24, 1).unwrap(),
+            camera: None,
             seed: 7,
         };
 
@@ -547,6 +556,7 @@ mod tests {
             frame_size: Format::new(1080, 1920).unwrap(),
             resolution: None,
             rate: EditRate::new(24, 1).unwrap(),
+            camera: None,
             seed: 7,
         };
 

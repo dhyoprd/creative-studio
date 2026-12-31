@@ -33,8 +33,8 @@ fn walk(studio: &mut dyn Studio, bundles: &Path) {
         .iter()
         .find(|t| t.id == NodeTypeId::new("text_to_video"))
         .expect("Text-to-video is registered");
-    assert_eq!(video.inputs.len(), 1);
-    assert_eq!(video.inputs[0].name, "prompt");
+    let inputs: Vec<_> = video.inputs.iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(inputs, ["prompt", "camera"]);
     assert_eq!(video.inputs[0].ty, PortType::Text);
     assert!(!video.inputs[0].optional);
     assert_eq!(video.outputs[0].ty, PortType::Video);
@@ -202,6 +202,13 @@ fn a_client_sees_which_inputs_are_optional_over_both_transports() {
             .filter(|(_, input)| input.optional)
             .map(|(t, input)| (t.id.0.as_str(), input.name.as_str()))
             .collect();
-        assert_eq!(optional, [("text_to_video", "style")]);
+        assert_eq!(
+            optional,
+            [
+                ("image_to_video", "camera"),
+                ("text_to_video", "camera"),
+                ("text_to_video", "style"),
+            ]
+        );
     }
 }

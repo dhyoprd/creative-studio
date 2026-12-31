@@ -12,6 +12,7 @@ use std::str::FromStr;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::camera_fit::CameraForm;
 use crate::compile::CompileWarning;
 use crate::error::Error;
 use crate::media::MediaKind;
@@ -38,6 +39,9 @@ pub struct Limits {
     /// The most Frames of a video it works from. Without it, any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_frames: Option<u64>,
+    /// How it takes a camera, if it makes video.
+    #[serde(default, skip_serializing_if = "CameraForm::is_words")]
+    pub camera: CameraForm,
 }
 
 /// The lengths of video or audio an Endpoint makes, in seconds.

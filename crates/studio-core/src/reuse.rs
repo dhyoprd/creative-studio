@@ -84,6 +84,7 @@ mod tests {
             version: NodeVersion::Native(1),
             params: Default::default(),
             assets: Default::default(),
+            set: None,
             seed: 0,
             endpoint: None,
             cost,

@@ -222,6 +222,7 @@ pub fn root_with_video_name() -> TestRoot {
                     outputs: vec![PortDecl::new("text", PortType::Text)],
                     params: BTreeMap::new(),
                     added_params: BTreeSet::new(),
+                    reads_set: false,
                     cost: CostClass::Cheap,
                     capability: None,
                 },

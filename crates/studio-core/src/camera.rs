@@ -491,6 +491,9 @@ pub struct CameraSample {
 
 /// The 3D spatial content one Shot is staged in. So far that is only its
 /// virtual camera.
+///
+/// Its serde form is hashed into cache keys, so whatever joins it is left out
+/// while there is none of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Set {
     #[serde(default)]

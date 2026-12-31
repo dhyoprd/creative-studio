@@ -17,12 +17,14 @@ use common::jobs::{
 use common::local::{Local, depth_fixture, ml_fixture, rembrandts_landmarks};
 use common::secrecy::KEY;
 use studio_core::{
-    BlobHash, CancelOutcome, EditRate, EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind,
-    Format, JobHandle, JobId, JobOutput, JobPhase, JobRequest, JobStatus, MediaReader, MediaRef,
-    MediaSpec, PixelFormat, Provider, ProviderError, Rational, Value,
+    BlobHash, CameraMove, CameraPath, CancelOutcome, EditRate, EndpointDescriptor, EndpointId,
+    FaceLandmarks, FailureKind, Format, JobHandle, JobId, JobOutput, JobPhase, JobRequest,
+    JobStatus, MediaReader, MediaRef, MediaSpec, Millionths, MoveDirection, PixelFormat, Provider,
+    ProviderError, Rational, Value,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Loopback, Recording};
+use studio_ml::test_provider::CAMERA_PATH_ENDPOINT;
 use studio_ml::weights::fixtures;
 
 /// A Provider under test, with requests it must fulfil and ones it must fail.
@@ -583,6 +585,7 @@ fn text_to_video(prompt: &str, seed: u64) -> JobRequest {
         frame_size: Format::new(128, 96).unwrap(),
         resolution: None,
         rate: EditRate::new(24, 1).unwrap(),
+        camera: None,
         seed,
     }
 }
@@ -604,6 +607,7 @@ fn image_to_video(first_image: &str, prompt: &str, seed: u64) -> JobRequest {
         frame_size: Format::new(128, 96).unwrap(),
         resolution: None,
         rate: EditRate::new(24, 1).unwrap(),
+        camera: None,
         seed,
     }
 }
@@ -621,6 +625,7 @@ fn test_provider(forgetful: bool, request: fn(&str, u64) -> JobRequest) -> Subje
             forgetful,
             metered: false,
             other_model: false,
+            steered: true,
             cloud: false,
         }))
     };
@@ -811,6 +816,37 @@ fn animating(forgetful: bool) -> Subject {
     subject
 }
 
+/// `request`, with its camera going `ahead` metres.
+fn directed(mut request: JobRequest, ahead: f64) -> JobRequest {
+    let dolly = CameraMove {
+        direction: MoveDirection::DollyIn,
+        amount: Millionths::new(ahead).unwrap(),
+        start: Rational::ZERO,
+        end: Rational::new(1, 2).unwrap(),
+    };
+    let path = CameraPath::default().with_moves(&[dolly]).unwrap();
+    match &mut request {
+        JobRequest::TextToVideo { camera, .. } | JobRequest::ImageToVideo { camera, .. } => {
+            *camera = Some(path);
+        }
+        other => panic!("{other:?} has no camera"),
+    }
+    request
+}
+
+/// The test Provider by its Endpoint `id`, one of those that take a camera.
+fn following_a_camera(id: &str) -> Subject {
+    let mut subject = test_provider(false, |prompt, seed| {
+        directed(text_to_video(prompt, seed), 2.0)
+    });
+    let further = directed(text_to_video("A lighthouse at dusk", 7), 3.0);
+    let unsteered = text_to_video("A lighthouse at dusk", 7);
+    subject.others.extend([further, unsteered]);
+    let mut endpoints = subject.provider.endpoints().into_iter();
+    subject.endpoint = endpoints.find(|e| e.id.0 == id).unwrap();
+    subject
+}
+
 /// The local Provider by its Endpoint for depth, on fixture weights that were
 /// downloaded and checked as real ones are. It maps `file`, and `other`.
 fn mapping_depth(file: PathBuf, other: PathBuf) -> Subject {
@@ -964,6 +1000,10 @@ contract_suite!(
     test_provider(false, text_to_image)
 );
 contract_suite!(the_test_provider_animating, animating(false));
+contract_suite!(
+    the_test_provider_following_a_camera_path,
+    following_a_camera(CAMERA_PATH_ENDPOINT)
+);
 input_suite!(the_test_provider_given_an_image, animating(false));
 input_suite!(the_forgetful_test_provider_given_an_image, animating(true));
 contract_suite!(the_local_provider_mapping_an_image, mapping_an_image());

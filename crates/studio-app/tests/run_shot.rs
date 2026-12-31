@@ -305,6 +305,7 @@ fn provider_output() -> Vec<u8> {
         frame_size: Format::new(1080, 1920).unwrap(),
         resolution: None,
         rate: EditRate::new(24, 1).unwrap(),
+        camera: None,
         seed: 0,
     };
     let workspace = common::jobs::Workspace::new();

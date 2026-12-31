@@ -107,6 +107,7 @@ fn node_types() -> NodeRegistry {
             frame_size: Format::new(2, 2).unwrap(),
             resolution: None,
             rate: EditRate::new(24, 1).unwrap(),
+            camera: None,
             seed: ctx.node.seed,
         })
     };
@@ -118,6 +119,7 @@ fn node_types() -> NodeRegistry {
         outputs: vec![text("text")],
         params: BTreeMap::new(),
         added_params: BTreeSet::new(),
+        reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToVideo),
     };

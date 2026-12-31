@@ -106,6 +106,7 @@ pub fn video(prompt: &str) -> JobRequest {
         frame_size: Format::new(853, 480).unwrap(),
         resolution: Resolution::new(480),
         rate: EditRate::new(24, 1).unwrap(),
+        camera: None,
         seed: 0,
     }
 }
@@ -120,6 +121,7 @@ pub fn animation(picture: &Path, prompt: &str, seed: u64) -> JobRequest {
         frame_size: Format::new(1280, 720).unwrap(),
         resolution: Resolution::new(720),
         rate: EditRate::new(24, 1).unwrap(),
+        camera: None,
         seed,
     }
 }

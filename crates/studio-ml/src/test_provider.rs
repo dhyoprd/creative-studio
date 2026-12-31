@@ -2,15 +2,17 @@
 //! one for each Capability, render procedural frames, so the whole path runs
 //! with no keys, network or GPU. Compiled only with the `test-provider`
 //! feature. With [`TestProviderConfig::metered`] it serves three more, with
-//! limits, and prices of every other unit, and with
-//! [`TestProviderConfig::other_model`] one of another Model. With
+//! limits, and prices of every other unit, with
+//! [`TestProviderConfig::other_model`] one of another Model, and with
+//! [`TestProviderConfig::steered`] one that follows a Camera Path. With
 //! [`TestProviderConfig::cloud`] they all pass for cloud ones.
 //!
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
 //! any, through the workspace's `MediaWriter`: a video as FFV1 in Matroska
 //! and an image as a lossless still, so decoded frames match
 //! [`Frames::frame`] bit for bit. Those made from an image say which, as
-//! [`read_input_stamp`] reads it. Its first
+//! [`read_input_stamp`] reads it, and those that follow a Camera Path say
+//! where the camera is, as [`read_camera_stamp`] does. Its first
 //! [`TestProviderConfig::progress_steps`] polls report progress; the next one
 //! finishes it. The polls share the configured latency between them.
 //!
@@ -32,14 +34,18 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use studio_core::{
-    Aspect, BlobHash, CancelOutcome, CancelSignal, Capability, Date, Durations, EndpointDescriptor,
-    FailureKind, FrameRequest, JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase,
-    JobRequest, JobStatus, JobWorkspace, Limits, MediaError, MediaKind, MediaReader, MediaRef,
-    ModelId, OutputRights, PixelFormat, Price, PriceUnit, Provider, ProviderError, ProviderFuture,
-    ProviderId, Rational, Resolution, ResolutionPrice, UsageTerms, Usd, Value,
+    Aspect, BlobHash, CameraForm, CancelOutcome, CancelSignal, Capability, Date, Durations,
+    EndpointDescriptor, FailureKind, FrameRequest, JobFailure, JobHandle, JobId, JobInput,
+    JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, Limits, MediaError, MediaKind,
+    MediaReader, MediaRef, ModelId, OutputRights, PixelFormat, Price, PriceUnit, Provider,
+    ProviderError, ProviderFuture, ProviderId, Rational, Resolution, ResolutionPrice, UsageTerms,
+    Usd, Value,
 };
 
-pub use frames::{Frames, InputStamp, MIN_SIDE, Stamp, read_input_stamp, read_stamp};
+pub use frames::{
+    CameraStamp, Frames, InputStamp, MIN_SIDE, Stamp, read_camera_stamp, read_input_stamp,
+    read_stamp,
+};
 
 use crate::TestProviderConfig;
 
@@ -65,6 +71,9 @@ pub const METERED_IMAGE_TO_VIDEO_ENDPOINT: &str = "test/metered-image-to-video";
 pub const OTHER_MODEL_ENDPOINT: &str = "test/other-model-text-to-video";
 /// The Model of [`OTHER_MODEL_ENDPOINT`], which renders the same frames.
 pub const OTHER_MODEL: &str = "test-procedural-other";
+/// An Endpoint that follows a Camera Path, lens and all, for both
+/// `Capability::TextToVideo` and `Capability::ImageToVideo`.
+pub const CAMERA_PATH_ENDPOINT: &str = "test/camera-path";
 /// The procedural Model behind the others.
 pub const MODEL: &str = "test-procedural";
 /// The Model's fixed hash. Bump it whenever the frames for the same request change.
@@ -150,6 +159,19 @@ fn scripted(script: &str, marker: fn(FailureKind) -> String) -> Option<JobFailur
         .into_iter()
         .find(|&kind| script.contains(&marker(kind)))
         .map(|kind| JobFailure::new(kind, format!("the prompt holds {}", marker(kind))))
+}
+
+/// `request` as `endpoint` takes it: only one that follows a path gets the
+/// camera.
+fn as_taken(endpoint: &EndpointDescriptor, request: &JobRequest) -> JobRequest {
+    let mut taken = request.clone();
+    if let JobRequest::TextToVideo { camera, .. } | JobRequest::ImageToVideo { camera, .. } =
+        &mut taken
+        && !matches!(endpoint.limits.camera, CameraForm::Path { .. })
+    {
+        *camera = None;
+    }
+    taken
 }
 
 fn prompt(request: &JobRequest) -> &str {
@@ -254,6 +276,7 @@ impl TestProvider {
                 reason: format!("{} does not offer {}", ours.id, request.capability()),
             });
         }
+        let request = &as_taken(&ours, request);
         Frames::new(request)?;
         let script = script(prompt(request), &endpoint.id.0);
         if let Some(refused) = scripted(&script, refuse_marker) {
@@ -568,6 +591,18 @@ fn metered() -> [EndpointDescriptor; 3] {
     ]
 }
 
+/// The Endpoint that follows a Camera Path.
+fn camera_path() -> EndpointDescriptor {
+    EndpointDescriptor {
+        capabilities: vec![Capability::TextToVideo, Capability::ImageToVideo],
+        limits: Limits {
+            camera: CameraForm::Path { lens: true },
+            ..Limits::default()
+        },
+        ..endpoint(CAMERA_PATH_ENDPOINT, Capability::TextToVideo)
+    }
+}
+
 impl Provider for TestProvider {
     fn id(&self) -> ProviderId {
         ProviderId(PROVIDER.to_owned())
@@ -588,6 +623,9 @@ impl Provider for TestProvider {
                 price: Some(Price::new(Usd::from_cents(2), PriceUnit::Job, PRICED_ON)),
                 ..endpoint(OTHER_MODEL_ENDPOINT, Capability::TextToVideo)
             });
+        }
+        if self.config.steered {
+            endpoints.push(camera_path());
         }
         for endpoint in &mut endpoints {
             endpoint.local = !self.config.cloud;

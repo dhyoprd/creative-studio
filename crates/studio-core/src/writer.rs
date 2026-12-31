@@ -916,6 +916,7 @@ mod tests {
                 frame_size: Format::new(2, 2).unwrap(),
                 resolution: None,
                 rate: EditRate::new(24, 1).unwrap(),
+                camera: None,
                 seed: 7,
             },
             ports: Vec::new(),
