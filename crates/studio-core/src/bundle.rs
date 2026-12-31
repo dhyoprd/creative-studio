@@ -2385,7 +2385,8 @@ mod tests {
     #[test]
     fn a_bundle_from_before_voices_opens_with_none_and_can_then_keep_some() {
         use crate::providers::ProviderId;
-        use crate::voice::{ProviderVoice, SoundRange, VoiceBinding, VoiceMade, VoiceReference};
+        use crate::time::TimeRange;
+        use crate::voice::{ProviderVoice, VoiceBinding, VoiceMade, VoiceReference};
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Pilot.studio");
@@ -2402,7 +2403,7 @@ mod tests {
         assert_eq!(state.project.voices, []);
         assert_eq!(state.project.characters[0].voice, None);
         let deleted = state.next_ids.voice();
-        let range = SoundRange {
+        let range = TimeRange {
             start: Rational::ZERO,
             end: Rational::whole(2),
         };
@@ -2416,7 +2417,7 @@ mod tests {
                     range: Some(range),
                 }],
                 bindings: vec![VoiceBinding {
-                    of: ProviderVoice {
+                    voice: ProviderVoice {
                         provider: ProviderId("elevenlabs".to_owned()),
                         set: None,
                         voice_id: "abc".to_owned(),

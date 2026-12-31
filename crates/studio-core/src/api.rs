@@ -45,7 +45,7 @@ use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
 use crate::time::{Rational, TimeRange};
 use crate::timeline::{ClipId, ClipSource, TrackId, TrackKind};
-use crate::voice::{OwnedVoice, ProviderVoice, VoiceId, VoiceReference};
+use crate::voice::{ProviderVoice, SpokenVoice, VoiceId, VoiceReference};
 use crate::waveforms::Waveform;
 use crate::weights::EndpointWeights;
 use crate::weights::ModelStatus;
@@ -298,8 +298,9 @@ pub enum Command {
     },
     /// Has a Voice speak with one of a Provider's ready-made voices. It holds for
     /// every Endpoint of the Provider that has the same set of voices, and takes
-    /// the place of another ready-made voice from that set. Whether the Provider
-    /// has such a voice isn't checked.
+    /// the place of another ready-made voice from that set. Neither the Provider
+    /// nor its voice is checked, since a project may come from somebody who has
+    /// Providers that aren't here.
     AddVoiceBinding {
         project: ProjectId,
         voice: VoiceId,
@@ -1097,7 +1098,7 @@ pub enum Reply {
     },
     /// The project's Voices.
     Voices {
-        voices: Vec<OwnedVoice>,
+        voices: Vec<SpokenVoice>,
     },
     /// A Shot's or a Cue's Takes, oldest first.
     Takes {

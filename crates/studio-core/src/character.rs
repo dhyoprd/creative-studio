@@ -99,8 +99,8 @@ pub enum CharacterProblem {
     },
 }
 
-/// `name` as it is kept, on one line since it goes into a line of the prompt, if the Character `id`, or a new one, can have it among
-/// `characters`.
+/// `name` as it is kept, if the Character `id`, or a new one, can have it among
+/// `characters`. It is kept on one line, since it goes into a line of the prompt.
 fn usable_name(
     characters: &[Character],
     id: Option<CharacterId>,
@@ -170,8 +170,7 @@ pub(crate) fn insert(
         });
     }
     character.name = usable_name(characters, Some(character.id), &character.name)?;
-    let index = index.unwrap_or(characters.len()).min(characters.len());
-    characters.insert(index, character);
+    ordered::put_back(characters, character, index);
     Ok(())
 }
 
@@ -208,6 +207,16 @@ pub(crate) fn set_references(
         reference.check(assets)?;
     }
     Ok(std::mem::replace(&mut character.references, references))
+}
+
+/// Has a Character speak in `voice`, which is one of the project's, or in none, and
+/// returns the one it had.
+pub(crate) fn set_voice(
+    characters: &mut [Character],
+    id: CharacterId,
+    voice: Option<VoiceId>,
+) -> Result<Option<VoiceId>, Error> {
+    Ok(std::mem::replace(&mut find(characters, id)?.voice, voice))
 }
 
 fn find(characters: &mut [Character], id: CharacterId) -> Result<&mut Character, Error> {

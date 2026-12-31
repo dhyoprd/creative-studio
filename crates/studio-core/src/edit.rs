@@ -1409,10 +1409,13 @@ impl Edit {
                     &project.assets,
                 )?,
             },
-            Edit::SetCharacterVoice { character, voice } => Edit::SetCharacterVoice {
-                character,
-                voice: project.set_character_voice(character, voice)?,
-            },
+            Edit::SetCharacterVoice { character, voice } => {
+                voice.map(|voice| project.voice(voice)).transpose()?;
+                Edit::SetCharacterVoice {
+                    character,
+                    voice: character::set_voice(&mut project.characters, character, voice)?,
+                }
+            }
             Edit::InsertVoice {
                 voice,
                 index,

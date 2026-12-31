@@ -704,7 +704,7 @@ impl Writer {
                 fit: self.state.project.cue_fit(cue)?,
             }),
             ProjectOp::ListVoices => Ok(Reply::Voices {
-                voices: self.state.project.owned_voices(),
+                voices: self.state.project.spoken_voices(),
             }),
             ProjectOp::ListTakes(owner) => {
                 let owned = self.state.project.owned(owner)?;

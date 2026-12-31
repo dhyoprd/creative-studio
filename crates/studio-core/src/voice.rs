@@ -10,11 +10,12 @@ use serde::{Deserialize, Serialize};
 use crate::asset::{Asset, AssetId};
 use crate::character::CharacterId;
 use crate::error::Error;
+use crate::fitting::seconds;
 use crate::media::MediaSpec;
 use crate::model::Project;
 use crate::ordered::{self, NameProblem};
 use crate::providers::ProviderId;
-use crate::time::Rational;
+use crate::time::{Rational, TimeRange};
 
 /// A Voice's id within its project. Like Character ids, never reused.
 #[derive(
@@ -54,28 +55,7 @@ pub struct VoiceReference {
     pub asset: AssetId,
     /// The part of it to go by. Without one it is all of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub range: Option<SoundRange>,
-}
-
-/// A part of a sound, in seconds from its start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-pub struct SoundRange {
-    pub start: Rational,
-    /// After `start`.
-    pub end: Rational,
-}
-
-impl fmt::Display for SoundRange {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (start, end) = (in_seconds(&self.start), in_seconds(&self.end));
-        write!(f, "from {start} to {end} s")
-    }
-}
-
-/// `time` to the hundredth, for a message.
-fn in_seconds(time: &Rational) -> String {
-    let seconds = time.num() as f64 / f64::from(time.den());
-    format!("{seconds:.2}")
+    pub range: Option<TimeRange>,
 }
 
 /// A voice that a Provider has, which a Voice speaks with there. It holds for
@@ -83,7 +63,7 @@ fn in_seconds(time: &Rational) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct VoiceBinding {
     #[serde(flatten)]
-    pub of: ProviderVoice,
+    pub voice: ProviderVoice,
     #[serde(flatten)]
     pub made: VoiceMade,
 }
@@ -100,6 +80,17 @@ pub struct ProviderVoice {
     pub voice_id: String,
 }
 
+impl fmt::Display for ProviderVoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (provider, voice_id) = (&self.provider, &self.voice_id);
+        write!(f, "the voice {voice_id:?} of {:?}", provider.0)?;
+        match &self.set {
+            Some(set) => write!(f, " among its {set:?}"),
+            None => Ok(()),
+        }
+    }
+}
+
 /// How the voice of a [`VoiceBinding`] came to be.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "made", rename_all = "snake_case")]
@@ -108,12 +99,12 @@ pub enum VoiceMade {
     ReadyMade,
 }
 
-/// A Voice, and who speaks in it.
+/// A Voice, and which Characters speak in it, if any does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct OwnedVoice {
+pub struct SpokenVoice {
     #[serde(flatten)]
     pub voice: Voice,
-    /// The Characters that own it, in the order of the cast.
+    /// Those that own it, in the order of the cast.
     pub characters: Vec<CharacterId>,
 }
 
@@ -129,21 +120,25 @@ pub enum VoiceProblem {
     UnknownAsset { asset: AssetId },
     #[error("Asset {asset}, a reference, is not audio")]
     NotAudio { asset: AssetId },
-    #[error("the range of Asset {asset}, {range}, has nothing in it")]
-    EmptyRange { asset: AssetId, range: SoundRange },
+    #[error("the range of Asset {asset}, {}, has nothing in it", in_words(.range))]
+    EmptyRange { asset: AssetId, range: TimeRange },
     /// Some of the range lies outside its sound, which is this long.
-    #[error("the range of Asset {asset}, {range}, is not inside its {} s", in_seconds(.duration))]
+    #[error(
+        "the range of Asset {asset}, {}, is not inside its {}",
+        in_words(.range),
+        seconds(*.duration)
+    )]
     RangeOutside {
         asset: AssetId,
-        range: SoundRange,
+        range: TimeRange,
         duration: Rational,
     },
     #[error("a binding needs a Provider and the id of one of its voices")]
     BlankBinding,
-    #[error("it isn't bound to the voice {voice_id:?} of {provider:?}")]
+    #[error("it isn't bound to {voice}")]
     NotBound {
-        provider: ProviderId,
-        voice_id: String,
+        #[serde(flatten)]
+        voice: ProviderVoice,
     },
 }
 
@@ -200,19 +195,13 @@ impl Project {
         found.ok_or(Error::VoiceNotFound { voice })
     }
 
-    /// `name` as it is kept if the Voice `id` takes it, or a new one does if that
-    /// is `None`; or why it can't.
-    pub fn voice_name(&self, id: Option<VoiceId>, name: &str) -> Result<String, VoiceProblem> {
-        usable_name(&self.voices, id, name)
-    }
-
     /// The Voices, each with the Characters that own it.
-    pub fn owned_voices(&self) -> Vec<OwnedVoice> {
-        let owned = |voice: &Voice| OwnedVoice {
+    pub fn spoken_voices(&self) -> Vec<SpokenVoice> {
+        let spoken = |voice: &Voice| SpokenVoice {
             voice: voice.clone(),
             characters: self.speaking_in(voice.id),
         };
-        self.voices.iter().map(owned).collect()
+        self.voices.iter().map(spoken).collect()
     }
 
     fn speaking_in(&self, voice: VoiceId) -> Vec<CharacterId> {
@@ -220,20 +209,21 @@ impl Project {
         own.map(|character| character.id).collect()
     }
 
-    /// The bindings of the Voice `id` once `of` is one, as a ready-made voice.
+    /// The bindings of the Voice `id` once `voice` is one, as a ready-made voice.
     /// A Voice has one such in each set, so it takes the place of another.
     pub(crate) fn bindings_with(
         &self,
         id: VoiceId,
-        of: ProviderVoice,
+        voice: ProviderVoice,
     ) -> Result<Vec<VoiceBinding>, Error> {
-        let of = of.kept()?;
+        let voice = voice.kept()?;
         let mut bindings = self.voice(id)?.bindings.clone();
-        let is_replaced =
-            |b: &VoiceBinding| matches!(b.made, VoiceMade::ReadyMade) && b.of.is_in_the_set_of(&of);
+        let is_replaced = |b: &VoiceBinding| {
+            matches!(b.made, VoiceMade::ReadyMade) && b.voice.is_in_the_set_of(&voice)
+        };
         let place = bindings.iter().position(is_replaced);
         let binding = VoiceBinding {
-            of,
+            voice,
             made: VoiceMade::ReadyMade,
         };
         match place {
@@ -243,21 +233,18 @@ impl Project {
         Ok(bindings)
     }
 
-    /// The bindings of the Voice `id` without that to `of`.
+    /// The bindings of the Voice `id` without that to `voice`.
     pub(crate) fn bindings_without(
         &self,
         id: VoiceId,
-        of: ProviderVoice,
+        voice: ProviderVoice,
     ) -> Result<Vec<VoiceBinding>, Error> {
-        let of = of.kept()?;
+        let voice = voice.kept()?;
         let mut bindings = self.voice(id)?.bindings.clone();
         let before = bindings.len();
-        bindings.retain(|binding| binding.of != of);
+        bindings.retain(|binding| binding.voice != voice);
         if bindings.len() == before {
-            return Err(Error::from(VoiceProblem::NotBound {
-                provider: of.provider,
-                voice_id: of.voice_id,
-            }));
+            return Err(Error::from(VoiceProblem::NotBound { voice }));
         }
         Ok(bindings)
     }
@@ -271,14 +258,8 @@ impl Project {
         characters: &[CharacterId],
     ) -> Result<(), Error> {
         let id = voice.id;
-        if self.voice(id).is_ok() {
-            return Err(Error::Internal {
-                message: format!("Voice {id} already exists"),
-            });
-        }
         voice.name = usable_name(&self.voices, Some(id), &voice.name)?;
-        let index = index.unwrap_or(self.voices.len()).min(self.voices.len());
-        self.voices.insert(index, voice);
+        ordered::put_back(&mut self.voices, voice, index);
         for character in &mut self.characters {
             if characters.contains(&character.id) {
                 character.voice = Some(id);
@@ -301,20 +282,12 @@ impl Project {
         }
         Ok((self.voices.remove(index), index, characters))
     }
+}
 
-    /// Gives a Character this Voice, or none, and returns the one it had.
-    pub(crate) fn set_character_voice(
-        &mut self,
-        character: CharacterId,
-        voice: Option<VoiceId>,
-    ) -> Result<Option<VoiceId>, Error> {
-        if let Some(voice) = voice {
-            self.voice(voice)?;
-        }
-        let found = self.characters.iter_mut().find(|c| c.id == character);
-        let found = found.ok_or(Error::CharacterNotFound { character })?;
-        Ok(std::mem::replace(&mut found.voice, voice))
-    }
+/// `range` for a message.
+fn in_words(range: &TimeRange) -> String {
+    let (start, end) = (seconds(range.start), seconds(range.end));
+    format!("from {start} to {end}")
 }
 
 /// `name` as it is kept, if the Voice `id`, or a new one, can have it among
@@ -381,10 +354,6 @@ mod tests {
     use crate::blobs::BlobHash;
     use crate::media::AudioSpec;
 
-    fn seconds(num: i64) -> Rational {
-        Rational::whole(num)
-    }
-
     /// Asset 1, a sound of ten seconds.
     fn recording() -> Vec<Asset> {
         vec![Asset {
@@ -395,7 +364,7 @@ mod tests {
                 codec: "pcm_s16le".to_owned(),
                 sample_rate: 48_000,
                 channels: 1,
-                duration: seconds(10),
+                duration: Rational::whole(10),
             }),
             user_media: true,
         }]
@@ -405,8 +374,8 @@ mod tests {
     fn a_range_is_some_of_its_sound() {
         let asset = AssetId(1);
         let check = |start, end| {
-            let (start, end) = (seconds(start), seconds(end));
-            let range = SoundRange { start, end };
+            let (start, end) = (Rational::whole(start), Rational::whole(end));
+            let range = TimeRange { start, end };
             let of_it = VoiceReference {
                 asset,
                 range: Some(range),
@@ -422,7 +391,7 @@ mod tests {
         }
         for (start, end) in [(-1, 3), (9, 11), (10, 11)] {
             let (range, checked) = check(start, end);
-            let duration = seconds(10);
+            let duration = Rational::whole(10);
             let problem = VoiceProblem::RangeOutside {
                 asset,
                 range,
@@ -430,6 +399,21 @@ mod tests {
             };
             assert_eq!(checked, Err(problem));
         }
+    }
+
+    #[test]
+    fn a_refused_range_is_told_exactly() {
+        let near = TimeRange {
+            start: Rational::ZERO,
+            end: Rational::new(10_001, 1000).unwrap(),
+        };
+        let problem = VoiceProblem::RangeOutside {
+            asset: AssetId(1),
+            range: near,
+            duration: Rational::whole(10),
+        };
+        let told = "the range of Asset 1, from 0 s to 10001/1000 s, is not inside its 10 s";
+        assert_eq!(problem.to_string(), told);
     }
 
     #[test]

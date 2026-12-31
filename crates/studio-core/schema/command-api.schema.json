@@ -8152,52 +8152,6 @@
         }
       ]
     },
-    "OwnedVoice": {
-      "description": "A Voice, and who speaks in it.",
-      "properties": {
-        "bindings": {
-          "description": "The voices that Providers have for it, in the order they were added.",
-          "items": {
-            "$ref": "#/$defs/VoiceBinding"
-          },
-          "type": "array"
-        },
-        "characters": {
-          "description": "The Characters that own it, in the order of the cast.",
-          "items": {
-            "$ref": "#/$defs/CharacterId"
-          },
-          "type": "array"
-        },
-        "description": {
-          "description": "What it is like, in words. That alone can't speak.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "id": {
-          "$ref": "#/$defs/VoiceId"
-        },
-        "name": {
-          "description": "No other Voice of the project has it.",
-          "type": "string"
-        },
-        "references": {
-          "description": "The sounds of it, in order. An Endpoint that takes fewer gets the first\nones.",
-          "items": {
-            "$ref": "#/$defs/VoiceReference"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "id",
-        "name",
-        "characters"
-      ],
-      "type": "object"
-    },
     "Pan": {
       "description": "Where a Track is heard between the sides, from -100, which is only on the\nleft, to 100, which is only on the right. 0 is the centre and changes\nnothing.",
       "format": "int32",
@@ -8851,7 +8805,7 @@
           "$ref": "#/$defs/Timeline"
         },
         "voices": {
-          "description": "Those it is spoken in, in the order they were made.",
+          "description": "The project's Voices, in the order they were made.",
           "items": {
             "$ref": "#/$defs/Voice"
           },
@@ -9984,7 +9938,7 @@
             },
             "voices": {
               "items": {
-                "$ref": "#/$defs/OwnedVoice"
+                "$ref": "#/$defs/SpokenVoice"
               },
               "type": "array"
             }
@@ -11535,7 +11489,7 @@
           "type": "object"
         },
         {
-          "description": "Has a Voice speak with one of a Provider's ready-made voices. It holds for\nevery Endpoint of the Provider that has the same set of voices, and takes\nthe place of another ready-made voice from that set. Whether the Provider\nhas such a voice isn't checked.",
+          "description": "Has a Voice speak with one of a Provider's ready-made voices. It holds for\nevery Endpoint of the Provider that has the same set of voices, and takes\nthe place of another ready-made voice from that set. Neither the Provider\nnor its voice is checked, since a project may come from somebody who has\nProviders that aren't here.",
           "properties": {
             "method": {
               "const": "add_voice_binding",
@@ -15003,23 +14957,6 @@
       ],
       "type": "object"
     },
-    "SoundRange": {
-      "description": "A part of a sound, in seconds from its start.",
-      "properties": {
-        "end": {
-          "$ref": "#/$defs/Rational",
-          "description": "After `start`."
-        },
-        "start": {
-          "$ref": "#/$defs/Rational"
-        }
-      },
-      "required": [
-        "start",
-        "end"
-      ],
-      "type": "object"
-    },
     "Spend": {
       "description": "What a project has spent on Jobs, to the exact amount.",
       "properties": {
@@ -15035,6 +14972,52 @@
       "required": [
         "actual_usd",
         "estimated"
+      ],
+      "type": "object"
+    },
+    "SpokenVoice": {
+      "description": "A Voice, and which Characters speak in it, if any does.",
+      "properties": {
+        "bindings": {
+          "description": "The voices that Providers have for it, in the order they were added.",
+          "items": {
+            "$ref": "#/$defs/VoiceBinding"
+          },
+          "type": "array"
+        },
+        "characters": {
+          "description": "Those that own it, in the order of the cast.",
+          "items": {
+            "$ref": "#/$defs/CharacterId"
+          },
+          "type": "array"
+        },
+        "description": {
+          "description": "What it is like, in words. That alone can't speak.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/VoiceId"
+        },
+        "name": {
+          "description": "No other Voice of the project has it.",
+          "type": "string"
+        },
+        "references": {
+          "description": "The sounds of it, in order. An Endpoint that takes fewer gets the first\nones.",
+          "items": {
+            "$ref": "#/$defs/VoiceReference"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "characters"
       ],
       "type": "object"
     },
@@ -15768,7 +15751,7 @@
               "type": "string"
             },
             "range": {
-              "$ref": "#/$defs/SoundRange"
+              "$ref": "#/$defs/TimeRange"
             }
           },
           "required": [
@@ -15792,7 +15775,7 @@
               "type": "string"
             },
             "range": {
-              "$ref": "#/$defs/SoundRange"
+              "$ref": "#/$defs/TimeRange"
             }
           },
           "required": [
@@ -15816,6 +15799,7 @@
           "type": "object"
         },
         {
+          "description": "A voice as its Provider knows it.",
           "properties": {
             "problem": {
               "const": "not_bound",
@@ -15824,7 +15808,15 @@
             "provider": {
               "$ref": "#/$defs/ProviderId"
             },
+            "set": {
+              "description": "Which of the Provider's sets of voices it is in, as its Endpoints declare\nit. A Provider that has a single one doesn't name it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "voice_id": {
+              "description": "The Provider's own id of it.",
               "type": "string"
             }
           },
@@ -15847,7 +15839,7 @@
         "range": {
           "anyOf": [
             {
-              "$ref": "#/$defs/SoundRange"
+              "$ref": "#/$defs/TimeRange"
             },
             {
               "type": "null"

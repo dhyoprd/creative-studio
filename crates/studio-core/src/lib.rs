@@ -191,7 +191,7 @@ pub use timeline::{
     Clip, ClipId, ClipSource, Placed, PlacedTake, Timeline, Track, TrackId, TrackKind,
 };
 pub use voice::{
-    OwnedVoice, ProviderVoice, SoundRange, Voice, VoiceBinding, VoiceId, VoiceMade, VoiceProblem,
+    ProviderVoice, SpokenVoice, Voice, VoiceBinding, VoiceId, VoiceMade, VoiceProblem,
     VoiceReference,
 };
 pub use waveforms::Waveform;

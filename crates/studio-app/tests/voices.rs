@@ -10,8 +10,8 @@ use common::sounds::{RATE, in_process, over_json_rpc, write};
 use common::studio::Studio;
 use studio_core::api::{Command, Mutation, Reply};
 use studio_core::{
-    AssetId, CharacterId, Error, OwnedVoice, Project, ProviderId, ProviderVoice, Rational,
-    SoundLayout, SoundRange, Voice, VoiceBinding, VoiceId, VoiceMade, VoiceProblem, VoiceReference,
+    AssetId, CharacterId, Error, Project, ProviderId, ProviderVoice, Rational, SoundLayout,
+    SpokenVoice, TimeRange, Voice, VoiceBinding, VoiceId, VoiceMade, VoiceProblem, VoiceReference,
 };
 
 /// A sound of two seconds.
@@ -29,9 +29,9 @@ fn half(count: i64) -> Rational {
     Rational::new(count, 2).unwrap()
 }
 
-fn range(start: i64, end: i64) -> Option<SoundRange> {
+fn range(start: i64, end: i64) -> Option<TimeRange> {
     let (start, end) = (half(start), half(end));
-    Some(SoundRange { start, end })
+    Some(TimeRange { start, end })
 }
 
 fn elevenlabs(voice_id: &str) -> ProviderVoice {
@@ -42,9 +42,9 @@ fn elevenlabs(voice_id: &str) -> ProviderVoice {
     }
 }
 
-fn ready_made(of: ProviderVoice) -> VoiceBinding {
+fn ready_made(voice: ProviderVoice) -> VoiceBinding {
     VoiceBinding {
-        of,
+        voice,
         made: VoiceMade::ReadyMade,
     }
 }
@@ -67,7 +67,7 @@ fn create(film: &mut Film<'_>, name: &str) -> VoiceId {
     }
 }
 
-fn listed(film: &mut Film<'_>) -> Vec<OwnedVoice> {
+fn listed(film: &mut Film<'_>) -> Vec<SpokenVoice> {
     let project = film.project;
     match film.send(Command::ListVoices { project }) {
         Reply::Voices { voices } => voices,
@@ -188,6 +188,46 @@ fn a_client_manages_the_voices(studio: &mut dyn Studio, bundles: &Path) {
     assert_eq!(create(film, "Rex"), VoiceId(3), "no id is given out twice");
 }
 
+/// It can't be taken away from under the Voice.
+fn a_sound_stays_while_a_voice_refers_to_it(studio: &mut dyn Studio, bundles: &Path) {
+    let film = &mut Film::new(studio, bundles, 24, (640, 360));
+    let project_id = film.project;
+    let mara = create(film, "Mara");
+    let asset = film.import(&recording(bundles));
+    let refer = Command::SetVoiceReferences {
+        project: project_id,
+        voice: mara,
+        references: vec![VoiceReference { asset, range: None }],
+    };
+    film.in_one_step(refer);
+    let before = project(film);
+
+    for (assets, references) in [(1, 0), (0, 0)] {
+        film.send(Command::Undo {
+            project: project_id,
+        });
+        let now = project(film);
+        let left = (now.assets.len(), now.voices[0].references.len());
+        assert_eq!(left, (assets, references));
+    }
+    for _ in 0..2 {
+        film.send(Command::Redo {
+            project: project_id,
+        });
+    }
+    assert_eq!(project(film), before);
+}
+
+#[test]
+fn a_sound_stays_while_a_voice_refers_to_it_in_process() {
+    in_process(a_sound_stays_while_a_voice_refers_to_it);
+}
+
+#[test]
+fn a_sound_stays_while_a_voice_refers_to_it_over_json_rpc() {
+    over_json_rpc(a_sound_stays_while_a_voice_refers_to_it);
+}
+
 /// Two Characters speak in one Voice until it is deleted, and again after undo.
 fn characters_own_voices(studio: &mut dyn Studio, bundles: &Path) {
     let film = &mut Film::new(studio, bundles, 24, (640, 360));
@@ -205,7 +245,7 @@ fn characters_own_voices(studio: &mut dyn Studio, bundles: &Path) {
         film.await_change(Mutation::SetCharacterVoice);
     }
     assert_eq!(speakers(film), [(ana, high), (bo, low), (cy, low)]);
-    let owned = |voice, name, characters: &[CharacterId]| OwnedVoice {
+    let owned = |voice, name, characters: &[CharacterId]| SpokenVoice {
         voice: named(voice, name),
         characters: characters.to_vec(),
     };
@@ -308,10 +348,7 @@ fn what_cannot_be_is_refused(studio: &mut dyn Studio, bundles: &Path) {
                 voice: mara,
                 of: of.clone(),
             },
-            VoiceProblem::NotBound {
-                provider: of.provider.clone(),
-                voice_id: of.voice_id.clone(),
-            },
+            VoiceProblem::NotBound { voice: of.clone() },
         ),
     ] {
         assert_eq!(film.refusal(command), Error::VoiceRefused { problem });

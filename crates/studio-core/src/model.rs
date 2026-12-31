@@ -229,7 +229,7 @@ pub struct Project {
     /// The project's cast, in the order it was made.
     #[serde(default)]
     pub characters: Vec<Character>,
-    /// Those it is spoken in, in the order they were made.
+    /// The project's Voices, in the order they were made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voices: Vec<Voice>,
     /// The imported media, by id.

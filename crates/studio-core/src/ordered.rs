@@ -37,6 +37,12 @@ pub(crate) fn unique_name<'a, Id: PartialEq>(
     }
 }
 
+/// Puts `item` at `index`, where it was before, or after the last.
+pub(crate) fn put_back<T>(items: &mut Vec<T>, item: T, index: Option<usize>) {
+    let index = index.unwrap_or(items.len()).min(items.len());
+    items.insert(index, item);
+}
+
 /// The position to insert at among `len` items: `index`, or the end.
 pub(crate) fn insertion(index: Option<usize>, len: usize, kind: &str) -> Result<usize, Error> {
     match index {
