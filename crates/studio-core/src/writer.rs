@@ -19,7 +19,7 @@ use crate::edit::{Change, Edit, Report};
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::export::{Export, ExportPlan, ExportRecord, ExportSettings, destination};
-use crate::fallback::{Asks, TakeFallback};
+use crate::fallback::Asks;
 use crate::graph::NodeId;
 use crate::ledger::{JobChange, JobRecord, JobRecordId, JobState, NewJob, Spend, Timestamp};
 use crate::media::MediaReader;
@@ -29,7 +29,7 @@ use crate::playback::{PlaybackPlan, PlaybackRequest};
 use crate::providers::{Capability, ProviderRegistry};
 use crate::routing::weights_for;
 use crate::routing::{Circumstances, RoutingPolicy};
-use crate::run::TakeMedia;
+use crate::run::NewTake;
 use crate::storyboard::{Shot, ShotId};
 use crate::take::TakeId;
 
@@ -86,12 +86,7 @@ enum Work {
     /// already holds that result, [`Change::SelectTake`]. Unlike a client's
     /// change it is not recorded for undo, so undo keeps reverting the
     /// client's own edits.
-    KeepTake {
-        shot: ShotId,
-        compiled_at: Revision,
-        media: Vec<TakeMedia>,
-        fallbacks: Vec<TakeFallback>,
-    },
+    KeepTake { shot: ShotId, made: NewTake },
     /// Compiles a Shot's Node Graph as of the current revision, against the
     /// registries current when the request was made.
     Compile {
@@ -361,23 +356,10 @@ impl WriterClient {
         }
     }
 
-    /// Keeps a Run's result as the selected Take of `shot`: the Take that
-    /// already holds it, or a new one with an Asset for each of its media
-    /// and the `fallbacks` behind them.
-    pub(crate) fn keep_take(
-        &self,
-        shot: ShotId,
-        compiled_at: Revision,
-        media: Vec<TakeMedia>,
-        fallbacks: Vec<TakeFallback>,
-    ) -> Result<TakeId, Error> {
-        let work = Work::KeepTake {
-            shot,
-            compiled_at,
-            media,
-            fallbacks,
-        };
-        match self.send(None, work)? {
+    /// Keeps what a Run `made` as the selected Take of `shot`: the Take that
+    /// already holds it, or a new one with an Asset for each of its media.
+    pub(crate) fn keep_take(&self, shot: ShotId, made: NewTake) -> Result<TakeId, Error> {
+        match self.send(None, Work::KeepTake { shot, made })? {
             Done::Take(take) => Ok(take),
             _ => Err(unexpected()),
         }
@@ -455,15 +437,7 @@ impl Writer {
         }
         match work {
             Work::Client(op) => self.reply(op).map(Done::Reply),
-            Work::KeepTake {
-                shot,
-                compiled_at,
-                media,
-                fallbacks,
-            } => {
-                let take = self.keep_take(shot, compiled_at, media, fallbacks);
-                take.map(Done::Take)
-            }
+            Work::KeepTake { shot, made } => self.keep_take(shot, made).map(Done::Take),
             Work::Compile {
                 shot,
                 node_types,
@@ -562,32 +536,21 @@ impl Writer {
         })
     }
 
-    /// The Take of `shot` holding `media`, made the selected one: an existing
-    /// Take if one holds it already, else a new one.
-    fn keep_take(
-        &mut self,
-        shot: ShotId,
-        compiled_at: Revision,
-        media: Vec<TakeMedia>,
-        fallbacks: Vec<TakeFallback>,
-    ) -> Result<TakeId, Error> {
+    /// The Take of `shot` holding what a Run `made`, made the selected one: an
+    /// existing Take if one holds it already, else a new one.
+    fn keep_take(&mut self, shot: ShotId, made: NewTake) -> Result<TakeId, Error> {
         let project = &self.state.project;
         let target = project
             .storyboard
             .shot(shot)
             .ok_or(Error::ShotNotFound { shot })?;
-        if let Some(take) = target.take_holding(&media, &project.assets) {
+        if let Some(take) = target.take_holding(&made, &project.assets) {
             if target.selected_take != Some(take) {
                 self.apply(Change::SelectTake { shot, take })?;
             }
             return Ok(take);
         }
-        let added = self.apply(Change::AddTake {
-            shot,
-            compiled_at,
-            media,
-            fallbacks,
-        })?;
+        let added = self.apply(Change::AddTake { shot, made })?;
         match added {
             (_, Some(Report::Take(take))) => Ok(take),
             _ => Err(Error::Internal {

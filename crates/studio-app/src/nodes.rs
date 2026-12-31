@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use studio_core::{
-    AssetId, CAMERA_FIT_PARAM, CHARACTERS_PARAM, CameraFit, CameraPath, Capability,
-    CharacterImages, CostClass, DURATION_PARAM, EDIT_RATE_PARAM, EditRate, ExecCtx, ExecError,
-    Executor, FRAME_SIZE_PARAM, Format, FrameRequest, JobNode, JobRequest, MediaKind, MediaRef,
-    NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PixelFormat, PortDecl,
-    PortType, RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Value, Values,
+    AssetId, CAMERA_FIT_PARAM, CHARACTERS_PARAM, CameraFit, CameraPath, Capability, CostClass,
+    DURATION_PARAM, EDIT_RATE_PARAM, EditRate, ExecCtx, ExecError, Executor, FRAME_SIZE_PARAM,
+    Format, FrameRequest, JobNode, JobRequest, MediaKind, MediaRef, NodeRegistry,
+    NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PixelFormat, PortDecl, PortType,
+    RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Value, Values,
 };
 
 /// A text source Node: its `text` param on its `text` output.
@@ -306,7 +306,7 @@ fn text_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReques
         resolution: node.resolution(),
         rate: node.rate()?,
         camera: node.camera(),
-        characters: node.characters(),
+        characters: node.ctx.characters()?,
         seed: ctx.node.seed,
     })
 }
@@ -319,7 +319,7 @@ fn text_to_image_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReques
         prompt: node.prompt()?,
         frame_size: node.frame_size()?,
         resolution: node.resolution(),
-        characters: node.characters(),
+        characters: node.ctx.characters()?,
         seed: ctx.node.seed,
     })
 }
@@ -336,7 +336,7 @@ fn image_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReque
         resolution: node.resolution(),
         rate: node.rate()?,
         camera: node.camera(),
-        characters: node.characters(),
+        characters: node.ctx.characters()?,
         seed: ctx.node.seed,
     })
 }
@@ -388,16 +388,6 @@ impl Generation<'_> {
     fn camera(&self) -> Option<CameraPath> {
         let camera = self.inputs.get("camera").and_then(Value::as_camera);
         camera.cloned()
-    }
-
-    /// The Characters compile resolved, with the images the Endpoint is sent.
-    fn characters(&self) -> Vec<CharacterImages> {
-        let characters = self.ctx.node.characters.iter();
-        let shown = characters.map(|character| CharacterImages {
-            name: character.name.clone(),
-            images: (character.sent.iter().map(|sent| sent.media.clone())).collect(),
-        });
-        shown.collect()
     }
 
     fn duration(&self) -> Result<Rational, ExecError> {

@@ -104,7 +104,8 @@ pub(crate) fn map_frames(
     })
 }
 
-fn failed<E: fmt::Display>(doing: &str) -> impl FnOnce(E) -> ExecError {
+/// What an error is as a Node's, having failed at `doing` something.
+pub(crate) fn failed<E: fmt::Display>(doing: &str) -> impl FnOnce(E) -> ExecError {
     move |error| ExecError::failed(format!("cannot {doing}: {error}"))
 }
 
