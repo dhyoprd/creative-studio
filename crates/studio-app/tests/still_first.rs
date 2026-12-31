@@ -445,6 +445,7 @@ fn an_image_take_plays_and_goes_on_the_timeline_and_into_an_export() {
         source: ClipSource::Shot {
             shot,
             pinned_take: None,
+            output: None,
         },
         start: Rational::ZERO,
         in_point: Rational::ZERO,

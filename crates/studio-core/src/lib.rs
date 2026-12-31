@@ -151,8 +151,8 @@ pub use owner::{Owned, Owner};
 pub use place::Place;
 pub use playback::{
     ListeningVolume, PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession,
-    PlaybackSink, PlaybackSound, PlaybackSource, PlaybackStopReason, SeenAndHeard, SilentReason,
-    SoundLevel, SoundLevels,
+    PlaybackSink, PlaybackSound, PlaybackSource, PlaybackStopReason, PlaybackTrack, SeenAndHeard,
+    SilentReason, SoundLevel, SoundLevels,
 };
 pub use poses::{Keypoint, Pose, PoseTrack, PosesInFrame};
 pub use positions::{Confidence, Coordinate, Point};
@@ -178,7 +178,7 @@ pub use storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 pub use take::{Take, TakeId, TakeOutput};
 pub use tensor::{DType, Device, HostStager, StageError, SyncToken, TensorHandle};
 pub use time::{Rational, TimeRange};
-pub use timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind};
+pub use timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind, TrackSound};
 pub use waveforms::Waveform;
 pub use weights::{
     ConsentGap, ConvertedFrom, EndpointWeights, Licence, ModelState, ModelStatus, OriginalFile,

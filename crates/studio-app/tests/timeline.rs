@@ -131,6 +131,7 @@ fn follow(shot: ShotId) -> ClipSource {
     ClipSource::Shot {
         shot,
         pinned_take: None,
+        output: None,
     }
 }
 
@@ -226,6 +227,7 @@ fn a_shot_clip_follows_the_selected_take_unless_it_is_pinned() {
         ClipSource::Shot {
             shot: shot.shot,
             pinned_take: Some(second),
+            output: None
         }
     );
 
@@ -546,6 +548,7 @@ fn the_timeline_survives_closing_and_reopening_the_bundle_exactly() {
     let pinned = ClipSource::Shot {
         shot: shot.shot,
         pinned_take: Some(first),
+        output: None,
     };
     // Times no decimal or f64 holds exactly.
     let span = (r(1001, 30000), r(1001, 3000));
@@ -579,6 +582,7 @@ fn the_timeline_survives_closing_and_reopening_the_bundle_exactly() {
     let source = ClipSource::Shot {
         shot: shot.shot,
         pinned_take: None,
+        output: None,
     };
     let next = place(&root, project, above, source, Rational::ZERO, span).unwrap();
     assert!(next > removed, "{next} reuses an id");

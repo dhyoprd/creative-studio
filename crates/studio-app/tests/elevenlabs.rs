@@ -152,6 +152,7 @@ fn a_sound_becomes_a_take_that_the_timeline_refuses(
     let of_the_shot = ClipSource::Shot {
         shot,
         pinned_take: None,
+        output: None,
     };
     let audio_only = Error::TakeIsAudioOnly {
         owner: shot.into(),

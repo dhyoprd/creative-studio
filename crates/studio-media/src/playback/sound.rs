@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use studio_core::{MediaError, MediaReader, PlaybackClip, PlaybackPlan, Rational, TimeRange};
+use studio_core::{MediaError, MediaReader, PlaybackPlan, PlaybackTrack, Rational, TimeRange};
 
 use super::line::{Line, Loudness};
 use super::near_add;
@@ -178,7 +178,7 @@ impl Mixing {
 /// The samples of a plan in the order they are heard: up to the end of its
 /// window and silence from then on, or over and over.
 struct Passage {
-    sounds: Vec<PlaybackClip>,
+    sounds: Vec<PlaybackTrack>,
     window: TimeRange,
     looping: bool,
     /// How many times it has started over.

@@ -206,7 +206,9 @@ impl PlaybackUi {
 
     /// The sound of what the viewport plays, if it has any.
     pub(crate) fn sound<'a>(&self, project: &'a Project) -> Option<Sound<'a>> {
-        let played = SeenAndHeard::of(project, &self.source()?).ok()??;
+        let Some(played) = SeenAndHeard::of(project, &self.source()?).ok()? else {
+            return project.is_timeline_heard().then_some(Sound::Heard);
+        };
         if played.sound.is_some() {
             return Some(Sound::Heard);
         }

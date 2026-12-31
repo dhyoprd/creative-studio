@@ -434,7 +434,8 @@ impl Change {
                 in_point,
                 out_point,
             } => {
-                state.project.picture(&source)?;
+                let kind = state.project.timeline.track(track)?.kind;
+                state.project.media_for(kind, &source)?;
                 let id = state.next_ids.clip();
                 let clip = Clip {
                     id,
@@ -449,6 +450,14 @@ impl Change {
                 let (on, clip) = placed(state, clip)?;
                 let clip = Clip { start, ..clip };
                 let track = track.unwrap_or(on);
+                let timeline = &state.project.timeline;
+                let onto = timeline.track(track)?.kind;
+                if !onto.is_alike(timeline.track(on)?.kind) {
+                    return Err(match onto {
+                        TrackKind::Audio(_) => Error::TrackIsAudio { track },
+                        TrackKind::Video => Error::TrackIsVideo { track },
+                    });
+                }
                 (Edit::ReplaceClip { track, clip }, None)
             }
             Change::TrimClip {
@@ -473,7 +482,8 @@ impl Change {
                     });
                 };
                 *pinned_take = take;
-                state.project.picture(&clip.source)?;
+                let kind = state.project.timeline.track(track)?.kind;
+                state.project.media_for(kind, &clip.source)?;
                 (Edit::ReplaceClip { track, clip }, None)
             }
             Change::SeedTimeline { track } => {
@@ -503,13 +513,9 @@ impl Change {
                     } in clips
                     {
                         let id = state.next_ids.clip();
-                        let source = ClipSource::Shot {
-                            shot,
-                            pinned_take: None,
-                        };
                         let clip = Clip {
                             id,
-                            source,
+                            source: ClipSource::following(shot),
                             start,
                             in_point: Rational::ZERO,
                             out_point,
@@ -980,7 +986,8 @@ impl Edit {
             }
             Edit::InsertClip { track, clip } => {
                 let id = clip.id;
-                clip.check_source(storyboard, &project.assets)?;
+                let kind = timeline.track(track)?.kind;
+                clip.check_source(kind, storyboard, &project.assets)?;
                 timeline.insert_clip(track, clip)?;
                 Edit::RemoveClip { clip: id }
             }
@@ -989,7 +996,8 @@ impl Edit {
                 Edit::InsertClip { track, clip }
             }
             Edit::ReplaceClip { track, clip } => {
-                clip.check_source(storyboard, &project.assets)?;
+                let kind = timeline.track(track)?.kind;
+                clip.check_source(kind, storyboard, &project.assets)?;
                 let (track, clip) = timeline.replace_clip(track, clip)?;
                 Edit::ReplaceClip { track, clip }
             }

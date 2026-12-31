@@ -103,6 +103,7 @@ fn follow(shot: ShotId) -> ClipSource {
     ClipSource::Shot {
         shot,
         pinned_take: None,
+        output: None,
     }
 }
 
@@ -477,6 +478,7 @@ fn a_selected_clip_is_pinned_to_the_take_it_shows_and_unpinned() {
     let pinned = ClipSource::Shot {
         shot: ShotId(1),
         pinned_take: Some(TakeId(1)),
+        output: None,
     };
     assert_eq!(clip(&ui, 1).source, pinned);
     assert!(ui.mentions("Clip 1: Lighthouse, Take 1, pinned"));
@@ -545,6 +547,7 @@ fn the_inspector_pins_a_clip_to_any_of_its_shots_takes() {
         ClipSource::Shot {
             shot: ShotId(1),
             pinned_take: Some(TakeId(1)),
+            output: None
         }
     );
 

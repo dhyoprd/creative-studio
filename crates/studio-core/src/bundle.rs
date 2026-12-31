@@ -225,6 +225,10 @@ const MIGRATIONS: &[&str] = &[
     // 18: the Cue whose Run submitted a Job, which then has no Shot.
     "ALTER TABLE job ADD COLUMN cue INTEGER;
      CREATE INDEX job_by_cue_node ON job (cue, node);",
+    // 19: audio Tracks, which have a `layout`, and the Output Node that a Clip
+    // on one names for its sound.
+    "ALTER TABLE track ADD COLUMN layout TEXT;
+     ALTER TABLE clip ADD COLUMN output INTEGER;",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -675,16 +679,23 @@ impl Bundle {
         let mut timeline = Timeline::default();
         let mut tracks = self
             .conn
-            .prepare("SELECT id, kind FROM track ORDER BY position")
+            .prepare("SELECT id, kind, layout FROM track ORDER BY position")
             .map_err(Error::storage)?;
         let rows = tracks
             .query_map([], |row| {
-                Ok((TrackId(unsigned(row, 0)?), row.get::<_, String>(1)?))
+                let id = TrackId(unsigned(row, 0)?);
+                Ok((
+                    id,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
             })
             .map_err(Error::storage)?;
         for row in rows {
-            let (id, kind) = row.map_err(|error| self.reading("damaged Track rows", error))?;
-            let kind: TrackKind = serde_json::from_value(kind.into()).map_err(|error| {
+            let (id, kind, layout) =
+                row.map_err(|error| self.reading("damaged Track rows", error))?;
+            let written = serde_json::json!({ "kind": kind, "layout": layout });
+            let kind: TrackKind = serde_json::from_value(written).map_err(|error| {
                 self.damaged(format!("the kind of Track {id} is damaged: {error}"))
             })?;
             let track = Track {
@@ -698,7 +709,7 @@ impl Bundle {
             .conn
             .prepare(
                 "SELECT id, track, shot, pinned_take, asset,
-                        start_num, start_den, in_num, in_den, out_num, out_den
+                        start_num, start_den, in_num, in_den, out_num, out_den, output
                  FROM clip ORDER BY id",
             )
             .map_err(Error::storage)?;
@@ -710,6 +721,7 @@ impl Bundle {
                     Some(shot) => ClipSource::Shot {
                         shot: ShotId(shot),
                         pinned_take: optional_unsigned(row, 3)?.map(TakeId),
+                        output: optional_unsigned(row, 11)?.map(NodeId),
                     },
                     None => ClipSource::Asset {
                         asset: AssetId(unsigned(row, 4)?),
@@ -733,7 +745,8 @@ impl Bundle {
                 in_point: in_point.map_err(damaged)?,
                 out_point: out_point.map_err(damaged)?,
             };
-            clip.check_source(storyboard, assets).map_err(damaged)?;
+            let kind = timeline.track(track).map_err(damaged)?.kind;
+            (clip.check_source(kind, storyboard, assets)).map_err(damaged)?;
             timeline.insert_clip(track, clip).map_err(damaged)?;
         }
         Ok(timeline)
@@ -1266,31 +1279,36 @@ impl Bundle {
 /// Writes the Tracks and Clips, after the Shots, Takes and Assets they name.
 fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<(), Error> {
     let mut track_row = tx
-        .prepare("INSERT INTO track (id, position, kind) VALUES (?1, ?2, ?3)")
+        .prepare("INSERT INTO track (id, position, kind, layout) VALUES (?1, ?2, ?3, ?4)")
         .map_err(Error::storage)?;
     let mut clip_row = tx
         .prepare(
             "INSERT INTO clip (id, track, shot, pinned_take, asset,
-                               start_num, start_den, in_num, in_den, out_num, out_den)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                               start_num, start_den, in_num, in_den, out_num, out_den,
+                               output)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         )
         .map_err(Error::storage)?;
     for (position, track) in timeline.tracks.iter().enumerate() {
-        let kind = match serde_json::to_value(track.kind) {
-            Ok(serde_json::Value::String(kind)) => kind,
-            other => {
-                return Err(Error::Internal {
-                    message: format!("cannot serialise a Track kind: {other:?}"),
-                });
-            }
-        };
+        let kind = serde_json::to_value(track.kind).map_err(|error| Error::Internal {
+            message: format!("cannot serialise a Track kind: {error}"),
+        })?;
         track_row
-            .execute(params![stored(track.id.0)?, stored(position as u64)?, kind])
+            .execute(params![
+                stored(track.id.0)?,
+                stored(position as u64)?,
+                kind["kind"].as_str(),
+                kind["layout"].as_str(),
+            ])
             .map_err(Error::storage)?;
         for clip in &track.clips {
-            let (shot, pinned_take, asset) = match clip.source {
-                ClipSource::Shot { shot, pinned_take } => (Some(shot.0), pinned_take, None),
-                ClipSource::Asset { asset } => (None, None, Some(asset.0)),
+            let (shot, pinned_take, output, asset) = match clip.source {
+                ClipSource::Shot {
+                    shot,
+                    pinned_take,
+                    output,
+                } => (Some(shot.0), pinned_take, output, None),
+                ClipSource::Asset { asset } => (None, None, None, Some(asset.0)),
             };
             clip_row
                 .execute(params![
@@ -1305,6 +1323,7 @@ fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<
                     clip.in_point.den(),
                     clip.out_point.num(),
                     clip.out_point.den(),
+                    output.map(|node| stored(node.0)).transpose()?,
                 ])
                 .map_err(Error::storage)?;
         }
@@ -1569,6 +1588,54 @@ mod tests {
                VALUES (1, 4, '{"codec":"av1","path":"cut.webm"}');"#,
         )
         .unwrap();
+    }
+
+    /// A bundle as M4's engine wrote it, before audio Tracks, with one Clip on
+    /// each of two Tracks.
+    #[test]
+    fn a_version_18_bundle_opens_with_its_tracks_and_clips_as_they_were() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        std::fs::create_dir(&path).unwrap();
+        let mut conn = Connection::open(path.join(DATABASE)).unwrap();
+        conn.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        migrate(&mut conn, &MIGRATIONS[..18], &path).unwrap();
+        conn.execute_batch(
+            r#"INSERT INTO project (id, name, script, edit_rate_num, edit_rate_den,
+                                    format_width, format_height, revision, next_shot,
+                                    next_track, next_clip)
+               VALUES (1, 'Pilot', '', 24, 1, 1080, 1920, 5, 2, 8, 4);
+               INSERT INTO shot (id, scene, position, name, node_graph)
+               VALUES (1, NULL, 0, 'Lighthouse', '{"next_node":1,"nodes":[],"connections":[]}');
+               INSERT INTO track (id, position, kind) VALUES (3, 1, 'video'), (7, 0, 'video');
+               INSERT INTO clip (id, track, shot, start_num, start_den, in_num, in_den,
+                                 out_num, out_den)
+               VALUES (1, 3, 1, 1, 3, 0, 1, 1001, 1000), (3, 7, 1, 0, 1, 1, 24, 2, 1);"#,
+        )
+        .unwrap();
+        drop(conn);
+
+        let (bundle, state, _) = Bundle::open(&path).unwrap();
+        drop(bundle);
+
+        let r = |num, den| Rational::new(num, den).unwrap();
+        let track = |id, clip, start, in_point, out_point| Track {
+            id: TrackId(id),
+            kind: TrackKind::Video,
+            clips: vec![Clip {
+                id: ClipId(clip),
+                source: ClipSource::following(ShotId(1)),
+                start,
+                in_point,
+                out_point,
+            }],
+        };
+        let expected = [
+            track(7, 3, r(0, 1), r(1, 24), r(2, 1)),
+            track(3, 1, r(1, 3), r(0, 1), r(1001, 1000)),
+        ];
+        assert_eq!(state.project.timeline.tracks, expected);
     }
 
     fn a_new_job() -> NewJob {

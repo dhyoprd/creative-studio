@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
 use crate::error::Error;
-use crate::media::MediaSpec;
+use crate::graph::NodeId;
+use crate::media::{MediaSpec, SoundLayout};
 use crate::model::{EditRate, Project};
 use crate::owner::Owner;
 use crate::storyboard::{ShotId, Storyboard};
@@ -49,29 +50,55 @@ impl fmt::Display for ClipId {
 /// final output.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Timeline {
-    /// Bottom to top: where Clips overlap, the later Track's shows.
+    /// Bottom to top: where picture Clips overlap, the later Track's shows. All
+    /// audio Tracks are heard at once, so their order changes nothing.
     pub tracks: Vec<Track>,
 }
 
-/// The kind of media a Track holds. Audio joins with its milestone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+/// The kind of media a Track holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TrackKind {
     /// Pictures: video, and stills held for their Clip's duration.
     Video,
+    /// Sound: that of audio, and of videos.
+    Audio(TrackSound),
+}
+
+impl TrackKind {
+    pub fn is_audio(self) -> bool {
+        matches!(self, TrackKind::Audio(_))
+    }
+
+    /// Whether a Clip of the one can go on the other: both hold pictures, or
+    /// both sound, whichever way that sounds.
+    pub fn is_alike(self, other: TrackKind) -> bool {
+        self.is_audio() == other.is_audio()
+    }
+}
+
+/// How an audio Track sounds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TrackSound {
+    /// A mono Track makes one channel of all its Clips, which is heard on both
+    /// sides alike.
+    #[serde(default)]
+    pub layout: SoundLayout,
 }
 
 /// One lane of the Timeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Track {
     pub id: TrackId,
+    #[serde(flatten)]
     pub kind: TrackKind,
     /// In the order they start; no two overlap.
     pub clips: Vec<Clip>,
 }
 
-/// A placement of media on a Track. It shows its source from `in_point` to
-/// `out_point`, from `start` on the Timeline for as long as that lasts.
+/// A placement of media on a Track. It shows its source, or on an audio Track
+/// lets it be heard, from `in_point` to `out_point`, from `start` on the
+/// Timeline for as long as that lasts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Clip {
     pub id: ClipId,
@@ -80,7 +107,7 @@ pub struct Clip {
     pub start: Rational,
     /// Where in the source it starts, in seconds.
     pub in_point: Rational,
-    /// Where in the source it stops, in seconds: the first time not shown.
+    /// Where in the source it stops, in seconds: the first time left out.
     pub out_point: Rational,
 }
 
@@ -93,17 +120,38 @@ pub enum ClipSource {
         shot: ShotId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pinned_take: Option<TakeId>,
+        /// On an audio Track, the Output Node whose audio is heard. Without one
+        /// it is the sound of the Take: its first audio, or else that of its
+        /// video.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<NodeId>,
     },
-    /// An imported video or image Asset.
+    /// An imported Asset: a video or an image, or on an audio Track audio or a
+    /// video with sound.
     Asset { asset: AssetId },
 }
 
+impl ClipSource {
+    /// The Take that `shot` selects at any time.
+    pub fn following(shot: ShotId) -> ClipSource {
+        ClipSource::Shot {
+            shot,
+            pinned_take: None,
+            output: None,
+        }
+    }
+}
+
 impl Clip {
-    /// When it stops on the Timeline: the first time it no longer shows.
+    /// When it stops on the Timeline: the first time it no longer plays.
     /// `None` if that time can't be held exactly.
     pub fn end(&self) -> Option<Rational> {
         let duration = self.out_point.checked_sub(self.in_point)?;
         self.start.checked_add(duration)
+    }
+
+    fn is_of(&self, shot: ShotId) -> bool {
+        matches!(self.source, ClipSource::Shot { shot: of, .. } if of == shot)
     }
 
     /// Refuses times that don't place a stretch of media on the Timeline.
@@ -132,15 +180,18 @@ impl Clip {
 
     /// Refuses a source the project doesn't hold, a Take's media placed as
     /// an imported Asset, and an out point past the end of an imported
-    /// video. A Shot's Takes differ in length and the selected one can
+    /// video or sound. A Shot's Takes differ in length and the selected one can
     /// change, so its Clips aren't bounded.
     pub(crate) fn check_source(
         &self,
+        kind: TrackKind,
         storyboard: &Storyboard,
         assets: &[Asset],
     ) -> Result<(), Error> {
         match self.source {
-            ClipSource::Shot { shot, pinned_take } => {
+            ClipSource::Shot {
+                shot, pinned_take, ..
+            } => {
                 let target = storyboard.shot(shot).ok_or(Error::ShotNotFound { shot })?;
                 if let Some(take) = pinned_take
                     && target.take(take).is_none()
@@ -168,13 +219,13 @@ impl Clip {
                         reason: format!("Asset {asset} is a Take's media: place its Shot instead"),
                     });
                 }
-                if let MediaSpec::Video(video) = &target.spec
-                    && self.out_point > video.duration
+                if let Some(end) = limit(kind, &target.spec)
+                    && self.out_point > end
                 {
                     return Err(Error::InvalidArgument {
                         reason: format!(
-                            "the out point {} is past the end of Asset {asset}, at {}",
-                            self.out_point, video.duration
+                            "the out point {} is past the end of Asset {asset}, at {end}",
+                            self.out_point
                         ),
                     });
                 }
@@ -193,19 +244,24 @@ impl Timeline {
         })
     }
 
+    pub fn track(&self, track: TrackId) -> Result<&Track, Error> {
+        Ok(&self.tracks[self.track_index(track)?])
+    }
+
     /// Every Clip, Track by Track.
     pub(crate) fn clips(&self) -> impl Iterator<Item = &Clip> {
         self.tracks.iter().flat_map(|track| &track.clips)
     }
 
-    /// Whether any Clip places `shot`.
-    pub(crate) fn places(&self, shot: ShotId) -> bool {
-        self.user_of(shot).is_some()
+    /// Whether any Clip places the picture of `shot`.
+    pub(crate) fn shows(&self, shot: ShotId) -> bool {
+        let pictures = self.tracks.iter().filter(|track| !track.kind.is_audio());
+        let mut clips = pictures.flat_map(|track| &track.clips);
+        clips.any(|clip| clip.is_of(shot))
     }
 
     fn user_of(&self, shot: ShotId) -> Option<&Clip> {
-        self.clips()
-            .find(|clip| matches!(clip.source, ClipSource::Shot { shot: s, .. } if s == shot))
+        self.clips().find(|clip| clip.is_of(shot))
     }
 
     /// Refuses to lose a Shot that a Clip places.
@@ -270,11 +326,20 @@ impl Timeline {
         Ok(previous)
     }
 
-    /// Where `track` is, if `clip`'s times are sound and no other Clip on it
-    /// is showing during them. Clips that only touch don't overlap.
+    /// Where `track` is, if `clip`'s times are sound, it names an Output Node
+    /// only for its sound, and no other Clip on the Track plays during
+    /// them. Clips that only touch don't overlap.
     fn room_for(&self, track: TrackId, clip: &Clip) -> Result<usize, Error> {
         let end = clip.check_times()?;
         let index = self.track_index(track)?;
+        if let ClipSource::Shot {
+            output: Some(node), ..
+        } = clip.source
+            && !self.tracks[index].kind.is_audio()
+        {
+            let reason = format!("Node {node} is named for its sound, on a Track of pictures");
+            return Err(Error::InvalidArgument { reason });
+        }
         let taken = self.tracks[index].clips.iter().find(|other| {
             other.id != clip.id
                 && other.start < end
@@ -295,18 +360,28 @@ impl Timeline {
 }
 
 impl Project {
-    /// The media a Clip shows now: its imported Asset, or the picture of its
-    /// pinned or selected Take. `None` if there is no such Clip, its Shot has
-    /// no Take yet, or what it places is only audio.
+    /// The media a Clip shows or lets be heard now: its imported Asset, or what
+    /// its pinned or selected Take has of the kind of its Track. `None` if there
+    /// is no such Clip, its Shot has no Take yet, or that has nothing of it.
     pub fn clip_media(&self, clip: ClipId) -> Option<&Asset> {
-        let (_, clip) = self.timeline.clip(clip)?;
-        self.source_media(&clip.source)
+        let (track, clip) = self.timeline.clip(clip)?;
+        let kind = self.timeline.track(track).ok()?.kind;
+        self.source_media(kind, &clip.source)
     }
 
-    /// The media a Clip placing `source` shows now, as [`Project::picture`]
-    /// finds it. `None` too for what is only audio, which shows nothing.
-    pub fn source_media(&self, source: &ClipSource) -> Option<&Asset> {
-        self.picture(source).ok().flatten()
+    /// The media a Clip placing `source` on a Track of `kind` has now. `None`
+    /// too for what has nothing of that kind.
+    pub fn source_media(&self, kind: TrackKind, source: &ClipSource) -> Option<&Asset> {
+        self.media_for(kind, source).ok().flatten()
+    }
+
+    /// What `source` stands for on a Track of `kind`: its [`Project::picture`]
+    /// or its [`Project::sound`].
+    pub fn media_for(&self, kind: TrackKind, source: &ClipSource) -> Result<Option<&Asset>, Error> {
+        match kind {
+            TrackKind::Video => self.picture(source),
+            TrackKind::Audio(_) => self.sound(source),
+        }
     }
 
     /// The picture `source` stands for: its imported Asset, or that of the
@@ -322,17 +397,52 @@ impl Project {
                 Some(found) if !found.kind().has_picture() => Err(Error::AssetIsAudio { asset }),
                 found => Ok(found),
             },
-            ClipSource::Shot { shot, pinned_take } => {
-                let Some(target) = self.storyboard.shot(shot) else {
-                    return Ok(None);
-                };
-                let take = pinned_take.or(target.selected_take);
-                let Some(take) = take.and_then(|take| target.take(take)) else {
-                    return Ok(None);
-                };
-                self.take_picture(shot.into(), take)
-            }
+            ClipSource::Shot {
+                shot, pinned_take, ..
+            } => match self.placed_take(shot, pinned_take) {
+                Some(take) => self.take_picture(shot.into(), take),
+                None => Ok(None),
+            },
         }
+    }
+
+    /// The Asset whose sound `source` stands for: its imported Asset, the audio
+    /// that the Output Node it names made for its pinned or selected Take, or
+    /// else that of the Take's first Output Node that made any, or else the
+    /// first of its videos that has sound. `None` if there is no such Asset or
+    /// Take, or it isn't known yet whether that has any. Refused if it is known
+    /// to have none that can be read. This is the one rule for what is heard, as
+    /// [`Project::picture`] is for what shows.
+    pub fn sound(&self, source: &ClipSource) -> Result<Option<&Asset>, Error> {
+        match *source {
+            ClipSource::Asset { asset } => {
+                let held = self.assets.iter().find(|a| a.id == asset);
+                held.map_or(Ok(None), own_sound)
+            }
+            ClipSource::Shot {
+                shot,
+                pinned_take,
+                output,
+            } => match (self.placed_take(shot, pinned_take), output) {
+                (None, _) => Ok(None),
+                (Some(take), None) => self.take_sound(shot.into(), take),
+                (Some(take), Some(node)) => {
+                    let made = self.output_sound(take, node);
+                    made.map(Some).ok_or(Error::OutputIsSilent {
+                        owner: shot.into(),
+                        take: take.id,
+                        node,
+                    })
+                }
+            },
+        }
+    }
+
+    /// The Take that a Clip of `shot` stands for: the pinned one, or else the
+    /// selected one.
+    fn placed_take(&self, shot: ShotId, pinned: Option<TakeId>) -> Option<&Take> {
+        let shot = self.storyboard.shot(shot)?;
+        shot.take(pinned.or(shot.selected_take)?)
     }
 
     /// The picture of `take`, one of `owner`'s: that of its first Output Node
@@ -349,15 +459,30 @@ impl Project {
         }
     }
 
-    /// The sound of `take`: that of its first Output Node whose media is audio,
-    /// or else that of the video it shows. `None` if it has none, or none that
-    /// is known yet. This is the one rule for what is heard of a Take.
-    pub(crate) fn take_sound(&self, take: &Take) -> Option<&Asset> {
-        let audio = |asset: &&Asset| !asset.kind().has_picture();
-        let picture = |asset: &&Asset| asset.kind().has_picture();
-        let mut media = self.take_media(take);
-        let sound = media.clone().find(audio).or_else(|| media.find(picture))?;
-        sound.spec.sound().map(|_| sound)
+    /// The sound of `take`, one of `owner`'s, by the rule of
+    /// [`Project::sound`].
+    pub(crate) fn take_sound(&self, owner: Owner, take: &Take) -> Result<Option<&Asset>, Error> {
+        let (videos, audio): (Vec<_>, Vec<_>) =
+            (self.take_media(take)).partition(|asset| asset.kind().has_picture());
+        let mut refusal = Error::TakeIsSilent {
+            owner,
+            take: take.id,
+        };
+        for asset in audio.into_iter().chain(videos) {
+            match own_sound(asset) {
+                Err(error @ Error::SoundUnreadable { .. }) => refusal = error,
+                Err(_) => {}
+                sound => return sound,
+            }
+        }
+        Err(refusal)
+    }
+
+    /// The audio that the Output Node `node` made for `take`.
+    fn output_sound(&self, take: &Take, node: NodeId) -> Option<&Asset> {
+        let output = take.outputs.iter().find(|output| output.node == node)?;
+        let made = self.assets.iter().find(|asset| asset.id == output.asset)?;
+        (!made.kind().has_picture()).then_some(made)
     }
 
     /// The media that the Output Nodes of `take` made, in their order.
@@ -366,38 +491,84 @@ impl Project {
         outputs.filter_map(|output| self.assets.iter().find(|asset| asset.id == output.asset))
     }
 
-    /// When `clip` stops showing anything on the Timeline: its end, or sooner
-    /// where its video runs out first, leaving a gap for the rest of it. A
+    /// When nothing is left of `clip`, on a Track of `kind`: its end, or sooner
+    /// where its media runs out first, leaving a gap for the rest of it. A
     /// Shot's Takes differ in length, so a Clip following one may be longer
     /// than the Take now selected; its stored points stand. This is the one
     /// rule playback, Export and every client resolve the Timeline by. `None`
     /// if the time can't be held exactly.
-    pub fn shown_end(&self, clip: &Clip) -> Option<Rational> {
+    pub fn media_end(&self, kind: TrackKind, clip: &Clip) -> Option<Rational> {
         let end = clip.end()?;
-        let Some(MediaSpec::Video(video)) =
-            self.source_media(&clip.source).map(|asset| &asset.spec)
-        else {
+        let media = self.source_media(kind, &clip.source);
+        let Some(duration) = media.and_then(|media| duration(kind, media)) else {
             return Some(end);
         };
-        let left = video.duration.checked_sub(clip.in_point)?;
+        let left = duration.checked_sub(clip.in_point)?;
         let runs_out = clip.start.checked_add(left.max(Rational::ZERO))?;
         Some(end.min(runs_out))
     }
 
-    /// The out point of a Clip that places all of `source` from its start:
-    /// the whole of its video, or for a still, or a Shot with no Take yet,
-    /// five seconds rounded to whole frames at the Edit Rate.
-    pub fn whole_length(&self, source: &ClipSource) -> Rational {
-        self.media_length(self.source_media(source))
+    /// The out point of a Clip that places all of `source` on a Track of `kind`
+    /// from its start: the whole of its video or sound, or for a still, or a
+    /// Shot with no Take yet, five seconds rounded to whole frames at the Edit
+    /// Rate.
+    pub fn whole_length(&self, kind: TrackKind, source: &ClipSource) -> Rational {
+        let media = self.source_media(kind, source);
+        let duration = media.and_then(|media| duration(kind, media));
+        duration.unwrap_or_else(|| still_length(self.edit_rate))
     }
 
-    /// How long all of `media` is placed or played for: a video's length, or
-    /// for a still, or for nothing, five seconds in whole frames.
-    pub(crate) fn media_length(&self, media: Option<&Asset>) -> Rational {
-        match media.map(|asset| &asset.spec) {
-            Some(MediaSpec::Video(video)) => video.duration,
-            _ => still_length(self.edit_rate),
-        }
+    /// Whether the Timeline has anything to be heard.
+    pub fn is_timeline_heard(&self) -> bool {
+        let tracks = self.timeline.tracks.iter();
+        tracks.filter(|track| track.kind.is_audio()).any(|track| {
+            let mut clips = track.clips.iter();
+            clips.any(|clip| self.source_media(track.kind, &clip.source).is_some())
+        })
+    }
+
+    /// How long `picture` shows on its own: a video's length, or for a still
+    /// five seconds in whole frames.
+    pub(crate) fn picture_length(&self, picture: &Asset) -> Rational {
+        duration(TrackKind::Video, picture).unwrap_or_else(|| still_length(self.edit_rate))
+    }
+}
+
+/// `asset`, if it has sound that can be read. `None` if nobody has looked yet.
+fn own_sound(asset: &Asset) -> Result<Option<&Asset>, Error> {
+    let id = asset.id;
+    if asset.spec.sound().is_some() {
+        Ok(Some(asset))
+    } else if asset.spec.is_sound_unmeasured() {
+        Ok(None)
+    } else if let Some(reason) = asset.spec.unreadable_sound() {
+        let reason = reason.to_owned();
+        Err(Error::SoundUnreadable { asset: id, reason })
+    } else {
+        Err(Error::AssetIsSilent { asset: id })
+    }
+}
+
+/// How long `media` is on a Track of `kind`: its picture, unless it is a still,
+/// or its sound.
+fn duration(kind: TrackKind, media: &Asset) -> Option<Rational> {
+    match (kind, &media.spec) {
+        (TrackKind::Audio(_), spec) => spec.sound().map(|sound| sound.duration),
+        (TrackKind::Video, MediaSpec::Video(video)) => Some(video.duration),
+        (TrackKind::Video, _) => None,
+    }
+}
+
+/// How far a Clip of `spec` on a Track of `kind` can go. The sound of a video
+/// can go as far as its picture, so that the two can be cut alike.
+fn limit(kind: TrackKind, spec: &MediaSpec) -> Option<Rational> {
+    let picture = match spec {
+        MediaSpec::Video(video) => Some(video.duration),
+        _ => None,
+    };
+    match kind {
+        TrackKind::Video => picture,
+        TrackKind::Audio(_) => picture.max(spec.sound().map(|sound| sound.duration)),
     }
 }
 
@@ -417,7 +588,7 @@ pub(crate) mod tests {
     use crate::blobs::BlobHash;
     use crate::compile::CacheKey;
     use crate::graph::NodeId;
-    use crate::media::{AudioSpec, ImageSpec, VideoSpec};
+    use crate::media::{AudioSpec, ImageSpec, VideoSound, VideoSpec};
     use crate::model::{Format, Revision};
     use crate::storyboard::Shot;
     use crate::take::{Take, TakeOutput};
@@ -534,9 +705,11 @@ pub(crate) mod tests {
         project
     }
 
+    const VIDEO: TrackKind = TrackKind::Video;
     const FOLLOWING: ClipSource = ClipSource::Shot {
         shot: ShotId(1),
         pinned_take: None,
+        output: None,
     };
 
     #[test]
@@ -544,7 +717,7 @@ pub(crate) mod tests {
         let project = with_takes(&[r(2, 1), r(1, 2)]);
         let clip = clip_of(FOLLOWING, r(10, 1), r(0, 1), r(2, 1));
 
-        assert_eq!(project.shown_end(&clip), Some(r(21, 2)));
+        assert_eq!(project.media_end(VIDEO, &clip), Some(r(21, 2)));
         assert_eq!(clip.end(), Some(r(12, 1)), "the stored points stand");
     }
 
@@ -553,7 +726,7 @@ pub(crate) mod tests {
         let project = with_takes(&[r(2, 1)]);
         let clip = clip_of(FOLLOWING, r(10, 1), r(1, 2), r(3, 2));
 
-        assert_eq!(project.shown_end(&clip), Some(r(11, 1)));
+        assert_eq!(project.media_end(VIDEO, &clip), Some(r(11, 1)));
     }
 
     #[test]
@@ -561,7 +734,7 @@ pub(crate) mod tests {
         let project = with_takes(&[r(1, 2)]);
         let clip = clip_of(FOLLOWING, r(10, 1), r(1, 1), r(2, 1));
 
-        assert_eq!(project.shown_end(&clip), Some(r(10, 1)));
+        assert_eq!(project.media_end(VIDEO, &clip), Some(r(10, 1)));
     }
 
     #[test]
@@ -570,10 +743,11 @@ pub(crate) mod tests {
         let pinned = ClipSource::Shot {
             shot: ShotId(1),
             pinned_take: Some(TakeId(1)),
+            output: None,
         };
         let clip = clip_of(pinned, r(0, 1), r(0, 1), r(2, 1));
 
-        assert_eq!(project.shown_end(&clip), Some(r(1, 2)));
+        assert_eq!(project.media_end(VIDEO, &clip), Some(r(1, 2)));
     }
 
     #[test]
@@ -583,7 +757,7 @@ pub(crate) mod tests {
 
         for source in [FOLLOWING, ClipSource::Asset { asset: image }] {
             let clip = clip_of(source, r(1, 1), r(0, 1), r(60, 1));
-            assert_eq!(project.shown_end(&clip), Some(r(61, 1)));
+            assert_eq!(project.media_end(VIDEO, &clip), Some(r(61, 1)));
         }
     }
 
@@ -601,8 +775,8 @@ pub(crate) mod tests {
         let shown = project.picture(&FOLLOWING).unwrap().expect("a picture");
 
         assert_eq!(shown.spec, video(r(2, 1)), "the first with a picture");
-        assert_eq!(project.source_media(&FOLLOWING), Some(shown));
-        assert_eq!(project.whole_length(&FOLLOWING), r(2, 1));
+        assert_eq!(project.source_media(VIDEO, &FOLLOWING), Some(shown));
+        assert_eq!(project.whole_length(VIDEO, &FOLLOWING), r(2, 1));
     }
 
     #[test]
@@ -617,6 +791,7 @@ pub(crate) mod tests {
         let pinned = |take| ClipSource::Shot {
             shot: ShotId(1),
             pinned_take: Some(take),
+            output: None,
         };
 
         let audio_only = Error::TakeIsAudioOnly {
@@ -630,21 +805,112 @@ pub(crate) mod tests {
             Err(Error::AssetIsAudio { asset: song })
         );
         assert!(project.picture(&pinned(silent)).unwrap().is_some());
-        assert_eq!(project.source_media(&FOLLOWING), None);
-        assert_eq!(project.source_media(&imported), None);
+        assert_eq!(project.source_media(VIDEO, &FOLLOWING), None);
+        assert_eq!(project.source_media(VIDEO, &imported), None);
+    }
+
+    const AUDIO: TrackKind = TrackKind::Audio(TrackSound {
+        layout: SoundLayout::Stereo,
+    });
+
+    /// A video of `picture` seconds with a sound of `sound` seconds, or with
+    /// none if that is 0.
+    fn talking(picture: Rational, sound: Rational) -> MediaSpec {
+        let MediaSpec::Video(mut spec) = video(picture) else {
+            unreachable!()
+        };
+        let MediaSpec::Audio(heard) = audio(sound) else {
+            unreachable!()
+        };
+        spec.sound = Some(match sound > Rational::ZERO {
+            true => VideoSound::Heard(heard),
+            false => VideoSound::Silent { note: None },
+        });
+        MediaSpec::Video(spec)
+    }
+
+    #[test]
+    fn what_is_heard_of_a_take_is_its_first_audio_or_else_its_video_or_what_is_named() {
+        let mut project = project();
+        let mut shot = Shot::new(ShotId(1), "a".into());
+        let spoken = take(&mut project, &mut shot, talking(r(2, 1), r(3, 2)));
+        let silent = take(&mut project, &mut shot, talking(r(2, 1), r(0, 1)));
+        let unknown = take(&mut project, &mut shot, video(r(2, 1)));
+        let specs = [
+            still(),
+            talking(r(1, 1), r(0, 1)),
+            talking(r(2, 1), r(3, 2)),
+        ];
+        let later = take_of(&mut project, &mut shot, specs);
+        let MediaSpec::Video(mut spec) = video(r(2, 1)) else {
+            unreachable!()
+        };
+        let note = Some("it is damaged".to_owned());
+        spec.sound = Some(VideoSound::Silent { note });
+        let damaged = take(&mut project, &mut shot, MediaSpec::Video(spec));
+        let specs = [talking(r(2, 1), r(3, 2)), audio(r(5, 1)), audio(r(7, 1))];
+        let all = take_of(&mut project, &mut shot, specs);
+        project.storyboard.unplaced.push(shot);
+        let of = |take, output| ClipSource::Shot {
+            shot: ShotId(1),
+            pinned_take: Some(take),
+            output,
+        };
+        let refused = |take| {
+            let owner = ShotId(1).into();
+            Error::TakeIsSilent { owner, take }
+        };
+        let lasts = |source| {
+            let sound = project.sound(&source)?;
+            Ok(sound.map(|_| project.whole_length(AUDIO, &source)))
+        };
+
+        assert_eq!(lasts(of(spoken, None)), Ok(Some(r(3, 2))));
+        assert_eq!(lasts(of(all, None)), Ok(Some(r(5, 1))));
+        assert_eq!(lasts(FOLLOWING), Ok(Some(r(5, 1))), "the selected one");
+        assert_eq!(lasts(of(all, Some(NodeId(3)))), Ok(Some(r(7, 1))));
+        assert_eq!(lasts(of(silent, None)), Err(refused(silent)));
+        assert_eq!(lasts(of(unknown, None)), Ok(None), "it may have one");
+        // Node 1 made the video, and there is no Node 4.
+        for node in [NodeId(1), NodeId(4)] {
+            let refusal = Error::OutputIsSilent {
+                owner: ShotId(1).into(),
+                take: all,
+                node,
+            };
+            assert_eq!(lasts(of(all, Some(node))), Err(refusal));
+        }
+        assert_eq!(lasts(of(later, None)), Ok(Some(r(3, 2))));
+        let refusal = Error::SoundUnreadable {
+            asset: AssetId(damaged.0),
+            reason: "it is damaged".to_owned(),
+        };
+        assert_eq!(lasts(of(damaged, None)), Err(refusal));
+    }
+
+    #[test]
+    fn a_clip_of_sound_ends_where_its_sound_does_and_one_of_pictures_where_that_does() {
+        let mut project = project();
+        let mut shot = Shot::new(ShotId(1), "a".into());
+        take(&mut project, &mut shot, talking(r(2, 1), r(3, 2)));
+        project.storyboard.unplaced.push(shot);
+        let clip = clip_of(FOLLOWING, r(10, 1), r(1, 2), r(5, 1));
+
+        assert_eq!(project.media_end(VIDEO, &clip), Some(r(23, 2)));
+        assert_eq!(project.media_end(AUDIO, &clip), Some(r(11, 1)));
     }
 
     #[test]
     fn a_source_placed_whole_is_all_of_its_video_or_five_seconds_of_whole_frames() {
         let mut project = with_takes(&[r(7, 3)]);
-        assert_eq!(project.whole_length(&FOLLOWING), r(7, 3));
+        assert_eq!(project.whole_length(VIDEO, &FOLLOWING), r(7, 3));
 
         let image = asset(&mut project, still());
         let image = ClipSource::Asset { asset: image };
-        assert_eq!(project.whole_length(&image), r(5, 1));
+        assert_eq!(project.whole_length(VIDEO, &image), r(5, 1));
 
         // 5 s is 149.85 frames at 30000/1001 fps, so 150 whole frames.
         project.edit_rate = EditRate::new(30000, 1001).unwrap();
-        assert_eq!(project.whole_length(&image), r(1001, 200));
+        assert_eq!(project.whole_length(VIDEO, &image), r(1001, 200));
     }
 }

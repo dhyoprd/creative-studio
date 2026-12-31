@@ -31,7 +31,7 @@ pub(crate) struct SeededClip {
 impl Project {
     /// What seeding `onto`, or without it the first video Track, does: every
     /// Shot in a Scene that has a selected Take with a picture and no Clip
-    /// anywhere on the Timeline, end to end after the Track's last Clip, in
+    /// on any video Track, end to end after the Track's last Clip, in
     /// Storyboard order.
     pub(crate) fn seeding(&self, onto: Option<TrackId>) -> Result<Seeding, Error> {
         let tracks = &self.timeline.tracks;
@@ -44,6 +44,9 @@ impl Project {
             ),
             None => tracks.iter().find(|t| t.kind == TrackKind::Video),
         };
+        if let Some(track) = track.filter(|track| track.kind.is_audio()) {
+            return Err(Error::TrackIsAudio { track: track.id });
+        }
         let too_long = || Error::InvalidArgument {
             reason: "the Timeline is too long to seed in exact time".to_owned(),
         };
@@ -58,11 +61,8 @@ impl Project {
             audio_only: Vec::new(),
         };
         let shots = self.storyboard.scenes.iter().flat_map(|scene| &scene.shots);
-        for shot in shots.filter(|shot| !self.timeline.places(shot.id)) {
-            let source = ClipSource::Shot {
-                shot: shot.id,
-                pinned_take: None,
-            };
+        for shot in shots.filter(|shot| !self.timeline.shows(shot.id)) {
+            let source = ClipSource::following(shot.id);
             let picture = self.picture(&source);
             if !matches!(picture, Ok(Some(_))) {
                 seeding.skipped.push(shot.id);
@@ -71,7 +71,7 @@ impl Project {
                 }
                 continue;
             }
-            let out_point = self.whole_length(&source);
+            let out_point = self.whole_length(TrackKind::Video, &source);
             seeding.clips.push(SeededClip {
                 shot: shot.id,
                 start: next,
@@ -90,7 +90,7 @@ mod tests {
     use crate::model::State;
     use crate::storyboard::{Scene, SceneId, Shot};
     use crate::timeline::tests::{audio, project, r, still, take, take_of, video};
-    use crate::timeline::{Clip, ClipId, Track};
+    use crate::timeline::{Clip, ClipId, Track, TrackSound};
 
     /// Adds a Scene of Shots, one for each entry of `takes`: with a selected
     /// Take that long, or with none.
@@ -135,6 +135,7 @@ mod tests {
                 ClipSource::Shot {
                     shot,
                     pinned_take: None,
+                    output: None,
                 } => (shot.0, clip.start, clip.out_point),
                 _ => panic!("a seeded Clip follows a Shot"),
             })
@@ -206,6 +207,28 @@ mod tests {
     }
 
     #[test]
+    fn a_shot_whose_sound_alone_is_placed_still_gets_its_picture() {
+        let mut project = project();
+        let shots = scene(&mut project, &[Some(r(1, 1))]);
+        project.timeline.tracks.push(Track {
+            id: TrackId(9),
+            kind: TrackKind::Audio(TrackSound::default()),
+            clips: vec![Clip {
+                id: ClipId(9),
+                source: ClipSource::following(shots[0]),
+                start: Rational::ZERO,
+                in_point: Rational::ZERO,
+                out_point: r(1, 1),
+            }],
+        });
+
+        let seeding = project.seeding(None).unwrap();
+
+        assert_eq!(seeding.track, None, "the audio Track isn't for it");
+        assert_eq!(seeding.clips.len(), 1);
+    }
+
+    #[test]
     fn a_still_take_is_placed_for_five_seconds() {
         let mut project = project();
         scene(&mut project, &[None]);
@@ -244,6 +267,7 @@ mod tests {
             source: ClipSource::Shot {
                 shot: ShotId(shot),
                 pinned_take: None,
+                output: None,
             },
             start,
             in_point: r(0, 1),

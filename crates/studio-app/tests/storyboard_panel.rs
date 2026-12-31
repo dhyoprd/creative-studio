@@ -413,6 +413,7 @@ fn a_shot_a_clip_uses_is_not_deleted_and_the_message_names_the_clip() {
                 source: ClipSource::Shot {
                     shot,
                     pinned_take: None,
+                    output: None,
                 },
                 start: Rational::ZERO,
                 in_point: Rational::ZERO,

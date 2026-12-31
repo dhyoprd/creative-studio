@@ -258,6 +258,7 @@ fn follow(shot: ShotId) -> ClipSource {
     ClipSource::Shot {
         shot,
         pinned_take: None,
+        output: None,
     }
 }
 

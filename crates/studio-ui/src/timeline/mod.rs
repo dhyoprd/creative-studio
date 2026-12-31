@@ -13,7 +13,7 @@ use egui::containers::scroll_area::{DragScroll, ScrollSource};
 use egui::{CursorIcon, Id, Rect, Response, Sense, Ui, WidgetInfo, pos2, vec2};
 use studio_core::api::Command;
 use studio_core::{
-    Clip, ClipId, ClipSource, Project, ProjectId, Rational, TakeId, TrackId, TrackKind,
+    Clip, ClipId, ClipSource, Project, ProjectId, Rational, TakeId, Track, TrackId, TrackKind,
 };
 
 use self::draw::{HANDLE, HEADER, LANE, REACH};
@@ -334,7 +334,7 @@ impl TimelinePanel {
                     continue;
                 };
                 for clip in &track.clips {
-                    self.clip(ui, drawn, clip, *lane, out);
+                    self.clip(ui, drawn, track, clip, *lane, out);
                 }
             }
             self.dragging(ui, drawn, &lanes, panel, out);
@@ -395,10 +395,7 @@ impl TimelinePanel {
         );
         let seen = lane.area.intersect(ui.clip_rect());
         let dropped = storyboard::drop_target(ui, seen)
-            .map(|shot| ClipSource::Shot {
-                shot,
-                pinned_take: None,
-            })
+            .map(ClipSource::following)
             .or_else(|| assets::drop_target(ui, seen).map(|asset| ClipSource::Asset { asset }));
         if let Some(source) = dropped
             && let Some(at) = ui.input(|i| i.pointer.latest_pos())
@@ -420,7 +417,15 @@ impl TimelinePanel {
 
     /// One Clip: a click selects it, and dragging it or an edge of it starts
     /// a gesture.
-    fn clip(&mut self, ui: &mut Ui, drawn: Drawn<'_>, clip: &Clip, lane: Lane, out: &mut Outcome) {
+    fn clip(
+        &mut self,
+        ui: &mut Ui,
+        drawn: Drawn<'_>,
+        track: &Track,
+        clip: &Clip,
+        lane: Lane,
+        out: &mut Outcome,
+    ) {
         let Drawn {
             project,
             selection,
@@ -440,7 +445,7 @@ impl TimelinePanel {
         };
         let id = lane_id(ui, lane.track).with(clip.id);
         let response = ui.interact(rect, id, Sense::click_and_drag());
-        let caption = draw::caption(project, clip);
+        let caption = draw::caption(project, track, clip);
         let label = draw::label(clip, &caption, project.edit_rate);
         let selected = selection == Selection::Clip(clip.id);
         response.widget_info(|| {
@@ -528,10 +533,9 @@ fn track_name(project: &Project, track: TrackId) -> String {
         return format!("Track {track}");
     };
     let kind = tracks[at].kind;
-    let number = tracks[..=at].iter().filter(|t| t.kind == kind).count();
-    match kind {
-        TrackKind::Video => format!("Video {number}"),
-    }
+    let alike = tracks[..=at].iter().filter(|t| t.kind.is_alike(kind));
+    let name = if kind.is_audio() { "Audio" } else { "Video" };
+    format!("{name} {}", alike.count())
 }
 
 /// The column naming the Tracks, which doesn't scroll sideways.
@@ -548,7 +552,10 @@ fn names(ui: &mut Ui, project: &Project) {
 
 /// Pins a Shot's Clip to the Take it shows now, or lets a pinned one follow.
 fn pin_button(ui: &mut Ui, project: &Project, clip: &Clip, out: &mut Outcome) {
-    let ClipSource::Shot { shot, pinned_take } = clip.source else {
+    let ClipSource::Shot {
+        shot, pinned_take, ..
+    } = clip.source
+    else {
         return;
     };
     let pin = |take| Edit::Pin {

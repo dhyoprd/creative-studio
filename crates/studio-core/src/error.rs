@@ -278,6 +278,31 @@ pub enum Error {
         take: TakeId,
     },
 
+    /// The Take has no sound, where one is needed: on an audio Track, for one.
+    #[error("Take {take} of {owner} has no sound to place on the Timeline")]
+    TakeIsSilent {
+        #[serde(flatten)]
+        owner: Owner,
+        take: TakeId,
+    },
+
+    /// The Node made no audio for the Take, where that was asked for.
+    #[error("Node {node} of {owner} made no audio for Take {take}")]
+    OutputIsSilent {
+        #[serde(flatten)]
+        owner: Owner,
+        take: TakeId,
+        node: NodeId,
+    },
+
+    /// The Track holds sound, and pictures were to go on it.
+    #[error("Track {track} holds sound, not pictures")]
+    TrackIsAudio { track: TrackId },
+
+    /// The Track holds pictures, and sound was to go on it.
+    #[error("Track {track} holds pictures, not sound")]
+    TrackIsVideo { track: TrackId },
+
     /// No Provider with this id takes a Provider Key.
     #[error("no Provider {} takes a Provider Key", provider.0)]
     ProviderTakesNoKey { provider: ProviderId },
@@ -438,6 +463,10 @@ impl Error {
             Error::TakeIsAudioOnly { .. } => 2007,
             Error::AssetIsSilent { .. } => 2008,
             Error::SoundUnreadable { .. } => 2009,
+            Error::TakeIsSilent { .. } => 2010,
+            Error::TrackIsAudio { .. } => 2011,
+            Error::TrackIsVideo { .. } => 2012,
+            Error::OutputIsSilent { .. } => 2013,
             Error::ExportNotRunning { .. } => 2100,
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
@@ -767,6 +796,33 @@ mod tests {
                 },
                 2009,
                 "sound_unreadable",
+            ),
+            (
+                Error::TakeIsSilent {
+                    owner: ShotId(1).into(),
+                    take: TakeId(2),
+                },
+                2010,
+                "take_is_silent",
+            ),
+            (
+                Error::TrackIsAudio { track: TrackId(1) },
+                2011,
+                "track_is_audio",
+            ),
+            (
+                Error::TrackIsVideo { track: TrackId(1) },
+                2012,
+                "track_is_video",
+            ),
+            (
+                Error::OutputIsSilent {
+                    owner: ShotId(1).into(),
+                    take: TakeId(2),
+                    node: NodeId(3),
+                },
+                2013,
+                "output_is_silent",
             ),
             (
                 Error::ExportNotRunning {

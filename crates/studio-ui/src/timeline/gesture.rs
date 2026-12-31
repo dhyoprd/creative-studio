@@ -54,9 +54,9 @@ fn snapping(project: &Project, pointer: &Pointer, dragged: Option<ClipId>) -> Sn
         .timeline
         .tracks
         .iter()
-        .flat_map(|track| &track.clips)
-        .filter(|clip| Some(clip.id) != dragged)
-        .flat_map(|clip| [Some(clip.start), clip.end(), project.shown_end(clip)])
+        .flat_map(|track| track.clips.iter().map(move |clip| (track.kind, clip)))
+        .filter(|(_, clip)| Some(clip.id) != dragged)
+        .flat_map(|(kind, clip)| [Some(clip.start), clip.end(), project.media_end(kind, clip)])
         .flatten();
     Snapping {
         rate: project.edit_rate,
@@ -76,7 +76,15 @@ impl Drag {
             Grip::Tail => end,
         };
         let onto = match self.grip {
-            Grip::Body => pointer.lane.unwrap_or(track),
+            Grip::Body => {
+                // It stays on a Track of its kind.
+                let kind = |track| project.timeline.track(track).ok().map(|of| of.kind);
+                let own = kind(track)?;
+                let onto = pointer
+                    .lane
+                    .filter(|&lane| kind(lane).is_some_and(|k| k.is_alike(own)));
+                onto.unwrap_or(track)
+            }
             Grip::Head | Grip::Tail => track,
         };
         let mut snapping = snapping(project, &pointer, Some(self.clip));
@@ -146,7 +154,8 @@ pub(super) fn place(
     source: ClipSource,
     pointer: Pointer,
 ) -> Option<Edit> {
-    let out_point = project.whole_length(&source);
+    let kind = project.timeline.track(track).ok()?.kind;
+    let out_point = project.whole_length(kind, &source);
     let start = snapping(project, &pointer, None).start(pointer.at, out_point)?;
     Some(Edit::Place {
         track,

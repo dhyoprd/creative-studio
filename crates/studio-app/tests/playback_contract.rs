@@ -16,7 +16,8 @@ use studio_app::AppConfig;
 use studio_core::{
     BlobHash, Format, Frame, FrameRequest, FrameStreamId, MediaReader, PixelFormat, PlaybackClip,
     PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSound,
-    PlaybackStopReason, PreviewSink, Rational, SessionHost, SoundLevels, TimeRange,
+    PlaybackStopReason, PlaybackTrack, PreviewSink, Rational, SessionHost, SoundLayout,
+    SoundLevels, TimeRange,
 };
 use studio_media::{Decoding, ManualClock, ManualDevice, Reader, SoundDevice};
 use studio_render::TextureRegistry;
@@ -311,12 +312,15 @@ impl Rig {
     fn heard(&self, mut plan: PlaybackPlan) -> PlaybackPlan {
         if let Pace::Device(_) = self.pace {
             let file = counter().with_file_name("tone.wav");
-            plan.sounds = vec![PlaybackClip {
-                blob: BlobHash::of(&std::fs::read(&file).unwrap()),
-                file,
-                start: Rational::ZERO,
-                end: plan.source_end,
-                in_point: Rational::ZERO,
+            plan.sounds = vec![PlaybackTrack {
+                layout: SoundLayout::Stereo,
+                clips: vec![PlaybackClip {
+                    blob: BlobHash::of(&std::fs::read(&file).unwrap()),
+                    file,
+                    start: Rational::ZERO,
+                    end: plan.source_end,
+                    in_point: Rational::ZERO,
+                }],
             }];
         }
         plan
