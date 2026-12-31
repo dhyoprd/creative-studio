@@ -177,6 +177,8 @@ pub enum CostClass {
 #[serde(rename_all = "snake_case")]
 pub enum ParamUnit {
     Decibels,
+    /// Loudness by EBU R128.
+    Lufs,
     Seconds,
 }
 
@@ -184,6 +186,7 @@ impl fmt::Display for ParamUnit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             ParamUnit::Decibels => "dB",
+            ParamUnit::Lufs => "LUFS",
             ParamUnit::Seconds => "s",
         })
     }

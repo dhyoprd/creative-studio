@@ -4,7 +4,9 @@
 
 mod fade;
 mod gain;
+mod loudness;
 mod mix;
+mod silence;
 mod trim;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,7 +14,9 @@ use std::sync::Arc;
 
 pub use fade::FADE;
 pub use gain::GAIN;
+pub use loudness::LOUDNESS_NORMALIZE;
 pub use mix::MIX;
+pub use silence::SILENCE_TRIM;
 use studio_core::{
     CostClass, ExecCtx, ExecError, Executor, MediaError, MediaRef, NodeTypeDescriptor, NodeTypeId,
     NodeVersion, ParamRange, ParamValue, PortDecl, PortType, Rational, SoundFormat, SoundLayout,
@@ -24,6 +28,8 @@ pub use trim::TRIM_PAD_OFFSET;
 const AUDIO: &str = "audio";
 /// The rate they all write, in samples a second.
 const RATE: u32 = SoundFormat::PROJECT.sample_rate;
+/// The samples of each channel that are listened to at a time.
+const BLOCK: usize = 8192;
 /// The longest a length that is asked for may be, in seconds.
 const HOUR: i32 = 3600;
 
@@ -33,6 +39,8 @@ pub(crate) fn node_types() -> Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> {
         (fade::descriptor(), Arc::new(fade::Fade)),
         (trim::descriptor(), Arc::new(trim::Trim)),
         (mix::descriptor(), Arc::new(mix::Mix)),
+        (loudness::descriptor(), Arc::new(loudness::Normalize)),
+        (silence::descriptor(), Arc::new(silence::SilenceTrim)),
     ]
 }
 
@@ -106,6 +114,28 @@ impl<'a> Input<'a> {
     /// The one output, `made`.
     fn output(made: MediaRef) -> Values {
         Values::from([(AUDIO.to_owned(), Value::Media(made))])
+    }
+}
+
+/// Gives `hear` the whole sound on the one input, block by block. Stops between
+/// blocks once cancelled.
+fn listen(
+    ctx: &ExecCtx<'_>,
+    input: &Input<'_>,
+    mut hear: impl FnMut(&[f32]) -> Result<(), ExecError>,
+) -> Result<(), ExecError> {
+    let channels = input.format.layout.channels();
+    let mut sound = ctx.open_sound(input.media, input.format)?;
+    let mut block = vec![0.0; BLOCK * channels];
+    loop {
+        if ctx.is_cancelled() {
+            return Err(ExecError::Cancelled);
+        }
+        let count = sound.read(&mut block).map_err(unreadable)?;
+        if count == 0 {
+            return Ok(());
+        }
+        hear(&block[..count * channels])?;
     }
 }
 

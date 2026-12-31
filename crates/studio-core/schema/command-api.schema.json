@@ -7441,11 +7441,20 @@
     },
     "ParamUnit": {
       "description": "What a param is measured in.",
-      "enum": [
-        "decibels",
-        "seconds"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "decibels",
+            "seconds"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "lufs",
+          "description": "Loudness by EBU R128.",
+          "type": "string"
+        }
+      ]
     },
     "ParamValue": {
       "description": "A param's value.",

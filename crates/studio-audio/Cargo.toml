@@ -13,3 +13,5 @@ workspace = true
 
 [dependencies]
 studio-core.workspace = true
+# Loudness by EBU R128, in pure Rust.
+ebur128 = "0.1.11"
