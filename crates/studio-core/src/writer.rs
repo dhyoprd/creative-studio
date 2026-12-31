@@ -13,6 +13,7 @@ use crate::asset;
 use crate::blobs::BlobStore;
 use crate::bundle::Bundle;
 use crate::cache::MemoryCache;
+use crate::camera::CameraTimes;
 use crate::compile::{CacheKey, DagNode, ExecutionDag, choices, compile_asking, rejected};
 use crate::edit::{Change, Edit, Report};
 use crate::error::Error;
@@ -29,7 +30,7 @@ use crate::providers::{Capability, ProviderRegistry};
 use crate::routing::weights_for;
 use crate::routing::{Circumstances, RoutingPolicy};
 use crate::run::TakeMedia;
-use crate::storyboard::ShotId;
+use crate::storyboard::{Shot, ShotId};
 use crate::take::TakeId;
 
 /// What a project's writer can be asked to do.
@@ -42,6 +43,11 @@ pub(crate) enum ProjectOp {
     Undo,
     Redo,
     Snapshot,
+    /// Says where a Shot's camera is at some moments.
+    SampleCamera {
+        shot: ShotId,
+        times: CameraTimes,
+    },
     /// Lists a Shot's Takes.
     ListTakes(ShotId),
     /// Lists the Export history.
@@ -588,6 +594,11 @@ impl Writer {
         }
     }
 
+    fn shot(&self, shot: ShotId) -> Result<&Shot, Error> {
+        let found = self.state.project.storyboard.shot(shot);
+        found.ok_or(Error::ShotNotFound { shot })
+    }
+
     fn reply(&mut self, op: ProjectOp) -> Result<Reply, Error> {
         match op {
             ProjectOp::Snapshot => Ok(Reply::Snapshot {
@@ -664,13 +675,15 @@ impl Writer {
                 self.change_job(job, &JobChange::Dismissed)?;
                 Ok(Reply::JobDismissed { job })
             }
+            ProjectOp::SampleCamera { shot, times } => {
+                let camera = &self.shot(shot)?.set.camera;
+                let format = self.state.project.primary_format;
+                Ok(Reply::CameraSamples {
+                    samples: camera.sample(&times, format)?,
+                })
+            }
             ProjectOp::ListTakes(shot) => {
-                let shot = self
-                    .state
-                    .project
-                    .storyboard
-                    .shot(shot)
-                    .ok_or(Error::ShotNotFound { shot })?;
+                let shot = self.shot(shot)?;
                 Ok(Reply::Takes {
                     takes: shot.takes.clone(),
                     selected: shot.selected_take,

@@ -1,0 +1,2204 @@
+{
+ "paths": [
+  {
+   "what": "the first key holds before it and the last after it",
+   "keys": [
+    {
+     "time": {
+      "num": 1,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       1000000,
+       4000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 3,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       1000000,
+       2000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ],
+   "samples": [
+    {
+     "time": {
+      "num": 0,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       1000000,
+       4000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 1,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       0,
+       1000000,
+       4000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 1,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       1000000,
+       4000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 2,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       1000000,
+       3000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 3,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       1000000,
+       2000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 7,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       0,
+       1000000,
+       2000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 1000,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       1000000,
+       2000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ]
+  },
+  {
+   "what": "it rests between two equal keys, however fast it comes and goes",
+   "keys": [
+    {
+     "time": {
+      "num": 0,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       9000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 1,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       3000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 3,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       3000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 4,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       6000000,
+       0,
+       3000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ],
+   "samples": [
+    {
+     "time": {
+      "num": 1,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       6000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 9,
+      "den": 10
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       3600000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 1,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       3000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 11,
+      "den": 10
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       3000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 2,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       3000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 29,
+      "den": 10
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       3000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 3,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       3000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 31,
+      "den": 10
+     },
+     "camera": {
+      "position": [
+       600000,
+       0,
+       3000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 7,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       3000000,
+       0,
+       3000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ]
+  },
+  {
+   "what": "keys may be unevenly spaced",
+   "keys": [
+    {
+     "time": {
+      "num": 0,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 1,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       3000000,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 5,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       4000000,
+       0,
+       -2000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 11,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       4000000,
+       1000000,
+       -4000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 8,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       4000000,
+       1000000,
+       -9000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ],
+   "samples": [
+    {
+     "time": {
+      "num": 1,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       1789757,
+       0,
+       52683
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 3,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       3291873,
+       -12153,
+       -198668
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 3,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       3729861,
+       -111111,
+       -766288
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 9,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       3909256,
+       -85069,
+       -1596834
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 21,
+      "den": 4
+     },
+     "camera": {
+      "position": [
+       4013889,
+       475262,
+       -2891928
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 6,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       4000000,
+       1197771,
+       -5197771
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 7,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       4000000,
+       1148328,
+       -7148328
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ]
+  },
+  {
+   "what": "a key more on a straight, even path changes nothing",
+   "keys": [
+    {
+     "time": {
+      "num": 0,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 1,
+      "den": 3
+     },
+     "camera": {
+      "position": [
+       1000000,
+       2000000,
+       3000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 1,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       3000000,
+       6000000,
+       9000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ],
+   "samples": [
+    {
+     "time": {
+      "num": 1,
+      "den": 6
+     },
+     "camera": {
+      "position": [
+       500000,
+       1000000,
+       1500000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 1,
+      "den": 3
+     },
+     "camera": {
+      "position": [
+       1000000,
+       2000000,
+       3000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 1,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       1500000,
+       3000000,
+       4500000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 2,
+      "den": 3
+     },
+     "camera": {
+      "position": [
+       2000000,
+       4000000,
+       6000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ]
+  },
+  {
+   "what": "it never goes past a key it turns back at",
+   "keys": [
+    {
+     "time": {
+      "num": 0,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 2,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       -4000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 3,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ],
+   "samples": [
+    {
+     "time": {
+      "num": 1,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       -2500000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 19,
+      "den": 10
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       -3980500
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 2,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       -4000000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 21,
+      "den": 10
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       -3924000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 5,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       -2500000
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ]
+  },
+  {
+   "what": "a turn across 180 degrees takes the shorter way",
+   "keys": [
+    {
+     "time": {
+      "num": 0,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       996195,
+       0,
+       87156
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 2,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       -996195,
+       0,
+       87156
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 3,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       -707107,
+       0,
+       707107
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ],
+   "samples": [
+    {
+     "time": {
+      "num": 1,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       999048,
+       0,
+       43620
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 1,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       1000000,
+       0,
+       0
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 3,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       -999048,
+       0,
+       43620
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 5,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       -906308,
+       0,
+       422618
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ]
+  },
+  {
+   "what": "a turn about two axes at once is even",
+   "keys": [
+    {
+     "time": {
+      "num": 0,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       -258819,
+       0,
+       0,
+       965926
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 4,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       133022,
+       633022,
+       -111619,
+       754407
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ],
+   "samples": [
+    {
+     "time": {
+      "num": 1,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       -166934,
+       175469,
+       -30940,
+       969735
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 2,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       -68338,
+       343884,
+       -60636,
+       934557
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 3,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       33005,
+       498473,
+       -87894,
+       861806
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ]
+  },
+  {
+   "what": "a zoom is even in log space",
+   "keys": [
+    {
+     "time": {
+      "num": 0,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 25000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 2,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 100000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 3,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 50000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ],
+   "samples": [
+    {
+     "time": {
+      "num": 1,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35355339,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 1,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 50000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 3,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 70710678,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    },
+    {
+     "time": {
+      "num": 5,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 70710678,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000
+     }
+    }
+   ]
+  },
+  {
+   "what": "focus and f-stop are linear, and the sensor is that of the key before",
+   "keys": [
+    {
+     "time": {
+      "num": 0,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 4000000,
+      "f_stop": 2000000
+     }
+    },
+    {
+     "time": {
+      "num": 2,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 24890000,
+       "height": 18660000
+      },
+      "focus_distance": 1000000,
+      "f_stop": 8000000
+     }
+    },
+    {
+     "time": {
+      "num": 4,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 2000000
+     }
+    },
+    {
+     "time": {
+      "num": 6,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 2000000,
+      "f_stop": 4000000
+     }
+    }
+   ],
+   "samples": [
+    {
+     "time": {
+      "num": 1,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 2500000,
+      "f_stop": 5000000
+     }
+    },
+    {
+     "time": {
+      "num": 3,
+      "den": 2
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 1750000,
+      "f_stop": 6500000
+     }
+    },
+    {
+     "time": {
+      "num": 2,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 24890000,
+       "height": 18660000
+      },
+      "focus_distance": 1000000,
+      "f_stop": 8000000
+     }
+    },
+    {
+     "time": {
+      "num": 3,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 24890000,
+       "height": 18660000
+      },
+      "focus_distance": 1500000
+     }
+    },
+    {
+     "time": {
+      "num": 4,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 2000000
+     }
+    },
+    {
+     "time": {
+      "num": 5,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 2000000
+     }
+    },
+    {
+     "time": {
+      "num": 6,
+      "den": 1
+     },
+     "camera": {
+      "position": [
+       0,
+       0,
+       0
+      ],
+      "rotation": [
+       0,
+       0,
+       0,
+       1000000
+      ],
+      "focal_length": 35000000,
+      "sensor": {
+       "width": 36000000,
+       "height": 24000000
+      },
+      "focus_distance": 2000000,
+      "f_stop": 4000000
+     }
+    }
+   ]
+  }
+ ],
+ "framings": [
+  {
+   "sensor": {
+    "width": 36000000,
+    "height": 24000000
+   },
+   "focal_length": 35000000,
+   "format": {
+    "width": 1920,
+    "height": 1080
+   },
+   "framing": {
+    "width": 36000000,
+    "height": 20250000,
+    "horizontal_view": 54432223,
+    "vertical_view": 32268802
+   }
+  },
+  {
+   "sensor": {
+    "width": 36000000,
+    "height": 24000000
+   },
+   "focal_length": 35000000,
+   "format": {
+    "width": 1080,
+    "height": 1080
+   },
+   "framing": {
+    "width": 24000000,
+    "height": 24000000,
+    "horizontal_view": 37849289,
+    "vertical_view": 37849289
+   }
+  },
+  {
+   "sensor": {
+    "width": 36000000,
+    "height": 24000000
+   },
+   "focal_length": 35000000,
+   "format": {
+    "width": 1080,
+    "height": 1920
+   },
+   "framing": {
+    "width": 13500000,
+    "height": 24000000,
+    "horizontal_view": 21831765,
+    "vertical_view": 37849289
+   }
+  },
+  {
+   "sensor": {
+    "width": 36000000,
+    "height": 24000000
+   },
+   "focal_length": 85000000,
+   "format": {
+    "width": 1920,
+    "height": 1080
+   },
+   "framing": {
+    "width": 36000000,
+    "height": 20250000,
+    "horizontal_view": 23913168,
+    "vertical_view": 13585862
+   }
+  },
+  {
+   "sensor": {
+    "width": 36000000,
+    "height": 24000000
+   },
+   "focal_length": 85000000,
+   "format": {
+    "width": 1080,
+    "height": 1080
+   },
+   "framing": {
+    "width": 24000000,
+    "height": 24000000,
+    "horizontal_view": 16071421,
+    "vertical_view": 16071421
+   }
+  },
+  {
+   "sensor": {
+    "width": 36000000,
+    "height": 24000000
+   },
+   "focal_length": 85000000,
+   "format": {
+    "width": 1080,
+    "height": 1920
+   },
+   "framing": {
+    "width": 13500000,
+    "height": 24000000,
+    "horizontal_view": 9080861,
+    "vertical_view": 16071421
+   }
+  },
+  {
+   "sensor": {
+    "width": 24890000,
+    "height": 18660000
+   },
+   "focal_length": 24000000,
+   "format": {
+    "width": 1920,
+    "height": 1080
+   },
+   "framing": {
+    "width": 24890000,
+    "height": 14000625,
+    "horizontal_view": 54817241,
+    "vertical_view": 32521785
+   }
+  },
+  {
+   "sensor": {
+    "width": 24890000,
+    "height": 18660000
+   },
+   "focal_length": 24000000,
+   "format": {
+    "width": 1080,
+    "height": 1080
+   },
+   "framing": {
+    "width": 18660000,
+    "height": 18660000,
+    "horizontal_view": 42487186,
+    "vertical_view": 42487186
+   }
+  },
+  {
+   "sensor": {
+    "width": 24890000,
+    "height": 18660000
+   },
+   "focal_length": 24000000,
+   "format": {
+    "width": 1080,
+    "height": 1920
+   },
+   "framing": {
+    "width": 10496250,
+    "height": 18660000,
+    "horizontal_view": 24669631,
+    "vertical_view": 42487186
+   }
+  }
+ ]
+}

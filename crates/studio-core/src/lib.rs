@@ -6,6 +6,7 @@ mod asset;
 mod blobs;
 mod bundle;
 mod cache;
+mod camera;
 mod compile;
 mod consents;
 mod date;
@@ -63,6 +64,10 @@ mod writer;
 pub use acceptance::{RunAcceptance, RunNeed};
 pub use asset::{Asset, AssetId};
 pub use blobs::BlobHash;
+pub use camera::{
+    Camera, CameraKey, CameraPath, CameraProblem, CameraSample, CameraTimes, Framing, Millionths,
+    Sensor, Set,
+};
 pub use compile::{
     CacheKey, CompileError, CompileWarning, DURATION_PARAM, DagInput, DagNode, EDIT_RATE_PARAM,
     ExecutionDag, FRAME_SIZE_PARAM, RESOLUTION_PARAM, compile,

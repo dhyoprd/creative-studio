@@ -197,6 +197,9 @@ const MIGRATIONS: &[&str] = &[
     // Take's are those of its Nodes.
     "ALTER TABLE job ADD COLUMN fallbacks TEXT NOT NULL DEFAULT '{}';
      ALTER TABLE take ADD COLUMN fallbacks TEXT NOT NULL DEFAULT '[]';",
+    // 13: each Shot's Set in its serde form. One from before reads as the
+    // default: a camera that nobody has directed.
+    "ALTER TABLE shot ADD COLUMN stage TEXT NOT NULL DEFAULT '{}';",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -413,7 +416,7 @@ impl Bundle {
         let mut shots = self
             .conn
             .prepare(
-                "SELECT id, scene, name, node_graph, selected_take FROM shot
+                "SELECT id, scene, name, node_graph, selected_take, stage FROM shot
                  ORDER BY scene, position",
             )
             .map_err(Error::storage)?;
@@ -431,19 +434,24 @@ impl Bundle {
                         None => None,
                         Some(_) => Some(TakeId(unsigned(row, 4)?)),
                     },
+                    row.get::<_, String>(5)?,
                 ))
             })
             .map_err(Error::storage)?;
         for row in rows {
-            let (id, scene, name, graph, selected_take) =
+            let (id, scene, name, graph, selected_take, set) =
                 row.map_err(|error| self.reading("damaged Shot rows", error))?;
             let graph: NodeGraph = serde_json::from_str(&graph).map_err(|error| {
                 self.damaged(format!("the Node Graph of Shot {id} is damaged: {error}"))
+            })?;
+            let set = serde_json::from_str(&set).map_err(|error| {
+                self.damaged(format!("the Set of Shot {id} is damaged: {error}"))
             })?;
             let shot = Shot {
                 id,
                 name,
                 graph,
+                set,
                 takes: Vec::new(),
                 selected_take,
             };
@@ -1022,8 +1030,9 @@ impl Bundle {
                 .map_err(Error::storage)?;
             let mut shot_row = tx
                 .prepare(
-                    "INSERT INTO shot (id, scene, position, name, node_graph, selected_take)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO shot (id, scene, position, name, node_graph, selected_take,
+                                       stage)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 )
                 .map_err(Error::storage)?;
             let mut insert_shots = |scene: Option<SceneId>, shots: &[Shot]| {
@@ -1031,6 +1040,10 @@ impl Bundle {
                     let graph =
                         serde_json::to_string(&shot.graph).map_err(|error| Error::Internal {
                             message: format!("cannot serialise a Node Graph: {error}"),
+                        })?;
+                    let set =
+                        serde_json::to_string(&shot.set).map_err(|error| Error::Internal {
+                            message: format!("cannot serialise a Set: {error}"),
                         })?;
                     shot_row
                         .execute(params![
@@ -1040,6 +1053,7 @@ impl Bundle {
                             shot.name,
                             graph,
                             shot.selected_take.map(|t| stored(t.0)).transpose()?,
+                            set,
                         ])
                         .map_err(Error::storage)?;
                 }
@@ -1730,6 +1744,33 @@ mod tests {
             }
         );
         assert_eq!(reopened.project.routing_policy, policy);
+    }
+
+    #[test]
+    fn a_bundle_from_before_sets_opens_with_undirected_cameras_it_can_then_change() {
+        use crate::camera::{CameraKey, CameraPath, Millionths};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_6_bundle(&path);
+        let mut conn = Connection::open(path.join(DATABASE)).unwrap();
+        let adds_sets = |step: &&str| step.contains("stage");
+        let before = MIGRATIONS.iter().position(adds_sets).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..before], &path).unwrap();
+        drop(conn);
+
+        let (mut bundle, mut state, revision) = Bundle::open(&path).unwrap();
+        let given = state.project.storyboard.unplaced[0].set.camera.clone();
+        let mut key: CameraKey = given.keys()[0];
+        key.camera.focal_length = Millionths::new(85.0).unwrap();
+        let camera = CameraPath::new(vec![key]).unwrap();
+        state.project.storyboard.unplaced[0].set.camera = camera;
+        bundle.save(&state, revision.next()).unwrap();
+        drop(bundle);
+        let (_, reopened, _) = Bundle::open(&path).unwrap();
+
+        assert_eq!(given, CameraPath::default());
+        assert_eq!(reopened.project, state.project);
     }
 
     #[test]

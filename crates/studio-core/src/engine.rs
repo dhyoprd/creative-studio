@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use crate::acceptance::{RunAcceptance, Terms};
 use crate::api::{Command, EngineEvent, Event, OpenProject, Reply, Request};
 use crate::bundle::Bundle;
+use crate::camera::CameraPath;
 use crate::compile::ExecutionDag;
 use crate::consents::Consents;
 use crate::date::Date;
@@ -285,6 +286,14 @@ impl Engine {
             Command::DeleteShot { project, shot } => {
                 self.change(project, expect, Change::DeleteShot { shot })
             }
+            Command::SetCamera {
+                project,
+                shot,
+                keys,
+            } => {
+                let camera = keys.map(CameraPath::new).transpose()?.unwrap_or_default();
+                self.change(project, expect, Change::SetCamera { shot, camera })
+            }
             Command::AddNode {
                 project,
                 shot,
@@ -511,6 +520,11 @@ impl Engine {
                 shot,
                 take,
             } => self.change(project, expect, Change::SelectTake { shot, take }),
+            Command::SampleCamera {
+                project,
+                shot,
+                times,
+            } => self.to_writer(project, expect, ProjectOp::SampleCamera { shot, times }),
             Command::ListTakes { project, shot } => {
                 self.to_writer(project, expect, ProjectOp::ListTakes(shot))
             }
