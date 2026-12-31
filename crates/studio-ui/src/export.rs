@@ -527,8 +527,8 @@ mod tests {
     use std::cell::RefCell;
 
     use studio_core::{
-        AssetId, Clip, ClipId, ClipSource, EditRate, Format, Storyboard, Timeline, Track, TrackId,
-        TrackKind,
+        AssetId, Clip, ClipId, ClipSound, ClipSource, EditRate, Format, Storyboard, Timeline,
+        Track, TrackId, TrackKind,
     };
 
     use super::*;
@@ -577,6 +577,7 @@ mod tests {
                         start: Rational::new(1, 1).unwrap(),
                         in_point: Rational::new(0, 1).unwrap(),
                         out_point: Rational::new(2, 1).unwrap(),
+                        sound: ClipSound::default(),
                     }],
                 }],
             },
@@ -674,6 +675,7 @@ mod tests {
             start: Rational::new(4, 1).unwrap(),
             in_point: Rational::new(0, 1).unwrap(),
             out_point: Rational::new(1, 1).unwrap(),
+            sound: ClipSound::default(),
         });
         dialog.refresh_out(&data);
         assert_eq!(dialog.out_text, "00:00:05:00");
@@ -687,6 +689,7 @@ mod tests {
             start: Rational::new(6, 1).unwrap(),
             in_point: Rational::new(0, 1).unwrap(),
             out_point: Rational::new(1, 1).unwrap(),
+            sound: ClipSound::default(),
         });
         dialog.refresh_out(&data);
         assert_eq!(dialog.out_text, "00:00:01:12");

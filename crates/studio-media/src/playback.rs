@@ -436,6 +436,18 @@ enum Advance {
     Ended,
 }
 
+/// What a new plan does to what is heard.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeardChange {
+    /// Nothing: at most the picture is another.
+    None,
+    /// The one fades into the other as it plays.
+    Fades,
+    /// It starts over from the new plan, as nothing is heard now, nothing is
+    /// from now on, or each pass of a loop begins at another time than before.
+    StartsOver,
+}
+
 enum UpdateOutcome {
     Continue,
     Ended,
@@ -802,17 +814,14 @@ impl Worker {
 
     fn update_plan_inner(&mut self, plan: PlaybackPlan) -> Result<UpdateOutcome, PlaybackError> {
         let grid = Grid::new(&plan)?;
-        let sounds_alike = plan.sounds == self.plan.sounds
-            && plan.window() == self.plan.window()
-            && plan.looping == self.plan.looping;
+        let change = self.change_to(&plan);
         let now = self.now();
         let current = if self.paused || self.audible.is_awaited() {
             self.playhead
-        } else if sounds_alike {
-            // An edit of the picture alone is not to be heard.
-            self.playhead_at(now)?
-        } else {
+        } else if change == HeardChange::StartsOver {
             self.hold()?
+        } else {
+            self.playhead_at(now)?
         };
         if !plan.looping && current >= grid.window.end {
             self.plan = plan;
@@ -823,17 +832,43 @@ impl Worker {
         let target = grid.normalize(plan.looping, current)?;
         self.plan = plan;
         self.grid = grid;
-        if !sounds_alike {
+        if change != HeardChange::None {
             self.held_at = None;
         }
         if self.paused {
             self.present_at(target, target)?;
+            self.anchor(target, now)?;
+            return Ok(UpdateOutcome::Continue);
         }
-        match self.paused || sounds_alike {
-            true => self.anchor(target, now)?,
-            false => self.go_on(target)?,
+        match change {
+            HeardChange::None => self.anchor(target, now)?,
+            HeardChange::Fades => {
+                if let Some(sound) = self.audible.sound() {
+                    sound.change(&self.plan);
+                }
+                self.anchor(target, now)?;
+            }
+            HeardChange::StartsOver => self.go_on(target)?,
         }
         Ok(UpdateOutcome::Continue)
+    }
+
+    /// What `plan` does to what is heard.
+    fn change_to(&self, plan: &PlaybackPlan) -> HeardChange {
+        let (old, new) = (self.plan.window(), plan.window());
+        let loops_alike = plan.looping == self.plan.looping;
+        if plan.sounds == self.plan.sounds && old == new && loops_alike {
+            return HeardChange::None;
+        }
+        let is_in_step = match plan.looping {
+            true => old == new,
+            false => old.start == new.start,
+        };
+        let is_heard = !self.paused && self.audible.sound().is_some();
+        match is_heard && !plan.sounds.is_empty() && loops_alike && is_in_step {
+            true => HeardChange::Fades,
+            false => HeardChange::StartsOver,
+        }
     }
 
     /// Playback is at `playhead` when the clock says `now`.

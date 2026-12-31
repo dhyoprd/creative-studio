@@ -405,6 +405,7 @@ mod tests {
     fn ids_past_a_project_skip_every_id_it_uses() {
         use crate::blobs::BlobHash;
         use crate::media::{ImageSpec, MediaSpec};
+        use crate::mixing::ClipSound;
         use crate::storyboard::{Scene, Shot};
         use crate::time::Rational;
         use crate::timeline::{Clip, ClipSource, Track, TrackKind};
@@ -449,6 +450,7 @@ mod tests {
                         start: Rational::ZERO,
                         in_point: Rational::ZERO,
                         out_point: Rational::whole(1),
+                        sound: ClipSound::default(),
                     }],
                 }],
             },

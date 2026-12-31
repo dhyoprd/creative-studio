@@ -556,6 +556,32 @@ impl Engine {
                 clip,
                 take,
             } => self.change(project, expect, Change::PinClip { clip, take }),
+            Command::SetClipOutput {
+                project,
+                clip,
+                output,
+            } => self.change(project, expect, Change::SetClipOutput { clip, output }),
+            Command::SetClipSound {
+                project,
+                clip,
+                gain,
+            } => self.change(project, expect, Change::SetClipSound { clip, gain }),
+            Command::SetTrackSound {
+                project,
+                track,
+                gain,
+                pan,
+                muted,
+            } => self.change(
+                project,
+                expect,
+                Change::SetTrackSound {
+                    track,
+                    gain,
+                    pan,
+                    muted,
+                },
+            ),
             Command::SeedTimeline { project, track } => {
                 self.change(project, expect, Change::SeedTimeline { track })
             }

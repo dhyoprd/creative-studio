@@ -87,10 +87,11 @@ impl Project {
 mod tests {
     use super::*;
     use crate::edit::{Change, Edit, Report};
+    use crate::mixing::{ClipSound, TrackSound};
     use crate::model::State;
     use crate::storyboard::{Scene, SceneId, Shot};
     use crate::timeline::tests::{audio, project, r, still, take, take_of, video};
-    use crate::timeline::{Clip, ClipId, Track, TrackSound};
+    use crate::timeline::{Clip, ClipId, Track};
 
     /// Adds a Scene of Shots, one for each entry of `takes`: with a selected
     /// Take that long, or with none.
@@ -219,6 +220,7 @@ mod tests {
                 start: Rational::ZERO,
                 in_point: Rational::ZERO,
                 out_point: r(1, 1),
+                sound: ClipSound::default(),
             }],
         });
 
@@ -272,6 +274,7 @@ mod tests {
             start,
             in_point: r(0, 1),
             out_point: r(1, 1),
+            sound: ClipSound::default(),
         };
         let track = |id, clips| Track {
             id: TrackId(id),

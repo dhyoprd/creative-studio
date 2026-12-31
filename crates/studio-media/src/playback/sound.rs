@@ -13,7 +13,9 @@ use crate::libav::Resampler;
 use crate::lock;
 use crate::mixer::{CHANNELS, Mixer, RATE, first_sample, first_sample_of};
 
-/// The samples of each channel that are mixed at a time.
+/// The samples of each channel that are mixed at a time. That is also how long
+/// one plan fades into another, some 20 ms: short enough to follow at once, and
+/// long enough not to click.
 const BLOCK: usize = 1024;
 
 /// Why there is no more sound.
@@ -41,6 +43,8 @@ pub(super) struct Sound {
 struct Orders {
     /// What to play, and the line's number for it, until the thread takes it.
     next: Option<(u64, Passage)>,
+    /// What the passage, the next one if there is one, turns into.
+    change: Option<PlaybackPlan>,
     failure: Option<MediaError>,
 }
 
@@ -91,6 +95,14 @@ impl Sound {
         let passage = Passage::new(plan, from);
         let mut orders = lock(&self.orders);
         orders.next = Some((self.line.start_passage(), passage));
+        orders.change = None;
+    }
+
+    /// Goes over to `plan` where it is, without a gap: what waits is still
+    /// heard, and then the one fades into the other. The plan has to loop as the
+    /// one before did, and start its window where that did.
+    pub(super) fn change(&self, plan: &PlaybackPlan) {
+        lock(&self.orders).change = Some(plan.clone());
     }
 
     /// Holds the line, and returns the time that is heard next. It goes on past
@@ -150,7 +162,11 @@ impl Mixing {
             .line
             .wait_for_room(number, if number == 0 { 0 } else { ahead })
         {
-            if let Some((next, passage)) = lock(&self.orders).next.take() {
+            let (next, change) = {
+                let mut orders = lock(&self.orders);
+                (orders.next.take(), orders.change.take())
+            };
+            if let Some((next, passage)) = next {
                 let resampler = match self.sample_rate {
                     RATE => None,
                     other => Some(Resampler::new(CHANNELS, RATE, other)?),
@@ -160,6 +176,9 @@ impl Mixing {
             let Some((passage, resampler)) = &mut current else {
                 continue;
             };
+            if let Some(plan) = change {
+                passage.change(plan);
+            }
             passage.mix(&mut self.mixer, &mut block)?;
             let samples = match resampler {
                 None => &block,
@@ -185,6 +204,8 @@ struct Passage {
     pass: u64,
     /// The next sample, counted from the window's start over all passes.
     next: u64,
+    /// What was heard before that changed, until it has faded from it.
+    before: Option<Vec<PlaybackTrack>>,
 }
 
 impl Passage {
@@ -196,6 +217,7 @@ impl Passage {
             looping: plan.looping,
             pass: 0,
             next: first_sample(from).saturating_sub(first_sample(window.start)),
+            before: None,
         }
     }
 
@@ -207,23 +229,47 @@ impl Passage {
         length.map_or(u64::MAX, |length| first_sample_of(length, pass))
     }
 
-    fn mix(&mut self, mixer: &mut Mixer, mut out: &mut [f32]) -> Result<(), MediaError> {
-        while !out.is_empty() {
+    /// Plays `plan` from the next sample on.
+    fn change(&mut self, plan: PlaybackPlan) {
+        self.window = plan.window();
+        self.before = Some(std::mem::replace(&mut self.sounds, plan.sounds));
+    }
+
+    /// Fills `out` with the next samples. If they have changed, they start as
+    /// they were and end as they are now.
+    fn mix(&mut self, mixer: &mut Mixer, out: &mut [f32]) -> Result<(), MediaError> {
+        let before = self.before.take();
+        let mut old = Vec::new();
+        let count = (out.len() / CHANNELS) as u64;
+        let mut done = 0;
+        while done < count {
+            let rest = &mut out[done as usize * CHANNELS..];
             let end = self.start_of(self.pass + 1);
             if self.next >= end {
                 if !self.looping {
-                    out.fill(0.0);
+                    // It may yet get longer.
+                    self.next += count - done;
+                    rest.fill(0.0);
                     return Ok(());
                 }
                 self.pass += 1;
                 continue;
             }
-            let count = (end - self.next).min((out.len() / CHANNELS) as u64);
-            let (part, rest) = out.split_at_mut(count as usize * CHANNELS);
+            let part_count = (end - self.next).min(count - done);
+            let part = &mut rest[..part_count as usize * CHANNELS];
             let from = first_sample(self.window.start) + self.next - self.start_of(self.pass);
+            if let Some(before) = &before {
+                old.resize(part.len(), 0.0);
+                mixer.mix(before, from, &mut old)?;
+            }
             mixer.mix(&self.sounds, from, part)?;
-            self.next += count;
-            out = rest;
+            for (index, (new, old)) in part.iter_mut().zip(&old).enumerate() {
+                let share = (done + (index / CHANNELS) as u64 + 1) as f32 / count as f32;
+                // What is the same in both stays just that.
+                *new = old + (*new - old) * share;
+            }
+            self.next += part_count;
+            done += part_count;
         }
         Ok(())
     }

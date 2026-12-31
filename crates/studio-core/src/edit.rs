@@ -11,6 +11,7 @@ use crate::camera_moves::CameraMove;
 use crate::character::{self, Character, CharacterId, CharacterReference};
 use crate::error::Error;
 use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
+use crate::mixing::{ClipSound, Gain, Pan, TrackSound};
 use crate::model::{Project, State};
 use crate::node_types::NodeTypeId;
 use crate::owner::{Owner, find_take};
@@ -159,6 +160,22 @@ pub(crate) enum Change {
         clip: ClipId,
         take: Option<TakeId>,
     },
+    SetClipOutput {
+        clip: ClipId,
+        output: Option<NodeId>,
+    },
+    /// Sets of how a Clip sounds what is given.
+    SetClipSound {
+        clip: ClipId,
+        gain: Option<Gain>,
+    },
+    /// Sets of how a Track sounds what is given.
+    SetTrackSound {
+        track: TrackId,
+        gain: Option<Gain>,
+        pan: Option<Pan>,
+        muted: Option<bool>,
+    },
     /// Places the selected Take of every Storyboard Shot not yet on the
     /// Timeline, on `track` or the first video Track.
     SeedTimeline {
@@ -233,6 +250,9 @@ impl Change {
             Change::TrimClip { .. } => Mutation::TrimClip,
             Change::RemoveClip { .. } => Mutation::RemoveClip,
             Change::PinClip { .. } => Mutation::PinClip,
+            Change::SetClipOutput { .. } => Mutation::SetClipOutput,
+            Change::SetClipSound { .. } => Mutation::SetClipSound,
+            Change::SetTrackSound { .. } => Mutation::SetTrackSound,
             Change::SeedTimeline { .. } => Mutation::SeedTimeline,
             Change::ImportMedia(_) => Mutation::ImportMedia,
             Change::SelectTake { .. } => Mutation::SelectTake,
@@ -443,6 +463,7 @@ impl Change {
                     start,
                     in_point,
                     out_point,
+                    sound: ClipSound::default(),
                 };
                 (Edit::InsertClip { track, clip }, Some(Report::Clip(id)))
             }
@@ -486,6 +507,46 @@ impl Change {
                 state.project.media_for(kind, &clip.source)?;
                 (Edit::ReplaceClip { track, clip }, None)
             }
+            Change::SetClipOutput { clip, output } => {
+                let (track, mut clip) = placed_on_audio(state, clip)?;
+                let ClipSource::Shot { output: named, .. } = &mut clip.source else {
+                    return Err(Error::InvalidArgument {
+                        reason: format!(
+                            "Clip {} places an Asset, which has no Output Nodes",
+                            clip.id
+                        ),
+                    });
+                };
+                *named = output;
+                // The sound of the whole Take can be gone back to at any time.
+                if output.is_some() {
+                    state.project.sound(&clip.source)?;
+                }
+                (Edit::ReplaceClip { track, clip }, None)
+            }
+            Change::SetClipSound { clip, gain } => {
+                let (track, mut clip) = placed_on_audio(state, clip)?;
+                let gain = gain.ok_or_else(|| names_nothing("set_clip_sound"))?;
+                clip.sound.gain = gain;
+                (Edit::ReplaceClip { track, clip }, None)
+            }
+            Change::SetTrackSound {
+                track,
+                gain,
+                pan,
+                muted,
+            } => {
+                let TrackKind::Audio(mut sound) = state.project.timeline.track(track)?.kind else {
+                    return Err(Error::TrackIsVideo { track });
+                };
+                if (gain, pan, muted) == (None, None, None) {
+                    return Err(names_nothing("set_track_sound"));
+                }
+                sound.gain = gain.unwrap_or(sound.gain);
+                sound.pan = pan.unwrap_or(sound.pan);
+                sound.muted = muted.unwrap_or(sound.muted);
+                (Edit::SetTrackSound { track, sound }, None)
+            }
             Change::SeedTimeline { track } => {
                 let Seeding {
                     track,
@@ -519,6 +580,7 @@ impl Change {
                             start,
                             in_point: Rational::ZERO,
                             out_point,
+                            sound: ClipSound::default(),
                         };
                         edits.push(Edit::InsertClip { track, clip });
                         placed.push(id);
@@ -603,6 +665,22 @@ fn placed(state: &State, clip: ClipId) -> Result<(TrackId, Clip), Error> {
         .clip(clip)
         .ok_or(Error::ClipNotFound { clip })?;
     Ok((track, found.clone()))
+}
+
+/// A copy of a Clip that is on an audio Track, and that Track.
+fn placed_on_audio(state: &State, clip: ClipId) -> Result<(TrackId, Clip), Error> {
+    let (track, clip) = placed(state, clip)?;
+    match state.project.timeline.track(track)?.kind {
+        TrackKind::Audio(_) => Ok((track, clip)),
+        TrackKind::Video => Err(Error::TrackIsVideo { track }),
+    }
+}
+
+/// The refusal of a command that is to change some values and gives none.
+fn names_nothing(command: &str) -> Error {
+    Error::InvalidArgument {
+        reason: format!("{command} needs at least one value to change"),
+    }
 }
 
 /// A random seed other than `old`. It is random rather than counted up, so
@@ -740,6 +818,10 @@ pub(crate) enum Edit {
     ReplaceClip {
         track: TrackId,
         clip: Clip,
+    },
+    SetTrackSound {
+        track: TrackId,
+        sound: TrackSound,
     },
     InsertAsset {
         asset: Asset,
@@ -1000,6 +1082,10 @@ impl Edit {
                 clip.check_source(kind, storyboard, &project.assets)?;
                 let (track, clip) = timeline.replace_clip(track, clip)?;
                 Edit::ReplaceClip { track, clip }
+            }
+            Edit::SetTrackSound { track, sound } => {
+                let sound = timeline.set_track_sound(track, sound)?;
+                Edit::SetTrackSound { track, sound }
             }
             Edit::InsertAsset { asset } => {
                 let id = asset.id;

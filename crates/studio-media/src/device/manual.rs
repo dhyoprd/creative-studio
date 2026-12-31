@@ -67,6 +67,12 @@ impl ManualDevice {
         }
     }
 
+    /// How many samples of each channel are ready for it.
+    pub fn at_hand(&self) -> usize {
+        let feed = lock(&self.state).feed.clone();
+        feed.map_or(0, |feed| feed.at_hand())
+    }
+
     /// Asks once for `count` samples of each channel, as a device does all the
     /// time, and returns how many it got.
     pub fn ask(&self, count: usize) -> usize {

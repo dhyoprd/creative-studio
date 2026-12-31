@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use studio_core::{
-    MediaError, MediaReader, PlaybackClip, PlaybackTrack, Rational, SampleStream, SoundFormat,
-    SoundLayout,
+    HeardClip, MediaError, MediaReader, PlaybackClip, PlaybackTrack, Rational, SampleStream,
+    SoundFormat, SoundLayout,
 };
 
 /// The samples of a second in each channel, and how many channels there are.
@@ -36,8 +36,6 @@ pub(crate) struct Mixer {
     open: Vec<Open>,
     /// How many of those are at the samples that are mixed now.
     used: usize,
-    /// What was read last.
-    read: Vec<f32>,
     /// What one Track sounds like, in its own layout.
     track: Vec<f32>,
 }
@@ -48,6 +46,38 @@ struct Open {
     stream: Box<dyn SampleStream>,
     /// The sample it gives next, or would if the sound went on.
     at: u64,
+    /// The samples up to there that it gave last. So another plan can be mixed
+    /// over the same time without a seek back, which can take long.
+    last: Vec<f32>,
+}
+
+impl Open {
+    /// Whether `last` is `len` samples of all channels from the `at`th on.
+    fn has_read(&self, at: u64, len: usize) -> bool {
+        let count = (len / self.layout.channels()) as u64;
+        self.last.len() == len && at + count == self.at
+    }
+
+    /// Reads into `last` as many samples from the `at`th on. Past the end they
+    /// are silent.
+    fn read(&mut self, at: u64, len: usize) -> Result<(), MediaError> {
+        if self.at != at {
+            self.stream.seek(at)?;
+        }
+        let channels = self.layout.channels();
+        self.last.clear();
+        self.last.resize(len, 0.0);
+        let mut done = 0;
+        while done < len {
+            let got = self.stream.read(&mut self.last[done..])? * channels;
+            if got == 0 {
+                break;
+            }
+            done += got;
+        }
+        self.at = at + (len / channels) as u64;
+        Ok(())
+    }
 }
 
 impl Mixer {
@@ -56,13 +86,14 @@ impl Mixer {
             reader,
             open: Vec::new(),
             used: 0,
-            read: Vec::new(),
             track: Vec::new(),
         }
     }
 
-    /// Puts into `out` what is heard of `tracks` from the `from`th sample on:
-    /// the sum of the Clips that play then, however loud it gets.
+    /// Puts into `out` what is heard of `tracks` from the `from`th sample on,
+    /// however loud it gets: of each Track the sum of the Clips that play then,
+    /// each with its gain, then the Track's own gain, pan and mute, and then the
+    /// sum of all.
     pub(crate) fn mix(
         &mut self,
         tracks: &[PlaybackTrack],
@@ -72,17 +103,18 @@ impl Mixer {
         out.fill(0.0);
         self.used = 0;
         for track in tracks {
+            // Nothing is read for a Track that is muted.
+            let Some([left, right]) = track.sound.factors() else {
+                continue;
+            };
             if self.mix_track(track, from, out.len() / CHANNELS)? {
                 for (heard, sample) in out
                     .chunks_exact_mut(CHANNELS)
-                    .zip(self.track.chunks_exact(track.layout.channels()))
+                    .zip(self.track.chunks_exact(track.sound.layout.channels()))
                 {
-                    let [left, right] = match track.layout {
-                        SoundLayout::Mono => [sample[0]; 2],
-                        SoundLayout::Stereo => [sample[0], sample[1]],
-                    };
-                    heard[0] += left;
-                    heard[1] += right;
+                    // A single channel is heard on both sides.
+                    heard[0] += sample[0] * left;
+                    heard[1] += sample[sample.len() - 1] * right;
                 }
             }
         }
@@ -98,13 +130,14 @@ impl Mixer {
         from: u64,
         count: usize,
     ) -> Result<bool, MediaError> {
-        let channels = track.layout.channels();
+        let layout = track.sound.layout;
+        let channels = layout.channels();
         let to = from + count as u64;
         let mut sum = std::mem::take(&mut self.track);
         sum.clear();
         sum.resize(count * channels, 0.0);
         let mut is_heard = false;
-        for clip in &track.clips {
+        for HeardClip { clip, sound } in &track.clips {
             let (start, end) = (first_sample(clip.start), first_sample(clip.end));
             let (start, end) = (start.max(from), end.min(to));
             if start >= end {
@@ -114,7 +147,7 @@ impl Mixer {
                 continue;
             };
             let part = (start - from) as usize * channels..(end - from) as usize * channels;
-            self.add(clip, track.layout, at, &mut sum[part])?;
+            self.add(clip, layout, at, sound.gain.factor(), &mut sum[part])?;
             is_heard = true;
         }
         self.track = sum;
@@ -122,20 +155,21 @@ impl Mixer {
     }
 
     /// Adds the samples of `clip`'s media from the `at`th on to `out`, which is
-    /// in `layout`. Past its end it is silent.
+    /// in `layout`, each times `gain`. Past its end it is silent.
     fn add(
         &mut self,
         clip: &PlaybackClip,
         layout: SoundLayout,
         at: u64,
+        gain: f32,
         out: &mut [f32],
     ) -> Result<(), MediaError> {
         // What another Clip plays now isn't taken from it.
         let free = self.open.iter().enumerate().skip(self.used);
         let mut its = free.filter(|(_, open)| open.file == clip.file && open.layout == layout);
-        let found = its
-            .clone()
-            .find(|(_, open)| open.at == at)
+        let is_there = |open: &Open| open.at == at || open.has_read(at, out.len());
+        let found = (its.clone())
+            .find(|(_, open)| is_there(open))
             .or_else(|| its.next());
         let mut open = match found.map(|(index, _)| index) {
             Some(index) => self.open.remove(index),
@@ -149,26 +183,16 @@ impl Mixer {
                     layout,
                     stream: self.reader.open_sound(&clip.file, format)?,
                     at: 0,
+                    last: Vec::new(),
                 }
             }
         };
-        if open.at != at {
-            open.stream.seek(at)?;
+        if !open.has_read(at, out.len()) {
+            open.read(at, out.len())?;
         }
-        let channels = layout.channels();
-        self.read.resize(out.len(), 0.0);
-        let mut heard = 0;
-        while heard < out.len() {
-            let got = open.stream.read(&mut self.read[heard..])? * channels;
-            if got == 0 {
-                break;
-            }
-            heard += got;
+        for (sum, sample) in out.iter_mut().zip(&open.last) {
+            *sum += sample * gain;
         }
-        for (sum, sample) in out.iter_mut().zip(&self.read[..heard]) {
-            *sum += sample;
-        }
-        open.at = at + (out.len() / channels) as u64;
         self.open.insert(0, open);
         self.used += 1;
         Ok(())
@@ -191,18 +215,43 @@ mod tests {
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use studio_core::{BlobHash, FrameRequest, FrameStream, MediaSpec, MediaWriter};
+    use studio_core::{
+        BlobHash, ClipSound, FrameRequest, FrameStream, Gain, MediaSpec, MediaWriter, Pan,
+        TrackSound,
+    };
     use tempfile::TempDir;
 
     use super::*;
     use crate::{Decoding, Reader, Writer};
 
-    /// Reads as usual, and counts how many sounds it opened.
-    struct Counting(Reader, AtomicUsize);
+    /// Reads as usual, and counts how many sounds it opened, and how many
+    /// seeks those made.
+    struct Counting {
+        reader: Reader,
+        opened: AtomicUsize,
+        seeks: Arc<AtomicUsize>,
+    }
+
+    struct CountingStream(Box<dyn SampleStream>, Arc<AtomicUsize>);
+
+    impl SampleStream for CountingStream {
+        fn format(&self) -> SoundFormat {
+            self.0.format()
+        }
+
+        fn seek(&mut self, sample: u64) -> Result<(), MediaError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.seek(sample)
+        }
+
+        fn read(&mut self, samples: &mut [f32]) -> Result<usize, MediaError> {
+            self.0.read(samples)
+        }
+    }
 
     impl MediaReader for Counting {
         fn probe(&self, file: &Path) -> Result<MediaSpec, MediaError> {
-            self.0.probe(file)
+            self.reader.probe(file)
         }
 
         fn open(
@@ -210,7 +259,7 @@ mod tests {
             file: &Path,
             request: FrameRequest,
         ) -> Result<Box<dyn FrameStream>, MediaError> {
-            self.0.open(file, request)
+            self.reader.open(file, request)
         }
 
         fn open_sound(
@@ -218,8 +267,9 @@ mod tests {
             file: &Path,
             format: SoundFormat,
         ) -> Result<Box<dyn SampleStream>, MediaError> {
-            self.1.fetch_add(1, Ordering::Relaxed);
-            self.0.open_sound(file, format)
+            self.opened.fetch_add(1, Ordering::Relaxed);
+            let stream = self.reader.open_sound(file, format)?;
+            Ok(Box::new(CountingStream(stream, self.seeks.clone())))
         }
     }
 
@@ -230,7 +280,11 @@ mod tests {
 
     impl Bench {
         fn new() -> Bench {
-            let reader = Counting(Reader::new(Decoding::Software), AtomicUsize::new(0));
+            let reader = Counting {
+                reader: Reader::new(Decoding::Software),
+                opened: AtomicUsize::new(0),
+                seeks: Arc::default(),
+            };
             Bench {
                 reader: Arc::new(reader),
                 dir: tempfile::tempdir().unwrap(),
@@ -248,6 +302,15 @@ mod tests {
             sink.write(samples).unwrap();
             sink.finish().unwrap();
             file
+        }
+
+        /// How many sounds were opened, and how many seeks were made in them.
+        fn counts(&self) -> (usize, usize) {
+            let Counting { opened, seeks, .. } = &*self.reader;
+            (
+                opened.load(Ordering::Relaxed),
+                seeks.load(Ordering::Relaxed),
+            )
         }
 
         /// The first `count` samples of `tracks`, mixed `block` at a time.
@@ -269,19 +332,23 @@ mod tests {
     }
 
     /// `file` from the `in_point`th sample on, heard between two times.
-    fn clip(file: &Path, start: Rational, end: Rational, in_point: i64) -> PlaybackClip {
-        PlaybackClip {
+    fn clip(file: &Path, start: Rational, end: Rational, in_point: i64) -> HeardClip {
+        let clip = PlaybackClip {
             blob: BlobHash::of(b"sound"),
             file: file.to_owned(),
             start,
             end,
             in_point: at(in_point, 1),
+        };
+        HeardClip {
+            clip,
+            sound: ClipSound::default(),
         }
     }
 
-    fn track<const N: usize>(layout: SoundLayout, clips: [PlaybackClip; N]) -> PlaybackTrack {
+    fn track<const N: usize>(layout: SoundLayout, clips: [HeardClip; N]) -> PlaybackTrack {
         PlaybackTrack {
-            layout,
+            sound: TrackSound::plain(layout),
             clips: clips.into(),
         }
     }
@@ -322,6 +389,63 @@ mod tests {
         // However it is asked for.
         assert_eq!(bench.mixed(&tracks, 40, 1), expected);
         assert_eq!(bench.mixed(&tracks, 40, 7), expected);
+    }
+
+    /// Worked out by hand, at gains that are exact factors: 20 dB is ten times.
+    #[test]
+    fn a_clips_gain_comes_before_the_sum_and_the_tracks_gain_pan_and_mute_after_it() {
+        let bench = Bench::new();
+        let steady = |name: &str, layout, samples: &[f32]| {
+            let samples = samples.repeat(4);
+            let file = bench.file(name, layout, &samples);
+            move |hundredths: i32| {
+                let mut placed = clip(&file, at(0, 1), at(4, 1), 0);
+                placed.sound.gain = Gain::new(hundredths).unwrap();
+                placed
+            }
+        };
+        let wide = steady("wide.wav", STEREO, &[0.5, -0.25]);
+        let narrow = steady("narrow.wav", SoundLayout::Mono, &[0.125]);
+        let sounds = |layout, gain, pan, muted| TrackSound {
+            layout,
+            gain: Gain::new(gain).unwrap(),
+            pan: Pan::new(pan).unwrap(),
+            muted,
+        };
+        let heard = |tracks: &[PlaybackTrack]| {
+            let heard = bench.mixed(tracks, 4, 4);
+            assert_eq!(heard, [heard[0]; 4]);
+            heard[0]
+        };
+        // Two Clips at once, though the Timeline has none that overlap.
+        let both = |sound| PlaybackTrack {
+            sound,
+            clips: vec![wide(0), narrow(2000)],
+        };
+        const MONO: SoundLayout = SoundLayout::Mono;
+
+        // 0.5 + 1.25 and -0.25 + 1.25.
+        assert_eq!(heard(&[both(sounds(STEREO, 0, 0, false))]), [1.75, 1.0]);
+        // Ten times that.
+        assert_eq!(heard(&[both(sounds(STEREO, 2000, 0, false))]), [17.5, 10.0]);
+        // Then the pan: a half less on the left, and nothing on the right.
+        let to_right = both(sounds(STEREO, 2000, 50, false));
+        assert_eq!(heard(std::slice::from_ref(&to_right)), [8.75, 10.0]);
+        let to_left = both(sounds(STEREO, 2000, -100, false));
+        assert_eq!(heard(&[to_left]), [17.5, 0.0]);
+        // A mono Track makes one channel first, (0.5 - 0.25) / 2 + 1.25, and
+        // that is panned.
+        let mono = both(sounds(MONO, 0, 0, false));
+        assert_eq!(heard(&[mono]), [1.375; 2]);
+        let mono = both(sounds(MONO, 0, -75, false));
+        assert_eq!(heard(&[mono]), [1.375, 1.375 * 0.25]);
+        // A muted Track adds nothing, whatever its gain, and the others stay.
+        let muted = both(sounds(STEREO, 2000, 0, true));
+        assert_eq!(heard(&[to_right.clone(), muted.clone()]), [8.75, 10.0]);
+        assert_eq!(heard(&[muted]), [0.0; 2]);
+        // What each Track is set to is no matter to the others.
+        let plain = track(STEREO, [narrow(0)]);
+        assert_eq!(heard(&[to_right, plain]), [8.875, 10.125]);
     }
 
     #[test]
@@ -382,6 +506,35 @@ mod tests {
             let expected = of(index) + index.checked_sub(100).map_or(0.0, of);
             assert_eq!(sample, [expected; 2], "sample {index}");
         }
-        assert_eq!(bench.reader.1.load(Ordering::Relaxed), 2);
+        assert_eq!(bench.counts(), (2, 0));
+    }
+
+    /// A seek back can take long, as some files are read from their start for
+    /// it.
+    #[test]
+    fn another_plan_over_the_same_time_needs_no_seek() {
+        let bench = Bench::new();
+        let rising = Vec::from_iter((0..4000).map(|index| index as f32 / 8192.0));
+        let rising = bench.file("rising.wav", SoundLayout::Mono, &rising);
+        let own = track(STEREO, [clip(&rising, at(0, 1), at(4000, 1), 0)]);
+        let later = track(STEREO, [clip(&rising, at(100, 1), at(4000, 1), 0)]);
+        let mut louder = own.clone();
+        louder.sound.gain = Gain::new(2000).unwrap();
+        let (old, new) = ([own, later.clone()], [louder, later]);
+        let mut mixer = Mixer::new(bench.reader.clone());
+
+        for block in 0..10 {
+            let from = block * 256;
+            let mut heard = [[0.0; 512]; 2];
+            mixer.mix(&old, from, &mut heard[0]).unwrap();
+            mixer.mix(&new, from, &mut heard[1]).unwrap();
+            let of = |sample: u64| sample as f32 / 8192.0;
+            let last = from + 255;
+            let other = of(last - 100);
+            let expected = [of(last) + other, of(last) * 10.0 + other];
+            assert_eq!(heard.map(|heard| heard[511]), expected);
+        }
+
+        assert_eq!(bench.counts(), (2, 0));
     }
 }
