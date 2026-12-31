@@ -45,7 +45,7 @@ use crate::selection::Selection;
 use crate::set_viewport::{self, Screen, SetViewport};
 use crate::settings::Settings;
 use crate::storyboard::{Edit, StoryboardPanel};
-use crate::timeline::{self, TimelinePanel};
+use crate::timeline::{self, Seeded, TimelinePanel};
 use crate::transport;
 use crate::viewport::{Previews, Viewport};
 use crate::waveform::WaveformView;
@@ -749,15 +749,22 @@ impl Workspace {
                 skipped,
                 audio_only,
                 cues,
+                unplaced_cues,
                 ..
             }) => {
                 if let Some(open) = &self.open
                     && let Command::SeedTimeline { project, .. } = request.command
                     && project == open.projection.project_id()
                 {
-                    let project = open.projection.project();
-                    let placed = Vec::from_iter(placed.into_iter().chain(cues));
-                    self.notice = seeded(project, &placed, &unmeasured, &skipped, &audio_only);
+                    let seeded = Seeded {
+                        shots: &placed,
+                        cues: &cues,
+                        unmeasured: &unmeasured,
+                        skipped: &skipped,
+                        audio_only: &audio_only,
+                        unplaced_cues: &unplaced_cues,
+                    };
+                    self.notice = seeded.notice(open.projection.project());
                 }
             }
             Ok(Reply::ClipPlaced {
@@ -1467,7 +1474,14 @@ impl Workspace {
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.colored_label(legible::warning(ui.visuals()), notice);
+                        let text = RichText::new(notice).color(legible::warning(ui.visuals()));
+                        // A long one takes several lines, and leaves Dismiss in the
+                        // window.
+                        let widest = ui.ctx().content_rect().width() - 120.0;
+                        ui.scope(|ui| {
+                            ui.set_max_width(widest);
+                            ui.add(egui::Label::new(text).wrap());
+                        });
                         if ui.button("Dismiss").clicked() {
                             self.notice = None;
                         }
@@ -1578,60 +1592,6 @@ impl eframe::App for Workspace {
     fn on_exit(&mut self) {
         self.shutdown();
     }
-}
-
-/// What to tell of a seed that didn't place every Shot it might have, which
-/// it skipped because they have no Take or, for `audio_only`, one without a
-/// picture, and of the Clips it placed without knowing yet whether they have
-/// sound. One that placed all needs no telling: its Clips are there to see.
-fn seeded(
-    project: Option<&Project>,
-    placed: &[ClipId],
-    unmeasured: &[ClipId],
-    skipped: &[ShotId],
-    audio_only: &[ShotId],
-) -> Option<String> {
-    if skipped.is_empty() && unmeasured.is_empty() {
-        return placed
-            .is_empty()
-            .then(|| "Nothing to seed: no Shot in a Scene is waiting to be placed.".to_owned());
-    }
-    let name = |&shot: &ShotId| {
-        project
-            .and_then(|project| project.storyboard.shot(shot))
-            .map_or_else(|| format!("Shot {shot}"), |shot| format!("“{}”", shot.name))
-    };
-    let (only_audio, unmade): (Vec<ShotId>, Vec<ShotId>) =
-        skipped.iter().partition(|shot| audio_only.contains(shot));
-    let because = |why: &str, shots: &[ShotId]| {
-        let names: Vec<_> = shots.iter().map(name).collect();
-        (!names.is_empty()).then(|| format!(" Skipped, {why}: {}.", names.join(", ")))
-    };
-    let unheard: Vec<_> = unmeasured
-        .iter()
-        .map(|clip| format!("Clip {clip}"))
-        .collect();
-    let unheard = (!unheard.is_empty()).then(|| {
-        let clips = unheard.join(", ");
-        format!(" Without sound, as it isn't known yet whether there is any: {clips}.")
-    });
-    let lead = if placed.is_empty() {
-        "Nothing was seeded"
-    } else {
-        "Seeded the Timeline"
-    };
-    let reasons = [
-        because("with no Take yet", &unmade),
-        because(
-            "as they are only audio, which goes on an audio Track",
-            &only_audio,
-        ),
-        unheard,
-    ];
-    Some(format!(
-        "{lead}.{}",
-        reasons.into_iter().flatten().collect::<String>()
-    ))
 }
 
 /// The open project `request` was about, if it is still the one open: an
@@ -1790,7 +1750,8 @@ impl Behavior<Panel> for Panels<'_> {
             (Panel::Storyboard, None) => self.no_project(ui),
             (Panel::Cues, Some(open)) => {
                 if let Some(project) = open.projection.project() {
-                    let outcome = open.cues.show(ui, project, self.selection);
+                    let fits = open.projection.cue_fits();
+                    let outcome = open.cues.show(ui, project, fits, self.selection);
                     self.intents
                         .extend(outcome.edits.into_iter().map(Intent::Cues));
                     self.intents.extend(outcome.select.map(Intent::Select));
@@ -1879,7 +1840,8 @@ impl Behavior<Panel> for Panels<'_> {
                     if open.playback.timeline_stream().is_none() {
                         open.timeline.meter.rest();
                     }
-                    let outcome = open.timeline.show(ui, project, self.selection);
+                    let fits = open.projection.cue_fits();
+                    let outcome = open.timeline.show(ui, project, fits, self.selection);
                     self.intents.extend(outcome.refused.map(Intent::Refused));
                     if outcome.export {
                         open.export.open();

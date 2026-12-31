@@ -14,7 +14,7 @@ use studio_core::{
 
 use crate::Panel;
 use crate::drift::{self, Scores};
-use crate::rows::action;
+use crate::rows::{self, action};
 
 /// What one frame of the panel asks for.
 #[derive(Debug, Default)]
@@ -139,28 +139,9 @@ fn what(ui: &mut Ui, asset: &Asset) {
     }
 }
 
-/// The Asset let go over `area` this frame, if one was. While one is being
-/// dragged over it, `area` is outlined.
+/// The Asset let go over `area` this frame, if one was, for another panel to take.
 pub(crate) fn drop_target(ui: &Ui, area: egui::Rect) -> Option<AssetId> {
-    let ctx = ui.ctx();
-    let dragged = egui::DragAndDrop::payload::<DraggedAsset>(ctx)?;
-    let over = ctx
-        .input(|input| input.pointer.latest_pos())
-        .is_some_and(|at| area.contains(at));
-    if !over {
-        return None;
-    }
-    if ctx.input(|input| input.pointer.any_released()) {
-        egui::DragAndDrop::clear_payload(ctx);
-        return Some(dragged.0);
-    }
-    ui.painter().rect_stroke(
-        area,
-        2.0,
-        ui.visuals().selection.stroke,
-        egui::StrokeKind::Inside,
-    );
-    None
+    rows::dropped(ui, area, |DraggedAsset(asset)| Some(asset))
 }
 
 /// How an Asset is added to a Node Graph: a Node type with no inputs and one

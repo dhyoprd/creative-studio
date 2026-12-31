@@ -11,6 +11,7 @@ mod dialogs;
 mod drafts;
 mod drift;
 mod export;
+mod fit;
 pub mod fonts;
 mod inspector;
 mod jobs;

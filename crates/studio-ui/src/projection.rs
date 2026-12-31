@@ -5,7 +5,7 @@
 //! refused instead of applied to a project the user has not seen.
 
 use studio_core::api::Snapshot;
-use studio_core::{Project, ProjectId, Revision};
+use studio_core::{FitOfCue, Project, ProjectId, Revision};
 
 /// A project as of some revision, and whether a newer one is known to exist.
 #[derive(Debug)]
@@ -41,6 +41,12 @@ impl Projection {
     /// The project, once its first snapshot has arrived.
     pub fn project(&self) -> Option<&Project> {
         self.snapshot.as_ref().map(|snapshot| &snapshot.project)
+    }
+
+    /// How the project's Cues fit the Shots they are anchored to.
+    pub fn cue_fits(&self) -> &[FitOfCue] {
+        let snapshot = self.snapshot.as_ref();
+        snapshot.map_or(&[], |snapshot| &snapshot.cue_fits)
     }
 
     /// The revision of the copy in hand. Edits expect it.

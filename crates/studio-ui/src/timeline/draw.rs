@@ -1,11 +1,13 @@
 //! How the Timeline is laid out and painted: where a time falls, the ruler,
 //! and a Clip with what it says of itself. It decides nothing.
 
-use egui::{Align2, Pos2, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, Pos2, Rect, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use studio_core::{Clip, ClipId, ClipSource, EditRate, Project, Rational, Track, TrackKind};
 
+use super::anchored;
+use crate::fit::Mark;
 use crate::ruler::Scale;
-use crate::timecode;
+use crate::{legible, timecode};
 
 /// How high a lane of video is, in points.
 const VIDEO_LANE: f32 = 44.0;
@@ -19,6 +21,8 @@ const LINE: f32 = 16.0;
 /// has room for it.
 const LINK: f32 = 14.0;
 const LINK_ROOM: f32 = 24.0;
+/// How wide the mark of a Cue that doesn't fit is.
+const FLAG: f32 = 9.0;
 /// How near, in points, the playhead and Clip edges catch a drag.
 pub(super) const REACH: f32 = 8.0;
 /// How wide, in points, the handle at each edge of a Clip is.
@@ -51,6 +55,8 @@ pub(super) struct Caption {
     /// Whether it is pinned, and whether that Take has nothing for the Track:
     /// it is only audio, or has no sound.
     notes: Vec<&'static str>,
+    /// How the Cue it places fits its Shots, if there is something to say.
+    pub(super) mark: Option<Mark>,
     /// The Clip it is linked with.
     linked: Option<ClipId>,
     /// There is nothing to show, or to be heard.
@@ -65,6 +71,8 @@ pub(super) enum Highlight {
     None,
     /// The Clip linked with it is selected.
     Linked,
+    /// A Clip of a Cue that is anchored to its Shot is selected.
+    Anchored,
     Selected,
 }
 
@@ -113,6 +121,7 @@ pub(super) fn caption(project: &Project, track: &Track, clip: &Clip) -> Caption 
         name: source_name(project, &clip.source),
         media,
         notes,
+        mark: None,
         linked: clip.linked,
         is_empty: !matches!(found, Ok(Some(_))),
         short_at: project
@@ -126,6 +135,9 @@ pub(super) fn label(clip: &Clip, caption: &Caption, rate: EditRate) -> String {
     let mut label = format!("Clip {}: {}, {}", clip.id, caption.name, caption.media);
     for note in &caption.notes {
         label.push_str(&format!(", {}", note.to_lowercase()));
+    }
+    if let Some(mark) = &caption.mark {
+        label.push_str(&format!(", {}", mark.text()));
     }
     if let Some(linked) = caption.linked {
         label.push_str(&format!(", linked with Clip {linked}"));
@@ -158,7 +170,7 @@ pub(super) fn clip(
             visuals.widgets.inactive.bg_fill,
             Stroke::new(2.0, visuals.selection.stroke.color),
         ),
-        Highlight::None => (
+        Highlight::Anchored | Highlight::None => (
             visuals.widgets.inactive.bg_fill,
             visuals.widgets.noninteractive.bg_stroke,
         ),
@@ -169,40 +181,64 @@ pub(super) fn clip(
     if runs_out < rect.right() {
         hatch(ui, rect.with_min_x(runs_out));
     }
+    if highlight == Highlight::Anchored {
+        anchored::outline(ui, rect);
+    }
     let mut room = rect;
     if caption.linked.is_some() && rect.width() >= LINK_ROOM {
         room.max.x -= LINK + PAD;
         link(ui, pos2(room.right() + LINK / 2.0, rect.top() + PAD + 4.0));
     }
-    words(ui, room, caption);
+    let is_misfit = matches!(caption.mark, Some(Mark::Misfit(_)));
+    let warning = legible::warning(ui.visuals());
+    if is_misfit && room.width() >= LINK_ROOM {
+        room.max.x -= FLAG + PAD;
+        flag(ui, pos2(room.right(), rect.top() + PAD), warning);
+    }
+    let mark = match (is_misfit, highlight) {
+        (false, _) => visuals.text_color(),
+        // On the selection's colour a warning can hardly be read.
+        (true, Highlight::Selected) => visuals.strong_text_color(),
+        (true, _) => warning,
+    };
+    words(ui, room, caption, mark);
     body
 }
 
-/// What a Clip says of itself, in as much of `room` as that takes.
-fn words(ui: &Ui, room: Rect, caption: &Caption) {
+/// What a Clip says of itself, in as much of `room` as that takes, with its mark
+/// in the colour `marked`.
+fn words(ui: &Ui, room: Rect, caption: &Caption, marked: Color32) {
     let painter = ui.painter().with_clip_rect(room.intersect(ui.clip_rect()));
     let font = egui::TextStyle::Small.resolve(ui.style());
     let detail = std::iter::once(caption.media.as_str()).chain(caption.notes.iter().copied());
     let detail = detail.collect::<Vec<_>>().join(" · ");
-    let lines = [
-        (&caption.name, ui.visuals().strong_text_color()),
-        (&detail, ui.visuals().text_color()),
-    ];
-    for (line, (text, colour)) in lines.into_iter().enumerate() {
-        painter.text(
-            room.min + vec2(PAD, PAD + line as f32 * LINE),
-            Align2::LEFT_TOP,
-            text,
-            font.clone(),
-            colour,
-        );
+    let write = |at: Pos2, text: &str, colour| {
+        let drawn = painter.text(at, Align2::LEFT_TOP, text, font.clone(), colour);
+        drawn.right_top()
+    };
+    let at = room.min + vec2(PAD, PAD);
+    write(at, &caption.name, ui.visuals().strong_text_color());
+    let mut at = at + vec2(0.0, LINE);
+    let plain = ui.visuals().text_color();
+    if let Some(mark) = &caption.mark {
+        at = write(at, mark.text(), marked);
+        at = write(at, " · ", plain);
     }
+    write(at, &detail, plain);
 }
 
 /// The room for a waveform in the `body` of a Clip: under the words.
 pub(super) fn under_words(body: Rect) -> Rect {
     let top = body.top() + PAD + 2.0 * LINE;
     Rect::from_min_max(pos2(body.left(), top), body.max - vec2(0.0, 1.0))
+}
+
+/// A triangle that stands on its base, whose left top corner is `at`.
+fn flag(ui: &Ui, at: Pos2, colour: Color32) {
+    let corners = [vec2(FLAG / 2.0, 0.0), vec2(FLAG, FLAG), vec2(0.0, FLAG)];
+    let corners = corners.map(|corner| at + corner).to_vec();
+    ui.painter()
+        .add(Shape::convex_polygon(corners, colour, Stroke::NONE));
 }
 
 /// Two links of a chain, in the middle of which is `centre`.
