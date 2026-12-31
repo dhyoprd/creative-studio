@@ -10,7 +10,7 @@ Linking an LGPL build dynamically keeps our own code `MIT OR Apache-2.0`.
 
 | File | What it pins |
 | --- | --- |
-| [`versions.env`](versions.env) | FFmpeg's source version, plus dav1d, libvpx and SVT-AV1, each with its URL and SHA-256 |
+| [`versions.env`](versions.env) | FFmpeg's source version, plus dav1d, libvpx, SVT-AV1 and Opus, each with its URL and SHA-256 |
 | [`configure.flags`](configure.flags) | The configure flags every OS shares. `build.sh` adds the prefix and a few per-OS flags |
 | [`patches/`](patches/) | Our diff to FFmpeg. It is empty: we build upstream unchanged |
 | [`build.sh`](build.sh) | The build itself, run by CI and by developers. It adds the per-OS configure flags: `--install-name-dir=@rpath` on macOS and `--extra-ldflags=-static` on Windows |
@@ -20,14 +20,15 @@ Each build also writes `share/ffmpeg-build.txt`, which lists the sources and
 the full configure line, and `share/licenses/`, which holds the licence texts
 that ship with the binaries. M13 publishes these with each release.
 
-The build contains only what M1 needs:
+The build contains only what the engine needs:
 
 - demuxers, parsers and decoders for common image, video and audio imports
-- the Matroska and WebM muxers
-- FFV1, swscale and swresample (the Opus decoder needs swresample)
+- the Matroska, WebM and WAV muxers
+- FFV1, MJPEG, 16-bit and 32-bit float PCM, swscale and swresample
 - SVT-AV1 for AV1 encoding, dav1d for AV1 decoding, and libvpx for VP9 encoding and decoding
+- libopus for Opus encoding. There is no AAC encoder (ADR-0014)
 
-dav1d, libvpx and SVT-AV1 are BSD-licensed. They are built as static libraries
+dav1d, libvpx, SVT-AV1 and Opus are BSD-licensed. They are built as static libraries
 and linked into the FFmpeg shared libraries, so the install folder is all that
 `studio-media` needs at run time.
 
