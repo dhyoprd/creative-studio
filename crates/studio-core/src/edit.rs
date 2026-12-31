@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use crate::api::Mutation;
 use crate::asset::{Asset, AssetId, Ingested};
 use crate::camera::CameraPath;
+use crate::camera_moves::CameraMove;
 use crate::error::Error;
 use crate::fallback::TakeFallback;
 use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
@@ -58,6 +59,10 @@ pub(crate) enum Change {
     SetCamera {
         shot: ShotId,
         camera: CameraPath,
+    },
+    ApplyCameraMoves {
+        shot: ShotId,
+        moves: Vec<CameraMove>,
     },
     AddNode {
         shot: ShotId,
@@ -193,6 +198,7 @@ impl Change {
             Change::MoveShot { .. } => Mutation::MoveShot,
             Change::DeleteShot { .. } => Mutation::DeleteShot,
             Change::SetCamera { .. } => Mutation::SetCamera,
+            Change::ApplyCameraMoves { .. } => Mutation::ApplyCameraMoves,
             Change::AddNode { .. } => Mutation::AddNode,
             Change::RemoveNode { .. } => Mutation::RemoveNode,
             Change::Connect { .. } => Mutation::Connect,
@@ -238,6 +244,11 @@ impl Change {
             Change::MoveShot { shot, to } => (Edit::MoveShot { shot, to }, None),
             Change::DeleteShot { shot } => (Edit::RemoveShot { shot }, None),
             Change::SetCamera { shot, camera } => (Edit::SetCamera { shot, camera }, None),
+            Change::ApplyCameraMoves { shot, moves } => {
+                let set = &state.project.storyboard.shot_mut(shot)?.set;
+                let camera = set.camera.with_moves(&moves)?;
+                (Edit::SetCamera { shot, camera }, None)
+            }
             Change::AddNode {
                 shot,
                 node_type,

@@ -9,6 +9,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::camera_moves::MoveDirection;
 use crate::error::Error;
 use crate::model::{EditRate, Format};
 use crate::time::{Rational, TimeRange};
@@ -221,10 +222,22 @@ pub enum CameraProblem {
     FocusNotPositive { time: Rational },
     #[error("the key at {time} s has an f-stop that isn't positive")]
     FStopNotPositive { time: Rational },
+    /// A Move takes no time.
+    #[error("a Move from {start} s to {end} s takes no time")]
+    EmptySpan { start: Rational, end: Rational },
+    /// A Move goes nowhere, or a zoom gets no longer or shorter.
+    #[error("a Move by {} changes nothing, or goes the other way", amount.value())]
+    AmountTooSmall {
+        direction: MoveDirection,
+        amount: Millionths,
+    },
+    /// A Move takes the camera further than any number here goes.
+    #[error("a Move takes the camera out of range at {time} s")]
+    OutOfRange { time: Rational },
 }
 
 /// The most keys a Camera Path has: one at every Frame of a few minutes.
-const MOST_KEYS: usize = 10_000;
+pub(crate) const MOST_KEYS: usize = 10_000;
 
 /// The keyframed motion and lens of a Set's virtual camera, in Shot-local
 /// time. It has at least one key, in order of time, and each is sound.

@@ -1,4 +1,4 @@
-//! Ticket #188: a Shot's virtual camera through the Command/Event API, in
+//! Tickets #188 and #189: a Shot's virtual camera through the Command/Event API, in
 //! process and over JSON-RPC.
 
 mod common;
@@ -11,8 +11,8 @@ use common::shot::Shot;
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Event, Mutation, Reply, Request};
 use studio_core::{
-    Camera, CameraKey, CameraPath, CameraProblem, CameraTimes, ClipSource, EditRate, Error, Format,
-    Millionths, ProjectId, Rational, ShotId, TimeRange, TrackKind,
+    Camera, CameraKey, CameraMove, CameraPath, CameraProblem, CameraTimes, ClipSource, EditRate,
+    Error, Format, Millionths, MoveDirection, ProjectId, Rational, ShotId, TimeRange, TrackKind,
 };
 
 fn send(studio: &mut dyn Studio, command: Command) -> Result<Reply, Error> {
@@ -201,6 +201,75 @@ fn a_client_directs_the_camera_in_process() {
 fn a_client_directs_the_camera_over_json_rpc() {
     let engine = Headless::start();
     a_client_directs_the_camera(&mut engine.client(), &engine.bundles());
+}
+
+/// A client directs the camera by name, in one undo step, and reads the names
+/// back.
+fn a_client_directs_by_name(studio: &mut dyn Studio, bundles: &Path) {
+    let project = create(studio, bundles);
+    let shot = create_shot(studio, project, "Lighthouse");
+    let moves = vec![
+        CameraMove {
+            direction: MoveDirection::DollyIn,
+            amount: number(3.0),
+            start: time(0, 1),
+            end: time(3, 1),
+        },
+        CameraMove {
+            direction: MoveDirection::PanRight,
+            amount: number(200.0),
+            start: time(2, 1),
+            end: time(4, 1),
+        },
+    ];
+    let apply = |moves| Command::ApplyCameraMoves {
+        project,
+        shot,
+        moves,
+    };
+    let read = |studio: &mut dyn Studio| {
+        let reply = send(studio, Command::ReadCameraMoves { project, shot });
+        let Ok(Reply::CameraMoves { reading }) = reply else {
+            panic!("expected CameraMoves, got {reply:?}");
+        };
+        reading
+    };
+
+    send(studio, apply(moves.clone())).unwrap();
+    let applied = camera(studio, project, shot);
+    assert_eq!(applied, CameraPath::default().with_moves(&moves).unwrap());
+    assert_eq!(read(studio).moves, moves);
+    assert_eq!(read(studio).unexpressed, []);
+
+    send(studio, Command::Undo { project }).unwrap();
+    assert_eq!(camera(studio, project, shot), CameraPath::default());
+    assert_eq!(read(studio).moves, []);
+    send(studio, Command::Redo { project }).unwrap();
+    assert_eq!(camera(studio, project, shot), applied);
+
+    // If one of them is refused, none is applied.
+    let (start, end) = (time(1, 1), time(1, 1));
+    let sudden = CameraMove {
+        start,
+        end,
+        ..moves[0]
+    };
+    let refused = send(studio, apply(vec![moves[0], sudden]));
+    let problem = CameraProblem::EmptySpan { start, end };
+    assert_eq!(refused, Err(Error::CameraRefused { problem }));
+    assert_eq!(camera(studio, project, shot), applied);
+}
+
+#[test]
+fn a_client_directs_by_name_in_process() {
+    let root = TestRoot::new();
+    a_client_directs_by_name(&mut InProcess::new(&root.engine), root.bundles());
+}
+
+#[test]
+fn a_client_directs_by_name_over_json_rpc() {
+    let engine = Headless::start();
+    a_client_directs_by_name(&mut engine.client(), &engine.bundles());
 }
 
 /// A Clip shows a stretch of a Take that is already made, so nothing done to
