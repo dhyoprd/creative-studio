@@ -8,12 +8,12 @@ use egui::{
     WidgetInfo, vec2,
 };
 use studio_core::api::Command;
-use studio_core::{Cue, CueId, Project, ProjectId, Shot, ShotId};
+use studio_core::{Cue, CueId, Project, ProjectId, Scene, Shot, ShotId};
 
 use crate::Panel;
 use crate::naming::Renaming;
 use crate::reach;
-use crate::rows::{Dragging, action, row, slot};
+use crate::rows::{Dragging, action, draw_landing, landing, row};
 use crate::selection::Selection;
 use crate::words::how_many_takes;
 
@@ -22,7 +22,7 @@ use crate::words::how_many_takes;
 pub(crate) enum Edit {
     Create { name: String },
     Rename { cue: CueId, name: String },
-    Reorder { cue: CueId, index: usize },
+    Reorder { cue: CueId, index: u32 },
     Delete(CueId),
     Anchor { cue: CueId, shots: Vec<ShotId> },
 }
@@ -40,8 +40,7 @@ impl Edit {
             Edit::Reorder { cue, index } => Command::ReorderCue {
                 project,
                 cue,
-                // Past that it is out of range, which the engine says.
-                index: u32::try_from(index).unwrap_or(u32::MAX),
+                index,
             },
             Edit::Delete(cue) => Command::DeleteCue { project, cue },
             Edit::Anchor { cue, shots } => Command::SetAnchoredShots {
@@ -94,7 +93,6 @@ impl CuesPanel {
             .show(ui, |ui| {
                 add_cue(ui, project, &mut out);
                 ui.add_space(4.0);
-                let area = ui.available_rect_before_wrap();
                 let rows: Vec<_> = (project.cues.iter().enumerate())
                     .map(|(index, cue)| {
                         let place = (index, project.cues.len());
@@ -104,7 +102,7 @@ impl CuesPanel {
                         )
                     })
                     .collect();
-                self.drag_and_drop(ui, &rows, area, &mut out);
+                self.drag_and_drop(ui, &rows, &mut out);
                 reach::follow(ui);
             });
         out
@@ -150,7 +148,7 @@ impl CuesPanel {
                 line(ui, |ui| {
                     let to = move_menu(ui, &title, index, count);
                     out.edits
-                        .extend(to.map(|index| Edit::Reorder { cue: cue.id, index }));
+                        .extend(to.and_then(|index| reorder(cue.id, index)));
                     let shots = shots_menu(ui, project, cue, &title);
                     out.edits
                         .extend(shots.map(|shots| Edit::Anchor { cue: cue.id, shots }));
@@ -172,41 +170,36 @@ impl CuesPanel {
 
     /// Follows a drag over the panel, shows where it would land, and turns
     /// its release into an edit.
-    fn drag_and_drop(
-        &mut self,
-        ui: &mut Ui,
-        rows: &[(CueId, Rect)],
-        area: Rect,
-        out: &mut Outcome,
-    ) {
+    fn drag_and_drop(&mut self, ui: &mut Ui, rows: &[(CueId, Rect)], out: &mut Outcome) {
         let ctx = ui.ctx().clone();
         let Some(drag) = self.dragging.follow::<Dragged>(&ctx) else {
             return;
         };
+        // What of the list is in sight.
+        let area = ui.clip_rect();
         // Let go anywhere else, it is another panel's to take; egui clears
         // what nobody took.
         if !area.contains(drag.at) {
             return;
         }
         let Dragged(cue) = *drag.payload;
-        let others = rows.iter().filter(|(id, _)| *id != cue);
-        let others: Vec<&Rect> = others.map(|(_, rect)| rect).collect();
-        let (index, line) = slot(&others, drag.at.y, area);
+        let (index, line) = landing(rows, &cue, drag.at.y, area);
         if drag.released {
             egui::DragAndDrop::clear_payload(&ctx);
             if rows.get(index).is_some_and(|(id, _)| *id != cue) {
-                out.edits.push(Edit::Reorder { cue, index });
+                out.edits.extend(reorder(cue, index));
             }
         } else {
-            ui.painter()
-                .rect_filled(line, 1.0, ui.visuals().selection.stroke.color);
+            draw_landing(ui, line);
         }
     }
 }
 
 fn add_cue(ui: &mut Ui, project: &Project, out: &mut Outcome) {
     if action(ui, "Add Cue", "Add Cue").clicked() {
-        let name = format!("Cue {}", project.cues.len() + 1);
+        let is_free = |name: &String| project.cues.iter().all(|cue| cue.name != *name);
+        let names = (project.cues.len() + 1..).map(|number| format!("Cue {number}"));
+        let name = { names }.find(is_free).unwrap_or_default();
         out.edits.push(Edit::Create { name });
     }
 }
@@ -224,10 +217,16 @@ fn small(ui: &mut Ui, text: &str) {
     ui.add(Label::new(RichText::new(text).small().weak()).truncate());
 }
 
-/// The Shots `cue` is anchored to, in the order of the Storyboard.
+fn reorder(cue: CueId, index: usize) -> Option<Edit> {
+    let index = u32::try_from(index).ok()?;
+    Some(Edit::Reorder { cue, index })
+}
+
+/// The Shots `cue` is anchored to, in its own order: it starts with the first
+/// and ends with the last.
 fn anchors(project: &Project, cue: &Cue) -> String {
-    let shots = project.storyboard.shots();
-    let anchored = shots.filter(|shot| cue.anchored_shots.contains(&shot.id));
+    let shots = cue.anchored_shots.iter();
+    let anchored = shots.filter_map(|&shot| project.storyboard.shot(shot));
     let names: Vec<_> = anchored.map(|shot| format!("“{}”", shot.name)).collect();
     if names.is_empty() {
         return "Anchored to no Shot".to_owned();
@@ -238,7 +237,7 @@ fn anchors(project: &Project, cue: &Cue) -> String {
 /// The menu that moves the Cue known as `title`, at `index` of `count`, past
 /// one of its neighbours. Returns where to.
 fn move_menu(ui: &mut Ui, title: &str, index: usize, count: usize) -> Option<usize> {
-    let mut to = None;
+    let (mut to, mut is_by_keyboard) = (None, false);
     let button = MenuButton::from_button(Button::new("Move").small());
     let (menu, _) = button.ui(ui, |ui| {
         let up = ui.add_enabled(index > 0, Button::new("Up"));
@@ -249,8 +248,13 @@ fn move_menu(ui: &mut Ui, title: &str, index: usize, count: usize) -> Option<usi
         if down.clicked() {
             to = Some(index + 1);
         }
+        is_by_keyboard = up.has_focus() || down.has_focus();
     });
     named(&menu, &format!("Move Cue {title}"));
+    if to.is_some() && is_by_keyboard {
+        // For the next step, as the menu goes with what had it.
+        menu.request_focus();
+    }
     to
 }
 
@@ -269,41 +273,50 @@ fn shots_menu(ui: &mut Ui, project: &Project, cue: &Cue, title: &str) -> Option<
                 ui.label("There are no Shots yet");
             }
             let scenes = storyboard.scenes.iter();
-            let scenes = scenes.map(|scene| (&*scene.name, &scene.shots));
-            for (name, shots) in scenes.chain([("Unplaced", &storyboard.unplaced)]) {
+            let scenes = scenes.map(|scene| (Some(scene), &scene.shots));
+            for (scene, shots) in scenes.chain([(None, &storyboard.unplaced)]) {
                 if !shots.is_empty() {
+                    let name = scene.map_or("Unplaced", |scene| &scene.name);
                     ui.label(RichText::new(name).strong());
                 }
                 for shot in shots {
-                    changed = tick(ui, project, cue, shot, name).or(changed.take());
+                    changed = tick(ui, project, cue, shot, scene).or(changed.take());
                 }
             }
+            reach::follow(ui);
         });
     });
     named(&menu, &format!("Shots of Cue {title}"));
     changed
 }
 
-/// The box that anchors `cue` to `shot`, which is listed under `scene`.
-/// Returns all its Shots after a change, in the order of the Storyboard.
+/// The box that anchors `cue` to `shot`, which is in `scene` or unplaced.
+/// Returns all its Shots after a change: a new one goes where the Storyboard has
+/// it among them, and the others stay as they are.
 fn tick(
     ui: &mut Ui,
     project: &Project,
     cue: &Cue,
     shot: &Shot,
-    scene: &str,
+    scene: Option<&Scene>,
 ) -> Option<Vec<ShotId>> {
     let mut is_in = cue.anchored_shots.contains(&shot.id);
     let ticked = ui.checkbox(&mut is_in, &shot.name);
-    let label = format!("Anchor to “{}” of “{scene}”", shot.name);
+    let label = match scene {
+        Some(scene) => format!("Anchor to “{}” of “{}”", shot.name, scene.name),
+        None => format!("Anchor to unplaced “{}”", shot.name),
+    };
     ticked.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, is_in, &label));
     ticked.changed().then(|| {
-        let shots = project.storyboard.shots().map(|shot| shot.id);
-        let stays = |id: &ShotId| match *id == shot.id {
-            true => is_in,
-            false => cue.anchored_shots.contains(id),
-        };
-        shots.filter(stays).collect()
+        let mut shots = cue.anchored_shots.clone();
+        shots.retain(|id| *id != shot.id);
+        if is_in {
+            let all: Vec<ShotId> = project.storyboard.shots().map(|shot| shot.id).collect();
+            let place = |id: &ShotId| all.iter().position(|other| other == id);
+            let next = shots.iter().position(|id| place(id) > place(&shot.id));
+            shots.insert(next.unwrap_or(shots.len()), shot.id);
+        }
+        shots
     })
 }
 

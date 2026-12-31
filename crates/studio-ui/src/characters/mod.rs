@@ -17,10 +17,10 @@ use crate::drafts::Drafts;
 use crate::legible::{self, aside};
 use crate::naming::Renaming;
 use crate::reach;
-use crate::rows::{action, row, slot};
+use crate::rows::{action, draw_landing, landing, row};
 use crate::selection::Selection;
 use crate::viewport::Viewport;
-use crate::words::sentence;
+use crate::words::{full_name, sentence};
 
 use self::crop::{Cropped, Drawing};
 pub(crate) use self::edit::Edit;
@@ -192,7 +192,7 @@ impl CharactersPanel {
         }
     }
 
-    /// Says which Shots lose `character`, and deletes it if that is all right.
+    /// Says which Shots and Cues lose `character`, and deletes it if that is all right.
     fn ask_to_delete(
         &mut self,
         ui: &mut Ui,
@@ -200,13 +200,13 @@ impl CharactersPanel {
         character: &Character,
         out: &mut Outcome,
     ) {
-        let shots: Vec<_> = uses::of(project, character.id)
-            .map(|(shot, _)| format!("“{}”", shot.name))
+        let users: Vec<_> = uses::of(project, character.id)
+            .filter_map(|(owned, _)| full_name(project, owned.owner))
             .collect();
         ui.label(format!(
             "Delete {}? Used in {}, which then won't run until it is taken out there.",
             character.name,
-            shots.join(", ")
+            users.join(", ")
         ));
         ui.horizontal(|ui| {
             let title = format!("“{}”", character.name);
@@ -461,15 +461,13 @@ fn dropped(ui: &Ui, character: CharacterId, rows: &[Rect], area: Rect) -> Option
     let Dragged((of, from)) = *egui::DragAndDrop::payload::<Dragged>(ctx)?;
     let (at, released) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.any_released()));
     let at = at.filter(|at| of == character && area.contains(*at))?;
-    let others = rows.iter().enumerate().filter(|(index, _)| *index != from);
-    let others: Vec<_> = others.map(|(_, rect)| rect).collect();
-    let (to, line) = slot(&others, at.y, area);
+    let rows: Vec<_> = rows.iter().copied().enumerate().collect();
+    let (to, line) = landing(&rows, &from, at.y, area);
     if released {
         egui::DragAndDrop::clear_payload(ctx);
         return Some((from, to));
     }
-    let color = ui.visuals().selection.stroke.color;
-    ui.painter().rect_filled(line, 1.0, color);
+    draw_landing(ui, line);
     None
 }
 

@@ -156,12 +156,12 @@ pub(super) struct Surroundings<'a> {
 }
 
 impl NodeGraphView {
-    /// Draws the Node Graph of `owner`, which has `owned`, in its
-    /// `surroundings`, and adds what the user asks for to `out`.
+    /// Draws the Node Graph of `owned` in its `surroundings`, and adds what the
+    /// user asks for to `out`.
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
-        (owner, owned): (Owner, Owned<'_>),
+        owned: Owned<'_>,
         surroundings: Surroundings<'_>,
         out: &mut Outcome,
     ) {
@@ -173,7 +173,7 @@ impl NodeGraphView {
             run,
             settled,
         } = surroundings;
-        let graph = owned.graph;
+        let (owner, graph) = (owned.owner, owned.graph);
         // A label that can be selected takes the press that would drag the
         // Node it is the title of.
         ui.style_mut().interaction.selectable_labels = false;
@@ -213,7 +213,6 @@ impl NodeGraphView {
         let mut nodes = Rect::NOTHING;
         let mut viewer = Viewer {
             owned,
-            graph,
             types,
             compiled,
             run,
@@ -433,9 +432,7 @@ fn showing(nodes: Rect, canvas: Rect, view: TSTransform) -> TSTransform {
 
 /// What the widget asks of the adapter while it draws.
 struct Viewer<'a> {
-    /// The Shot or Cue the graph is of.
     owned: Owned<'a>,
-    graph: &'a NodeGraph,
     types: &'a [NodeTypeDescriptor],
     /// What compile says of the graph, drawn on the Nodes it is about.
     compiled: Option<&'a Compiled>,
@@ -462,7 +459,8 @@ struct Viewer<'a> {
 
 impl Viewer<'_> {
     fn core_editor(&self, node: NodeId) -> NodeEditor {
-        self.graph
+        self.owned
+            .graph
             .node(node)
             .map(|node| node.editor.clone())
             .unwrap_or_default()

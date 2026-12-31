@@ -25,7 +25,7 @@ use crate::legible;
 use crate::outside::{BRIEF, FULL};
 use crate::rows::action;
 use crate::selection::Selection;
-use crate::words::full_name;
+use crate::words::kind;
 use ledger::{Ledger, Line, Listing};
 use rows::Rows;
 
@@ -241,7 +241,7 @@ impl JobsPanel {
         let asked = self.is_asked(line);
         let state = words::state(job, asked);
         let name = words::name(line);
-        let owner = words::owner(job, project);
+        let of = words::owner(job, project);
         let cost = words::cost(job);
         let (time, changes) = words::ago(line.created_at, now);
 
@@ -249,7 +249,7 @@ impl JobsPanel {
         let row = ui.interact(rect, row_id(line.id), Sense::click());
         row.widget_info(|| {
             let ran_on = &job.ran_on;
-            let label = format!("{name}: {state}, {owner}, {ran_on}, {time}, {cost}");
+            let label = format!("{name}: {state}, {of}, {ran_on}, {time}, {cost}");
             WidgetInfo::selected(Role::ListItem, true, selected, label)
         });
         let visuals = ui.visuals();
@@ -291,16 +291,11 @@ impl JobsPanel {
         );
         Sides::new().shrink_left().truncate().show(
             ui,
-            |ui| ui.label(&owner),
+            |ui| ui.label(&of),
             |ui| {
-                if let Some(to) = go_to {
-                    let go = match to.shot() {
-                        Some(_) => "Go to Shot",
-                        None => "Go to Cue",
-                    };
-                    let of = to.owner().and_then(|owner| full_name(project, owner));
-                    let label = format!("Go to {} of Job {}", of.unwrap_or_default(), job.id.0);
-                    if action(ui, go, &label).clicked() {
+                if let Some((to, owner)) = go_to.zip(job.owner) {
+                    let label = format!("Go to {of} of Job {}", job.id.0);
+                    if action(ui, &format!("Go to {}", kind(owner)), &label).clicked() {
                         out.select = Some(to);
                     }
                 }

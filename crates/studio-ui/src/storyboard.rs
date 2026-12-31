@@ -8,7 +8,7 @@ use studio_core::{Project, ProjectId, Scene, SceneId, Shot, ShotId};
 
 use crate::naming::Renaming;
 use crate::reach;
-use crate::rows::{Dragging, Row, action, row, slot};
+use crate::rows::{Dragging, Row, action, draw_landing, landing, row};
 use crate::selection::Selection;
 use crate::words::how_many_takes;
 
@@ -399,8 +399,7 @@ impl StoryboardPanel {
                 out.edits.extend(drop.edit(project));
             }
         } else if let Some(drop) = drop {
-            ui.painter()
-                .rect_filled(drop.line(), 1.0, ui.visuals().selection.stroke.color);
+            draw_landing(ui, drop.line());
         }
     }
 }
@@ -433,24 +432,13 @@ pub(crate) fn drop_target(ui: &Ui, area: Rect) -> Option<ShotId> {
 fn aim(dragged: Dragged, at: Pos2, layout: &Geometry) -> Option<Landing> {
     match dragged {
         Dragged::Scene(scene) => {
-            let others: Vec<&Rect> = layout
-                .scenes
-                .iter()
-                .filter(|(id, _)| *id != scene)
-                .map(|(_, rect)| rect)
-                .collect();
-            let (index, line) = slot(&others, at.y, layout_span(layout)?);
+            let area = layout_span(layout)?;
+            let (index, line) = landing(&layout.scenes, &scene, at.y, area);
             Some(Landing::Scene { scene, index, line })
         }
         Dragged::Shot(shot) => {
             let list = layout.lists.iter().find(|list| list.area.contains(at))?;
-            let others: Vec<&Rect> = list
-                .rows
-                .iter()
-                .filter(|(id, _)| *id != shot)
-                .map(|(_, rect)| rect)
-                .collect();
-            let (index, line) = slot(&others, at.y, list.area);
+            let (index, line) = landing(&list.rows, &shot, at.y, list.area);
             Some(Landing::Shot {
                 shot,
                 scene: list.scene,

@@ -4,16 +4,15 @@ use std::time::Duration;
 
 use egui::{Color32, Visuals};
 use studio_core::{
-    AnalysisSubject, CharacterId, Estimate, Fallback, JobFailure, JobRecord, JobState, Owner,
-    Project, Spend, Timestamp, Usd,
+    AnalysisSubject, CharacterId, Estimate, Fallback, JobFailure, JobRecord, JobState, Project,
+    Spend, Timestamp, Usd,
 };
 
 use super::ledger::Line;
 use crate::compiled::{dollars, estimated};
 use crate::legible;
 use crate::outside::excerpt;
-use crate::words::media_name;
-use crate::words::short_name;
+use crate::words::{full_name, kind, media_name};
 
 const MINUTE: u64 = 60_000;
 const HOUR: u64 = 60 * MINUTE;
@@ -117,18 +116,12 @@ pub(super) fn owner(job: &JobRecord, project: &Project) -> String {
             None => "Not for a Shot or a Cue".to_owned(),
         };
     };
-    short_name(project, owner).unwrap_or_else(|| {
-        let deleted = match owner {
-            Owner::Shot(_) => "A Shot that was deleted",
-            Owner::Cue(_) => "A Cue that was deleted",
-        };
-        deleted.to_owned()
-    })
+    full_name(project, owner).unwrap_or_else(|| format!("A {} that was deleted", kind(owner)))
 }
 
 /// What to know about where a Job stands, if anything.
 pub(super) fn about(job: &JobRecord, asked: bool) -> Option<String> {
-    let kind = job.error.as_ref().map(kind);
+    let kind = job.error.as_ref().map(cause);
     let text = match job.state {
         state if state.is_going() && (asked || job.cancel_requested_at.is_some()) => {
             let waits = kind.map_or_else(String::new, |kind| {
@@ -170,7 +163,7 @@ pub(super) fn about(job: &JobRecord, asked: bool) -> Option<String> {
 }
 
 /// What went wrong, in the engine's words.
-fn kind(failure: &JobFailure) -> String {
+fn cause(failure: &JobFailure) -> String {
     failure.kind.map_or_else(
         || "for a reason of its own".to_owned(),
         |kind| kind.to_string(),

@@ -15,8 +15,9 @@ use crate::device::{DeviceError, SoundDevice};
 const RETRY: Duration = Duration::from_secs(1);
 /// An output that lasts no longer than this would only fail again.
 const LASTING: Duration = Duration::from_millis(200);
-/// How long the picture waits for an output that is being opened.
-const PATIENCE: Duration = Duration::from_secs(1);
+/// How long the picture waits for an output that is being opened. A computer that
+/// is busy with a Run may need more than a second.
+const PATIENCE: Duration = Duration::from_secs(3);
 
 pub(super) struct Audible {
     /// `None` if nothing is ever heard.

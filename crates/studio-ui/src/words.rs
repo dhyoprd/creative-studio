@@ -4,19 +4,14 @@ use studio_core::{Owner, PlaybackSource, Project, Take, TakeId};
 
 /// What the user knows by which name, of all that plays.
 pub(crate) fn media_name(project: &Project, source: PlaybackSource) -> String {
-    let of = |take: Option<TakeId>, name: &str| match take {
-        Some(take) => format!("Take {take} of “{name}”"),
-        None => format!("“{name}”"),
+    let of = |owner, take: Option<TakeId>| match (project.owned(owner), take) {
+        (Ok(owned), Some(take)) => format!("Take {take} of “{}”", owned.name),
+        (Ok(owned), None) => format!("“{}”", owned.name),
+        (Err(_), _) => format!("a Take of a {} that was deleted", kind(owner)),
     };
     match source {
-        PlaybackSource::Shot { shot, take } => match project.storyboard.shot(shot) {
-            Some(shot) => of(take, &shot.name),
-            None => "a Take of a Shot that was deleted".to_owned(),
-        },
-        PlaybackSource::Cue { cue, take } => match project.cue(cue) {
-            Some(cue) => of(take, &cue.name),
-            None => "a Take of a Cue that was deleted".to_owned(),
-        },
+        PlaybackSource::Shot { shot, take } => of(shot.into(), take),
+        PlaybackSource::Cue { cue, take } => of(cue.into(), take),
         PlaybackSource::Asset { asset } => match project.asset(asset) {
             Ok(asset) => format!("“{}”", asset.name),
             Err(_) => format!("Asset {asset}"),
@@ -25,21 +20,18 @@ pub(crate) fn media_name(project: &Project, source: PlaybackSource) -> String {
     }
 }
 
+/// What `owner` is.
+pub(crate) fn kind(owner: Owner) -> &'static str {
+    match owner {
+        Owner::Shot(_) => "Shot",
+        Owner::Cue(_) => "Cue",
+    }
+}
+
 /// A Shot or a Cue by its kind and its name, or `None` if it was deleted.
 pub(crate) fn full_name(project: &Project, owner: Owner) -> Option<String> {
     let name = project.owned(owner).ok()?.name;
-    Some(match owner {
-        Owner::Shot(_) => format!("Shot “{name}”"),
-        Owner::Cue(_) => format!("Cue “{name}”"),
-    })
-}
-
-/// The same where only what is no Shot needs to say what it is.
-pub(crate) fn short_name(project: &Project, owner: Owner) -> Option<String> {
-    match owner {
-        Owner::Shot(shot) => Some(format!("“{}”", project.storyboard.shot(shot)?.name)),
-        Owner::Cue(_) => full_name(project, owner),
-    }
+    Some(format!("{} “{name}”", kind(owner)))
 }
 
 /// How many `takes` there are, and whether one is selected.

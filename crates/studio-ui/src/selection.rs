@@ -1,7 +1,9 @@
 //! The one selection the whole workspace shares. It is UI state, not project
 //! data: it never goes through the API and undo never reverts it.
 
-use studio_core::{Clip, ClipId, CueId, NodeId, Owner, Project, SceneId, ShotId, Track, TrackId};
+use studio_core::{
+    Clip, ClipId, CueId, NodeId, Owned, Owner, Project, SceneId, ShotId, Track, TrackId,
+};
 
 /// What is selected. Later panels select other things; each is one more
 /// variant, and every panel reads this same value.
@@ -48,6 +50,11 @@ impl Selection {
     /// The same, if it is a Shot.
     pub fn shot(self) -> Option<ShotId> {
         self.owner()?.shot()
+    }
+
+    /// What [`Selection::owner`] has, as `project` holds it.
+    pub(crate) fn owned_in(self, project: &Project) -> Option<Owned<'_>> {
+        project.owned(self.owner()?).ok()
     }
 
     /// The selected Clip as `project` holds it, if one is.

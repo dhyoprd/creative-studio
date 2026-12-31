@@ -158,12 +158,11 @@ impl NodeGraphPanel {
             settled,
         } = shown;
         let mut out = Outcome::default();
-        let selected = selection.owner();
-        let selected = selected.and_then(|owner| Some((owner, project.owned(owner).ok()?)));
-        let Some((owner, owned)) = selected else {
+        let Some(owned) = selection.owned_in(project) else {
             ui.centered_and_justified(|ui| ui.heading(Panel::NodeGraph.empty_heading()));
             return out;
         };
+        let owner = owned.owner;
         let compiled = compiled.and_then(|compiled| compiled.of(owner));
         let run = runs.of(owner);
         // It wraps: the costs come last, and are not to be cut off.
@@ -193,7 +192,7 @@ impl NodeGraphPanel {
             settled,
         };
         let canvas = ui.available_rect_before_wrap();
-        self.view.show(ui, (owner, owned), surroundings, &mut out);
+        self.view.show(ui, owned, surroundings, &mut out);
         if let Some(asset) = assets::drop_target(ui, canvas) {
             match assets::source_type(types) {
                 Some((node_type, param)) => out.edits.push(Edit::AddAssetSource {

@@ -26,6 +26,7 @@ use crate::legible::aside;
 use crate::node_graph::type_title;
 use crate::rows::action;
 use crate::selection::Selection;
+use crate::words::kind;
 use crate::{Panel, set_viewport, timeline};
 
 mod camera;
@@ -134,26 +135,18 @@ pub(crate) struct Outcome {
     pub(crate) refused: Option<String>,
 }
 
-/// The Takes of `owner`, which has `owned`, newest first, with the selected
-/// one marked and a button to select each of the others, and how well each of
-/// a Shot's kept its Characters.
-fn takes(
-    ui: &mut Ui,
-    project: &Project,
-    (owner, owned): (Owner, Owned<'_>),
-    scores: &mut Scores,
-    out: &mut Outcome,
-) {
+/// The Takes of a Shot or Cue, newest first, with the selected one marked and a
+/// button to select each of the others, and how well each of a Shot's kept its
+/// Characters.
+fn takes(ui: &mut Ui, project: &Project, owned: Owned<'_>, scores: &mut Scores, out: &mut Outcome) {
     ui.label(RichText::new("Takes").strong());
     if owned.takes.is_empty() {
-        ui.weak(match owner {
-            Owner::Shot(_) => "No Takes yet: Run the Shot to make one",
-            Owner::Cue(_) => "No Takes yet: Run the Cue to make one",
-        });
+        let kind = kind(owned.owner);
+        ui.weak(format!("No Takes yet: Run the {kind} to make one"));
     }
     for take in owned.takes.iter().rev() {
         // Nobody is seen in a Cue's.
-        let source = owner.shot().map(|shot| DriftSource::Take {
+        let source = owned.owner.shot().map(|shot| DriftSource::Take {
             shot,
             take: take.id,
         });
@@ -217,17 +210,15 @@ impl InspectorPanel {
     ) -> Outcome {
         let mut out = Outcome::default();
         let clip = selection.clip_in(project);
-        let selected = selection.owner();
-        let selected = selected.and_then(|owner| Some((owner, project.owned(owner).ok()?)));
-        match selected {
-            Some((owner, owned)) => {
+        match selection.owned_in(project) {
+            Some(owned) => {
                 let node = selection.node().and_then(|node| owned.graph.node(node));
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if let Some(node) = node {
                         self.node(ui, project, owned, node, shown, &mut out);
                         ui.separator();
                     }
-                    takes(ui, project, (owner, owned), scores, &mut out);
+                    takes(ui, project, owned, scores, &mut out);
                 });
             }
             None => match clip {

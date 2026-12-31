@@ -4,6 +4,8 @@
 
 mod common;
 
+use std::time::Duration;
+
 use common::TestRoot;
 use common::graph_ui::{header, input_pin, output_pin};
 use common::shot::Shot;
@@ -17,7 +19,15 @@ use studio_ui::Selection;
 /// Opens a project in the workspace after `setup` has built it through the
 /// engine, with the Cues panel in front of the Storyboard.
 fn open_cues<'a>(setup: impl FnOnce(&TestRoot, ProjectId)) -> UiHarness<'a> {
-    let root = TestRoot::with_config(|config| config.providers.test_provider.sounds = true);
+    open_cues_at(Duration::ZERO, setup)
+}
+
+/// The same, where a Job takes `latency`.
+fn open_cues_at<'a>(latency: Duration, setup: impl FnOnce(&TestRoot, ProjectId)) -> UiHarness<'a> {
+    let root = TestRoot::with_config(|config| {
+        config.providers.test_provider.sounds = true;
+        config.providers.test_provider.latency = latency;
+    });
     let mut ui = UiHarness::restored_in(root, None);
     let (project, bundle, _) = ui.root.create("Pilot", "");
     setup(&ui.root, project);
@@ -27,6 +37,13 @@ fn open_cues<'a>(setup: impl FnOnce(&TestRoot, ProjectId)) -> UiHarness<'a> {
     ui.click("Shot");
     ui.click("Cues");
     ui
+}
+
+/// The Cues "Cue 1" to "Cue 30", which is more than fit.
+fn thirty(root: &TestRoot, project: ProjectId) {
+    for index in 1..=30 {
+        root.create_cue(project, &format!("Cue {index}"));
+    }
 }
 
 /// The Cues "Narration", "Music" and "Rain".
@@ -73,6 +90,10 @@ fn an_empty_panel_says_what_a_cue_is_and_makes_one() {
     assert_eq!(names(&ui), ["Cue 1", "Cue 2"]);
     assert!(!ui.has("No Cues yet"));
     assert!(ui.has("Cue “Cue 1”: No Takes, Anchored to no Shot"));
+
+    ui.click("Delete Cue “Cue 1”");
+    ui.click("Add Cue");
+    assert_eq!(names(&ui), ["Cue 2", "Cue 3"], "no two of one name");
 }
 
 #[test]
@@ -113,6 +134,20 @@ fn a_cue_is_dragged_among_the_others_or_moved_by_its_menu() {
 }
 
 #[test]
+fn a_cue_is_dragged_in_a_list_that_is_scrolled() {
+    let mut ui = open_cues(thirty);
+    ui.harness.get_by_label("Cue 30").scroll_to_me();
+    ui.settle();
+    ui.harness.run_steps(8);
+
+    let above = ui.rect("Cue 28").center() - egui::vec2(0.0, 12.0);
+    ui.drag_to("Cue 30", above);
+
+    let names = names(&ui);
+    assert_eq!(names[26..], ["Cue 27", "Cue 30", "Cue 28", "Cue 29"]);
+}
+
+#[test]
 fn a_cue_is_anchored_to_the_shots_that_are_ticked() {
     let mut ui = open_cues(|root, project| {
         three(root, project);
@@ -131,7 +166,7 @@ fn a_cue_is_anchored_to_the_shots_that_are_ticked() {
     };
 
     ui.click("Shots of Cue “Narration”");
-    ui.click("Anchor to “Spare” of “Unplaced”");
+    ui.click("Anchor to unplaced “Spare”");
     ui.click("Anchor to “Dawn” of “Cold open”");
     assert_eq!(anchored(&ui), ["Dawn", "Spare"], "as in the Storyboard");
     ui.click("Anchor to “Dusk” of “Cold open”");
@@ -140,6 +175,29 @@ fn a_cue_is_anchored_to_the_shots_that_are_ticked() {
 
     press(&mut ui, Key::Escape);
     assert!(ui.has("Anchored to “Dusk”, “Spare”"));
+}
+
+/// It starts with the first and ends with the last, so their order is its own.
+#[test]
+fn the_order_a_cue_has_its_shots_in_is_shown_and_kept() {
+    let mut ui = open_cues(|root, project| {
+        let shots = ["Dawn", "Noon", "Dusk"];
+        let shots = shots.map(|name| root.create_shot(project, None, name).unwrap());
+        let cue = root.create_cue(project, "Narration");
+        let shots = vec![shots[2], shots[0]];
+        root.apply(Command::SetAnchoredShots {
+            project,
+            cue,
+            shots,
+        })
+        .unwrap();
+    });
+    assert!(ui.has("Anchored to “Dusk”, “Dawn”"));
+
+    ui.click("Shots of Cue “Narration”");
+    ui.click("Anchor to unplaced “Noon”");
+    press(&mut ui, Key::Escape);
+    assert!(ui.has("Anchored to “Noon”, “Dusk”, “Dawn”"));
 }
 
 #[test]
@@ -165,10 +223,12 @@ fn everything_is_done_by_keyboard_too() {
     tab_to(&mut ui, "Up");
     press(&mut ui, Key::Enter);
     assert_eq!(names(&ui), ["Music", "Cue 1"]);
+    let (focused, _) = ui.focused().unwrap();
+    assert_eq!(focused, "Move Cue “Music”", "for the next step");
 
     tab_to(&mut ui, "Shots of Cue “Music”");
     press(&mut ui, Key::Enter);
-    tab_to(&mut ui, "Anchor to “Dawn” of “Unplaced”");
+    tab_to(&mut ui, "Anchor to unplaced “Dawn”");
     press(&mut ui, Key::Space);
     press(&mut ui, Key::Escape);
     assert_eq!(cues(&ui)[0].anchored_shots.len(), 1);
@@ -239,12 +299,6 @@ fn a_cue_is_made_run_and_heard_from_the_workspace() {
     assert!(ui.has("Waveform of Take 1 of “Cue 1”"));
 
     ui.click("Jobs");
-    assert!(
-        !ui.harness
-            .query_all_by_label("Cue “Cue 1”")
-            .collect::<Vec<_>>()
-            .is_empty()
-    );
     let jobs: Vec<_> = ui
         .harness
         .query_all_by_label_contains("Go to Cue “Cue 1” of Job")
@@ -267,7 +321,7 @@ fn a_cue_is_made_run_and_heard_from_the_workspace() {
 /// The dialog that asks before a Run, and what the Shot beside it says then.
 #[test]
 fn a_run_of_a_cue_is_asked_about_and_told_of_by_its_name() {
-    let mut ui = open_cues(|root, project| {
+    let mut ui = open_cues_at(Duration::from_mins(1), |root, project| {
         root.create_shot(project, None, "Dawn").unwrap();
         let cue = root.create_cue(project, "Narration");
         let text = ParamValue::Text("Rain".to_owned());
@@ -287,6 +341,18 @@ fn a_run_of_a_cue_is_asked_about_and_told_of_by_its_name() {
 
     assert!(ui.has("Run Cue “Narration”?"));
     assert!(cues(&ui)[0].takes.is_empty());
+
+    // As long as it takes to read.
+    ui.harness.run_steps(4);
+    ui.click("Run for $0.01");
+    ui.click("Storyboard");
+    ui.click("Dawn");
+    ui.wait_until("the Run", |ui| ui.has("Cue “Narration” is running"));
+
+    ui.click("Cues");
+    ui.click("Narration");
+    ui.click("Cancel");
+    ui.wait_until("its end", |ui| ui.has("Run cancelled"));
 }
 
 #[test]
@@ -331,11 +397,7 @@ fn what_a_cue_does_not_have_is_absent_or_says_why_in_every_panel() {
 /// Tab is not the only way about: what it passes stays in sight.
 #[test]
 fn the_keyboard_reaches_the_last_of_many_cues() {
-    let mut ui = open_cues(|root, project| {
-        for index in 1..=30 {
-            root.create_cue(project, &format!("Cue {index}"));
-        }
-    });
+    let mut ui = open_cues(thirty);
 
     ui.harness.get_by_label("Move Cue “Cue 30”").focus();
     ui.settle();

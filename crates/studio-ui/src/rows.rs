@@ -61,7 +61,9 @@ pub(crate) fn row<Payload: Any + Send + Sync>(
         ui.painter().rect_stroke(rect, 3.0, stroke, inside);
     }
     let mut inner = ui.new_child(
+        // So that its buttons keep the keyboard when the row moves.
         UiBuilder::new()
+            .scope_id(id.with("contents"))
             .max_rect(rect.shrink2(vec2(6.0, 2.0)))
             .layout(Layout::left_to_right(Align::Center)),
     );
@@ -113,7 +115,7 @@ impl Dragging {
 
 /// The position among `others`, which are stacked top to bottom, whose
 /// centres `y` is below, and a line to draw there inside `area`.
-pub(crate) fn slot(others: &[&Rect], y: f32, area: Rect) -> (usize, Rect) {
+fn slot(others: &[&Rect], y: f32, area: Rect) -> (usize, Rect) {
     let index = others.iter().filter(|rect| rect.center().y < y).count();
     let line_y = match (index.checked_sub(1).map(|i| others[i]), others.get(index)) {
         (Some(before), Some(after)) => (before.bottom() + after.top()) / 2.0,
@@ -126,6 +128,25 @@ pub(crate) fn slot(others: &[&Rect], y: f32, area: Rect) -> (usize, Rect) {
         vec2(area.width(), 2.0),
     );
     (index, line)
+}
+
+/// Where `dragged`, let go at `y`, lands among the other `rows` of its list, and
+/// the line to draw there inside `area`.
+pub(crate) fn landing<Id: PartialEq>(
+    rows: &[(Id, Rect)],
+    dragged: &Id,
+    y: f32,
+    area: Rect,
+) -> (usize, Rect) {
+    let others = rows.iter().filter(|(id, _)| id != dragged);
+    let others: Vec<&Rect> = others.map(|(_, rect)| rect).collect();
+    slot(&others, y, area)
+}
+
+/// Draws the `line` that says where what is dragged lands.
+pub(crate) fn draw_landing(ui: &Ui, line: Rect) {
+    ui.painter()
+        .rect_filled(line, 1.0, ui.visuals().selection.stroke.color);
 }
 
 #[cfg(test)]

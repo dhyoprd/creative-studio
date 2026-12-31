@@ -9,9 +9,9 @@ use crate::legible;
 use crate::listening::Listening;
 use crate::timecode;
 
-/// The room the volume and Mute take beside the other controls. With less they
-/// get a line of their own.
-const LISTENING: f32 = 160.0;
+/// How wide the volume and Mute are. Without as much room beside the other
+/// controls they get a line of their own.
+const LISTENING_WIDTH: f32 = 160.0;
 
 /// What the transport shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,25 +45,15 @@ pub(crate) fn show(ui: &mut Ui, shown: &Shown) -> Option<Ask> {
                 let colour = legible::warning(ui.visuals());
                 ui.label(RichText::new(silence).color(colour));
             }
-            let mut changed = None;
-            let is_beside = ui.horizontal(|ui| {
+            let beside = ui.horizontal(|ui| {
                 ask = controls(ui, shown);
-                let is_beside = ui.available_width() >= LISTENING;
-                if is_beside {
-                    let from_the_right = Layout::right_to_left(Align::Center);
-                    ui.with_layout(from_the_right, |ui| {
-                        changed = listening(ui, shown.listening)
-                    });
-                }
-                is_beside
+                let is_room = ui.available_width() >= LISTENING_WIDTH;
+                is_room.then(|| listening(ui, shown.listening))
             });
-            if !is_beside.inner {
-                let from_the_right = Layout::right_to_left(Align::Center);
-                let line = vec2(ui.available_width(), ui.spacing().interact_size.y);
-                ui.allocate_ui_with_layout(line, from_the_right, |ui| {
-                    changed = listening(ui, shown.listening);
-                });
-            }
+            let changed = match beside.inner {
+                Some(changed) => changed,
+                None => listening(ui, shown.listening),
+            };
             ask = ask.or(changed.map(Ask::Listen));
         });
     ask
@@ -87,9 +77,16 @@ fn controls(ui: &mut Ui, shown: &Shown) -> Option<Ask> {
     }
 }
 
-/// The volume and whether it is muted, if the user changed them. Drawn from
-/// the right.
+/// The volume and whether it is muted, if the user changed them, at the right of
+/// a line.
 fn listening(ui: &mut Ui, now: Listening) -> Option<Listening> {
+    let line = vec2(ui.available_width(), ui.spacing().interact_size.y);
+    let layout = Layout::right_to_left(Align::Center);
+    let drawn = ui.allocate_ui_with_layout(line, layout, |ui| volume(ui, now));
+    drawn.inner
+}
+
+fn volume(ui: &mut Ui, now: Listening) -> Option<Listening> {
     let mut changed = None;
     let mut percent = u8::from(now.volume);
     ui.spacing_mut().slider_width = 80.0;

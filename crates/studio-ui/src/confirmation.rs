@@ -27,8 +27,7 @@ use crate::node_graph::type_title;
 use crate::reach;
 use crate::runs::{NodeState, Phase, Tracked};
 use crate::weights::{allowed, files, hosts, licences, link, terms};
-use crate::words::ended;
-use crate::words::short_name;
+use crate::words::{ended, full_name};
 
 /// For how many seconds what is asked is there before it can be answered. The
 /// second click of a double click comes sooner.
@@ -203,7 +202,7 @@ impl Confirmation {
         if left > 0.0 {
             ctx.request_repaint_after_secs(left as f32);
         }
-        let title = short_name(project, self.owner).unwrap_or_else(|| self.owner.to_string());
+        let title = full_name(project, self.owner).unwrap_or_else(|| self.owner.to_string());
         let graph = project.owned(self.owner).ok().map(|owned| owned.graph);
         let named = |node| node_name(graph, node);
 
