@@ -446,7 +446,8 @@ fn an_analysis_is_one_line_however_many_jobs_it_takes_and_is_cancelled_there() {
     let line = "analysis 1: In progress, The references of “Mara”";
     ui.wait_until("its line", |ui| ui.mentions(line));
     ui.wait_until("its second Job", |ui| jobs(ui).0.len() > 1);
-    assert!(ui.mentions(line));
+    // That one waits for its turn first.
+    ui.wait_until("its line again", |ui| ui.mentions(line));
     assert!(!ui.mentions("Job 1:") && !ui.mentions("Job 2:"));
 
     ui.click("Cancel analysis 1");
