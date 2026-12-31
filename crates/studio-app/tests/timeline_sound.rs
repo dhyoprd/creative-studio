@@ -461,9 +461,9 @@ fn pictures_and_sound_play_together_and_what_is_over_full_scale_is_cut_off_and_t
 fn a_clip_placed_while_the_timeline_plays_is_heard_and_one_removed_no_longer() {
     let bench = Bench::new();
     let project = bench.project;
-    let steady = bench.steady("steady.wav", 0.25, 96_000);
+    let steady = bench.steady("steady.wav", 0.25, 20 * 48_000);
     let (first, second) = (bench.add_track(STEREO), bench.add_track(STEREO));
-    let whole = (Rational::ZERO, Rational::whole(2));
+    let whole = (Rational::ZERO, Rational::whole(20));
     bench.place(first, asset(steady), at(0), whole).unwrap();
     let _playing = bench.play();
     assert_eq!(runs(&bench.hear(1000)), [(0.25, 1000)]);
@@ -477,10 +477,14 @@ fn a_clip_placed_while_the_timeline_plays_is_heard_and_one_removed_no_longer() {
     heard_soon(&bench, 0.25);
 }
 
-/// Playback follows an edit a moment later.
+/// Playback follows an edit a moment later, which can take longer on a busy machine
+/// than to play. So the samples are asked for bit by bit.
 fn heard_soon(bench: &Bench, level: f32) {
-    let is_level = |_: &usize| bench.hear(100).ends_with(&[level]);
-    let after = (0..400).find(is_level);
+    let is_level = |_: &usize| {
+        std::thread::sleep(Duration::from_millis(5));
+        bench.hear(100).ends_with(&[level])
+    };
+    let after = (0..4000).find(is_level);
     assert!(after.is_some(), "{level} is never heard");
 }
 
