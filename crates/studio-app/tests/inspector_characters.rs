@@ -178,6 +178,27 @@ fn a_character_without_images_leads_to_where_it_gets_some() {
 }
 
 #[test]
+fn a_character_leads_to_a_cue_that_uses_it() {
+    let mut film = open();
+    let rex = film.cast[1];
+    let cue = film.ui.root.create_cue(film.project, "Narration");
+    // As another client may have it.
+    let cast = ParamValue::Characters(vec![rex]);
+    let node = (film.ui.root).add_node(film.project, cue, "text_to_image", [("characters", cast)]);
+    film.ui.settle();
+
+    film.ui.click("Characters");
+    film.ui.click("Delete Character “Rex”");
+    assert!(says(&film.ui, "Used in Cue “Narration”"));
+    film.ui.click("Keep “Rex”");
+    film.ui.click("Go to Cue “Narration”, which uses “Rex”");
+
+    let owner = cue.into();
+    let selected = film.ui.harness.state().selection();
+    assert_eq!(selected, Selection::Node { owner, node });
+}
+
+#[test]
 fn a_character_leads_to_the_shots_that_use_it_and_says_so_before_it_goes() {
     let mut film = open();
     let [ana, ..] = film.cast;
@@ -185,12 +206,12 @@ fn a_character_leads_to_the_shots_that_use_it_and_says_so_before_it_goes() {
     film.add("Ana");
     film.ui.click("Pier");
     film.ui.click("Characters");
-    assert!(says(&film.ui, "No Shot uses it yet."));
+    assert!(says(&film.ui, "No Shot or Cue uses it yet."));
 
     film.ui.click("Go to Shot “Lighthouse”, which uses “Ana”");
 
     let used = Selection::Node {
-        shot: film.shots[0],
+        owner: film.shots[0].into(),
         node: film.still,
     };
     assert_eq!(film.ui.harness.state().selection(), used);
@@ -200,7 +221,7 @@ fn a_character_leads_to_the_shots_that_use_it_and_says_so_before_it_goes() {
         characters.into_iter().map(|c| c.name).collect()
     };
     film.ui.click("Delete Character “Ana”");
-    assert!(says(&film.ui, "Used in “Lighthouse”"));
+    assert!(says(&film.ui, "Used in Shot “Lighthouse”"));
     film.ui.click("Keep “Ana”");
     assert_eq!(names(&film), ["Ana", "Rex", "Bo"]);
     film.ui.click("Delete Character “Ana”");

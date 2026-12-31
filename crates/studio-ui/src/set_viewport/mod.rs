@@ -15,7 +15,7 @@ use egui::{
     Align, Color32, EventFilter, Key, Layout, Modifiers, PointerButton, Rect, Response, Sense, Ui,
     Vec2, WidgetInfo, pos2, vec2,
 };
-use studio_core::{CameraKey, CameraPath, Project, Rational, Shot, ShotId};
+use studio_core::{CameraKey, CameraPath, Owner, Project, Rational, Shot, ShotId};
 use studio_render::{Eye, Orbit, SetView, View};
 
 pub(crate) use clip::longest_fed;
@@ -69,7 +69,7 @@ impl SetViewport {
         put.map_or(Rational::ZERO, |(_, time)| time)
     }
 
-    /// Draws the Set of `selected`, or says that no Shot is, and returns what
+    /// Draws the Set of `selected`, or says why there is none, and returns what
     /// the user changed of its camera. `clip` is how long the longest clip is
     /// that the camera feeds, and `settled` is whether the project is
     /// shown with all that was asked for.
@@ -77,13 +77,18 @@ impl SetViewport {
         &mut self,
         ui: &mut Ui,
         project: &Project,
-        selected: Option<ShotId>,
+        selected: Option<Owner>,
         clip: Option<Rational>,
         settled: bool,
         screen: &mut Screen,
     ) -> Option<Edit> {
-        let Some(shot) = selected.and_then(|shot| project.storyboard.shot(shot)) else {
-            ui.centered_and_justified(|ui| ui.heading(Panel::SetViewport.empty_heading()));
+        let shot = selected.and_then(Owner::shot);
+        let Some(shot) = shot.and_then(|shot| project.storyboard.shot(shot)) else {
+            let why = match selected {
+                Some(Owner::Cue(_)) => "A Cue has no Set",
+                _ => Panel::SetViewport.empty_heading(),
+            };
+            ui.centered_and_justified(|ui| ui.heading(why));
             return None;
         };
         let draft = self.draft.take().filter(|(of, _)| *of == shot.id);

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use studio_core::api::{Event, NodeOutcome, RunOutcome};
-use studio_core::{Fallback, JobPhase, NodeId, Owner, RunId, ShotId};
+use studio_core::{Fallback, JobPhase, NodeId, Owner, RunId};
 
 /// How far along one Node of a Run is.
 #[derive(Debug, Clone, PartialEq)]
@@ -229,6 +229,12 @@ impl Runs {
             .map(|latest| latest.run)
     }
 
+    /// Whose Run is under way, if one is.
+    pub(crate) fn active_owner(&self) -> Option<Owner> {
+        let latest = self.latest.as_ref().filter(|latest| latest.is_running());
+        latest.map(|latest| latest.owner)
+    }
+
     /// Whether a cancel of the Run under way has been asked for.
     pub(crate) fn is_cancelling(&self) -> bool {
         matches!(
@@ -251,11 +257,9 @@ impl Runs {
         }
     }
 
-    /// The latest Run, if it is of `shot`.
-    pub(crate) fn of(&self, shot: ShotId) -> Option<&Tracked> {
-        self.latest
-            .as_ref()
-            .filter(|latest| latest.owner == Owner::Shot(shot))
+    /// The latest Run, if it is of `owner`.
+    pub(crate) fn of(&self, owner: Owner) -> Option<&Tracked> {
+        self.latest.as_ref().filter(|latest| latest.owner == owner)
     }
 
     fn of_run(&mut self, run: RunId) -> Option<&mut Tracked> {
@@ -267,17 +271,17 @@ impl Runs {
 mod tests {
     use super::*;
     use studio_core::api::Event;
-    use studio_core::{EndpointId, Estimate, JobId, ProjectId};
+    use studio_core::{EndpointId, Estimate, JobId, ProjectId, ShotId};
 
     const PROJECT: ProjectId = ProjectId(1);
     const RUN: RunId = RunId(7);
-    const SHOT: ShotId = ShotId(3);
+    const SHOT: Owner = Owner::Shot(ShotId(3));
 
-    fn started(run: RunId, shot: ShotId) -> Event {
+    fn started(run: RunId, owner: Owner) -> Event {
         Event::RunStarted {
             project: PROJECT,
             run,
-            owner: shot.into(),
+            owner,
             est_cost_usd: 0.01,
         }
     }
@@ -463,11 +467,11 @@ mod tests {
         runs.apply(&started(RUN, SHOT));
         runs.apply(&finished(1, NodeOutcome::Executed));
 
-        runs.apply(&started(RunId(8), ShotId(4)));
+        runs.apply(&started(RunId(8), ShotId(4).into()));
         runs.apply(&finished(1, NodeOutcome::Skipped));
 
         assert!(runs.of(SHOT).is_none(), "it is not about this Shot");
-        assert_eq!(runs.of(ShotId(4)).unwrap().node(NodeId(1)), None);
+        assert_eq!(runs.of(ShotId(4).into()).unwrap().node(NodeId(1)), None);
     }
 
     #[test]

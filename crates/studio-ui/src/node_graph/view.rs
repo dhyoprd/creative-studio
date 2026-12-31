@@ -20,7 +20,7 @@ use egui_snarl::{InPin, InPinId, NodeId as SnarlId, OutPin, OutPinId, Snarl};
 use studio_core::api::NodeOutcome;
 use studio_core::{
     Asset, CompileWarning, EditorPosition, Node, NodeEditor, NodeGraph, NodeId, NodeTypeDescriptor,
-    NodeTypeId, PortDecl, PortRef, PortType, Shot, ShotId,
+    NodeTypeId, Owned, Owner, PortDecl, PortRef, PortType,
 };
 
 use super::{Edit, Outcome, node_type_buttons, port_color, position_of, type_title, warning};
@@ -103,7 +103,8 @@ struct Commenting {
 /// The widget, and what the adapter remembers about it between frames.
 #[derive(Debug)]
 pub(super) struct NodeGraphView {
-    shot: Option<ShotId>,
+    /// Whose graph it shows.
+    of: Option<Owner>,
     snarl: Snarl<Drawn>,
     /// The widget's id for each of the graph's Nodes.
     ids: BTreeMap<NodeId, SnarlId>,
@@ -114,10 +115,10 @@ pub(super) struct NodeGraphView {
     /// and the canvas has not yet caught up with the project.
     awaiting: bool,
     commenting: Option<Commenting>,
-    /// The Shots whose graph was drawn before. The widget remembers how the
+    /// Those whose graph was drawn before. The widget remembers how the
     /// user left the view of each.
-    opened: BTreeSet<ShotId>,
-    /// Says that the view is still ours to choose, as the Shot was only just
+    opened: BTreeSet<Owner>,
+    /// Says that the view is still ours to choose, as the graph was only just
     /// opened, and where all its Nodes were last drawn.
     fitting: Option<Rect>,
 }
@@ -125,7 +126,7 @@ pub(super) struct NodeGraphView {
 impl Default for NodeGraphView {
     fn default() -> NodeGraphView {
         NodeGraphView {
-            shot: None,
+            of: None,
             snarl: Snarl::new(),
             ids: BTreeMap::new(),
             synced: BTreeMap::new(),
@@ -137,7 +138,7 @@ impl Default for NodeGraphView {
     }
 }
 
-/// What the canvas is drawn from, besides the Shot's graph.
+/// What the canvas is drawn from, besides the graph.
 #[derive(Clone, Copy)]
 pub(super) struct Surroundings<'a> {
     /// The Node the workspace has selected.
@@ -148,19 +149,19 @@ pub(super) struct Surroundings<'a> {
     pub(super) assets: &'a [Asset],
     /// What compile last said of this graph, drawn on the Nodes it is about.
     pub(super) compiled: Option<&'a Compiled>,
-    /// How the latest Run of this Shot went, drawn on the Nodes it ran.
+    /// How its latest Run went, drawn on the Nodes it ran.
     pub(super) run: Option<&'a Tracked>,
     /// Nothing is in flight, so the canvas may take on the project.
     pub(super) settled: bool,
 }
 
 impl NodeGraphView {
-    /// Draws `shot`'s Node Graph in its `surroundings`, and adds what the user
-    /// asks for to `out`.
+    /// Draws the Node Graph of `owned` in its `surroundings`, and adds what the
+    /// user asks for to `out`.
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
-        shot: &Shot,
+        owned: Owned<'_>,
         surroundings: Surroundings<'_>,
         out: &mut Outcome,
     ) {
@@ -172,18 +173,18 @@ impl NodeGraphView {
             run,
             settled,
         } = surroundings;
-        let graph = &shot.graph;
+        let (owner, graph) = (owned.owner, owned.graph);
         // A label that can be selected takes the press that would drag the
         // Node it is the title of.
         ui.style_mut().interaction.selectable_labels = false;
         // A pointer that is down may be in the middle of a drag.
         let gesture = ui.input(|input| input.pointer.any_down());
-        let opening = self.shot != Some(shot.id);
+        let opening = self.of != Some(owner);
         if opening {
             let mut opened = std::mem::take(&mut self.opened);
-            let first = opened.insert(shot.id) && !graph.nodes.is_empty();
+            let first = opened.insert(owner) && !graph.nodes.is_empty();
             *self = NodeGraphView {
-                shot: Some(shot.id),
+                of: Some(owner),
                 opened,
                 fitting: first.then_some(Rect::NOTHING),
                 ..NodeGraphView::default()
@@ -206,12 +207,12 @@ impl NodeGraphView {
             }
         }
 
-        let id = ui.scope_id().with(("node_graph", shot.id));
+        let id = ui.scope_id().with(("node_graph", owner));
         let canvas = ui.available_rect_before_wrap();
         let mut clicked = None;
         let mut nodes = Rect::NOTHING;
         let mut viewer = Viewer {
-            graph,
+            owned,
             types,
             compiled,
             run,
@@ -253,10 +254,7 @@ impl NodeGraphView {
             .filter_map(|id| by_snarl.get(&id).copied())
             .collect();
         if let Some(node) = clicked {
-            out.select = Some(Selection::Node {
-                shot: shot.id,
-                node,
-            });
+            out.select = Some(Selection::Node { owner, node });
         }
         self.delete_key(ui, canvas, selected, &picked, out);
     }
@@ -434,11 +432,11 @@ fn showing(nodes: Rect, canvas: Rect, view: TSTransform) -> TSTransform {
 
 /// What the widget asks of the adapter while it draws.
 struct Viewer<'a> {
-    graph: &'a NodeGraph,
+    owned: Owned<'a>,
     types: &'a [NodeTypeDescriptor],
     /// What compile says of the graph, drawn on the Nodes it is about.
     compiled: Option<&'a Compiled>,
-    /// How the latest Run of this Shot went, drawn on the Nodes it ran.
+    /// How its latest Run went, drawn on the Nodes it ran.
     run: Option<&'a Tracked>,
     /// The Node the workspace has selected.
     selected: Option<NodeId>,
@@ -461,7 +459,8 @@ struct Viewer<'a> {
 
 impl Viewer<'_> {
     fn core_editor(&self, node: NodeId) -> NodeEditor {
-        self.graph
+        self.owned
+            .graph
             .node(node)
             .map(|node| node.editor.clone())
             .unwrap_or_default()
@@ -647,7 +646,7 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
 
     fn show_graph_menu(&mut self, _pos: egui::Pos2, ui: &mut Ui, _snarl: &mut Snarl<Drawn>) {
         ui.label("Add Node");
-        node_type_buttons(ui, self.types, self.out);
+        node_type_buttons(ui, self.types, self.owned, self.out);
     }
 
     fn has_node_menu(&mut self, _node: &Drawn) -> bool {
@@ -857,7 +856,9 @@ mod tests {
     use crate::compiled::tests::one_node;
     use crate::legible::tests::assert_legible_everywhere;
     use crate::runs::UnderWay;
-    use studio_core::{Capability, CompileError, EndpointId, Reach, Rejection, RejectionReason};
+    use studio_core::{
+        Capability, CompileError, EndpointId, Reach, Rejection, RejectionReason, ShotId,
+    };
 
     #[test]
     fn a_node_is_legible_with_all_that_it_can_say_at_once() {

@@ -8,8 +8,9 @@ use studio_core::{Project, ProjectId, Scene, SceneId, Shot, ShotId};
 
 use crate::naming::Renaming;
 use crate::reach;
-use crate::rows::{Row, action, row, slot};
+use crate::rows::{Dragging, Row, action, draw_landing, landing, row};
 use crate::selection::Selection;
+use crate::words::how_many_takes;
 
 /// A change the user made to the Storyboard or the Script.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,9 +159,7 @@ pub(crate) struct StoryboardPanel {
     renaming: Renaming<Named>,
     /// The Script as typed, until the text box lets go of focus.
     script: Option<String>,
-    /// Where the pointer last was while dragging, for a release that
-    /// carries no position.
-    pointer: Option<Pos2>,
+    dragging: Dragging,
 }
 
 impl StoryboardPanel {
@@ -353,7 +352,8 @@ impl StoryboardPanel {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         if !renaming {
                             ui.add(Label::new(&shot.name).truncate());
-                            let takes = RichText::new(takes(shot)).small().weak();
+                            let takes = how_many_takes(&shot.takes, shot.selected_take);
+                            let takes = RichText::new(takes).small().weak();
                             ui.add(Label::new(takes).truncate());
                         } else if let Some(name) =
                             self.renaming
@@ -387,17 +387,11 @@ impl StoryboardPanel {
         out: &mut Outcome,
     ) {
         let ctx = ui.ctx().clone();
-        let Some(dragged) = egui::DragAndDrop::payload::<Dragged>(&ctx) else {
-            self.pointer = None;
+        let Some(drag) = self.dragging.follow::<Dragged>(&ctx) else {
             return;
         };
-        let at = ctx.input(|input| input.pointer.latest_pos());
-        self.pointer = at.or(self.pointer);
-        let released = ctx.input(|input| input.pointer.any_released());
-        let Some(at) = self.pointer else { return };
-        let drop = aim(*dragged, at, layout);
-        if released {
-            self.pointer = None;
+        let drop = aim(*drag.payload, drag.at, layout);
+        if drag.released {
             // Let go anywhere else, it is another panel's to take; egui
             // clears what nobody took.
             if let Some(drop) = drop {
@@ -405,8 +399,7 @@ impl StoryboardPanel {
                 out.edits.extend(drop.edit(project));
             }
         } else if let Some(drop) = drop {
-            ui.painter()
-                .rect_filled(drop.line(), 1.0, ui.visuals().selection.stroke.color);
+            draw_landing(ui, drop.line());
         }
     }
 }
@@ -439,24 +432,13 @@ pub(crate) fn drop_target(ui: &Ui, area: Rect) -> Option<ShotId> {
 fn aim(dragged: Dragged, at: Pos2, layout: &Geometry) -> Option<Landing> {
     match dragged {
         Dragged::Scene(scene) => {
-            let others: Vec<&Rect> = layout
-                .scenes
-                .iter()
-                .filter(|(id, _)| *id != scene)
-                .map(|(_, rect)| rect)
-                .collect();
-            let (index, line) = slot(&others, at.y, layout_span(layout)?);
+            let area = layout_span(layout)?;
+            let (index, line) = landing(&layout.scenes, &scene, at.y, area);
             Some(Landing::Scene { scene, index, line })
         }
         Dragged::Shot(shot) => {
             let list = layout.lists.iter().find(|list| list.area.contains(at))?;
-            let others: Vec<&Rect> = list
-                .rows
-                .iter()
-                .filter(|(id, _)| *id != shot)
-                .map(|(_, rect)| rect)
-                .collect();
-            let (index, line) = slot(&others, at.y, list.area);
+            let (index, line) = landing(&list.rows, &shot, at.y, list.area);
             Some(Landing::Shot {
                 shot,
                 scene: list.scene,
@@ -510,22 +492,6 @@ impl Landing {
 fn select_on_click(row: &Row, what: Selection, out: &mut Outcome) {
     if row.response.clicked() {
         out.select = Some(what);
-    }
-}
-
-/// How many Takes a Shot has and whether one is selected.
-fn takes(shot: &Shot) -> String {
-    match (shot.takes.len(), shot.selected_take) {
-        (0, _) => "No Takes".to_owned(),
-        (n, selected) => {
-            let noun = if n == 1 { "Take" } else { "Takes" };
-            let state = if selected.is_some() {
-                "one selected"
-            } else {
-                "none selected"
-            };
-            format!("{n} {noun}, {state}")
-        }
     }
 }
 

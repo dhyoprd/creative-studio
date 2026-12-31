@@ -45,6 +45,16 @@ pub enum PlaybackSource {
     Timeline,
 }
 
+impl PlaybackSource {
+    /// `owner`'s Take: `take` if given, else its selected Take.
+    pub fn take_of(owner: Owner, take: Option<TakeId>) -> PlaybackSource {
+        match owner {
+            Owner::Shot(shot) => PlaybackSource::Shot { shot, take },
+            Owner::Cue(cue) => PlaybackSource::Cue { cue, take },
+        }
+    }
+}
+
 /// What is seen and what is heard of a source that isn't the Timeline. There is
 /// at least one of the two. This is the one rule for that, which clients use
 /// too.

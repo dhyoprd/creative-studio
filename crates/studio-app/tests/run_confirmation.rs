@@ -358,7 +358,7 @@ fn the_button_names_the_cost_and_only_it_starts_the_run() {
     ask(&mut ui, "Run");
 
     for shown in [
-        "Run “Lighthouse”?",
+        "Run Shot “Lighthouse”?",
         "New cost: $0.01",
         "That is above $0.00, from where this project asks first.",
         "Left of the project's budget: $0.05 of $0.05.",
@@ -883,7 +883,7 @@ fn run_selected_asks_for_that_node_alone_and_runs_it_alone() {
 
     ask(&mut ui, "Run selected");
 
-    assert!(ui.has(&format!("Run {FILM} of “Lighthouse”?")));
+    assert!(ui.has(&format!("Run {FILM} of Shot “Lighthouse”?")));
     ui.click("Run for $0.01");
     succeeds(&mut ui);
     let ran: Vec<_> = jobs(&ui).into_iter().map(|job| job.node).collect();

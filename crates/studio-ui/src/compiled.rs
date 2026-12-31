@@ -1,4 +1,4 @@
-//! What compile says of the selected Shot's Node Graph (ADR-0004): which
+//! What compile says of the selected Node Graph (ADR-0004): which
 //! Endpoint each Node would be routed to and what the Run would cost, or
 //! every reason the graph does not compile. It is the engine's answer to a
 //! read-only query, kept only to be drawn; it is never project data.
@@ -7,10 +7,10 @@ use std::collections::BTreeSet;
 
 use studio_core::{
     CompileError, DagNode, EndpointDescriptor, Estimate, ExecutionDag, NodeGraph, NodeId, Owner,
-    Reuse, ShotId, Usd,
+    Reuse, Usd,
 };
 
-/// The compile query's answer for one Shot.
+/// The compile query's answer for one Shot or Cue.
 #[derive(Debug, Clone)]
 pub(crate) struct Compiled {
     owner: Owner,
@@ -50,9 +50,9 @@ impl Compiled {
         }
     }
 
-    /// This answer, if it is about `shot`.
-    pub(crate) fn of(&self, shot: ShotId) -> Option<&Compiled> {
-        (self.owner == Owner::Shot(shot)).then_some(self)
+    /// This answer, if it is about `owner`.
+    pub(crate) fn of(&self, owner: Owner) -> Option<&Compiled> {
+        (self.owner == owner).then_some(self)
     }
 
     /// The Endpoint Routing chose for `node`, if it asks for a Capability.
@@ -153,8 +153,8 @@ pub(crate) fn estimated(cost: Estimate) -> String {
 pub(crate) mod tests {
     use super::*;
     use studio_core::{
-        BlobHash, CacheKey, Capability, CompileWarning, Node, NodeEditor, NodeTypeId, NodeVersion,
-        Revision,
+        BlobHash, CacheKey, Capability, CompileWarning, CueId, Node, NodeEditor, NodeTypeId,
+        NodeVersion, Revision, ShotId,
     };
 
     /// Shot 1, whose Node 1 goes to `test/one` for $0.10 with `warnings`, and
@@ -264,8 +264,9 @@ pub(crate) mod tests {
     fn an_answer_is_only_about_its_own_shot() {
         let compiled = Compiled::invalid(ShotId(1).into(), vec![]);
 
-        assert!(compiled.of(ShotId(1)).is_some());
-        assert!(compiled.of(ShotId(2)).is_none());
+        assert!(compiled.of(ShotId(1).into()).is_some());
+        assert!(compiled.of(ShotId(2).into()).is_none());
+        assert!(compiled.of(CueId(1).into()).is_none());
     }
 
     #[test]

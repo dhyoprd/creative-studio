@@ -123,6 +123,8 @@ impl fmt::Display for Owner {
 /// What a Shot and a Cue have in common.
 #[derive(Debug, Clone, Copy)]
 pub struct Owned<'a> {
+    pub owner: Owner,
+    pub name: &'a str,
     pub graph: &'a NodeGraph,
     /// Its 3D space. A Cue has none.
     pub set: Option<&'a Set>,
@@ -150,6 +152,8 @@ impl Project {
             Owner::Shot(shot) => {
                 let shot = self.storyboard.shot(shot).ok_or(owner.not_found())?;
                 Ok(Owned {
+                    owner,
+                    name: &shot.name,
                     graph: &shot.graph,
                     set: Some(&shot.set),
                     takes: &shot.takes,
@@ -159,6 +163,8 @@ impl Project {
             Owner::Cue(cue) => {
                 let cue = self.cue(cue).ok_or(owner.not_found())?;
                 Ok(Owned {
+                    owner,
+                    name: &cue.name,
                     graph: &cue.graph,
                     set: None,
                     takes: &cue.takes,

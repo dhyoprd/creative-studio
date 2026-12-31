@@ -124,11 +124,11 @@ fn a_job_in_flight_is_in_the_panel_after_a_restart() {
     assert_eq!(job.state, JobState::Submitted);
     assert_eq!(job.owner, Some(film.shot.into()));
     assert!(ui.has("In progress"));
-    assert!(ui.has("“Lighthouse”"));
+    assert!(ui.has("Shot “Lighthouse”"));
     assert!(ui.has(ENDPOINT));
     assert!(ui.has("$0.01 estimated"));
     assert!(ui.has("Spent $0.01, with no budget set"));
-    let row = format!("Job {}: In progress, “Lighthouse”, {ENDPOINT}", job.id);
+    let row = format!("Job {}: In progress, Shot “Lighthouse”, {ENDPOINT}", job.id);
     assert!(ui.mentions(&row), "a screen reader hears it as one");
 }
 
@@ -266,7 +266,8 @@ fn a_job_leads_to_its_node_or_its_shot_or_says_that_the_shot_is_gone() {
 
     ui.click(&go);
     let selected = ui.harness.state().selection();
-    assert_eq!(selected, Selection::Node { shot, node });
+    let owner = shot.into();
+    assert_eq!(selected, Selection::Node { owner, node });
 
     let remove = Command::RemoveNode {
         project,

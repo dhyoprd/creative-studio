@@ -2,9 +2,11 @@
 //! small buttons on them.
 
 use std::any::Any;
+use std::sync::Arc;
 
 use egui::{
-    Align, Color32, Id, Layout, Pos2, Rect, Response, Role, Sense, Ui, UiBuilder, WidgetInfo, vec2,
+    Align, Color32, Context, DragAndDrop, Id, Layout, Pos2, Rect, Response, Role, Sense, Ui,
+    UiBuilder, WidgetInfo, vec2,
 };
 
 use crate::legible;
@@ -53,8 +55,15 @@ pub(crate) fn row<Payload: Any + Send + Sync>(
         Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, 3.0, fill);
+    if response.has_focus() {
+        let stroke = visuals.widgets.active.fg_stroke;
+        let inside = egui::StrokeKind::Inside;
+        ui.painter().rect_stroke(rect, 3.0, stroke, inside);
+    }
     let mut inner = ui.new_child(
+        // So that its buttons keep the keyboard when the row moves.
         UiBuilder::new()
+            .scope_id(id.with("contents"))
             .max_rect(rect.shrink2(vec2(6.0, 2.0)))
             .layout(Layout::left_to_right(Align::Center)),
     );
@@ -65,9 +74,48 @@ pub(crate) fn row<Payload: Any + Send + Sync>(
     Row { response, rect }
 }
 
+/// Follows what is dragged over a list from one frame to the next.
+#[derive(Debug, Default)]
+pub(crate) struct Dragging {
+    /// Where the pointer last was, for a release that carries no position.
+    pointer: Option<Pos2>,
+}
+
+/// What is being dragged this frame.
+pub(crate) struct Drag<Payload> {
+    pub(crate) payload: Arc<Payload>,
+    pub(crate) at: Pos2,
+    /// It was let go just now.
+    pub(crate) released: bool,
+}
+
+impl Dragging {
+    /// The `Payload` that is being dragged, if one is.
+    pub(crate) fn follow<Payload: Any + Send + Sync>(
+        &mut self,
+        ctx: &Context,
+    ) -> Option<Drag<Payload>> {
+        let Some(payload) = DragAndDrop::payload::<Payload>(ctx) else {
+            self.pointer = None;
+            return None;
+        };
+        let (at, released) = ctx.input(|input| {
+            let pointer = &input.pointer;
+            (pointer.latest_pos(), pointer.any_released())
+        });
+        let at = at.or(self.pointer);
+        self.pointer = at.filter(|_| !released);
+        Some(Drag {
+            payload,
+            at: at?,
+            released,
+        })
+    }
+}
+
 /// The position among `others`, which are stacked top to bottom, whose
 /// centres `y` is below, and a line to draw there inside `area`.
-pub(crate) fn slot(others: &[&Rect], y: f32, area: Rect) -> (usize, Rect) {
+fn slot(others: &[&Rect], y: f32, area: Rect) -> (usize, Rect) {
     let index = others.iter().filter(|rect| rect.center().y < y).count();
     let line_y = match (index.checked_sub(1).map(|i| others[i]), others.get(index)) {
         (Some(before), Some(after)) => (before.bottom() + after.top()) / 2.0,
@@ -80,6 +128,25 @@ pub(crate) fn slot(others: &[&Rect], y: f32, area: Rect) -> (usize, Rect) {
         vec2(area.width(), 2.0),
     );
     (index, line)
+}
+
+/// Where `dragged`, let go at `y`, lands among the other `rows` of its list, and
+/// the line to draw there inside `area`.
+pub(crate) fn landing<Id: PartialEq>(
+    rows: &[(Id, Rect)],
+    dragged: &Id,
+    y: f32,
+    area: Rect,
+) -> (usize, Rect) {
+    let others = rows.iter().filter(|(id, _)| id != dragged);
+    let others: Vec<&Rect> = others.map(|(_, rect)| rect).collect();
+    slot(&others, y, area)
+}
+
+/// Draws the `line` that says where what is dragged lands.
+pub(crate) fn draw_landing(ui: &Ui, line: Rect) {
+    ui.painter()
+        .rect_filled(line, 1.0, ui.visuals().selection.stroke.color);
 }
 
 #[cfg(test)]

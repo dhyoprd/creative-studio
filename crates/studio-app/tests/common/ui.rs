@@ -441,8 +441,9 @@ impl<'a> UiHarness<'a> {
 }
 
 /// The panels of the workspace, by their header.
-pub const PANELS: [&str; 9] = [
+pub const PANELS: [&str; 10] = [
     "Storyboard",
+    "Cues",
     "Node Graph",
     "Preview Viewport",
     "Timeline",

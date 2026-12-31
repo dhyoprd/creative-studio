@@ -18,8 +18,8 @@ use egui::{
 };
 use studio_core::api::{NodeOutcome, Reply, RunOutcome};
 use studio_core::{
-    EndpointId, Error, Estimate, Licence, NodeGraph, NodeId, Project, RunAcceptance, RunNeed,
-    ShotId, Spend, Usd, WhyMissed, size_in_words as size,
+    EndpointId, Error, Estimate, Licence, NodeGraph, NodeId, Owner, Project, RunAcceptance,
+    RunNeed, Spend, Usd, WhyMissed, size_in_words as size,
 };
 
 use crate::legible;
@@ -27,7 +27,7 @@ use crate::node_graph::type_title;
 use crate::reach;
 use crate::runs::{NodeState, Phase, Tracked};
 use crate::weights::{allowed, files, hosts, licences, link, terms};
-use crate::words::ended;
+use crate::words::{ended, full_name};
 
 /// For how many seconds what is asked is there before it can be answered. The
 /// second click of a double click comes sooner.
@@ -36,7 +36,7 @@ const READING: f64 = 0.5;
 /// A Run that waits for its user.
 #[derive(Debug)]
 pub(crate) struct Confirmation {
-    pub(crate) shot: ShotId,
+    pub(crate) owner: Owner,
     pub(crate) targets: Option<Vec<NodeId>>,
     /// What the Run would newly cost.
     cost: Estimate,
@@ -97,16 +97,16 @@ pub(crate) enum Answer {
 }
 
 impl Confirmation {
-    /// What to ask before `targets` of `shot` run, or all of it, which the
+    /// What to ask before `targets` of `owner` run, or all of it, which the
     /// engine refused as it would newly cost `cost` and needs `needs`.
     pub(crate) fn new(
-        shot: ShotId,
+        owner: Owner,
         targets: Option<Vec<NodeId>>,
         cost: Estimate,
         needs: Vec<RunNeed>,
     ) -> Confirmation {
         Confirmation {
-            shot,
+            owner,
             targets,
             cost,
             needs,
@@ -121,14 +121,14 @@ impl Confirmation {
 
     /// What to ask so that `stand_ins` can take over this time.
     pub(crate) fn for_stand_ins(
-        shot: ShotId,
+        owner: Owner,
         targets: Option<Vec<NodeId>>,
         stand_ins: StandIns,
     ) -> Confirmation {
         let needs = stand_ins.needs.clone();
         Confirmation {
             stand_ins: Some(stand_ins.clone()),
-            ..Confirmation::new(shot, targets, stand_ins.cost, needs)
+            ..Confirmation::new(owner, targets, stand_ins.cost, needs)
         }
     }
 
@@ -184,7 +184,7 @@ impl Confirmation {
         (self.before.as_ref()).is_some_and(|before| !before.needs.contains(need))
     }
 
-    /// Draws the dialog over everything else, for the Run of a Shot of
+    /// Draws the dialog over everything else, for the Run of a Shot or Cue of
     /// `project`. `escaped` is whether the user pressed Escape.
     pub(crate) fn show(
         &mut self,
@@ -202,18 +202,18 @@ impl Confirmation {
         if left > 0.0 {
             ctx.request_repaint_after_secs(left as f32);
         }
-        let shot = project.storyboard.shot(self.shot);
-        let title = shot.map_or_else(|| format!("Shot {}", self.shot), |shot| shot.name.clone());
-        let named = |node| node_name(shot.map(|shot| &shot.graph), node);
+        let title = full_name(project, self.owner).unwrap_or_else(|| self.owner.to_string());
+        let graph = project.owned(self.owner).ok().map(|owned| owned.graph);
+        let named = |node| node_name(graph, node);
 
         let modal = Modal::new(Id::unique("run confirmation"));
         let answer = modal.show(ctx, |ui| {
             ui.set_width(520.0);
             ui.heading(match &self.targets {
-                None => format!("Run “{title}”?"),
+                None => format!("Run {title}?"),
                 Some(targets) => {
                     let names: Vec<_> = targets.iter().map(|&node| named(node)).collect();
-                    format!("Run {} of “{title}”?", names.join(" and "))
+                    format!("Run {} of {title}?", names.join(" and "))
                 }
             });
             ui.label("It needs your agreement. Until then nothing runs and nothing is spent.");
@@ -661,7 +661,7 @@ mod tests {
     use studio_core::api::Event as ApiEvent;
     use studio_core::{
         Connection, EditRate, Format, JobRecordId, MissedFallback, ModelId, Node, NodeEditor,
-        NodeTypeId, PortRef, ProjectId, ProviderId, RunId, WeightManifest,
+        NodeTypeId, PortRef, ProjectId, ProviderId, RunId, ShotId, WeightManifest,
     };
 
     use super::*;
@@ -669,7 +669,7 @@ mod tests {
     use crate::runs::Runs;
     use crate::weights::tests::file;
 
-    const SHOT: ShotId = ShotId(1);
+    const SHOT: Owner = Owner::Shot(ShotId(1));
 
     fn usd(written: &str) -> Usd {
         written.parse().unwrap()
@@ -819,7 +819,7 @@ mod tests {
         runs.apply(&ApiEvent::RunStarted {
             project,
             run,
-            owner: SHOT.into(),
+            owner: SHOT,
             est_cost_usd: 0.0,
         });
         for (node, missed) in failed {

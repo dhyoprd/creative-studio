@@ -44,10 +44,16 @@ impl Default for Layout {
     }
 }
 
+/// How the presets Shot and Edit share out their width.
+const SHOT: [f32; 3] = [1.75, 2.45, 1.8];
+const EDIT: [f32; 3] = [1.2, 1.6, 1.2];
+/// How they did before there were Cues, and do now.
+const WIDENED: [([f32; 3], [f32; 3]); 2] = [([1.4, 2.8, 1.8], SHOT), ([1.0, 1.8, 1.2], EDIT)];
+
 impl Layout {
     pub(crate) fn of(preset: Preset) -> Layout {
         use Panel::{
-            Assets, Characters, Inspector, Jobs, NodeGraph, PreviewViewport, SetViewport,
+            Assets, Characters, Cues, Inspector, Jobs, NodeGraph, PreviewViewport, SetViewport,
             Storyboard, Timeline,
         };
 
@@ -55,7 +61,7 @@ impl Layout {
         let t = &mut tiles;
         let root = match preset {
             Preset::Story => {
-                let storyboard = pane(t, Storyboard);
+                let storyboard = tabs(t, &[Storyboard, Cues]);
                 let viewport = pane(t, PreviewViewport);
                 let below = tabs(t, &[NodeGraph, SetViewport, Timeline]);
                 let middle = split(t, LinearDir::Vertical, &[(viewport, 1.0), (below, 1.0)]);
@@ -66,21 +72,21 @@ impl Layout {
                 split(t, LinearDir::Horizontal, &columns)
             }
             Preset::Shot => {
-                let left = tabs(t, &[Storyboard, Assets]);
+                let left = tabs(t, &[Storyboard, Cues, Assets]);
                 let graph = tabs(t, &[NodeGraph, SetViewport]);
                 let below = tabs(t, &[Timeline, Jobs]);
                 let middle = split(t, LinearDir::Vertical, &[(graph, 3.0), (below, 1.0)]);
                 let viewport = pane(t, PreviewViewport);
                 let inspector = tabs(t, &[Inspector, Characters]);
                 let right = split(t, LinearDir::Vertical, &[(viewport, 1.0), (inspector, 1.0)]);
-                let columns = [(left, 1.4), (middle, 2.8), (right, 1.8)];
+                let columns = [(left, SHOT[0]), (middle, SHOT[1]), (right, SHOT[2])];
                 split(t, LinearDir::Horizontal, &columns)
             }
             Preset::Edit => {
-                let left = tabs(t, &[Assets, Storyboard]);
+                let left = tabs(t, &[Assets, Storyboard, Cues]);
                 let viewport = pane(t, PreviewViewport);
                 let inspector = tabs(t, &[Inspector, Characters]);
-                let columns = [(left, 1.0), (viewport, 1.8), (inspector, 1.2)];
+                let columns = [(left, EDIT[0]), (viewport, EDIT[1]), (inspector, EDIT[2])];
                 let above = split(t, LinearDir::Horizontal, &columns);
                 let below = tabs(t, &[Timeline, NodeGraph, SetViewport, Jobs]);
                 split(t, LinearDir::Vertical, &[(above, 3.0), (below, 2.0)])
@@ -96,12 +102,33 @@ impl Layout {
     /// added since put where [`Panel::beside`] says. `None` if it is no
     /// arrangement of the panels: one is in it twice, or it is broken.
     pub(crate) fn completed(mut self) -> Option<Layout> {
+        if self.tree.tiles.find_pane(&Panel::Cues).is_none() {
+            self.widen();
+        }
         for panel in Panel::ALL {
             if self.tree.tiles.find_pane(&panel).is_none() {
                 self.take_in(panel, panel.beside()?)?;
             }
         }
         self.is_whole().then_some(self)
+    }
+
+    /// Gives columns that are as wide as a preset had them before the Cues came
+    /// the widths they have now, so that every title still fits. Others are as
+    /// the user made them.
+    fn widen(&mut self) {
+        for tile in self.tree.tiles.tiles_mut() {
+            let Tile::Container(Container::Linear(columns)) = tile else {
+                continue;
+            };
+            let shares = columns.children.iter().map(|&child| columns.shares[child]);
+            let shares: Vec<f32> = shares.collect();
+            let wider = WIDENED.iter().find(|(before, _)| shares == before);
+            let Some((_, wider)) = wider else { continue };
+            for (&child, &share) in columns.children.iter().zip(wider) {
+                columns.shares.set_share(child, share);
+            }
+        }
     }
 
     /// Brings `panel` to the front of its tabs.
@@ -119,7 +146,8 @@ impl Layout {
         if let Some(Tile::Container(Container::Tabs(tabs))) =
             parent.and_then(|parent| tiles.get_mut(parent))
         {
-            tabs.add_child(added);
+            let place = tabs.children.iter().position(|&child| child == beside)?;
+            tabs.children.insert(place + 1, added);
             return Some(());
         }
         let both = tiles.insert_tab_tile(vec![beside, added]);
@@ -241,6 +269,41 @@ mod tests {
             let tabs = tabbed_with(&Layout::of(preset), panel);
             assert!(tabs.contains(&beside), "{preset:?}: {tabs:?}");
         }
+    }
+
+    #[test]
+    fn a_stored_preset_gets_the_width_that_the_cues_need_and_a_column_of_the_users_stays() {
+        let columns = |layout: &Layout| -> Vec<f32> {
+            let tiles = layout.tree.tiles.tiles();
+            let linear = tiles.filter_map(|tile| match tile {
+                Tile::Container(Container::Linear(linear)) => Some(linear),
+                _ => None,
+            });
+            let mut columns = linear.filter(|linear| linear.children.len() == 3);
+            let columns = columns.next().unwrap();
+            let shares = columns.children.iter().map(|&child| columns.shares[child]);
+            shares.collect()
+        };
+        let stored = |preset, shares: [f32; 3]| {
+            let mut old = without(Layout::of(preset), Panel::Cues);
+            for tile in old.tree.tiles.tiles_mut() {
+                if let Tile::Container(Container::Linear(linear)) = tile
+                    && linear.children.len() == 3
+                {
+                    for (child, share) in linear.children.clone().into_iter().zip(shares) {
+                        linear.shares.set_share(child, share);
+                    }
+                }
+            }
+            old.completed().unwrap()
+        };
+
+        assert_eq!(columns(&stored(Preset::Shot, [1.4, 2.8, 1.8])), SHOT);
+        assert_eq!(columns(&stored(Preset::Edit, [1.0, 1.8, 1.2])), EDIT);
+        let own = [1.3, 2.9, 1.8];
+        assert_eq!(columns(&stored(Preset::Shot, own)), own);
+        let tabs = tabbed_with(&stored(Preset::Shot, own), Panel::Cues);
+        assert_eq!(tabs, [Panel::Storyboard, Panel::Cues, Panel::Assets]);
     }
 
     #[test]

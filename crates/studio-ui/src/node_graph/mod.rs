@@ -1,4 +1,4 @@
-//! The Node Graph panel: the selected Shot's Node Graph, drawn as Nodes with
+//! The Node Graph panel: that of the selected Shot or Cue, drawn as Nodes with
 //! typed, colour-coded ports and wires. It draws a [`NodeGraph`] and hands
 //! back what the user asked for as [`Edit`]s; it sends nothing itself.
 //!
@@ -11,7 +11,7 @@ use egui::{Color32, RichText, Ui};
 use studio_core::api::{Command, RunOutcome};
 use studio_core::{
     AssetId, CompileWarning, EditorPosition, NodeEditor, NodeId, NodeTypeDescriptor, NodeTypeId,
-    ParamValue, PortRef, PortType, Project, ProjectId, ShotId,
+    Owned, Owner, ParamValue, PortRef, PortType, Project, ProjectId,
 };
 
 use crate::Panel;
@@ -20,9 +20,10 @@ use crate::compiled::{Compiled, estimated};
 use crate::legible;
 use crate::runs::{Phase, Runs};
 use crate::selection::Selection;
+use crate::words::full_name;
 use view::{NodeGraphView, Surroundings};
 
-/// A change the user made to a Shot's Node Graph.
+/// A change the user made to a Node Graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Edit {
     AddNode(NodeTypeId),
@@ -46,12 +47,12 @@ pub(crate) enum Edit {
 }
 
 impl Edit {
-    /// The API command that makes this change to `shot` of `project`.
-    pub(crate) fn command(self, project: ProjectId, shot: ShotId) -> Command {
+    /// The API command that makes this change to `owner` of `project`.
+    pub(crate) fn command(self, project: ProjectId, owner: Owner) -> Command {
         match self {
             Edit::AddNode(node_type) => Command::AddNode {
                 project,
-                owner: shot.into(),
+                owner,
                 node_type,
                 params: Default::default(),
             },
@@ -61,30 +62,30 @@ impl Edit {
                 asset,
             } => Command::AddNode {
                 project,
-                owner: shot.into(),
+                owner,
                 node_type,
                 params: [(param, ParamValue::Asset(asset))].into(),
             },
             Edit::RemoveNode(node) => Command::RemoveNode {
                 project,
-                owner: shot.into(),
+                owner,
                 node,
             },
             Edit::Connect { from, to } => Command::Connect {
                 project,
-                owner: shot.into(),
+                owner,
                 from,
                 to,
             },
             Edit::Disconnect { from, to } => Command::Disconnect {
                 project,
-                owner: shot.into(),
+                owner,
                 from,
                 to,
             },
             Edit::SetEditor(nodes) => Command::SetNodeEditor {
                 project,
-                owner: shot.into(),
+                owner,
                 nodes: nodes
                     .into_iter()
                     .map(|(node, editor)| studio_core::api::NodeEditorUpdate { node, editor })
@@ -94,7 +95,7 @@ impl Edit {
     }
 }
 
-/// What the user asked of a Run of the Shot.
+/// What the user asked of a Run of the Shot or Cue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RunAction {
     /// Run the whole graph.
@@ -105,12 +106,12 @@ pub(crate) enum RunAction {
     Cancel,
 }
 
-/// What the panel is drawn from, besides the selected Shot itself.
+/// What the panel is drawn from, besides the selected Shot or Cue itself.
 #[derive(Clone, Copy)]
 pub(crate) struct Shown<'a> {
     /// The registered Node types, which the add-Node menu lists.
     pub(crate) types: &'a [NodeTypeDescriptor],
-    /// What compile last said of a Shot's graph, drawn over the Nodes it is
+    /// What compile last said of a graph, drawn over the Nodes it is
     /// about.
     pub(crate) compiled: Option<&'a Compiled>,
     /// How the latest Run went, drawn on the Nodes it ran.
@@ -126,7 +127,7 @@ pub(crate) struct Shown<'a> {
 /// What one frame of the panel asks for.
 #[derive(Debug, Default)]
 pub(crate) struct Outcome {
-    /// Changes to the Shot's Node Graph, in the order the user made them.
+    /// Changes to the Node Graph, in the order the user made them.
     pub(crate) edits: Vec<Edit>,
     pub(crate) select: Option<Selection>,
     pub(crate) run: Option<RunAction>,
@@ -141,8 +142,7 @@ pub(crate) struct NodeGraphPanel {
 }
 
 impl NodeGraphPanel {
-    /// Draws the panel for the selected Shot of `project`, in which
-    /// `selection` is selected.
+    /// Draws the panel for the Shot or Cue of `project` that `selection` is in.
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
@@ -158,27 +158,28 @@ impl NodeGraphPanel {
             settled,
         } = shown;
         let mut out = Outcome::default();
-        let Some(shot) = selection
-            .shot()
-            .and_then(|shot| project.storyboard.shot(shot))
-        else {
+        let Some(owned) = selection.owned_in(project) else {
             ui.centered_and_justified(|ui| ui.heading(Panel::NodeGraph.empty_heading()));
             return out;
         };
-        let compiled = compiled.and_then(|compiled| compiled.of(shot.id));
-        let run = runs.of(shot.id);
+        let owner = owned.owner;
+        let compiled = compiled.and_then(|compiled| compiled.of(owner));
+        let run = runs.of(owner);
         // It wraps: the costs come last, and are not to be cut off.
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("Shot “{}”", shot.name)).strong());
-            add_node_menu(ui, types, &mut out);
+            let name = full_name(project, owner).unwrap_or_default();
+            ui.label(RichText::new(name).strong());
+            ui.menu_button("Add Node", |ui| {
+                node_type_buttons(ui, types, owned, &mut out);
+            });
             let idle = runs.is_idle() && !confirming;
-            run_controls(ui, runs, idle, shot.id, selection.node(), &mut out);
+            run_controls(ui, project, runs, idle, (owner, selection.node()), &mut out);
             if let Some(compiled) = compiled {
                 run_cost(ui, compiled);
             }
         });
         if let Some(compiled) = compiled {
-            for error in compiled.errors_of_graph(&shot.graph) {
+            for error in compiled.errors_of_graph(owned.graph) {
                 ui.colored_label(legible::error(ui.visuals()), error.to_string());
             }
         }
@@ -191,7 +192,7 @@ impl NodeGraphPanel {
             settled,
         };
         let canvas = ui.available_rect_before_wrap();
-        self.view.show(ui, shot, surroundings, &mut out);
+        self.view.show(ui, owned, surroundings, &mut out);
         if let Some(asset) = assets::drop_target(ui, canvas) {
             match assets::source_type(types) {
                 Some((node_type, param)) => out.edits.push(Edit::AddAssetSource {
@@ -215,15 +216,14 @@ pub(crate) fn warning(ui: &mut Ui, warning: &CompileWarning) -> egui::Response {
     )
 }
 
-/// The buttons that Run the Shot, Run only the selected Node and cancel, and
-/// how the latest Run of this Shot is going. Another may be asked for if they
-/// are `idle`.
+/// The buttons that Run `owner`, Run only its `selected` Node and cancel, and
+/// how its latest Run is going. Another may be asked for if they are `idle`.
 fn run_controls(
     ui: &mut Ui,
+    project: &Project,
     runs: &Runs,
     idle: bool,
-    shot: ShotId,
-    selected: Option<NodeId>,
+    (owner, selected): (Owner, Option<NodeId>),
     out: &mut Outcome,
 ) {
     if ui.add_enabled(idle, egui::Button::new("Run")).clicked() {
@@ -245,7 +245,7 @@ fn run_controls(
     {
         out.run = Some(RunAction::Cancel);
     }
-    if let Some(run) = runs.of(shot) {
+    if let Some(run) = runs.of(owner) {
         let (text, colour) = match run.phase() {
             Phase::Running { cancelling: false } => ("Running", None),
             Phase::Running { cancelling: true } => ("Cancelling", None),
@@ -260,9 +260,10 @@ fn run_controls(
             Some(colour) => text.color(colour),
             None => text,
         });
-    } else if runs.active().is_some() {
-        // The buttons are off, and this Shot has no Run to say why.
-        ui.weak("Another Shot is running");
+    } else if let Some(other) = runs.active_owner() {
+        // The buttons are off, and no Run of this one says why.
+        let name = full_name(project, other).unwrap_or_else(|| other.to_string());
+        ui.weak(format!("{name} is running"));
     }
 }
 
@@ -288,19 +289,19 @@ fn run_cost(ui: &mut Ui, compiled: &Compiled) {
     }
 }
 
-/// The menu of every Node type the engine registered.
-fn add_node_menu(ui: &mut Ui, types: &[NodeTypeDescriptor], out: &mut Outcome) {
-    ui.menu_button("Add Node", |ui| {
-        node_type_buttons(ui, types, out);
-    });
-}
-
-/// One button per Node type, each adding a Node of that type.
-fn node_type_buttons(ui: &mut Ui, types: &[NodeTypeDescriptor], out: &mut Outcome) {
+/// One button per Node type that the graph of `owned` may have, each adding a
+/// Node of that type.
+fn node_type_buttons(
+    ui: &mut Ui,
+    types: &[NodeTypeDescriptor],
+    owned: Owned<'_>,
+    out: &mut Outcome,
+) {
     if types.is_empty() {
         ui.weak("No Node types are registered");
     }
-    for node_type in types {
+    let fits = |node_type: &&NodeTypeDescriptor| owned.set.is_some() || !node_type.reads_set;
+    for node_type in types.iter().filter(fits) {
         if ui.button(type_title(&node_type.id)).clicked() {
             out.edits.push(Edit::AddNode(node_type.id.clone()));
             ui.close();

@@ -11,34 +11,30 @@ use std::sync::Arc;
 use eframe::egui_wgpu::{RenderState, wgpu};
 use egui::{Color32, Rect, Sense, TextureId, Ui, Vec2, pos2, vec2};
 use studio_core::api::Event;
-use studio_core::{Format, FrameStreamId, Owner, Rational, RunId, ShotId};
+use studio_core::{Format, FrameStreamId, Owner, Rational, RunId};
 use studio_render::{Ring, TextureRegistry};
 
 use crate::Panel;
 
-/// What the open project's Runs have previewed: for each Shot, the stream of
+/// What the open project's Runs have previewed: for each Shot or Cue, the stream of
 /// the latest Preview of its latest Run to preview one.
 #[derive(Debug, Default)]
 pub(crate) struct Previews {
-    /// The Shot of each Run in progress.
-    runs: BTreeMap<RunId, ShotId>,
-    latest: BTreeMap<ShotId, (RunId, FrameStreamId)>,
+    /// Whose each Run in progress is.
+    runs: BTreeMap<RunId, Owner>,
+    latest: BTreeMap<Owner, (RunId, FrameStreamId)>,
 }
 
 impl Previews {
     /// Takes in what an event says, if it is about Previews.
     pub(crate) fn event(&mut self, event: &Event) {
         match event {
-            Event::RunStarted {
-                run,
-                owner: Owner::Shot(shot),
-                ..
-            } => {
-                self.runs.insert(*run, *shot);
+            Event::RunStarted { run, owner, .. } => {
+                self.runs.insert(*run, *owner);
             }
             Event::Preview { run, stream, .. } => {
-                if let Some(&shot) = self.runs.get(run) {
-                    self.latest.insert(shot, (*run, *stream));
+                if let Some(&owner) = self.runs.get(run) {
+                    self.latest.insert(owner, (*run, *stream));
                 }
             }
             Event::RunFinished { run, .. } => {
@@ -48,18 +44,18 @@ impl Previews {
         }
     }
 
-    /// The stream of `shot`'s latest Preview.
-    pub(crate) fn of(&self, shot: ShotId) -> Option<FrameStreamId> {
-        self.latest.get(&shot).map(|&(_, stream)| stream)
+    /// The stream of `owner`'s latest Preview.
+    pub(crate) fn of(&self, owner: Owner) -> Option<FrameStreamId> {
+        self.latest.get(&owner).map(|&(_, stream)| stream)
     }
 
-    /// The stream of `shot`'s latest Preview while its Run is in progress.
-    pub(crate) fn live(&self, shot: ShotId) -> Option<FrameStreamId> {
-        let (run, stream) = self.latest.get(&shot)?;
+    /// The stream of `owner`'s latest Preview while its Run is in progress.
+    pub(crate) fn live(&self, owner: Owner) -> Option<FrameStreamId> {
+        let (run, stream) = self.latest.get(&owner)?;
         self.runs.contains_key(run).then_some(*stream)
     }
 
-    /// Every stream a Shot still shows.
+    /// Every stream a Shot or Cue still shows.
     pub(crate) fn streams(&self) -> impl Iterator<Item = FrameStreamId> {
         self.latest.values().map(|&(_, stream)| stream)
     }
@@ -188,6 +184,7 @@ pub(crate) fn letterboxed(room: Rect, format: Format) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use studio_core::ShotId;
 
     #[test]
     fn a_picture_is_fitted_whole_and_centred_in_the_room() {
@@ -207,7 +204,7 @@ mod tests {
     #[test]
     fn the_latest_preview_of_a_shots_run_is_what_its_shot_shows() {
         use studio_core::ProjectId;
-        let (project, shot) = (ProjectId(1), ShotId(2));
+        let (project, shot) = (ProjectId(1), Owner::Shot(ShotId(2)));
         let mut previews = Previews::default();
         let preview = |run, stream| Event::Preview {
             project,
@@ -224,7 +221,7 @@ mod tests {
         previews.event(&Event::RunStarted {
             project,
             run: RunId(1),
-            owner: shot.into(),
+            owner: shot,
             est_cost_usd: 0.0,
         });
         previews.event(&preview(1, 10));
@@ -237,12 +234,12 @@ mod tests {
     fn a_preview_is_live_until_its_run_finishes() {
         use studio_core::ProjectId;
         use studio_core::api::RunOutcome;
-        let (project, shot, run) = (ProjectId(1), ShotId(2), RunId(1));
+        let (project, shot, run) = (ProjectId(1), Owner::Shot(ShotId(2)), RunId(1));
         let mut previews = Previews::default();
         previews.event(&Event::RunStarted {
             project,
             run,
-            owner: shot.into(),
+            owner: shot,
             est_cost_usd: 0.0,
         });
         assert_eq!(previews.live(shot), None);
