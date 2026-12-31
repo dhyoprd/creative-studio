@@ -66,6 +66,15 @@ impl Settings {
         self.ask(send);
     }
 
+    /// Opens the window on the Models page.
+    pub(crate) fn summon_models(&mut self, send: &mut Send<'_>) {
+        if self.page != Page::Models {
+            self.leave();
+            self.page = Page::Models;
+        }
+        self.summon(send);
+    }
+
     /// Asks for what the page in front shows. The others wait until they are
     /// looked at: asking for the keys may make the system ask for a password.
     fn ask(&mut self, send: &mut Send<'_>) {
