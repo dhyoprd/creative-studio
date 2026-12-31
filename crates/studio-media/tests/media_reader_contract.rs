@@ -5,13 +5,15 @@
 //!
 //! The fixtures come from `tests/fixtures/make.sh`. Every video frame is flat
 //! grey with luma `16 + 7 * index`, so a check can tell which frame a reader
-//! returned, even through lossy compression.
+//! returned, even through lossy compression. Sound clicks at known places.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use studio_core::{
     AudioSpec, ColorMeta, ColorRange, Frame, FrameRequest, MediaError, MediaKind, MediaReader,
-    MediaSpec, PixelFormat, Rational, YuvMatrix,
+    MediaSpec, PixelFormat, Rational, SampleStream, SoundLayout, SoundRequest, VideoSound,
+    VideoSpec, YuvMatrix,
 };
 
 fn fixture(name: &str) -> PathBuf {
@@ -176,11 +178,20 @@ pub fn probes_audio_with_its_exact_length(reader: &dyn MediaReader) {
 
 /// What makes media a video is its picture, whatever sound comes with it.
 pub fn a_video_with_a_sound_track_is_the_video_it_is_without(reader: &dyn MediaReader) {
-    let silent = reader.probe(&fixture(VP9.file)).unwrap();
+    let MediaSpec::Video(silent) = reader.probe(&fixture(VP9.file)).unwrap() else {
+        panic!("expected a video");
+    };
 
     let with_sound = reader.probe(&fixture("counter-sound.webm")).unwrap();
 
-    assert_eq!(with_sound, silent);
+    assert_eq!(silent.sound, Some(VideoSound::Silent { note: None }));
+    let sound = Some(VideoSound::Heard(AudioSpec {
+        codec: "opus".to_owned(),
+        sample_rate: 48000,
+        channels: 1,
+        duration: r(3, 2),
+    }));
+    assert_eq!(with_sound, MediaSpec::Video(VideoSpec { sound, ..silent }));
     assert_eq!(
         every_frame(reader, &fixture("counter-sound.webm")),
         every_frame(reader, &fixture(VP9.file))
@@ -535,6 +546,360 @@ pub fn every_frame_says_how_its_colours_are_encoded(reader: &dyn MediaReader) {
     );
 }
 
+/// A file whose sound clicks at 0.1 s and every half second after, for 3 s.
+struct Clicks {
+    file: &'static str,
+    sample_rate: u32,
+    /// When its sound starts, in milliseconds from the picture's start.
+    starts: i64,
+    /// How far, in microseconds, its container rounds that.
+    rounding: i64,
+    /// How far samples may be off from one decoding to the next.
+    tolerance: f32,
+}
+
+const CLICKS: [Clicks; 6] = [
+    clicks("clicks.flac", 44100, 0, 0, 0.0),
+    clicks("clicks.mp3", 44100, 0, 0, 1e-4),
+    clicks("clicks.opus", 48000, 0, 0, 2e-3),
+    clicks("clicks.mp4", 44100, 0, 0, 1e-4),
+    clicks("clicks-late.webm", 48000, 500, 1100, 2e-3),
+    clicks("clicks-early.mkv", 48000, -250, 0, 0.0),
+];
+
+const fn clicks(
+    file: &'static str,
+    sample_rate: u32,
+    starts: i64,
+    rounding: i64,
+    tolerance: f32,
+) -> Clicks {
+    Clicks {
+        file,
+        sample_rate,
+        starts,
+        rounding,
+        tolerance,
+    }
+}
+
+const REQUESTS: [SoundRequest; 4] = [
+    SoundRequest::PROJECT,
+    sound_request(44100, SoundLayout::Mono),
+    sound_request(16000, SoundLayout::Mono),
+    sound_request(96000, SoundLayout::Stereo),
+];
+
+const fn sound_request(sample_rate: u32, layout: SoundLayout) -> SoundRequest {
+    SoundRequest {
+        sample_rate,
+        layout,
+    }
+}
+
+/// What is left of `stream`, read in pieces that fit no codec's frames.
+fn rest_of(stream: &mut dyn SampleStream) -> Vec<f32> {
+    let channels = stream.request().layout.channels();
+    let mut samples = Vec::new();
+    let mut piece = vec![0.0; 1777 * channels];
+    loop {
+        let count = stream.read(&mut piece).unwrap();
+        samples.extend_from_slice(&piece[..count * channels]);
+        if count < 1777 {
+            assert_eq!(stream.read(&mut piece).unwrap(), 0, "it has ended");
+            return samples;
+        }
+    }
+}
+
+fn all_sound(reader: &dyn MediaReader, file: &Path, request: SoundRequest) -> Vec<f32> {
+    let mut stream = reader.open_sound(file, request).unwrap();
+    assert_eq!(stream.request(), request);
+    rest_of(&mut *stream)
+}
+
+/// Where the first channel of `samples` clicks.
+fn clicks_in(samples: &[f32], channels: usize) -> Vec<i64> {
+    let left: Vec<f32> = samples.iter().step_by(channels).copied().collect();
+    let is_peak = |w: &[f32]| w[1] > 0.4 && w[1] >= w[0] && w[1] > w[2];
+    let peaks = left.windows(3).enumerate().filter(|(_, w)| is_peak(w));
+    peaks.map(|(index, _)| index as i64 + 1).collect()
+}
+
+fn assert_close(a: &[f32], b: &[f32], tolerance: f32, what: &str) {
+    assert_eq!(a.len(), b.len(), "{what}");
+    let differ = a.iter().zip(b).position(|(a, b)| (a - b).abs() > tolerance);
+    if let Some(at) = differ {
+        panic!("{what}: {} and {} at {at}", a[at], b[at]);
+    }
+}
+
+/// A WAV file of 32-bit float `samples`, interleaved, whose channels are heard
+/// from the speakers in `mask`.
+fn wav(dir: &Path, sample_rate: u32, mask: u32, samples: &[f32]) -> PathBuf {
+    let channels = mask.count_ones();
+    let data = samples.len() as u32 * 4;
+    let mut bytes = b"RIFF".to_vec();
+    bytes.extend((data + 60).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(40_u32.to_le_bytes());
+    bytes.extend(0xFFFE_u16.to_le_bytes());
+    bytes.extend((channels as u16).to_le_bytes());
+    bytes.extend(sample_rate.to_le_bytes());
+    bytes.extend((sample_rate * channels * 4).to_le_bytes());
+    bytes.extend((channels as u16 * 4).to_le_bytes());
+    bytes.extend(32_u16.to_le_bytes());
+    bytes.extend(22_u16.to_le_bytes());
+    bytes.extend(32_u16.to_le_bytes());
+    bytes.extend(mask.to_le_bytes());
+    // The sub-format: 32-bit float.
+    bytes.extend(3_u16.to_le_bytes());
+    bytes.extend(b"\x00\x00\x00\x00\x10\x00\x80\x00\x00\xAA\x00\x38\x9B\x71");
+    bytes.extend(b"data");
+    bytes.extend(data.to_le_bytes());
+    bytes.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
+    let file = dir.join(format!("{sample_rate}-{mask}.wav"));
+    std::fs::write(&file, bytes).unwrap();
+    file
+}
+
+pub fn sound_is_in_its_exact_place_at_any_rate(reader: &dyn MediaReader) {
+    for clicks in CLICKS {
+        for request in REQUESTS {
+            let what = format!("{} at {}", clicks.file, request.sample_rate);
+
+            let samples = all_sound(reader, &fixture(clicks.file), request);
+
+            let channels = request.layout.channels();
+            let rate = i64::from(request.sample_rate);
+            let off = 2 + rate * clicks.rounding / 1_000_000;
+            let length = (samples.len() / channels) as i64;
+            let expected = rate * (3000 + clicks.starts) / 1000;
+            assert!(
+                (length - expected).abs() <= off - 2,
+                "{what}: {length} long"
+            );
+            let expected: Vec<i64> = (0..6)
+                .map(|click| rate * (100 + 500 * click + clicks.starts) / 1000)
+                .filter(|&place| place > 0)
+                .collect();
+            let heard = clicks_in(&samples, channels);
+            assert_eq!(heard.len(), expected.len(), "{what}: {heard:?}");
+            for (heard, expected) in heard.iter().zip(expected) {
+                assert!(
+                    (heard - expected).abs() <= off,
+                    "{what}: a click at {heard}, not {expected}"
+                );
+            }
+        }
+    }
+}
+
+pub fn a_seek_goes_on_exactly_where_reading_would_have(reader: &dyn MediaReader) {
+    for clicks in CLICKS {
+        for request in REQUESTS {
+            let file = fixture(clicks.file);
+            let channels = request.layout.channels();
+            let samples = all_sound(reader, &file, request);
+            let length = samples.len() / channels;
+            let mut stream = reader.open_sound(&file, request).unwrap();
+            // Back and forth, near both ends and on no round numbers.
+            for sample in [
+                length * 2 / 3 + 7,
+                0,
+                length - 5,
+                length / 3,
+                1,
+                length / 2 + 101,
+                length,
+                length * 9 / 10,
+                length + 1_000_000,
+            ] {
+                stream.seek(sample as u64).unwrap();
+
+                let what = format!("{} at {} from {sample}", clicks.file, request.sample_rate);
+                let expected = &samples[sample.min(length) * channels..];
+                assert_close(
+                    &rest_of(&mut *stream),
+                    expected,
+                    clicks.tolerance + 1e-6,
+                    &what,
+                );
+            }
+        }
+    }
+}
+
+/// As it was said to be when probed: what plays is as long as that.
+pub fn sound_is_as_long_as_its_probe_says(reader: &dyn MediaReader) {
+    for clicks in CLICKS {
+        let spec = reader.probe(&fixture(clicks.file)).unwrap();
+
+        let sound = spec.sound().expect("it has sound");
+
+        assert_eq!(sound.sample_rate, clicks.sample_rate, "{}", clicks.file);
+        let request = sound_request(sound.sample_rate, SoundLayout::Mono);
+        let samples = all_sound(reader, &fixture(clicks.file), request);
+        assert_eq!(
+            sound.duration,
+            r(samples.len() as i64, sound.sample_rate),
+            "{}",
+            clicks.file
+        );
+    }
+}
+
+pub fn resampling_keeps_a_tone(reader: &dyn MediaReader) {
+    let dir = tempfile::tempdir().unwrap();
+    let tone = |rate: u32| -> Vec<f32> {
+        let step = 997.0 * std::f64::consts::TAU / f64::from(rate);
+        let samples = (0..rate).map(|index| (f64::from(index) * step).sin() * 0.5);
+        samples.map(|sample| sample as f32).collect()
+    };
+    for (from, to) in [
+        (44100, 48000),
+        (48000, 44100),
+        (24000, 48000),
+        (22050, 48000),
+    ] {
+        let file = wav(dir.path(), from, 0b100, &tone(from));
+
+        let samples = all_sound(reader, &file, sound_request(to, SoundLayout::Mono));
+
+        // Away from the ends, where the tone starts and stops at once.
+        let middle = 1000..to as usize - 1000;
+        let what = format!("{from} to {to}");
+        assert_eq!(samples.len(), to as usize, "{what}");
+        assert_close(&samples[middle.clone()], &tone(to)[middle], 1e-3, &what);
+    }
+}
+
+pub fn channels_become_those_asked_for(reader: &dyn MediaReader) {
+    let dir = tempfile::tempdir().unwrap();
+    let stereo = SoundLayout::Stereo;
+    let heard = |mask: u32, channel: usize, layout: SoundLayout| -> Vec<f32> {
+        let channels = mask.count_ones() as usize;
+        let samples: Vec<f32> = (0..100 * channels)
+            .map(|index| {
+                if index % channels == channel {
+                    0.8
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let file = wav(dir.path(), 48000, mask, &samples);
+        let samples = all_sound(reader, &file, sound_request(48000, layout));
+        samples[..layout.channels()].to_vec()
+    };
+
+    // One channel is heard on both sides, and two are averaged.
+    assert_eq!(heard(0b100, 0, stereo), [0.8, 0.8]);
+    assert_eq!(heard(0b11, 1, stereo), [0.0, 0.8]);
+    assert_eq!(heard(0b11, 1, SoundLayout::Mono), [0.4]);
+    // Of 5.1, the centre is heard on both sides, the surrounds on their own,
+    // and the subwoofer not at all.
+    let surround = 0b11_1111;
+    let [left, right] = heard(surround, 0, stereo)[..] else {
+        panic!("two channels");
+    };
+    assert!(left > 0.3 && right == 0.0, "{left} {right}");
+    let centre = heard(surround, 2, stereo);
+    assert!(centre[0] > 0.2 && centre[0] == centre[1], "{centre:?}");
+    assert_eq!(heard(surround, 3, stereo), [0.0, 0.0]);
+    let back = heard(surround, 5, stereo);
+    assert!(back[0] == 0.0 && back[1] > 0.2, "{back:?}");
+}
+
+pub fn loud_channels_together_do_not_clip(reader: &dyn MediaReader) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = wav(dir.path(), 48000, 0b11_1111, &[1.0; 600]);
+
+    let samples = all_sound(reader, &file, SoundRequest::PROJECT);
+
+    assert!(samples.iter().all(|&sample| sample <= 1.0), "{samples:?}");
+}
+
+pub fn what_has_no_sound_opens_none(reader: &dyn MediaReader) {
+    for file in [H264.file, VP9.file, "quadrants.png", "quadrants.jpg"] {
+        let opened = reader.open_sound(&fixture(file), SoundRequest::PROJECT);
+
+        assert!(matches!(opened, Err(MediaError::NoSound)), "{file}");
+    }
+}
+
+pub fn sound_after_damage_stays_in_its_place(reader: &dyn MediaReader) {
+    let mut bytes = std::fs::read(fixture("clicks.mp4")).unwrap();
+    // Some 0.4 s of the packets in the middle.
+    let middle = bytes.len() / 2;
+    bytes[middle - 1500..middle + 1500].fill(0xFF);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("damaged.mp4");
+    std::fs::write(&file, bytes).unwrap();
+
+    let samples = all_sound(reader, &file, SoundRequest::PROJECT);
+
+    assert_eq!(samples.len(), 2 * 3 * 48000);
+    let heard = clicks_in(&samples, 2);
+    for expected in [4800, 28800, 124_800] {
+        let is_there = heard.iter().any(|&heard| (heard - expected).abs() <= 2);
+        assert!(is_there, "a click at {expected}: {heard:?}");
+    }
+}
+
+/// The picture still plays, so the video is one without sound.
+pub fn a_video_whose_sound_does_not_decode_is_silent_with_a_note(reader: &dyn MediaReader) {
+    let mut bytes = std::fs::read(fixture("counter-sound.webm")).unwrap();
+    // Another name for its sound's codec, which nothing decodes.
+    let name = bytes.windows(6).position(|name| name == b"A_OPUS").unwrap();
+    bytes[name..name + 6].copy_from_slice(b"A_NONE");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("odd.webm");
+    std::fs::write(&file, bytes).unwrap();
+
+    let probed = reader.probe(&file).unwrap();
+    let measured = reader.measure_sound(&file, &AtomicBool::new(false));
+
+    let MediaSpec::Video(video) = probed else {
+        panic!("expected a video, got {probed:?}");
+    };
+    assert_eq!(video.frames, VP9.frames);
+    assert!(
+        matches!(&video.sound, Some(VideoSound::Silent { note: Some(_) })),
+        "{:?}",
+        video.sound
+    );
+    assert_eq!(measured.unwrap(), video.sound);
+}
+
+pub fn measuring_sound_says_what_probing_does_unless_it_is_cancelled(reader: &dyn MediaReader) {
+    for file in ["counter-sound.webm", VP9.file, "clicks.mp4"] {
+        let MediaSpec::Video(probed) = reader.probe(&fixture(file)).unwrap() else {
+            panic!("{file}: expected a video");
+        };
+
+        let measured = reader.measure_sound(&fixture(file), &AtomicBool::new(false));
+
+        assert_eq!(measured.unwrap(), probed.sound, "{file}");
+    }
+
+    let cancelled = reader.measure_sound(&fixture("clicks.mp4"), &AtomicBool::new(true));
+    assert_eq!(cancelled.unwrap(), None);
+}
+
+pub fn room_for_part_of_a_sample_is_refused(reader: &dyn MediaReader) {
+    let mut stream = reader
+        .open_sound(&fixture("tone.wav"), SoundRequest::PROJECT)
+        .unwrap();
+
+    let read = stream.read(&mut [0.0; 3]);
+
+    assert!(
+        matches!(read, Err(MediaError::InvalidRequest { .. })),
+        "{read:?}"
+    );
+}
+
 macro_rules! contract_suite {
     ($suite:ident, $reader:expr) => {
         mod $suite {
@@ -609,6 +974,61 @@ macro_rules! contract_suite {
             fn every_frame_says_how_its_colours_are_encoded() {
                 super::every_frame_says_how_its_colours_are_encoded(&reader());
             }
+            #[test]
+            fn sound_is_in_its_exact_place_at_any_rate() {
+                super::sound_is_in_its_exact_place_at_any_rate(&reader());
+            }
+
+            #[test]
+            fn a_seek_goes_on_exactly_where_reading_would_have() {
+                super::a_seek_goes_on_exactly_where_reading_would_have(&reader());
+            }
+
+            #[test]
+            fn sound_is_as_long_as_its_probe_says() {
+                super::sound_is_as_long_as_its_probe_says(&reader());
+            }
+
+            #[test]
+            fn resampling_keeps_a_tone() {
+                super::resampling_keeps_a_tone(&reader());
+            }
+
+            #[test]
+            fn channels_become_those_asked_for() {
+                super::channels_become_those_asked_for(&reader());
+            }
+
+            #[test]
+            fn loud_channels_together_do_not_clip() {
+                super::loud_channels_together_do_not_clip(&reader());
+            }
+
+            #[test]
+            fn what_has_no_sound_opens_none() {
+                super::what_has_no_sound_opens_none(&reader());
+            }
+
+            #[test]
+            fn sound_after_damage_stays_in_its_place() {
+                super::sound_after_damage_stays_in_its_place(&reader());
+            }
+
+            #[test]
+            fn a_video_whose_sound_does_not_decode_is_silent_with_a_note() {
+                super::a_video_whose_sound_does_not_decode_is_silent_with_a_note(&reader());
+            }
+
+            #[test]
+            fn measuring_sound_says_what_probing_does_unless_it_is_cancelled() {
+                super::measuring_sound_says_what_probing_does_unless_it_is_cancelled(&reader());
+            }
+
+            #[test]
+            fn room_for_part_of_a_sample_is_refused() {
+                super::room_for_part_of_a_sample_is_refused(&reader());
+            }
+
             #[test]
             fn a_jpeg_decodes_close_to_its_source() {
                 super::a_jpeg_decodes_close_to_its_source(&reader());

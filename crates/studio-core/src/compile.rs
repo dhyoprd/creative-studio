@@ -2467,6 +2467,7 @@ mod tests {
             frame_rate: Rational::whole(24),
             frames: 24,
             duration: Rational::whole(1),
+            sound: None,
         });
         [("still.png", still), ("clip.webm", video)]
             .into_iter()

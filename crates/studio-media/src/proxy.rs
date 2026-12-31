@@ -7,7 +7,9 @@ use std::io::{BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use image::ImageFormat;
-use studio_core::{Frame, FrameRequest, FrameStream, MediaError, MediaSpec, Rational, VideoSpec};
+use studio_core::{
+    Frame, FrameRequest, FrameStream, MediaError, MediaSpec, Rational, VideoSound, VideoSpec,
+};
 
 use crate::libav::Converter;
 
@@ -300,6 +302,7 @@ fn spec_of(header: &Header) -> MediaSpec {
         frame_rate: header.frame_rate,
         frames: header.frames,
         duration: header.duration,
+        sound: Some(VideoSound::Silent { note: None }),
     })
 }
 

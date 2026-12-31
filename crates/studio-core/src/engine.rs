@@ -43,6 +43,7 @@ use crate::routing::weights_for;
 use crate::routing::{Circumstances, Reach, Router, RoutingError, RoutingPolicy};
 use crate::run::{RunId, Runner, node_cache, reuse};
 use crate::services::Services;
+use crate::sounds::{Measuring, unmeasured};
 use crate::storyboard::{Slot, Storyboard};
 use crate::time::Rational;
 use crate::timeline::Timeline;
@@ -88,6 +89,8 @@ struct OpenBundle {
     /// The bundle's canonical path, which identifies it however it was named.
     identity: PathBuf,
     writer: WriterHandle,
+    /// What measures its videos from before M5, if it opened with any.
+    measuring: Option<Measuring>,
 }
 
 impl Inner {
@@ -1232,6 +1235,9 @@ impl Inner {
         if let Some(runner) = runner {
             runner.close_project(project, &open.writer.client());
         }
+        if let Some(measuring) = open.measuring {
+            measuring.stop();
+        }
         open.writer.close();
     }
 
@@ -1271,10 +1277,12 @@ impl Inner {
         let path = bundle.path().to_owned();
         let unfinished = bundle.unfinished_jobs()?;
         let media = self.services.media_reader.clone();
-        let writer = WriterHandle::spawn(id, bundle, state, revision, self.events.clone(), media)
+        let videos = unmeasured(&state.project);
+        let events = self.events.clone();
+        let writer = WriterHandle::spawn(id, bundle, state, revision, events, media.clone())
             .map_err(|error| Error::Internal {
-            message: format!("cannot start the project's writer: {error}"),
-        })?;
+                message: format!("cannot start the project's writer: {error}"),
+            })?;
         if !unfinished.is_empty() {
             // Before the project is known, so that no Run misses a Job.
             match self.runner() {
@@ -1283,12 +1291,20 @@ impl Inner {
                 Err(error) => tracing::warn!(%error, "cannot pick up the project's Jobs"),
             }
         }
+        let measuring = if videos.is_empty() {
+            None
+        } else {
+            let started = Measuring::start(videos, media, writer.client());
+            let why = |error| tracing::warn!(%error, "cannot measure the project's videos");
+            started.map_err(why).ok()
+        };
         self.projects().insert(
             id,
             OpenBundle {
                 bundle: path.clone(),
                 identity,
                 writer,
+                measuring,
             },
         );
         Ok(Reply::Opened {

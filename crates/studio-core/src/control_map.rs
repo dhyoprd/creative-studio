@@ -228,6 +228,7 @@ mod tests {
                 frame_rate: Rational::whole(25),
                 frames: 1,
                 duration: Rational::new(millis, 1000).unwrap(),
+                sound: None,
             })
         };
         let past = [900, 1000, 1001, 1040, 2000];

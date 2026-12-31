@@ -10,7 +10,7 @@ use studio_core::{MediaError, Rational};
 use super::{error_text, owned};
 
 /// An open container, reading the packets of its best video stream, or for
-/// [`Input::open_audio`] its best audio stream.
+/// [`Input::open_sound`] its best audio stream.
 pub(crate) struct Input {
     ctx: *mut sys::AVFormatContext,
     stream: i32,
@@ -38,17 +38,22 @@ impl Input {
     }
 
     /// Opens `file` and picks its audio stream, or gives `None` if it has
-    /// none or holds a picture besides cover art. Anything libav can't open
-    /// is unsupported.
-    pub(crate) fn open_audio(file: &Path) -> Result<Option<Input>, MediaError> {
+    /// none. Anything libav can't open is unsupported.
+    pub(crate) fn open_sound(file: &Path) -> Result<Option<Input>, MediaError> {
         let mut input = Input::container(file)?;
-        if input.has_picture() {
-            return Ok(None);
-        }
         let Some(stream) = input.best_stream(sys::AVMediaType::AVMEDIA_TYPE_AUDIO) else {
             return Ok(None);
         };
         input.stream = stream;
+        for index in 0..input.stream_count() as usize {
+            if index != stream as usize {
+                // SAFETY: `index` is below the context's stream count. It
+                // spares demuxers from reading the pictures.
+                unsafe {
+                    (**(*input.ctx).streams.add(index)).discard = sys::AVDiscard::AVDISCARD_ALL;
+                }
+            }
+        }
         Ok(Some(input))
     }
 
@@ -84,17 +89,45 @@ impl Input {
         (stream >= 0).then_some(stream)
     }
 
-    /// Whether any stream is video other than cover art.
-    fn has_picture(&self) -> bool {
-        (0..self.stream_count() as usize).any(|index| {
+    /// The first stream that is video other than cover art.
+    fn picture(&self) -> Option<&sys::AVStream> {
+        (0..self.stream_count() as usize).find_map(|index| {
             // SAFETY: `index` is below the context's stream count, and
             // `codecpar` is set for every stream of an open context.
             let (stream, kind) = unsafe {
                 let stream = &**(*self.ctx).streams.add(index);
                 (stream, (*stream.codecpar).codec_type)
             };
-            kind == sys::AVMediaType::AVMEDIA_TYPE_VIDEO && !is_cover_art(stream)
+            (kind == sys::AVMediaType::AVMEDIA_TYPE_VIDEO && !is_cover_art(stream))
+                .then_some(stream)
         })
+    }
+
+    /// Whether any stream is video other than cover art.
+    pub(crate) fn has_picture(&self) -> bool {
+        self.picture().is_some()
+    }
+
+    /// When its picture starts, in seconds of the container's own time, if it
+    /// has a picture and says so.
+    pub(crate) fn picture_starts(&self) -> Option<Rational> {
+        let stream = self.picture()?;
+        let start = Some(stream.start_time).filter(|&start| start != sys::AV_NOPTS_VALUE)?;
+        rational(stream.time_base)?.checked_mul(Rational::whole(start))
+    }
+
+    /// Whether a seek may land beside the time it claims to: bare MPEG audio
+    /// has no index, and libav guesses where in the file a time is.
+    pub(crate) fn seeks_by_guess(&self) -> bool {
+        // SAFETY: an open context has an input format with a static name.
+        let name = unsafe { owned((*(*self.ctx).iformat).name) };
+        ["mp3", "aac"].contains(&name.as_str())
+    }
+
+    /// Whether the stream is Opus.
+    pub(crate) fn is_opus(&self) -> bool {
+        // SAFETY: `codecpar` is set for every stream of an open context.
+        unsafe { (*self.av_stream().codecpar).codec_id == sys::AVCodecID::AV_CODEC_ID_OPUS }
     }
 
     /// How many streams of every kind the container holds.

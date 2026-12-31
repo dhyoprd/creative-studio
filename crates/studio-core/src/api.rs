@@ -1282,6 +1282,9 @@ pub enum Mutation {
     /// A Run's Take, applied by the engine rather than by a command. It
     /// is not undoable: undo reverts the client's own mutations.
     AddTake,
+    /// The engine measured the sound of videos from before M5, once, after
+    /// the project was opened. It is not undoable.
+    MeasureSounds,
     Undo,
     Redo,
 }

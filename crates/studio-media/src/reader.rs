@@ -3,12 +3,12 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use studio_core::{
     BlobHash, FrameRequest, FrameStream, MediaError, MediaReader, MediaSpec, PixelFormat,
-    PlaybackStream, Rational, YuvMatrix,
+    PlaybackStream, Rational, SampleStream, SoundRequest, VideoSound, YuvMatrix,
 };
 
 use crate::audio;
@@ -26,7 +26,7 @@ pub enum Decoding {
     Software,
 }
 
-/// Probes image, video and audio files, and decodes the first two.
+/// Probes image, video and audio files, and decodes them.
 #[derive(Debug, Clone)]
 pub struct Reader {
     decoding: Decoding,
@@ -89,13 +89,17 @@ impl Reader {
 impl MediaReader for Reader {
     /// Decodes a still or audio in full, or a video's first frame after
     /// indexing all of its frames, so that whatever probes as supported also
-    /// decodes.
+    /// decodes. A video's sound is decoded in full too.
     fn probe(&self, file: &Path) -> Result<MediaSpec, MediaError> {
         readable(file)?;
         if let Some(spec) = proxy::probe(file)? {
             return Ok(spec);
         }
-        probe_original(file, self.decoding)
+        let mut spec = probe_original(file, self.decoding)?;
+        if let MediaSpec::Video(video) = &mut spec {
+            video.sound = audio::of_video(file, self.decoding, &AtomicBool::new(false))?;
+        }
+        Ok(spec)
     }
 
     fn open(&self, file: &Path, request: FrameRequest) -> Result<Box<dyn FrameStream>, MediaError> {
@@ -104,6 +108,30 @@ impl MediaReader for Reader {
             return Ok(Box::new(stream));
         }
         open_original(file, request, self.decoding)
+    }
+
+    fn open_sound(
+        &self,
+        file: &Path,
+        request: SoundRequest,
+    ) -> Result<Box<dyn SampleStream>, MediaError> {
+        readable(file)?;
+        if proxy::probe(file)?.is_some() || Still::decode(file)?.is_some() {
+            return Err(MediaError::NoSound);
+        }
+        Ok(Box::new(audio::open(file, request, self.decoding)?))
+    }
+
+    fn measure_sound(
+        &self,
+        file: &Path,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<VideoSound>, MediaError> {
+        readable(file)?;
+        if proxy::probe(file)?.is_some() {
+            return Ok(Some(VideoSound::Silent { note: None }));
+        }
+        audio::of_video(file, self.decoding, cancelled)
     }
 
     fn open_for_playback(
@@ -163,7 +191,8 @@ impl MediaReader for Reader {
     }
 }
 
-/// Probes an original media file, ignoring proxy detection.
+/// Probes an original media file, ignoring proxy detection, and leaving out
+/// what sound a video has.
 fn probe_original(file: &Path, decoding: Decoding) -> Result<MediaSpec, MediaError> {
     if let Some(still) = Still::decode(file)? {
         return Ok(still.spec().clone());

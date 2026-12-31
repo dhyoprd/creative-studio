@@ -112,7 +112,7 @@
       "type": "integer"
     },
     "AudioSpec": {
-      "description": "Sound on its own, as it decodes. Cover art in the file doesn't count.",
+      "description": "Sound as it decodes: a file of it alone, where cover art doesn't count, or\na video's.",
       "properties": {
         "channels": {
           "format": "uint32",
@@ -6866,6 +6866,11 @@
           "const": "add_take",
           "description": "A Run's Take, applied by the engine rather than by a command. It\nis not undoable: undo reverts the client's own mutations.",
           "type": "string"
+        },
+        {
+          "const": "measure_sounds",
+          "description": "The engine measured the sound of videos from before M5, once, after\nthe project was opened. It is not undoable.",
+          "type": "string"
         }
       ]
     },
@@ -12994,6 +12999,45 @@
       "pattern": "^[0-9]+(\\.[0-9]{1,9})?$",
       "type": "string"
     },
+    "VideoSound": {
+      "description": "What is known of a video's sound.",
+      "oneOf": [
+        {
+          "description": "It has none.",
+          "properties": {
+            "note": {
+              "description": "Why it counts as having none, if it does have sound, but none that\ncan be read.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "state": {
+              "const": "silent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/AudioSpec",
+          "description": "It has this sound. Its time counts from the video's first frame, so\n`duration` is when it ends, which may be before or after the picture.",
+          "properties": {
+            "state": {
+              "const": "heard",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "VideoSpec": {
       "description": "A video stream, timed exactly. Times count from its first frame, at 0.",
       "properties": {
@@ -13019,6 +13063,17 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "sound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VideoSound"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether it has sound. Absent for a video from before M5 that hasn't\nbeen measured yet, and in what a [`FrameStream`] says of itself."
         },
         "width": {
           "description": "The coded frame size in pixels.",

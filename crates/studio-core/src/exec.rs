@@ -393,6 +393,7 @@ mod tests {
             frame_rate: Rational::whole(24),
             frames: 24,
             duration: Rational::whole(1),
+            sound: None,
         });
         let audio = MediaSpec::Audio(AudioSpec {
             codec: "opus".to_owned(),

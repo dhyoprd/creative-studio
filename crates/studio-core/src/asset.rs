@@ -94,6 +94,9 @@ pub(crate) fn ingest(
                 path.display()
             ),
         },
+        error @ MediaError::NoSound => Error::Internal {
+            message: format!("a probe reported that {error}"),
+        },
         MediaError::Unsupported { reason } | MediaError::Decode { reason } => {
             Error::MediaUnsupported {
                 path: path.to_owned(),
