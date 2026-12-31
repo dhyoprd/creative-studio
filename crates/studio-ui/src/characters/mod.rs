@@ -5,6 +5,7 @@
 mod crop;
 mod edit;
 mod picture;
+mod suggestion;
 
 use egui::{Align, Label, Layout, Rect, RichText, Role, TextEdit, Ui, WidgetInfo};
 use studio_core::{Asset, AssetId, Character, CharacterId, CharacterReference, MediaKind, Project};
@@ -22,6 +23,7 @@ use crate::words::sentence;
 use self::crop::{Cropped, Drawing};
 pub(crate) use self::edit::Edit;
 pub(crate) use self::picture::Picture;
+pub(crate) use self::suggestion::Suggestions;
 
 /// What one frame of the panel asks for.
 #[derive(Debug, Default)]
@@ -29,6 +31,8 @@ pub(crate) struct Outcome {
     pub(crate) edit: Option<Edit>,
     /// Why something the user tried can't be.
     pub(crate) refused: Option<String>,
+    /// The user wants to see to the Models.
+    pub(crate) models: bool,
 }
 
 /// A reference, by its place among those of its Character.
@@ -51,6 +55,7 @@ pub(crate) struct CharactersPanel {
     drafts: Drafts,
     drawing: Drawing,
     pub(crate) picture: Picture,
+    pub(crate) suggestions: Suggestions,
 }
 
 impl CharactersPanel {
@@ -77,6 +82,9 @@ impl CharactersPanel {
                         ui.set_width(ui.available_width());
                         self.header(ui, project, character, &mut out);
                         self.references(ui, project, character, viewport, &mut out);
+                        if !character.references.is_empty() {
+                            self.suggestion(ui, project, character, &mut out);
+                        }
                     });
                     if let Some(asset) = assets::drop_target(ui, frame.response.rect) {
                         add(project, character, asset, &mut out);
@@ -200,6 +208,21 @@ impl CharactersPanel {
         }
     }
 
+    /// What the engine suggests of the references.
+    fn suggestion(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        character: &Character,
+        out: &mut Outcome,
+    ) {
+        let said = self.suggestions.show(ui, character, &project.assets);
+        out.models |= said.models;
+        if let Some(references) = said.accepted {
+            out.edit = Edit::references(character, |now| *now = references).or(out.edit.take());
+        }
+    }
+
     /// The row of one reference. Returns where it is.
     fn reference(
         &mut self,
@@ -222,7 +245,10 @@ impl CharactersPanel {
             None => view,
         };
         let id = ui.scope_id().with(("reference", place));
-        let drawn = row(ui, id, 2, selected, Some(Dragged(place)), |ui| {
+        let note = self.suggestions.note(character, index);
+        let note = note.map(suggestion::in_words);
+        let lines = if note.is_some() { 3 } else { 2 };
+        let drawn = row(ui, id, lines, selected, Some(Dragged(place)), |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = format!("Remove image {} of “{}”", index + 1, character.name);
                 if action(ui, "Remove", &label).clicked() {
@@ -234,6 +260,9 @@ impl CharactersPanel {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.add(Label::new(name).truncate());
                     ui.add(Label::new(RichText::new(&what).small().weak()).truncate());
+                    if let Some(note) = &note {
+                        ui.add(Label::new(RichText::new(note).small()).truncate());
+                    }
                 });
             });
         });
@@ -276,6 +305,7 @@ impl CharactersPanel {
         let image = Cropped {
             size,
             crop: character.references[index].crop,
+            suggested: self.suggestions.crop(character, index),
         };
         self.picture.want(asset.id);
         let mut cropped = None;
@@ -302,6 +332,9 @@ impl CharactersPanel {
             }
         });
         aside(ui, "Drag on the picture to crop it.");
+        if image.suggested.is_some() {
+            aside(ui, "The dashed line is the crop suggested below.");
+        }
         if let Some(crop) = cropped {
             out.edit = Edit::cropped(character, index, crop).or(out.edit.take());
         }

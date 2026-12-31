@@ -2,7 +2,7 @@
 //! boxes.
 
 use egui::{
-    Color32, CornerRadius, Key, Pos2, Rect, Sense, Stroke, StrokeKind, TextureId, Ui, Vec2,
+    Color32, CornerRadius, Key, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureId, Ui, Vec2,
 };
 use egui::{Role, WidgetInfo, pos2, vec2};
 use studio_core::Crop;
@@ -25,6 +25,8 @@ pub(super) struct Drawing {
 pub(super) struct Cropped {
     pub(super) size: (u32, u32),
     pub(super) crop: Option<Crop>,
+    /// Another crop, to be shown beside it.
+    pub(super) suggested: Option<Crop>,
 }
 
 impl Cropped {
@@ -183,10 +185,13 @@ pub(super) fn picture(
 
     let part = drawn.unwrap_or(image.part());
     let on = |x: u32, y: u32| area.min + vec2(x as f32, y as f32) / size * area.size();
-    let kept = Rect::from_min_max(
-        on(part.x, part.y),
-        on(part.x + part.width, part.y + part.height),
-    );
+    let around = |part: Crop| {
+        Rect::from_min_max(
+            on(part.x, part.y),
+            on(part.x + part.width, part.y + part.height),
+        )
+    };
+    let kept = around(part);
     if image.as_crop(part).is_some() {
         let shade = Color32::from_black_alpha(160);
         for away in [
@@ -199,6 +204,26 @@ pub(super) fn picture(
         }
         let line = Stroke::new(1.5, ui.visuals().selection.stroke.color);
         painter.rect_stroke(kept, CornerRadius::ZERO, line, StrokeKind::Middle);
+    }
+    if let Some(suggested) = image.suggested.map(around) {
+        let corners = [
+            suggested.left_top(),
+            suggested.right_top(),
+            suggested.right_bottom(),
+            suggested.left_bottom(),
+            suggested.left_top(),
+        ];
+        // Dark under light, to be seen on any picture.
+        for (color, from) in [(Color32::BLACK, 0.0), (Color32::WHITE, 5.0)] {
+            let line = Stroke::new(1.5, color);
+            painter.extend(Shape::dashed_line_with_offset(
+                &corners,
+                line,
+                &[5.0],
+                &[5.0],
+                from,
+            ));
+        }
     }
     if !response.drag_stopped() {
         return None;
@@ -214,6 +239,7 @@ mod tests {
     const IMAGE: Cropped = Cropped {
         size: (100, 50),
         crop: None,
+        suggested: None,
     };
 
     fn crop(x: u32, y: u32, width: u32, height: u32) -> Crop {

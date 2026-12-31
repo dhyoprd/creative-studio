@@ -160,6 +160,8 @@ enum Intent {
     OpenProjectSettings,
     /// Show the user's settings.
     OpenSettings,
+    /// Show the user's Models, to download some.
+    OpenModels,
     Undo,
     Redo,
     /// Pick media files to import.
@@ -485,6 +487,9 @@ impl Workspace {
         };
         if changed && let Some(open) = &mut self.open {
             open.compile_asked = None;
+            if let EngineEvent::ModelUpdated { .. } = event {
+                open.characters.suggestions.models_changed();
+            }
         }
     }
 
@@ -510,6 +515,7 @@ impl Workspace {
             open.compile_asked = None;
         }
         open.jobs.event(event);
+        open.characters.suggestions.event(event);
         open.playback.event(event);
         if let Some(pts) = open.playback.timeline_position() {
             open.timeline.set_playhead(pts);
@@ -519,15 +525,22 @@ impl Workspace {
     /// Takes in the answer to a request sent aside: the Characters panel's, or
     /// else one of the user's settings.
     fn answered_aside(&mut self, ticket: Ticket, result: Result<Reply, Error>) {
-        let is_picture = (self.open.as_mut())
-            .is_some_and(|open| open.characters.picture.answered(ticket, &result));
-        if !is_picture {
+        let is_theirs = self.open.as_mut().is_some_and(|open| {
+            let CharactersPanel {
+                picture,
+                suggestions,
+                ..
+            } = &mut open.characters;
+            picture.answered(ticket, &result) || suggestions.answered(ticket, &result)
+        });
+        if !is_theirs {
             self.settings.answered(ticket, result);
         }
     }
 
-    /// Plays the picture that the Characters panel shows, and no other.
-    fn sync_character_picture(&mut self) {
+    /// Plays the picture that the Characters panel shows, and no other, and
+    /// asks about images that were added.
+    fn sync_characters(&mut self) {
         let Some(open) = &mut self.open else { return };
         let (client, viewport) = (&self.client, &self.viewport);
         (open.characters.picture).sync(
@@ -535,6 +548,13 @@ impl Workspace {
             |stream| viewport.is_showing(stream),
             &mut |command| client.send_aside(Request::new(command)),
         );
+        if let Some(project) = open.projection.project() {
+            (open.characters.suggestions).sync(
+                open.projection.project_id(),
+                &project.characters,
+                &mut |command| client.send_aside(Request::new(command)),
+            );
+        }
     }
 
     fn replied(&mut self, request: Request, result: Result<Reply, Error>) {
@@ -905,6 +925,8 @@ impl Workspace {
                     open.settings.summon();
                 }
             }
+            Intent::OpenModels => (self.settings)
+                .summon_models(&mut |command| self.client.send_aside(Request::new(command))),
             Intent::OpenSettings => {
                 (self.settings).summon(&mut |command| self.client.send_aside(Request::new(command)))
             }
@@ -1453,7 +1475,7 @@ impl eframe::App for Workspace {
             self.apply(&ctx, intent);
         }
         self.sync_playback();
-        self.sync_character_picture();
+        self.sync_characters();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1737,6 +1759,8 @@ impl Behavior<Panel> for Panels<'_> {
             (Panel::Characters, Some(open)) => {
                 if let Some(project) = open.projection.project() {
                     let outcome = open.characters.show(ui, project, self.viewport);
+                    self.intents
+                        .extend(outcome.models.then_some(Intent::OpenModels));
                     self.intents.extend(outcome.edit.map(Intent::Character));
                     self.intents.extend(outcome.refused.map(Intent::Refused));
                 } else {
