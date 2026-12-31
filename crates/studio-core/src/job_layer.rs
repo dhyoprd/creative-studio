@@ -219,8 +219,8 @@ impl JobLayer {
         }
         let recorded = home.project.as_ref().map(|project| {
             let job = NewJob {
-                shot: project.shot,
-                node: project.shot.map(|_| order.node.id),
+                owner: project.owner,
+                node: project.owner.map(|_| order.node.id),
                 analysis: project.analysis.clone(),
                 key: order.node.key,
                 endpoint: order.endpoint.clone(),

@@ -93,7 +93,10 @@ fn one_of_each<'a>(studio: &'a mut dyn Studio, bundles: &Path) -> Film<'a> {
 
 fn compile(film: &mut Film) -> Result<Vec<DagNode>, Error> {
     let (project, shot) = (film.project, film.shot);
-    let request = Request::new(Command::Compile { project, shot });
+    let request = Request::new(Command::Compile {
+        project,
+        owner: shot.into(),
+    });
     match film.studio.request(request)? {
         Reply::Compiled { dag, .. } => Ok(dag.nodes),
         other => panic!("expected Compiled, got {other:?}"),

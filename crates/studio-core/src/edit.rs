@@ -13,6 +13,7 @@ use crate::error::Error;
 use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
 use crate::model::{Project, State};
 use crate::node_types::NodeTypeId;
+use crate::owner::Owner;
 use crate::providers::{EndpointId, ModelId};
 use crate::routing::RoutingPolicy;
 use crate::run::{NewTake, TakeMedia};
@@ -79,56 +80,56 @@ pub(crate) enum Change {
         references: Vec<CharacterReference>,
     },
     AddNode {
-        shot: ShotId,
+        owner: Owner,
         node_type: NodeTypeId,
         params: BTreeMap<String, ParamValue>,
     },
     RemoveNode {
-        shot: ShotId,
+        owner: Owner,
         node: NodeId,
     },
     Connect {
-        shot: ShotId,
+        owner: Owner,
         connection: Connection,
     },
     Disconnect {
-        shot: ShotId,
+        owner: Owner,
         connection: Connection,
     },
     SetParam {
-        shot: ShotId,
+        owner: Owner,
         node: NodeId,
         name: String,
         value: Option<ParamValue>,
     },
     SetOutputNode {
-        shot: ShotId,
+        owner: Owner,
         node: NodeId,
         output: bool,
     },
     /// Pins a Node to an Endpoint, or unpins it, and leaves whether other
     /// Models are allowed.
     PinEndpoint {
-        shot: ShotId,
+        owner: Owner,
         node: NodeId,
         endpoint: Option<EndpointId>,
     },
     /// Pins a Node to a Model, or unpins it, and sets whether other Models
     /// are allowed.
     SetNodeRouting {
-        shot: ShotId,
+        owner: Owner,
         node: NodeId,
         model: Option<ModelId>,
         allow_other_models: bool,
     },
     /// Gives a Node a seed it hasn't got.
     Reroll {
-        shot: ShotId,
+        owner: Owner,
         node: NodeId,
     },
     /// Sets the editor metadata of one or more Nodes of a Shot, each once.
     SetNodeEditor {
-        shot: ShotId,
+        owner: Owner,
         nodes: Vec<(NodeId, NodeEditor)>,
     },
     AddTrack {
@@ -166,13 +167,13 @@ pub(crate) enum Change {
     /// Adds media already ingested into the bundle's blobs as an Asset.
     ImportMedia(Ingested),
     SelectTake {
-        shot: ShotId,
+        owner: Owner,
         take: TakeId,
     },
     /// Adds a Run's Take, its media already ingested into the bundle's
     /// blobs, and makes it the selected Take.
     AddTake {
-        shot: ShotId,
+        owner: Owner,
         made: NewTake,
     },
 }
@@ -294,11 +295,11 @@ impl Change {
                 (edit, None)
             }
             Change::AddNode {
-                shot,
+                owner,
                 node_type,
                 params,
             } => {
-                let graph = state.project.storyboard.graph_mut(shot)?;
+                let graph = state.project.graph_mut(owner)?;
                 let id = graph.allocate();
                 let node = Node {
                     params,
@@ -309,54 +310,63 @@ impl Change {
                     ..Node::new(id, node_type)
                 };
                 let edit = Edit::InsertNode {
-                    shot,
+                    owner,
                     node,
                     index: None,
                     detached: Vec::new(),
                 };
                 (edit, Some(Report::Node(id)))
             }
-            Change::RemoveNode { shot, node } => (Edit::RemoveNode { shot, node }, None),
-            Change::Connect { shot, connection } => (
+            Change::RemoveNode { owner, node } => (Edit::RemoveNode { owner, node }, None),
+            Change::Connect { owner, connection } => (
                 Edit::Connect {
-                    shot,
+                    owner,
                     connection,
                     index: None,
                 },
                 None,
             ),
-            Change::Disconnect { shot, connection } => {
-                (Edit::Disconnect { shot, connection }, None)
+            Change::Disconnect { owner, connection } => {
+                (Edit::Disconnect { owner, connection }, None)
             }
             Change::SetParam {
-                shot,
+                owner,
                 node,
                 name,
                 value,
             } => (
                 Edit::SetParam {
-                    shot,
+                    owner,
                     node,
                     name,
                     value,
                 },
                 None,
             ),
-            Change::SetOutputNode { shot, node, output } => {
-                (Edit::SetOutputNode { shot, node, output }, None)
-            }
+            Change::SetOutputNode {
+                owner,
+                node,
+                output,
+            } => (
+                Edit::SetOutputNode {
+                    owner,
+                    node,
+                    output,
+                },
+                None,
+            ),
             Change::PinEndpoint {
-                shot,
+                owner,
                 node,
                 endpoint,
             } => {
-                let graph = state.project.storyboard.graph_mut(shot)?;
+                let graph = state.project.graph_mut(owner)?;
                 let allow_other_models = graph
                     .node(node)
                     .ok_or(Error::NodeNotFound { node })?
                     .allow_other_models;
                 let edit = Edit::SetNodeRouting {
-                    shot,
+                    owner,
                     node,
                     pin: endpoint.map(NodePin::Endpoint),
                     allow_other_models,
@@ -364,31 +374,30 @@ impl Change {
                 (edit, None)
             }
             Change::SetNodeRouting {
-                shot,
+                owner,
                 node,
                 model,
                 allow_other_models,
             } => (
                 Edit::SetNodeRouting {
-                    shot,
+                    owner,
                     node,
                     pin: model.map(|model| NodePin::Model { model }),
                     allow_other_models,
                 },
                 None,
             ),
-            Change::Reroll { shot, node } => {
+            Change::Reroll { owner, node } => {
                 let old = state
                     .project
-                    .storyboard
-                    .graph_mut(shot)?
+                    .graph_mut(owner)?
                     .node(node)
                     .ok_or(Error::NodeNotFound { node })?
                     .seed;
                 let seed = new_seed(old)?;
-                (Edit::SetSeed { shot, node, seed }, None)
+                (Edit::SetSeed { owner, node, seed }, None)
             }
-            Change::SetNodeEditor { shot, nodes } => {
+            Change::SetNodeEditor { owner, nodes } => {
                 if nodes.is_empty() {
                     return Err(Error::InvalidArgument {
                         reason: "set_node_editor needs at least one Node".to_owned(),
@@ -404,7 +413,7 @@ impl Change {
                     .into_iter()
                     .map(|(node, editor)| (node, editor.tidied()))
                     .collect();
-                (Edit::SetNodeEditor { shot, nodes }, None)
+                (Edit::SetNodeEditor { owner, nodes }, None)
             }
             Change::AddTrack { kind } => {
                 let id = state.next_ids.track();
@@ -527,14 +536,14 @@ impl Change {
                 };
                 (Edit::InsertAsset { asset }, Some(Report::Asset(id)))
             }
-            Change::SelectTake { shot, take } => (
+            Change::SelectTake { owner, take } => (
                 Edit::SelectTake {
-                    shot,
+                    owner,
                     take: Some(take),
                 },
                 None,
             ),
-            Change::AddTake { shot, made } => {
+            Change::AddTake { owner, made } => {
                 let NewTake {
                     compiled_at,
                     media,
@@ -554,7 +563,7 @@ impl Change {
                     let asset = state.next_ids.asset();
                     assets.push(Asset {
                         id: asset,
-                        name: format!("Shot {shot} Take {id} Node {node}"),
+                        name: format!("{owner} Take {id} Node {node}"),
                         blob: media.blob,
                         spec: media.spec,
                         user_media,
@@ -569,7 +578,7 @@ impl Change {
                     characters,
                 };
                 let edit = Edit::InsertTake {
-                    shot,
+                    owner,
                     take,
                     assets,
                     select: Some(id),
@@ -660,51 +669,51 @@ pub(crate) enum Edit {
         references: Vec<CharacterReference>,
     },
     InsertNode {
-        shot: ShotId,
+        owner: Owner,
         node: Node,
         index: Option<usize>,
         detached: Detached,
     },
     RemoveNode {
-        shot: ShotId,
+        owner: Owner,
         node: NodeId,
     },
     Connect {
-        shot: ShotId,
+        owner: Owner,
         connection: Connection,
         index: Option<usize>,
     },
     Disconnect {
-        shot: ShotId,
+        owner: Owner,
         connection: Connection,
     },
     SetParam {
-        shot: ShotId,
+        owner: Owner,
         node: NodeId,
         name: String,
         value: Option<ParamValue>,
     },
     SetOutputNode {
-        shot: ShotId,
+        owner: Owner,
         node: NodeId,
         output: bool,
     },
     /// Sets a Node's pin and whether other Models are allowed, together, so
     /// that either command's inverse brings back the pin it replaced.
     SetNodeRouting {
-        shot: ShotId,
+        owner: Owner,
         node: NodeId,
         pin: Option<NodePin>,
         allow_other_models: bool,
     },
     SetSeed {
-        shot: ShotId,
+        owner: Owner,
         node: NodeId,
         seed: u64,
     },
     /// Sets each Node's editor metadata; each Node is named once.
     SetNodeEditor {
-        shot: ShotId,
+        owner: Owner,
         nodes: Vec<(NodeId, NodeEditor)>,
     },
     InsertTrack {
@@ -733,13 +742,13 @@ pub(crate) enum Edit {
         asset: AssetId,
     },
     SelectTake {
-        shot: ShotId,
+        owner: Owner,
         take: Option<TakeId>,
     },
     /// Appends a Take to its Shot, with the Assets holding its media, and
     /// makes `select` the Shot's selected Take.
     InsertTake {
-        shot: ShotId,
+        owner: Owner,
         take: Take,
         assets: Vec<Asset>,
         select: Option<TakeId>,
@@ -747,7 +756,7 @@ pub(crate) enum Edit {
     /// Removes a Shot's newest Take and its Assets, and makes `select` the
     /// Shot's selected Take.
     RemoveTake {
-        shot: ShotId,
+        owner: Owner,
         take: TakeId,
         select: Option<TakeId>,
     },
@@ -860,84 +869,88 @@ impl Edit {
                 )?,
             },
             Edit::InsertNode {
-                shot,
+                owner,
                 node,
                 index,
                 detached,
             } => {
                 let id = node.id;
-                storyboard
-                    .graph_mut(shot)?
+                project
+                    .graph_mut(owner)?
                     .insert_node(node, index, detached)?;
-                Edit::RemoveNode { shot, node: id }
+                Edit::RemoveNode { owner, node: id }
             }
-            Edit::RemoveNode { shot, node } => {
-                let (node, index, detached) = storyboard.graph_mut(shot)?.remove_node(node)?;
+            Edit::RemoveNode { owner, node } => {
+                let (node, index, detached) = project.graph_mut(owner)?.remove_node(node)?;
                 Edit::InsertNode {
-                    shot,
+                    owner,
                     node,
                     index: Some(index),
                     detached,
                 }
             }
             Edit::Connect {
-                shot,
+                owner,
                 connection,
                 index,
             } => {
-                storyboard
-                    .graph_mut(shot)?
+                project
+                    .graph_mut(owner)?
                     .connect(connection.clone(), index)?;
-                Edit::Disconnect { shot, connection }
+                Edit::Disconnect { owner, connection }
             }
-            Edit::Disconnect { shot, connection } => {
-                let index = storyboard.graph_mut(shot)?.disconnect(&connection)?;
+            Edit::Disconnect { owner, connection } => {
+                let index = project.graph_mut(owner)?.disconnect(&connection)?;
                 Edit::Connect {
-                    shot,
+                    owner,
                     connection,
                     index: Some(index),
                 }
             }
             Edit::SetParam {
-                shot,
+                owner,
                 node,
                 name,
                 value,
             } => Edit::SetParam {
-                shot,
+                owner,
                 node,
-                value: storyboard
-                    .graph_mut(shot)?
+                value: project
+                    .graph_mut(owner)?
                     .set_param(node, name.clone(), value)?,
                 name,
             },
-            Edit::SetOutputNode { shot, node, output } => Edit::SetOutputNode {
-                shot,
+            Edit::SetOutputNode {
+                owner,
                 node,
-                output: storyboard.graph_mut(shot)?.set_output(node, output)?,
+                output,
+            } => Edit::SetOutputNode {
+                owner,
+                node,
+                output: project.graph_mut(owner)?.set_output(node, output)?,
             },
             Edit::SetNodeRouting {
-                shot,
+                owner,
                 node,
                 pin,
                 allow_other_models,
             } => {
-                let graph = storyboard.graph_mut(shot)?;
+                let graph = project.graph_mut(owner)?;
                 let (pin, allow_other_models) = graph.set_routing(node, pin, allow_other_models)?;
                 Edit::SetNodeRouting {
-                    shot,
+                    owner,
                     node,
                     pin,
                     allow_other_models,
                 }
             }
-            Edit::SetSeed { shot, node, seed } => Edit::SetSeed {
-                shot,
+            Edit::SetSeed { owner, node, seed } => Edit::SetSeed {
+                owner,
                 node,
-                seed: storyboard.graph_mut(shot)?.set_seed(node, seed)?,
+                seed: project.graph_mut(owner)?.set_seed(node, seed)?,
             },
-            Edit::SetNodeEditor { shot, nodes } => {
-                let graph = storyboard.graph_mut(shot)?;
+            Edit::SetNodeEditor { owner, nodes } => {
+                let graph = project.graph_mut(owner)?;
                 // Every Node must exist before any is changed.
                 for (node, _) in &nodes {
                     graph
@@ -949,7 +962,7 @@ impl Edit {
                     before.push((node, graph.set_editor(node, editor)?));
                 }
                 Edit::SetNodeEditor {
-                    shot,
+                    owner,
                     nodes: before,
                 }
             }
@@ -988,32 +1001,26 @@ impl Edit {
             Edit::RemoveAsset { asset } => Edit::InsertAsset {
                 asset: remove_asset(&mut project.assets, asset)?,
             },
-            Edit::SelectTake { shot, take } => {
-                let target = storyboard.shot_mut(shot)?;
+            Edit::SelectTake { owner, take } => {
+                let target = project.owned_mut(owner)?;
                 if let Some(take) = take
-                    && target.take(take).is_none()
+                    && target.takes.iter().all(|t| t.id != take)
                 {
-                    return Err(Error::TakeNotFound { shot, take });
+                    return Err(Error::TakeNotFound { owner, take });
                 }
                 Edit::SelectTake {
-                    shot,
-                    take: std::mem::replace(&mut target.selected_take, take),
+                    owner,
+                    take: std::mem::replace(target.selected_take, take),
                 }
             }
             Edit::InsertTake {
-                shot,
+                owner,
                 take,
                 assets,
                 select,
             } => {
-                let target = storyboard.shot_mut(shot)?;
                 let id = take.id;
-                if target.takes.iter().any(|t| t.id == id) {
-                    return Err(Error::Internal {
-                        message: format!("Take {id} already exists"),
-                    });
-                }
-                // Check every Asset first, so a failure changes nothing.
+                // Check everything first, so a failure changes nothing.
                 for asset in &assets {
                     if project.assets.iter().any(|a| a.id == asset.id) {
                         return Err(Error::Internal {
@@ -1021,32 +1028,42 @@ impl Edit {
                         });
                     }
                 }
+                let target = project.owned_mut(owner)?;
+                if target.takes.iter().any(|t| t.id == id) {
+                    return Err(Error::Internal {
+                        message: format!("Take {id} already exists"),
+                    });
+                }
                 target.takes.push(take);
-                let previous = std::mem::replace(&mut target.selected_take, select);
+                let previous = std::mem::replace(target.selected_take, select);
                 for asset in assets {
                     insert_asset(&mut project.assets, asset)?;
                 }
                 Edit::RemoveTake {
-                    shot,
+                    owner,
                     take: id,
                     select: previous,
                 }
             }
-            Edit::RemoveTake { shot, take, select } => {
-                let target = storyboard.shot_mut(shot)?;
+            Edit::RemoveTake {
+                owner,
+                take,
+                select,
+            } => {
+                let target = project.owned_mut(owner)?;
                 if target.takes.last().map(|t| t.id) != Some(take) {
                     return Err(Error::Internal {
-                        message: format!("Take {take} is not Shot {shot}'s newest"),
+                        message: format!("Take {take} is not {owner}'s newest"),
                     });
                 }
                 let take = target.takes.pop().expect("checked above");
-                let previous = std::mem::replace(&mut target.selected_take, select);
+                let previous = std::mem::replace(target.selected_take, select);
                 let mut assets = Vec::new();
                 for output in &take.outputs {
                     assets.push(remove_asset(&mut project.assets, output.asset)?);
                 }
                 Edit::InsertTake {
-                    shot,
+                    owner,
                     take,
                     assets,
                     select: previous,

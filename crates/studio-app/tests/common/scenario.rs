@@ -240,7 +240,7 @@ impl<'a> Walk<'a> {
             .collect();
         match self.send(Command::AddNode {
             project: self.project,
-            shot,
+            owner: shot.into(),
             node_type: NodeTypeId::new(node_type),
             params,
         }) {
@@ -261,7 +261,7 @@ impl<'a> Walk<'a> {
     ) {
         self.send(Command::Connect {
             project: self.project,
-            shot,
+            owner: shot.into(),
             from: PortRef::new(from, output),
             to: PortRef::new(to, input),
         });
@@ -281,7 +281,7 @@ impl<'a> Walk<'a> {
         self.connect((self.video, "video"), (self.tint, "frames"));
         self.send(Command::SetOutputNode {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node: self.video,
             output: true,
         });
@@ -290,7 +290,7 @@ impl<'a> Walk<'a> {
     fn compiled(&mut self) -> ExecutionDag {
         match self.send(Command::Compile {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
         }) {
             Reply::Compiled { dag, .. } => dag,
             other => panic!("expected Compiled, got {other:?}"),
@@ -347,7 +347,7 @@ impl<'a> Walk<'a> {
     fn start_run_in(&mut self, shot: ShotId, targets: Option<Vec<NodeId>>) -> RunId {
         match self.send(Command::Run {
             project: self.project,
-            shot,
+            owner: shot.into(),
             targets,
             acceptance: None,
         }) {
@@ -377,7 +377,7 @@ impl<'a> Walk<'a> {
     fn takes_of(&mut self, shot: ShotId) -> (Vec<TakeId>, Option<TakeId>) {
         match self.send(Command::ListTakes {
             project: self.project,
-            shot,
+            owner: shot.into(),
         }) {
             Reply::Takes { takes, selected } => (takes.iter().map(|t| t.id).collect(), selected),
             other => panic!("expected Takes, got {other:?}"),
@@ -387,7 +387,7 @@ impl<'a> Walk<'a> {
     fn set_prompt(&mut self, text: &str) {
         self.send(Command::SetParam {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node: self.prompt,
             name: "text".to_owned(),
             value: Some(ParamValue::Text(text.to_owned())),
@@ -403,7 +403,7 @@ impl<'a> Walk<'a> {
     fn re_roll_video(&mut self) {
         self.send(Command::Reroll {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node: self.video,
         });
     }
@@ -415,8 +415,8 @@ impl<'a> Walk<'a> {
         assert!(
             matches!(
                 events.first(),
-                Some(Event::RunStarted { shot, est_cost_usd, .. })
-                    if *shot == self.shot && *est_cost_usd == test_provider::EST_COST_USD
+                Some(Event::RunStarted { owner, est_cost_usd, .. })
+                    if *owner == self.shot.into() && *est_cost_usd == test_provider::EST_COST_USD
             ),
             "{events:#?}"
         );
@@ -609,18 +609,18 @@ impl<'a> Walk<'a> {
 
         self.send(Command::SelectTake {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             take,
         });
 
         let (project, shot) = (self.project, self.shot);
         let selected =
-            self.until(|e| matches!(e, Event::TakeSelected { shot: s, .. } if *s == shot));
+            self.until(|e| matches!(e, Event::TakeSelected { owner, .. } if *owner == shot.into()));
         assert_eq!(
             selected.last(),
             Some(&Event::TakeSelected {
                 project,
-                shot,
+                owner: shot.into(),
                 take: Some(take)
             })
         );
@@ -657,7 +657,7 @@ impl<'a> Walk<'a> {
     fn set_output_in(&mut self, shot: ShotId, node: NodeId, output: bool) {
         self.send(Command::SetOutputNode {
             project: self.project,
-            shot,
+            owner: shot.into(),
             node,
             output,
         });
@@ -666,7 +666,7 @@ impl<'a> Walk<'a> {
     fn select_take(&mut self, shot: ShotId, take: TakeId) -> Revision {
         match self.send(Command::SelectTake {
             project: self.project,
-            shot,
+            owner: shot.into(),
             take,
         }) {
             Reply::Applied { revision } => revision,
@@ -802,7 +802,7 @@ impl<'a> Walk<'a> {
         let (prompt, video) = (self.prompt, self.video);
         let reply = self.send(Command::SetNodeEditor {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             nodes: vec![
                 NodeEditorUpdate {
                     node: prompt,
@@ -958,7 +958,7 @@ impl<'a> Walk<'a> {
 
         self.send(Command::SetParam {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node: self.video,
             name: "duration".to_owned(),
             value: Some(ParamValue::Rational(Rational::new(1, 4).unwrap())),

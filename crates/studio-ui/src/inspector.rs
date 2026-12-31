@@ -70,20 +70,20 @@ impl Edit {
         match self {
             Edit::SetParam { node, name, value } => Command::SetParam {
                 project,
-                shot,
+                owner: shot.into(),
                 node,
                 name,
                 value,
             },
             Edit::SetOutput { node, output } => Command::SetOutputNode {
                 project,
-                shot,
+                owner: shot.into(),
                 node,
                 output,
             },
             Edit::Pin { node, endpoint } => Command::PinEndpoint {
                 project,
-                shot,
+                owner: shot.into(),
                 node,
                 endpoint,
             },
@@ -93,19 +93,19 @@ impl Edit {
                 allow_other_models,
             } => Command::SetNodeRouting {
                 project,
-                shot,
+                owner: shot.into(),
                 node,
                 model: Some(model),
                 allow_other_models,
             },
             Edit::Reroll(node) => Command::Reroll {
                 project,
-                shot,
+                owner: shot.into(),
                 node,
             },
             Edit::SelectTake(take) => Command::SelectTake {
                 project,
-                shot,
+                owner: shot.into(),
                 take,
             },
         }

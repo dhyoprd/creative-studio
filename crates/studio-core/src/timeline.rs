@@ -144,7 +144,10 @@ impl Clip {
                 if let Some(take) = pinned_take
                     && target.take(take).is_none()
                 {
-                    return Err(Error::TakeNotFound { shot, take });
+                    return Err(Error::TakeNotFound {
+                        owner: shot.into(),
+                        take,
+                    });
                 }
             }
             ClipSource::Asset { asset } => {

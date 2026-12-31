@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use studio_core::api::{Event, NodeOutcome, RunOutcome};
-use studio_core::{Fallback, JobPhase, NodeId, RunId, ShotId};
+use studio_core::{Fallback, JobPhase, NodeId, Owner, RunId, ShotId};
 
 /// How far along one Node of a Run is.
 #[derive(Debug, Clone, PartialEq)]
@@ -72,7 +72,7 @@ pub(crate) enum Phase {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Tracked {
     run: RunId,
-    shot: ShotId,
+    owner: Owner,
     nodes: BTreeMap<NodeId, NodeState>,
     /// The Nodes whose Job went to another Endpoint than the one compiled,
     /// each with the latest account of it.
@@ -113,11 +113,11 @@ impl Runs {
     /// latest Run is not about what is shown.
     pub(crate) fn apply(&mut self, event: &Event) {
         match event {
-            Event::RunStarted { run, shot, .. } => {
+            Event::RunStarted { run, owner, .. } => {
                 self.starting = false;
                 self.latest = Some(Tracked {
                     run: *run,
-                    shot: *shot,
+                    owner: *owner,
                     nodes: BTreeMap::new(),
                     fallbacks: BTreeMap::new(),
                     phase: Phase::Running { cancelling: false },
@@ -251,7 +251,9 @@ impl Runs {
 
     /// The latest Run, if it is of `shot`.
     pub(crate) fn of(&self, shot: ShotId) -> Option<&Tracked> {
-        self.latest.as_ref().filter(|latest| latest.shot == shot)
+        self.latest
+            .as_ref()
+            .filter(|latest| latest.owner == Owner::Shot(shot))
     }
 
     fn of_run(&mut self, run: RunId) -> Option<&mut Tracked> {
@@ -273,7 +275,7 @@ mod tests {
         Event::RunStarted {
             project: PROJECT,
             run,
-            shot,
+            owner: shot.into(),
             est_cost_usd: 0.01,
         }
     }

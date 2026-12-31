@@ -122,7 +122,7 @@ impl<'a> Film<'a> {
     ) -> NodeId {
         let added = self.send(Command::AddNode {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node_type: NodeTypeId::new(node_type),
             params: params.map(|(name, value)| (name.to_owned(), value)).into(),
         });
@@ -135,7 +135,7 @@ impl<'a> Film<'a> {
     pub fn connect(&mut self, from: (NodeId, &str), to: (NodeId, &str)) {
         self.send(Command::Connect {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             from: PortRef::new(from.0, from.1),
             to: PortRef::new(to.0, to.1),
         });
@@ -144,7 +144,7 @@ impl<'a> Film<'a> {
     pub fn pin(&mut self, node: NodeId, endpoint: &str) {
         self.send(Command::PinEndpoint {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node,
             endpoint: Some(EndpointId(endpoint.to_owned())),
         });
@@ -153,7 +153,7 @@ impl<'a> Film<'a> {
     pub fn set_output(&mut self, node: NodeId) {
         self.send(Command::SetOutputNode {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node,
             output: true,
         });
@@ -163,7 +163,7 @@ impl<'a> Film<'a> {
     pub fn start(&mut self, acceptance: Option<RunAcceptance>) -> Result<RunId, Error> {
         let started = self.studio.request(Request::new(Command::Run {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             targets: None,
             acceptance,
         }))?;
@@ -226,7 +226,10 @@ impl<'a> Film<'a> {
 
     pub fn takes(&mut self) -> usize {
         let (project, shot) = (self.project, self.shot);
-        match self.send(Command::ListTakes { project, shot }) {
+        match self.send(Command::ListTakes {
+            project,
+            owner: shot.into(),
+        }) {
             Reply::Takes { takes, .. } => takes.len(),
             other => panic!("expected Takes, got {other:?}"),
         }

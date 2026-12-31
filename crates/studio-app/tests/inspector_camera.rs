@@ -108,7 +108,7 @@ impl Film {
     fn pin(&mut self, endpoint: &str) {
         let pin = Command::PinEndpoint {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node: self.video,
             endpoint: Some(EndpointId(endpoint.to_owned())),
         };
@@ -224,7 +224,7 @@ fn a_video_node_says_what_its_endpoint_makes_of_the_camera() {
     // With no pin, what follows it whole is left, and the rest are listed.
     let unpin = Command::PinEndpoint {
         project: film.project,
-        shot: film.shot,
+        owner: film.shot.into(),
         node: film.video,
         endpoint: None,
     };
@@ -264,7 +264,7 @@ fn a_node_without_a_camera_has_no_camera_fit() {
         .unwrap();
     let cut = Command::Disconnect {
         project: film.project,
-        shot: film.shot,
+        owner: film.shot.into(),
         from: wire.from.clone(),
         to: wire.to.clone(),
     };
@@ -292,7 +292,7 @@ fn the_strip_is_as_long_as_the_longest_clip() {
     let duration = |film: &mut Film, length| {
         let set = Command::SetParam {
             project: film.project,
-            shot: film.shot,
+            owner: film.shot.into(),
             node: film.video,
             name: "duration".to_owned(),
             value: Some(ParamValue::Rational(Rational::whole(length))),

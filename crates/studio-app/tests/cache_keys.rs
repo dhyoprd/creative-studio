@@ -118,7 +118,7 @@ fn keys(root: &TestRoot, node_types: &NodeRegistry) -> Vec<(&'static str, String
     let snapshot = root.snapshot(project);
     let dag = compile(
         &snapshot.project,
-        shot,
+        shot.into(),
         snapshot.revision,
         node_types,
         &endpoints(),

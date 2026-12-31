@@ -85,7 +85,7 @@ fn a_painting_has_the_outlines_opencv_draws(studio: &mut dyn Studio, bundles: &P
     let set = |film: &mut Film, name: &str, threshold: f64| {
         film.send(Command::SetParam {
             project,
-            shot,
+            owner: shot.into(),
             node: edges,
             name: name.to_owned(),
             value: Some(ParamValue::Number(Millionths::new(threshold).unwrap())),
@@ -96,7 +96,10 @@ fn a_painting_has_the_outlines_opencv_draws(studio: &mut dyn Studio, bundles: &P
     assert_same(&drawn(film, bundles).1[0], &reference(20, 60));
 
     set(film, "low_threshold", 60.5);
-    let refused = film.refusal(Command::Compile { project, shot });
+    let refused = film.refusal(Command::Compile {
+        project,
+        owner: shot.into(),
+    });
     let Error::GraphInvalid { errors, .. } = refused else {
         panic!("expected GraphInvalid, got {refused:?}");
     };

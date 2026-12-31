@@ -751,7 +751,7 @@ impl<'a> Bench<'a> {
                 .map(|(name, v)| ((*name).to_owned(), v.clone()));
             let command = Command::AddNode {
                 project,
-                shot,
+                owner: shot.into(),
                 node_type: NodeTypeId::new(node_type),
                 params: params.collect(),
             };
@@ -765,19 +765,19 @@ impl<'a> Bench<'a> {
         for command in [
             Command::Connect {
                 project,
-                shot,
+                owner: shot.into(),
                 from: PortRef::new(image, "media"),
                 to: PortRef::new(depth, "media"),
             },
             Command::SetOutputNode {
                 project,
-                shot,
+                owner: shot.into(),
                 node: depth,
                 output: true,
             },
             Command::PinEndpoint {
                 project,
-                shot,
+                owner: shot.into(),
                 node: depth,
                 endpoint: Some(depth_manifest().endpoint),
             },
@@ -806,7 +806,7 @@ impl<'a> Bench<'a> {
     fn reroll(&mut self) {
         let command = Command::Reroll {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node: self.depth,
         };
         send(self.studio, command);
@@ -819,7 +819,7 @@ impl<'a> Bench<'a> {
         });
         let started = self.studio.request(Request::new(Command::Run {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             targets: None,
             acceptance,
         }))?;
@@ -855,7 +855,7 @@ impl<'a> Bench<'a> {
         let listed = listed.map(|rejection| rejection.reason);
         let compiled = self.studio.request(Request::new(Command::Compile {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
         }));
         match compiled {
             Ok(_) => assert_eq!(listed, None),
@@ -900,7 +900,7 @@ impl<'a> Bench<'a> {
     fn first_download(&mut self) -> Option<u64> {
         let command = Command::Compile {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
         };
         let Reply::Compiled { dag, .. } = send(self.studio, command) else {
             panic!("expected Compiled");

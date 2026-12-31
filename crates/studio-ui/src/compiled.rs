@@ -6,14 +6,14 @@
 use std::collections::BTreeSet;
 
 use studio_core::{
-    CompileError, DagNode, EndpointDescriptor, Estimate, ExecutionDag, NodeGraph, NodeId, Reuse,
-    ShotId, Usd,
+    CompileError, DagNode, EndpointDescriptor, Estimate, ExecutionDag, NodeGraph, NodeId, Owner,
+    Reuse, ShotId, Usd,
 };
 
 /// The compile query's answer for one Shot.
 #[derive(Debug, Clone)]
 pub(crate) struct Compiled {
-    shot: ShotId,
+    owner: Owner,
     outcome: Outcome,
 }
 
@@ -37,22 +37,22 @@ impl Compiled {
     /// A Node Graph that compiled to `dag`, of which `reuse` is made already.
     pub(crate) fn routed(dag: ExecutionDag, reuse: Reuse) -> Compiled {
         Compiled {
-            shot: dag.shot,
+            owner: dag.owner,
             outcome: Outcome::Routed { dag, reuse },
         }
     }
 
-    /// A Node Graph of `shot` that doesn't compile, for every one of `errors`.
-    pub(crate) fn invalid(shot: ShotId, errors: Vec<CompileError>) -> Compiled {
+    /// A Node Graph of `owner` that doesn't compile, for every one of `errors`.
+    pub(crate) fn invalid(owner: Owner, errors: Vec<CompileError>) -> Compiled {
         Compiled {
-            shot,
+            owner,
             outcome: Outcome::Invalid(errors),
         }
     }
 
     /// This answer, if it is about `shot`.
     pub(crate) fn of(&self, shot: ShotId) -> Option<&Compiled> {
-        (self.shot == shot).then_some(self)
+        (self.owner == Owner::Shot(shot)).then_some(self)
     }
 
     /// The Endpoint Routing chose for `node`, if it asks for a Capability.
@@ -186,7 +186,7 @@ pub(crate) mod tests {
             key: CacheKey(BlobHash::of(b"one")),
         };
         let dag = ExecutionDag {
-            shot: ShotId(1),
+            owner: ShotId(1).into(),
             revision: Revision(1),
             nodes: vec![routed],
             cost,
@@ -228,7 +228,7 @@ pub(crate) mod tests {
     #[test]
     fn each_problem_is_attached_to_every_node_it_names() {
         let compiled = Compiled::invalid(
-            ShotId(1),
+            ShotId(1).into(),
             vec![
                 unconnected(2),
                 CompileError::Cycle {
@@ -245,7 +245,7 @@ pub(crate) mod tests {
     #[test]
     fn a_problem_naming_no_node_of_the_graph_belongs_to_the_graph() {
         let compiled = Compiled::invalid(
-            ShotId(1),
+            ShotId(1).into(),
             vec![
                 unconnected(1),
                 CompileError::Cycle { nodes: vec![] },
@@ -261,7 +261,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_answer_is_only_about_its_own_shot() {
-        let compiled = Compiled::invalid(ShotId(1), vec![]);
+        let compiled = Compiled::invalid(ShotId(1).into(), vec![]);
 
         assert!(compiled.of(ShotId(1)).is_some());
         assert!(compiled.of(ShotId(2)).is_none());

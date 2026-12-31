@@ -1,4 +1,4 @@
-//! Compile: a Shot's Node Graph becomes an immutable Execution DAG, with
+//! Compile: a Shot's or a Cue's Node Graph becomes an immutable Execution DAG, with
 //! every Capability Routed to an Endpoint and the Run's cost estimated
 //! before anything runs (ADR-0004).
 
@@ -26,13 +26,13 @@ use crate::media::MediaKind;
 use crate::model::{Format, Project, Revision};
 use crate::money::Usd;
 use crate::node_types::{NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortType};
+use crate::owner::{Owned, Owner};
 use crate::pricing::{Estimate, Extent};
 use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId, ProviderId, Quote};
 use crate::routing::{
     Circumstances, EndpointChoice, ModelChoice, Rejection, RejectionReason, Routed, Router,
     RoutingError,
 };
-use crate::storyboard::{Shot, ShotId};
 use crate::time::Rational;
 use crate::weights::size_in_words;
 
@@ -63,11 +63,12 @@ pub const CHARACTERS_PARAM: &str = "characters";
 /// the Edit Rate.
 pub const EDIT_RATE_PARAM: &str = "edit_rate";
 
-/// The compiled form of one Shot's Node Graph at one revision.
+/// The compiled form of one Shot's or Cue's Node Graph at one revision.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ExecutionDag {
-    /// The Shot whose Node Graph this is.
-    pub shot: ShotId,
+    /// The Shot or Cue whose Node Graph this is.
+    #[serde(flatten)]
+    pub owner: Owner,
     /// The project revision the Node Graph was compiled at.
     pub revision: Revision,
     /// Every Node, each after the Nodes it takes inputs from.
@@ -141,7 +142,7 @@ impl ExecutionDag {
 #[derive(Debug)]
 pub(crate) struct RunPlan {
     pub(crate) dag: ExecutionDag,
-    /// Whether it completes the Shot's Output Nodes, so yields a Take.
+    /// Whether it completes the graph's Output Nodes, so yields a Take.
     pub(crate) yields_take: bool,
 }
 
@@ -730,13 +731,13 @@ fn list(items: &[impl fmt::Display]) -> String {
         .join(", ")
 }
 
-/// Compiles the Node Graph of `shot` in `project`, as of `revision`, routed
+/// Compiles the Node Graph of `owner` in `project`, as of `revision`, routed
 /// by the project's Routing Policy under `circumstances`. Fails with
-/// [`Error::GraphInvalid`] listing every problem, or [`Error::ShotNotFound`].
+/// [`Error::GraphInvalid`] listing every problem, or if there is no such `owner`.
 /// Runs nothing.
 pub fn compile(
     project: &Project,
-    shot: ShotId,
+    owner: Owner,
     revision: Revision,
     node_types: &NodeRegistry,
     endpoints: &[EndpointDescriptor],
@@ -744,7 +745,7 @@ pub fn compile(
 ) -> Result<ExecutionDag, Error> {
     compile_asking(
         project,
-        shot,
+        owner,
         revision,
         node_types,
         endpoints,
@@ -757,15 +758,14 @@ pub fn compile(
 /// the Endpoint chosen has failed.
 pub(crate) fn compile_asking(
     project: &Project,
-    shot: ShotId,
+    owner: Owner,
     revision: Revision,
     node_types: &NodeRegistry,
     endpoints: &[EndpointDescriptor],
     circumstances: &Circumstances,
 ) -> Result<(ExecutionDag, Asks), Error> {
-    let found = project.storyboard.shot(shot);
-    let found = found.ok_or(Error::ShotNotFound { shot })?;
-    let graph = &found.graph;
+    let found = project.owned(owner)?;
+    let graph = found.graph;
     let (order, cycles) = match topological_order(graph) {
         Ok(order) => (order, Vec::new()),
         // In any order: it won't compile, but what else is wrong is said too.
@@ -785,7 +785,7 @@ pub(crate) fn compile_asking(
             .map(|nodes| CompileError::Cycle { nodes }),
     );
     if !errors.is_empty() {
-        return Err(Error::GraphInvalid { shot, errors });
+        return Err(Error::GraphInvalid { owner, errors });
     }
     let mut keys = BTreeMap::new();
     for node in &mut nodes {
@@ -798,7 +798,7 @@ pub(crate) fn compile_asking(
     }
     let cost = full_cost(&nodes);
     let dag = ExecutionDag {
-        shot,
+        owner,
         revision,
         nodes,
         cost,
@@ -807,21 +807,20 @@ pub(crate) fn compile_asking(
     Ok((dag, asks))
 }
 
-/// What `node` of `shot` may be pinned to, given all it asks for: how long, at
+/// What `node` of `owner` may be pinned to, given all it asks for: how long, at
 /// what resolution and of which inputs. It need not compile, and neither need
 /// the rest of the graph: what can't be known for that is left open. A Node
 /// that asks for no Capability has nothing to be pinned to.
 pub(crate) fn choices(
     project: &Project,
-    shot: ShotId,
+    owner: Owner,
     node: NodeId,
     node_types: &NodeRegistry,
     endpoints: &[EndpointDescriptor],
     circumstances: &Circumstances,
 ) -> Result<(Vec<EndpointChoice>, Vec<ModelChoice>), Error> {
-    let found = project.storyboard.shot(shot);
-    let found = found.ok_or(Error::ShotNotFound { shot })?;
-    let graph = &found.graph;
+    let found = project.owned(owner)?;
+    let graph = found.graph;
     let asking = graph.node(node).ok_or(Error::NodeNotFound { node })?;
     let node_type = node_types.get(&asking.node_type);
     let Some((node_type, capability)) = node_type.and_then(|t| Some((t, t.capability?))) else {
@@ -845,8 +844,8 @@ pub(crate) fn choices(
 struct Compiler<'a> {
     project: &'a Project,
     graph: &'a NodeGraph,
-    /// The Shot's, for the Nodes that read it.
-    set: &'a Set,
+    /// The Shot's, for the Nodes that read it. A Cue has none.
+    set: Option<&'a Set>,
     node_types: &'a NodeRegistry,
     router: Router<'a>,
     /// How large and long what each Node so far makes is, where that is
@@ -864,15 +863,15 @@ struct Compiler<'a> {
 impl<'a> Compiler<'a> {
     fn new(
         project: &'a Project,
-        shot: &'a Shot,
+        owned: Owned<'a>,
         node_types: &'a NodeRegistry,
         endpoints: &'a [EndpointDescriptor],
         circumstances: &'a Circumstances,
     ) -> Compiler<'a> {
         Compiler {
             project,
-            graph: &shot.graph,
-            set: &shot.set,
+            graph: owned.graph,
+            set: owned.set,
             node_types,
             router: Router {
                 policy: &project.routing_policy,
@@ -957,7 +956,7 @@ impl<'a> Compiler<'a> {
             version: node_type.version,
             params,
             assets,
-            set: node_type.reads_set.then(|| self.set.clone()),
+            set: node_type.reads_set.then(|| self.set.cloned()).flatten(),
             seed: node.seed,
             endpoint,
             cost,
@@ -1203,7 +1202,7 @@ impl<'a> Compiler<'a> {
             Some(port.reads_set && is_camera)
         };
         let has_it = inputs.iter().any(|i| is_from_the_set(i) == Some(true));
-        has_it.then_some(&self.set.camera)
+        self.set.filter(|_| has_it).map(|set| &set.camera)
     }
 
     /// Whether an Asset param, or a reference that is sent of one of its
@@ -1628,11 +1627,12 @@ mod tests {
     use crate::routing::{
         KeyGap, NoDownload, Reach, RejectionReason, RoutingPolicy, RoutingPreset,
     };
-    use crate::storyboard::{Shot, Slot, Storyboard};
+    use crate::storyboard::{Shot, ShotId, Slot, Storyboard};
     use crate::time::Rational;
     use crate::weights::EndpointWeights;
 
-    const SHOT: ShotId = ShotId(7);
+    const SHOT_ID: ShotId = ShotId(7);
+    const SHOT: Owner = Owner::Shot(SHOT_ID);
 
     #[test]
     fn every_compile_error_names_the_nodes_it_is_about() {
@@ -1853,7 +1853,7 @@ mod tests {
     /// A 1080×1920, 24 fps project whose only Shot, `SHOT`, owns `graph`.
     fn project(graph: Graph) -> Project {
         let mut storyboard = Storyboard::default();
-        let mut shot = Shot::new(SHOT, "Lighthouse".to_owned());
+        let mut shot = Shot::new(SHOT_ID, "Lighthouse".to_owned());
         shot.graph = graph.0;
         let unplaced = Slot {
             scene: None,
@@ -1886,8 +1886,8 @@ mod tests {
 
     fn errors(compiled: Result<ExecutionDag, Error>) -> Vec<CompileError> {
         match compiled {
-            Err(Error::GraphInvalid { shot, errors }) => {
-                assert_eq!(shot, SHOT);
+            Err(Error::GraphInvalid { owner, errors }) => {
+                assert_eq!(owner, SHOT);
                 errors
             }
             other => panic!("expected GraphInvalid, got {other:?}"),
@@ -1911,7 +1911,7 @@ mod tests {
         let dag = compile_with(graph, &[endpoint("other", &[]), t2v.clone()]).unwrap();
 
         assert_eq!(
-            (dag.shot, dag.revision, dag.est_cost_usd),
+            (dag.owner, dag.revision, dag.est_cost_usd),
             (SHOT, Revision(3), 0.25)
         );
         let order: Vec<_> = dag.nodes.iter().map(|n| n.id).collect();
@@ -3101,7 +3101,7 @@ mod tests {
             graph.connect(set, "camera", video, "camera");
         }
         let mut project = project(graph);
-        let shot = project.storyboard.shot_mut(SHOT).unwrap();
+        let shot = project.storyboard.shot_mut(SHOT_ID).unwrap();
         let dolly = crate::camera_moves::CameraMove {
             direction: crate::camera_moves::MoveDirection::DollyIn,
             amount: crate::camera::Millionths::new(ahead).unwrap(),
@@ -3326,7 +3326,7 @@ mod tests {
     #[test]
     fn no_pin_gets_characters_past_an_endpoint_that_takes_none() {
         let mut project = casting(&[ANA]);
-        let graph = &mut project.storyboard.shot_mut(SHOT).unwrap().graph;
+        let graph = &mut project.storyboard.shot_mut(SHOT_ID).unwrap().graph;
         let none = EndpointId("none".to_owned());
         let pin = NodePin::Endpoint(none.clone());
         graph.set_routing(NodeId(2), Some(pin), false).unwrap();
@@ -3639,7 +3639,7 @@ mod tests {
             circumstances.downloads_weights = downloads_weights;
             project.routing_policy = policy.clone();
             let named = resolution.map(ResolutionChoice::Named);
-            let graph = project.storyboard.graph_mut(SHOT).unwrap();
+            let graph = project.graph_mut(SHOT).unwrap();
             let named = named.map(ParamValue::Resolution);
             graph
                 .set_param(video, "resolution".to_owned(), named)
@@ -3659,7 +3659,7 @@ mod tests {
                 // What compile makes of `node` with this pin.
                 let pinned = |pin| {
                     let mut project = project.clone();
-                    let graph = project.storyboard.graph_mut(SHOT).unwrap();
+                    let graph = project.graph_mut(SHOT).unwrap();
                     graph.set_routing(node, Some(pin), false).unwrap();
                     let (types, at) = (registry(), Revision(3));
                     let compiled = compile(&project, SHOT, at, &types, &endpoints, &circumstances);
@@ -4081,7 +4081,7 @@ mod tests {
     fn compiling_a_missing_shot_is_refused() {
         let compiled = compile(
             &project(Graph::default()),
-            ShotId(99),
+            ShotId(99).into(),
             Revision(3),
             &registry(),
             &[],

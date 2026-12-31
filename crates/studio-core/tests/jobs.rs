@@ -184,7 +184,7 @@ fn run_on(provider: &Arc<Scripted>) -> (Vec<Event>, Vec<JobId>) {
             &engine,
             Command::AddNode {
                 project,
-                shot,
+                owner: shot.into(),
                 node_type: NodeTypeId::new(node_type),
                 params: BTreeMap::new(),
             },
@@ -198,7 +198,7 @@ fn run_on(provider: &Arc<Scripted>) -> (Vec<Event>, Vec<JobId>) {
         &engine,
         Command::Connect {
             project,
-            shot,
+            owner: shot.into(),
             from: studio_core::PortRef::new(analyse, "text"),
             to: studio_core::PortRef::new(echo, "text"),
         },
@@ -208,7 +208,7 @@ fn run_on(provider: &Arc<Scripted>) -> (Vec<Event>, Vec<JobId>) {
         &engine,
         Command::Run {
             project,
-            shot,
+            owner: shot.into(),
             targets: None,
             acceptance: None,
         },

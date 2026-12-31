@@ -510,7 +510,7 @@ fn both_nodes_show_her(film: &mut Film<'_>, graph: &Graph, mara: CharacterId) {
 fn set_param(film: &mut Film<'_>, node: NodeId, name: &str, value: Option<ParamValue>) {
     film.send(Command::SetParam {
         project: film.project,
-        shot: film.shot,
+        owner: film.shot.into(),
         node,
         name: name.to_owned(),
         value,
@@ -704,7 +704,7 @@ fn offline(film: &mut Film<'_>, graph: &Graph, controlled: [NodeId; 2]) {
     for node in controlled {
         film.send(Command::PinEndpoint {
             project: film.project,
-            shot: film.shot,
+            owner: film.shot.into(),
             node,
             endpoint: None,
         });

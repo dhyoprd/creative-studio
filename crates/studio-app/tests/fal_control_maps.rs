@@ -162,7 +162,10 @@ fn depth_of(film: &mut Film<'_>, file: &Path) -> NodeId {
 /// The Nodes as they compile.
 fn compiled(film: &mut Film<'_>) -> impl Fn(NodeId) -> DagNode + use<> {
     let (project, shot) = (film.project, film.shot);
-    let Reply::Compiled { dag, .. } = film.send(Command::Compile { project, shot }) else {
+    let Reply::Compiled { dag, .. } = film.send(Command::Compile {
+        project,
+        owner: shot.into(),
+    }) else {
         panic!("expected a DAG");
     };
     move |id| dag.nodes.iter().find(|node| node.id == id).unwrap().clone()

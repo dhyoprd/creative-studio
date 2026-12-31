@@ -98,7 +98,7 @@ impl Bench {
             let node = node.id;
             let remove = Command::RemoveNode {
                 project,
-                shot,
+                owner: shot.into(),
                 node,
             };
             self.root.apply(remove).unwrap();
@@ -214,7 +214,12 @@ fn an_asset_source_naming_audio_is_refused_at_a_picture_input() {
     bench
         .root
         .connect(project, shot, (source, "media"), (tint, "frames"));
-    let compile = || bench.root.send(Command::Compile { project, shot });
+    let compile = || {
+        bench.root.send(Command::Compile {
+            project,
+            owner: shot.into(),
+        })
+    };
 
     let refused = compile();
 
@@ -227,14 +232,14 @@ fn an_asset_source_naming_audio_is_refused_at_a_picture_input() {
     assert_eq!(
         refused,
         Err(Error::GraphInvalid {
-            shot,
+            owner: shot.into(),
             errors: vec![mistyped],
         })
     );
     // The same Node naming a video feeds it, as it always has.
     let named = Command::SetParam {
         project,
-        shot,
+        owner: shot.into(),
         node: source,
         name: "asset".to_owned(),
         value: Some(ParamValue::Asset(video)),
@@ -362,7 +367,7 @@ fn a_clip_whose_shot_moves_on_to_an_audio_only_take_shows_nothing() {
     bench.root.undo(project).unwrap();
     let select = Command::SelectTake {
         project,
-        shot,
+        owner: shot.into(),
         take: seen,
     };
     bench.root.apply(select).unwrap();

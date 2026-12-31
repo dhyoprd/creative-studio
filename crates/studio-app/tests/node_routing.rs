@@ -65,7 +65,7 @@ impl<'a> Bench<'a> {
         let [prompt, still] = ["prompt", "text_to_image"].map(|node_type| {
             let added = send(Command::AddNode {
                 project,
-                shot,
+                owner: shot.into(),
                 node_type: NodeTypeId::new(node_type),
                 params: Default::default(),
             });
@@ -76,7 +76,7 @@ impl<'a> Bench<'a> {
         });
         send(Command::Connect {
             project,
-            shot,
+            owner: shot.into(),
             from: PortRef::new(prompt, "text"),
             to: PortRef::new(still, "prompt"),
         });
@@ -100,7 +100,7 @@ impl<'a> Bench<'a> {
     fn pin_model(&mut self, id: Option<&str>, allow_other_models: bool) -> Mutation {
         self.change(Command::SetNodeRouting {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node: self.still,
             model: id.map(model),
             allow_other_models,
@@ -110,7 +110,7 @@ impl<'a> Bench<'a> {
     fn pin_endpoint(&mut self, id: Option<&str>) -> Mutation {
         self.change(Command::PinEndpoint {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node: self.still,
             endpoint: id.map(endpoint),
         })
@@ -143,7 +143,7 @@ impl<'a> Bench<'a> {
     fn compile(&mut self) -> Result<DagNode, Vec<CompileError>> {
         let compile = Request::new(Command::Compile {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
         });
         match self.studio.request(compile) {
             Ok(Reply::Compiled { dag, .. }) => {
@@ -297,7 +297,7 @@ fn what_a_node_may_be_pinned_to_is_listed(studio: &mut dyn Studio, bundles: &Pat
     let list = |bench: &mut Bench<'_>, node| {
         let list = Command::ListNodeEndpoints {
             project: bench.project,
-            shot: bench.shot,
+            owner: bench.shot.into(),
             node,
         };
         bench.studio.request(Request::new(list))
@@ -361,7 +361,7 @@ fn what_a_node_may_be_pinned_to_is_listed_over_json_rpc() {
 fn video_of(shot: &Shot<'_>) -> (Vec<CompileWarning>, String) {
     let compiled = shot.root.send(Command::Compile {
         project: shot.project,
-        shot: shot.shot,
+        owner: shot.shot.into(),
     });
     let Ok(Reply::Compiled { dag, .. }) = compiled else {
         panic!("expected Compiled, got {compiled:?}");

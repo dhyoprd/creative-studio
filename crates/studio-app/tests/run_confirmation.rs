@@ -71,7 +71,7 @@ impl Bench<'_> {
     fn pin(&self, node: NodeId, endpoint: &str) {
         self.apply(Command::PinEndpoint {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node,
             endpoint: Some(id(endpoint)),
         });
@@ -80,7 +80,7 @@ impl Bench<'_> {
     fn set(&self, node: NodeId, name: &str, value: ParamValue) {
         self.apply(Command::SetParam {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node,
             name: name.to_owned(),
             value: Some(value),
@@ -588,7 +588,7 @@ fn every_need_is_agreed_to_by_itself_and_exactly_that_is_sent() {
         let video = NodeId(5);
         bench.apply(Command::Reroll {
             project: bench.project,
-            shot: bench.shot,
+            owner: bench.shot.into(),
             node: video,
         });
         bench.set_policy(asks_above(Usd::ZERO));

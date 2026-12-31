@@ -427,7 +427,7 @@ impl App {
         };
         let added = self.send(Command::AddNode {
             project,
-            shot,
+            owner: shot.into(),
             node_type: NodeTypeId::new(node_type),
             params: BTreeMap::new(),
         });
@@ -436,14 +436,14 @@ impl App {
         };
         self.send(Command::SetOutputNode {
             project,
-            shot,
+            owner: shot.into(),
             node,
             output: true,
         });
         // Unpinned, Routing chooses local Endpoints only.
         self.send(Command::PinEndpoint {
             project,
-            shot,
+            owner: shot.into(),
             node,
             endpoint: Some(EndpointId(ENDPOINT.to_owned())),
         });
@@ -544,7 +544,7 @@ impl Film<'_> {
     fn run(&self) -> RunId {
         let started = self.app.send(Command::Run {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             targets: None,
             acceptance: None,
         });
@@ -558,7 +558,7 @@ impl Film<'_> {
     fn refused(&self, acceptance: Option<RunAcceptance>) -> Error {
         let command = Command::Run {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             targets: None,
             acceptance,
         };
@@ -603,7 +603,7 @@ impl Film<'_> {
         let node = snapshot.project.storyboard.unplaced[0].graph.nodes[0].id;
         self.app.send(Command::Reroll {
             project,
-            shot,
+            owner: shot.into(),
             node,
         });
     }
@@ -616,7 +616,10 @@ impl Film<'_> {
 
     fn reuse(&self) -> Reuse {
         let (project, shot) = (self.project, self.shot);
-        match self.app.send(Command::Compile { project, shot }) {
+        match self.app.send(Command::Compile {
+            project,
+            owner: shot.into(),
+        }) {
             Reply::Compiled { reuse, .. } => reuse,
             other => panic!("expected Compiled, got {other:?}"),
         }
@@ -641,7 +644,7 @@ impl Film<'_> {
     fn takes(&self) -> Vec<Take> {
         let listed = self.app.send(Command::ListTakes {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
         });
         match listed {
             Reply::Takes { takes, .. } => takes,
@@ -762,7 +765,7 @@ fn a_crash_between_sending_and_the_answer_leaves_the_job_unknown() {
     let run = |acceptance| {
         after.engine.request(Request::new(Command::Run {
             project: reopened.project,
-            shot: reopened.shot,
+            owner: reopened.shot.into(),
             targets: None,
             acceptance,
         }))
@@ -1407,7 +1410,7 @@ fn the_ledger_is_no_part_of_what_undo_and_revisions_cover() {
     cloud.now(Standing::Done);
     app.hear_state(JobState::Succeeded);
     let job = film.job();
-    assert_eq!(job.shot, Some(film.shot), "though the Shot is gone");
+    assert_eq!(job.owner, Some(film.shot.into()), "though the Shot is gone");
     app.send(Command::Redo { project });
     assert_eq!(film.job(), job);
 }
@@ -2240,7 +2243,7 @@ fn jobs_waiting_for_one_provider_hold_up_no_other() {
     };
     app.send(Command::PinEndpoint {
         project: elsewhere.project,
-        shot: elsewhere.shot,
+        owner: elsewhere.shot.into(),
         node: snapshot.project.storyboard.unplaced[0].graph.nodes[0].id,
         endpoint: Some(EndpointId("annex/text-to-video".to_owned())),
     });

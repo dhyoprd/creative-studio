@@ -118,9 +118,10 @@ impl PlaybackPlan {
                 let take = take
                     .or(target.selected_take)
                     .ok_or_else(|| invalid(format!("Shot {shot} has no Take to play")))?;
-                target
-                    .take(take)
-                    .ok_or(Error::TakeNotFound { shot, take })?;
+                target.take(take).ok_or(Error::TakeNotFound {
+                    owner: shot.into(),
+                    take,
+                })?;
                 let source = ClipSource::Shot {
                     shot,
                     pinned_take: Some(take),

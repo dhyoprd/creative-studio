@@ -540,7 +540,7 @@ mod tests {
             false,
         );
         let refused = Compiled::invalid(
-            ShotId(1),
+            ShotId(1).into(),
             vec![CompileError::NoEligibleEndpoint {
                 node: node.id,
                 capability: Capability::TextToVideo,

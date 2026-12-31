@@ -819,7 +819,7 @@ mod tests {
         runs.apply(&ApiEvent::RunStarted {
             project,
             run,
-            shot: SHOT,
+            owner: SHOT.into(),
             est_cost_usd: 0.0,
         });
         for (node, missed) in failed {

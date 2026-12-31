@@ -160,10 +160,19 @@ fn a_camera_has_its_place(studio: &mut dyn Studio, bundles: &Path) {
     let [_, set, _] = still_then_video(&mut film);
     film.set_output(set);
     let (project, shot) = (film.project, film.shot);
-    let compile = Request::new(Command::Compile { project, shot });
+    let compile = Request::new(Command::Compile {
+        project,
+        owner: shot.into(),
+    });
     let refused = film.studio.request(compile);
     let errors = vec![CompileError::OutputNodeNotMedia { node: set }];
-    assert_eq!(refused, Err(Error::GraphInvalid { shot, errors }));
+    assert_eq!(
+        refused,
+        Err(Error::GraphInvalid {
+            owner: shot.into(),
+            errors
+        })
+    );
 
     let Reply::NodeTypes { node_types } = film.send(Command::ListNodeTypes) else {
         panic!("expected NodeTypes");
@@ -193,7 +202,10 @@ fn a_camera_has_its_place_over_json_rpc() {
 
 fn compiled(film: &mut Film) -> Result<ExecutionDag, Error> {
     let (project, shot) = (film.project, film.shot);
-    let compile = Request::new(Command::Compile { project, shot });
+    let compile = Request::new(Command::Compile {
+        project,
+        owner: shot.into(),
+    });
     match film.studio.request(compile)? {
         Reply::Compiled { dag, .. } => Ok(dag),
         other => panic!("expected Compiled, got {other:?}"),
@@ -204,7 +216,7 @@ fn pin(film: &mut Film, node: NodeId, endpoint: Option<&str>) {
     let (project, shot) = (film.project, film.shot);
     film.send(Command::PinEndpoint {
         project,
-        shot,
+        owner: shot.into(),
         node,
         endpoint: endpoint.map(|id| EndpointId(id.to_owned())),
     });
@@ -255,7 +267,7 @@ fn the_camera_decides_and_its_losses_are_named(studio: &mut dyn Studio, bundles:
     let (project, shot) = (film.project, film.shot);
     film.send(Command::SetParam {
         project,
-        shot,
+        owner: shot.into(),
         node: video,
         name: CAMERA_FIT_PARAM.to_owned(),
         value: Some(ParamValue::CameraFit(CameraFit::Exact)),
@@ -269,7 +281,10 @@ fn the_camera_decides_and_its_losses_are_named(studio: &mut dyn Studio, bundles:
     let errors = vec![refused];
     assert_eq!(
         compiled(&mut film),
-        Err(Error::GraphInvalid { shot, errors })
+        Err(Error::GraphInvalid {
+            owner: shot.into(),
+            errors
+        })
     );
     pin(&mut film, video, None);
     assert_eq!(losses(&mut film, video), followed);

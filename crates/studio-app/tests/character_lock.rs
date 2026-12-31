@@ -75,7 +75,10 @@ fn still_of(film: &mut Film, prompt: &str, characters: &[CharacterId]) -> NodeId
 
 fn compiled(film: &mut Film, node: NodeId) -> Result<DagNode, Vec<CompileError>> {
     let (project, shot) = (film.project, film.shot);
-    let compile = Request::new(Command::Compile { project, shot });
+    let compile = Request::new(Command::Compile {
+        project,
+        owner: shot.into(),
+    });
     match film.studio.request(compile) {
         Ok(Reply::Compiled { dag, .. }) => {
             Ok(dag.nodes.into_iter().find(|n| n.id == node).unwrap())
@@ -198,7 +201,7 @@ fn a_lock_is_never_silently_dropped(studio: &mut dyn Studio, bundles: &Path) {
     assert!(compiled(film, still).is_ok());
     let set = |characters| Command::SetParam {
         project,
-        shot,
+        owner: shot.into(),
         node: still,
         name: CHARACTERS_PARAM.to_owned(),
         value: Some(ParamValue::Characters(characters)),
@@ -418,7 +421,7 @@ fn crops_go_once_agreed_to_and_the_take_records_them(studio: &mut dyn Studio, bu
     let value = Some(ParamValue::Characters(vec![again]));
     film.send(Command::SetParam {
         project,
-        shot,
+        owner: shot.into(),
         node: still,
         name,
         value,
@@ -477,7 +480,7 @@ fn generated_references_ask_nothing(studio: &mut dyn Studio, bundles: &Path) {
     let mute = |film: &mut Film, node, output| {
         film.send(Command::SetOutputNode {
             project,
-            shot: film.shot,
+            owner: film.shot.into(),
             node,
             output,
         })

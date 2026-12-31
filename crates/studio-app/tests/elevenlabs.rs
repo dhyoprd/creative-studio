@@ -83,7 +83,10 @@ fn made_in(film: &mut Film<'_>) -> (AssetId, TakeId) {
     let Reply::Snapshot { snapshot } = film.send(Command::Snapshot { project }) else {
         panic!("expected Snapshot");
     };
-    let Reply::Takes { takes, .. } = film.send(Command::ListTakes { project, shot }) else {
+    let Reply::Takes { takes, .. } = film.send(Command::ListTakes {
+        project,
+        owner: shot.into(),
+    }) else {
         panic!("expected Takes");
     };
     let ([asset], [take]) = (&snapshot.project.assets[..], &takes[..]) else {

@@ -13,8 +13,8 @@ use egui_tiles::{Behavior, SimplificationOptions, TileId, UiResponse};
 use studio_core::api::{Command, EngineEvent, Event, Reply, Request};
 use studio_core::{
     Capability, ClipId, DriftSource, EndpointId, Engine, Error, FrameStreamId, ModelState, NodeId,
-    NodeTypeDescriptor, Project, ProjectId, Rational, Revision, RoutingPolicy, RunAcceptance,
-    ShotId, Timestamp,
+    NodeTypeDescriptor, Owner, Project, ProjectId, Rational, Revision, RoutingPolicy,
+    RunAcceptance, ShotId, Timestamp,
 };
 use studio_render::TextureRegistry;
 
@@ -124,7 +124,7 @@ impl Open {
             }
             &Command::ListNodeEndpoints {
                 project,
-                shot,
+                owner: Owner::Shot(shot),
                 node,
             } if project == id => {
                 if let Ok(Reply::NodeEndpoints { endpoints, models }) = result {
@@ -445,7 +445,7 @@ impl Workspace {
         open.compiling = true;
         self.client.send(Request::new(Command::Compile {
             project: open.projection.project_id(),
-            shot,
+            owner: shot.into(),
         }));
     }
 
@@ -476,7 +476,7 @@ impl Workspace {
         open.choices_asked = asked;
         self.client.send(Request::new(Command::ListNodeEndpoints {
             project: open.projection.project_id(),
-            shot,
+            owner: shot.into(),
             node,
         }));
     }
@@ -731,11 +731,11 @@ impl Workspace {
             Ok(_) => {}
             // A graph that doesn't compile is an answer, not a failure: the
             // panel shows every reason on the Node it is about.
-            Err(Error::GraphInvalid { shot, errors })
+            Err(Error::GraphInvalid { owner, errors })
                 if matches!(request.command, Command::Compile { .. }) =>
             {
                 if let Some(open) = open_for(&mut self.open, &request) {
-                    open.compiled = Some(Compiled::invalid(shot, errors));
+                    open.compiled = Some(Compiled::invalid(owner, errors));
                 }
             }
             Err(error) => self.refused(&request, &error),
@@ -786,7 +786,7 @@ impl Workspace {
             }
         } else if let Command::Run {
             project,
-            shot,
+            owner: Owner::Shot(shot),
             targets,
             ..
         } = &request.command
@@ -1056,7 +1056,7 @@ impl Workspace {
         open.runs.starting();
         self.client.send(Request::new(Command::Run {
             project: open.projection.project_id(),
-            shot,
+            owner: shot.into(),
             targets,
             acceptance,
         }));

@@ -351,7 +351,7 @@ fn wire_to_first_image<'a>(asset: Option<&str>) -> UiHarness<'a> {
             let asset = root.import(project, std::path::Path::new(fixtures).join(name));
             root.apply(Command::SetParam {
                 project,
-                shot,
+                owner: shot.into(),
                 node: source,
                 name: "asset".to_owned(),
                 value: Some(ParamValue::Asset(asset)),
@@ -474,7 +474,7 @@ fn a_minimum_cost_and_an_unmet_limit_stay_clear_of_the_node_beside_them() {
             let endpoint = Some(EndpointId(METERED_TEXT_TO_VIDEO_ENDPOINT.to_owned()));
             root.apply(Command::PinEndpoint {
                 project,
-                shot,
+                owner: shot.into(),
                 node,
                 endpoint,
             })
@@ -482,7 +482,7 @@ fn a_minimum_cost_and_an_unmet_limit_stay_clear_of_the_node_beside_them() {
             if let Some((name, value)) = param {
                 root.apply(Command::SetParam {
                     project,
-                    shot,
+                    owner: shot.into(),
                     node,
                     name: name.to_owned(),
                     value: Some(value),
@@ -683,7 +683,7 @@ fn a_node_the_engine_changes_elsewhere_is_drawn_where_the_project_has_it() {
     ui.root
         .apply(Command::SetNodeEditor {
             project,
-            shot,
+            owner: shot.into(),
             nodes: vec![studio_core::api::NodeEditorUpdate {
                 node: prompt,
                 editor: NodeEditor {

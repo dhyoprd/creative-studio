@@ -15,6 +15,7 @@ use crate::asset::{Asset, AssetId};
 use crate::blobs::{BlobHash, BlobStore};
 use crate::character::{Character, CharacterId};
 use crate::compile::CacheKey;
+use crate::cue::CueId;
 use crate::error::Error;
 use crate::export::{ExportId, ExportRecord};
 use crate::fallback::Fallbacks;
@@ -26,6 +27,7 @@ use crate::ledger::{
 use crate::media::MediaSpec;
 use crate::model::{EditRate, Format, NextIds, Project, Revision, State};
 use crate::money::Usd;
+use crate::owner::Owner;
 use crate::pricing::Estimate;
 use crate::providers::{EndpointId, ProviderId};
 use crate::routing::RoutingPolicy;
@@ -220,13 +222,23 @@ const MIGRATIONS: &[&str] = &[
     // 17: a Shot's Set under its own name, as near as SQL lets it: `set` is a
     // word of its.
     "ALTER TABLE shot RENAME COLUMN stage TO shot_set;",
+    // 18: the Cue whose Run submitted a Job, which then has no Shot.
+    "ALTER TABLE job ADD COLUMN cue INTEGER;
+     CREATE INDEX job_by_cue_node ON job (cue, node);",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
 const JOB_RECORD: &str = "id, shot, node, cache_key, endpoint, ran_on, state, handle, \
                           est_cost, actual_cost, created_at, submitted_at, \
                           finished_at, error, dismissed, cancel_requested_at, \
-                          est_cost_is_minimum, fallbacks, analysis";
+                          est_cost_is_minimum, fallbacks, analysis, cue";
+
+/// `owner` as the columns `shot` and `cue`, of which it fills one.
+fn owner_columns(owner: Owner) -> Result<[Option<i64>; 2], Error> {
+    let shot = owner.shot().map(|shot| stored(shot.0)).transpose()?;
+    let cue = owner.cue().map(|cue| stored(cue.0)).transpose()?;
+    Ok([shot, cue])
+}
 
 /// An open bundle. It holds SQLite's exclusive lock until dropped, so no
 /// other engine process can write the project meanwhile.
@@ -829,14 +841,15 @@ impl Bundle {
 
     /// Durably records `job` as submitting at `at`, at no new revision.
     pub(crate) fn record_job(&mut self, job: &NewJob, at: Timestamp) -> Result<JobRecord, Error> {
+        let [shot, cue] = job.owner.map_or(Ok([None, None]), owner_columns)?;
         self.conn
             .execute(
                 "INSERT INTO job (shot, node, cache_key, endpoint, ran_on, provider, local,
                                   request, ports, state, est_cost, est_cost_is_minimum,
-                                  created_at, fallbacks, analysis)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                                  created_at, fallbacks, analysis, cue)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
-                    job.shot.map(|s| stored(s.0)).transpose()?,
+                    shot,
                     job.node.map(|n| stored(n.0)).transpose()?,
                     job.key.0.to_hex(),
                     job.chosen().0,
@@ -851,6 +864,7 @@ impl Bundle {
                     stored(at.0)?,
                     json(&job.fallbacks)?,
                     job.analysis.as_ref().map(json).transpose()?,
+                    cue,
                 ],
             )
             .map_err(Error::storage)?;
@@ -917,23 +931,23 @@ impl Bundle {
             let record = self.job_record(row)?;
             Ok(Unfinished {
                 fallbacks: self.job_json(row, 17)?,
-                provider: ProviderId(self.job_column(row, 19)?),
-                local: self.job_column(row, 20)?,
-                ports: self.job_json(row, 21)?,
+                provider: ProviderId(self.job_column(row, 20)?),
+                local: self.job_column(row, 21)?,
+                ports: self.job_json(row, 22)?,
                 handle: self.optional_job_json(row, 7)?,
                 record,
             })
         })
     }
 
-    /// The Jobs in the ledger that a Job for `node` of `shot`, making what
+    /// The Jobs in the ledger that a Job for `node` of `owner`, making what
     /// `key` names, would repeat without anybody knowing their fate, oldest
     /// first: those `unknown` and not dismissed that made the same or were
     /// for the same Node, whatever it asked for then. Once a later Job of the
     /// same key or Node has succeeded, the user has gone past them.
     pub(crate) fn unknown_jobs(
         &self,
-        shot: ShotId,
+        owner: Owner,
         node: NodeId,
         key: &CacheKey,
     ) -> Result<Vec<JobRecordId>, Error> {
@@ -944,18 +958,21 @@ impl Bundle {
                  WHERE state = ?4 AND dismissed = 0 AND (
                     (cache_key = ?1 AND NOT EXISTS (
                         SELECT 1 FROM job WHERE cache_key = ?1 AND id > old.id AND state = ?5))
-                    OR (shot = ?2 AND node = ?3 AND NOT EXISTS (
+                    OR (shot IS ?2 AND cue IS ?6 AND node = ?3 AND NOT EXISTS (
                         SELECT 1 FROM job
-                        WHERE shot = ?2 AND node = ?3 AND id > old.id AND state = ?5)))
+                        WHERE shot IS ?2 AND cue IS ?6 AND node = ?3 AND id > old.id
+                            AND state = ?5)))
                  ORDER BY id",
             )
             .map_err(Error::storage)?;
+        let [shot, cue] = owner_columns(owner)?;
         let of = params![
             key.0.to_hex(),
-            stored(shot.0)?,
+            shot,
             stored(node.0)?,
             word(JobState::Unknown)?,
             word(JobState::Succeeded)?,
+            cue,
         ];
         let jobs = statement.query_map(of, |row| unsigned(row, 0).map(JobRecordId));
         jobs.and_then(Iterator::collect).map_err(Error::storage)
@@ -972,15 +989,16 @@ impl Bundle {
             .ok_or(Error::JobNotFound { job: id })
     }
 
-    /// Where the last result of each Node of `shot` came from: its last Job
+    /// Where the last result of each Node of `owner` came from: its last Job
     /// that made something. One that failed or was cancelled left the Node's
     /// last result as it was, and one still going has made nothing yet.
-    pub(crate) fn last_results(&self, shot: ShotId) -> Result<BTreeMap<NodeId, LastResult>, Error> {
-        let of = params![stored(shot.0)?, word(JobState::Succeeded)?];
+    pub(crate) fn last_results(&self, owner: Owner) -> Result<BTreeMap<NodeId, LastResult>, Error> {
+        let [shot, cue] = owner_columns(owner)?;
+        let of = params![shot, word(JobState::Succeeded)?, cue];
         let last = self.job_rows(
             "WHERE id IN (
                 SELECT MAX(id) FROM job
-                WHERE shot = ?1 AND node IS NOT NULL AND state = ?2
+                WHERE shot IS ?1 AND cue IS ?3 AND node IS NOT NULL AND state = ?2
                 GROUP BY node)",
             of,
             |row| {
@@ -1030,7 +1048,10 @@ impl Bundle {
         let mut fallbacks: Fallbacks = self.job_json(row, 17)?;
         Ok(JobRecord {
             id,
-            shot: optional(1)?.map(ShotId),
+            owner: match (optional(1)?, optional(19)?) {
+                (Some(shot), _) => Some(Owner::Shot(ShotId(shot))),
+                (None, cue) => cue.map(|cue| Owner::Cue(CueId(cue))),
+            },
             node: optional(2)?.map(NodeId),
             analysis: self.optional_job_json(row, 18)?,
             key: CacheKey(key),
@@ -1549,7 +1570,7 @@ mod tests {
     fn a_new_job() -> NewJob {
         NewJob {
             analysis: None,
-            shot: Some(ShotId(1)),
+            owner: Some(Owner::Shot(ShotId(1))),
             node: Some(NodeId(2)),
             key: CacheKey(BlobHash::of(b"a Node")),
             fallbacks: Fallbacks::new(),
@@ -1610,7 +1631,7 @@ mod tests {
         let repeats = |bundle: &Bundle, shot, node, makes: &str| {
             let key = CacheKey(BlobHash::of(makes.as_bytes()));
             bundle
-                .unknown_jobs(ShotId(shot), NodeId(node), &key)
+                .unknown_jobs(Owner::Shot(ShotId(shot)), NodeId(node), &key)
                 .unwrap()
         };
 
@@ -1680,7 +1701,7 @@ mod tests {
         let (mut bundle, _, _) = Bundle::open(&path).unwrap();
         let mut record = |(shot, node): (Option<u64>, Option<u64>), on: &str, end| {
             let job = NewJob {
-                shot: shot.map(ShotId),
+                owner: shot.map(|shot| Owner::Shot(ShotId(shot))),
                 node: node.map(NodeId),
                 endpoint: EndpointDescriptor {
                     id: EndpointId(on.to_owned()),
@@ -1714,7 +1735,10 @@ mod tests {
         record((None, None), "outside any Run", made());
 
         let last = |bundle: &Bundle| {
-            let last = bundle.last_results(ShotId(1)).unwrap().into_iter();
+            let last = bundle
+                .last_results(Owner::Shot(ShotId(1)))
+                .unwrap()
+                .into_iter();
             last.map(|(node, last)| (node.0, last.ran_on.0))
                 .collect::<Vec<_>>()
         };
@@ -1761,7 +1785,7 @@ mod tests {
         ] {
             bundle.change_job(job.id, &change, Timestamp(6)).unwrap();
         }
-        let last = bundle.last_results(ShotId(1)).unwrap();
+        let last = bundle.last_results(Owner::Shot(ShotId(1))).unwrap();
         let expected = LastResult {
             key: new.key,
             ran_on: EndpointId("fake/video".to_owned()),
@@ -1951,6 +1975,82 @@ mod tests {
 
         assert_eq!(bundle.jobs().unwrap(), [recorded]);
         assert_eq!((reopened.project, reopened_at), (state.project, revision));
+    }
+
+    /// A bundle as the engine wrote it before Cues, with a Job of its Shot.
+    fn version_17_bundle(path: &Path) {
+        std::fs::create_dir(path).unwrap();
+        let mut conn = Connection::open(path.join(DATABASE)).unwrap();
+        conn.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        migrate(&mut conn, &MIGRATIONS[..17], path).unwrap();
+        let key = BlobHash::of(b"a Node").to_hex();
+        conn.execute_batch(&format!(
+            r#"INSERT INTO project (id, name, script, edit_rate_num, edit_rate_den,
+                                    format_width, format_height, revision, next_shot)
+               VALUES (1, 'Pilot', 'Draft.', 24, 1, 1080, 1920, 5, 2);
+               INSERT INTO shot (id, scene, position, name, node_graph)
+               VALUES (1, NULL, 0, 'Lighthouse', '{{"next_node":3,"nodes":[],"connections":[]}}');
+               INSERT INTO job (shot, node, cache_key, endpoint, ran_on, provider, local, request,
+                                ports, state, est_cost, created_at)
+               VALUES (1, 2, '{key}', 'fake/video', 'fake/video', 'fake', 0, '{{}}',
+                       '[]', 'succeeded', 0, 3);"#,
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn a_bundle_from_before_cues_keeps_its_shots_jobs_apart_from_theirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_17_bundle(&path);
+        let (shot, cue) = (Owner::Shot(ShotId(1)), Owner::Cue(CueId(1)));
+
+        let (mut bundle, _, _) = Bundle::open(&path).unwrap();
+        let [old] = &bundle.jobs().unwrap()[..] else {
+            panic!("it held one Job");
+        };
+        assert_eq!((old.owner, old.node), (Some(shot), Some(NodeId(2))));
+        let of_a_cue = NewJob {
+            owner: Some(cue),
+            key: CacheKey(BlobHash::of(b"a line")),
+            ..a_new_job()
+        };
+        let recorded = bundle.record_job(&of_a_cue, Timestamp(4)).unwrap();
+        assert_eq!(recorded.owner, Some(cue));
+        let ran = |bundle: &Bundle, owner| {
+            let last = bundle.last_results(owner).unwrap().into_values();
+            last.map(|last| last.key).collect::<Vec<_>>()
+        };
+        assert_eq!(ran(&bundle, cue), [], "it has made nothing yet");
+        let handle = JobHandle::new(JobId("job".to_owned()), ());
+        for change in [
+            JobChange::Submitted(handle),
+            JobChange::Ended(JobEnd::Succeeded),
+        ] {
+            let changed = bundle.change_job(recorded.id, &change, Timestamp(5));
+            changed.unwrap();
+        }
+        drop(bundle);
+
+        let (mut bundle, _, _) = Bundle::open(&path).unwrap();
+        let owners: Vec<_> = (bundle.jobs().unwrap().iter())
+            .map(|job| job.owner)
+            .collect();
+        assert_eq!(owners, [Some(shot), Some(cue)]);
+        assert_eq!(ran(&bundle, shot), [old.key]);
+        assert_eq!(ran(&bundle, cue), [of_a_cue.key]);
+
+        // A Job of unknown fate holds up its own Node, not the one of the
+        // same ids in a Shot.
+        let lost = bundle.record_job(&of_a_cue, Timestamp(6)).unwrap().id;
+        let nobody_knows = JobFailure::new(FailureKind::Unavailable, "no answer");
+        let unknown = JobChange::Ended(JobEnd::Unknown(nobody_knows));
+        bundle.change_job(lost, &unknown, Timestamp(7)).unwrap();
+        let other = CacheKey(BlobHash::of(b"another line"));
+        let node = NodeId(2);
+        assert_eq!(bundle.unknown_jobs(cue, node, &other).unwrap(), [lost]);
+        assert_eq!(bundle.unknown_jobs(shot, node, &other).unwrap(), []);
     }
 
     #[test]

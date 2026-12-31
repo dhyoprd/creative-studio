@@ -51,7 +51,7 @@ impl Edit {
         match self {
             Edit::AddNode(node_type) => Command::AddNode {
                 project,
-                shot,
+                owner: shot.into(),
                 node_type,
                 params: Default::default(),
             },
@@ -61,30 +61,30 @@ impl Edit {
                 asset,
             } => Command::AddNode {
                 project,
-                shot,
+                owner: shot.into(),
                 node_type,
                 params: [(param, ParamValue::Asset(asset))].into(),
             },
             Edit::RemoveNode(node) => Command::RemoveNode {
                 project,
-                shot,
+                owner: shot.into(),
                 node,
             },
             Edit::Connect { from, to } => Command::Connect {
                 project,
-                shot,
+                owner: shot.into(),
                 from,
                 to,
             },
             Edit::Disconnect { from, to } => Command::Disconnect {
                 project,
-                shot,
+                owner: shot.into(),
                 from,
                 to,
             },
             Edit::SetEditor(nodes) => Command::SetNodeEditor {
                 project,
-                shot,
+                owner: shot.into(),
                 nodes: nodes
                     .into_iter()
                     .map(|(node, editor)| studio_core::api::NodeEditorUpdate { node, editor })

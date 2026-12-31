@@ -125,7 +125,7 @@ impl<'a> Bench<'a> {
     fn add<const N: usize>(&mut self, node_type: &str, params: [(&str, ParamValue); N]) -> NodeId {
         let added = self.send(Command::AddNode {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node_type: NodeTypeId::new(node_type),
             params: params.map(|(name, value)| (name.to_owned(), value)).into(),
         });
@@ -138,7 +138,7 @@ impl<'a> Bench<'a> {
     fn connect(&mut self, from: PortRef, to: PortRef) {
         self.send(Command::Connect {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             from,
             to,
         });
@@ -153,7 +153,7 @@ impl<'a> Bench<'a> {
         self.connect(PortRef::new(prompt, "text"), PortRef::new(video, "prompt"));
         self.send(Command::SetOutputNode {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node: video,
             output: true,
         });
@@ -168,7 +168,7 @@ impl<'a> Bench<'a> {
     fn allow_other_models(&mut self, node: NodeId, model: Option<&str>) {
         self.send(Command::SetNodeRouting {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node,
             model: model.map(|model| ModelId(model.to_owned())),
             allow_other_models: true,
@@ -178,7 +178,7 @@ impl<'a> Bench<'a> {
     fn start(&mut self, acceptance: Option<RunAcceptance>) -> Result<(), Error> {
         let started = self.studio.request(Request::new(Command::Run {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             targets: None,
             acceptance,
         }))?;
@@ -212,7 +212,10 @@ impl<'a> Bench<'a> {
 
     fn takes(&mut self) -> Vec<Take> {
         let (project, shot) = (self.project, self.shot);
-        match self.send(Command::ListTakes { project, shot }) {
+        match self.send(Command::ListTakes {
+            project,
+            owner: shot.into(),
+        }) {
             Reply::Takes { takes, .. } => takes,
             other => panic!("expected Takes, got {other:?}"),
         }
@@ -547,7 +550,7 @@ fn a_node_pinned_to_an_endpoint_never_falls_back() {
         let (project, shot) = (bench.project, bench.shot);
         bench.send(Command::PinEndpoint {
             project,
-            shot,
+            owner: shot.into(),
             node: video,
             endpoint: Some(id(ENDPOINT)),
         });
@@ -751,7 +754,7 @@ fn the_users_media_goes_only_to_a_stand_in_they_agreed_to() {
         let (project, shot) = (bench.project, bench.shot);
         bench.send(Command::Reroll {
             project,
-            shot,
+            owner: shot.into(),
             node: video,
         });
         let events = bench.run(None);
@@ -777,7 +780,7 @@ fn a_model_pin_carries_no_stand_in_past_the_policy() {
         let (project, shot) = (bench.project, bench.shot);
         bench.send(Command::SetNodeRouting {
             project,
-            shot,
+            owner: shot.into(),
             node: video,
             model: Some(ModelId(MODEL.to_owned())),
             allow_other_models: false,

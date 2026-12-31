@@ -142,7 +142,7 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
             studio,
             Command::AddNode {
                 project,
-                shot,
+                owner: shot.into(),
                 node_type: NodeTypeId::new(node_type),
                 params: Default::default(),
             },
@@ -156,14 +156,21 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
         studio,
         Command::Connect {
             project,
-            shot,
+            owner: shot.into(),
             from: PortRef::new(prompt, "text"),
             to: PortRef::new(still, "prompt"),
         },
     )
     .unwrap();
 
-    let mut refused = send(studio, Command::Compile { project, shot }).unwrap_err();
+    let mut refused = send(
+        studio,
+        Command::Compile {
+            project,
+            owner: shot.into(),
+        },
+    )
+    .unwrap_err();
 
     if let Error::GraphInvalid { errors, .. } = &mut refused
         && let [CompileError::NoEligibleEndpoint { rejected, .. }] = &mut errors[..]
@@ -195,7 +202,7 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
     assert_eq!(
         refused,
         Error::GraphInvalid {
-            shot,
+            owner: shot.into(),
             errors: vec![CompileError::NoEligibleEndpoint {
                 node: still,
                 capability: Capability::TextToImage,
@@ -234,7 +241,7 @@ fn a_policy_is_set_undone_and_explains_itself_over_json_rpc() {
 fn compile(shot: &Shot<'_>) -> (ExecutionDag, Reuse) {
     let compiled = shot.root.send(Command::Compile {
         project: shot.project,
-        shot: shot.shot,
+        owner: shot.shot.into(),
     });
     match compiled {
         Ok(Reply::Compiled { dag, reuse }) => (dag, reuse),
@@ -314,7 +321,10 @@ fn stills_and_animations_are_routed_by_the_policy_too() {
     let routed = |policy: RoutingPolicy| {
         root.apply(Command::SetRoutingPolicy { project, policy })
             .unwrap();
-        let dag = match root.send(Command::Compile { project, shot }) {
+        let dag = match root.send(Command::Compile {
+            project,
+            owner: shot.into(),
+        }) {
             Ok(Reply::Compiled { dag, .. }) => dag,
             other => panic!("expected Compiled, got {other:?}"),
         };
@@ -398,7 +408,7 @@ fn stills_and_animations_are_routed_by_the_policy_too() {
 
     root.apply(Command::SetParam {
         project,
-        shot,
+        owner: shot.into(),
         node: still,
         name: "resolution".to_owned(),
         value: Some(named(720)),

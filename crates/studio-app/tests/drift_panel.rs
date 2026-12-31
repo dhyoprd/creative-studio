@@ -131,7 +131,7 @@ impl Film {
     fn run(&mut self) {
         let reroll = Command::Reroll {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node: self.still,
         };
         self.ui.root.apply(reroll).unwrap();

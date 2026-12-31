@@ -106,7 +106,7 @@ fn a_reference_is_noted_by_the_faces_it_shows(studio: &mut dyn Studio, bundles: 
     assert_eq!(ran_on(FACE_EMBEDDING_ENDPOINT), 3, "one for each face");
     assert_eq!(jobs.len(), 6);
     for job in jobs {
-        assert_eq!((job.shot, job.node), (None, None));
+        assert_eq!((job.owner, job.node), (None, None));
         assert_eq!(job.state, JobState::Succeeded);
         let of = job.analysis.unwrap().subject;
         assert_eq!(of, AnalysisSubject::References { character: mara });

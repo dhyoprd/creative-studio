@@ -185,7 +185,7 @@ impl Film {
     ) -> Result<NodeId> {
         let added = self.send(Command::AddNode {
             project: self.project,
-            shot,
+            owner: shot.into(),
             node_type: NodeTypeId::new(node_type),
             params: params.map(|(name, value)| (name.to_owned(), value)).into(),
         })?;
@@ -199,7 +199,7 @@ impl Film {
         let project = self.project;
         self.send(Command::Connect {
             project,
-            shot,
+            owner: shot.into(),
             from: PortRef::new(from.0, from.1),
             to: PortRef::new(to.0, to.1),
         })?;
@@ -350,7 +350,7 @@ fn direct(
         film.connect(shot, (map, "media"), (video, ControlKind::Depth.input()))?;
         film.send(Command::SetParam {
             project,
-            shot,
+            owner: shot.into(),
             node: video,
             name: ControlKind::Depth.strength_param().to_owned(),
             value: Share::new(LOOSELY).map(|share| ParamValue::Strength(Strength::Share(share))),
@@ -358,17 +358,20 @@ fn direct(
     }
     film.send(Command::SetOutputNode {
         project,
-        shot,
+        owner: shot.into(),
         node: video,
         output: true,
     })?;
     film.send(Command::PinEndpoint {
         project,
-        shot,
+        owner: shot.into(),
         node: video,
         endpoint: Some(EndpointId(form.endpoint.to_owned())),
     })?;
-    let compiled = film.send(Command::Compile { project, shot })?;
+    let compiled = film.send(Command::Compile {
+        project,
+        owner: shot.into(),
+    })?;
     let Reply::Compiled { dag, reuse } = compiled else {
         return Err(format!("{name} did not compile: {compiled:?}"));
     };
@@ -402,7 +405,7 @@ fn make(film: &Film, clips: &[Clip]) -> Result<usize> {
         let run = |acceptance| {
             film.engine.request(Request::new(Command::Run {
                 project: film.project,
-                shot: clip.shot,
+                owner: clip.shot.into(),
                 targets: None,
                 acceptance,
             }))

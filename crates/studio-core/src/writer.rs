@@ -26,6 +26,7 @@ use crate::ledger::{JobChange, JobRecord, JobRecordId, JobState, NewJob, Spend, 
 use crate::media::MediaReader;
 use crate::model::{Project, ProjectId, Revision, State};
 use crate::node_types::NodeRegistry;
+use crate::owner::Owner;
 use crate::playback::{PlaybackPlan, PlaybackRequest};
 use crate::providers::{Capability, ProviderRegistry};
 use crate::routing::weights_for;
@@ -52,7 +53,7 @@ pub(crate) enum ProjectOp {
     /// Reads a Shot's camera as Camera Moves.
     ReadCameraMoves(ShotId),
     /// Lists a Shot's Takes.
-    ListTakes(ShotId),
+    ListTakes(Owner),
     /// Lists the Export history.
     ListExports,
     /// Lists the Endpoints that offer a Capability, and which of them the
@@ -64,7 +65,7 @@ pub(crate) enum ProjectOp {
     },
     /// Lists what a Node may be pinned to.
     ListNodeEndpoints {
-        shot: ShotId,
+        owner: Owner,
         node: NodeId,
         node_types: Arc<NodeRegistry>,
         providers: Arc<ProviderRegistry>,
@@ -87,11 +88,11 @@ enum Work {
     /// already holds that result, [`Change::SelectTake`]. Unlike a client's
     /// change it is not recorded for undo, so undo keeps reverting the
     /// client's own edits.
-    KeepTake { shot: ShotId, made: NewTake },
+    KeepTake { owner: Owner, made: NewTake },
     /// Compiles a Shot's Node Graph as of the current revision, against the
     /// registries current when the request was made.
     Compile {
-        shot: ShotId,
+        owner: Owner,
         node_types: Arc<NodeRegistry>,
         providers: Arc<ProviderRegistry>,
         circumstances: Circumstances,
@@ -99,7 +100,7 @@ enum Work {
     /// Finds the Jobs of unknown fate that a new one for this Node, making
     /// what this key names, would repeat.
     UnknownJobs {
-        shot: ShotId,
+        owner: Owner,
         node: NodeId,
         key: CacheKey,
     },
@@ -251,17 +252,17 @@ impl WriterClient {
         }
     }
 
-    /// Compiles the Node Graph of `shot` as of the current revision.
+    /// Compiles the Node Graph of `owner` as of the current revision.
     pub(crate) fn compile(
         &self,
         expect_revision: Option<Revision>,
-        shot: ShotId,
+        owner: Owner,
         node_types: Arc<NodeRegistry>,
         providers: Arc<ProviderRegistry>,
         circumstances: Circumstances,
     ) -> Result<Compiled, Error> {
         let work = Work::Compile {
-            shot,
+            owner,
             node_types,
             providers,
             circumstances,
@@ -352,10 +353,10 @@ impl WriterClient {
         }
     }
 
-    /// The Jobs of unknown fate that a Job for `node` of `shot` would repeat.
-    fn unknown_jobs(&self, shot: ShotId, node: &DagNode) -> Result<Vec<JobRecordId>, Error> {
+    /// The Jobs of unknown fate that a Job for `node` of `owner` would repeat.
+    fn unknown_jobs(&self, owner: Owner, node: &DagNode) -> Result<Vec<JobRecordId>, Error> {
         let work = Work::UnknownJobs {
-            shot,
+            owner,
             node: node.id,
             key: node.key,
         };
@@ -373,10 +374,10 @@ impl WriterClient {
         }
     }
 
-    /// Keeps what a Run `made` as the selected Take of `shot`: the Take that
+    /// Keeps what a Run `made` as the selected Take of `owner`: the Take that
     /// already holds it, or a new one with an Asset for each of its media.
-    pub(crate) fn keep_take(&self, shot: ShotId, made: NewTake) -> Result<TakeId, Error> {
-        match self.send(None, Work::KeepTake { shot, made })? {
+    pub(crate) fn keep_take(&self, owner: Owner, made: NewTake) -> Result<TakeId, Error> {
+        match self.send(None, Work::KeepTake { owner, made })? {
             Done::Take(take) => Ok(take),
             _ => Err(unexpected()),
         }
@@ -408,15 +409,15 @@ impl WriterClient {
     }
 }
 
-/// The ledger as the Runs of one Shot ask it.
-pub(crate) struct ShotLedger {
+/// The ledger as the Runs of one Shot or Cue ask it.
+pub(crate) struct OwnerLedger {
     pub(crate) writer: WriterClient,
-    pub(crate) shot: ShotId,
+    pub(crate) owner: Owner,
 }
 
-impl UnknownJobs for ShotLedger {
+impl UnknownJobs for OwnerLedger {
     fn of(&self, node: &DagNode) -> Result<Vec<JobRecordId>, Error> {
-        self.writer.unknown_jobs(self.shot, node)
+        self.writer.unknown_jobs(self.owner, node)
     }
 }
 
@@ -454,9 +455,9 @@ impl Writer {
         }
         match work {
             Work::Client(op) => self.reply(op).map(Done::Reply),
-            Work::KeepTake { shot, made } => self.keep_take(shot, made).map(Done::Take),
+            Work::KeepTake { owner, made } => self.keep_take(owner, made).map(Done::Take),
             Work::Compile {
-                shot,
+                owner,
                 node_types,
                 providers,
                 circumstances,
@@ -464,18 +465,18 @@ impl Writer {
                 let project = &self.state.project;
                 let (mut dag, asks) = compile_asking(
                     project,
-                    shot,
+                    owner,
                     self.revision,
                     &node_types,
                     &providers.endpoints(),
                     &circumstances,
                 )?;
-                dag.warn_of_reroutes(&self.bundle.last_results(shot)?, &asks);
+                dag.warn_of_reroutes(&self.bundle.last_results(owner)?, &asks);
                 let policy = project.routing_policy.clone();
                 Ok(Done::Compiled(Box::new(Compiled { dag, asks, policy })))
             }
-            Work::UnknownJobs { shot, node, key } => {
-                let jobs = self.bundle.unknown_jobs(shot, node, &key)?;
+            Work::UnknownJobs { owner, node, key } => {
+                let jobs = self.bundle.unknown_jobs(owner, node, &key)?;
                 Ok(Done::UnknownJobs(jobs))
             }
             Work::BeginAnalysis => self.bundle.allocate_analysis().map(Done::Analysis),
@@ -554,21 +555,18 @@ impl Writer {
         })
     }
 
-    /// The Take of `shot` holding what a Run `made`, made the selected one: an
+    /// The Take of `owner` holding what a Run `made`, made the selected one: an
     /// existing Take if one holds it already, else a new one.
-    fn keep_take(&mut self, shot: ShotId, made: NewTake) -> Result<TakeId, Error> {
+    fn keep_take(&mut self, owner: Owner, made: NewTake) -> Result<TakeId, Error> {
         let project = &self.state.project;
-        let target = project
-            .storyboard
-            .shot(shot)
-            .ok_or(Error::ShotNotFound { shot })?;
+        let target = project.owned(owner)?;
         if let Some(take) = target.take_holding(&made, &project.assets) {
             if target.selected_take != Some(take) {
-                self.apply(Change::SelectTake { shot, take })?;
+                self.apply(Change::SelectTake { owner, take })?;
             }
             return Ok(take);
         }
-        let added = self.apply(Change::AddTake { shot, made })?;
+        let added = self.apply(Change::AddTake { owner, made })?;
         match added {
             (_, Some(Report::Take(take))) => Ok(take),
             _ => Err(Error::Internal {
@@ -618,7 +616,7 @@ impl Writer {
                 })
             }
             ProjectOp::ListNodeEndpoints {
-                shot,
+                owner,
                 node,
                 node_types,
                 providers,
@@ -626,7 +624,7 @@ impl Writer {
             } => {
                 let (endpoints, models) = choices(
                     &self.state.project,
-                    shot,
+                    owner,
                     node,
                     &node_types,
                     &providers.endpoints(),
@@ -668,11 +666,11 @@ impl Writer {
             ProjectOp::ReadCameraMoves(shot) => Ok(Reply::CameraMoves {
                 reading: self.shot(shot)?.set.camera.as_moves(),
             }),
-            ProjectOp::ListTakes(shot) => {
-                let shot = self.shot(shot)?;
+            ProjectOp::ListTakes(owner) => {
+                let owned = self.state.project.owned(owner)?;
                 Ok(Reply::Takes {
-                    takes: shot.takes.clone(),
-                    selected: shot.selected_take,
+                    takes: owned.takes.to_vec(),
+                    selected: owned.selected_take,
                 })
             }
         }
@@ -752,11 +750,11 @@ impl Writer {
             revision,
             what,
         });
-        for (shot, take) in selected_takes(&self.state) {
-            if selected_before.get(&shot).copied().flatten() != take {
+        for (owner, take) in selected_takes(&self.state) {
+            if selected_before.get(&owner).copied().flatten() != take {
                 self.events.publish(&Event::TakeSelected {
                     project: self.id,
-                    shot,
+                    owner,
                     take,
                 });
             }
@@ -772,14 +770,11 @@ fn unexpected() -> Error {
     }
 }
 
-/// Each Shot's selected Take.
-fn selected_takes(state: &State) -> BTreeMap<ShotId, Option<TakeId>> {
-    state
-        .project
-        .storyboard
-        .shots()
-        .map(|shot| (shot.id, shot.selected_take))
-        .collect()
+/// The selected Take of each Shot and Cue.
+fn selected_takes(state: &State) -> BTreeMap<Owner, Option<TakeId>> {
+    let project = &state.project;
+    let selected = |owner| Some((owner, project.owned(owner).ok()?.selected_take));
+    project.owners().filter_map(selected).collect()
 }
 
 /// The session's undo and redo stacks. Undo history lasts only as long as
@@ -891,7 +886,7 @@ mod tests {
     fn a_job(number: usize) -> NewJob {
         NewJob {
             analysis: None,
-            shot: None,
+            owner: None,
             node: None,
             key: CacheKey(BlobHash::of(&number.to_le_bytes())),
             endpoint: EndpointDescriptor::new("fake/video", "fake", "fake", "fake-1", &[]),

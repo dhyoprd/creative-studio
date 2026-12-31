@@ -98,6 +98,11 @@ impl Shot {
             selected_take: None,
         }
     }
+
+    /// The Shot's Take with id `take`.
+    pub(crate) fn take(&self, take: TakeId) -> Option<&Take> {
+        self.takes.iter().find(|t| t.id == take)
+    }
 }
 
 /// Where a Shot sits: in a Scene or unplaced, at a position. A position of
@@ -208,11 +213,6 @@ impl Storyboard {
     /// A Shot, wherever it is.
     pub fn shot(&self, shot: ShotId) -> Option<&Shot> {
         self.shots().find(|s| s.id == shot)
-    }
-
-    /// A Shot's Node Graph, to edit.
-    pub(crate) fn graph_mut(&mut self, shot: ShotId) -> Result<&mut NodeGraph, Error> {
-        Ok(&mut self.shot_mut(shot)?.graph)
     }
 
     /// A Shot, wherever it is, to edit.

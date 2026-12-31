@@ -638,7 +638,10 @@ fn a_node_that_is_not_pinned_still_goes_to_the_test_provider() {
     let image = root.add_node(project, shot, "text_to_image", []);
     root.connect(project, shot, (prompt, "text"), (image, "prompt"));
 
-    let compiled: Result<Reply, Error> = root.send(Command::Compile { project, shot });
+    let compiled: Result<Reply, Error> = root.send(Command::Compile {
+        project,
+        owner: shot.into(),
+    });
 
     let Ok(Reply::Compiled { dag, .. }) = compiled else {
         panic!("expected Compiled, got {compiled:?}");

@@ -106,7 +106,7 @@ mod tests {
 
     fn reuse(nodes: Vec<DagNode>, cached: &[u64], in_flight: &[u64]) -> Reuse {
         let dag = ExecutionDag {
-            shot: ShotId(1),
+            owner: ShotId(1).into(),
             revision: Revision(1),
             nodes,
             cost: Estimate::default(),

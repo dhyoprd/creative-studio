@@ -324,7 +324,7 @@ impl Keyed {
         };
         self.send(Command::AddNode {
             project,
-            shot,
+            owner: shot.into(),
             node_type: NodeTypeId::new("clip"),
             params: Default::default(),
         });
@@ -334,14 +334,17 @@ impl Keyed {
     /// Why `shot` doesn't compile, by its only Node's Endpoints.
     fn compile(&self, shot: ShotId) -> Result<(), Vec<RejectionReason>> {
         let project = self.project;
-        self.graph(Command::Compile { project, shot })
+        self.graph(Command::Compile {
+            project,
+            owner: shot.into(),
+        })
     }
 
     /// Runs `shot`, or says why it doesn't compile.
     fn run(&self, shot: ShotId) -> Result<(), Vec<RejectionReason>> {
         self.graph(Command::Run {
             project: self.project,
-            shot,
+            owner: shot.into(),
             targets: None,
             acceptance: None,
         })

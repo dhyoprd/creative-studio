@@ -319,7 +319,7 @@ fn shot_with(engine: &Engine, dir: &Path, types: &[&str]) -> (ProjectId, ShotId,
                 engine,
                 Command::AddNode {
                     project,
-                    shot,
+                    owner: shot.into(),
                     node_type: NodeTypeId::new(node_type),
                     params: BTreeMap::new(),
                 },
@@ -360,7 +360,7 @@ fn a_slow_job_does_not_block_cpu_executors() {
         &engine,
         Command::Run {
             project,
-            shot,
+            owner: shot.into(),
             targets: None,
             acceptance: None,
         },
@@ -422,7 +422,7 @@ fn a_node_is_told_nothing_on_an_optional_input_that_is_not_connected() {
         &engine,
         Command::Connect {
             project,
-            shot,
+            owner: shot.into(),
             from: PortRef::new(nodes[0], "text"),
             to: PortRef::new(nodes[1], "text"),
         },
@@ -453,7 +453,7 @@ fn run_ids_are_distinct_within_a_session() {
                 &engine,
                 Command::Run {
                     project,
-                    shot,
+                    owner: shot.into(),
                     targets: None,
                     acceptance: None,
                 },
@@ -484,7 +484,7 @@ fn closing_a_project_does_not_wait_for_its_runs_and_a_late_take_is_refused() {
         &engine,
         Command::SetOutputNode {
             project,
-            shot,
+            owner: shot.into(),
             node: nodes[0],
             output: true,
         },
@@ -494,7 +494,7 @@ fn closing_a_project_does_not_wait_for_its_runs_and_a_late_take_is_refused() {
         &engine,
         Command::Run {
             project,
-            shot,
+            owner: shot.into(),
             targets: None,
             acceptance: None,
         },
@@ -532,7 +532,7 @@ fn start(engine: &Engine, project: ProjectId, shot: ShotId) -> RunId {
         engine,
         Command::Run {
             project,
-            shot,
+            owner: shot.into(),
             targets: None,
             acceptance: None,
         },
@@ -608,7 +608,7 @@ fn cancelling_a_run_submits_no_job_that_was_still_waiting_its_turn() {
         &engine,
         Command::Reroll {
             project,
-            shot,
+            owner: shot.into(),
             node: nodes[1],
         },
     );
@@ -706,7 +706,7 @@ fn editor_metadata_never_re_bills_a_run_after_it_hits_the_cache_on_every_node() 
         &engine,
         Command::SetOutputNode {
             project,
-            shot,
+            owner: shot.into(),
             node: nodes[0],
             output: true,
         },
@@ -721,7 +721,7 @@ fn editor_metadata_never_re_bills_a_run_after_it_hits_the_cache_on_every_node() 
         &engine,
         Command::SetNodeEditor {
             project,
-            shot,
+            owner: shot.into(),
             nodes: nodes
                 .iter()
                 .enumerate()
@@ -768,7 +768,13 @@ fn editor_metadata_never_re_bills_a_run_after_it_hits_the_cache_on_every_node() 
 
 /// What a Run of the Shot would find made or being made, and newly cost.
 fn reuse(engine: &Engine, project: ProjectId, shot: ShotId) -> Reuse {
-    match send(engine, Command::Compile { project, shot }) {
+    match send(
+        engine,
+        Command::Compile {
+            project,
+            owner: shot.into(),
+        },
+    ) {
         Reply::Compiled { reuse, .. } => reuse,
         other => panic!("expected Compiled, got {other:?}"),
     }
@@ -797,7 +803,7 @@ fn a_job_in_flight_is_left_out_of_the_new_cost() {
         &engine,
         Command::Run {
             project,
-            shot,
+            owner: shot.into(),
             targets,
             acceptance: None,
         },

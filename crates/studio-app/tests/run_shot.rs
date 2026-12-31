@@ -74,10 +74,13 @@ fn running_a_shot_emits_its_events_in_order_and_yields_the_selected_take() {
             Event::RunStarted {
                 project,
                 run: r,
-                shot: s,
+                owner,
                 est_cost_usd,
             } => {
-                assert_eq!((*project, *r, *s), (shot.project, run, shot.shot));
+                assert_eq!(
+                    (*project, *r, *owner),
+                    (shot.project, run, shot.shot.into())
+                );
                 assert!(*est_cost_usd > 0.0);
             }
             Event::JobSubmitted { endpoint, .. } => assert_eq!(endpoint.0, TEST_ENDPOINT),
@@ -176,7 +179,7 @@ fn a_new_take_becomes_the_selected_take() {
     // A different prompt is a different request, so a different Take.
     root.apply(Command::SetParam {
         project: shot.project,
-        shot: shot.shot,
+        owner: shot.shot.into(),
         node: shot.prompt,
         name: "text".to_owned(),
         value: Some(ParamValue::Text("A lighthouse at dawn".to_owned())),
@@ -201,7 +204,7 @@ fn selecting_a_take_emits_take_selected_and_is_undoable_and_redoable() {
     let first = yielded(&shot.run_to_end().1);
     root.apply(Command::SetParam {
         project: shot.project,
-        shot: shot.shot,
+        owner: shot.shot.into(),
         node: shot.prompt,
         name: "text".to_owned(),
         value: Some(ParamValue::Text("A lighthouse at dawn".to_owned())),
@@ -222,7 +225,7 @@ fn selecting_a_take_emits_take_selected_and_is_undoable_and_redoable() {
     );
     let take_selected = |take| Event::TakeSelected {
         project: shot.project,
-        shot: shot.shot,
+        owner: shot.shot.into(),
         take: Some(take),
     };
     assert_eq!(
@@ -260,7 +263,7 @@ fn selecting_a_take_the_shot_does_not_have_is_refused() {
     assert_eq!(
         refused,
         Err(Error::TakeNotFound {
-            shot: shot.shot,
+            owner: shot.shot.into(),
             take: others
         })
     );
@@ -281,7 +284,12 @@ fn takes_survive_closing_and_reopening_the_bundle() {
     let root = root.restart();
     let (project, _) = root.open(&bundle).unwrap();
 
-    let reopened = root.send(Command::ListTakes { project, shot }).unwrap();
+    let reopened = root
+        .send(Command::ListTakes {
+            project,
+            owner: shot.into(),
+        })
+        .unwrap();
     assert_eq!(
         reopened,
         Reply::Takes {

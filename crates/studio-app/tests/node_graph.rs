@@ -36,7 +36,7 @@ impl<'a> Shot<'a> {
     fn add(&self, node_type: &str) -> Result<NodeId, Error> {
         match self.root.send(Command::AddNode {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node_type: NodeTypeId::new(node_type),
             params: BTreeMap::new(),
         })? {
@@ -48,7 +48,7 @@ impl<'a> Shot<'a> {
     fn connect(&self, from: NodeId, out: &str, to: NodeId, input: &str) -> Command {
         Command::Connect {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             from: PortRef::new(from, out),
             to: PortRef::new(to, input),
         }
@@ -57,7 +57,7 @@ impl<'a> Shot<'a> {
     fn set_text(&self, node: NodeId, param: &str, text: &str) -> Command {
         Command::SetParam {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node,
             name: param.to_owned(),
             value: Some(ParamValue::Text(text.to_owned())),
@@ -67,7 +67,7 @@ impl<'a> Shot<'a> {
     fn output(&self, node: NodeId) -> Command {
         Command::SetOutputNode {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node,
             output: true,
         }
@@ -76,7 +76,7 @@ impl<'a> Shot<'a> {
     fn pin(&self, node: NodeId, endpoint: &str) -> Command {
         Command::PinEndpoint {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node,
             endpoint: Some(EndpointId(endpoint.to_owned())),
         }
@@ -89,7 +89,7 @@ impl<'a> Shot<'a> {
     fn compile(&self) -> Result<ExecutionDag, Error> {
         match self.root.send(Command::Compile {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
         })? {
             Reply::Compiled { dag, .. } => Ok(dag),
             other => panic!("expected Compiled, got {other:?}"),
@@ -124,7 +124,10 @@ fn compiling_a_prompt_feeding_text_to_video_routes_to_the_test_provider_and_runs
 
     let dag = shot.compile().unwrap();
 
-    assert_eq!((dag.shot, dag.revision), (shot.shot, before.revision));
+    assert_eq!(
+        (dag.owner, dag.revision),
+        (shot.shot.into(), before.revision)
+    );
     let order: Vec<_> = dag.nodes.iter().map(|n| n.id).collect();
     assert_eq!(order, [prompt, video]);
     let endpoint = dag.nodes[1].endpoint.as_ref().expect("a routed Endpoint");
@@ -177,13 +180,13 @@ fn compile_reports_every_error_of_the_graph_at_once() {
     let compiled = shot.compile();
 
     let Err(Error::GraphInvalid {
-        shot: failed,
+        owner: failed,
         errors,
     }) = compiled
     else {
         panic!("expected GraphInvalid, got {compiled:?}");
     };
-    assert_eq!(failed, shot.shot);
+    assert_eq!(failed, shot.shot.into());
     assert_eq!(
         errors,
         [
@@ -216,26 +219,26 @@ fn every_mutation(shot: &Shot) -> Vec<Mutation> {
         shot.pin(video, TEST_ENDPOINT),
         Command::SetNodeRouting {
             project: shot.project,
-            shot: shot.shot,
+            owner: shot.shot.into(),
             node: video,
             model: Some(ModelId("test-procedural".into())),
             allow_other_models: true,
         },
         Command::Disconnect {
             project: shot.project,
-            shot: shot.shot,
+            owner: shot.shot.into(),
             from: PortRef::new(prompt, "text"),
             to: PortRef::new(video, "prompt"),
         },
         shot.connect(spare, "text", video, "prompt"),
         Command::RemoveNode {
             project: shot.project,
-            shot: shot.shot,
+            owner: shot.shot.into(),
             node: spare,
         },
         Command::SetParam {
             project: shot.project,
-            shot: shot.shot,
+            owner: shot.shot.into(),
             node: prompt,
             name: "text".into(),
             value: None,
@@ -312,7 +315,7 @@ fn a_removed_node_comes_back_with_its_connections_and_its_id_is_never_reused() {
 
     shot.apply(Command::RemoveNode {
         project: shot.project,
-        shot: shot.shot,
+        owner: shot.shot.into(),
         node: prompt,
     })
     .unwrap();
@@ -386,7 +389,7 @@ fn a_refused_graph_mutation_changes_nothing_and_emits_nothing() {
         (
             Command::Disconnect {
                 project: shot.project,
-                shot: shot.shot,
+                owner: shot.shot.into(),
                 from: PortRef::new(video, "video"),
                 to: PortRef::new(prompt, "text"),
             },
@@ -407,7 +410,7 @@ fn a_refused_graph_mutation_changes_nothing_and_emits_nothing() {
         (
             Command::RemoveNode {
                 project: shot.project,
-                shot: shot.shot,
+                owner: shot.shot.into(),
                 node: gone,
             },
             Error::NodeNotFound { node: gone },
@@ -415,7 +418,7 @@ fn a_refused_graph_mutation_changes_nothing_and_emits_nothing() {
         (
             Command::AddNode {
                 project: shot.project,
-                shot: ShotId(99),
+                owner: ShotId(99).into(),
                 node_type: NodeTypeId::new("prompt"),
                 params: BTreeMap::new(),
             },
@@ -427,7 +430,7 @@ fn a_refused_graph_mutation_changes_nothing_and_emits_nothing() {
     }
     let blank = root.send(Command::AddNode {
         project: shot.project,
-        shot: shot.shot,
+        owner: shot.shot.into(),
         node_type: NodeTypeId::new(" "),
         params: BTreeMap::new(),
     });
@@ -448,7 +451,7 @@ fn a_node_can_be_added_with_params_already_set() {
     let reply = root
         .send(Command::AddNode {
             project: shot.project,
-            shot: shot.shot,
+            owner: shot.shot.into(),
             node_type: NodeTypeId::new("prompt"),
             params: BTreeMap::from([("text".to_owned(), ParamValue::Text("A lighthouse".into()))]),
         })

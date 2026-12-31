@@ -335,7 +335,7 @@ impl JobsPanel {
             let gone = matches!(destination(job, project), Some(Selection::Shot(_)));
             let node = match job.node {
                 Some(_) if gone => "Its Node was deleted.".to_owned(),
-                Some(node) if job.shot.is_some() => format!("For Node {node}."),
+                Some(node) if job.owner.is_some() => format!("For Node {node}."),
                 _ => String::new(),
             };
             let known = job.job.as_ref().map_or_else(String::new, |job| {
@@ -470,7 +470,7 @@ fn hand_back(button: &Response, job: JobRecordId) {
 /// What to select to see where `job` came from: its Node, or its Shot if the
 /// Node is gone, or nothing if that is gone too.
 fn destination(job: &JobRecord, project: &Project) -> Option<Selection> {
-    let shot = job.shot?;
+    let shot = job.owner?.shot()?;
     let from = match job.node {
         Some(node) => Selection::Node { shot, node },
         None => Selection::Shot(shot),
@@ -492,7 +492,7 @@ pub(crate) mod tests {
         JobRecord {
             analysis: None,
             id: JobRecordId(id),
-            shot: Some(ShotId(1)),
+            owner: Some(ShotId(1).into()),
             node: Some(NodeId(1)),
             key: CacheKey(BlobHash::of(&id.to_le_bytes())),
             endpoint: EndpointId("test/one".to_owned()),

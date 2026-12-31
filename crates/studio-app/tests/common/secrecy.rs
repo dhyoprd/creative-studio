@@ -205,7 +205,7 @@ pub fn use_with_keys(studio: &mut dyn Studio, vendors: &Loopback, bundles: &Path
             studio,
             Command::AddNode {
                 project,
-                shot,
+                owner: shot.into(),
                 node_type: NodeTypeId::new(node_type),
                 params: BTreeMap::from([(name.to_owned(), value)]),
             },
@@ -221,19 +221,19 @@ pub fn use_with_keys(studio: &mut dyn Studio, vendors: &Loopback, bundles: &Path
     for command in [
         Command::Connect {
             project,
-            shot,
+            owner: shot.into(),
             from: PortRef::new(prompt, "text"),
             to: PortRef::new(video, "prompt"),
         },
         Command::SetOutputNode {
             project,
-            shot,
+            owner: shot.into(),
             node: video,
             output: true,
         },
         Command::Run {
             project,
-            shot,
+            owner: shot.into(),
             targets: None,
             acceptance: None,
         },

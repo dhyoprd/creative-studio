@@ -281,7 +281,13 @@ fn what_cannot_be_scored_is_told(studio: &mut dyn Studio, bundles: &Path) {
     assert_eq!(missing, Error::AssetNotFound { asset });
     let (shot, take) = (film.shot, TakeId(999));
     let missing = refused(&mut film, DriftSource::Take { shot, take }, &[mara]);
-    assert_eq!(missing, Error::TakeNotFound { shot, take });
+    assert_eq!(
+        missing,
+        Error::TakeNotFound {
+            owner: shot.into(),
+            take
+        }
+    );
     let shot = ShotId(999);
     let missing = refused(&mut film, DriftSource::Take { shot, take }, &[mara]);
     assert_eq!(missing, Error::ShotNotFound { shot });
@@ -309,7 +315,10 @@ fn a_take_is_scored_and_left_alone(studio: &mut dyn Studio, bundles: &Path) {
     film.set_output(source);
     assert!(matches!(film.run(), RunOutcome::Succeeded));
     let (project, shot) = (film.project, film.shot);
-    let take = match film.send(Command::ListTakes { project, shot }) {
+    let take = match film.send(Command::ListTakes {
+        project,
+        owner: shot.into(),
+    }) {
         Reply::Takes { takes, .. } => takes[0].id,
         other => panic!("expected Takes, got {other:?}"),
     };

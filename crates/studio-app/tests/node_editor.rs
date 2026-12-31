@@ -78,7 +78,7 @@ fn walk(studio: &mut dyn Studio, bundles: &Path) {
             studio,
             Command::AddNode {
                 project,
-                shot,
+                owner: shot.into(),
                 node_type: NodeTypeId::new(node_type),
                 params: BTreeMap::new(),
             },
@@ -100,7 +100,7 @@ fn walk(studio: &mut dyn Studio, bundles: &Path) {
         studio,
         Command::SetNodeEditor {
             project,
-            shot,
+            owner: shot.into(),
             nodes: vec![
                 NodeEditorUpdate {
                     node: prompt,
