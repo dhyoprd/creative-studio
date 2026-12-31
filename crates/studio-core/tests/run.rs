@@ -211,6 +211,7 @@ fn descriptor(id: &str, output: PortType, capability: Option<Capability>) -> Nod
 
 fn text_to_video(prompt: &str, seed: u64) -> JobRequest {
     JobRequest::TextToVideo {
+        characters: Vec::new(),
         prompt: prompt.to_owned(),
         duration: Rational::whole(1),
         frame_size: Format::new(2, 2).unwrap(),

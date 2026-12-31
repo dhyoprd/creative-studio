@@ -1533,6 +1533,7 @@ mod tests {
                 minimum: true,
             },
             request: JobRequest::TextToVideo {
+                characters: Vec::new(),
                 prompt: "A lighthouse".to_owned(),
                 duration: Rational::whole(1),
                 frame_size: Format::new(2, 2).unwrap(),

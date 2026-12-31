@@ -4,14 +4,15 @@
 //! feature. With [`TestProviderConfig::metered`] it serves three more, with
 //! limits, and prices of every other unit, with
 //! [`TestProviderConfig::other_model`] one of another Model, and with
-//! [`TestProviderConfig::steered`] one that follows a Camera Path and one that
-//! knows Camera Moves by name. The others take a camera in words. With
+//! [`TestProviderConfig::steered`] one that follows a Camera Path, one that
+//! knows Camera Moves by name, one that takes Characters and one that makes
+//! nothing without any. The others take a camera in words. With
 //! [`TestProviderConfig::cloud`] they all pass for cloud ones.
 //!
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
 //! any, through the workspace's `MediaWriter`: a video as FFV1 in Matroska
 //! and an image as a lossless still, so decoded frames match
-//! [`Frames::frame`] bit for bit. Those made from an image say which, as
+//! [`Frames::frame`] bit for bit. Those made from images say which, as
 //! [`read_input_stamp`] reads it, and those that follow a Camera Path say
 //! where the camera is, or which Move it was told, as [`read_camera_stamp`]
 //! does. Its first
@@ -36,12 +37,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use studio_core::{
-    Aspect, BlobHash, CameraForm, CancelOutcome, CancelSignal, Capability, Date, Durations,
-    EndpointDescriptor, FailureKind, FrameRequest, JobFailure, JobHandle, JobId, JobInput,
-    JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, Limits, MediaError, MediaKind,
-    MediaReader, MediaRef, ModelId, MoveDirection, OutputRights, PixelFormat, Price, PriceUnit,
-    Provider, ProviderError, ProviderFuture, ProviderId, Rational, Resolution, ResolutionPrice,
-    UsageTerms, Usd, Value,
+    Aspect, BlobHash, CameraForm, CancelOutcome, CancelSignal, Capability, CharacterLimits, Date,
+    Durations, EndpointDescriptor, FailureKind, FrameRequest, JobFailure, JobHandle, JobId,
+    JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, Limits, MediaError,
+    MediaKind, MediaReader, MediaRef, ModelId, MoveDirection, OutputRights, PixelFormat, Price,
+    PriceUnit, Provider, ProviderError, ProviderFuture, ProviderId, Rational, Resolution,
+    ResolutionPrice, UsageTerms, Usd, Value,
 };
 
 pub use frames::{
@@ -49,7 +50,7 @@ pub use frames::{
     read_stamp,
 };
 
-use crate::{TestProviderConfig, camera};
+use crate::{TestProviderConfig, camera, characters};
 
 /// The test Provider's id.
 pub const PROVIDER: &str = "test";
@@ -86,6 +87,14 @@ pub const CAMERA_MOVES: [MoveDirection; 4] = [
     MoveDirection::DollyIn,
     MoveDirection::DollyOut,
 ];
+/// An Endpoint that takes up to two Characters, of three images each and four
+/// in all, for `Capability::TextToImage`, `Capability::TextToVideo` and
+/// `Capability::ImageToVideo`.
+pub const CHARACTERS_ENDPOINT: &str = "test/characters";
+/// An Endpoint that makes nothing without a Character and wants to see each
+/// from two sides, for `Capability::TextToImage` and
+/// `Capability::TextToVideo`.
+pub const CHARACTER_VIEWS_ENDPOINT: &str = "test/character-views";
 /// The procedural Model behind the others.
 pub const MODEL: &str = "test-procedural";
 /// The Model's fixed hash. Bump it whenever the frames for the same request change.
@@ -174,12 +183,20 @@ fn scripted(script: &str, marker: fn(FailureKind) -> String) -> Option<JobFailur
 }
 
 /// `request` as `endpoint` takes it, and the Move it is told by name, if any.
-/// Only one that follows a path gets the camera itself.
+/// Only one that follows a path gets the camera itself. The prompt introduces
+/// the Characters, whose images are its `Image 1` and so on.
 fn as_taken(
     endpoint: &EndpointDescriptor,
     request: &JobRequest,
 ) -> (JobRequest, Option<MoveDirection>) {
     let mut taken = request.clone();
+    if let JobRequest::TextToImage { prompt, .. }
+    | JobRequest::TextToVideo { prompt, .. }
+    | JobRequest::ImageToVideo { prompt, .. } = &mut taken
+    {
+        let token = |index| format!("Image {}", index + 1);
+        *prompt = characters::introduced(prompt, request, token).into_owned();
+    }
     let form = &endpoint.limits.camera;
     let (JobRequest::TextToVideo { prompt, camera, .. }
     | JobRequest::ImageToVideo { prompt, camera, .. }) = &mut taken
@@ -621,7 +638,7 @@ fn metered() -> [EndpointDescriptor; 3] {
 }
 
 /// The Endpoints that take more than a prompt and a first image.
-fn steered() -> [EndpointDescriptor; 2] {
+fn steered() -> [EndpointDescriptor; 4] {
     let follows = |id, camera| EndpointDescriptor {
         capabilities: vec![Capability::TextToVideo, Capability::ImageToVideo],
         limits: Limits {
@@ -637,6 +654,40 @@ fn steered() -> [EndpointDescriptor; 2] {
     [
         follows(CAMERA_PATH_ENDPOINT, CameraForm::Path { lens: true }),
         follows(CAMERA_MOVES_ENDPOINT, moves),
+        EndpointDescriptor {
+            capabilities: vec![
+                Capability::TextToImage,
+                Capability::TextToVideo,
+                Capability::ImageToVideo,
+            ],
+            limits: Limits {
+                characters: CharacterLimits {
+                    most: 2,
+                    images_each: 3,
+                    images: 4,
+                    fewest_each: 1,
+                    needed: false,
+                },
+                ..Limits::default()
+            },
+            ..endpoint(CHARACTERS_ENDPOINT, Capability::TextToImage)
+        },
+        EndpointDescriptor {
+            capabilities: vec![Capability::TextToImage, Capability::TextToVideo],
+            limits: Limits {
+                characters: CharacterLimits {
+                    most: 1,
+                    images_each: 2,
+                    images: 2,
+                    fewest_each: 2,
+                    needed: true,
+                },
+                ..Limits::default()
+            },
+            // Of two that take a Character, the one that takes more is chosen.
+            quality: QUALITY - 0.1,
+            ..endpoint(CHARACTER_VIEWS_ENDPOINT, Capability::TextToImage)
+        },
     ]
 }
 

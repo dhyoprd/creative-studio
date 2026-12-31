@@ -714,6 +714,7 @@ pub(crate) mod tests {
         let mut failed = job(3, JobState::Failed);
         failed.error = Some(told.clone());
         failed.fallback = Some(Fallback {
+            references: None,
             camera: None,
             chosen: EndpointId("test/zero".to_owned()),
             ran_on: EndpointId("test/one".to_owned()),

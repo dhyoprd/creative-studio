@@ -916,6 +916,7 @@ mod tests {
             fallbacks: Default::default(),
             est_cost: Estimate::exactly(Usd::from_cents(10)),
             request: JobRequest::TextToVideo {
+                characters: Vec::new(),
                 prompt: "a lighthouse".to_owned(),
                 duration: Rational::whole(1),
                 frame_size: Format::new(2, 2).unwrap(),

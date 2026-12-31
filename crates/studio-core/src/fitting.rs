@@ -13,6 +13,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish, all_lost};
+use crate::character::CharacterId;
+use crate::character_lock::{CharacterLimits, CharacterWish, RequestPart, left_out};
 use crate::compile::CompileWarning;
 use crate::error::Error;
 use crate::media::MediaKind;
@@ -43,6 +45,13 @@ pub struct Limits {
     /// otherwise.
     #[serde(default, skip_serializing_if = "CameraForm::is_words")]
     pub camera: CameraForm,
+    /// What it takes of Characters, if it makes pictures or video. Nothing
+    /// unless it says otherwise.
+    #[serde(default, skip_serializing_if = "CharacterLimits::is_nothing")]
+    pub characters: CharacterLimits,
+    /// The parts of a request that it takes one of each pair of, but not both.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refuses: Vec<[RequestPart; 2]>,
 }
 
 /// The lengths of video or audio an Endpoint makes, in seconds.
@@ -274,9 +283,20 @@ pub struct Wishes {
     pub source: Extent,
     /// How the camera is to move, if a Set is wired in.
     pub camera: Option<CameraWish>,
+    /// Who is to be recognisable in what is made, in order.
+    pub characters: Vec<CharacterWish>,
+    /// Whether what is made starts on an image it is given.
+    pub first_image: bool,
 }
 
 impl Wishes {
+    fn has(&self, part: RequestPart) -> bool {
+        match part {
+            RequestPart::FirstImage => self.first_image,
+            RequestPart::Characters => !self.characters.is_empty(),
+        }
+    }
+
     /// How large and long what an Endpoint makes of these wishes is, once
     /// they are `fitted` to it.
     pub fn made(&self, fitted: &Fitted) -> Extent {
@@ -300,6 +320,9 @@ pub struct Fitted {
     pub duration: Option<Rational>,
     /// The form it takes the camera in, if one is wired in that moves.
     pub camera: Option<CameraForm>,
+    /// How many images of each Character it is sent, in the order of the
+    /// wishes: always the first ones.
+    pub references: Vec<u32>,
     /// How it differs from what was asked.
     pub warnings: Vec<CompileWarning>,
 }
@@ -329,6 +352,23 @@ pub enum LimitUnmet {
     /// It would lose some of the camera, and the Node takes only an exact one.
     #[error("it would lose this of the camera: {}", all_lost(losses))]
     Camera { losses: Vec<CameraLoss> },
+    /// The Node asks for more Characters than it takes, or it takes none.
+    #[error("{}", too_many_characters(*asked, *most))]
+    Characters { asked: u32, most: u32 },
+    /// It works from reference images, and the Node names no Character.
+    #[error("it makes nothing without a Character")]
+    CharacterNeeded,
+    /// It needs more images of a Character than there are.
+    #[error("it needs {fewest} images of each Character, and {name} has {given}")]
+    CharacterImages {
+        character: CharacterId,
+        name: String,
+        given: u32,
+        fewest: u32,
+    },
+    /// It takes each of these parts of the request, but not the two together.
+    #[error("it doesn't take {} together with {}", parts[0], parts[1])]
+    Together { parts: [RequestPart; 2] },
 }
 
 impl Limits {
@@ -342,6 +382,8 @@ impl Limits {
     /// - **Camera:** in the form these limits name, with a warning for each
     ///   thing that is lost. If the wishes insist on an exact one, no motion
     ///   and no lens change may be.
+    /// - **Characters:** all of them, with the first of the images there are
+    ///   of each, and a warning if that isn't all.
     pub fn fit(&self, wishes: &Wishes) -> Result<Fitted, LimitUnmet> {
         let mut warnings = Vec::new();
         let refused = |kind: &&MediaKind| !self.inputs.is_empty() && !self.inputs.contains(kind);
@@ -352,6 +394,12 @@ impl Limits {
             && given > most
         {
             return Err(LimitUnmet::SourceFrames { given, most });
+        }
+        let references = self.characters.fit(&wishes.characters)?;
+        warnings.extend(left_out(&wishes.characters, &references));
+        let both = |[a, b]: &&[RequestPart; 2]| wishes.has(*a) && wishes.has(*b);
+        if let Some(&parts) = self.refuses.iter().find(both) {
+            return Err(LimitUnmet::Together { parts });
         }
         let resolution = self.resolution(wishes.resolution, wishes.frame_size)?;
         let frame_size = match wishes.frame_size {
@@ -409,6 +457,7 @@ impl Limits {
             resolution,
             duration,
             camera,
+            references,
             warnings,
         })
     }
@@ -470,6 +519,14 @@ pub(crate) fn seconds(time: Rational) -> String {
     match time.den() {
         1 => format!("{} s", time.num()),
         den => format!("{}/{den} s", time.num()),
+    }
+}
+
+fn too_many_characters(asked: u32, most: u32) -> String {
+    match most {
+        0 => "it doesn't take Characters".to_owned(),
+        1 => format!("it takes one Character, not {asked}"),
+        _ => format!("it takes at most {most} Characters, not {asked}"),
     }
 }
 
@@ -559,6 +616,7 @@ mod tests {
             fitted,
             Fitted {
                 camera: None,
+                references: Vec::new(),
                 frame_size: wishes.frame_size,
                 resolution: None,
                 duration: wishes.duration,
@@ -867,5 +925,43 @@ mod tests {
         );
         assert!("16x9".parse::<Aspect>().is_err());
         assert!("0:9".parse::<Aspect>().is_err());
+    }
+
+    #[test]
+    fn parts_that_do_not_go_together_rule_an_endpoint_out_only_together() {
+        let parts = [RequestPart::FirstImage, RequestPart::Characters];
+        let limits = Limits {
+            characters: CharacterLimits {
+                most: 1,
+                images_each: 1,
+                images: 1,
+                fewest_each: 1,
+                needed: false,
+            },
+            refuses: vec![parts],
+            ..Limits::default()
+        };
+        let ana = CharacterWish {
+            character: CharacterId(1),
+            name: "Ana".to_owned(),
+            images: Some(1),
+        };
+        let fit = |first_image, characters: &[CharacterWish]| {
+            let wishes = Wishes {
+                first_image,
+                characters: characters.to_vec(),
+                ..Wishes::default()
+            };
+            limits.fit(&wishes).map(|fitted| fitted.references)
+        };
+
+        assert_eq!(fit(true, &[]), Ok(vec![]));
+        assert_eq!(fit(false, std::slice::from_ref(&ana)), Ok(vec![1]));
+        let together = fit(true, &[ana]).unwrap_err();
+        assert_eq!(together, LimitUnmet::Together { parts });
+        assert_eq!(
+            together.to_string(),
+            "it doesn't take a first image together with Characters"
+        );
     }
 }

@@ -394,6 +394,7 @@ mod tests {
     #[test]
     fn a_fallback_stays_known_after_its_node_is_done() {
         let fallback = Fallback {
+            references: None,
             camera: None,
             chosen: EndpointId("test/one".to_owned()),
             ran_on: EndpointId("test/two".to_owned()),

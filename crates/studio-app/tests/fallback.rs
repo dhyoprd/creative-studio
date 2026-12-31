@@ -313,6 +313,7 @@ fn a_job_goes_to_the_next_best_endpoint_and_everything_says_so(mut bench: Bench<
         asked: Some(asked),
     };
     let expected = Fallback {
+        references: None,
         camera: None,
         chosen: id(ENDPOINT),
         ran_on: id(METERED_TEXT_TO_VIDEO_ENDPOINT),

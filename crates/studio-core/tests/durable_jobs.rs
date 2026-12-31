@@ -324,6 +324,7 @@ impl MediaReader for AnyVideo {
 fn node_types() -> NodeRegistry {
     let request = |ctx: &ExecCtx<'_>, _: &Values| {
         Ok(JobRequest::TextToVideo {
+            characters: Vec::new(),
             prompt: "a lighthouse".to_owned(),
             duration: Rational::whole(1),
             frame_size: Format::new(2, 2).unwrap(),
