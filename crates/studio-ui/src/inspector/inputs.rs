@@ -1,9 +1,18 @@
 //! The params that say what to do with one input of a Node, shown together for
 //! each input that something is connected to.
 
-use super::*;
+use egui::{Role, Ui, WidgetInfo};
+use studio_core::{
+    Node, NodeGraph, NodeId, NodeTypeDescriptor, ParamRange, ParamValue, Place, PortDecl, Project,
+    Rational,
+};
+
+use super::{InspectorPanel, Outcome, Shown, format_param, is_fed, rational};
+use crate::drafts::Entry;
+use crate::legible::aside;
 
 impl InspectorPanel {
+    /// The params of each connected input, under the input's name.
     pub(super) fn inputs(
         &mut self,
         ui: &mut Ui,
@@ -38,6 +47,24 @@ impl InspectorPanel {
             aside(ui, "Connect an input to set what is done with it");
         }
     }
+
+    /// What a [`Place`] counts from, and the box of how far it is from that.
+    /// Returns the place it is changed to, or why that is refused.
+    pub(super) fn place(
+        &mut self,
+        ui: &mut Ui,
+        (node, param): (NodeId, &str),
+        label: &str,
+        current: Place,
+        range: Option<&ParamRange>,
+    ) -> Option<Result<Place, String>> {
+        let picked = place_menu(ui, (node, param), label, current);
+        let id = ui.make_persistent_id(("param", node, param));
+        let seconds = format_param(&ParamValue::Rational(current.seconds()));
+        let typed = (self.drafts).text_box(ui, id, label, &seconds, Entry::Value);
+        let typed = typed.map(|typed| placed(current, &typed, range));
+        picked.map(Ok).or(typed)
+    }
 }
 
 /// Says what a sound placed after the one `before` it follows.
@@ -55,14 +82,9 @@ fn follows(ui: &mut Ui, place: Place, before: Option<&str>) {
 
 /// The place that is the `typed` seconds from what `current` counts from, or
 /// why there is none.
-pub(super) fn placed(
-    current: Place,
-    typed: &str,
-    range: Option<&ParamRange>,
-) -> Result<Place, String> {
-    let ParamValue::Rational(seconds) = parse_param(ParamKind::Rational, typed)? else {
-        return Ok(current);
-    };
+fn placed(current: Place, typed: &str, range: Option<&ParamRange>) -> Result<Place, String> {
+    let seconds = rational(typed.trim())
+        .ok_or_else(|| format!("“{typed}” is not a number: write it like 2, 5/2 or 2.5."))?;
     let place = match current {
         Place::At(_) => Place::At(seconds),
         Place::After(_) => Place::After(seconds),
@@ -77,7 +99,12 @@ pub(super) fn placed(
 }
 
 /// A menu of what a [`Place`] counts from, returning the place if it changes.
-pub(super) fn place_menu(ui: &mut Ui, node: NodeId, param: &str, current: Place) -> Option<Place> {
+fn place_menu(
+    ui: &mut Ui,
+    (node, param): (NodeId, &str),
+    label: &str,
+    current: Place,
+) -> Option<Place> {
     let seconds = current.seconds();
     // Nothing is before the start.
     let from_start = Place::At(seconds.max(Rational::ZERO));
@@ -100,7 +127,7 @@ pub(super) fn place_menu(ui: &mut Ui, node: NodeId, param: &str, current: Place)
                 }
             }
         });
-    let label = format!("Param {param} counts");
+    let label = format!("{label} counts");
     menu.response
         .widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, &label));
     picked
