@@ -324,6 +324,21 @@ impl PlaybackPlan {
     }
 }
 
+/// What is heard of the Timeline of `project`, one for each audio Track that has
+/// something to be heard.
+pub(crate) fn heard_tracks(
+    project: &Project,
+    blobs: &BlobStore,
+) -> Result<Vec<PlaybackTrack>, Error> {
+    let mut heard = Vec::new();
+    for track in &project.timeline.tracks {
+        if let TrackKind::Audio(sound) = track.kind {
+            heard.extend(planned(sound, planned_clips(project, blobs, track)?.0));
+        }
+    }
+    Ok(heard)
+}
+
 /// The Clips of `track` that have media, each up to where that runs out and
 /// with how it sounds, and when the last Clip of all ends.
 fn planned_clips(

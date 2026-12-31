@@ -21,8 +21,6 @@ pub(crate) enum SoundCodec {
     #[cfg_attr(not(test), expect(dead_code))]
     /// What every Provider reads. Samples over full scale are cut off there.
     Pcm16,
-    // Used by Exports with sound (#258).
-    #[cfg_attr(not(test), expect(dead_code))]
     /// Opus at this many bits a second, for Exports (ADR-0014). It takes
     /// 48 kHz.
     Opus { bit_rate: u32 },

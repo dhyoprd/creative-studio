@@ -1308,7 +1308,7 @@ impl<'a> Walk<'a> {
             Some(&Event::ExportFinished {
                 project: self.project,
                 export,
-                outcome: ExportOutcome::Succeeded,
+                outcome: ExportOutcome::Succeeded { is_over: false },
             })
         );
         match self.send(Command::ListExports {

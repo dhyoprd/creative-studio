@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,10 +21,12 @@ use crate::blobs::BlobStore;
 use crate::bundle::is_bundle;
 use crate::error::Error;
 use crate::events::EventBus;
-use crate::media::VideoCodec;
+use crate::links::HasSound;
+use crate::media::{SoundFormat, VideoCodec};
 use crate::model::{Format, Project, ProjectId, Revision};
 use crate::playback::{
-    ListeningVolume, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession,
+    ListeningVolume, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackTrack,
+    heard_tracks,
 };
 use crate::time::{Rational, TimeRange};
 use crate::writer::WriterClient;
@@ -99,6 +101,9 @@ pub struct ExportPlan {
     /// The Clips on the Timeline during those frames, those of the bottom
     /// Track first. One hidden under a higher Track is among them.
     pub clips: Vec<PlannedClip>,
+    /// What is heard of the whole Timeline, as playback plans it. `None` if it
+    /// has no Clip on an audio Track, and then the file has no sound.
+    pub sounds: Option<Vec<PlaybackTrack>>,
 }
 
 /// A Clip with its media resolved.
@@ -128,6 +133,13 @@ impl ExportPlan {
         self.frame_time(self.first_frame.checked_add(index)?)
     }
 
+    /// The samples of the Timeline that are heard with frame `index` of the file,
+    /// the last one excluded. They follow on from those of the frame before.
+    pub fn samples(&self, index: u64) -> Option<Range<u64>> {
+        let first = |index| Some(SoundFormat::PROJECT.first_sample(self.timeline_time(index)?));
+        Some(first(index)?..first(index.checked_add(1)?)?)
+    }
+
     /// The Clip showing at Timeline time `time`, as its place in
     /// [`ExportPlan::clips`] and the time in its media: of the Clips showing
     /// then, the one on the top-most Track. `None` where no Clip shows.
@@ -145,7 +157,7 @@ impl ExportPlan {
     /// Plans an Export of `project`'s Timeline, or of `settings.range` of it.
     /// Refused if that holds no frame, if the whole of an empty Timeline is
     /// asked for, or if a Clip on the Timeline during it has no Take, or one
-    /// that holds only audio.
+    /// that has nothing of the kind of its Track.
     pub(crate) fn new(
         project: &Project,
         blobs: &BlobStore,
@@ -185,10 +197,25 @@ impl ExportPlan {
             return Err(invalid("no frame starts in the range to Export"));
         }
 
+        let time_of = |frame| {
+            let frame = i64::try_from(frame).ok()?;
+            frame_rate.recip()?.checked_mul(Rational::whole(frame))
+        };
+        let from = time_of(first_frame).ok_or_else(too_long)?;
+        let to = time_of(past_last).ok_or_else(too_long)?;
+
         let mut clips = Vec::new();
+        let mut has_sound = false;
         for (track, clip, end) in placed {
-            // An Export has no sound yet.
             if track.kind.is_audio() {
+                has_sound = true;
+                // Between two frames it doesn't show, but it is heard.
+                if clip.start < to && from < end && project.sound(&clip.source)?.is_none() {
+                    return Err(match project.has_sound(&clip.source) {
+                        HasSound::Unmeasured => Error::SoundUnmeasured { clip: clip.id },
+                        _ => Error::ClipHasNoMedia { clip: clip.id },
+                    });
+                }
                 continue;
             }
             if frames_before(end)?.min(past_last) <= frames_before(clip.start)?.max(first_frame) {
@@ -212,6 +239,9 @@ impl ExportPlan {
             first_frame,
             frames: past_last - first_frame,
             clips,
+            sounds: has_sound
+                .then(|| heard_tracks(project, blobs))
+                .transpose()?,
         })
     }
 }
@@ -257,6 +287,14 @@ fn frames_before(end: Rational, rate: Rational) -> Option<u64> {
     u64::try_from(frames).ok()
 }
 
+/// What a [`SessionHost`] has to say of an Export that is complete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Exported {
+    /// Whether its sound goes over full scale somewhere, where a player cuts it
+    /// off.
+    pub is_over: bool,
+}
+
 /// Why an Export wrote no file.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ExportError {
@@ -275,8 +313,11 @@ pub trait SessionHost: Send + Sync {
     /// Renders `plan` into its file, telling `control` as it goes. Blocks
     /// until the file is complete; on an error, a cancel included, it leaves
     /// whatever was at the path as it was.
-    fn export(&self, plan: &ExportPlan, control: &mut dyn ExportControl)
-    -> Result<(), ExportError>;
+    fn export(
+        &self,
+        plan: &ExportPlan,
+        control: &mut dyn ExportControl,
+    ) -> Result<Exported, ExportError>;
 
     /// Starts playing `plan` on its own frame stream, telling `observer` as
     /// frames show, whether its sound is heard, and when it stops. A paused
@@ -447,8 +488,8 @@ impl Export {
             rendered
         };
         let outcome = match rendered {
-            Ok(()) => match writer.record_export(record) {
-                Ok(()) => ExportOutcome::Succeeded,
+            Ok(Exported { is_over }) => match writer.record_export(record) {
+                Ok(()) => ExportOutcome::Succeeded { is_over },
                 Err(error) => ExportOutcome::Failed {
                     reason: unrecorded(&plan.settings.path, &error),
                 },
@@ -500,6 +541,7 @@ mod tests {
             first_frame: 0,
             frames: 0,
             clips,
+            sounds: None,
         }
     }
 
@@ -522,6 +564,10 @@ mod tests {
         let plan = plan(Vec::new());
 
         assert_eq!(plan.frame_time(3), Some(r(1001, 10000)));
+        // 1601.6 samples for each frame.
+        assert_eq!(plan.samples(0), Some(0..1602));
+        assert_eq!(plan.samples(1), Some(1602..3204));
+        assert_eq!(plan.samples(4), Some(6407..8008));
         assert_eq!(frames_before(r(1001, 1000), plan.frame_rate), Some(30));
         assert_eq!(frames_before(r(1, 1), plan.frame_rate), Some(30));
         assert_eq!(frames_before(r(0, 1), plan.frame_rate), Some(0));

@@ -4,17 +4,18 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use studio_core::{
-    ExportControl, ExportError, ExportPlan, Frame, FrameRequest, FrameStream, HostStager,
-    ListeningVolume, MediaReader, MediaSink, MediaWriter, PixelFormat, PlaybackError,
-    PlaybackObserver, PlaybackPlan, PlaybackSession, SessionHost, TensorHandle, VideoEncoding,
+    ExportControl, ExportError, ExportPlan, Exported, Frame, FrameRequest, FrameStream, HostStager,
+    ListeningVolume, MediaError, MediaReader, MediaSink, MediaWriter, PixelFormat, PlaybackError,
+    PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackTrack, SessionHost, SoundFormat,
+    TensorHandle, VideoEncoding,
 };
-use studio_media::Player;
+use studio_media::{Mixer, Player};
 use studio_render::{Compositor, Renderer};
 
 pub(crate) struct Session {
@@ -42,19 +43,28 @@ impl Session {
         }
     }
 
-    /// Composites every frame of `plan` and writes it to `sink`.
+    /// Composites every frame of `plan` and writes it to `sink`, with its sound.
     fn render(
         &self,
         plan: &ExportPlan,
         compositor: &mut Compositor,
         sink: &mut dyn MediaSink,
         control: &mut dyn ExportControl,
-    ) -> Result<(), ExportError> {
+    ) -> Result<Exported, ExportError> {
+        let mut sound = (plan.sounds.as_deref()).map(|tracks| Sound {
+            tracks,
+            mixer: Mixer::new(self.reader.clone()),
+            mixed: Vec::new(),
+            is_over: false,
+        });
         // The media of the Clips still to show, by their place in the plan.
         let mut open: BTreeMap<usize, Box<dyn FrameStream>> = BTreeMap::new();
         for index in 0..plan.frames {
-            let (Some(time), Some(pts)) = (plan.timeline_time(index), plan.frame_time(index))
-            else {
+            let (Some(time), Some(pts), Some(samples)) = (
+                plan.timeline_time(index),
+                plan.frame_time(index),
+                plan.samples(index),
+            ) else {
                 return Err(failed("a frame's time doesn't fit in exact time"));
             };
             open.retain(|&clip, _| time < plan.clips[clip].end);
@@ -85,9 +95,14 @@ impl Session {
                 data: self.host_bytes(picture)?,
             };
             sink.write_frame(&frame).map_err(failed)?;
+            if let Some(sound) = &mut sound {
+                sound.write(samples, sink).map_err(failed)?;
+            }
             unless_cancelled(control.rendered(index + 1))?;
         }
-        Ok(())
+        Ok(Exported {
+            is_over: sound.is_some_and(|sound| sound.is_over),
+        })
     }
 
     /// Reads `tensor` back through the stager that owns its device.
@@ -105,6 +120,28 @@ impl Session {
     }
 }
 
+/// What an Export's file has to be heard.
+struct Sound<'a> {
+    tracks: &'a [PlaybackTrack],
+    mixer: Mixer,
+    mixed: Vec<f32>,
+    /// Whether any of it was over full scale so far.
+    is_over: bool,
+}
+
+impl Sound<'_> {
+    /// Writes these samples of the Timeline to `sink`.
+    fn write(&mut self, samples: Range<u64>, sink: &mut dyn MediaSink) -> Result<(), MediaError> {
+        let count = (samples.end - samples.start) as usize;
+        self.mixed
+            .resize(count * SoundFormat::PROJECT.layout.channels(), 0.0);
+        self.mixer
+            .mix(self.tracks, samples.start, &mut self.mixed)?;
+        self.is_over |= self.mixed.iter().any(|sample| sample.abs() > 1.0);
+        sink.write_sound(&self.mixed)
+    }
+}
+
 impl SessionHost for Session {
     /// Renders beside the output path and renames over it once complete, so
     /// a failed or cancelled Export leaves whatever was there.
@@ -112,29 +149,32 @@ impl SessionHost for Session {
         &self,
         plan: &ExportPlan,
         control: &mut dyn ExportControl,
-    ) -> Result<(), ExportError> {
+    ) -> Result<Exported, ExportError> {
         let path = &plan.settings.path;
         let mut compositor = self.renderer.compositor(plan.format).map_err(failed)?;
         let partial = Partial::beside(path);
-        let mut sink = self
-            .writer
-            .create(
-                &partial.0,
-                &VideoEncoding {
-                    codec: plan.settings.codec.into(),
-                    width: plan.format.width(),
-                    height: plan.format.height(),
-                    frame_rate: plan.frame_rate,
-                    format: PixelFormat::Nv12,
-                    color: Compositor::COLOR,
-                },
-            )
-            .map_err(failed)?;
-        self.render(plan, &mut compositor, &mut *sink, control)?;
+        let encoding = VideoEncoding {
+            codec: plan.settings.codec.into(),
+            width: plan.format.width(),
+            height: plan.format.height(),
+            frame_rate: plan.frame_rate,
+            format: PixelFormat::Nv12,
+            color: Compositor::COLOR,
+        };
+        let sink = match plan.sounds {
+            Some(_) => {
+                let format = SoundFormat::PROJECT;
+                (self.writer).create_with_sound(&partial.0, &encoding, format)
+            }
+            None => self.writer.create(&partial.0, &encoding),
+        };
+        let mut sink = sink.map_err(failed)?;
+        let exported = self.render(plan, &mut compositor, &mut *sink, control)?;
         sink.finish().map_err(failed)?;
         unless_cancelled(control.commit())?;
         std::fs::rename(&partial.0, path)
-            .map_err(|error| failed(format!("cannot write {}: {error}", path.display())))
+            .map_err(|error| failed(format!("cannot write {}: {error}", path.display())))?;
+        Ok(exported)
     }
 
     fn start_playback(
@@ -191,15 +231,18 @@ impl Drop for Partial {
 mod tests {
     use std::ops::ControlFlow;
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use studio_core::{
-        BlobHash, ExportCodec, ExportControl, ExportPlan, ExportSettings, Format, FrameRequest,
-        FrameStream, MediaError, MediaReader, MediaSpec, PixelFormat, PlannedClip, PlaybackStream,
-        Rational, SessionHost,
+        BlobHash, ExportCodec, ExportControl, ExportPlan, ExportSettings, Fade, FadeShape, Format,
+        Frame, FrameRequest, FrameStream, FrameStreamId, Gain, HeardClip, MediaError, MediaReader,
+        MediaSink, MediaSpec, MediaWriter, PixelFormat, PlannedClip, PlaybackClip,
+        PlaybackObserver, PlaybackPlan, PlaybackSound, PlaybackStopReason, PlaybackStream,
+        PlaybackTrack, Rational, SessionHost, SoundFormat, SoundLevels, TimeRange, TrackSound,
+        VideoEncoding,
     };
-    use studio_media::{Decoding, Player, Reader, SystemClock, Writer};
+    use studio_media::{Decoding, ManualDevice, Player, Reader, SystemClock, Writer};
     use studio_render::{Renderer, TextureRegistry};
 
     use super::Session;
@@ -311,6 +354,7 @@ mod tests {
                 end: r(4, 24),
                 in_point: r(2, 24),
             }],
+            sounds: None,
         };
 
         session
@@ -333,5 +377,161 @@ mod tests {
         let frames: Vec<_> =
             std::iter::from_fn(|| stream.next_frame().expect("decode exported frame")).collect();
         assert_eq!(frames.len(), 4);
+    }
+
+    /// Keeps the sound it is given, and no picture.
+    #[derive(Clone, Default)]
+    struct SpyWriter(Arc<Mutex<Vec<f32>>>);
+
+    impl MediaWriter for SpyWriter {
+        fn create(&self, _: &Path, _: &VideoEncoding) -> Result<Box<dyn MediaSink>, MediaError> {
+            unreachable!("the plan has sound")
+        }
+
+        fn create_with_sound(
+            &self,
+            file: &Path,
+            _: &VideoEncoding,
+            sound: SoundFormat,
+        ) -> Result<Box<dyn MediaSink>, MediaError> {
+            assert_eq!(sound, SoundFormat::PROJECT);
+            std::fs::write(file, "a film").unwrap();
+            Ok(Box::new(self.clone()))
+        }
+
+        fn create_timed(
+            &self,
+            _: &Path,
+            _: &VideoEncoding,
+            _: Rational,
+        ) -> Result<Box<dyn MediaSink>, MediaError> {
+            unreachable!("an Export has a constant rate")
+        }
+
+        fn write_still(&self, _: &Path, _: &Frame) -> Result<(), MediaError> {
+            unreachable!("an Export is a video")
+        }
+    }
+
+    impl MediaSink for SpyWriter {
+        fn write_frame(&mut self, _: &Frame) -> Result<(), MediaError> {
+            Ok(())
+        }
+
+        fn write_sound(&mut self, samples: &[f32]) -> Result<(), MediaError> {
+            self.0.lock().unwrap().extend(samples);
+            Ok(())
+        }
+
+        fn finish(self: Box<Self>) -> Result<(), MediaError> {
+            Ok(())
+        }
+    }
+
+    struct Deaf;
+
+    impl PlaybackObserver for Deaf {
+        fn position(&self, _: FrameStreamId, _: Rational, _: Option<SoundLevels>) {}
+        fn sound(&self, _: FrameStreamId, _: PlaybackSound) {}
+        fn stopped(&self, _: FrameStreamId, _: PlaybackStopReason, _: u64) {}
+    }
+
+    /// At a rate whose frames aren't whole samples, from the middle of a fade on
+    /// and over full scale.
+    #[test]
+    fn an_export_is_given_the_very_samples_that_are_played() {
+        let dir = tempfile::tempdir().unwrap();
+        let sound = dir.path().join("rising.wav");
+        let mut sink = Writer::new()
+            .create_sound(&sound, SoundFormat::PROJECT)
+            .unwrap();
+        let samples = (0..2 * 24_000).map(|index| index as f32 / 40_000.0 - 0.6);
+        sink.write(&Vec::from_iter(samples)).unwrap();
+        sink.finish().unwrap();
+        let rises = Fade {
+            start: 1000,
+            samples: 9000,
+            shape: FadeShape::EvenPower,
+        };
+        let heard = |start, gain| HeardClip {
+            gain: Gain::new(gain).unwrap(),
+            rises: Some(rises),
+            ..HeardClip::plain(PlaybackClip {
+                blob: BlobHash::of(b"sound"),
+                file: sound.clone(),
+                start: r(start, 48_000),
+                end: r(start + 20_000, 48_000),
+                in_point: r(33, 48_000),
+            })
+        };
+        let track = |gain, clip| PlaybackTrack {
+            sound: TrackSound {
+                gain: Gain::new(gain).unwrap(),
+                ..TrackSound::default()
+            },
+            clips: vec![clip],
+        };
+        let sounds = vec![track(-250, heard(1000, 700)), track(0, heard(5001, 1130))];
+        let (frame_rate, format) = (r(30_000, 1001), Format::new(64, 48).unwrap());
+        let reader = Arc::new(Reader::new(Decoding::Software));
+        let (writer, device) = (SpyWriter::default(), ManualDevice::new());
+        let session = Session::new(
+            reader.clone(),
+            Arc::new(writer.clone()),
+            Arc::new(Renderer::new()),
+            Player::new(
+                reader,
+                Arc::new(TextureRegistry::new()),
+                Arc::new(SystemClock::new()),
+                Some(Arc::new(device.clone())),
+            ),
+        );
+        let plan = ExportPlan {
+            settings: ExportSettings {
+                codec: ExportCodec::Vp9,
+                path: dir.path().join("out.webm"),
+                range: None,
+            },
+            frame_rate,
+            format,
+            first_frame: 3,
+            frames: 11,
+            clips: Vec::new(),
+            sounds: Some(sounds.clone()),
+        };
+        let window = [0, 11].map(|frame| plan.timeline_time(frame).unwrap());
+
+        let exported = session.export(&plan, &mut NoCancel).unwrap();
+
+        let playback = session.start_playback(
+            PlaybackPlan {
+                frame_rate,
+                format,
+                clips: Vec::new(),
+                sounds,
+                start: window[0],
+                range: Some(TimeRange {
+                    start: window[0],
+                    end: window[1],
+                }),
+                looping: false,
+                paused: true,
+                source_end: r(1, 1),
+            },
+            Arc::new(Deaf),
+        );
+        let playback = playback.unwrap();
+        playback.resume().unwrap();
+        // Frames 3 to 14, of 1601.6 samples each.
+        let count = 22_423 - 4805;
+        device.play(count);
+        let played = device.take_played();
+        let written = writer.0.lock().unwrap().clone();
+        assert_eq!((written.len(), played.len()), (2 * count, 2 * count));
+        // An output gets nothing over full scale, and a file keeps it.
+        let as_played = written.iter().map(|sample| sample.clamp(-1.0, 1.0));
+        let wrong = as_played.zip(&played).position(|(a, b)| a != *b);
+        assert_eq!(wrong, None);
+        assert!(exported.is_over && written.iter().any(|sample| sample.abs() > 1.0));
     }
 }

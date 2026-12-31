@@ -1377,7 +1377,12 @@ pub enum RunOutcome {
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum ExportOutcome {
     /// The file is complete at its path.
-    Succeeded,
+    Succeeded {
+        /// Whether its sound goes over full scale somewhere, where a player cuts
+        /// it off.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        is_over: bool,
+    },
     /// It could not be written, for `reason`.
     Failed { reason: String },
     /// It was cancelled; nothing was written.

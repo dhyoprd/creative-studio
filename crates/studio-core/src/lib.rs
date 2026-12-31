@@ -115,7 +115,7 @@ pub use error::Error;
 pub use exec::{ExecCtx, ExecError, Executor, JobNode, MediaRef, SoundLengths, Value, Values};
 pub use export::{
     ExportCodec, ExportControl, ExportError, ExportId, ExportPlan, ExportRecord, ExportSettings,
-    PlannedClip, SessionHost,
+    Exported, PlannedClip, SessionHost,
 };
 pub use faces::{Face, FaceEmbedding, FaceLandmarks, Faces, FacesInFrame, SamePerson, Similarity};
 pub use fades::{Fade, FadeShape};

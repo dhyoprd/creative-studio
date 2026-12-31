@@ -471,7 +471,7 @@ fn an_image_take_plays_and_goes_on_the_timeline_and_into_an_export() {
             break outcome;
         }
     };
-    assert_eq!(outcome, ExportOutcome::Succeeded);
+    assert_eq!(outcome, ExportOutcome::Succeeded { is_over: false });
     let (_, exported) = decode(&path, PixelFormat::Nv12);
     assert_eq!(exported.len(), 6);
     for frame in &exported {

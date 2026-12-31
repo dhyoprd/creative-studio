@@ -1,5 +1,5 @@
-//! What is heard of the Tracks of a plan, sample by sample. Playback gets its
-//! sound from here.
+//! What is heard of the Tracks of a plan, sample by sample. Playback and Exports
+//! get their sound from here, so a file holds what was heard.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,8 +21,9 @@ pub(crate) fn first_sample(time: Rational) -> u64 {
     SoundFormat::PROJECT.first_sample(time)
 }
 
-/// Mixes the sounds of a plan, and keeps those open that it is at.
-pub(crate) struct Mixer {
+/// Mixes the sounds of a plan in the project's format, and keeps those open that
+/// it is at.
+pub struct Mixer {
     reader: Arc<dyn MediaReader>,
     /// The latest used first.
     open: Vec<Open>,
@@ -73,7 +74,7 @@ impl Open {
 }
 
 impl Mixer {
-    pub(crate) fn new(reader: Arc<dyn MediaReader>) -> Mixer {
+    pub fn new(reader: Arc<dyn MediaReader>) -> Mixer {
         Mixer {
             reader,
             open: Vec::new(),
@@ -86,7 +87,7 @@ impl Mixer {
     /// however loud it gets: of each Track the sum of the Clips that play then,
     /// each with its gain and fades, then the Track's own gain, pan and mute, and
     /// then the sum of all.
-    pub(crate) fn mix(
+    pub fn mix(
         &mut self,
         tracks: &[PlaybackTrack],
         from: u64,

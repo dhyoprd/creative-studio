@@ -20,6 +20,7 @@ mod writer;
 pub use device::{DeviceError, ManualDevice, SoundDevice, SoundFeed, SoundOutput, SystemDevice};
 pub use jpeg::{JpegImage, encode_jpeg};
 pub use license::{License, LicenseKind};
+pub use mixer::Mixer;
 pub use playback::{ManualClock, PlaybackClock, Player, SystemClock};
 pub use reader::{Decoding, Reader};
 pub use writer::Writer;

@@ -527,6 +527,23 @@ pub trait MediaWriter: Send + Sync {
         encoding: &VideoEncoding,
     ) -> Result<Box<dyn MediaSink>, MediaError>;
 
+    /// Starts writing `file` as [`create`](MediaWriter::create) does, with sound
+    /// as the sink is given it by [`MediaSink::write_sound`]. In WebM that is
+    /// Opus at 192 kb/s, and what the encoder adds of its own is marked, so that
+    /// the sound starts with the first Frame and is as long as it was given.
+    /// Fails with [`MediaError::InvalidRequest`] for a format it can't write.
+    fn create_with_sound(
+        &self,
+        file: &Path,
+        encoding: &VideoEncoding,
+        sound: SoundFormat,
+    ) -> Result<Box<dyn MediaSink>, MediaError> {
+        let _ = (file, encoding, sound);
+        Err(MediaError::Unsupported {
+            reason: "this writer writes no sound".to_owned(),
+        })
+    }
+
     /// Starts writing `file` as [`create`](MediaWriter::create) does, with
     /// Frames that each start at a time of their own, as those of a
     /// variable-rate video do: the first at 0, no other one earlier than the
@@ -584,6 +601,18 @@ pub trait MediaSink: Send {
     /// start when the method that made this sink says. Any other Frame is an
     /// [`MediaError::InvalidRequest`].
     fn write_frame(&mut self, frame: &Frame) -> Result<(), MediaError>;
+
+    /// Appends interleaved `samples` to the sound, which starts with the first
+    /// Frame. It may be ahead of the Frames or behind them, but what is ahead is
+    /// kept until they catch up. A file that was started without sound, or a
+    /// number that isn't a whole one for every channel, is an
+    /// [`MediaError::InvalidRequest`].
+    fn write_sound(&mut self, samples: &[f32]) -> Result<(), MediaError> {
+        let _ = samples;
+        Err(MediaError::InvalidRequest {
+            reason: "the file was started without sound".to_owned(),
+        })
+    }
 
     /// Encodes whatever is buffered and closes the file.
     fn finish(self: Box<Self>) -> Result<(), MediaError>;

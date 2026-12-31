@@ -5429,6 +5429,10 @@
         {
           "description": "The file is complete at its path.",
           "properties": {
+            "is_over": {
+              "description": "Whether its sound goes over full scale somewhere, where a player cuts\nit off.",
+              "type": "boolean"
+            },
             "outcome": {
               "const": "succeeded",
               "type": "string"
