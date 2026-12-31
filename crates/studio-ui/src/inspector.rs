@@ -12,10 +12,11 @@ use std::collections::BTreeMap;
 use egui::{RichText, Role, Ui, WidgetInfo};
 use studio_core::api::Command;
 use studio_core::{
-    Asset, AssetId, CameraFit, Capability, CharacterId, ControlKind, DURATION_PARAM, EditRate,
-    EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM, Format, Millionths, ModelId, Node, NodeGraph,
-    NodeId, NodeTypeDescriptor, ParamKind, ParamValue, Project, ProjectId, RESOLUTION_PARAM,
-    Rational, Resolution, ResolutionChoice, Share, Shot, ShotId, Strength, TakeId,
+    Asset, AssetId, CAMERA_FIT_PARAM, CameraFit, Capability, CharacterId, ControlKind,
+    DURATION_PARAM, EditRate, EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM, Format, Millionths,
+    ModelId, Node, NodeGraph, NodeId, NodeTypeDescriptor, ParamKind, ParamValue, Project,
+    ProjectId, RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Share, Shot, ShotId,
+    Strength, TakeId,
 };
 
 use crate::compiled::Compiled;
@@ -23,8 +24,9 @@ use crate::drafts::{Drafts, Entry};
 use crate::legible::aside;
 use crate::node_graph::type_title;
 use crate::selection::Selection;
-use crate::{Panel, timeline};
+use crate::{Panel, set_viewport, timeline};
 
+mod camera;
 mod clip;
 mod routing;
 
@@ -114,6 +116,8 @@ pub(crate) struct Outcome {
     pub(crate) edits: Vec<Edit>,
     /// Changes to the selected Clip, which the Timeline shows too.
     pub(crate) timeline: Vec<timeline::Edit>,
+    /// A change to the Shot's virtual camera.
+    pub(crate) camera: Option<set_viewport::Edit>,
     /// The user wants the project's settings, where its Routing Policy is.
     pub(crate) project_settings: bool,
     /// Why something the user typed was refused before it was ever sent.
@@ -155,6 +159,8 @@ pub(crate) struct Shown<'a> {
     pub(crate) compiled: Option<&'a Compiled>,
     /// What a Node of that Shot may be pinned to, as last asked.
     pub(crate) choices: Option<&'a Choices>,
+    /// Where the Set Viewport is in that Shot's own time.
+    pub(crate) playhead: Rational,
 }
 
 /// The panel's own state: what it is in the middle of, never project data.
@@ -184,7 +190,7 @@ impl InspectorPanel {
             Some(shot) => {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if let Some(node) = selected {
-                        self.node(ui, project, &shot.graph, node, shown, &mut out);
+                        self.node(ui, project, shot, node, shown, &mut out);
                         ui.separator();
                     }
                     takes(ui, shot, &mut out);
@@ -208,7 +214,7 @@ impl InspectorPanel {
         &mut self,
         ui: &mut Ui,
         project: &Project,
-        graph: &NodeGraph,
+        shot: &Shot,
         node: &Node,
         shown: Shown<'_>,
         out: &mut Outcome,
@@ -230,10 +236,18 @@ impl InspectorPanel {
         };
         for (name, default) in &declared.params {
             let control = ControlKind::of_strength_param(name);
-            if control.is_some_and(|kind| !is_fed(graph, node.id, kind.input())) {
+            if control.is_some_and(|kind| !is_fed(&shot.graph, node.id, kind.input())) {
+                continue;
+            }
+            if name == CAMERA_FIT_PARAM && !is_fed(&shot.graph, node.id, CAMERA) {
                 continue;
             }
             self.param(ui, project, node, (name.as_str(), default), choices, out);
+            if name == CAMERA_FIT_PARAM
+                && let Some(routed) = shown.compiled.and_then(|c| c.node(node.id))
+            {
+                camera::taken(ui, routed);
+            }
             if name == RESOLUTION_PARAM {
                 made_at(ui, node.id, shown.compiled);
             }
@@ -246,6 +260,14 @@ impl InspectorPanel {
                 && *value == ParamValue::Rational(Rational::ZERO)
             {
                 aside(ui, "0 s: the Model decides how long it is");
+            }
+        }
+        if declared.reads_set {
+            let (path, rate) = (&shot.set.camera, project.edit_rate);
+            match camera::numbers(ui, &mut self.drafts, path, shown.playhead, rate) {
+                Some(Ok(edit)) => out.camera = Some(edit),
+                Some(Err(why)) => out.refused = Some(why),
+                None => {}
             }
         }
         ui.separator();
@@ -350,6 +372,9 @@ fn made_at(ui: &mut Ui, node: NodeId, compiled: Option<&Compiled>) {
         aside(ui, format!("Made at {} now", format_param(size)));
     }
 }
+
+/// The input that a camera is wired into.
+const CAMERA: &str = "camera";
 
 /// Whether something is connected to the input `port` of `node`.
 fn is_fed(graph: &NodeGraph, node: NodeId, port: &str) -> bool {

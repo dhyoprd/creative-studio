@@ -81,8 +81,8 @@ pub use analysis::{
 pub use asset::{Asset, AssetId};
 pub use blobs::BlobHash;
 pub use camera::{
-    Camera, CameraKey, CameraPath, CameraProblem, CameraSample, CameraTimes, Framing, Millionths,
-    Sensor, Set,
+    Camera, CameraAngles, CameraKey, CameraPath, CameraProblem, CameraSample, CameraTimes, Framing,
+    Millionths, Sensor, Set,
 };
 pub use camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish};
 pub use camera_moves::{CameraMove, CameraReading, MoveDirection, Unexpressed};

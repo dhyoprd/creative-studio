@@ -3,7 +3,9 @@
 //! means than the evaluator. Whatever shows or sends a camera is held to it.
 
 use serde::Deserialize;
-use studio_core::{Camera, CameraKey, CameraPath, Format, Framing, Millionths, Rational, Sensor};
+use studio_core::{
+    Camera, CameraAngles, CameraKey, CameraPath, Format, Framing, Millionths, Rational, Sensor,
+};
 
 #[derive(Deserialize)]
 struct Table {
@@ -100,6 +102,40 @@ fn the_picture_is_the_largest_part_of_the_sensor_of_its_shape() {
             "{format:?} on {sensor:?}: {found:?} is not {expected:?}"
         );
     }
+}
+
+/// Any turn is three turns, and those make it again, but for a millionth or
+/// so each time it is rounded.
+#[test]
+fn a_camera_is_turned_by_its_pan_tilt_and_roll() {
+    let turned = |pan, tilt, roll| Camera::default().turned_to(CameraAngles { pan, tilt, roll });
+    // To the right of someone looking down -Z is +X.
+    let [_, _, backward] = turned(90.0, 0.0, 0.0).axes();
+    assert!((backward[0] + 1.0).abs() < 1e-5, "{backward:?}");
+    let [_, _, backward] = turned(0.0, 30.0, 0.0).axes();
+    assert!((backward[1] + 0.5).abs() < 1e-5, "{backward:?}");
+    // Rolled clockwise, its right goes down.
+    let [right, _, _] = turned(0.0, 0.0, 30.0).axes();
+    assert!((right[1] + 0.5).abs() < 1e-5, "{right:?}");
+
+    for pan in [-170.0, -30.0, 0.0, 45.0, 180.0] {
+        for tilt in [-90.0, -60.0, 0.0, 20.0, 90.0] {
+            for roll in [-120.0, 0.0, 10.0] {
+                let camera = turned(pan, tilt, roll);
+                let again = camera.turned_to(camera.angles());
+                let pairs = camera.axes().into_iter().zip(again.axes());
+                for (a, b) in pairs.flat_map(|(a, b)| a.into_iter().zip(b)) {
+                    assert!((a - b).abs() < 1e-4, "{pan} {tilt} {roll}");
+                }
+            }
+        }
+    }
+    let angles = Camera::default().angles();
+    assert!(angles.pan.abs() < 1e-4 && angles.roll.abs() < 1e-4);
+    assert!(
+        (angles.tilt + 23.58).abs() < 0.01,
+        "it looks down: {angles:?}"
+    );
 }
 
 /// By hand: at eye height 4 m from the origin, looking at it.

@@ -169,6 +169,8 @@ fn chosen(
         match each {
             // It is what the user chose, and no reason to worry.
             CompileWarning::PinAgainstScore { .. } => ui.label(sentence(&each.to_string())),
+            // Said where the camera is.
+            CompileWarning::CameraLoss { .. } => continue,
             _ => warning(ui, each),
         };
     }

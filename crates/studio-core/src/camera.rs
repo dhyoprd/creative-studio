@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::camera_moves::MoveDirection;
 use crate::error::Error;
+use crate::fitting::seconds as in_seconds;
 use crate::model::{EditRate, Format};
 use crate::time::{Rational, TimeRange};
 
@@ -133,6 +134,16 @@ impl Default for Camera {
     }
 }
 
+/// How a camera is turned, as on a tripod's head: it rolls about its line of
+/// sight, then tilts, and then pans about the world's up. In degrees, and
+/// positive clockwise, up and to the right.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraAngles {
+    pub pan: f64,
+    pub tilt: f64,
+    pub roll: f64,
+}
+
 /// Which part of the sensor makes the picture, and how much of the world is
 /// in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -153,6 +164,34 @@ impl Camera {
     pub fn axes(&self) -> [[f64; 3]; 3] {
         let rotation = self.unit_rotation();
         [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| turned(axis, rotation))
+    }
+
+    /// Its rotation as three turns from looking down −Z.
+    pub fn angles(&self) -> CameraAngles {
+        let [right, up, backward] = self.axes();
+        let tilt = (-backward[1]).clamp(-1.0, 1.0).asin();
+        // Straight up or down a pan and a roll are the same: it is all pan.
+        let (pan, roll) = match right[1].hypot(up[1]) > 1e-6 {
+            true => (backward[0].atan2(backward[2]), right[1].atan2(up[1])),
+            false => ((-right[2]).atan2(right[0]), 0.0),
+        };
+        CameraAngles {
+            pan: -pan.to_degrees(),
+            tilt: tilt.to_degrees(),
+            roll: -roll.to_degrees(),
+        }
+    }
+
+    /// The same camera turned as `angles` say.
+    pub fn turned_to(self, angles: CameraAngles) -> Camera {
+        let CameraAngles { pan, tilt, roll } = angles;
+        let roll = about([0.0, 0.0, 1.0], -roll.to_radians());
+        let tilt = about([1.0, 0.0, 0.0], tilt.to_radians());
+        let pan = about([0.0, 1.0, 0.0], -pan.to_radians());
+        Camera {
+            rotation: rounded(followed(followed(roll, tilt), pan)),
+            ..self
+        }
     }
 
     /// Its rotation at length 1 exactly, which in millionths it only nearly
@@ -207,23 +246,23 @@ pub enum CameraProblem {
     NoKeys,
     #[error("it has more than {most} keys")]
     TooManyKeys { most: u32 },
-    #[error("it has two keys at {time} s")]
+    #[error("it has two keys at {}", in_seconds(*time))]
     SameTime { time: Rational },
-    #[error("{time} s is before the Shot starts")]
+    #[error("{} is before the Shot starts", in_seconds(*time))]
     BeforeStart { time: Rational },
     /// All four of a rotation's numbers are 0.
-    #[error("the key at {time} s has no rotation")]
+    #[error("the key at {} has no rotation", in_seconds(*time))]
     NoRotation { time: Rational },
-    #[error("the key at {time} s has a focal length that isn't positive")]
+    #[error("the key at {} has a focal length that isn't positive", in_seconds(*time))]
     LensNotPositive { time: Rational },
-    #[error("the key at {time} s has a sensor whose size isn't positive")]
+    #[error("the key at {} has a sensor whose size isn't positive", in_seconds(*time))]
     SensorNotPositive { time: Rational },
-    #[error("the key at {time} s has a focus distance that isn't positive")]
+    #[error("the key at {} has a focus distance that isn't positive", in_seconds(*time))]
     FocusNotPositive { time: Rational },
-    #[error("the key at {time} s has an f-stop that isn't positive")]
+    #[error("the key at {} has an f-stop that isn't positive", in_seconds(*time))]
     FStopNotPositive { time: Rational },
     /// A Move takes no time.
-    #[error("a Move from {start} s to {end} s takes no time")]
+    #[error("a Move from {} to {} takes no time", in_seconds(*start), in_seconds(*end))]
     EmptySpan { start: Rational, end: Rational },
     /// A Move goes nowhere, or a zoom gets no longer or shorter.
     #[error("a Move by {} changes nothing, or goes the other way", amount.value())]
@@ -232,7 +271,7 @@ pub enum CameraProblem {
         amount: Millionths,
     },
     /// A Move takes the camera further than any number here goes.
-    #[error("a Move takes the camera out of range at {time} s")]
+    #[error("a Move takes the camera out of range at {}", in_seconds(*time))]
     OutOfRange { time: Rational },
 }
 
@@ -345,6 +384,15 @@ impl CameraPath {
         let mut keys = self.keys.clone();
         if let Some(key) = keys.iter_mut().find(|key| key.time == from) {
             key.time = to;
+        }
+        CameraPath::new(keys)
+    }
+
+    /// This path with `sensor` at every key.
+    pub fn with_sensor(&self, sensor: Sensor) -> Result<CameraPath, CameraProblem> {
+        let mut keys = self.keys.clone();
+        for key in &mut keys {
+            key.camera.sensor = sensor;
         }
         CameraPath::new(keys)
     }
@@ -593,6 +641,13 @@ pub(crate) fn followed(first: [f64; 4], then: [f64; 4]) -> [f64; 4] {
         aw * bz + ax * by - ay * bx + az * bw,
         aw * bw - ax * bx - ay * by - az * bz,
     ]
+}
+
+/// The turn by `radians` about `axis`, by the right hand.
+pub(crate) fn about(axis: [f64; 3], radians: f64) -> [f64; 4] {
+    let (sine, cosine) = (radians / 2.0).sin_cos();
+    let [x, y, z] = axis.map(|x| x * sine / length(axis));
+    [x, y, z, cosine]
 }
 
 /// `rotation` undone.

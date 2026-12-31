@@ -21,15 +21,18 @@ pub(super) const HEIGHT: f32 = RULER + KEYS;
 const MARGIN: f32 = 8.0;
 /// Half the width of a key.
 const KEY: f32 = 6.0;
-/// How long the strip is for a camera with nothing after its start, in
-/// seconds.
+/// How long the strip is for a camera with no clip and nothing after its
+/// start, in seconds.
 const EMPTY: i64 = 5;
 
-/// How long the strip is.
-pub(super) fn length(path: &CameraPath) -> Rational {
+/// How long the strip of `path` is: as long as `clip`, the longest that the
+/// camera feeds, or else to the last key. Keys after the clip's end stay in
+/// reach.
+pub(super) fn length(path: &CameraPath, clip: Option<Rational>) -> Rational {
     let last = path.keys().last().map_or(Rational::ZERO, |key| key.time);
-    match last > Rational::ZERO {
-        true => last,
+    let length = clip.map_or(last, |clip| clip.max(last));
+    match length > Rational::ZERO {
+        true => length,
         false => Rational::whole(EMPTY),
     }
 }
@@ -63,16 +66,20 @@ impl Strip {
         self.drag.is_some()
     }
 
-    /// Draws the strip of `path` with its playhead at `playhead`. While a key
-    /// is dragged, `path` is still as it was before.
+    /// Draws the strip of `path` with its playhead at `playhead`. The longest
+    /// clip that the camera feeds is `clip` long. While a key is dragged,
+    /// `path` is still as it was before.
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
         path: &CameraPath,
+        clip: Option<Rational>,
         playhead: Rational,
         rate: EditRate,
     ) -> Outcome {
-        let length = self.drag.map_or_else(|| length(path), |drag| drag.length);
+        let length = self
+            .drag
+            .map_or_else(|| length(path, clip), |drag| drag.length);
         let size = vec2(ui.available_width(), HEIGHT);
         let (area, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let room = (area.width() - 2.0 * MARGIN).max(1.0);
@@ -82,6 +89,9 @@ impl Strip {
         };
         let top = Rect::from_min_size(area.min, vec2(area.width(), RULER));
         ruler::ruler(ui, top, scale, rate);
+        if let Some(clip) = clip.filter(|clip| *clip < length) {
+            after_the_end(ui, area, scale.x(clip));
+        }
 
         let snapping = Snapping {
             rate,
@@ -224,6 +234,25 @@ impl Strip {
             None => {}
         }
     }
+}
+
+/// Marks what of the strip in `area` comes after the clip, which ends at `x`.
+fn after_the_end(ui: &mut Ui, area: Rect, x: f32) {
+    let after = Rect::from_min_max(pos2(x, area.top()), area.max);
+    let visuals = ui.visuals();
+    let (shade, line) = (
+        visuals.faint_bg_color,
+        visuals.widgets.noninteractive.fg_stroke,
+    );
+    let painter = ui.painter_at(area);
+    painter.rect_filled(after, 0.0, shade);
+    for y in [0.2, 0.4, 0.6, 0.8].map(|share| area.top() + share * area.height()) {
+        painter.vline(x, y - 3.0..=y + 3.0, line);
+    }
+    let name = "After the clip's end: no Endpoint makes this part";
+    let id = ui.scope_id().with("after the end");
+    let response = ui.interact(after, id, Sense::hover()).on_hover_text(name);
+    response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, name));
 }
 
 /// Puts the key at `from` to `to`, or says why it can't be there.
@@ -373,15 +402,29 @@ mod tests {
     use studio_core::{Camera, CameraKey};
 
     #[test]
-    fn the_strip_is_as_long_as_the_last_key_or_else_5_seconds() {
+    fn without_a_clip_the_strip_is_as_long_as_the_last_key_or_else_5_seconds() {
         let path = |times: &[Rational]| {
             let camera = Camera::default();
             let keys = times.iter().map(|&time| CameraKey { time, camera });
             CameraPath::new(keys.collect()).unwrap()
         };
         let late = Rational::new(25, 2).unwrap();
-        assert_eq!(length(&path(&[Rational::ZERO])), Rational::whole(5));
-        assert_eq!(length(&path(&[Rational::ZERO, late])), late);
-        assert_eq!(length(&path(&[late])), late);
+        assert_eq!(length(&path(&[Rational::ZERO]), None), Rational::whole(5));
+        assert_eq!(length(&path(&[Rational::ZERO, late]), None), late);
+        assert_eq!(length(&path(&[late]), None), late);
+    }
+
+    #[test]
+    fn the_strip_is_as_long_as_the_clip_and_leaves_no_key_out() {
+        let camera = Camera::default();
+        let keys = [0, 4].map(|at| CameraKey {
+            time: Rational::whole(at),
+            camera,
+        });
+        let path = CameraPath::new(keys.to_vec()).unwrap();
+        for (clip, expected) in [(8, 8), (4, 4), (3, 4)] {
+            let clip = Some(Rational::whole(clip));
+            assert_eq!(length(&path, clip), Rational::whole(expected));
+        }
     }
 }
