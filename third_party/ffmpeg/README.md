@@ -42,6 +42,10 @@ third_party/ffmpeg/fetch.sh   # download CI's build for your OS (needs gh)
 third_party/ffmpeg/build.sh   # or build it yourself
 ```
 
+Run `fetch.sh` again after pulling a change to the build. With an older one the
+engine still links, says "this engine has no ... encoder" where it needs a new
+part, and the licence gate's test names the flags that are missing.
+
 CI builds for macOS on Apple silicon, Linux x64 and Windows x64. To build on
 another machine, or after changing a pin, run `build.sh`. It needs a C
 compiler, make, pkg-config, nasm, meson, ninja, cmake, curl, patch and perl:
