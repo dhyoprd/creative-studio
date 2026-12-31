@@ -7,18 +7,21 @@
 //! The media is `studio-media`'s VP9 counter fixture: 64x48 at 24 fps, 24
 //! frames of flat grey with luma `16 + 7 * index`.
 
+mod common;
+
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use common::sounds;
 use studio_app::AppConfig;
 use studio_core::{
     AudioSpec, BlobHash, ExportCodec, ExportControl, ExportError, ExportPlan, ExportSettings,
-    Exported, Format, Frame, FrameRequest, HeardClip, MediaReader, MediaSpec, MediaWriter,
-    PixelFormat, PlannedClip, PlaybackClip, PlaybackTrack, Rational, SessionHost, SoundFormat,
-    TrackSound, VideoSound,
+    Exported, Format, Frame, FrameRequest, HeardClip, MediaReader, MediaSpec, PixelFormat,
+    PlannedClip, PlaybackClip, PlaybackTrack, Rational, SessionHost, SoundLayout, TrackSound,
+    VideoSound,
 };
-use studio_media::{Decoding, Reader, Writer};
+use studio_media::{Decoding, Reader};
 
 const WIDTH: u32 = 64;
 const HEIGHT: u32 = 48;
@@ -62,11 +65,7 @@ fn plan(path: &Path, first_frame: u64, frames: u64, clips: Vec<PlannedClip>) -> 
 /// A file of `samples`, in stereo, in `dir`.
 fn sound(dir: &Path, name: &str, samples: &[f32]) -> PathBuf {
     let file = dir.join(name);
-    let mut sink = Writer::new()
-        .create_sound(&file, SoundFormat::PROJECT)
-        .unwrap();
-    sink.write(samples).unwrap();
-    sink.finish().unwrap();
+    sounds::write(&file, SoundLayout::Stereo, samples);
     file
 }
 
@@ -86,23 +85,16 @@ fn heard(file: PathBuf, start: i64) -> PlaybackTrack {
     }
 }
 
-/// The left channel of all the sound in `file`, from its first Frame on, and how
-/// it is encoded.
+/// The left channel of all the sound in `file`, from its first sample on, and
+/// how it is encoded.
 fn decode_sound(file: &Path) -> (AudioSpec, Vec<f32>) {
     let reader = Reader::new(Decoding::Software);
     let measured = reader.measure_sound(file, &|| false).unwrap();
     let Some(VideoSound::Heard(spec)) = measured else {
         panic!("{} has no sound: {measured:?}", file.display());
     };
-    let mut stream = reader.open_sound(file, SoundFormat::PROJECT).unwrap();
-    let (mut all, mut some) = (Vec::new(), vec![0.0; 4096]);
-    loop {
-        let read = stream.read(&mut some).unwrap();
-        if read == 0 {
-            return (spec, all);
-        }
-        all.extend(some[..read * 2].iter().step_by(2));
-    }
+    let both = sounds::read(file, SoundLayout::Stereo);
+    (spec, Vec::from_iter(both.into_iter().step_by(2)))
 }
 
 /// When the client of a [`Control`] cancels.
@@ -379,10 +371,10 @@ fn sound_over_full_scale_is_told_of(host: &dyn SessionHost) {
     let steady = sound(dir.path(), "steady.wav", &[0.75; 9_600]);
     let mut plan = plan(&dir.path().join("out.webm"), 0, 4, Vec::new());
     let one = heard(steady.clone(), 0);
-    for (sounds, is_over) in [(vec![one.clone()], false), (vec![one.clone(), one], true)] {
+    for (sounds, over_full_scale) in [(vec![one.clone()], false), (vec![one.clone(), one], true)] {
         plan.sounds = Some(sounds);
         let exported = host.export(&plan, &mut Control::new(CancelAt::Never));
-        assert_eq!(exported, Ok(Exported { is_over }));
+        assert_eq!(exported, Ok(Exported { over_full_scale }));
     }
 }
 

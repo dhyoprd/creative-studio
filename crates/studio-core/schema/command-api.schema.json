@@ -4316,7 +4316,7 @@
           "type": "object"
         },
         {
-          "description": "The Clip's sound was to be placed, and its video is from before M5 and\nhasn't been measured since.",
+          "description": "The Clip's sound was to be placed or Exported, and its video is from\nbefore M5 and hasn't been measured since.",
           "properties": {
             "clip": {
               "$ref": "#/$defs/ClipId"
@@ -5429,13 +5429,13 @@
         {
           "description": "The file is complete at its path.",
           "properties": {
-            "is_over": {
-              "description": "Whether its sound goes over full scale somewhere, where a player cuts\nit off.",
-              "type": "boolean"
-            },
             "outcome": {
               "const": "succeeded",
               "type": "string"
+            },
+            "over_full_scale": {
+              "description": "Whether its sound went over full scale somewhere, where it is cut\noff.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -12290,7 +12290,7 @@
           "type": "object"
         },
         {
-          "description": "Exports the Timeline, as it is now, to a WebM file at `path`, a path\non the engine's machine outside the bundle, at the Edit Rate and the\nprimary Format's size. Where no Clip shows, the file is black. Its\nevents follow, ending with `export_finished`. It bumps no revision.",
+          "description": "Exports the Timeline, as it is now, to a WebM file at `path`, a path\non the engine's machine outside the bundle, at the Edit Rate and the\nprimary Format's size. Where no Clip shows, the file is black. It\nsounds as the Timeline does when it is played, and without a Clip on an\naudio Track it has no sound at all. A Clip in it whose Shot has no Take is\nrefused with `clip_has_no_media`, and one whose sound isn't measured yet\nwith `sound_unmeasured`. Its events follow, ending with\n`export_finished`. It bumps no revision.",
           "properties": {
             "method": {
               "const": "export",

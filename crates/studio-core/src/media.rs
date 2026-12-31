@@ -531,7 +531,9 @@ pub trait MediaWriter: Send + Sync {
     /// as the sink is given it by [`MediaSink::write_sound`]. In WebM that is
     /// Opus at 192 kb/s, and what the encoder adds of its own is marked, so that
     /// the sound starts with the first Frame and is as long as it was given.
-    /// Fails with [`MediaError::InvalidRequest`] for a format it can't write.
+    /// Fails with [`MediaError::InvalidRequest`] for a sample rate it can't
+    /// write, and with [`MediaError::Unsupported`] for a codec whose files take
+    /// no sound.
     fn create_with_sound(
         &self,
         file: &Path,

@@ -149,7 +149,9 @@ fn export_to_end(
         Some(&Event::ExportFinished {
             project,
             export: id,
-            outcome: ExportOutcome::Succeeded { is_over: false },
+            outcome: ExportOutcome::Succeeded {
+                over_full_scale: false
+            },
         })
     );
     (id, events)
@@ -872,7 +874,12 @@ fn an_export_is_driven_over_json_rpc_like_any_command() {
         {
             assert_eq!(
                 (finished, outcome),
-                (export, ExportOutcome::Succeeded { is_over: false })
+                (
+                    export,
+                    ExportOutcome::Succeeded {
+                        over_full_scale: false
+                    }
+                )
             );
             break;
         }

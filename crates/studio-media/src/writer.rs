@@ -1,6 +1,7 @@
 //! `studio-media`'s [`MediaWriter`]: video through libav, FFV1 in Matroska
 //! for lossless intermediates and AV1 or VP9 in WebM for Export (ADR-0013,
-//! ADR-0015), with Opus if there is sound, lossless stills as PNG, and sound alone as 32-bit float WAV.
+//! ADR-0015), with Opus where there is sound, lossless stills as PNG, and sound
+//! alone as 32-bit float WAV.
 
 use std::path::Path;
 
@@ -127,10 +128,8 @@ impl MediaWriter for Writer {
     ) -> Result<Box<dyn SampleSink>, MediaError> {
         let channels = format.layout.channels();
         let codec = SoundCodec::PcmFloat;
-        Ok(Box::new(SoundSink {
-            channels,
-            file: SoundFile::create(file, codec, format.sample_rate, channels as u32)?,
-        }))
+        let file = SoundFile::create(file, codec, format.sample_rate, channels as u32)?;
+        Ok(Box::new(SoundSink(file)))
     }
 }
 
@@ -146,20 +145,8 @@ fn create(
         encoding: *encoding,
         frame_time,
         written: 0,
-        channels: sound.map(|format| format.layout.channels()),
         encoder: Encoder::create(file, encoding, frame_time, written_as)?,
     }))
-}
-
-/// Refuses samples that aren't a whole number for each channel.
-fn check_samples(samples: &[f32], channels: usize) -> Result<(), MediaError> {
-    match samples.len().is_multiple_of(channels) {
-        true => Ok(()),
-        false => {
-            let count = samples.len();
-            Err(invalid(format!("{count} samples for {channels} channels")))
-        }
-    }
 }
 
 /// Refuses a frame that isn't one of `encoding`, whenever it starts.
@@ -193,8 +180,6 @@ struct Sink {
     frame_time: Rational,
     /// How many frames have been written.
     written: i64,
-    /// Of its sound, if it has any.
-    channels: Option<usize>,
     encoder: Encoder,
 }
 
@@ -214,8 +199,6 @@ impl MediaSink for Sink {
     }
 
     fn write_sound(&mut self, samples: &[f32]) -> Result<(), MediaError> {
-        let without = || invalid("the file was started without sound".to_owned());
-        check_samples(samples, self.channels.ok_or_else(without)?)?;
         self.encoder.push_sound(samples)
     }
 
@@ -287,19 +270,15 @@ impl MediaSink for TimedSink {
 }
 
 /// A sound file being written.
-struct SoundSink {
-    channels: usize,
-    file: SoundFile,
-}
+struct SoundSink(SoundFile);
 
 impl SampleSink for SoundSink {
     fn write(&mut self, samples: &[f32]) -> Result<(), MediaError> {
-        check_samples(samples, self.channels)?;
-        self.file.push(samples)
+        self.0.push(samples)
     }
 
     fn finish(self: Box<Self>) -> Result<(), MediaError> {
-        self.file.finish()
+        self.0.finish()
     }
 }
 

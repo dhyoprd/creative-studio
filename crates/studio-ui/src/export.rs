@@ -42,7 +42,7 @@ impl RangeError {
 enum Outcome {
     /// Whether its sound goes over full scale somewhere.
     Succeeded {
-        is_over: bool,
+        over_full_scale: bool,
     },
     Failed(String),
     Cancelled,
@@ -51,8 +51,12 @@ enum Outcome {
 impl Outcome {
     fn message(&self) -> String {
         match self {
-            Self::Succeeded { is_over: false } => "Export succeeded".to_owned(),
-            Self::Succeeded { is_over: true } => "Export succeeded. Its sound goes over full \
+            Self::Succeeded {
+                over_full_scale: false,
+            } => "Export succeeded".to_owned(),
+            Self::Succeeded {
+                over_full_scale: true,
+            } => "Export succeeded. Its sound goes over full \
                                                   scale and may distort: turn down a Clip or a \
                                                   Track to avoid that."
                 .to_owned(),
@@ -501,7 +505,7 @@ fn default_out(data: &Project) -> String {
 
 fn map_outcome(outcome: &ExportOutcome) -> Outcome {
     match outcome {
-        &ExportOutcome::Succeeded { is_over } => Outcome::Succeeded { is_over },
+        &ExportOutcome::Succeeded { over_full_scale } => Outcome::Succeeded { over_full_scale },
         ExportOutcome::Failed { reason } => Outcome::Failed(reason.clone()),
         ExportOutcome::Cancelled => Outcome::Cancelled,
     }
@@ -601,7 +605,9 @@ mod tests {
         }
     }
 
-    const DONE: ExportOutcome = ExportOutcome::Succeeded { is_over: false };
+    const DONE: ExportOutcome = ExportOutcome::Succeeded {
+        over_full_scale: false,
+    };
 
     fn finished_event(export: u64, outcome: ExportOutcome) -> Event {
         Event::ExportFinished {
@@ -869,7 +875,9 @@ mod tests {
         assert_eq!(dialog.status_text().as_deref(), Some("Export succeeded"));
         assert!(matches!(
             &dialog.phase,
-            Phase::Finished(Outcome::Succeeded { is_over: false })
+            Phase::Finished(Outcome::Succeeded {
+                over_full_scale: false
+            })
         ));
 
         // Late replies and events cannot change a finished Export.
@@ -883,7 +891,9 @@ mod tests {
         assert_eq!(dialog.status_text().as_deref(), Some("Export succeeded"));
         assert!(matches!(
             &dialog.phase,
-            Phase::Finished(Outcome::Succeeded { is_over: false })
+            Phase::Finished(Outcome::Succeeded {
+                over_full_scale: false
+            })
         ));
 
         let mut dialog = starting();

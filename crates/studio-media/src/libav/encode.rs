@@ -305,18 +305,15 @@ impl Encoder {
             (*encoder.stream).avg_frame_rate = (*encoder.codec).framerate;
         }
 
-        if let Some((
-            codec,
-            SoundFormat {
-                sample_rate,
-                layout,
-            },
-        )) = sound
-        {
-            let channels = layout.channels() as u32;
+        if let Some((codec, made_as)) = sound {
+            let channels = made_as.layout.channels() as u32;
             // SAFETY: `format` is ours, and its header isn't written yet.
-            let added = unsafe { SoundStream::add(format, codec, sample_rate, channels)? };
+            let added = unsafe { SoundStream::add(format, codec, made_as.sample_rate, channels)? };
             encoder.sound = Some(added);
+            // Some encoders keep more than ten seconds of frames back, after
+            // which the muxer would write the sound without them.
+            // SAFETY: `format` is ours.
+            unsafe { (*format).max_interleave_delta = 0 };
         }
 
         // SAFETY: plain allocation, then a buffer for the encoder's size and
@@ -451,10 +448,14 @@ impl Encoder {
         self.send(self.frame)
     }
 
-    /// Encodes interleaved samples, a whole number for each channel. The file
-    /// was created with sound.
+    /// Encodes interleaved samples, a whole number for each channel. Refused if
+    /// the file was created without sound.
     pub(crate) fn push_sound(&mut self, samples: &[f32]) -> Result<(), MediaError> {
-        let sound = self.sound.as_mut().expect("created with sound");
+        let without = || MediaError::InvalidRequest {
+            reason: "the file was started without sound".to_owned(),
+        };
+        let sound = self.sound.as_mut().ok_or_else(without)?;
+        sound.check(samples)?;
         // SAFETY: the stream was added to `format`, whose header is written.
         unsafe { sound.push(self.format, samples) }
     }

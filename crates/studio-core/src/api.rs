@@ -602,8 +602,12 @@ pub enum Command {
     },
     /// Exports the Timeline, as it is now, to a WebM file at `path`, a path
     /// on the engine's machine outside the bundle, at the Edit Rate and the
-    /// primary Format's size. Where no Clip shows, the file is black. Its
-    /// events follow, ending with `export_finished`. It bumps no revision.
+    /// primary Format's size. Where no Clip shows, the file is black. It
+    /// sounds as the Timeline does when it is played, and without a Clip on an
+    /// audio Track it has no sound at all. A Clip in it whose Shot has no Take is
+    /// refused with `clip_has_no_media`, and one whose sound isn't measured yet
+    /// with `sound_unmeasured`. Its events follow, ending with
+    /// `export_finished`. It bumps no revision.
     Export {
         project: ProjectId,
         codec: ExportCodec,
@@ -1378,10 +1382,10 @@ pub enum RunOutcome {
 pub enum ExportOutcome {
     /// The file is complete at its path.
     Succeeded {
-        /// Whether its sound goes over full scale somewhere, where a player cuts
-        /// it off.
+        /// Whether its sound went over full scale somewhere, where it is cut
+        /// off.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        is_over: bool,
+        over_full_scale: bool,
     },
     /// It could not be written, for `reason`.
     Failed { reason: String },

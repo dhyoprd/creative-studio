@@ -21,6 +21,7 @@ use crate::blobs::BlobStore;
 use crate::bundle::is_bundle;
 use crate::error::Error;
 use crate::events::EventBus;
+use crate::fades::FadesInEffect;
 use crate::links::HasSound;
 use crate::media::{SoundFormat, VideoCodec};
 use crate::model::{Format, Project, ProjectId, Revision};
@@ -124,8 +125,7 @@ impl ExportPlan {
     /// When frame `index` of the file starts, in seconds from its first:
     /// `index / frame_rate`. `None` if that can't be held exactly.
     pub fn frame_time(&self, index: u64) -> Option<Rational> {
-        let index = Rational::whole(i64::try_from(index).ok()?);
-        self.frame_rate.recip()?.checked_mul(index)
+        frame_time(index, self.frame_rate)
     }
 
     /// The Timeline time that frame `index` of the file shows.
@@ -157,7 +157,8 @@ impl ExportPlan {
     /// Plans an Export of `project`'s Timeline, or of `settings.range` of it.
     /// Refused if that holds no frame, if the whole of an empty Timeline is
     /// asked for, or if a Clip on the Timeline during it has no Take, or one
-    /// that has nothing of the kind of its Track.
+    /// that holds only audio on a video Track, or sound that can't be read or
+    /// isn't measured yet on an audio Track.
     pub(crate) fn new(
         project: &Project,
         blobs: &BlobStore,
@@ -197,25 +198,11 @@ impl ExportPlan {
             return Err(invalid("no frame starts in the range to Export"));
         }
 
-        let time_of = |frame| {
-            let frame = i64::try_from(frame).ok()?;
-            frame_rate.recip()?.checked_mul(Rational::whole(frame))
-        };
-        let from = time_of(first_frame).ok_or_else(too_long)?;
-        let to = time_of(past_last).ok_or_else(too_long)?;
-
         let mut clips = Vec::new();
         let mut has_sound = false;
         for (track, clip, end) in placed {
             if track.kind.is_audio() {
                 has_sound = true;
-                // Between two frames it doesn't show, but it is heard.
-                if clip.start < to && from < end && project.sound(&clip.source)?.is_none() {
-                    return Err(match project.has_sound(&clip.source) {
-                        HasSound::Unmeasured => Error::SoundUnmeasured { clip: clip.id },
-                        _ => Error::ClipHasNoMedia { clip: clip.id },
-                    });
-                }
                 continue;
             }
             if frames_before(end)?.min(past_last) <= frames_before(clip.start)?.max(first_frame) {
@@ -232,6 +219,15 @@ impl ExportPlan {
                 in_point: clip.in_point,
             });
         }
+        let mut sounds = None;
+        if has_sound {
+            let sample_of = |frame| {
+                let time = frame_time(frame, frame_rate).ok_or_else(too_long);
+                time.map(|time| SoundFormat::PROJECT.first_sample(time))
+            };
+            ensure_heard(project, sample_of(first_frame)?..sample_of(past_last)?)?;
+            sounds = Some(heard_tracks(project, blobs)?);
+        }
         Ok(ExportPlan {
             settings,
             frame_rate,
@@ -239,9 +235,7 @@ impl ExportPlan {
             first_frame,
             frames: past_last - first_frame,
             clips,
-            sounds: has_sound
-                .then(|| heard_tracks(project, blobs))
-                .transpose()?,
+            sounds,
         })
     }
 }
@@ -279,6 +273,44 @@ pub(crate) fn destination(path: &Path, bundle: &Path) -> Result<PathBuf, Error> 
     Ok(absolute)
 }
 
+/// When frame `index` at `rate` starts.
+fn frame_time(index: u64, rate: Rational) -> Option<Rational> {
+    let index = Rational::whole(i64::try_from(index).ok()?);
+    rate.recip()?.checked_mul(index)
+}
+
+/// Refuses a Clip that is to be heard in `samples` of the Timeline, but whose
+/// Shot has no Take, or of which nobody knows yet whether it has sound. One that
+/// is known to be silent is just that, as when it is played.
+fn ensure_heard(project: &Project, samples: Range<u64>) -> Result<(), Error> {
+    let sample = |time| SoundFormat::PROJECT.first_sample(time);
+    let tracks = project.timeline.tracks.iter();
+    for track in tracks.filter(|track| track.kind.is_audio()) {
+        for (index, clip) in track.clips.iter().enumerate() {
+            let end = clip.end().unwrap_or(clip.start);
+            // A crossfade lets it be heard outside itself.
+            let fades = FadesInEffect::of(&track.clips, index, end);
+            let from = sample(clip.start).saturating_sub(fades.reach_before);
+            let to = sample(end) + fades.reach_after;
+            if to <= samples.start || samples.end <= from {
+                continue;
+            }
+            match project.sound(&clip.source) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return Err(match project.has_sound(&clip.source) {
+                        HasSound::Unmeasured => Error::SoundUnmeasured { clip: clip.id },
+                        _ => Error::ClipHasNoMedia { clip: clip.id },
+                    });
+                }
+                Err(error @ Error::SoundUnreadable { .. }) => return Err(error),
+                Err(_) => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 /// How many frames at `rate` start before `end`: `ceil(end * rate)`.
 fn frames_before(end: Rational, rate: Rational) -> Option<u64> {
     let exact = end.checked_mul(rate)?;
@@ -290,9 +322,8 @@ fn frames_before(end: Rational, rate: Rational) -> Option<u64> {
 /// What a [`SessionHost`] has to say of an Export that is complete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Exported {
-    /// Whether its sound goes over full scale somewhere, where a player cuts it
-    /// off.
-    pub is_over: bool,
+    /// Whether its sound went over full scale somewhere, where it is cut off.
+    pub over_full_scale: bool,
 }
 
 /// Why an Export wrote no file.
@@ -488,8 +519,8 @@ impl Export {
             rendered
         };
         let outcome = match rendered {
-            Ok(Exported { is_over }) => match writer.record_export(record) {
-                Ok(()) => ExportOutcome::Succeeded { is_over },
+            Ok(Exported { over_full_scale }) => match writer.record_export(record) {
+                Ok(()) => ExportOutcome::Succeeded { over_full_scale },
                 Err(error) => ExportOutcome::Failed {
                     reason: unrecorded(&plan.settings.path, &error),
                 },

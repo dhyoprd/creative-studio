@@ -13,7 +13,7 @@ use studio_core::{
     ExportControl, ExportError, ExportPlan, Exported, Frame, FrameRequest, FrameStream, HostStager,
     ListeningVolume, MediaError, MediaReader, MediaSink, MediaWriter, PixelFormat, PlaybackError,
     PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackTrack, SessionHost, SoundFormat,
-    TensorHandle, VideoEncoding,
+    SoundLevel, TensorHandle, VideoEncoding,
 };
 use studio_media::{Mixer, Player};
 use studio_render::{Compositor, Renderer};
@@ -55,7 +55,7 @@ impl Session {
             tracks,
             mixer: Mixer::new(self.reader.clone()),
             mixed: Vec::new(),
-            is_over: false,
+            over_full_scale: false,
         });
         // The media of the Clips still to show, by their place in the plan.
         let mut open: BTreeMap<usize, Box<dyn FrameStream>> = BTreeMap::new();
@@ -101,7 +101,7 @@ impl Session {
             unless_cancelled(control.rendered(index + 1))?;
         }
         Ok(Exported {
-            is_over: sound.is_some_and(|sound| sound.is_over),
+            over_full_scale: sound.is_some_and(|sound| sound.over_full_scale),
         })
     }
 
@@ -120,25 +120,37 @@ impl Session {
     }
 }
 
-/// What an Export's file has to be heard.
+/// The sound of an Export, mixed as its frames are written.
 struct Sound<'a> {
     tracks: &'a [PlaybackTrack],
     mixer: Mixer,
     mixed: Vec<f32>,
     /// Whether any of it was over full scale so far.
-    is_over: bool,
+    over_full_scale: bool,
 }
+
+/// The most samples of each channel mixed at once: a frame can last long.
+const BLOCK: u64 = 4800;
 
 impl Sound<'_> {
     /// Writes these samples of the Timeline to `sink`.
     fn write(&mut self, samples: Range<u64>, sink: &mut dyn MediaSink) -> Result<(), MediaError> {
-        let count = (samples.end - samples.start) as usize;
-        self.mixed
-            .resize(count * SoundFormat::PROJECT.layout.channels(), 0.0);
-        self.mixer
-            .mix(self.tracks, samples.start, &mut self.mixed)?;
-        self.is_over |= self.mixed.iter().any(|sample| sample.abs() > 1.0);
-        sink.write_sound(&self.mixed)
+        let mut from = samples.start;
+        while from < samples.end {
+            let count = BLOCK.min(samples.end - from);
+            let channels = SoundFormat::PROJECT.layout.channels();
+            self.mixed.resize(count as usize * channels, 0.0);
+            self.mixer.mix(self.tracks, from, &mut self.mixed)?;
+            let peak = (self.mixed.iter()).fold(0.0, |peak: f32, sample| peak.max(sample.abs()));
+            self.over_full_scale |= SoundLevel::of(peak).is_over;
+            // As it is when it is played.
+            for sample in &mut self.mixed {
+                *sample = sample.clamp(-1.0, 1.0);
+            }
+            sink.write_sound(&self.mixed)?;
+            from += count;
+        }
+        Ok(())
     }
 }
 
@@ -528,10 +540,8 @@ mod tests {
         let played = device.take_played();
         let written = writer.0.lock().unwrap().clone();
         assert_eq!((written.len(), played.len()), (2 * count, 2 * count));
-        // An output gets nothing over full scale, and a file keeps it.
-        let as_played = written.iter().map(|sample| sample.clamp(-1.0, 1.0));
-        let wrong = as_played.zip(&played).position(|(a, b)| a != *b);
+        let wrong = written.iter().zip(&played).position(|(a, b)| a != b);
         assert_eq!(wrong, None);
-        assert!(exported.is_over && written.iter().any(|sample| sample.abs() > 1.0));
+        assert!(exported.over_full_scale);
     }
 }
