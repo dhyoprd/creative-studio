@@ -3,7 +3,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use studio_core::{
@@ -97,7 +97,7 @@ impl MediaReader for Reader {
         }
         let mut spec = probe_original(file, self.decoding)?;
         if let MediaSpec::Video(video) = &mut spec {
-            video.sound = audio::of_video(file, self.decoding, &AtomicBool::new(false))?;
+            video.sound = audio::of_video(file, self.decoding, &|| false);
         }
         Ok(spec)
     }
@@ -125,13 +125,13 @@ impl MediaReader for Reader {
     fn measure_sound(
         &self,
         file: &Path,
-        cancelled: &AtomicBool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<VideoSound>, MediaError> {
         readable(file)?;
         if proxy::probe(file)?.is_some() {
             return Ok(Some(VideoSound::Silent { note: None }));
         }
-        audio::of_video(file, self.decoding, cancelled)
+        Ok(audio::of_video(file, self.decoding, cancelled))
     }
 
     fn open_for_playback(

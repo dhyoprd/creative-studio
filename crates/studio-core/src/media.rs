@@ -4,7 +4,6 @@
 //! never decodes or encodes.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -69,6 +68,18 @@ impl MediaSpec {
     /// Whether it is a video that nobody has measured the sound of yet.
     pub(crate) fn is_sound_unmeasured(&self) -> bool {
         matches!(self, MediaSpec::Video(video) if video.sound.is_none())
+    }
+
+    /// Notes what sound it has, if it is a video that nobody has measured.
+    /// Whether it was.
+    pub(crate) fn note_sound(&mut self, sound: VideoSound) -> bool {
+        match self {
+            MediaSpec::Video(video) if video.sound.is_none() => {
+                video.sound = Some(sound);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// The coded frame size in pixels, or `None` for audio, which has none.
@@ -220,8 +231,7 @@ impl FrameRequest {
 }
 
 /// How many channels a consumer wants its samples in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SoundLayout {
     Mono,
     /// Left, then right.
@@ -347,12 +357,14 @@ pub trait MediaReader: Send + Sync {
         })
     }
 
-    /// Measures the sound of the video `file`, as [`MediaReader::probe`] does,
-    /// or gives `None` once `cancelled` is true.
+    /// Measures the sound of the video `file`, as [`MediaReader::probe`] does.
+    /// Sound that can't be read is none, with a note, and an error says the
+    /// file itself can't be read. `None` once `cancelled` says so, or if this
+    /// reader can't tell.
     fn measure_sound(
         &self,
         file: &Path,
-        cancelled: &AtomicBool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<Option<VideoSound>, MediaError> {
         let _ = cancelled;
         match self.probe(file)? {

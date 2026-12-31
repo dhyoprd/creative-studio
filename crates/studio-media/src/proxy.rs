@@ -266,7 +266,13 @@ impl FrameStream for ProxyStream {
 /// What the proxy file at `file` says it is, or `None` if its content is not
 /// a proxy.
 pub(crate) fn probe(file: &Path) -> Result<Option<MediaSpec>, MediaError> {
-    Ok(parse(file)?.map(|(header, _)| spec_of(&header)))
+    let sound = Some(VideoSound::Silent { note: None });
+    Ok(parse(file)?.map(|(header, _)| {
+        MediaSpec::Video(VideoSpec {
+            sound,
+            ..spec_of(&header)
+        })
+    }))
 }
 
 /// Opens `file` as a proxy stream, or `None` if its content is not a proxy.
@@ -278,7 +284,7 @@ pub(crate) fn open(file: &Path, request: FrameRequest) -> Result<Option<ProxyStr
         reason: error.to_string(),
     })?;
     Ok(Some(ProxyStream {
-        spec: spec_of(&header),
+        spec: MediaSpec::Video(spec_of(&header)),
         request,
         width: header.width,
         height: header.height,
@@ -294,16 +300,16 @@ pub(crate) fn open(file: &Path, request: FrameRequest) -> Result<Option<ProxyStr
     }))
 }
 
-fn spec_of(header: &Header) -> MediaSpec {
-    MediaSpec::Video(VideoSpec {
+fn spec_of(header: &Header) -> VideoSpec {
+    VideoSpec {
         width: header.width,
         height: header.height,
         codec: "mjpeg".to_owned(),
         frame_rate: header.frame_rate,
         frames: header.frames,
         duration: header.duration,
-        sound: Some(VideoSound::Silent { note: None }),
-    })
+        sound: None,
+    }
 }
 
 /// Reads a proxy's header and frame table. `None` when the file's content is

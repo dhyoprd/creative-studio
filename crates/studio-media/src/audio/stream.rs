@@ -30,7 +30,7 @@ pub(crate) struct SoundStream {
     /// How far samples have been made, at the rate asked for.
     made_to: u64,
     /// Samples before this place aren't given out.
-    from: u64,
+    give_from: u64,
     has_ended: bool,
 }
 
@@ -46,12 +46,15 @@ impl SoundStream {
             made: Vec::new(),
             given: 0,
             made_to: 0,
-            from: 0,
+            give_from: 0,
             has_ended: false,
         };
         stream.resampler = stream.new_resampler()?;
         // A video's sound may start before its picture.
         stream.source.advance(0)?;
+        if stream.source.has_ended()? {
+            return Err(MediaError::NoSound);
+        }
         Ok(stream)
     }
 
@@ -108,11 +111,11 @@ impl SoundStream {
         Ok(())
     }
 
-    /// Passes over what was made from before `from`.
+    /// Passes over what was made from before `give_from`.
     fn hold_back(&mut self) {
         let made = self.made.len() / self.channels();
         let starts = self.made_to - made as u64;
-        let before = self.from.saturating_sub(starts).min(made as u64);
+        let before = self.give_from.saturating_sub(starts).min(made as u64);
         self.given = before as usize * self.channels();
     }
 }
@@ -147,7 +150,7 @@ impl SampleStream for SoundStream {
         self.made.clear();
         self.given = 0;
         self.made_to = (periods * to) as u64;
-        self.from = sample;
+        self.give_from = sample;
         self.has_ended = false;
         Ok(())
     }

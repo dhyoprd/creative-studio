@@ -783,6 +783,15 @@ fn cached_or_execute(
     let Some(descriptor) = node_types.get(&node.node_type) else {
         return Ok((NodeOutcome::Executed, run_it()?));
     };
+    let measure = |outputs: &mut NodeOutputs| {
+        let cancelled = || supervisor.is_cancelled();
+        measure_values(
+            &mut outputs.values,
+            &env.home.blobs,
+            &*env.reader,
+            &cancelled,
+        )
+    };
     if !supervisor.is_cancelled() {
         let cached = cache.get(&node.key, descriptor.cost).map_err(|error| {
             ExecError::failed(format!("cannot read the cached result: {error}"))
@@ -795,13 +804,17 @@ fn cached_or_execute(
                 Tier::Memory => NodeOutcome::MemoryHit,
                 Tier::Disk => NodeOutcome::DiskHit,
             };
-            if measure_values(&mut outputs.values, &env.home.blobs, &*env.reader) {
+            // Made before M5, so nobody listened to it.
+            if measure(&mut outputs) {
                 cache.put(node.key, descriptor.cost, &outputs);
             }
             return Ok((outcome, outputs));
         }
     }
-    let outputs = run_it()?;
+    let mut outputs = run_it()?;
+    // An Asset source may give a video that was still to be measured when the
+    // Run was compiled.
+    measure(&mut outputs);
     if !supervisor.is_cancelled() {
         cache.put(node.key, descriptor.cost, &outputs);
     }

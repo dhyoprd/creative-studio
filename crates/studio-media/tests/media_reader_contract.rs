@@ -8,7 +8,6 @@
 //! returned, even through lossy compression. Sound clicks at known places.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 
 use studio_core::{
     AudioSpec, ColorMeta, ColorRange, Frame, FrameRequest, MediaError, MediaKind, MediaReader,
@@ -558,13 +557,16 @@ struct Clicks {
     tolerance: f32,
 }
 
-const CLICKS: [Clicks; 6] = [
+const CLICKS: [Clicks; 8] = [
     clicks("clicks.flac", 44100, 0, 0, 0.0),
     clicks("clicks.mp3", 44100, 0, 0, 1e-4),
     clicks("clicks.opus", 48000, 0, 0, 2e-3),
     clicks("clicks.mp4", 44100, 0, 0, 1e-4),
     clicks("clicks-late.webm", 48000, 500, 1100, 2e-3),
     clicks("clicks-early.mkv", 48000, -250, 0, 0.0),
+    clicks("clicks-vorbis.webm", 44100, 0, 0, 1e-4),
+    // What comes after a loss is where its timestamp says.
+    clicks("clicks-lost.webm", 48000, 0, 1100, 2e-3),
 ];
 
 const fn clicks(
@@ -809,6 +811,9 @@ pub fn channels_become_those_asked_for(reader: &dyn MediaReader) {
     assert_eq!(heard(surround, 3, stereo), [0.0, 0.0]);
     let back = heard(surround, 5, stereo);
     assert!(back[0] == 0.0 && back[1] > 0.2, "{back:?}");
+    // A channel from a speaker nobody has named is heard somewhere.
+    let nameless = heard(0b11 | 1 << 20, 2, stereo);
+    assert!(nameless[0] > 0.2, "{nameless:?}");
 }
 
 pub fn loud_channels_together_do_not_clip(reader: &dyn MediaReader) {
@@ -858,7 +863,7 @@ pub fn a_video_whose_sound_does_not_decode_is_silent_with_a_note(reader: &dyn Me
     std::fs::write(&file, bytes).unwrap();
 
     let probed = reader.probe(&file).unwrap();
-    let measured = reader.measure_sound(&file, &AtomicBool::new(false));
+    let measured = reader.measure_sound(&file, &|| false);
 
     let MediaSpec::Video(video) = probed else {
         panic!("expected a video, got {probed:?}");
@@ -878,12 +883,12 @@ pub fn measuring_sound_says_what_probing_does_unless_it_is_cancelled(reader: &dy
             panic!("{file}: expected a video");
         };
 
-        let measured = reader.measure_sound(&fixture(file), &AtomicBool::new(false));
+        let measured = reader.measure_sound(&fixture(file), &|| false);
 
         assert_eq!(measured.unwrap(), probed.sound, "{file}");
     }
 
-    let cancelled = reader.measure_sound(&fixture("clicks.mp4"), &AtomicBool::new(true));
+    let cancelled = reader.measure_sound(&fixture("clicks.mp4"), &|| true);
     assert_eq!(cancelled.unwrap(), None);
 }
 
@@ -1481,7 +1486,14 @@ mod proxies {
             assert_eq!(spec.duration, original.duration, "{}", counter.file);
 
             let stream = plain.open(&proxy, nv12()).unwrap();
-            assert_eq!(video_spec(stream.spec()), &spec, "{}", counter.file);
+            // A stream of Frames says nothing of sound, and a Proxy has none.
+            let silent = Some(VideoSound::Silent { note: None });
+            assert_eq!(spec.sound, silent, "{}", counter.file);
+            let shown = VideoSpec {
+                sound: None,
+                ..spec
+            };
+            assert_eq!(video_spec(stream.spec()), &shown, "{}", counter.file);
             let frames = drain(stream);
             for frame in &frames {
                 assert_eq!(frame.format, PixelFormat::Nv12);

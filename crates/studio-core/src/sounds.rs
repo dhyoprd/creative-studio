@@ -9,43 +9,39 @@ use std::thread::JoinHandle;
 
 use crate::blobs::{BlobHash, BlobStore};
 use crate::exec::{Value, Values};
-use crate::media::{MediaError, MediaReader, MediaSpec, VideoSound};
+use crate::media::{MediaReader, VideoSound};
 use crate::model::Project;
 use crate::writer::WriterClient;
 
-/// What sound the video `file` has. One whose sound can't be read counts as
-/// having none, with a note. `None` if `cancelled`, if the file itself can't
-/// be read, which says nothing about its sound, or if the reader can't tell.
-fn measure(reader: &dyn MediaReader, file: &Path, cancelled: &AtomicBool) -> Option<VideoSound> {
-    match reader.measure_sound(file, cancelled) {
-        Ok(sound) => sound,
-        Err(MediaError::Unreadable { reason }) => {
-            tracing::warn!(file = %file.display(), %reason, "cannot measure a video's sound");
-            None
-        }
-        Err(error) => Some(VideoSound::Silent {
-            note: Some(error.to_string()),
-        }),
-    }
+/// What sound the video `file` has, or `None` once `cancelled`, or if nobody
+/// can tell.
+fn measure(
+    reader: &dyn MediaReader,
+    file: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<VideoSound> {
+    let measured = reader.measure_sound(file, cancelled);
+    measured.unwrap_or_else(|error| {
+        tracing::warn!(file = %file.display(), %error, "cannot measure a video's sound");
+        None
+    })
 }
 
 /// Measures the videos among `values`, whose media is in `blobs`, that are
-/// still to be measured. Whether there were any.
+/// still to be measured, until `cancelled`. Whether there were any.
 pub(crate) fn measure_values(
     values: &mut Values,
     blobs: &BlobStore,
     reader: &dyn MediaReader,
+    cancelled: &dyn Fn() -> bool,
 ) -> bool {
     let mut measured = false;
     for value in values.values_mut() {
-        let Value::Media(media) = value else {
-            continue;
-        };
-        if let MediaSpec::Video(video) = &mut media.spec
-            && video.sound.is_none()
+        if let Value::Media(media) = value
+            && media.spec.is_sound_unmeasured()
+            && let Some(sound) = measure(reader, &blobs.path(&media.blob), cancelled)
         {
-            video.sound = measure(reader, &blobs.path(&media.blob), &AtomicBool::new(false));
-            measured |= video.sound.is_some();
+            measured |= media.spec.note_sound(sound);
         }
     }
     measured
@@ -83,7 +79,8 @@ impl Measuring {
                         break;
                     }
                     let file = writer.blobs().path(&video);
-                    if let Some(sound) = measure(&*reader, &file, &stop) {
+                    if let Some(sound) = measure(&*reader, &file, &|| stop.load(Ordering::Relaxed))
+                    {
                         sounds.insert(video, sound);
                     }
                 }

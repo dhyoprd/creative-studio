@@ -90,20 +90,23 @@ fn it_lists_a_video_with_its_kind_size_duration_and_frame_rate() {
     assert!(ui.has("64 × 48"));
     assert!(ui.has("1.00 s"));
     assert!(ui.has("29.97 fps"));
-    assert!(ui.has("no sound"));
+    assert!(ui.has("No sound"));
 }
 
 #[test]
-fn it_lists_a_video_with_the_sample_rate_and_channels_of_its_sound() {
+fn it_lists_a_video_with_the_length_sample_rate_and_channels_of_its_sound() {
     let mut ui = UiHarness::open();
     open_project(&mut ui, |root, project| {
         import(root, project, "counter-sound.webm");
     });
 
     assert!(ui.has("Video"));
+    assert!(ui.has("1.00 s"));
+    assert!(ui.has("Sound"));
+    assert!(ui.has("1.50 s"), "it outlasts the picture");
     assert!(ui.has("48 kHz"));
     assert!(ui.has("Mono"));
-    assert!(!ui.mentions("no sound"));
+    assert!(!ui.mentions("No sound"));
 }
 
 #[test]

@@ -126,8 +126,17 @@ impl Input {
 
     /// Whether the stream is Opus.
     pub(crate) fn is_opus(&self) -> bool {
+        self.codec() == sys::AVCodecID::AV_CODEC_ID_OPUS
+    }
+
+    /// Whether the stream is Vorbis.
+    pub(crate) fn is_vorbis(&self) -> bool {
+        self.codec() == sys::AVCodecID::AV_CODEC_ID_VORBIS
+    }
+
+    fn codec(&self) -> sys::AVCodecID {
         // SAFETY: `codecpar` is set for every stream of an open context.
-        unsafe { (*self.av_stream().codecpar).codec_id == sys::AVCodecID::AV_CODEC_ID_OPUS }
+        unsafe { (*self.av_stream().codecpar).codec_id }
     }
 
     /// How many streams of every kind the container holds.

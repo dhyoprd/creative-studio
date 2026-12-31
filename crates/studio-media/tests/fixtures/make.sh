@@ -71,3 +71,11 @@ ffmpeg -y -v error -f lavfi -i "$slides" -itsoffset 0.5 -f lavfi -i "$(clicks 48
     -c:v libvpx-vp9 -g 4 -c:a libopus -b:a 24k -map_metadata -1 -fflags +bitexact clicks-late.webm
 ffmpeg -y -v error -itsoffset 0.25 -f lavfi -i "$slides" -f lavfi -i "$(clicks 48000)" \
     -c:v libvpx-vp9 -g 4 -c:a flac -map_metadata -1 -fflags +bitexact clicks-early.mkv
+
+# Matroska again, whose timestamps are milliseconds: Vorbis, which mixes blocks
+# of two sizes, and Opus with its second packet and one halfway lost.
+ffmpeg -y -v error -f lavfi -i "$slides" -f lavfi -i "$(clicks 44100)" \
+    -c:v libvpx-vp9 -g 4 -c:a libvorbis -q:a 0 -map_metadata -1 -fflags +bitexact clicks-vorbis.webm
+ffmpeg -y -v error -f lavfi -i "$slides" -f lavfi -i "$(clicks 48000)" \
+    -c:v libvpx-vp9 -g 4 -c:a libopus -b:a 24k -bsf:a "noise=drop='eq(n,1)+eq(n,70)'" \
+    -map_metadata -1 -fflags +bitexact clicks-lost.webm

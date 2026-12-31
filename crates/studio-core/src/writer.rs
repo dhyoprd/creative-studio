@@ -23,7 +23,7 @@ use crate::export::{Export, ExportPlan, ExportRecord, ExportSettings, destinatio
 use crate::fallback::Asks;
 use crate::graph::NodeId;
 use crate::ledger::{JobChange, JobRecord, JobRecordId, JobState, NewJob, Spend, Timestamp};
-use crate::media::{MediaReader, MediaSpec, VideoSound};
+use crate::media::{MediaReader, VideoSound};
 use crate::model::{Project, ProjectId, Revision, State};
 use crate::node_types::NodeRegistry;
 use crate::owner::Owner;
@@ -593,12 +593,8 @@ impl Writer {
         let mut next = self.state.clone();
         let mut news = false;
         for asset in &mut next.project.assets {
-            if let MediaSpec::Video(video) = &mut asset.spec
-                && video.sound.is_none()
-                && let Some(sound) = sounds.get(&asset.blob)
-            {
-                video.sound = Some(sound.clone());
-                news = true;
+            if let Some(sound) = sounds.get(&asset.blob) {
+                news |= asset.spec.note_sound(sound.clone());
             }
         }
         if news {

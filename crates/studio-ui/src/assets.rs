@@ -107,14 +107,16 @@ fn what(ui: &mut Ui, asset: &Asset) {
             ui.label(frame_rate_text(video.frame_rate));
             match &video.sound {
                 Some(VideoSound::Heard(sound)) => {
+                    ui.weak("Sound");
+                    ui.label(duration_text(sound.duration));
                     ui.label(sample_rate_text(sound.sample_rate));
                     ui.label(channels_text(sound.channels));
                 }
                 Some(VideoSound::Silent { note: None }) => {
-                    ui.weak("no sound");
+                    ui.weak("No sound");
                 }
                 Some(VideoSound::Silent { note: Some(note) }) => {
-                    ui.weak("no sound it can read").on_hover_text(note);
+                    ui.weak("No sound that can be read").on_hover_text(note);
                 }
                 // Being measured.
                 None => {}
