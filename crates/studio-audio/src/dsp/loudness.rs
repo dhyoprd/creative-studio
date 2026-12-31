@@ -23,10 +23,12 @@ const DEFAULT: i32 = -14;
 const QUIETEST: i32 = -60;
 /// The highest true peak it leaves, in dBTP.
 const CEILING: f64 = -1.0;
+/// How long the meter goes on looking for a peak after a sound ends, in
+/// samples. It finds one late, by less than this.
+const AFTER: usize = 64;
 
 pub(super) fn descriptor() -> NodeTypeDescriptor {
-    let default = Millionths::from_millionths(i64::from(DEFAULT) * Millionths::ONE.millionths());
-    let default = ParamValue::Number(default.unwrap_or(Millionths::ZERO));
+    let default = ParamValue::Number(Millionths::whole(DEFAULT));
     let range = ParamRange::whole(ParamUnit::Lufs, QUIETEST, 0);
     one_to_one(LOUDNESS_NORMALIZE, [(TARGET, default, range)])
 }
@@ -57,17 +59,15 @@ impl Executor for Normalize {
 /// Measures a sound by EBU R128 as it is heard.
 struct Meter {
     state: EbuR128,
-    channels: u32,
+    channels: usize,
 }
 
 impl Meter {
     fn new(format: SoundFormat) -> Result<Meter, ExecError> {
-        let channels = match format.layout {
-            SoundLayout::Mono => 1,
-            SoundLayout::Stereo => 2,
-        };
-        let mut state = EbuR128::new(channels, format.sample_rate, Mode::I | Mode::TRUE_PEAK)
-            .map_err(unmeasured)?;
+        let channels = format.layout.channels();
+        let mode = Mode::I | Mode::TRUE_PEAK;
+        let state = EbuR128::new(channels as u32, format.sample_rate, mode);
+        let mut state = state.map_err(unmeasured)?;
         if format.layout == SoundLayout::Mono {
             // It plays on both sides, which is twice as loud as on one.
             state
@@ -81,12 +81,14 @@ impl Meter {
         self.state.add_frames_f32(block).map_err(unmeasured)
     }
 
-    fn reading(&self) -> Result<Reading, ExecError> {
+    /// How loud all it has heard is, which ends there.
+    fn reading(mut self) -> Result<Reading, ExecError> {
+        let lufs = self.state.loudness_global().map_err(unmeasured)?;
+        self.hear(&vec![0.0; AFTER * self.channels])?;
         let mut peak = 0.0_f64;
         for channel in 0..self.channels {
-            peak = peak.max(self.state.true_peak(channel).map_err(unmeasured)?);
+            peak = peak.max(self.state.true_peak(channel as u32).map_err(unmeasured)?);
         }
-        let lufs = self.state.loudness_global().map_err(unmeasured)?;
         Ok(Reading {
             lufs: Some(lufs).filter(|lufs| lufs.is_finite()),
             dbtp: 20.0 * peak.log10(),
@@ -122,9 +124,8 @@ impl Reading {
 mod tests {
     use std::f64::consts::TAU;
 
+    use super::super::{BLOCK, RATE};
     use super::*;
-
-    const RATE: u32 = SoundFormat::PROJECT.sample_rate;
 
     /// A stereo sine with the same on both sides, which peaks at `dbfs`.
     fn sine(hertz: f64, dbfs: f64, phase: f64, seconds: f64) -> Vec<f32> {
@@ -145,14 +146,15 @@ mod tests {
             ..SoundFormat::PROJECT
         };
         let mut meter = Meter::new(format).unwrap();
-        for block in samples.chunks(8192) {
+        for block in samples.chunks(BLOCK) {
             meter.hear(block).unwrap();
         }
         meter.reading().unwrap()
     }
 
-    /// The stereo cases 1 to 5 that EBU Tech 3341 (version 4, table 1) gives,
-    /// each within 0.1 LU. Every tone is 1 kHz.
+    /// The cases of EBU Tech 3341 that are plain tones in stereo, 1 to 5, each
+    /// within 0.1 LU. The others are of five channels, which are mixed down
+    /// before they get here, or of recorded programmes.
     #[test]
     fn it_measures_the_ebus_test_cases_as_loud_as_they_are() {
         type Case<'a> = (&'a [(f64, f64)], f64);
@@ -180,8 +182,8 @@ mod tests {
         }
     }
 
-    /// Its true peak cases 15 to 19, each within +0.2 and -0.4 dB: tones whose
-    /// samples miss their peaks.
+    /// Its true peak cases that are steady tones, 15 to 19, each within +0.2
+    /// and -0.4 dB. Their samples miss their peaks.
     #[test]
     fn it_finds_the_ebus_true_peaks_between_samples() {
         let rate = f64::from(RATE);
@@ -195,14 +197,30 @@ mod tests {
             (rate / 4.0, loud, 45.0, 3.0),
         ];
         for (number, (hertz, dbfs, phase, expected)) in (15..).zip(cases) {
-            // It fades in, since a tone that starts at once rings.
+            // It fades in and out, since a tone that is cut off rings.
             let mut samples = sine(hertz, dbfs, phase, 1.0);
-            for (at, pair) in samples.chunks_exact_mut(2).enumerate().take(4800) {
-                pair.iter_mut().for_each(|s| *s *= at as f32 / 4800.0);
+            let ends = samples.len() / 2;
+            for (at, pair) in samples.chunks_exact_mut(2).enumerate() {
+                let level = (at.min(ends - at) as f32 / 4800.0).min(1.0);
+                pair.iter_mut().for_each(|sample| *sample *= level);
             }
             let off = read(SoundLayout::Stereo, &samples).dbtp - expected;
             assert!((-0.4..=0.2).contains(&off), "case {number} is {off} dB off");
         }
+    }
+
+    /// What is cut off while it is loud overshoots, a little after its last
+    /// sample as much as a little before its first.
+    #[test]
+    fn a_peak_at_the_very_end_counts() {
+        let ramp = |at: usize| [(at as f32 / 48_000.0).min(1.0) * 0.5; 2];
+        let mut samples: Vec<f32> = (0..96_000).flat_map(ramp).collect();
+        let cut_off = read(SoundLayout::Stereo, &samples).dbtp;
+        samples.reverse();
+        let starts_loud = read(SoundLayout::Stereo, &samples).dbtp;
+
+        assert!(cut_off > 20.0 * 0.5_f64.log10() + 0.5, "{cut_off} dBTP");
+        assert!((cut_off - starts_loud).abs() < 0.05, "{starts_loud} dBTP");
     }
 
     #[test]

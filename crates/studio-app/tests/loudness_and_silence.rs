@@ -70,6 +70,24 @@ fn a_sound_is_brought_to_a_loudness_but_never_over_its_peak_over_json_rpc() {
     over_json_rpc(a_sound_is_brought_to_a_loudness_but_never_over_its_peak);
 }
 
+/// Nothing can be said of how loud it is.
+#[test]
+fn a_sound_too_short_to_measure_is_not_changed() {
+    let root = TestRoot::new();
+    let studio = &mut InProcess::new(&root.engine);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("short.wav");
+    let given = &tone(-23.0)[..28_800];
+    sounds::write(&file, SoundLayout::Stereo, given);
+    let (mut film, source) = film_of(studio, root.bundles(), &file);
+    let film = &mut film;
+    let normalize = fed(film, "loudness_normalize", (source, "media"), []);
+
+    let (_, samples) = heard(film, root.bundles(), normalize, SoundLayout::Stereo);
+
+    assert!(samples == given);
+}
+
 fn silence_is_cut_from_the_ends_and_pauses_stay(studio: &mut dyn Studio, bundles: &Path) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("line.wav");
@@ -77,7 +95,7 @@ fn silence_is_cut_from_the_ends_and_pauses_stay(studio: &mut dyn Studio, bundles
     let (hiss, word) = (0.001, 0.5);
     let mut given = vec![hiss; 24_000];
     given.extend([word; 4800]);
-    given.extend([hiss; 30_000]);
+    given.extend([hiss; 30_240]);
     given.extend([-word; 4800]);
     given.extend([hiss; 2400]);
     sounds::write(&file, SoundLayout::Mono, &given);
@@ -92,8 +110,8 @@ fn silence_is_cut_from_the_ends_and_pauses_stay(studio: &mut dyn Studio, bundles
 
     film.set_param(trim, "margin", Some(millis(0)));
     let (spec, samples) = heard(film, bundles, trim, SoundLayout::Mono);
-    assert!(samples == given[24_000..24_000 + 39_600]);
-    assert_eq!(spec.duration, Rational::new(39_600, RATE).unwrap());
+    assert!(samples == given[24_000..24_000 + 39_840]);
+    assert_eq!(spec.duration, Rational::new(39_840, RATE).unwrap());
 
     // The hiss is over -70 dB, so all of it counts.
     film.set_param(trim, "threshold", Some(number(-70.0)));
