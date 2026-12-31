@@ -43,10 +43,11 @@ use std::time::{Duration, Instant};
 use studio_app::AppConfig;
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
-    BlobHash, CancelOutcome, CancelSignal, CharacterImages, EditRate, EndpointDescriptor, Extent,
-    Format, Frame, FrameStreamId, JobHandle, JobInput, JobPhase, JobRequest, JobStatus,
-    JobWorkspace, KeyCheck, KeyReader, KeyStatus, MediaReader, MediaRef, PhaseSink, PreviewSink,
-    Provider, ProviderId, ProviderKey, Rational, Resolution, SecretError, Usd,
+    BlobHash, CameraMove, CameraPath, CancelOutcome, CancelSignal, CharacterImages, EditRate,
+    EndpointDescriptor, Extent, Format, Frame, FrameStreamId, JobHandle, JobInput, JobPhase,
+    JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, KeyStatus, MediaReader, MediaRef,
+    Millionths, MoveDirection, PhaseSink, PreviewSink, Provider, ProviderId, ProviderKey, Rational,
+    Resolution, SecretError, Usd,
 };
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::ProvidersConfig;
@@ -145,6 +146,9 @@ enum What {
     KlingFlash,
     /// Two seconds at 480p of a Character, from text, on Wan.
     WanCharacter,
+    /// The camera [`dollying_in`] for 3.75 seconds at 480p from [`PICTURE`],
+    /// on H3 Max.
+    Dolly,
 }
 
 impl What {
@@ -163,6 +167,7 @@ impl What {
             What::Kling => "kling/v4/reference-to-video",
             What::KlingFlash => "kling/v4/flash/reference-to-video",
             What::WanCharacter => "alibaba/wan-3.0/reference-to-video",
+            What::Dolly => "minimax/h3-max/camera-controls",
         }
     }
 
@@ -181,6 +186,7 @@ impl What {
             What::Video | What::Depth => Rational::whole(1),
             What::Wan | What::WanAnimation | What::WanCharacter => Rational::whole(2),
             What::Kling | What::KlingFlash => Rational::whole(3),
+            What::Dolly => Rational::new(15, 4).expect("90 Frames"),
             What::Animation | What::Veo => Rational::whole(4),
             What::Sound => Rational::new(1, 2).expect("half a second"),
         }
@@ -190,9 +196,11 @@ impl What {
     /// show a Character last.
     fn sources(self) -> &'static [&'static str] {
         match self {
-            What::Animation | What::WanAnimation | What::Portrait | What::WanCharacter => {
-                &[PICTURE]
-            }
+            What::Animation
+            | What::WanAnimation
+            | What::Portrait
+            | What::WanCharacter
+            | What::Dolly => &[PICTURE],
             // Kling wants two views of whom it shows.
             What::KlingFlash => &[PICTURE; 2],
             What::Kling => &[PICTURE; 3],
@@ -218,7 +226,7 @@ impl What {
             What::Animation | What::Veo | What::Kling | What::KlingFlash => {
                 (1280, 720, Resolution::new(720))
             }
-            What::Video | What::Wan | What::WanAnimation | What::WanCharacter => {
+            What::Video | What::Wan | What::WanAnimation | What::WanCharacter | What::Dolly => {
                 (853, 480, Resolution::new(480))
             }
             What::Depth | What::Sound => (1, 1, None),
@@ -262,18 +270,20 @@ impl What {
                     seed,
                 }
             }
-            What::Animation | What::WanAnimation | What::Kling => JobRequest::ImageToVideo {
-                controls: Vec::new(),
-                characters,
-                first_image: inputs[0].media.clone(),
-                prompt,
-                duration,
-                frame_size,
-                resolution,
-                rate,
-                camera: None,
-                seed,
-            },
+            What::Animation | What::WanAnimation | What::Kling | What::Dolly => {
+                JobRequest::ImageToVideo {
+                    controls: Vec::new(),
+                    characters,
+                    first_image: inputs[0].media.clone(),
+                    prompt,
+                    duration,
+                    frame_size,
+                    resolution,
+                    rate,
+                    camera: (self == What::Dolly).then(dollying_in),
+                    seed,
+                }
+            }
             What::Depth => JobRequest::DepthEstimation {
                 media: inputs[0].media.clone(),
             },
@@ -440,6 +450,12 @@ const REST: &[Made] = &[
         what: What::WanCharacter,
         recording: "wan_of_a_character",
         prompt: "Skerry at dusk",
+        cancel: Cancel::Late,
+    },
+    Made {
+        what: What::Dolly,
+        recording: "h3_by_a_camera",
+        prompt: "A lighthouse at dusk",
         cancel: Cancel::Late,
     },
 ];
@@ -668,6 +684,10 @@ fn what_it_costs(made: &[Made], maker: &Maker) -> String {
             What::WanCharacter,
             "video of 2 seconds at 480p of a Character",
         ),
+        (
+            What::Dolly,
+            "video of 3.75 seconds at 480p by a camera, from a picture",
+        ),
     ] {
         let count = made.iter().filter(|made| made.what == what).count() as u64;
         if count == 0 || what.maker().provider != maker.provider {
@@ -743,6 +763,19 @@ fn leave_out_the_copy(recording: &mut Recording) {
             *copy = Body::Encoded("the video, as VP9 in WebM".to_owned());
         }
     }
+}
+
+/// A camera that goes a metre ahead in three seconds, a quarter of the way to
+/// what it looks at.
+fn dollying_in() -> CameraPath {
+    let ahead = CameraMove {
+        direction: MoveDirection::DollyIn,
+        amount: Millionths::ONE,
+        start: Rational::ZERO,
+        end: Rational::whole(3),
+    };
+    let camera = CameraPath::default().with_moves(&[ahead]);
+    camera.expect("a camera that goes ahead")
 }
 
 /// `file`, one of this crate's, as a Job is given it.
@@ -963,7 +996,9 @@ mod tests {
              kling/v4/flash/reference-to-video, for $0.282 each at most\n\
              making 1 video of 2 seconds at 480p of a Character with \
              alibaba/wan-3.0/reference-to-video, for $0.10 each at most\n\
-             that is $1.253 in all on fal"
+             making 1 video of 3.75 seconds at 480p by a camera, from a picture with \
+             minimax/h3-max/camera-controls, for $0.1875 each at most\n\
+             that is $1.4405 in all on fal"
         );
     }
 
@@ -1044,6 +1079,8 @@ mod tests {
                 input["reference_image_urls"] = json!([UPLOADED]);
                 input
             }),
+            // `tests/fal_camera.rs` has the poses.
+            ("fal/picture_animated", What::Animation, Value::Null),
         ]) {
             // Any of them may upload the picture first, and look whether it
             // is still there before giving it again.
@@ -1077,7 +1114,7 @@ mod tests {
     }
 
     /// The recording `name`, of `theirs`, as if `ours` had been asked for
-    /// with `input`.
+    /// with `input`, or with anything if that is null.
     fn in_place_of(name: &str, theirs: What, ours: What, input: &Value) -> Recording {
         // fal names a request by the first two parts of its Endpoint.
         let requests = |what: What| {
@@ -1094,7 +1131,10 @@ mod tests {
             .exchanges
             .iter_mut()
             .find(|exchange| exchange.request.url.ends_with(ours.endpoint()));
-        submission.unwrap().request.body = Some(Body::Json(input.clone()));
+        submission.unwrap().request.body = Some(match input {
+            Value::Null => Body::Encoded("whatever it is".to_owned()),
+            input => Body::Json(input.clone()),
+        });
         recording
     }
 

@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use studio_core::{CameraForm, CameraPath, JobRequest, Rational};
+use studio_core::{CameraForm, CameraPath, JobRequest, Millionths, Rational};
 
 /// The camera of `request` and how long the clip is, if it is a video with
 /// one.
@@ -34,9 +34,37 @@ pub(crate) fn in_words<'a>(prompt: &'a str, request: &JobRequest) -> Cow<'a, str
     })
 }
 
+/// How the camera of `path` has moved and turned at each of `times` since the
+/// first of them: 4x4 matrices, row by row, that take what it sees then to
+/// how it saw things at first. Its axes are glTF's and Blender's: X to its
+/// right, Y up, and it looks down −Z. Distances are in metres.
+pub(crate) fn since_the_first(
+    path: &CameraPath,
+    times: impl IntoIterator<Item = Rational>,
+) -> Vec<[[f64; 4]; 4]> {
+    let mut first = None;
+    let since = |time| {
+        let camera = path.at(time);
+        let first = *first.get_or_insert(camera);
+        let [now, then] = [&camera, &first].map(|c| c.position.map(Millionths::value));
+        let moved = [0, 1, 2].map(|i| now[i] - then[i]);
+        let axes = camera.axes();
+        let [right, up, back] = first.axes().map(|axis| {
+            let along = |other: [f64; 3]| {
+                let sum: f64 = axis.iter().zip(other).map(|(a, b)| a * b).sum();
+                // As exact as a camera is, and without a negative zero.
+                (sum * 1e6).round() / 1e6 + 0.0
+            };
+            [along(axes[0]), along(axes[1]), along(axes[2]), along(moved)]
+        });
+        [right, up, back, [0.0, 0.0, 0.0, 1.0]]
+    };
+    times.into_iter().map(since).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use studio_core::{CameraMove, EditRate, Format, Millionths, MoveDirection};
+    use studio_core::{CameraMove, EditRate, Format, MoveDirection};
 
     use super::*;
 
@@ -76,5 +104,51 @@ mod tests {
         );
         assert_eq!(in_words(prompt, &video(&[])), prompt, "a still camera");
         assert!(in_words("", &video(&moves)).starts_with("The camera moves"));
+    }
+
+    /// By hand: whichever way it looks at first, it moves in its own
+    /// directions, and a pan to the left is a turn about its own Y.
+    #[test]
+    fn a_camera_goes_from_where_it_was_first_in_its_own_axes() {
+        let over = |direction, amount, start| CameraMove {
+            direction,
+            amount: Millionths::new(amount).unwrap(),
+            start: Rational::whole(start),
+            end: Rational::whole(start + 1),
+        };
+        let moves = [
+            over(MoveDirection::PanRight, 90.0, 0),
+            over(MoveDirection::TruckRight, 2.0, 1),
+            over(MoveDirection::DollyIn, 3.0, 2),
+            over(MoveDirection::PanLeft, 90.0, 3),
+        ];
+        let path = CameraPath::default().with_moves(&moves).unwrap();
+
+        let since = since_the_first(&path, (1..=4).map(Rational::whole));
+
+        let near = |found: [[f64; 4]; 4], expected: [[f64; 4]; 4]| {
+            let pairs = found.iter().flatten().zip(expected.iter().flatten());
+            assert!(
+                pairs.clone().all(|(a, b)| (a - b).abs() < 1e-5),
+                "{found:?}"
+            );
+        };
+        let moved = |x, z| {
+            [
+                [1.0, 0.0, 0.0, x],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, z],
+                [0.0, 0.0, 0.0, 1.0],
+            ]
+        };
+        near(since[0], moved(0.0, 0.0));
+        near(since[1], moved(2.0, 0.0));
+        near(since[2], moved(2.0, -3.0));
+        let [_, up, _, last] = moved(0.0, 0.0);
+        // What was to its left is ahead of it now.
+        near(
+            since[3],
+            [[0.0, 0.0, 1.0, 2.0], up, [-1.0, 0.0, 0.0, -3.0], last],
+        );
     }
 }
