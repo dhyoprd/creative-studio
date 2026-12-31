@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::{AnalysisSubject, Experts, Findings, Inquiry, Lab, ReferenceFindings};
 use crate::blobs::BlobHash;
+use crate::bounds::Bounds;
 use crate::character::{CharacterId, CharacterReference, Crop};
 use crate::error::Error;
 use crate::exec::{ExecError, MediaRef};
@@ -41,11 +42,6 @@ const MOST_FACES: usize = 8;
 /// A face as wide as this many pixels has all the detail that anybody makes
 /// use of.
 const LARGE: f32 = 256.0;
-/// How many of its own sizes a crop around a face is wide and high, so that it
-/// has the hair and some shoulder.
-const ROOM: f32 = 2.2;
-/// How far a crop's middle is below its face's, in sizes of the face.
-const LOWER: f32 = 0.15;
 /// The side of the picture of a face that its sharpness is measured on, at
 /// most.
 const SHARPNESS_SIDE: usize = 128;
@@ -95,7 +91,8 @@ impl Shown {
         let faces = lab.faces(&self.image)?;
         let faces = faces.frames().first().map(|frame| &frame.faces[..]);
         let mut faces = self.visible(faces.unwrap_or_default());
-        faces.sort_by(|a, b| self.size(b).total_cmp(&self.size(a)));
+        let size = |face: &Face| self.bounds(face).size();
+        faces.sort_by(|a, b| size(b).total_cmp(&size(a)));
         Ok(faces)
     }
 
@@ -105,40 +102,22 @@ impl Shown {
     }
 
     /// The whole image's width and height, in pixels.
-    fn pixels(&self) -> (f32, f32) {
+    fn pixels(&self) -> (u32, u32) {
         match &self.image.spec {
-            MediaSpec::Image(image) => (image.width as f32, image.height as f32),
+            MediaSpec::Image(image) => (image.width, image.height),
             // A reference is always an image.
-            _ => (1.0, 1.0),
+            _ => (1, 1),
         }
     }
 
     /// The box around `face`, in pixels.
     fn bounds(&self, face: &Face) -> Bounds {
-        let (width, height) = self.pixels();
-        Bounds {
-            left: face.top_left.x.share() * width,
-            top: face.top_left.y.share() * height,
-            right: face.bottom_right.x.share() * width,
-            bottom: face.bottom_right.y.share() * height,
-        }
-    }
-
-    /// The shorter side of the box around `face`, in pixels.
-    fn size(&self, face: &Face) -> f32 {
-        let bounds = self.bounds(face);
-        (bounds.right - bounds.left).min(bounds.bottom - bounds.top)
+        Bounds::of(face, self.pixels())
     }
 
     /// The part of the image that counts, in pixels.
     fn part(&self) -> Bounds {
-        let (width, height) = self.pixels();
-        let whole = Bounds {
-            left: 0.0,
-            top: 0.0,
-            right: width,
-            bottom: height,
-        };
+        let whole = Bounds::whole(self.pixels());
         self.reference.crop.map_or(whole, |crop| Bounds {
             left: crop.x as f32,
             top: crop.y as f32,
@@ -156,34 +135,6 @@ impl Shown {
             (part.left..part.right).contains(&x) && (part.top..part.bottom).contains(&y)
         };
         faces.iter().filter(is_visible).copied().collect()
-    }
-}
-
-/// A rectangle, in pixels of an image.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-struct Bounds {
-    left: f32,
-    top: f32,
-    right: f32,
-    bottom: f32,
-}
-
-impl Bounds {
-    fn middle(&self) -> (f32, f32) {
-        (
-            (self.left + self.right) / 2.0,
-            (self.top + self.bottom) / 2.0,
-        )
-    }
-
-    /// The part of it that is in `other` too.
-    fn within(self, other: Bounds) -> Bounds {
-        Bounds {
-            left: self.left.max(other.left),
-            top: self.top.max(other.top),
-            right: self.right.min(other.right),
-            bottom: self.bottom.min(other.bottom),
-        }
     }
 }
 
@@ -402,16 +353,7 @@ impl Measured {
 /// of the others than can be helped.
 fn around(shown: &Shown, faces: &[Portrait], at: usize) -> Crop {
     let face = faces[at].bounds;
-    let (width, height) = (face.right - face.left, face.bottom - face.top);
-    let (x, y) = face.middle();
-    let (reach, y) = (width.max(height) * ROOM / 2.0, y + height * LOWER);
-    let mut crop = Bounds {
-        left: x - reach,
-        top: y - reach,
-        right: x + reach,
-        bottom: y + reach,
-    }
-    .within(shown.part());
+    let mut crop = face.with_room().within(shown.part());
     for (_, other) in faces.iter().enumerate().filter(|(other, _)| *other != at) {
         // Cut off on the side where the most room is between them.
         let other = other_side(&face, &other.bounds);
@@ -423,19 +365,7 @@ fn around(shown: &Shown, faces: &[Portrait], at: usize) -> Crop {
             Side::Overlapping => {}
         }
     }
-    let (left, top) = (crop.left.floor().max(0.0), crop.top.floor().max(0.0));
-    let part = shown.part();
-    let (right, bottom) = (
-        crop.right.ceil().min(part.right),
-        crop.bottom.ceil().min(part.bottom),
-    );
-    Crop {
-        x: left as u32,
-        y: top as u32,
-        // A face's middle is in the part that counts, so there is some.
-        width: ((right - left) as u32).max(1),
-        height: ((bottom - top) as u32).max(1),
-    }
+    crop.to_crop(shown.part())
 }
 
 /// Where a face is from another, and where it begins.
@@ -474,7 +404,7 @@ fn portraits(lab: &Lab<'_>, shown: &Shown, faces: &[Face]) -> Result<Vec<Portrai
         let bounds = shown.bounds(face);
         Portrait {
             bounds,
-            size: (shown.size(face) / LARGE).clamp(0.0, 1.0),
+            size: (bounds.size() / LARGE).clamp(0.0, 1.0),
             front: front(shown, face),
             sharp: sharpness(&picture, &bounds),
         }
@@ -486,6 +416,7 @@ fn portraits(lab: &Lab<'_>, shown: &Shown, faces: &[Face]) -> Result<Vec<Portrai
 /// nose is to the middle between its eyes, along the line through them.
 fn front(shown: &Shown, face: &Face) -> f32 {
     let (width, height) = shown.pixels();
+    let (width, height) = (width as f32, height as f32);
     let place =
         |point: crate::positions::Point| (point.x.share() * width, point.y.share() * height);
     let (right, left) = (

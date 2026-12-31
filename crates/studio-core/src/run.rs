@@ -253,6 +253,7 @@ impl Runner {
             },
             jobs: self.jobs.clone(),
             reader: self.services.media_reader.clone(),
+            writer: self.services.media_writer.clone(),
             events,
         };
         let started = self.analyses.start(analysis);

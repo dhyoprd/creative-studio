@@ -827,6 +827,78 @@
       ],
       "type": "object"
     },
+    "CharacterDrift": {
+      "description": "How well some media kept one Character.",
+      "oneOf": [
+        {
+          "properties": {
+            "frames": {
+              "description": "How many Frames were looked at.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "likeness": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Likeness"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How alike the face there is to the Character's. `None` if no Frame\nshows them."
+            },
+            "result": {
+              "const": "scored",
+              "type": "string"
+            },
+            "seen_in": {
+              "description": "How many of them show the Character, as far as anybody can tell.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "verdict": {
+              "$ref": "#/$defs/DriftVerdict"
+            }
+          },
+          "required": [
+            "result",
+            "verdict",
+            "frames",
+            "seen_in"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "There is nothing to go by.",
+          "properties": {
+            "result": {
+              "const": "not_scorable",
+              "type": "string"
+            },
+            "why": {
+              "$ref": "#/$defs/NotScorable"
+            }
+          },
+          "required": [
+            "result",
+            "why"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "character": {
+          "$ref": "#/$defs/CharacterId"
+        }
+      },
+      "required": [
+        "character"
+      ],
+      "type": "object"
+    },
     "CharacterId": {
       "description": "A Character's id within its project. Like Scene and Shot ids, never\nreused.",
       "format": "uint64",
@@ -2528,6 +2600,74 @@
         "cuda"
       ],
       "type": "string"
+    },
+    "DriftSource": {
+      "description": "What is looked at for drift.",
+      "oneOf": [
+        {
+          "description": "What a Take shows: the media of its first Output Node that has a\npicture.",
+          "properties": {
+            "kind": {
+              "const": "take",
+              "type": "string"
+            },
+            "shot": {
+              "$ref": "#/$defs/ShotId"
+            },
+            "take": {
+              "$ref": "#/$defs/TakeId"
+            }
+          },
+          "required": [
+            "kind",
+            "shot",
+            "take"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An image or a video.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "kind": {
+              "const": "asset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "asset"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DriftVerdict": {
+      "description": "What the typical likeness comes to. It decides nothing by itself.",
+      "oneOf": [
+        {
+          "const": "holds",
+          "description": "It is certainly their face.",
+          "type": "string"
+        },
+        {
+          "const": "unsure",
+          "description": "It may well be theirs, and somebody should look.",
+          "type": "string"
+        },
+        {
+          "const": "drifted",
+          "description": "It is more likely somebody else's.",
+          "type": "string"
+        },
+        {
+          "const": "not_seen",
+          "description": "No Frame shows a face that could be theirs.",
+          "type": "string"
+        }
+      ]
     },
     "Durations": {
       "description": "The lengths of video or audio an Endpoint makes, in seconds.",
@@ -4380,6 +4520,30 @@
                 "character"
               ],
               "type": "object"
+            },
+            {
+              "description": "How well some media kept these Characters.",
+              "properties": {
+                "characters": {
+                  "items": {
+                    "$ref": "#/$defs/CharacterId"
+                  },
+                  "type": "array"
+                },
+                "of": {
+                  "const": "drift",
+                  "type": "string"
+                },
+                "source": {
+                  "$ref": "#/$defs/DriftSource"
+                }
+              },
+              "required": [
+                "of",
+                "source",
+                "characters"
+              ],
+              "type": "object"
             }
           ],
           "properties": {
@@ -4881,6 +5045,30 @@
             "suggested"
           ],
           "type": "object"
+        },
+        {
+          "description": "Of each of the Characters that `source` was scored against, as they\nwere when the analysis started, in the order asked for.",
+          "properties": {
+            "characters": {
+              "items": {
+                "$ref": "#/$defs/CharacterDrift"
+              },
+              "type": "array"
+            },
+            "of": {
+              "const": "drift",
+              "type": "string"
+            },
+            "source": {
+              "$ref": "#/$defs/DriftSource"
+            }
+          },
+          "required": [
+            "of",
+            "source",
+            "characters"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -4980,6 +5168,30 @@
           "required": [
             "of",
             "character"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "How well some media kept these Characters.",
+          "properties": {
+            "characters": {
+              "items": {
+                "$ref": "#/$defs/CharacterId"
+              },
+              "type": "array"
+            },
+            "of": {
+              "const": "drift",
+              "type": "string"
+            },
+            "source": {
+              "$ref": "#/$defs/DriftSource"
+            }
+          },
+          "required": [
+            "of",
+            "source",
+            "characters"
           ],
           "type": "object"
         }
@@ -5530,6 +5742,28 @@
         "name",
         "url",
         "permissive"
+      ],
+      "type": "object"
+    },
+    "Likeness": {
+      "description": "How alike a Character's face is to that in its references, over the Frames\nthat show it.",
+      "properties": {
+        "lowest": {
+          "$ref": "#/$defs/Similarity"
+        },
+        "lowest_at": {
+          "$ref": "#/$defs/Rational",
+          "description": "When the first Frame with the lowest starts showing, in seconds."
+        },
+        "median": {
+          "$ref": "#/$defs/Similarity",
+          "description": "The typical one: half of the Frames are more alike and half less."
+        }
+      },
+      "required": [
+        "median",
+        "lowest",
+        "lowest_at"
       ],
       "type": "object"
     },
@@ -6657,6 +6891,21 @@
             "native"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "NotScorable": {
+      "description": "Why a Character can't be scored.",
+      "oneOf": [
+        {
+          "const": "no_face_in_references",
+          "description": "None of its references shows one face.",
+          "type": "string"
+        },
+        {
+          "const": "no_picture",
+          "description": "The media has no picture.",
+          "type": "string"
         }
       ]
     },
@@ -10684,6 +10933,53 @@
               "required": [
                 "project",
                 "character"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Compares the faces in a Take, or in any image or video Asset, with\nthose in the references of one or more Characters, as they are now, and\nstarts at once, on the same terms as `analyze_references`. How well it\nkept each of them comes with `analysis_finished`. Nothing is selected,\nrejected or run again because of it.",
+          "properties": {
+            "method": {
+              "const": "score_drift",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "acceptance": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/RunAcceptance"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "characters": {
+                  "description": "Those it should show. Each face counts for one of them at most, so\nname all who should be there.",
+                  "items": {
+                    "$ref": "#/$defs/CharacterId"
+                  },
+                  "type": "array"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "source": {
+                  "$ref": "#/$defs/DriftSource"
+                }
+              },
+              "required": [
+                "project",
+                "source",
+                "characters"
               ],
               "type": "object"
             }

@@ -15,6 +15,7 @@ use crate::camera::CameraPath;
 use crate::compile::{DagNode, ExecutionDag};
 use crate::consents::Consents;
 use crate::date::Date;
+use crate::drift::DriftOf;
 use crate::edit::Change;
 use crate::error::Error;
 use crate::events::EventBus;
@@ -649,6 +650,17 @@ impl Engine {
             } => {
                 let ask = |project: &Project| -> Result<Box<dyn Inquiry>, Error> {
                     Ok(Box::new(References::of(project, character)?))
+                };
+                self.analyze(project, expect, ask, acceptance.unwrap_or_default())
+            }
+            Command::ScoreDrift {
+                project,
+                source,
+                characters,
+                acceptance,
+            } => {
+                let ask = |project: &Project| -> Result<Box<dyn Inquiry>, Error> {
+                    Ok(Box::new(DriftOf::new(project, source, &characters)?))
                 };
                 self.analyze(project, expect, ask, acceptance.unwrap_or_default())
             }

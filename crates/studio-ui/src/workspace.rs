@@ -1534,6 +1534,7 @@ fn action_name(command: &Command) -> &'static str {
         Command::CancelRun { .. } => "Cancelling the Run",
         Command::CancelJob { .. } => "Cancelling the Job",
         Command::AnalyzeReferences { .. } => "Looking at the references",
+        Command::ScoreDrift { .. } => "Looking for the Characters",
         Command::CancelAnalysis { .. } => "Cancelling the analysis",
         Command::DismissJob { .. } => "Dismissing the Job",
         Command::ListJobs { .. } => "Listing the Jobs",
