@@ -305,6 +305,7 @@ impl Provider for Line {
 fn node_types() -> NodeRegistry {
     let request = |ctx: &ExecCtx<'_>, _: &Values| {
         Ok(JobRequest::TextToVideo {
+            controls: Vec::new(),
             characters: Vec::new(),
             prompt: "scripted".to_owned(),
             duration: Rational::whole(1),

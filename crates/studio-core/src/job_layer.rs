@@ -927,6 +927,7 @@ mod tests {
             fallbacks: &NONE,
             asks: None,
             request: JobRequest::TextToVideo {
+                controls: Vec::new(),
                 characters: Vec::new(),
                 prompt: "a lighthouse".to_owned(),
                 duration: Rational::whole(1),

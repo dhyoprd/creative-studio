@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::blobs::BlobHash;
 use crate::camera::{CameraPath, Set};
 use crate::character_lock::DagReference;
-use crate::compile::DagNode;
+use crate::compile::{DagNode, FRAME_SIZE_PARAM};
+use crate::control::{ControlKind, ControlMap};
 use crate::faces::{FaceEmbedding, Faces};
 use crate::fallback::{Attempt, Fallback};
 use crate::graph::ParamValue;
@@ -232,6 +233,30 @@ impl ExecCtx<'_> {
             })
         });
         shown.collect()
+    }
+
+    /// The Control Maps on the Node's `inputs`, each as strong as compile
+    /// resolved and scaled to the frame size it resolved.
+    pub fn controls(&self, inputs: &Values) -> Result<Vec<ControlMap>, ExecError> {
+        let maps = ControlKind::ALL.into_iter().filter_map(|kind| {
+            let map = inputs.get(kind.input()).and_then(Value::as_media)?;
+            Some((kind, map))
+        });
+        let sent = maps.map(|(kind, map)| {
+            let Some(ParamValue::FrameSize(size)) = self.param(FRAME_SIZE_PARAM) else {
+                return Err(ExecError::failed("there is no size to scale a map to"));
+            };
+            let strength = match self.param(kind.strength_param()) {
+                Some(ParamValue::Number(strength)) => Some(*strength),
+                _ => None,
+            };
+            Ok(ControlMap {
+                kind,
+                strength,
+                media: self.env.scaled_map(map, *size)?,
+            })
+        });
+        sent.collect()
     }
 
     /// Whether the executor should stop because nobody wants its result any

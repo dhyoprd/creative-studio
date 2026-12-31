@@ -62,6 +62,7 @@ mod tests {
             images: (0..images).map(image).collect(),
         };
         JobRequest::TextToImage {
+            controls: Vec::new(),
             prompt: String::new(),
             frame_size: Format::new(128, 96).unwrap(),
             resolution: None,

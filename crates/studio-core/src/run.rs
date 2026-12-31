@@ -24,6 +24,7 @@ use crate::cache::{NodeCache, Tier};
 use crate::character::Crop;
 use crate::character_lock::{self, TakeCharacter};
 use crate::compile::{CacheKey, DagNode, ExecutionDag, RunPlan};
+use crate::control_map;
 use crate::crop;
 use crate::error::Error;
 use crate::events::EventBus;
@@ -42,7 +43,7 @@ use crate::ledger::{JobRecord, Unfinished};
 use crate::live_jobs::LiveJob;
 use crate::map_frames::{FrameIo, map_frames};
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
-use crate::model::{ProjectId, Revision};
+use crate::model::{Format, ProjectId, Revision};
 use crate::models::WeightNews;
 use crate::node_types::{CostClass, NodeRegistry, NodeTypeDescriptor, PortDecl, PortType};
 use crate::pool::WorkerPool;
@@ -503,28 +504,49 @@ impl NodeEnv {
         self.jobs.run(order, &self.home, may_submit, supervisor)
     }
 
-    /// Cuts `crop` out of `still`, or finds it as it was cut before: it is
-    /// remembered as any Cheap output is.
+    /// Cuts `crop` out of `still`, or finds it as it was cut before.
     pub(crate) fn cut_out(&self, still: &MediaRef, crop: Crop) -> Result<MediaRef, ExecError> {
-        const CUT: &str = "image";
-        let key = crop::key(&still.blob, crop);
+        self.once(crop::key(&still.blob, crop), || {
+            crop::cut_out(&self.home.blobs, &*self.reader, &*self.writer, still, crop)
+        })
+    }
+
+    /// The Control Map `map` at `size`, or as it was scaled before. One that
+    /// has that size is as it is.
+    pub(crate) fn scaled_map(&self, map: &MediaRef, size: Format) -> Result<MediaRef, ExecError> {
+        if map.spec.size() == Some((size.width(), size.height())) {
+            return Ok(map.clone());
+        }
+        self.once(control_map::key(&map.blob, size), || {
+            control_map::scaled_still(&self.home.blobs, &*self.reader, &*self.writer, map, size)
+        })
+    }
+
+    /// What `make` makes, or made before under `key`: it is remembered as any
+    /// Cheap output is.
+    fn once(
+        &self,
+        key: CacheKey,
+        make: impl FnOnce() -> Result<MediaRef, ExecError>,
+    ) -> Result<MediaRef, ExecError> {
+        const MADE: &str = "media";
         let cache = self.home.project.as_ref().map(|project| &project.cache);
         if let Some(cache) = cache {
-            let cut = cache.get(&key, CostClass::Cheap).ok().flatten();
-            let cut = cut.and_then(|(_, outputs)| outputs.values.get(CUT)?.as_media().cloned());
-            if let Some(cut) = cut {
-                return Ok(cut);
+            let made = cache.get(&key, CostClass::Cheap).ok().flatten();
+            let made = made.and_then(|(_, outputs)| outputs.values.get(MADE)?.as_media().cloned());
+            if let Some(made) = made {
+                return Ok(made);
             }
         }
-        let cut = crop::cut_out(&self.home.blobs, &*self.reader, &*self.writer, still, crop)?;
+        let made = make()?;
         if let Some(cache) = cache {
             let outputs = NodeOutputs {
-                values: Values::from([(CUT.to_owned(), Value::Media(cut.clone()))]),
+                values: Values::from([(MADE.to_owned(), Value::Media(made.clone()))]),
                 fallbacks: Fallbacks::new(),
             };
             cache.put(key, CostClass::Cheap, &outputs);
         }
-        Ok(cut)
+        Ok(made)
     }
 
     /// Maps the Frames of `input` into a new video, stopping once the

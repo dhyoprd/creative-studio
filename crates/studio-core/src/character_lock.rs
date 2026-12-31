@@ -41,6 +41,8 @@ pub enum RequestPart {
     FirstImage,
     /// The reference images of Characters.
     Characters,
+    /// The Control Maps that steer the layout.
+    ControlMaps,
 }
 
 impl fmt::Display for RequestPart {
@@ -48,6 +50,7 @@ impl fmt::Display for RequestPart {
         f.write_str(match self {
             RequestPart::FirstImage => "a first image",
             RequestPart::Characters => "Characters",
+            RequestPart::ControlMaps => "Control Maps",
         })
     }
 }

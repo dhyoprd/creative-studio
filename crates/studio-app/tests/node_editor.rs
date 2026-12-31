@@ -206,6 +206,9 @@ fn a_client_sees_which_inputs_are_optional_over_both_transports() {
             optional,
             [
                 ("image_to_video", "camera"),
+                ("text_to_image", "depth"),
+                ("text_to_image", "pose"),
+                ("text_to_image", "edges"),
                 ("text_to_video", "camera"),
                 ("text_to_video", "style"),
             ]

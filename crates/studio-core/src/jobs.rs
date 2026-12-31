@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::camera::CameraPath;
+use crate::control::ControlMap;
 use crate::exec::{MediaRef, Value};
 use crate::faces::FaceLandmarks;
 use crate::media::{MediaReader, MediaWriter};
@@ -51,6 +52,9 @@ pub enum JobRequest {
         /// in the terms of its Endpoint.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         characters: Vec<CharacterImages>,
+        /// What steers the layout, at most one map of each kind.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        controls: Vec<ControlMap>,
         seed: u64,
     },
     /// A still from a text prompt.
@@ -63,6 +67,9 @@ pub enum JobRequest {
         /// in the terms of its Endpoint.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         characters: Vec<CharacterImages>,
+        /// What steers the layout, at most one map of each kind.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        controls: Vec<ControlMap>,
         seed: u64,
     },
     /// Video that starts on a still and goes on as a text prompt says.
@@ -85,6 +92,9 @@ pub enum JobRequest {
         /// in the terms of its Endpoint.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         characters: Vec<CharacterImages>,
+        /// What steers the layout, at most one map of each kind.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        controls: Vec<ControlMap>,
         seed: u64,
     },
     /// A sound effect from a text prompt.
@@ -168,31 +178,45 @@ impl JobRequest {
         }
     }
 
+    /// The Control Maps that steer this request.
+    pub fn controls(&self) -> &[ControlMap] {
+        match self {
+            JobRequest::TextToVideo { controls, .. }
+            | JobRequest::TextToImage { controls, .. }
+            | JobRequest::ImageToVideo { controls, .. } => controls,
+            JobRequest::TextToSoundEffect { .. }
+            | JobRequest::DepthEstimation { .. }
+            | JobRequest::FaceDetection { .. }
+            | JobRequest::FaceEmbedding { .. }
+            | JobRequest::PoseEstimation { .. } => &[],
+        }
+    }
+
     /// The media this request works from, by reference. The Job layer puts
     /// each in the Job's [`JobWorkspace`] as a [`JobInput`], in this order: a
-    /// first image, and then the images of each Character.
+    /// first image, then the images of each Character, and then the Control
+    /// Maps.
     pub fn inputs(&self) -> Vec<&MediaRef> {
+        let first = match self {
+            JobRequest::ImageToVideo { first_image, .. } => Some(first_image),
+            _ => None,
+        };
         match self {
             JobRequest::TextToSoundEffect { .. } => Vec::new(),
-            JobRequest::TextToVideo { characters, .. }
-            | JobRequest::TextToImage { characters, .. } => images(characters).collect(),
-            JobRequest::ImageToVideo {
-                first_image,
-                characters,
-                ..
-            } => std::iter::once(first_image)
-                .chain(images(characters))
-                .collect(),
+            JobRequest::TextToVideo { .. }
+            | JobRequest::TextToImage { .. }
+            | JobRequest::ImageToVideo { .. } => {
+                let shown = self.characters().iter();
+                let shown = shown.flat_map(|character| &character.images);
+                let maps = self.controls().iter().map(|control| &control.media);
+                first.into_iter().chain(shown).chain(maps).collect()
+            }
             JobRequest::DepthEstimation { media }
             | JobRequest::FaceDetection { media }
             | JobRequest::PoseEstimation { media } => vec![media],
             JobRequest::FaceEmbedding { crop, .. } => vec![crop],
         }
     }
-}
-
-fn images(characters: &[CharacterImages]) -> impl Iterator<Item = &MediaRef> {
-    characters.iter().flat_map(|character| &character.images)
 }
 
 /// A Job's id, as the Provider that runs it assigned it.
@@ -501,6 +525,7 @@ mod tests {
     #[test]
     fn a_text_to_video_request_carries_its_frame_size_and_rate() {
         let request = JobRequest::TextToVideo {
+            controls: Vec::new(),
             characters: Vec::new(),
             prompt: "A lighthouse at dusk".into(),
             duration: Rational::whole(4),
@@ -530,6 +555,7 @@ mod tests {
     #[test]
     fn a_resolution_is_the_pixels_along_the_shorter_side() {
         let request = JobRequest::TextToImage {
+            controls: Vec::new(),
             characters: Vec::new(),
             prompt: "A lighthouse at dusk".into(),
             frame_size: Format::new(1080, 1920).unwrap(),
@@ -598,6 +624,7 @@ mod tests {
             }),
         };
         let request = JobRequest::ImageToVideo {
+            controls: Vec::new(),
             characters: Vec::new(),
             first_image: still.clone(),
             prompt: "The lamp turns".into(),

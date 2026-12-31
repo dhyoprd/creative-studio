@@ -17,8 +17,8 @@ use common::jobs::{
 use common::local::{Local, depth_fixture, ml_fixture, rembrandts_landmarks};
 use common::secrecy::KEY;
 use studio_core::{
-    BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, CharacterImages, EditRate,
-    EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format, JobHandle, JobId,
+    BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, CharacterImages, ControlMap,
+    EditRate, EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format, JobHandle, JobId,
     JobOutput, JobPhase, JobRequest, JobStatus, MediaReader, MediaRef, MediaSpec, Millionths,
     MoveDirection, PixelFormat, Provider, ProviderError, Rational, Value,
 };
@@ -26,7 +26,8 @@ use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Fault, Loopback, Recording};
 use studio_ml::test_provider::{
     CAMERA_MOVES_ENDPOINT, CAMERA_PATH_ENDPOINT, CHARACTER_VIEWS_ENDPOINT, CHARACTERS_ENDPOINT,
-    CameraStamp, InputStamp, read_camera_stamp, read_input_stamp,
+    CONTROL_MAPS_ENDPOINT, CameraStamp, InputStamp, LAYOUT_ENDPOINT, read_camera_stamp,
+    read_input_stamp,
 };
 use studio_ml::weights::fixtures;
 
@@ -698,8 +699,49 @@ macro_rules! character_suite {
     };
 }
 
+/// Steers the Endpoint by as many Control Maps as it takes, and checks that
+/// each arrives as what it is and as strong as asked.
+async fn takes_the_control_maps_it_declares(subject: Subject) {
+    let (request, endpoint) = (&subject.request, &subject.endpoint);
+    let takes = &endpoint.limits.controls;
+    let maps = request.controls();
+    assert_eq!(maps.len(), takes.most as usize);
+    assert!(
+        maps.iter()
+            .all(|map| map.strength.is_some() == takes.strength.is_some())
+    );
+    let workspace = subject.workspace(request);
+
+    let files = outputs(&run(&*subject.provider, endpoint, request, &workspace).await);
+
+    let maps: Vec<_> = maps
+        .iter()
+        .map(|map| (map.kind, map.strength, map.media.blob))
+        .collect();
+    let first_image = match request {
+        JobRequest::ImageToVideo { first_image, .. } => Some(&first_image.blob),
+        _ => None,
+    };
+    let stamp = InputStamp::given(first_image, &[], &maps);
+    let (_, frames) = decode(&files[0], PixelFormat::Rgb8);
+    for frame in &frames {
+        assert_eq!(read_input_stamp(frame), Some(stamp));
+    }
+}
+
+/// The check of an Endpoint that takes Control Maps, beside the rest.
+macro_rules! control_suite {
+    ($name:ident, $subject:expr) => {
+        #[tokio::test]
+        async fn $name() {
+            takes_the_control_maps_it_declares($subject).await;
+        }
+    };
+}
+
 fn text_to_video(prompt: &str, seed: u64) -> JobRequest {
     JobRequest::TextToVideo {
+        controls: Vec::new(),
         characters: Vec::new(),
         prompt: prompt.to_owned(),
         duration: Rational::new(1, 2).unwrap(),
@@ -713,6 +755,7 @@ fn text_to_video(prompt: &str, seed: u64) -> JobRequest {
 
 fn text_to_image(prompt: &str, seed: u64) -> JobRequest {
     JobRequest::TextToImage {
+        controls: Vec::new(),
         characters: Vec::new(),
         prompt: prompt.to_owned(),
         frame_size: Format::new(128, 96).unwrap(),
@@ -723,6 +766,7 @@ fn text_to_image(prompt: &str, seed: u64) -> JobRequest {
 
 fn image_to_video(first_image: &str, prompt: &str, seed: u64) -> JobRequest {
     JobRequest::ImageToVideo {
+        controls: Vec::new(),
         characters: Vec::new(),
         first_image: media(&fixture(first_image)),
         prompt: prompt.to_owned(),
@@ -1029,6 +1073,49 @@ fn recognising(id: &str, request: fn(&str, u64) -> JobRequest) -> Subject {
     subject
 }
 
+/// `request`, steered by as many maps as `endpoint` takes, one of each file
+/// in `files`.
+fn laid_out(
+    mut request: JobRequest,
+    endpoint: &EndpointDescriptor,
+    files: &[PathBuf],
+) -> JobRequest {
+    let takes = &endpoint.limits.controls;
+    let kinds = takes.images.iter().take(takes.most as usize);
+    let maps = kinds.zip(files).map(|(&kind, file)| ControlMap {
+        kind,
+        strength: takes.strength.map(|range| range.auto),
+        media: media(file),
+    });
+    match &mut request {
+        JobRequest::TextToVideo { controls, .. }
+        | JobRequest::TextToImage { controls, .. }
+        | JobRequest::ImageToVideo { controls, .. } => *controls = maps.collect(),
+        other => panic!("{other:?} follows no map"),
+    }
+    request
+}
+
+/// The test Provider by its Endpoint `id`, one of those that take Control
+/// Maps, for what `request` asks for.
+fn following_maps(id: &str, request: fn(&str, u64) -> JobRequest) -> Subject {
+    let mut subject = test_provider(false, request);
+    let mut endpoints = subject.provider.endpoints().into_iter();
+    subject.endpoint = endpoints.find(|e| e.id.0 == id).unwrap();
+    subject.files = ["quadrants.png", "quadrants.jpg"].map(fixture).into();
+    let steer = |request: &JobRequest| laid_out(request.clone(), &subject.endpoint, &subject.files);
+    let swapped: Vec<PathBuf> = subject.files.iter().rev().cloned().collect();
+    let by_another = laid_out(subject.request.clone(), &subject.endpoint, &swapped);
+    subject.request = steer(&subject.request);
+    subject.cancelled = steer(&subject.cancelled);
+    subject.others = subject.others.iter().map(steer).collect();
+    for (failing, _) in &mut subject.failing {
+        *failing = steer(failing);
+    }
+    subject.others.push(by_another);
+    subject
+}
+
 /// The local Provider by its Endpoint for depth, on fixture weights that were
 /// downloaded and checked as real ones are. It maps `file`, and `other`.
 fn mapping_depth(file: PathBuf, other: PathBuf) -> Subject {
@@ -1207,6 +1294,26 @@ camera_suite!(
     animating(false)
 );
 camera_suite!(fal_filming_takes_a_camera_in_words, fal_filming());
+contract_suite!(
+    the_test_provider_following_control_maps,
+    following_maps(CONTROL_MAPS_ENDPOINT, text_to_image)
+);
+input_suite!(
+    the_test_provider_given_control_maps,
+    following_maps(CONTROL_MAPS_ENDPOINT, text_to_image)
+);
+contract_suite!(
+    the_test_provider_following_a_layout,
+    following_maps(LAYOUT_ENDPOINT, text_to_image)
+);
+control_suite!(
+    the_test_provider_takes_control_maps_for_a_still,
+    following_maps(CONTROL_MAPS_ENDPOINT, text_to_image)
+);
+control_suite!(
+    the_test_provider_takes_one_layout_for_a_still,
+    following_maps(LAYOUT_ENDPOINT, text_to_image)
+);
 contract_suite!(
     the_test_provider_showing_characters,
     recognising(CHARACTERS_ENDPOINT, text_to_image)

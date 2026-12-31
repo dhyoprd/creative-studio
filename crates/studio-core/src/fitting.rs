@@ -16,6 +16,7 @@ use crate::camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish, all_lost}
 use crate::character::CharacterId;
 use crate::character_lock::{CharacterLimits, CharacterWish, RequestPart, left_out};
 use crate::compile::CompileWarning;
+use crate::control::{self, ControlKind, ControlLimits, ControlWish, FittedControl};
 use crate::error::Error;
 use crate::media::MediaKind;
 use crate::model::{Format, Resolution};
@@ -49,6 +50,10 @@ pub struct Limits {
     /// unless it says otherwise.
     #[serde(default, skip_serializing_if = "CharacterLimits::is_nothing")]
     pub characters: CharacterLimits,
+    /// What it takes of Control Maps, if it makes pictures or video. Nothing
+    /// unless it says otherwise.
+    #[serde(default, skip_serializing_if = "ControlLimits::is_nothing")]
+    pub controls: ControlLimits,
     /// The parts of a request that it takes one of each pair of, but not both.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refuses: Vec<[RequestPart; 2]>,
@@ -287,6 +292,8 @@ pub struct Wishes {
     pub characters: Vec<CharacterWish>,
     /// Whether what is made starts on an image it is given.
     pub first_image: bool,
+    /// The Control Maps that are to steer it.
+    pub controls: Vec<ControlWish>,
 }
 
 impl Wishes {
@@ -294,6 +301,7 @@ impl Wishes {
         match part {
             RequestPart::FirstImage => self.first_image,
             RequestPart::Characters => !self.characters.is_empty(),
+            RequestPart::ControlMaps => !self.controls.is_empty(),
         }
     }
 
@@ -323,6 +331,8 @@ pub struct Fitted {
     /// How many images of each Character it is sent, in the order of the
     /// wishes: always the first ones.
     pub references: Vec<u32>,
+    /// The strength of each Control Map, in the order of the wishes.
+    pub controls: Vec<FittedControl>,
     /// How it differs from what was asked.
     pub warnings: Vec<CompileWarning>,
 }
@@ -366,6 +376,18 @@ pub enum LimitUnmet {
         given: u32,
         fewest: u32,
     },
+    /// It takes no Control Map of this kind, or not as an image or a video.
+    #[error("{}", control::takes_no(*kind, *media))]
+    Control { kind: ControlKind, media: MediaKind },
+    /// The Node steers by more Control Maps than it takes.
+    #[error("{}", control::too_many(*asked, *most))]
+    Controls { asked: u32, most: u32 },
+    /// It works from a Control Map, and the Node has none.
+    #[error("it makes nothing without a Control Map")]
+    ControlNeeded,
+    /// It has no setting for how strongly a Control Map steers.
+    #[error("it has no strength to set, and the Node sets that of its {kind}")]
+    ControlStrength { kind: ControlKind },
     /// It takes each of these parts of the request, but not the two together.
     #[error("it doesn't take {} together with {}", parts[0], parts[1])]
     Together { parts: [RequestPart; 2] },
@@ -384,6 +406,7 @@ impl Limits {
     ///   and no lens change may be.
     /// - **Characters:** all of them, with the first of the images there are
     ///   of each, and a warning if that isn't all.
+    /// - **Control Maps:** all of them, each as strong as asked.
     pub fn fit(&self, wishes: &Wishes) -> Result<Fitted, LimitUnmet> {
         let mut warnings = Vec::new();
         let refused = |kind: &&MediaKind| !self.inputs.is_empty() && !self.inputs.contains(kind);
@@ -397,6 +420,7 @@ impl Limits {
         }
         let references = self.characters.fit(&wishes.characters)?;
         warnings.extend(left_out(&wishes.characters, &references));
+        let controls = self.controls.fit(&wishes.controls)?;
         let both = |[a, b]: &&[RequestPart; 2]| wishes.has(*a) && wishes.has(*b);
         if let Some(&parts) = self.refuses.iter().find(both) {
             return Err(LimitUnmet::Together { parts });
@@ -458,6 +482,7 @@ impl Limits {
             duration,
             camera,
             references,
+            controls,
             warnings,
         })
     }
@@ -530,7 +555,7 @@ fn too_many_characters(asked: u32, most: u32) -> String {
     }
 }
 
-fn kind_name(kind: MediaKind) -> &'static str {
+pub(crate) fn kind_name(kind: MediaKind) -> &'static str {
     match kind {
         MediaKind::Video => "video",
         MediaKind::Image => "image",
@@ -615,6 +640,7 @@ mod tests {
         assert_eq!(
             fitted,
             Fitted {
+                controls: Vec::new(),
                 camera: None,
                 references: Vec::new(),
                 frame_size: wishes.frame_size,

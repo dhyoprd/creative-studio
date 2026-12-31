@@ -85,6 +85,7 @@ pub fn fal_from(config: &ProvidersConfig, key: Option<&'static str>) -> Arc<dyn 
 /// A request for a still, as the recordings have them.
 pub fn still(prompt: &str, seed: u64) -> JobRequest {
     JobRequest::TextToImage {
+        controls: Vec::new(),
         characters: Vec::new(),
         prompt: prompt.to_owned(),
         frame_size: Format::new(SIDE, SIDE).unwrap(),
@@ -102,6 +103,7 @@ pub fn picture() -> PathBuf {
 /// A request for a second of video, as the recordings have them.
 pub fn video(prompt: &str) -> JobRequest {
     JobRequest::TextToVideo {
+        controls: Vec::new(),
         characters: Vec::new(),
         prompt: prompt.to_owned(),
         duration: Rational::whole(1),
@@ -117,6 +119,7 @@ pub fn video(prompt: &str) -> JobRequest {
 /// them.
 pub fn animation(picture: &Path, prompt: &str, seed: u64) -> JobRequest {
     JobRequest::ImageToVideo {
+        controls: Vec::new(),
         characters: Vec::new(),
         first_image: media(picture),
         prompt: prompt.to_owned(),

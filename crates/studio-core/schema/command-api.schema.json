@@ -2028,6 +2028,70 @@
         }
       ]
     },
+    "ControlKind": {
+      "description": "What a Control Map holds.",
+      "oneOf": [
+        {
+          "const": "depth",
+          "description": "Brighter where things are nearer.",
+          "type": "string"
+        },
+        {
+          "const": "pose",
+          "description": "Skeletons of the people in it.",
+          "type": "string"
+        },
+        {
+          "const": "edges",
+          "description": "White lines on black.",
+          "type": "string"
+        }
+      ]
+    },
+    "ControlLimits": {
+      "description": "What an Endpoint takes of Control Maps. The default is nothing.",
+      "properties": {
+        "images": {
+          "description": "The kinds it takes as images, to make a still.",
+          "items": {
+            "$ref": "#/$defs/ControlKind"
+          },
+          "type": "array"
+        },
+        "most": {
+          "description": "The most maps it takes at once.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needed": {
+          "description": "Whether it makes nothing without one.",
+          "type": "boolean"
+        },
+        "strength": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StrengthRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The strengths it offers, if that can be set."
+        },
+        "videos": {
+          "description": "The kinds it takes as videos, to make a video.",
+          "items": {
+            "$ref": "#/$defs/ControlKind"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "most"
+      ],
+      "type": "object"
+    },
     "ConvertedFrom": {
       "description": "Who converted a file that isn't its Model's publisher's own, and what from\n(ADR-0023).",
       "properties": {
@@ -5321,6 +5385,82 @@
           "type": "object"
         },
         {
+          "description": "It takes no Control Map of this kind, or not as an image or a video.",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/ControlKind"
+            },
+            "limit": {
+              "const": "control",
+              "type": "string"
+            },
+            "media": {
+              "$ref": "#/$defs/MediaKind"
+            }
+          },
+          "required": [
+            "limit",
+            "kind",
+            "media"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Node steers by more Control Maps than it takes.",
+          "properties": {
+            "asked": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "limit": {
+              "const": "controls",
+              "type": "string"
+            },
+            "most": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "limit",
+            "asked",
+            "most"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It works from a Control Map, and the Node has none.",
+          "properties": {
+            "limit": {
+              "const": "control_needed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "limit"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It has no setting for how strongly a Control Map steers.",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/ControlKind"
+            },
+            "limit": {
+              "const": "control_strength",
+              "type": "string"
+            }
+          },
+          "required": [
+            "limit",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
           "description": "It takes each of these parts of the request, but not the two together.",
           "properties": {
             "limit": {
@@ -5361,6 +5501,10 @@
         "characters": {
           "$ref": "#/$defs/CharacterLimits",
           "description": "What it takes of Characters, if it makes pictures or video. Nothing\nunless it says otherwise."
+        },
+        "controls": {
+          "$ref": "#/$defs/ControlLimits",
+          "description": "What it takes of Control Maps, if it makes pictures or video. Nothing\nunless it says otherwise."
         },
         "durations": {
           "$ref": "#/$defs/Durations",
@@ -6188,7 +6332,9 @@
         "edit_rate",
         "asset",
         "camera_fit",
-        "characters"
+        "characters",
+        "strength",
+        "number"
       ],
       "type": "string"
     },
@@ -6320,6 +6466,32 @@
           },
           "required": [
             "characters"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "How strongly a Control Map is to steer. Compile resolves it to a\n[`ParamValue::Number`].",
+          "properties": {
+            "strength": {
+              "$ref": "#/$defs/Strength"
+            }
+          },
+          "required": [
+            "strength"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A number in whatever unit its param is in.",
+          "properties": {
+            "number": {
+              "$ref": "#/$defs/Millionths"
+            }
+          },
+          "required": [
+            "number"
           ],
           "type": "object"
         }
@@ -10246,6 +10418,11 @@
           "const": "characters",
           "description": "The reference images of Characters.",
           "type": "string"
+        },
+        {
+          "const": "control_maps",
+          "description": "The Control Maps that steer the layout.",
+          "type": "string"
         }
       ]
     },
@@ -10778,6 +10955,11 @@
       },
       "type": "object"
     },
+    "Share": {
+      "description": "A part of something, from none of it to all: 0 to 1, in millionths.",
+      "format": "int64",
+      "type": "integer"
+    },
     "Shot": {
       "description": "One continuous virtual-camera take, owning exactly one Node Graph.",
       "properties": {
@@ -10911,6 +11093,50 @@
       "required": [
         "scenes",
         "unplaced"
+      ],
+      "type": "object"
+    },
+    "Strength": {
+      "description": "How strongly a Control Map is to steer.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "As the Endpoint recommends, or always does if it has no setting.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "This much of what the Endpoint offers. One without a setting for it is\nruled out.",
+          "properties": {
+            "share": {
+              "$ref": "#/$defs/Share"
+            }
+          },
+          "required": [
+            "share"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "StrengthRange": {
+      "description": "The strengths an Endpoint offers, in its own terms.",
+      "properties": {
+        "auto": {
+          "$ref": "#/$defs/Millionths",
+          "description": "What it recommends."
+        },
+        "max": {
+          "$ref": "#/$defs/Millionths"
+        },
+        "min": {
+          "$ref": "#/$defs/Millionths"
+        }
+      },
+      "required": [
+        "min",
+        "max",
+        "auto"
       ],
       "type": "object"
     },
