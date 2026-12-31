@@ -15,8 +15,8 @@ use studio_core::{
     Asset, AssetId, CAMERA_FIT_PARAM, CameraFit, Capability, CharacterId, ControlKind,
     DURATION_PARAM, DriftSource, EditRate, EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM,
     Format, Millionths, ModelId, Node, NodeGraph, NodeId, NodeTypeDescriptor, ParamKind,
-    ParamRange, ParamValue, Place, PortDecl, Project, ProjectId, RESOLUTION_PARAM, Rational,
-    Resolution, ResolutionChoice, Share, Shot, ShotId, Strength, TakeId,
+    ParamRange, ParamValue, Place, Project, ProjectId, RESOLUTION_PARAM, Rational, Resolution,
+    ResolutionChoice, Share, Shot, ShotId, Strength, TakeId,
 };
 
 use crate::compiled::Compiled;
@@ -385,16 +385,11 @@ impl InspectorPanel {
                 }
             }
             ParamValue::Place(place) => {
-                if let Some(picked) = inputs::place_menu(ui, node.id, name, *place) {
-                    change = Some(Some(ParamValue::Place(picked)));
-                }
-                let id = ui.make_persistent_id(("param", node.id, name));
-                let seconds = format_param(&ParamValue::Rational(place.seconds()));
-                if let Some(typed) = self.drafts.text_box(ui, id, &label, &seconds, Entry::Value) {
-                    match inputs::placed(*place, &typed, range) {
-                        Ok(place) => change = Some(Some(ParamValue::Place(place))),
-                        Err(why) => out.refused = Some(format!("{name}: {why}")),
-                    }
+                let salt = (node.id, name);
+                match self.place(ui, salt, &label, *place, range) {
+                    Some(Ok(place)) => change = Some(Some(ParamValue::Place(place))),
+                    Some(Err(why)) => out.refused = Some(format!("{name}: {why}")),
+                    None => {}
                 }
             }
             scalar => {
@@ -786,6 +781,8 @@ mod tests {
             ParamValue::Resolution(ResolutionChoice::Named(Resolution::new(720).unwrap())),
             ParamValue::EditRate(EditRate::new(24000, 1001).unwrap()),
             ParamValue::EditRate(EditRate::new(24, 1).unwrap()),
+            ParamValue::Place(Place::At(Rational::new(5, 2).unwrap())),
+            ParamValue::Place(Place::After(Rational::new(-1, 2).unwrap())),
         ];
         for value in values {
             let written = format_param(&value);

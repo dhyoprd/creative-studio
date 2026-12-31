@@ -4,7 +4,7 @@ use std::array;
 use std::collections::BTreeMap;
 
 use studio_core::{
-    ExecCtx, ExecError, Executor, Millionths, NodeTypeDescriptor, ParamRange, ParamUnit,
+    ExecCtx, ExecError, Executor, MediaRef, Millionths, NodeTypeDescriptor, ParamRange, ParamUnit,
     ParamValue, Place, PortDecl, PortType, Rational, SampleStream, SoundFormat, SoundLayout,
     SoundLengths, Values,
 };
@@ -19,18 +19,18 @@ pub const MIX: &str = "mix";
 
 const INPUTS: usize = 8;
 
-/// The input `n` and the names of its params.
-struct Names {
+/// One input, and the names of its params.
+struct InputNames {
     input: String,
     gain: String,
     place: String,
     silenced: String,
 }
 
-fn names() -> [Names; INPUTS] {
+fn names() -> [InputNames; INPUTS] {
     array::from_fn(|index| {
         let input = format!("audio_{}", index + 1);
-        Names {
+        InputNames {
             gain: format!("{input}_gain"),
             place: format!("{input}_place"),
             silenced: format!("{input}_silenced"),
@@ -62,45 +62,21 @@ pub(super) struct Mix;
 
 impl Executor for Mix {
     fn execute(&self, ctx: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError> {
-        let params = &ctx.node.params;
-        let (mut given, mut placing) = (Vec::new(), Placing::default());
-        let mut layout = SoundLayout::Mono;
-        let names = names();
-        for of in &names {
-            if !inputs.contains_key(&of.input) {
-                continue;
-            }
-            let input = Input::of(inputs, &of.input)?;
-            let (start, _) = placing.add(place(params, of), input.samples);
-            if input.format.layout == SoundLayout::Stereo {
-                layout = SoundLayout::Stereo;
-            }
-            given.push((of, input, start));
-        }
-        let format = SoundFormat {
-            sample_rate: RATE,
-            layout,
-        };
+        let laid_out = LaidOut::of(&ctx.node.params, inputs)?;
+        let format = laid_out.format;
+        let channels = format.layout.channels();
         let mut parts = Vec::new();
-        for (of, input, start) in given {
-            if params.get(&of.silenced) == Some(&ParamValue::Bool(true)) {
-                continue;
-            }
-            let gain = match params.get(&of.gain) {
-                Some(ParamValue::Number(gain)) => factor(gain.value()),
-                _ => 1.0,
-            };
+        for placed in laid_out.heard {
             parts.push(Part {
-                sound: ctx.open_sound(input.media, format)?,
-                start,
-                end: start + input.samples,
-                gain,
+                sound: ctx.open_sound(placed.media, format)?,
+                start: placed.start,
+                end: placed.end,
+                gain: placed.gain,
             });
         }
-        let (channels, total) = (layout.channels(), placing.ends);
         let (mut at, mut scratch) = (0, Vec::new());
         let made = ctx.make_sound(format, |block| {
-            let count = ((block.len() / channels) as u64).min(total - at);
+            let count = ((block.len() / channels) as u64).min(laid_out.ends - at);
             let block = &mut block[..count as usize * channels];
             scratch.resize(block.len(), 0.0);
             block.fill(0.0);
@@ -120,14 +96,14 @@ impl Executor for Mix {
     ) -> Result<Option<Rational>, String> {
         let mut placing = Some(Placing::default());
         let mut is_empty = true;
-        for of in names() {
-            let Some(length) = sounds.get(&of.input) else {
+        for names in names() {
+            let Some(length) = sounds.get(&names.input) else {
                 continue;
             };
             is_empty = false;
-            let place = place(params, &of);
+            let place = place(params, &names);
             if place.is_before_the_start() {
-                return Err(format!("places {} before the start", of.input));
+                return Err(format!("places {} before the start", names.input));
             }
             // One that nobody knows the length of leaves the end open.
             placing = placing.zip(*length).map(|(mut placing, length)| {
@@ -142,8 +118,66 @@ impl Executor for Mix {
     }
 }
 
-fn place(params: &BTreeMap<String, ParamValue>, of: &Names) -> Place {
-    match params.get(&of.place) {
+/// Where everything that is mixed is.
+struct LaidOut<'a> {
+    /// What is written: stereo if any input is, silenced or not.
+    format: SoundFormat,
+    /// The inputs that aren't silenced.
+    heard: Vec<Placed<'a>>,
+    /// Where the input that goes on longest ends, silenced or not.
+    ends: u64,
+}
+
+struct Placed<'a> {
+    media: &'a MediaRef,
+    start: u64,
+    end: u64,
+    gain: f32,
+}
+
+impl<'a> LaidOut<'a> {
+    fn of(
+        params: &BTreeMap<String, ParamValue>,
+        inputs: &'a Values,
+    ) -> Result<LaidOut<'a>, ExecError> {
+        let (mut heard, mut placing) = (Vec::new(), Placing::default());
+        let mut layout = SoundLayout::Mono;
+        for names in names() {
+            if !inputs.contains_key(&names.input) {
+                continue;
+            }
+            let input = Input::of(inputs, &names.input)?;
+            if input.format.layout == SoundLayout::Stereo {
+                layout = SoundLayout::Stereo;
+            }
+            let (start, end) = placing.add(place(params, &names), input.samples);
+            if params.get(&names.silenced) == Some(&ParamValue::Bool(true)) {
+                continue;
+            }
+            let gain = match params.get(&names.gain) {
+                Some(ParamValue::Number(gain)) => factor(gain.value()),
+                _ => 1.0,
+            };
+            heard.push(Placed {
+                media: input.media,
+                start,
+                end,
+                gain,
+            });
+        }
+        Ok(LaidOut {
+            format: SoundFormat {
+                sample_rate: RATE,
+                layout,
+            },
+            heard,
+            ends: placing.ends,
+        })
+    }
+}
+
+fn place(params: &BTreeMap<String, ParamValue>, names: &InputNames) -> Place {
+    match params.get(&names.place) {
         Some(ParamValue::Place(place)) => *place,
         _ => Place::START,
     }

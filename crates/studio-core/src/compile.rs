@@ -863,8 +863,8 @@ pub(crate) fn choices(
     for id in before.take_while(|id| *id != node) {
         graph.node(id).and_then(|node| compiler.node(node));
     }
-    let params = compiler.params(asking, node_type);
     let inputs = compiler.inputs(asking, node_type);
+    let params = compiler.params(asking, node_type, &inputs);
     let characters = compiler.characters(node, &params);
     let wishes = compiler.wishes(capability, &params, &inputs, &characters);
     Ok(compiler.router.choices(capability, &wishes))
@@ -957,14 +957,9 @@ impl<'a> Compiler<'a> {
             self.errors
                 .push(CompileError::OutputNodeNotMedia { node: node.id });
         }
-        let mut params = self.params(node, node_type);
-        let assets = self.assets(node.id, &params);
         let inputs = self.inputs(node, node_type);
-        for port in &node_type.inputs {
-            if !inputs.iter().any(|input| input.port == port.name) {
-                params.retain(|name, _| !port.params.contains(name));
-            }
-        }
+        let mut params = self.params(node, node_type, &inputs);
+        let assets = self.assets(node.id, &params);
         if let Some(param) = node_type.source_param() {
             if let Some(source) = assets.get(param) {
                 self.made.insert(node.id, Extent::of(&source.spec));
@@ -1101,11 +1096,13 @@ impl<'a> Compiler<'a> {
         ty == Some(PortType::Video)
     }
 
-    /// The type's defaults, overlaid with the params set on the Node.
+    /// The type's defaults, overlaid with the params set on the Node, but none
+    /// of an input that isn't among the `inputs` connected.
     fn params(
         &mut self,
         node: &Node,
         node_type: &NodeTypeDescriptor,
+        inputs: &[DagInput],
     ) -> BTreeMap<String, ParamValue> {
         let mut params = node_type.params.clone();
         for (param, value) in &node.params {
@@ -1129,6 +1126,11 @@ impl<'a> Compiler<'a> {
                 Some(_) => {
                     params.insert(param.clone(), value.clone());
                 }
+            }
+        }
+        for port in &node_type.inputs {
+            if !inputs.iter().any(|input| input.port == port.name) {
+                params.retain(|name, _| !port.params.contains(name));
             }
         }
         for (param, range) in &node_type.ranges {

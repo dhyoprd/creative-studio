@@ -8,12 +8,11 @@ use std::path::Path;
 use common::TestRoot;
 use common::film::Film;
 use common::sounds::{
-    self, RATE, assert_close, film_of, heard, in_process, known_length, number, over_json_rpc,
-    refusals,
+    self, RATE, assert_close, compiled, film_of, heard, in_process, known_length, number,
+    over_json_rpc, refusals, source,
 };
 use common::studio::{InProcess, Studio};
-use studio_core::api::{Command, Reply};
-use studio_core::{CacheKey, CompileError, NodeId, ParamValue, Place, Rational, SoundLayout};
+use studio_core::{CompileError, NodeId, ParamValue, Place, Rational, SoundLayout};
 
 fn after(seconds: Rational) -> ParamValue {
     ParamValue::Place(Place::After(seconds))
@@ -28,11 +27,6 @@ fn steady(dir: &Path, name: &str, level: f32, samples: usize) -> std::path::Path
     let file = dir.join(name);
     sounds::write(&file, SoundLayout::Mono, &vec![level; samples]);
     file
-}
-
-fn import(film: &mut Film<'_>, file: &Path) -> NodeId {
-    let asset = ParamValue::Asset(film.import(file));
-    film.add("asset_source", [("asset", asset)])
 }
 
 /// Adds a Mix of what the `sources` put out, in order on its inputs.
@@ -59,8 +53,8 @@ fn sounds_are_laid_out_back_to_back(studio: &mut dyn Studio, bundles: &Path) {
     let dir = tempfile::tempdir().unwrap();
     let (mut film, first) = film_of(studio, bundles, &steady(dir.path(), "1.wav", 0.1, 10_000));
     let film = &mut film;
-    let second = import(film, &steady(dir.path(), "2.wav", 0.2, 5000));
-    let third = import(film, &steady(dir.path(), "3.wav", 0.4, 7000));
+    let second = source(film, &steady(dir.path(), "2.wav", 0.2, 5000));
+    let third = source(film, &steady(dir.path(), "3.wav", 0.4, 7000));
     let places = || {
         [
             ("audio_2_place", after(Rational::new(1, 100).unwrap())),
@@ -115,7 +109,7 @@ fn sounds_overlap_and_add_up(studio: &mut dyn Studio, bundles: &Path) {
     sounds::write(&wide, SoundLayout::Stereo, &[0.8, -0.2].repeat(20_000));
     let (mut film, wide) = film_of(studio, bundles, &wide);
     let film = &mut film;
-    let narrow = import(film, &steady(dir.path(), "narrow.wav", 0.05, 9600));
+    let narrow = source(film, &steady(dir.path(), "narrow.wav", 0.05, 9600));
     let params = [
         ("audio_2_gain", number(20.0)),
         ("audio_2_place", after(Rational::new(-1, 5).unwrap())),
@@ -145,15 +139,6 @@ fn sounds_overlap_and_add_up_over_json_rpc() {
     over_json_rpc(sounds_overlap_and_add_up);
 }
 
-fn key(film: &mut Film<'_>, node: NodeId) -> CacheKey {
-    let (project, owner) = (film.project, film.shot.into());
-    let Reply::Compiled { dag, .. } = film.send(Command::Compile { project, owner }) else {
-        panic!("expected Compiled");
-    };
-    let mut nodes = dag.nodes.into_iter();
-    nodes.find(|of| of.id == node).unwrap().key
-}
-
 #[test]
 fn an_input_that_nothing_is_on_changes_nothing() {
     let root = TestRoot::new();
@@ -163,14 +148,16 @@ fn an_input_that_nothing_is_on_changes_nothing() {
     let (mut film, source) = film_of(studio, root.bundles(), &file);
     let film = &mut film;
     let mix = mix_of(film, &[source], []);
-    let before = key(film, mix);
+    let before = compiled(film, mix).key;
 
     film.set_param(mix, "audio_8_gain", Some(number(3.0)));
     film.set_param(mix, "audio_5_silenced", Some(ParamValue::Bool(true)));
-    assert_eq!(key(film, mix), before);
+    // Nobody could see that this one is out of range.
+    film.set_param(mix, "audio_6_gain", Some(number(99.0)));
+    assert_eq!(compiled(film, mix).key, before);
 
     film.set_param(mix, "audio_1_gain", Some(number(3.0)));
-    assert_ne!(key(film, mix), before);
+    assert_ne!(compiled(film, mix).key, before);
 }
 
 #[test]

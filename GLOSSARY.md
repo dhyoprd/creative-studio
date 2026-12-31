@@ -75,6 +75,10 @@ One lane of the Timeline holding Clips of a single media kind.
 A placement of imported media or of a Shot's Take on a Track, with in and out points. A Clip placed from a Shot follows that Shot's selected Take unless it is pinned to one Take.
 _Avoid_: Shot (when meaning a Timeline placement)
 
+**Place**:
+When a sound that a Mix Node lays out starts: a time from the start, or a gap after the end of the sound before it, which may be negative.
+_Avoid_: offset, delay (when meaning where a sound goes)
+
 **Cue**:
 A unit of audio-only generation placed on the Timeline rather than in the Storyboard, such as narration or a music bed spanning several Shots; it owns exactly one Node Graph.
 _Avoid_: audio Shot, soundtrack
