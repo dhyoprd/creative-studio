@@ -1,0 +1,223 @@
+//! Ticket #187: the cache keys of the graphs M1 to M3 made stay as they were,
+//! so that no upgrade makes anybody pay again. The list below was taken
+//! before any Node type gained an optional input.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::TestRoot;
+use studio_core::{
+    Capability, Circumstances, Date, EndpointDescriptor, Machine, NodeId, NodeRegistry, ParamValue,
+    PortDecl, PortType, ProjectId, Rational, Resolution, ResolutionChoice, ShotId, compile,
+};
+
+/// An Endpoint for every Capability of M1 to M3, each with the id and the
+/// hash that the keys below hold.
+fn endpoints() -> Vec<EndpointDescriptor> {
+    let every = [
+        ("text-to-video", Capability::TextToVideo),
+        ("text-to-image", Capability::TextToImage),
+        ("image-to-video", Capability::ImageToVideo),
+        ("sound-effect", Capability::TextToSoundEffect),
+        ("depth", Capability::DepthEstimation),
+        ("poses", Capability::PoseEstimation),
+    ];
+    let endpoint = |(id, capability)| {
+        EndpointDescriptor::new(&format!("golden/{id}"), "golden", id, "1", &[capability])
+    };
+    every.map(endpoint).into()
+}
+
+fn circumstances() -> Circumstances {
+    Circumstances {
+        today: Date::new(2026, 12, 31).unwrap(),
+        machine: Machine::default(),
+        without_key: BTreeMap::new(),
+        weights: Vec::new(),
+        downloads_weights: false,
+    }
+}
+
+/// A project whose one Shot has a Node of every type of M1 to M3, some with
+/// params set and some as they come, and the names its Nodes have here.
+fn graph(root: &TestRoot) -> (ProjectId, ShotId, Vec<(&'static str, NodeId)>) {
+    let (project, _, _) = root.create("Golden", "");
+    let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+    let still =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lighthouse.png");
+    let asset = root.import(project, still);
+    let text = |text: &str| ("text", ParamValue::Text(text.to_owned()));
+    let seconds = |seconds| ("duration", ParamValue::Rational(Rational::whole(seconds)));
+    let named = ResolutionChoice::Named(Resolution::new(720).unwrap());
+    let at_720p = ("resolution", ParamValue::Resolution(named));
+
+    let prompt = root.add_node(project, shot, "prompt", [text("A lighthouse at dusk")]);
+    let silent = root.add_node(project, shot, "prompt", []);
+    let source = root.add_node(
+        project,
+        shot,
+        "asset_source",
+        [("asset", ParamValue::Asset(asset))],
+    );
+    let video = root.add_node(project, shot, "text_to_video", []);
+    let long_video = root.add_node(
+        project,
+        shot,
+        "text_to_video",
+        [seconds(8), at_720p.clone()],
+    );
+    let still = root.add_node(project, shot, "text_to_image", []);
+    let fine_still = root.add_node(project, shot, "text_to_image", [at_720p.clone()]);
+    let animated = root.add_node(project, shot, "image_to_video", []);
+    let imported = root.add_node(project, shot, "image_to_video", [seconds(2), at_720p]);
+    let depth = root.add_node(project, shot, "depth_map", []);
+    let film_depth = root.add_node(project, shot, "depth_map", []);
+    let poses = root.add_node(project, shot, "pose", []);
+    let sound = root.add_node(project, shot, "sound_effect", []);
+    let tint = root.add_node(project, shot, "test_tint", []);
+    for (from, to) in [
+        ((prompt, "text"), (video, "prompt")),
+        ((silent, "text"), (long_video, "prompt")),
+        ((prompt, "text"), (still, "prompt")),
+        ((prompt, "text"), (fine_still, "prompt")),
+        ((still, "image"), (animated, "first_image")),
+        ((prompt, "text"), (animated, "prompt")),
+        ((source, "media"), (imported, "first_image")),
+        ((prompt, "text"), (imported, "prompt")),
+        ((source, "media"), (depth, "media")),
+        ((animated, "video"), (film_depth, "media")),
+        ((source, "media"), (poses, "media")),
+        ((prompt, "text"), (sound, "prompt")),
+        ((video, "video"), (tint, "frames")),
+    ] {
+        root.connect(project, shot, from, to);
+    }
+    let nodes = vec![
+        ("prompt", prompt),
+        ("silent prompt", silent),
+        ("asset source", source),
+        ("text to video", video),
+        ("long text to video", long_video),
+        ("text to image", still),
+        ("fine text to image", fine_still),
+        ("image to video", animated),
+        ("image to video of an import", imported),
+        ("depth of an import", depth),
+        ("depth of a video", film_depth),
+        ("poses", poses),
+        ("sound effect", sound),
+        ("tint", tint),
+    ];
+    (project, shot, nodes)
+}
+
+/// The key of each of the graph's Nodes, compiled with `node_types`.
+fn keys(root: &TestRoot, node_types: &NodeRegistry) -> Vec<(&'static str, String)> {
+    let (project, shot, nodes) = graph(root);
+    let snapshot = root.snapshot(project);
+    let dag = compile(
+        &snapshot.project,
+        shot,
+        snapshot.revision,
+        node_types,
+        &endpoints(),
+        &circumstances(),
+    )
+    .unwrap();
+    let key = |id| dag.nodes.iter().find(|node| node.id == id).unwrap().key;
+    let named = nodes.into_iter().map(|(name, id)| (name, key(id)));
+    named.map(|(name, key)| (name, key.to_string())).collect()
+}
+
+/// As they were before the change.
+const GOLDEN: [(&str, &str); 14] = [
+    (
+        "prompt",
+        "b53502a7006a0193eea405da2f4f44bb93971b2b9aaff36d1897f941425c210e",
+    ),
+    (
+        "silent prompt",
+        "3b825992c2e9977d93770e59bd1a3fbf8deadd1d4e31b6a8e7ddca6c86a2106a",
+    ),
+    (
+        "asset source",
+        "169374f0eaa530646f88361bc24d807e4dfd84368be329b0879ebeee4659e25d",
+    ),
+    (
+        "text to video",
+        "73c9982a35013a83f5810608034c77368cfa2351bf53042d43752ad43ee4fb66",
+    ),
+    (
+        "long text to video",
+        "d07692f441b0c96e9706afb73400d785a5f5ee0a0e5bb59fba72ba89050211f9",
+    ),
+    (
+        "text to image",
+        "e8e6e643e635aa3faf20f16837c8a0b4f80036532a080da589c72a85281a2366",
+    ),
+    (
+        "fine text to image",
+        "cbb1f79f13b833f4620890e893f91392f3127676e65fdbcdfec0f286495949cf",
+    ),
+    (
+        "image to video",
+        "e97f381f132e649165194cb8b61b5f3af91d9d4e7c5ec7f68d00ab49258248ec",
+    ),
+    (
+        "image to video of an import",
+        "09dc68d74034677e0ed4a5b8004614968778ad22ab92717636c82d35bd4d02a1",
+    ),
+    (
+        "depth of an import",
+        "a5a79c11cfc29ee26e9bc204ec642a6a6f330c40882b1ff2bd14647a4575c020",
+    ),
+    (
+        "depth of a video",
+        "7d77da4f3d46b66befcbd63ec181660672d08082b95b393bc4f075d6c0cd2b18",
+    ),
+    (
+        "poses",
+        "5851751ee8a7139f90f69ce7156a18d4d31fdd848ed3fcd9594da17c04084fbc",
+    ),
+    (
+        "sound effect",
+        "3b91e55e92ddb295292acea3d0e0001b1e544d6c413d1a3513144ce0762a9c4f",
+    ),
+    (
+        "tint",
+        "ba78cb98e6dcd2e94d4c6e99a1042f66639ea110641f3a725f0b758f31fc016d",
+    ),
+];
+
+fn golden() -> Vec<(&'static str, String)> {
+    GOLDEN.map(|(name, key)| (name, key.to_owned())).into()
+}
+
+#[test]
+fn every_key_of_the_graphs_of_m1_to_m3_is_as_it_was() {
+    let root = TestRoot::new();
+
+    assert_eq!(keys(&root, &studio_app::nodes::node_types()), golden());
+}
+
+#[test]
+fn a_node_type_that_gains_a_param_and_an_optional_input_keeps_its_keys() {
+    let root = TestRoot::new();
+    let mut gained = NodeRegistry::default();
+    let every = studio_app::nodes::node_types();
+    for descriptor in every.descriptors() {
+        let executor = every.executor(&descriptor.id).unwrap().clone();
+        let mut descriptor = descriptor.clone();
+        if descriptor.id.0 == "text_to_video" {
+            let grain = ("grain".to_owned(), ParamValue::Integer(0));
+            descriptor.params.extend([grain]);
+            descriptor.added_params.insert("grain".to_owned());
+            let style = PortDecl::optional("style", PortType::Text);
+            descriptor.inputs.insert(0, style);
+        }
+        gained.register(descriptor, executor).unwrap();
+    }
+
+    assert_eq!(keys(&root, &gained), golden());
+}

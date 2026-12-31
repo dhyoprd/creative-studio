@@ -1,11 +1,11 @@
 //! Runs through the engine's public API, with fake Node types and a fake
 //! Provider injected as the composition root would inject real ones.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use studio_core::api::{Command, Event, NodeOutcome, Reply, Request, RunOutcome};
@@ -13,9 +13,9 @@ use studio_core::{
     CancelOutcome, Capability, CostClass, EditRate, EndpointDescriptor, Engine, Error, Estimate,
     ExecCtx, ExecError, Executor, Format, FrameRequest, FrameStream, JobHandle, JobId, JobNode,
     JobOutput, JobRequest, JobStatus, JobWorkspace, MediaError, MediaReader, MediaSpec, NodeId,
-    NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType, ProjectId,
-    Provider, ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational, Reuse, RunId,
-    Services, ShotId, Usd, Value, Values, VideoSpec, Workers,
+    NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortRef, PortType,
+    ProjectId, Provider, ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Rational,
+    Reuse, RunId, Services, ShotId, Usd, Value, Values, VideoSpec, Workers,
 };
 
 /// A Provider whose Jobs run until their gate opens.
@@ -118,6 +118,27 @@ impl Executor for Quick {
     }
 }
 
+/// A CPU Node that says what its optional `text` input held.
+struct Told;
+
+impl Executor for Told {
+    fn execute(&self, _: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError> {
+        Ok(Values::from([(
+            "text".to_owned(),
+            Value::Text(what_came(inputs)),
+        )]))
+    }
+}
+
+/// What the optional `text` input held, in words.
+fn what_came(inputs: &Values) -> String {
+    match inputs.get("text") {
+        Some(Value::Text(text)) => format!("told {text:?}"),
+        Some(other) => format!("told {other:?}"),
+        None => "told nothing".to_owned(),
+    }
+}
+
 /// What a test sees of, and does to, the engine's fake executors and Jobs.
 #[derive(Clone, Default)]
 struct Probe {
@@ -127,6 +148,8 @@ struct Probe {
     started: Arc<AtomicUsize>,
     /// How many `patient` executors stopped because they were cancelled.
     stopped: Arc<AtomicUsize>,
+    /// The prompt of each Job of a `told_job` Node.
+    prompts: Arc<Mutex<Vec<String>>>,
 }
 
 /// A CPU Node that runs until the gate opens. Cancelled, it stops and hands
@@ -175,6 +198,7 @@ fn descriptor(id: &str, output: PortType, capability: Option<Capability>) -> Nod
             output,
         )],
         params: BTreeMap::new(),
+        added_params: BTreeSet::new(),
         cost: if capability.is_some() {
             CostClass::Expensive
         } else {
@@ -184,22 +208,24 @@ fn descriptor(id: &str, output: PortType, capability: Option<Capability>) -> Nod
     }
 }
 
+fn text_to_video(prompt: &str, seed: u64) -> JobRequest {
+    JobRequest::TextToVideo {
+        prompt: prompt.to_owned(),
+        duration: Rational::whole(1),
+        frame_size: Format::new(2, 2).unwrap(),
+        resolution: None,
+        rate: EditRate::new(24, 1).unwrap(),
+        seed,
+    }
+}
+
 /// An engine with two CPU workers and one Job-wait worker, a `slow` Node
 /// type whose Jobs wait on the gate, a `quick` CPU Node type and a
 /// `patient` one that also waits on the gate.
 fn engine(cache: &Path, probe: &Probe) -> Engine {
     let mut node_types = NodeRegistry::default();
     let slow = JobNode::new(
-        |ctx: &ExecCtx<'_>, _: &Values| {
-            Ok(JobRequest::TextToVideo {
-                prompt: "slow".to_owned(),
-                duration: Rational::whole(1),
-                frame_size: Format::new(2, 2).unwrap(),
-                resolution: None,
-                rate: EditRate::new(24, 1).unwrap(),
-                seed: ctx.node.seed,
-            })
-        },
+        |ctx: &ExecCtx<'_>, _: &Values| Ok(text_to_video("slow", ctx.node.seed)),
         &["video"],
     );
     node_types
@@ -218,6 +244,23 @@ fn engine(cache: &Path, probe: &Probe) -> Engine {
     };
     node_types
         .register(patient, Arc::new(Patient(probe.clone())))
+        .unwrap();
+    let told = NodeTypeDescriptor {
+        inputs: vec![PortDecl::optional("text", PortType::Text)],
+        ..descriptor("told", PortType::Text, None)
+    };
+    node_types.register(told, Arc::new(Told)).unwrap();
+    let told_job = NodeTypeDescriptor {
+        inputs: vec![PortDecl::optional("text", PortType::Text)],
+        ..descriptor("told_job", PortType::Video, Some(Capability::TextToVideo))
+    };
+    let prompts = probe.prompts.clone();
+    let request = move |ctx: &ExecCtx<'_>, inputs: &Values| {
+        prompts.lock().unwrap().push(what_came(inputs));
+        Ok(text_to_video(&what_came(inputs), ctx.node.seed))
+    };
+    node_types
+        .register(told_job, Arc::new(JobNode::new(request, &["video"])))
         .unwrap();
     let services = Services {
         node_types: Arc::new(node_types),
@@ -358,6 +401,36 @@ fn a_slow_job_does_not_block_cpu_executors() {
         ),
         "{finished:?}"
     );
+}
+
+#[test]
+fn a_node_is_told_nothing_on_an_optional_input_that_is_not_connected() {
+    let (cache, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let probe = Probe::default();
+    probe.gate.store(true, Ordering::SeqCst);
+    let engine = engine(cache.path(), &probe);
+    // The first Job says what the `told` Node was told, the second what it
+    // was told itself.
+    let types = ["told", "told_job", "told_job"];
+    let (project, shot, nodes) = shot_with(&engine, dir.path(), &types);
+    send(
+        &engine,
+        Command::Connect {
+            project,
+            shot,
+            from: PortRef::new(nodes[0], "text"),
+            to: PortRef::new(nodes[1], "text"),
+        },
+    );
+    let events = engine.subscribe();
+
+    let run = start(&engine, project, shot);
+
+    assert_eq!(outcome(&to_end(&events, run)), RunOutcome::Succeeded);
+    let mut prompts = probe.prompts.lock().unwrap().clone();
+    prompts.sort();
+    let expected = [r#"told "told nothing""#, "told nothing"];
+    assert_eq!(prompts, expected);
 }
 
 #[test]

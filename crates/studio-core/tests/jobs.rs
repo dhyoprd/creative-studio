@@ -1,7 +1,7 @@
 //! What the Job layer makes of what a Provider reports, through the engine's
 //! public API with a fake Provider that does one scripted thing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -117,6 +117,7 @@ fn node_types() -> NodeRegistry {
         inputs: Vec::new(),
         outputs: vec![text("text")],
         params: BTreeMap::new(),
+        added_params: BTreeSet::new(),
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToVideo),
     };

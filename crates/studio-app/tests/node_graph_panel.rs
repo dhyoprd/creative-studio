@@ -8,7 +8,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use common::TestRoot;
@@ -25,6 +25,45 @@ use studio_core::{
 use studio_ml::TestProviderConfig;
 use studio_ml::test_provider::{METERED_TEXT_TO_VIDEO_ENDPOINT, TestProvider};
 use studio_ui::Selection;
+
+/// A root with a Node type `styled`, which takes a `style` text or none.
+fn with_an_optional_input() -> TestRoot {
+    TestRoot::with_services(|services| {
+        let mut node_types = studio_app::nodes::node_types();
+        let video = NodeTypeId::new("text_to_video");
+        let mut styled = node_types.get(&video).unwrap().clone();
+        let executor = node_types.executor(&video).unwrap().clone();
+        styled.id = NodeTypeId::new("styled");
+        styled
+            .inputs
+            .push(PortDecl::optional("style", PortType::Text));
+        node_types.register(styled, executor).unwrap();
+        services.node_types = Arc::new(node_types);
+    })
+}
+
+#[test]
+fn an_optional_input_says_in_words_that_it_is_until_it_is_connected() {
+    let mut ui = UiHarness::restored_in(with_an_optional_input(), None);
+    open_project(&mut ui, |root, project| {
+        let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+        root.add_node(project, shot, "prompt", []);
+        root.add_node(project, shot, "styled", []);
+    });
+    select_the_shot(&mut ui);
+
+    // On the input called style, and not on the required prompt.
+    let word = label_rect(&ui, "optional", 0);
+    assert_eq!(ui.painted_at("optional").len(), 1);
+    let beside = |port| (label_rect(&ui, port, 0).center().y - word.center().y).abs() < 1.0;
+    assert!(beside("style") && !beside("prompt"));
+
+    let (from, to) = (output_pin(&ui, "text", 0), input_pin(&ui, "style", 0));
+    ui.drag_between(from, to);
+
+    assert_eq!(graph(&ui).1.len(), 1, "it is wired as any input");
+    assert!(ui.painted_at("optional").is_empty());
+}
 
 /// Where a pin is from the text of its port, in canvas units: the canvas is
 /// zoomed, so the labels' height says how many screen points one is.
@@ -398,6 +437,7 @@ fn metered() -> TestRoot {
             inputs: vec![PortDecl::new("prompt", PortType::Text)],
             outputs: vec![PortDecl::new("video", PortType::Video)],
             params: BTreeMap::new(),
+            added_params: BTreeSet::new(),
             cost: CostClass::Expensive,
             capability: Some(Capability::TextToVideo),
         };

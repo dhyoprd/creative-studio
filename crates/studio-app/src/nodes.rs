@@ -1,7 +1,7 @@
 //! The Node types the studio registers. Only the composition root registers
 //! Node types (ADR-0003, ADR-0018).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use studio_core::{
@@ -89,6 +89,7 @@ fn prompt() -> NodeTypeDescriptor {
         inputs: Vec::new(),
         outputs: vec![PortDecl::new("text", PortType::Text)],
         params: BTreeMap::from([("text".to_owned(), ParamValue::Text(String::new()))]),
+        added_params: BTreeSet::new(),
         cost: CostClass::Cheap,
         capability: None,
     }
@@ -103,6 +104,7 @@ fn asset_source() -> NodeTypeDescriptor {
         outputs: vec![PortDecl::new("media", PortType::Frames)],
         // Compile reports a Node whose Asset is still unset.
         params: BTreeMap::from([("asset".to_owned(), ParamValue::Asset(AssetId::UNSET))]),
+        added_params: BTreeSet::new(),
         cost: CostClass::Cheap,
         capability: None,
     }
@@ -115,6 +117,7 @@ fn text_to_video() -> NodeTypeDescriptor {
         inputs: vec![PortDecl::new("prompt", PortType::Text)],
         outputs: vec![PortDecl::new("video", PortType::Video)],
         params: BTreeMap::from([default_duration(), default_resolution()]),
+        added_params: BTreeSet::new(),
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToVideo),
     }
@@ -127,6 +130,7 @@ fn text_to_image() -> NodeTypeDescriptor {
         inputs: vec![PortDecl::new("prompt", PortType::Text)],
         outputs: vec![PortDecl::new("image", PortType::Image)],
         params: BTreeMap::from([default_resolution()]),
+        added_params: BTreeSet::new(),
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToImage),
     }
@@ -142,6 +146,7 @@ fn image_to_video() -> NodeTypeDescriptor {
         ],
         outputs: vec![PortDecl::new("video", PortType::Video)],
         params: BTreeMap::from([default_duration(), default_resolution()]),
+        added_params: BTreeSet::new(),
         cost: CostClass::Expensive,
         capability: Some(Capability::ImageToVideo),
     }
@@ -155,6 +160,7 @@ fn depth_map() -> NodeTypeDescriptor {
         // Compile types it as the image or the video its input is.
         outputs: vec![PortDecl::new("depth", PortType::Frames)],
         params: BTreeMap::new(),
+        added_params: BTreeSet::new(),
         cost: CostClass::Expensive,
         capability: Some(Capability::DepthEstimation),
     }
@@ -167,6 +173,7 @@ fn pose() -> NodeTypeDescriptor {
         inputs: vec![PortDecl::new("media", PortType::Frames)],
         outputs: vec![PortDecl::new("poses", PortType::PoseTrack)],
         params: BTreeMap::new(),
+        added_params: BTreeSet::new(),
         cost: CostClass::Expensive,
         capability: Some(Capability::PoseEstimation),
     }
@@ -191,6 +198,7 @@ fn test_tint() -> NodeTypeDescriptor {
         inputs: vec![PortDecl::new("frames", PortType::Frames)],
         outputs: vec![PortDecl::new("video", PortType::Video)],
         params: BTreeMap::new(),
+        added_params: BTreeSet::new(),
         cost: CostClass::Cheap,
         capability: None,
     }

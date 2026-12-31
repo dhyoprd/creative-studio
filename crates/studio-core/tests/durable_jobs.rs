@@ -340,6 +340,7 @@ fn node_types() -> NodeRegistry {
             inputs: Vec::new(),
             outputs: vec![PortDecl::new("made", ty)],
             params: BTreeMap::new(),
+            added_params: Default::default(),
             cost: CostClass::Expensive,
             capability: Some(Capability::TextToVideo),
         };
