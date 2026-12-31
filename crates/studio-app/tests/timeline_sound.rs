@@ -649,19 +649,21 @@ fn a_track_that_is_muted_or_panned_while_it_plays_goes_on_where_it_is() {
     let project = bench.project;
     let track = bench.add_track(STEREO);
     // Every sample is its own, so a gap or a repeat would show.
-    let rising = |index: usize| (index + 1) as f32 / 131_072.0;
+    let rising = |index: usize| (index + 1) as f32 / 1_048_576.0;
     let file = bench.root.bundles().join("rising.wav");
     write(
         &file,
         SoundLayout::Mono,
-        &Vec::from_iter((0..96_000).map(rising)),
+        &Vec::from_iter((0..20 * 48_000).map(rising)),
     );
     let imported = bench.root.import(project, file);
-    let whole = (Rational::ZERO, Rational::whole(2));
+    let whole = (Rational::ZERO, Rational::whole(20));
     bench.place(track, asset(imported), at(0), whole).unwrap();
     let _playing = bench.play();
     let mut heard = Vec::new();
     let mut hear_until = |is_so: fn([f32; 2]) -> bool| loop {
+        // An edit can take longer than a few samples.
+        std::thread::sleep(Duration::from_millis(2));
         bench.device.play(400);
         heard.extend(bench.device.take_played());
         if is_so([heard[heard.len() - 2], heard[heard.len() - 1]]) {
