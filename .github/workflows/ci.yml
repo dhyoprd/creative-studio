@@ -14,6 +14,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Backtraces keep their lines. All else a debugger wants of a hundred test
+  # binaries fills the Linux runner's disk.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   # ADR-0013: the pinned, shared, LGPL-only FFmpeg that studio-media links.

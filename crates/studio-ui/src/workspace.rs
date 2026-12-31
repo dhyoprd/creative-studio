@@ -196,6 +196,8 @@ enum Intent {
     /// A playback control from the Preview Viewport's keyboard.
     Playback(PlaybackKey),
     Select(Selection),
+    /// Bring a panel to the front of its tabs.
+    ShowPanel(Panel),
     /// Something the user tried that never needed to reach the engine.
     Refused(String),
 }
@@ -986,6 +988,7 @@ impl Workspace {
                 }
                 self.selection = selection;
             }
+            Intent::ShowPanel(panel) => self.layout.show(panel),
             Intent::Refused(reason) => self.notice = Some(reason),
         }
         ctx.request_repaint();
@@ -1706,6 +1709,9 @@ impl Behavior<Panel> for Panels<'_> {
                             .unwrap_or(Rational::ZERO),
                     };
                     let outcome = open.inspector.show(ui, project, self.selection, shown);
+                    if outcome.characters {
+                        self.intents.push(Intent::ShowPanel(Panel::Characters));
+                    }
                     if outcome.project_settings {
                         self.intents.push(Intent::OpenProjectSettings);
                     }
@@ -1761,6 +1767,7 @@ impl Behavior<Panel> for Panels<'_> {
                     let outcome = open.characters.show(ui, project, self.viewport);
                     self.intents
                         .extend(outcome.models.then_some(Intent::OpenModels));
+                    self.intents.extend(outcome.select.map(Intent::Select));
                     self.intents.extend(outcome.edit.map(Intent::Character));
                     self.intents.extend(outcome.refused.map(Intent::Refused));
                 } else {

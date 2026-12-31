@@ -6,6 +6,7 @@ mod crop;
 mod edit;
 mod picture;
 mod suggestion;
+mod uses;
 
 use egui::{Align, Label, Layout, Rect, RichText, Role, TextEdit, Ui, WidgetInfo};
 use studio_core::{Asset, AssetId, Character, CharacterId, CharacterReference, MediaKind, Project};
@@ -17,6 +18,7 @@ use crate::legible::{self, aside};
 use crate::naming::Renaming;
 use crate::reach;
 use crate::rows::{action, row, slot};
+use crate::selection::Selection;
 use crate::viewport::Viewport;
 use crate::words::sentence;
 
@@ -33,6 +35,8 @@ pub(crate) struct Outcome {
     pub(crate) refused: Option<String>,
     /// The user wants to see to the Models.
     pub(crate) models: bool,
+    /// Where the user wants to go.
+    pub(crate) select: Option<Selection>,
 }
 
 /// A reference, by its place among those of its Character.
@@ -54,6 +58,8 @@ pub(crate) struct CharactersPanel {
     selected: Option<Place>,
     drafts: Drafts,
     drawing: Drawing,
+    /// The Character that the user is asked about before it is deleted.
+    deleting: Option<CharacterId>,
     pub(crate) picture: Picture,
     pub(crate) suggestions: Suggestions,
 }
@@ -82,6 +88,8 @@ impl CharactersPanel {
                         ui.set_width(ui.available_width());
                         self.header(ui, project, character, &mut out);
                         self.references(ui, project, character, viewport, &mut out);
+                        let to = uses::show(ui, project, character.id, &character.name);
+                        out.select = to.or(out.select);
                         if !character.references.is_empty() {
                             self.suggestion(ui, project, character, &mut out);
                         }
@@ -150,7 +158,10 @@ impl CharactersPanel {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let title = format!("“{}”", character.name);
                 if action(ui, "Delete", &format!("Delete Character {title}")).clicked() {
-                    out.edit = Some(Edit::Delete(id));
+                    match uses::of(project, id).next() {
+                        Some(_) => self.deleting = Some(id),
+                        None => out.edit = Some(Edit::Delete(id)),
+                    }
                 }
                 if action(ui, "Rename", &format!("Rename Character {title}")).clicked() {
                     self.renaming.start(id, &character.name);
@@ -163,6 +174,9 @@ impl CharactersPanel {
                 });
             });
         });
+        if self.deleting == Some(id) {
+            self.ask_to_delete(ui, project, character, out);
+        }
         if !renaming {
             return;
         }
@@ -176,6 +190,36 @@ impl CharactersPanel {
                 name,
             });
         }
+    }
+
+    /// Says which Shots lose `character`, and deletes it if that is all right.
+    fn ask_to_delete(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        character: &Character,
+        out: &mut Outcome,
+    ) {
+        let shots: Vec<_> = uses::of(project, character.id)
+            .map(|(shot, _)| format!("“{}”", shot.name))
+            .collect();
+        ui.label(format!(
+            "Delete {}? Used in {}, which then won't run until it is taken out there.",
+            character.name,
+            shots.join(", ")
+        ));
+        ui.horizontal(|ui| {
+            let title = format!("“{}”", character.name);
+            let delete = action(ui, "Delete", &format!("Delete {title} all the same"));
+            let keep = action(ui, "Keep", &format!("Keep {title}"));
+            if delete.clicked() {
+                out.edit = Some(Edit::Delete(character.id));
+            }
+            let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
+            if delete.clicked() || keep.clicked() || escaped {
+                self.deleting = None;
+            }
+        });
     }
 
     /// The references of `character` in order, and the selected one in full.

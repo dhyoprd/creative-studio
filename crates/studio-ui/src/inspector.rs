@@ -27,6 +27,7 @@ use crate::selection::Selection;
 use crate::{Panel, set_viewport, timeline};
 
 mod camera;
+mod cast;
 mod clip;
 mod routing;
 
@@ -120,6 +121,8 @@ pub(crate) struct Outcome {
     pub(crate) camera: Option<set_viewport::Edit>,
     /// The user wants the project's settings, where its Routing Policy is.
     pub(crate) project_settings: bool,
+    /// The user wants to see to the project's Characters.
+    pub(crate) characters: bool,
     /// Why something the user typed was refused before it was ever sent.
     pub(crate) refused: Option<String>,
 }
@@ -242,7 +245,7 @@ impl InspectorPanel {
             if name == CAMERA_FIT_PARAM && !is_fed(&shot.graph, node.id, CAMERA) {
                 continue;
             }
-            self.param(ui, project, node, (name.as_str(), default), choices, out);
+            self.param(ui, project, node, (name.as_str(), default), shown, out);
             if name == CAMERA_FIT_PARAM
                 && let Some(routed) = shown.compiled.and_then(|c| c.node(node.id))
             {
@@ -297,9 +300,10 @@ impl InspectorPanel {
         project: &Project,
         node: &Node,
         (name, default): (&str, &ParamValue),
-        choices: Option<&Choices>,
+        shown: Shown<'_>,
         out: &mut Outcome,
     ) {
+        let choices = shown.choices.filter(|choices| choices.node == node.id);
         let set = node.params.get(name);
         let value = set.unwrap_or(default);
         let mut change = None;
@@ -337,6 +341,13 @@ impl InspectorPanel {
             ParamValue::CameraFit(current) => {
                 let picked = camera_fit_menu(ui, node.id, name, &label, *current);
                 change = picked.map(Some).or(change);
+            }
+            ParamValue::Characters(cast) => {
+                let routed = shown.compiled.and_then(|c| c.node(node.id));
+                let asked = cast::show(ui, project, cast, routed);
+                out.characters |= asked.panel;
+                let cast = asked.set.map(ParamValue::Characters);
+                change = cast.map(Some).or(change);
             }
             ParamValue::Text(text) => {
                 let id = ui.make_persistent_id(("param", node.id, name));
