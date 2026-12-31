@@ -416,6 +416,16 @@ impl App {
         else {
             panic!("expected Opened, got {created:?}");
         };
+        Film {
+            app: self,
+            project,
+            shot: self.create_shot(project, node_type),
+            bundle,
+        }
+    }
+
+    /// A new Shot with a Node of `node_type` as its Output Node.
+    fn create_shot(&self, project: ProjectId, node_type: &str) -> ShotId {
         let created = self.send(Command::CreateShot {
             project,
             name: "Lighthouse".to_owned(),
@@ -447,12 +457,7 @@ impl App {
             node,
             endpoint: Some(EndpointId(ENDPOINT.to_owned())),
         });
-        Film {
-            app: self,
-            project,
-            shot,
-            bundle,
-        }
+        shot
     }
 
     /// Opens the project in `bundle`, which [`App::create`] made.
@@ -2409,4 +2414,43 @@ fn a_job_limit_is_set_reported_and_refused_out_of_range() {
     assert_eq!(limit(), Some(chosen));
     set("cloud", None).unwrap();
     assert_eq!(limit(), Some(default));
+}
+
+/// Ticket #245: `fixtures/m4_project` is a project and the cache beside it, as
+/// M4's engine left them: a Take of a first Run, and then, for a new seed, a
+/// second Run's Job that its Provider still had.
+#[test]
+fn a_project_of_m4_opens_goes_on_with_its_job_and_pays_for_nothing_again() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/m4_project");
+    let (dir, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let bundle = dir.path().join("Pilot.studio");
+    copy_folder(&fixture.join("Pilot.studio"), &bundle);
+    copy_folder(&fixture.join("cache"), cache.path());
+    let cloud = Cloud::new();
+    cloud.now(Standing::Done);
+    let app = App::with_cache(&cloud, cache);
+
+    let film = app.open(&bundle);
+    let resumed = app.hear_state(JobState::Succeeded);
+
+    assert_eq!(resumed.job, Some(JobId("job-2".to_owned())));
+    let (jobs, _) = film.jobs();
+    let states: Vec<_> = jobs.iter().map(|job| (job.owner, job.state)).collect();
+    let made = (Some(film.shot.into()), JobState::Succeeded);
+    assert_eq!(states, [made, made]);
+    assert_eq!(film.takes().len(), 1);
+
+    let run = film.run();
+    assert_eq!(app.outcome_of(run), RunOutcome::Succeeded);
+    assert_eq!(film.takes().len(), 2, "what the Job made is a hit");
+
+    // A new Shot's Node has the seed that the first Run was for.
+    let again = Film {
+        shot: app.create_shot(film.project, "film"),
+        ..film
+    };
+    let run = again.run();
+    assert_eq!(app.outcome_of(run), RunOutcome::Succeeded);
+    assert_eq!(again.takes().len(), 1);
+    assert_eq!(cloud.submissions(), 0);
 }

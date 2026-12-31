@@ -14,3 +14,6 @@ crates/studio-ml/tests/fixtures/*.png binary
 crates/studio-ml/tests/fixtures/depth/*.png binary
 crates/studio-ml/tests/fixtures/yunet/*.onnx binary
 crates/studio-ml/tests/fixtures/z_image/* binary
+
+# A project as M4 left it, whose blobs are named by the hash of their bytes.
+crates/studio-core/tests/fixtures/m4_project/** binary

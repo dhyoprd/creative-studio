@@ -52,7 +52,7 @@ pub(crate) enum ProjectOp {
     },
     /// Reads a Shot's camera as Camera Moves.
     ReadCameraMoves(ShotId),
-    /// Lists a Shot's Takes.
+    /// Lists a Shot's or a Cue's Takes.
     ListTakes(Owner),
     /// Lists the Export history.
     ListExports,
@@ -84,12 +84,12 @@ pub(crate) enum ProjectOp {
 enum Work {
     /// A client's request, answered with a [`Reply`].
     Client(ProjectOp),
-    /// Keeps a Run's result as a Take: [`Change::AddTake`], or if the Shot
+    /// Keeps a Run's result as a Take: [`Change::AddTake`], or if its owner
     /// already holds that result, [`Change::SelectTake`]. Unlike a client's
     /// change it is not recorded for undo, so undo keeps reverting the
     /// client's own edits.
     KeepTake { owner: Owner, made: NewTake },
-    /// Compiles a Shot's Node Graph as of the current revision, against the
+    /// Compiles a Shot's or a Cue's Node Graph as of the current revision, against the
     /// registries current when the request was made.
     Compile {
         owner: Owner,

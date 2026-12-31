@@ -17,7 +17,7 @@ use crate::graph::NodeId;
 use crate::jobs::{JobFailure, JobHandle, JobId, JobRequest};
 use crate::money::Usd;
 use crate::node_types::PortDecl;
-use crate::owner::Owner;
+use crate::owner::{Owner, if_any};
 use crate::pricing::Estimate;
 use crate::providers::{EndpointDescriptor, EndpointId, ProviderId};
 
@@ -118,7 +118,8 @@ pub struct JobRecord {
     pub id: JobRecordId,
     /// The Shot or Cue whose Run submitted it, which may be deleted by now. A
     /// Job outside any Run has none.
-    #[serde(flatten)]
+    #[serde(flatten, with = "if_any")]
+    #[schemars(with = "if_any::OwnerIfAny")]
     pub owner: Option<Owner>,
     /// The Node it was submitted for. A Job outside any Run has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]

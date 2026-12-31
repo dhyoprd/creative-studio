@@ -153,7 +153,10 @@ fn a_sound_becomes_a_take_that_the_timeline_refuses(
         shot,
         pinned_take: None,
     };
-    let audio_only = Error::TakeIsAudioOnly { shot, take };
+    let audio_only = Error::TakeIsAudioOnly {
+        owner: shot.into(),
+        take,
+    };
     let asset_refused = place(ClipSource::Asset { asset }).unwrap_err();
     assert_eq!(place(of_the_shot), Err(audio_only.clone()));
     assert_eq!(asset_refused, Error::AssetIsAudio { asset });

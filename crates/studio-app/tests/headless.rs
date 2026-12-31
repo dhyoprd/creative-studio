@@ -14,8 +14,8 @@ use studio_core::api::{
     Role, RunOutcome,
 };
 use studio_core::{
-    CueId, EditRate, Error, Format, NodeId, NodeTypeId, Owner, ParamValue, PortRef, ProjectId,
-    Rational, Revision, TakeId,
+    CueId, EditRate, Error, Format, NodeId, NodeTypeId, Owner, ParamValue, PlaybackSource, PortRef,
+    ProjectId, Rational, Revision, TakeId,
 };
 use tungstenite::Message;
 use tungstenite::protocol::frame::coding::CloseCode;
@@ -427,6 +427,14 @@ fn a_cue_the_project_lacks_is_refused_alike_on_both_transports() {
             },
             Command::Compile { project, owner },
             Command::ListTakes { project, owner },
+            Command::StartPlayback {
+                project,
+                source: PlaybackSource::Cue { cue, take: None },
+                start: Rational::ZERO,
+                range: None,
+                looping: false,
+                paused: false,
+            },
             Command::SelectTake {
                 project,
                 owner,

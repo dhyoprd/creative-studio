@@ -13,7 +13,7 @@ use crate::error::Error;
 use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
 use crate::model::{Project, State};
 use crate::node_types::NodeTypeId;
-use crate::owner::Owner;
+use crate::owner::{Owner, find_take};
 use crate::providers::{EndpointId, ModelId};
 use crate::routing::RoutingPolicy;
 use crate::run::{NewTake, TakeMedia};
@@ -127,7 +127,7 @@ pub(crate) enum Change {
         owner: Owner,
         node: NodeId,
     },
-    /// Sets the editor metadata of one or more Nodes of a Shot, each once.
+    /// Sets the editor metadata of one or more Nodes of a Shot or a Cue, each once.
     SetNodeEditor {
         owner: Owner,
         nodes: Vec<(NodeId, NodeEditor)>,
@@ -745,16 +745,16 @@ pub(crate) enum Edit {
         owner: Owner,
         take: Option<TakeId>,
     },
-    /// Appends a Take to its Shot, with the Assets holding its media, and
-    /// makes `select` the Shot's selected Take.
+    /// Appends a Take to its owner's, with the Assets holding its media, and
+    /// makes `select` the selected one.
     InsertTake {
         owner: Owner,
         take: Take,
         assets: Vec<Asset>,
         select: Option<TakeId>,
     },
-    /// Removes a Shot's newest Take and its Assets, and makes `select` the
-    /// Shot's selected Take.
+    /// Removes an owner's newest Take and its Assets, and makes `select` the
+    /// selected one.
     RemoveTake {
         owner: Owner,
         take: TakeId,
@@ -1004,7 +1004,7 @@ impl Edit {
             Edit::SelectTake { owner, take } => {
                 let target = project.owned_mut(owner)?;
                 if let Some(take) = take
-                    && target.takes.iter().all(|t| t.id != take)
+                    && find_take(target.takes, take).is_none()
                 {
                     return Err(Error::TakeNotFound { owner, take });
                 }

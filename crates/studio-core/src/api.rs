@@ -991,7 +991,7 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         take: Option<TakeId>,
     },
-    /// A Run of `shot` started. What it costs if nothing is cached.
+    /// A Run of a Shot or a Cue started. What it costs if nothing is cached.
     RunStarted {
         project: ProjectId,
         run: RunId,

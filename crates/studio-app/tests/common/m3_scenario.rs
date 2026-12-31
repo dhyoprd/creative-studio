@@ -946,7 +946,13 @@ fn a_sound(film: &mut Film<'_>, vendor: &Loopback) {
     assert_eq!(of_asset, Err(Error::AssetIsAudio { asset }));
     let pinned_take = None;
     let of_shot = place(ClipSource::Shot { shot, pinned_take });
-    assert_eq!(of_shot, Err(Error::TakeIsAudioOnly { shot, take }));
+    assert_eq!(
+        of_shot,
+        Err(Error::TakeIsAudioOnly {
+            owner: shot.into(),
+            take
+        })
+    );
 
     run_again_for_free(film, vendor);
 }

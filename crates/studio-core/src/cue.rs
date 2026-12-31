@@ -1,4 +1,4 @@
-//! Cues: audio-only elements anchored to one or more Shots (ADR-0026).
+//! Cues: units of audio-only generation placed on the Timeline (ADR-0026).
 
 use std::fmt;
 

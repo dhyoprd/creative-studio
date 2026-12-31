@@ -3901,13 +3901,34 @@
         },
         {
           "description": "The Take's media is all audio, which can't be played or placed on the\nTimeline until audio Tracks and playback arrive.",
+          "oneOf": [
+            {
+              "properties": {
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "shot"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                }
+              },
+              "required": [
+                "cue"
+              ],
+              "type": "object"
+            }
+          ],
           "properties": {
             "error": {
               "const": "take_is_audio_only",
               "type": "string"
-            },
-            "shot": {
-              "$ref": "#/$defs/ShotId"
             },
             "take": {
               "$ref": "#/$defs/TakeId"
@@ -3915,7 +3936,6 @@
           },
           "required": [
             "error",
-            "shot",
             "take"
           ],
           "type": "object"
@@ -4296,7 +4316,7 @@
           "type": "object"
         },
         {
-          "description": "A Run of `shot` started. What it costs if nothing is cached.",
+          "description": "A Run of a Shot or a Cue started. What it costs if nothing is cached.",
           "oneOf": [
             {
               "properties": {
@@ -5459,35 +5479,6 @@
       ]
     },
     "JobRecord": {
-      "anyOf": [
-        {
-          "oneOf": [
-            {
-              "properties": {
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
-                }
-              },
-              "required": [
-                "shot"
-              ],
-              "type": "object"
-            },
-            {
-              "properties": {
-                "cue": {
-                  "$ref": "#/$defs/CueId"
-                }
-              },
-              "required": [
-                "cue"
-              ],
-              "type": "object"
-            }
-          ]
-        },
-        {}
-      ],
       "description": "One Job of a project, as its ledger records it.",
       "properties": {
         "actual_cost_usd": {
@@ -5526,6 +5517,17 @@
         "created_at": {
           "$ref": "#/$defs/Timestamp",
           "description": "When it was recorded, just before its request was sent."
+        },
+        "cue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Cue, if it is of one."
         },
         "dismissed": {
           "description": "Whether the user dismissed it: an `unknown` Job that asks for no more\nattention.",
@@ -5604,6 +5606,17 @@
         "ran_on": {
           "$ref": "#/$defs/EndpointId",
           "description": "The Endpoint the Job really went to: `endpoint`, unless it fell back."
+        },
+        "shot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShotId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Shot, if it is of one."
         },
         "state": {
           "$ref": "#/$defs/JobState"
@@ -7462,7 +7475,7 @@
       ]
     },
     "PlaybackSource": {
-      "description": "What a client asked to play: a Shot's Take, an imported Asset or the\nTimeline.",
+      "description": "What a client asked to play: a Shot's or a Cue's Take, an imported Asset\nor the Timeline.",
       "oneOf": [
         {
           "description": "A Shot's Take: `take` if given, else the Shot's selected Take.",
@@ -7488,6 +7501,33 @@
           "required": [
             "type",
             "shot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Cue's Take: `take` if given, else the Cue's selected Take.",
+          "properties": {
+            "cue": {
+              "$ref": "#/$defs/CueId"
+            },
+            "take": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TakeId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "cue",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cue"
           ],
           "type": "object"
         },

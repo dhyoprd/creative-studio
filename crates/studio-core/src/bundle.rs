@@ -1049,8 +1049,12 @@ impl Bundle {
         Ok(JobRecord {
             id,
             owner: match (optional(1)?, optional(19)?) {
-                (Some(shot), _) => Some(Owner::Shot(ShotId(shot))),
+                (shot, None) => shot.map(|shot| Owner::Shot(ShotId(shot))),
                 (None, cue) => cue.map(|cue| Owner::Cue(CueId(cue))),
+                (Some(_), Some(_)) => {
+                    let both = "is of both a Shot and a Cue";
+                    return Err(self.damaged(format!("Job {id} {both}")));
+                }
             },
             node: optional(2)?.map(NodeId),
             analysis: self.optional_job_json(row, 18)?,

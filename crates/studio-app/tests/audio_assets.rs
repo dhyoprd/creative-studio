@@ -258,7 +258,10 @@ fn placing_or_playing_audio_alone_is_refused_and_changes_nothing() {
     let before = bench.root.snapshot(bench.project);
 
     let asset_is_audio = Error::AssetIsAudio { asset: song };
-    let audio_only = Error::TakeIsAudioOnly { shot, take: heard };
+    let audio_only = Error::TakeIsAudioOnly {
+        owner: shot.into(),
+        take: heard,
+    };
     let pinned = |take| ClipSource::Shot {
         shot,
         pinned_take: Some(take),
@@ -319,7 +322,10 @@ fn a_clip_whose_shot_moves_on_to_an_audio_only_take_shows_nothing() {
 
     let heard = bench.take_of(shot, &[song]);
 
-    let audio_only = Error::TakeIsAudioOnly { shot, take: heard };
+    let audio_only = Error::TakeIsAudioOnly {
+        owner: shot.into(),
+        take: heard,
+    };
     let stopped = loop {
         match events.recv_timeout(PATIENCE).expect("playback_stopped") {
             Event::PlaybackStopped { stream, reason, .. } if stream == playing => break reason,

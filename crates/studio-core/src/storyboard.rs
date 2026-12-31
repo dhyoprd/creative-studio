@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::camera::{CameraPath, Set};
 use crate::error::Error;
 use crate::graph::NodeGraph;
+use crate::owner::find_take;
 use crate::take::{Take, TakeId};
 
 /// A Scene's id within its project. Ids are never reused, even after a
@@ -101,7 +102,7 @@ impl Shot {
 
     /// The Shot's Take with id `take`.
     pub(crate) fn take(&self, take: TakeId) -> Option<&Take> {
-        self.takes.iter().find(|t| t.id == take)
+        find_take(&self.takes, take)
     }
 }
 

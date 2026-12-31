@@ -262,10 +262,14 @@ pub enum Error {
     /// The Take's media is all audio, which can't be played or placed on the
     /// Timeline until audio Tracks and playback arrive.
     #[error(
-        "Take {take} of Shot {shot} holds only audio, which can't be played or placed on the \
+        "Take {take} of {owner} holds only audio, which can't be played or placed on the \
          Timeline yet"
     )]
-    TakeIsAudioOnly { shot: ShotId, take: TakeId },
+    TakeIsAudioOnly {
+        #[serde(flatten)]
+        owner: Owner,
+        take: TakeId,
+    },
 
     /// No Provider with this id takes a Provider Key.
     #[error("no Provider {} takes a Provider Key", provider.0)]
@@ -736,7 +740,7 @@ mod tests {
             ),
             (
                 Error::TakeIsAudioOnly {
-                    shot: ShotId(1),
+                    owner: ShotId(1).into(),
                     take: TakeId(2),
                 },
                 2007,

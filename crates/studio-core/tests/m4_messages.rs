@@ -5,7 +5,7 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use studio_core::api::{Event, Request};
+use studio_core::api::{Event, Reply, Request};
 use studio_core::{Error, ExecutionDag, JobRecord};
 
 fn fixture(of: &str) -> Vec<Value> {
@@ -33,6 +33,7 @@ fn read_and_written_alike<T: Serialize + DeserializeOwned>(of: &str) {
 fn m4_messages_read_and_are_written_as_they_were() {
     read_and_written_alike::<Request>("requests");
     read_and_written_alike::<Event>("events");
+    read_and_written_alike::<Reply>("replies");
     read_and_written_alike::<ExecutionDag>("dags");
     read_and_written_alike::<JobRecord>("jobs");
     read_and_written_alike::<Error>("errors");

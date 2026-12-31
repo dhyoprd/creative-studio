@@ -1,4 +1,4 @@
-//! Playback (ADR-0018): playing a Shot's Take, an imported Asset or the
+//! Playback (ADR-0018): playing a Shot's or a Cue's Take, an imported Asset or the
 //! Timeline, as frames on a stream, without changing the project or its
 //! revision.
 
@@ -7,19 +7,21 @@ use std::path::PathBuf;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::asset::AssetId;
+use crate::asset::{Asset, AssetId};
 use crate::blobs::{BlobHash, BlobStore};
+use crate::cue::CueId;
 use crate::error::Error;
 use crate::media::Frame;
 use crate::model::{Format, Project};
+use crate::owner::Owner;
 use crate::preview::FrameStreamId;
 use crate::storyboard::ShotId;
 use crate::take::TakeId;
 use crate::time::{Rational, TimeRange};
 use crate::timeline::ClipSource;
 
-/// What a client asked to play: a Shot's Take, an imported Asset or the
-/// Timeline.
+/// What a client asked to play: a Shot's or a Cue's Take, an imported Asset
+/// or the Timeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PlaybackSource {
@@ -29,10 +31,29 @@ pub enum PlaybackSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         take: Option<TakeId>,
     },
+    /// A Cue's Take: `take` if given, else the Cue's selected Take.
+    Cue {
+        cue: CueId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        take: Option<TakeId>,
+    },
     /// An imported Asset on its own.
     Asset { asset: AssetId },
     /// The Timeline as it stands, Track upon Track.
     Timeline,
+}
+
+/// The media of `take` of `owner`, or of its selected Take without one.
+fn take_to_play(project: &Project, owner: Owner, take: Option<TakeId>) -> Result<&Asset, Error> {
+    let invalid = |reason: String| Error::InvalidArgument { reason };
+    let owned = project.owned(owner)?;
+    let take = take
+        .or(owned.selected_take)
+        .ok_or_else(|| invalid(format!("{owner} has no Take to play")))?;
+    let found = (owned.take(take)).ok_or(Error::TakeNotFound { owner, take })?;
+    project
+        .take_picture(owner, found)?
+        .ok_or_else(|| invalid(format!("{owner} Take {take} has no output to play")))
 }
 
 /// One planned stretch of a source's media, with its file resolved.
@@ -107,53 +128,28 @@ impl PlaybackPlan {
         let invalid = |reason: String| Error::InvalidArgument { reason };
         let rate = project.edit_rate;
         let frame_rate = Rational::new(i64::from(rate.num()), rate.den())?;
+        let whole = |asset: &Asset| {
+            let end = project.media_length(Some(asset));
+            let clip = PlaybackClip {
+                blob: asset.blob,
+                file: blobs.path(&asset.blob),
+                start: Rational::ZERO,
+                end,
+                in_point: Rational::ZERO,
+            };
+            (vec![clip], end)
+        };
 
         let (clips, source_end) = match &request.source {
-            PlaybackSource::Shot { shot, take } => {
-                let (shot, take) = (*shot, *take);
-                let target = project
-                    .storyboard
-                    .shot(shot)
-                    .ok_or(Error::ShotNotFound { shot })?;
-                let take = take
-                    .or(target.selected_take)
-                    .ok_or_else(|| invalid(format!("Shot {shot} has no Take to play")))?;
-                target.take(take).ok_or(Error::TakeNotFound {
-                    owner: shot.into(),
-                    take,
-                })?;
-                let source = ClipSource::Shot {
-                    shot,
-                    pinned_take: Some(take),
-                };
-                let asset = project.picture(&source)?.ok_or_else(|| {
-                    invalid(format!("Shot {shot} Take {take} has no output to play"))
-                })?;
-                let source_end = project.whole_length(&source);
-                let clip = PlaybackClip {
-                    blob: asset.blob,
-                    file: blobs.path(&asset.blob),
-                    start: Rational::ZERO,
-                    end: source_end,
-                    in_point: Rational::ZERO,
-                };
-                (vec![clip], source_end)
+            &PlaybackSource::Shot { shot, take } => {
+                whole(take_to_play(project, Owner::Shot(shot), take)?)
             }
-            PlaybackSource::Asset { asset } => {
-                let asset = *asset;
-                let source = ClipSource::Asset { asset };
-                let target = project
-                    .picture(&source)?
-                    .ok_or(Error::AssetNotFound { asset })?;
-                let source_end = project.whole_length(&source);
-                let clip = PlaybackClip {
-                    blob: target.blob,
-                    file: blobs.path(&target.blob),
-                    start: Rational::ZERO,
-                    end: source_end,
-                    in_point: Rational::ZERO,
-                };
-                (vec![clip], source_end)
+            &PlaybackSource::Cue { cue, take } => {
+                whole(take_to_play(project, Owner::Cue(cue), take)?)
+            }
+            &PlaybackSource::Asset { asset } => {
+                let imported = project.picture(&ClipSource::Asset { asset })?;
+                whole(imported.ok_or(Error::AssetNotFound { asset })?)
             }
             PlaybackSource::Timeline => {
                 if project.timeline.clips().next().is_none() {

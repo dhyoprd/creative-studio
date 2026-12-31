@@ -29,29 +29,46 @@ pub enum Owner {
 impl<'de> Deserialize<'de> for Owner {
     /// Derived, it would take the first of the two and pass over the other.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Owner, D::Error> {
-        #[derive(Deserialize)]
-        struct Named {
-            #[serde(default)]
-            shot: Option<ShotId>,
-            #[serde(default)]
-            cue: Option<CueId>,
+        if_any::deserialize(deserializer)?
+            .ok_or_else(|| serde::de::Error::custom("missing field `shot` or `cue`"))
+    }
+}
+
+/// An owner there may not be, for `#[serde(flatten, with = "if_any")]`. Serde's
+/// own flattened `Option` reads an owner it can't make sense of as none.
+pub(crate) mod if_any {
+    use serde::Serializer;
+
+    use super::*;
+
+    /// How it is on the wire: at most one of the two.
+    #[derive(Serialize, Deserialize, JsonSchema)]
+    pub(crate) struct OwnerIfAny {
+        /// The Shot, if it is of one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shot: Option<ShotId>,
+        /// The Cue, if it is of one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cue: Option<CueId>,
+    }
+
+    pub(crate) fn serialize<S: Serializer>(
+        owner: &Option<Owner>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let (shot, cue) = (owner.and_then(Owner::shot), owner.and_then(Owner::cue));
+        OwnerIfAny { shot, cue }.serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Owner>, D::Error> {
+        let OwnerIfAny { shot, cue } = OwnerIfAny::deserialize(deserializer)?;
+        if shot.is_some() && cue.is_some() {
+            let why = "it names both a `shot` and a `cue`";
+            return Err(serde::de::Error::custom(why));
         }
-        let refused = |why| Err(serde::de::Error::custom(why));
-        match Named::deserialize(deserializer)? {
-            Named {
-                shot: Some(shot),
-                cue: None,
-            } => Ok(Owner::Shot(shot)),
-            Named {
-                shot: None,
-                cue: Some(cue),
-            } => Ok(Owner::Cue(cue)),
-            Named {
-                shot: None,
-                cue: None,
-            } => refused("missing field `shot` or `cue`"),
-            _ => refused("it names both a `shot` and a `cue`"),
-        }
+        Ok(shot.map(Owner::Shot).or(cue.map(Owner::Cue)))
     }
 }
 
@@ -114,6 +131,11 @@ pub struct Owned<'a> {
     pub selected_take: Option<TakeId>,
 }
 
+/// The one of `takes` with id `take`.
+pub(crate) fn find_take(takes: &[Take], take: TakeId) -> Option<&Take> {
+    takes.iter().find(|t| t.id == take)
+}
+
 /// The same, to edit.
 pub(crate) struct OwnedMut<'a> {
     pub(crate) graph: &'a mut NodeGraph,
@@ -167,7 +189,7 @@ impl Project {
 impl<'a> Owned<'a> {
     /// The Take with id `take`.
     pub fn take(&self, take: TakeId) -> Option<&'a Take> {
-        self.takes.iter().find(|t| t.id == take)
+        find_take(self.takes, take)
     }
 
     /// The Take that already holds exactly the media `made`, under the same
@@ -235,5 +257,28 @@ mod tests {
             refused(json!({"shot": 3, "cue": 4, "node": 1})),
             "it names both a `shot` and a `cue`"
         );
+    }
+
+    #[test]
+    fn an_owner_there_may_not_be_is_none_only_if_neither_is_named() {
+        #[derive(Debug, Serialize, Deserialize)]
+        struct Said {
+            #[serde(flatten, with = "if_any")]
+            owner: Option<Owner>,
+        }
+        for (wire, owner) in [
+            (json!({}), None),
+            (json!({"shot": 3}), Some(Owner::Shot(ShotId(3)))),
+            (json!({"cue": 4}), Some(Owner::Cue(CueId(4)))),
+        ] {
+            let said: Said = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(said.owner, owner);
+            assert_eq!(serde_json::to_value(said).unwrap(), wire);
+        }
+        let null: Said = serde_json::from_value(json!({"shot": null})).unwrap();
+        assert_eq!(null.owner, None);
+        for damaged in [json!({"shot": 3, "cue": 4}), json!({"shot": "three"})] {
+            assert!(serde_json::from_value::<Said>(damaged).is_err());
+        }
     }
 }

@@ -761,7 +761,7 @@ impl Engine {
         reuse(dag, asks, &self.inner.services, writer, runner.as_deref())
     }
 
-    /// Compiles the Shot's Node Graph on its writer and starts a Run of it,
+    /// Compiles the owner's Node Graph on its writer and starts a Run of it,
     /// or with `targets` of them and what feeds them, unless it would pass
     /// the project's budget or needs more than its `acceptance` covers.
     fn run(
