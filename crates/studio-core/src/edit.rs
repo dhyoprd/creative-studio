@@ -575,10 +575,12 @@ impl Change {
                         TrackKind::Video => Error::TrackIsVideo { track },
                     });
                 }
-                let was = clip.start;
-                let clip = Clip { start, ..clip };
-                let edit = links::replace_both(&state.project, track, clip, |other, _| {
-                    other.start = links::shifted(other.start, was, start)?;
+                let now = Clip {
+                    start,
+                    ..clip.clone()
+                };
+                let edit = links::replace_both(&state.project, track, now.clone(), |other, _| {
+                    *other = other.alongside(&clip, &now)?;
                     Ok(())
                 })?;
                 (edit, None)
@@ -589,15 +591,13 @@ impl Change {
                 out_point,
             } => {
                 let (track, clip) = placed(state, clip)?;
-                let was = (clip.in_point, clip.out_point);
-                let clip = Clip {
+                let now = Clip {
                     in_point,
                     out_point,
-                    ..clip
+                    ..clip.clone()
                 };
-                let edit = links::replace_both(&state.project, track, clip, |other, _| {
-                    other.in_point = links::shifted(other.in_point, was.0, in_point)?;
-                    other.out_point = links::shifted(other.out_point, was.1, out_point)?;
+                let edit = links::replace_both(&state.project, track, now.clone(), |other, _| {
+                    *other = other.alongside(&clip, &now)?;
                     Ok(())
                 })?;
                 (edit, None)

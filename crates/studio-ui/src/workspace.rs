@@ -547,6 +547,7 @@ impl Workspace {
         open.scores.event(event);
         open.playback.event(event);
         open.waveform.event(event);
+        open.timeline.waveforms.event(event);
         if let Some(pts) = open.playback.timeline_position() {
             open.timeline.set_playhead(pts);
         }
@@ -562,6 +563,7 @@ impl Workspace {
                 ..
             } = &mut open.characters;
             open.waveform.answered(ticket, &result)
+                || open.timeline.waveforms.answered(ticket, &result)
                 || picture.answered(ticket, &result)
                 || suggestions.answered(ticket, &result)
                 || open.scores.answered(ticket, &result)
@@ -571,13 +573,13 @@ impl Workspace {
         }
     }
 
-    /// Asks for the waveform that the Preview Viewport shows.
-    fn sync_waveform(&mut self) {
+    /// Asks for the waveforms that the Preview Viewport and the Timeline show.
+    fn sync_waveforms(&mut self) {
         let Some(open) = &mut self.open else { return };
-        let client = &self.client;
-        (open.waveform).sync(open.projection.project_id(), &mut |command| {
-            client.send_aside(Request::new(command))
-        });
+        let (client, project) = (&self.client, open.projection.project_id());
+        let ask = &mut |command| client.send_aside(Request::new(command));
+        open.waveform.sync(project, ask);
+        open.timeline.waveforms.sync(project, ask);
     }
 
     /// Plays the picture that the Characters panel shows, and no other, and
@@ -746,6 +748,20 @@ impl Workspace {
                 {
                     let project = open.projection.project();
                     self.notice = seeded(project, &placed, &unmeasured, &skipped, &audio_only);
+                }
+            }
+            Ok(Reply::ClipPlaced {
+                clip,
+                unmeasured: true,
+                ..
+            }) => {
+                if let Command::PlaceClip { project, .. } = request.command
+                    && open_as(&mut self.open, project).is_some()
+                {
+                    self.notice = Some(format!(
+                        "Placed Clip {clip} without sound, as it isn't known yet whether there \
+                         is any. “Add its sound”, in its menu, can place it in a moment."
+                    ));
                 }
             }
             Ok(Reply::Compiled { dag, reuse }) => {
@@ -921,6 +937,23 @@ impl Workspace {
                         |shot| format!("Shot “{}”", shot.name),
                     );
                 format!("{what} was refused: Clip {clip} on the Timeline uses {name}.")
+            }
+            Error::ClipOverlap { clip } => {
+                let project = self
+                    .open
+                    .as_ref()
+                    .and_then(|open| open.projection.project());
+                let overlap =
+                    project.and_then(|project| timeline::overlap(project, command, *clip));
+                format!(
+                    "{what} failed: {}.",
+                    overlap.unwrap_or_else(|| error.to_string())
+                )
+            }
+            Error::AssetIsAudio { .. } | Error::TakeIsAudioOnly { .. }
+                if matches!(command, Command::PlaceClip { .. }) =>
+            {
+                format!("{what} failed: {error}. Its sound goes on an audio Track.")
             }
             // Nothing to agree to: only the budget itself allows it.
             Error::OverBudget { .. } => format!(
@@ -1523,7 +1556,7 @@ impl eframe::App for Workspace {
         }
         self.sync_playback();
         self.sync_characters();
-        self.sync_waveform();
+        self.sync_waveforms();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1579,7 +1612,10 @@ fn seeded(
     };
     let reasons = [
         because("with no Take yet", &unmade),
-        because("as audio can't be placed on the Timeline yet", &only_audio),
+        because(
+            "as they are only audio, which goes on an audio Track",
+            &only_audio,
+        ),
         unheard,
     ];
     Some(format!(

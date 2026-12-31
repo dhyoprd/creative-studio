@@ -18,6 +18,7 @@ pub mod secrecy;
 pub mod shot;
 pub mod sounds;
 pub mod studio;
+pub mod timeline_ui;
 pub mod ui;
 pub mod videos;
 pub mod weights;

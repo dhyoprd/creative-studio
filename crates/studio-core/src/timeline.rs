@@ -224,8 +224,10 @@ impl Clip {
                 {
                     return Err(Error::InvalidArgument {
                         reason: format!(
-                            "the out point {} is past the end of Asset {asset}, at {end}",
-                            self.out_point
+                            "its out point, {:.3} s, is past the end of “{}”, at {:.3} s",
+                            seconds(self.out_point),
+                            target.name,
+                            seconds(end),
                         ),
                     });
                 }
@@ -533,9 +535,27 @@ impl Project {
     /// Shot with no Take yet, five seconds rounded to whole frames at the Edit
     /// Rate.
     pub fn whole_length(&self, kind: TrackKind, source: &ClipSource) -> Rational {
-        let media = self.source_media(kind, source);
-        let duration = media.and_then(|media| duration(kind, media));
-        duration.unwrap_or_else(|| still_length(self.edit_rate))
+        // The sound of a video that nobody has measured yet may be as long as
+        // its picture.
+        (self.media_length(kind, source))
+            .or_else(|| self.media_length(TrackKind::Video, source))
+            .unwrap_or_else(|| still_length(self.edit_rate))
+    }
+
+    /// How long the media that `source` stands for is on a Track of `kind`: its
+    /// picture or its sound. `None` for a still, and without media.
+    fn media_length(&self, kind: TrackKind, source: &ClipSource) -> Option<Rational> {
+        duration(kind, self.source_media(kind, source)?)
+    }
+
+    /// The latest out point that a Clip of `source` can have on a Track of
+    /// `kind`. `None` if nothing limits it: a still lasts for as long as it is
+    /// placed, and a Shot's Takes differ in length.
+    pub fn latest_out_point(&self, kind: TrackKind, source: &ClipSource) -> Option<Rational> {
+        match *source {
+            ClipSource::Asset { asset } => limit(kind, &self.asset(asset).ok()?.spec),
+            ClipSource::Shot { .. } => None,
+        }
     }
 
     /// Whether the Timeline has anything to be heard.
@@ -577,6 +597,11 @@ fn duration(kind: TrackKind, media: &Asset) -> Option<Rational> {
         (TrackKind::Video, MediaSpec::Video(video)) => Some(video.duration),
         (TrackKind::Video, _) => None,
     }
+}
+
+/// `time` as a number of seconds, for a person to read.
+fn seconds(time: Rational) -> f64 {
+    time.num() as f64 / f64::from(time.den())
 }
 
 /// How far a Clip of `spec` on a Track of `kind` can go. The sound of a video
@@ -924,6 +949,8 @@ pub(crate) mod tests {
     fn a_source_placed_whole_is_all_of_its_video_or_five_seconds_of_whole_frames() {
         let mut project = with_takes(&[r(7, 3)]);
         assert_eq!(project.whole_length(VIDEO, &FOLLOWING), r(7, 3));
+        // Nobody has looked yet whether it has sound.
+        assert_eq!(project.whole_length(AUDIO, &FOLLOWING), r(7, 3));
 
         let image = asset(&mut project, still());
         let image = ClipSource::Asset { asset: image };

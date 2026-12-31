@@ -22,7 +22,12 @@ pub(crate) struct Scale {
 
 impl Scale {
     pub(crate) fn x(self, time: Rational) -> f32 {
-        self.left + (seconds(time) * f64::from(self.pixels_per_second)) as f32
+        self.x_of(seconds(time))
+    }
+
+    /// Where `seconds` is.
+    pub(crate) fn x_of(self, seconds: f64) -> f32 {
+        self.left + (seconds * f64::from(self.pixels_per_second)) as f32
     }
 
     /// The time at `x`, in seconds.
