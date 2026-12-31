@@ -23,6 +23,7 @@ use studio_core::{
 use crate::Panel;
 use crate::legible;
 use crate::outside::{BRIEF, FULL};
+use crate::rows::action;
 use crate::selection::Selection;
 use ledger::{Ledger, Line, Listing};
 use rows::Rows;
@@ -475,14 +476,6 @@ fn destination(job: &JobRecord, project: &Project) -> Option<Selection> {
         None => Selection::Shot(shot),
     };
     Some(from.within(project)).filter(|&to| to != Selection::Nothing)
-}
-
-/// A small button that a screen reader, and a test, can tell from the same
-/// button on another row by `label`.
-fn action(ui: &mut Ui, text: &str, label: &str) -> Response {
-    let response = ui.small_button(text);
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    response
 }
 
 #[cfg(test)]

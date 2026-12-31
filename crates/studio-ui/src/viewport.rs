@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eframe::egui_wgpu::{RenderState, wgpu};
-use egui::{Color32, Rect, Sense, TextureId, Ui, pos2, vec2};
+use egui::{Color32, Rect, Sense, TextureId, Ui, Vec2, pos2, vec2};
 use studio_core::api::Event;
 use studio_core::{Format, FrameStreamId, RunId, ShotId};
 use studio_render::{Ring, TextureRegistry};
@@ -124,11 +124,7 @@ impl Viewport {
     /// Draws `stream`'s latest Frame in the room `ui` has, letterboxed to
     /// `format`'s shape; or says there is nothing to play.
     pub(crate) fn show(&mut self, ui: &mut Ui, stream: Option<FrameStreamId>, format: Format) {
-        let shown = stream
-            .and_then(|stream| Some((stream, self.registry.ring(stream)?)))
-            .and_then(|(stream, ring)| Some((self.textures_of(stream, &ring)?, ring)))
-            .and_then(|(ids, ring)| Some((ids, ring.latest()?)));
-        let Some((ids, slot)) = shown else {
+        let Some((frame, _)) = stream.and_then(|stream| self.latest(stream)) else {
             ui.centered_and_justified(|ui| ui.heading(Panel::PreviewViewport.empty_heading()));
             return;
         };
@@ -136,11 +132,20 @@ impl Viewport {
         let picture = letterboxed(room, format);
         ui.painter().rect_filled(room, 0.0, Color32::BLACK);
         ui.painter().image(
-            ids[slot],
+            frame,
             picture,
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+    }
+
+    /// `stream`'s latest Frame, and its size in pixels.
+    pub(crate) fn latest(&mut self, stream: FrameStreamId) -> Option<(TextureId, Vec2)> {
+        let ring = self.registry.ring(stream)?;
+        let slot = ring.latest()?;
+        let size = ring.textures()[slot].size();
+        let id = self.textures_of(stream, &ring)?[slot];
+        Some((id, vec2(size.width as f32, size.height as f32)))
     }
 
     /// `stream`'s three textures in egui, registered the first time.

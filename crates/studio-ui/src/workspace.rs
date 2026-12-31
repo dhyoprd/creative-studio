@@ -20,7 +20,8 @@ use studio_render::TextureRegistry;
 
 use crate::Panel;
 use crate::assets;
-use crate::client::{Client, Incoming};
+use crate::characters::{self, CharactersPanel};
+use crate::client::{Client, Incoming, Ticket};
 use crate::compiled::Compiled;
 use crate::confirmation::{self, Answer, Confirmation, StandIns};
 use crate::dialogs::Dialogs;
@@ -70,6 +71,7 @@ struct Open {
     storyboard: StoryboardPanel,
     node_graph: NodeGraphPanel,
     inspector: InspectorPanel,
+    characters: CharactersPanel,
     timeline: TimelinePanel,
     /// What compile last said of the selected Shot's graph.
     compiled: Option<Compiled>,
@@ -165,6 +167,8 @@ enum Intent {
     /// Import these media files.
     Import(Vec<PathBuf>),
     Edit(Edit),
+    /// A change of a Character.
+    Character(characters::Edit),
     /// A change of a Shot's virtual camera.
     Camera(ShotId, set_viewport::Edit),
     /// Changes to the Node Graph of a Shot, made by one gesture.
@@ -325,7 +329,7 @@ impl Workspace {
             for incoming in self.client.poll() {
                 match incoming {
                     Incoming::Replied(answer) => self.replied(answer.request, answer.result),
-                    Incoming::Aside { ticket, result } => self.settings.answered(ticket, *result),
+                    Incoming::Aside { ticket, result } => self.answered_aside(ticket, *result),
                     Incoming::Event(_) | Incoming::Engine(_) => {}
                 }
             }
@@ -345,7 +349,7 @@ impl Workspace {
         for incoming in self.client.poll() {
             match incoming {
                 Incoming::Replied(answer) => self.replied(answer.request, answer.result),
-                Incoming::Aside { ticket, result } => self.settings.answered(ticket, *result),
+                Incoming::Aside { ticket, result } => self.answered_aside(ticket, *result),
                 Incoming::Event(event) => self.event(&event),
                 Incoming::Engine(event) => {
                     self.settings.event(&event);
@@ -370,6 +374,7 @@ impl Workspace {
                 (open.previews.streams())
                     .chain(open.playback.stream())
                     .chain(open.playback.ended_stream())
+                    .chain(open.characters.picture.held())
             })
             .collect();
         self.viewport.keep_only(showing.into_iter());
@@ -511,6 +516,27 @@ impl Workspace {
         }
     }
 
+    /// Takes in the answer to a request sent aside: the Characters panel's, or
+    /// else one of the user's settings.
+    fn answered_aside(&mut self, ticket: Ticket, result: Result<Reply, Error>) {
+        let is_picture = (self.open.as_mut())
+            .is_some_and(|open| open.characters.picture.answered(ticket, &result));
+        if !is_picture {
+            self.settings.answered(ticket, result);
+        }
+    }
+
+    /// Plays the picture that the Characters panel shows, and no other.
+    fn sync_character_picture(&mut self) {
+        let Some(open) = &mut self.open else { return };
+        let (client, viewport) = (&self.client, &self.viewport);
+        (open.characters.picture).sync(
+            open.projection.project_id(),
+            |stream| viewport.is_showing(stream),
+            &mut |command| client.send_aside(Request::new(command)),
+        );
+    }
+
     fn replied(&mut self, request: Request, result: Result<Reply, Error>) {
         if let Command::Export { project, .. } = &request.command {
             let Some(open) = self
@@ -585,6 +611,7 @@ impl Workspace {
                     storyboard: StoryboardPanel::default(),
                     node_graph: NodeGraphPanel::default(),
                     inspector: InspectorPanel::default(),
+                    characters: CharactersPanel::default(),
                     timeline: TimelinePanel::default(),
                     compiled: None,
                     compile_asked: None,
@@ -890,6 +917,7 @@ impl Workspace {
             }
             Intent::Import(files) => self.import(files),
             Intent::Edit(edit) => self.edit(|project| edit.command(project)),
+            Intent::Character(edit) => self.edit(|project| edit.command(project)),
             Intent::Camera(shot, edit) => self.edit(|project| edit.command(project, shot)),
             Intent::Graph(shot, edits) => self.edits(
                 edits
@@ -1425,6 +1453,7 @@ impl eframe::App for Workspace {
             self.apply(&ctx, intent);
         }
         self.sync_playback();
+        self.sync_character_picture();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1701,6 +1730,15 @@ impl Behavior<Panel> for Panels<'_> {
                     self.intents.extend(outcome.select.map(Intent::Select));
                     self.intents
                         .extend(outcome.list.then_some(Intent::ListJobs));
+                } else {
+                    ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
+                }
+            }
+            (Panel::Characters, Some(open)) => {
+                if let Some(project) = open.projection.project() {
+                    let outcome = open.characters.show(ui, project, self.viewport);
+                    self.intents.extend(outcome.edit.map(Intent::Character));
+                    self.intents.extend(outcome.refused.map(Intent::Refused));
                 } else {
                     ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
                 }

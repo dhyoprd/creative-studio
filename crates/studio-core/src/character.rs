@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::asset::{Asset, AssetId};
 use crate::error::Error;
 use crate::media::MediaSpec;
+use crate::model::Project;
 
 /// A Character's id within its project. Like Scene and Shot ids, never
 /// reused.
@@ -99,11 +100,11 @@ fn kept_name(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `name` as it is kept, if the Character `id` can have it among
+/// `name` as it is kept, if the Character `id`, or a new one, can have it among
 /// `characters`.
 fn usable_name(
     characters: &[Character],
-    id: CharacterId,
+    id: Option<CharacterId>,
     name: &str,
 ) -> Result<String, CharacterProblem> {
     let name = kept_name(name);
@@ -112,13 +113,25 @@ fn usable_name(
     }
     let taken = characters
         .iter()
-        .find(|other| other.id != id && other.name == name);
+        .find(|other| Some(other.id) != id && other.name == name);
     match taken {
         Some(other) => Err(CharacterProblem::NameTaken {
             name,
             character: other.id,
         }),
         None => Ok(name),
+    }
+}
+
+impl Project {
+    /// `name` as it is kept if the Character `id` takes it, or a new one does
+    /// if that is `None`; or why it can't.
+    pub fn character_name(
+        &self,
+        id: Option<CharacterId>,
+        name: &str,
+    ) -> Result<String, CharacterProblem> {
+        usable_name(&self.characters, id, name)
     }
 }
 
@@ -163,7 +176,7 @@ pub(crate) fn insert(
             message: format!("Character {} already exists", character.id),
         });
     }
-    character.name = usable_name(characters, character.id, &character.name)?;
+    character.name = usable_name(characters, Some(character.id), &character.name)?;
     let index = index.unwrap_or(characters.len()).min(characters.len());
     characters.insert(index, character);
     Ok(())
@@ -186,7 +199,7 @@ pub(crate) fn rename(
     name: &str,
 ) -> Result<String, Error> {
     find(characters, id)?;
-    let name = usable_name(characters, id, name)?;
+    let name = usable_name(characters, Some(id), name)?;
     Ok(std::mem::replace(&mut find(characters, id)?.name, name))
 }
 

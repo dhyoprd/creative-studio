@@ -2,15 +2,13 @@
 //! ordered Shots, and the unplaced Shots. It draws a [`Project`] and hands
 //! back what the user asked for as [`Edit`]s; it sends nothing itself.
 
-use egui::{
-    Align, Color32, Id, Label, Layout, Pos2, Rect, Response, RichText, Role, Sense, TextEdit, Ui,
-    UiBuilder, WidgetInfo, vec2,
-};
+use egui::{Align, Label, Layout, Pos2, Rect, RichText, TextEdit, Ui};
 use studio_core::api::Command;
 use studio_core::{Project, ProjectId, Scene, SceneId, Shot, ShotId};
 
-use crate::legible;
+use crate::naming::Renaming;
 use crate::reach;
+use crate::rows::{Row, action, row, slot};
 use crate::selection::Selection;
 
 /// A change the user made to the Storyboard or the Script.
@@ -109,12 +107,9 @@ enum Named {
     Shot(ShotId),
 }
 
-#[derive(Debug)]
-struct Renaming {
-    of: Named,
-    text: String,
-    /// The text box has not taken focus yet.
-    fresh: bool,
+/// Scenes and Shots take any name.
+fn any(_: &str) -> Result<(), String> {
+    Ok(())
 }
 
 /// Where the rows of one list of Shots were drawn this frame.
@@ -160,7 +155,7 @@ impl Landing {
 /// The panel's own state: what it is in the middle of, never project data.
 #[derive(Debug, Default)]
 pub(crate) struct StoryboardPanel {
-    renaming: Option<Renaming>,
+    renaming: Renaming<Named>,
     /// The Script as typed, until the text box lets go of focus.
     script: Option<String>,
     /// Where the pointer last was while dragging, for a release that
@@ -264,7 +259,7 @@ impl StoryboardPanel {
     ) {
         let selected = selection == Selection::Scene(scene.id);
         let id = ui.scope_id().with(("scene", scene.id));
-        row(ui, id, 1, selected, Some(Dragged::Scene(scene.id)), |ui| {
+        let header = row(ui, id, 1, selected, Some(Dragged::Scene(scene.id)), |ui| {
             // A click on Rename is over before its text box takes focus.
             let renaming = self.is_renaming(Named::Scene(scene.id));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -273,7 +268,7 @@ impl StoryboardPanel {
                     out.edits.push(Edit::DeleteScene(scene.id));
                 }
                 if action(ui, "Rename", &format!("Rename Scene {title}")).clicked() {
-                    self.start_renaming(Named::Scene(scene.id), &scene.name);
+                    self.renaming.start(Named::Scene(scene.id), &scene.name);
                 }
                 if action(ui, "Add Shot", &format!("Add Shot to Scene {title}")).clicked() {
                     out.edits.push(Edit::CreateShot {
@@ -286,7 +281,8 @@ impl StoryboardPanel {
                     if !renaming {
                         ui.add(Label::new(RichText::new(&scene.name).strong()).truncate());
                     } else if let Some(name) =
-                        self.name_box(ui, Named::Scene(scene.id), &scene.name)
+                        self.renaming
+                            .name_box(ui, &Named::Scene(scene.id), &scene.name, any)
                     {
                         out.edits.push(Edit::RenameScene {
                             scene: scene.id,
@@ -295,8 +291,8 @@ impl StoryboardPanel {
                     }
                 });
             });
-        })
-        .select_on_click(Selection::Scene(scene.id), out);
+        });
+        select_on_click(&header, Selection::Scene(scene.id), out);
     }
 
     fn unplaced(
@@ -351,7 +347,7 @@ impl StoryboardPanel {
                         out.edits.push(Edit::DeleteShot(shot.id));
                     }
                     if action(ui, "Rename", &format!("Rename Shot {title}")).clicked() {
-                        self.start_renaming(Named::Shot(shot.id), &shot.name);
+                        self.renaming.start(Named::Shot(shot.id), &shot.name);
                     }
                     ui.with_layout(Layout::top_down(Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
@@ -360,7 +356,8 @@ impl StoryboardPanel {
                             let takes = RichText::new(takes(shot)).small().weak();
                             ui.add(Label::new(takes).truncate());
                         } else if let Some(name) =
-                            self.name_box(ui, Named::Shot(shot.id), &shot.name)
+                            self.renaming
+                                .name_box(ui, &Named::Shot(shot.id), &shot.name, any)
                         {
                             out.edits.push(Edit::RenameShot {
                                 shot: shot.id,
@@ -371,56 +368,13 @@ impl StoryboardPanel {
                 });
             });
             rows.push((shot.id, drawn.rect));
-            drawn.select_on_click(Selection::Shot(shot.id), out);
+            select_on_click(&drawn, Selection::Shot(shot.id), out);
         }
         rows
     }
 
-    fn start_renaming(&mut self, of: Named, name: &str) {
-        self.renaming = Some(Renaming {
-            of,
-            text: name.to_owned(),
-            fresh: true,
-        });
-    }
-
     fn is_renaming(&self, of: Named) -> bool {
-        self.renaming.as_ref().is_some_and(|r| r.of == of)
-    }
-
-    /// While `of` is being renamed, its text box in place of its name.
-    /// Returns the new name once the user commits one; Escape or an
-    /// unchanged name ends it without.
-    fn name_box(&mut self, ui: &mut Ui, of: Named, current: &str) -> Option<String> {
-        let renaming = self
-            .renaming
-            .as_mut()
-            .filter(|renaming| renaming.of == of)?;
-        let response = ui.add(
-            TextEdit::singleline(&mut renaming.text)
-                .id_salt(("rename", format!("{of:?}")))
-                .hint_text("New name")
-                .desired_width(ui.available_width().min(160.0)),
-        );
-        if renaming.fresh {
-            response.request_focus();
-            // So that typing replaces the old name.
-            let mut state = TextEdit::load_state(ui.ctx(), response.id).unwrap_or_default();
-            let all = egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(renaming.text.chars().count()),
-            );
-            state.cursor.set_char_range(Some(all));
-            state.store(ui.ctx(), response.id);
-            renaming.fresh = false;
-        }
-        let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
-        let committed = response.lost_focus() && !cancelled;
-        if !(committed || cancelled) {
-            return None;
-        }
-        let finished = self.renaming.take()?;
-        (committed && finished.text != current).then_some(finished.text)
+        self.renaming.is_of(&of)
     }
 
     /// Follows a drag over the panel, shows where it would land, and turns
@@ -513,23 +467,6 @@ fn aim(dragged: Dragged, at: Pos2, layout: &Geometry) -> Option<Landing> {
     }
 }
 
-/// The position among `others`, which are stacked top to bottom, whose
-/// centres `y` is below, and a line to draw there inside `area`.
-fn slot(others: &[&Rect], y: f32, area: Rect) -> (usize, Rect) {
-    let index = others.iter().filter(|rect| rect.center().y < y).count();
-    let line_y = match (index.checked_sub(1).map(|i| others[i]), others.get(index)) {
-        (Some(before), Some(after)) => (before.bottom() + after.top()) / 2.0,
-        (Some(before), None) => before.bottom() + 1.0,
-        (None, Some(after)) => after.top() - 1.0,
-        (None, None) => area.center().y,
-    };
-    let line = Rect::from_min_size(
-        Pos2::new(area.left(), line_y - 1.0),
-        vec2(area.width(), 2.0),
-    );
-    (index, line)
-}
-
 /// The room all Scenes take, for a line to span.
 fn layout_span(layout: &Geometry) -> Option<Rect> {
     layout
@@ -569,6 +506,13 @@ impl Landing {
     }
 }
 
+/// A plain click on `row` selects `what`.
+fn select_on_click(row: &Row, what: Selection, out: &mut Outcome) {
+    if row.response.clicked() {
+        out.select = Some(what);
+    }
+}
+
 /// How many Takes a Shot has and whether one is selected.
 fn takes(shot: &Shot) -> String {
     match (shot.takes.len(), shot.selected_take) {
@@ -583,72 +527,6 @@ fn takes(shot: &Shot) -> String {
             format!("{n} {noun}, {state}")
         }
     }
-}
-
-/// A small button that a screen reader, and a test, can tell from the same
-/// button on another row by `label`.
-fn action(ui: &mut Ui, text: &str, label: &str) -> Response {
-    let response = ui.small_button(text);
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
-    response
-}
-
-/// How much higher a row is for each small line of text after its first.
-const SECOND_LINE: f32 = 14.0;
-
-/// What one drawn row gives back.
-struct Row {
-    response: Response,
-    rect: Rect,
-}
-
-impl Row {
-    /// A plain click on the row selects `what`.
-    fn select_on_click(self, what: Selection, out: &mut Outcome) -> Row {
-        if self.response.clicked() {
-            out.select = Some(what);
-        }
-        self
-    }
-}
-
-/// A row of `lines` lines of text across the list: highlighted when selected, and
-/// draggable when it carries a payload. What it holds is drawn over it, so
-/// its own buttons take their clicks first.
-fn row(
-    ui: &mut Ui,
-    id: Id,
-    lines: u8,
-    selected: bool,
-    payload: Option<Dragged>,
-    contents: impl FnOnce(&mut Ui),
-) -> Row {
-    let height = ui.spacing().interact_size.y + 6.0 + f32::from(lines - 1) * SECOND_LINE;
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
-    let response = ui.interact(rect, id, Sense::click_and_drag());
-    if let Some(payload) = payload {
-        response.dnd_set_drag_payload(payload);
-    }
-    let visuals = ui.visuals();
-    let fill = if selected {
-        visuals.selection.bg_fill
-    } else if response.hovered() {
-        // Any stronger, and grey text on it is hard to read.
-        visuals.faint_bg_color
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, 3.0, fill);
-    let mut inner = ui.new_child(
-        UiBuilder::new()
-            .max_rect(rect.shrink2(vec2(6.0, 2.0)))
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    if selected {
-        legible::on_selection(&mut inner);
-    }
-    contents(&mut inner);
-    Row { response, rect }
 }
 
 #[cfg(test)]
@@ -691,32 +569,5 @@ mod tests {
                 StoryboardPanel::default().show(ui, project, selection);
             });
         }
-    }
-
-    fn rect(top: f32, bottom: f32) -> Rect {
-        Rect::from_min_max(Pos2::new(0.0, top), Pos2::new(100.0, bottom))
-    }
-
-    #[test]
-    fn a_drop_lands_among_the_others_by_where_the_pointer_is_below_their_centres() {
-        let (a, b, c) = (rect(0.0, 10.0), rect(12.0, 22.0), rect(24.0, 34.0));
-        let others = [&a, &b, &c];
-        let area = rect(0.0, 40.0);
-
-        assert_eq!(slot(&others, 2.0, area).0, 0);
-        assert_eq!(slot(&others, 15.0, area).0, 1);
-        assert_eq!(slot(&others, 25.0, area).0, 2);
-        assert_eq!(slot(&others, 39.0, area).0, 3);
-        assert_eq!(slot(&[], 5.0, area).0, 0);
-    }
-
-    #[test]
-    fn a_line_is_drawn_between_the_rows_it_lands_between() {
-        let (a, b) = (rect(0.0, 10.0), rect(12.0, 22.0));
-
-        let (index, line) = slot(&[&a, &b], 16.0, rect(0.0, 30.0));
-
-        assert_eq!(index, 1);
-        assert_eq!(line.center().y, 11.0);
     }
 }

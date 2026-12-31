@@ -1,6 +1,7 @@
 //! Presentation: the desktop workspace.
 
 mod assets;
+mod characters;
 mod client;
 mod compiled;
 mod confirmation;
@@ -12,6 +13,7 @@ mod inspector;
 mod jobs;
 mod layout;
 mod legible;
+mod naming;
 mod new_project;
 mod node_graph;
 mod outside;
@@ -21,6 +23,7 @@ mod project_settings;
 mod projection;
 mod reach;
 mod recent;
+mod rows;
 mod ruler;
 mod runs;
 mod selection;
