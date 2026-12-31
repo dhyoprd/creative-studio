@@ -2,12 +2,16 @@
 //! where playback is, and how loud the user listens. It draws what it is given
 //! and hands back what the user asked for.
 
-use egui::{Align, Layout, Response, RichText, Role, Slider, Ui, WidgetInfo};
+use egui::{Align, Layout, Response, RichText, Role, Slider, Ui, WidgetInfo, vec2};
 use studio_core::{EditRate, ListeningVolume, Rational};
 
 use crate::legible;
 use crate::listening::Listening;
 use crate::timecode;
+
+/// The room the volume and Mute take beside the other controls. With less they
+/// get a line of their own.
+const LISTENING: f32 = 160.0;
 
 /// What the transport shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,13 +45,26 @@ pub(crate) fn show(ui: &mut Ui, shown: &Shown) -> Option<Ask> {
                 let colour = legible::warning(ui.visuals());
                 ui.label(RichText::new(silence).color(colour));
             }
-            ui.horizontal(|ui| {
+            let mut changed = None;
+            let is_beside = ui.horizontal(|ui| {
                 ask = controls(ui, shown);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let changed = listening(ui, shown.listening);
-                    ask = ask.or(changed.map(Ask::Listen));
-                });
+                let is_beside = ui.available_width() >= LISTENING;
+                if is_beside {
+                    let from_the_right = Layout::right_to_left(Align::Center);
+                    ui.with_layout(from_the_right, |ui| {
+                        changed = listening(ui, shown.listening)
+                    });
+                }
+                is_beside
             });
+            if !is_beside.inner {
+                let from_the_right = Layout::right_to_left(Align::Center);
+                let line = vec2(ui.available_width(), ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(line, from_the_right, |ui| {
+                    changed = listening(ui, shown.listening);
+                });
+            }
+            ask = ask.or(changed.map(Ask::Listen));
         });
     ask
 }

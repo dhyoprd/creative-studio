@@ -266,7 +266,8 @@ fn a_job_leads_to_its_node_or_its_shot_or_says_that_the_shot_is_gone() {
 
     ui.click(&go);
     let selected = ui.harness.state().selection();
-    assert_eq!(selected, Selection::Node { shot, node });
+    let owner = shot.into();
+    assert_eq!(selected, Selection::Node { owner, node });
 
     let remove = Command::RemoveNode {
         project,

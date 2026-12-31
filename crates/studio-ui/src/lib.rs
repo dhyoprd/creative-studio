@@ -5,6 +5,7 @@ mod characters;
 mod client;
 mod compiled;
 mod confirmation;
+mod cues;
 mod decibels;
 mod dialogs;
 mod drafts;

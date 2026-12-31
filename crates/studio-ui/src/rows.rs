@@ -2,9 +2,11 @@
 //! small buttons on them.
 
 use std::any::Any;
+use std::sync::Arc;
 
 use egui::{
-    Align, Color32, Id, Layout, Pos2, Rect, Response, Role, Sense, Ui, UiBuilder, WidgetInfo, vec2,
+    Align, Color32, Context, DragAndDrop, Id, Layout, Pos2, Rect, Response, Role, Sense, Ui,
+    UiBuilder, WidgetInfo, vec2,
 };
 
 use crate::legible;
@@ -53,6 +55,11 @@ pub(crate) fn row<Payload: Any + Send + Sync>(
         Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, 3.0, fill);
+    if response.has_focus() {
+        let stroke = visuals.widgets.active.fg_stroke;
+        let inside = egui::StrokeKind::Inside;
+        ui.painter().rect_stroke(rect, 3.0, stroke, inside);
+    }
     let mut inner = ui.new_child(
         UiBuilder::new()
             .max_rect(rect.shrink2(vec2(6.0, 2.0)))
@@ -63,6 +70,45 @@ pub(crate) fn row<Payload: Any + Send + Sync>(
     }
     contents(&mut inner);
     Row { response, rect }
+}
+
+/// Follows what is dragged over a list from one frame to the next.
+#[derive(Debug, Default)]
+pub(crate) struct Dragging {
+    /// Where the pointer last was, for a release that carries no position.
+    pointer: Option<Pos2>,
+}
+
+/// What is being dragged this frame.
+pub(crate) struct Drag<Payload> {
+    pub(crate) payload: Arc<Payload>,
+    pub(crate) at: Pos2,
+    /// It was let go just now.
+    pub(crate) released: bool,
+}
+
+impl Dragging {
+    /// The `Payload` that is being dragged, if one is.
+    pub(crate) fn follow<Payload: Any + Send + Sync>(
+        &mut self,
+        ctx: &Context,
+    ) -> Option<Drag<Payload>> {
+        let Some(payload) = DragAndDrop::payload::<Payload>(ctx) else {
+            self.pointer = None;
+            return None;
+        };
+        let (at, released) = ctx.input(|input| {
+            let pointer = &input.pointer;
+            (pointer.latest_pos(), pointer.any_released())
+        });
+        let at = at.or(self.pointer);
+        self.pointer = at.filter(|_| !released);
+        Some(Drag {
+            payload,
+            at: at?,
+            released,
+        })
+    }
 }
 
 /// The position among `others`, which are stacked top to bottom, whose

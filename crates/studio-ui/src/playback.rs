@@ -828,7 +828,7 @@ impl PlaybackUi {
 }
 
 /// The Timeline when a Clip is selected or the Timeline has focus and has
-/// Clips, otherwise the selected Shot's selected Take, in `data`.
+/// Clips, otherwise the selected Take of the selected Shot or Cue, in `data`.
 fn desired(
     project: ProjectId,
     data: &Project,
@@ -847,14 +847,11 @@ fn desired(
             source: PlaybackSource::Timeline,
         });
     }
-    let shot = selection.shot()?;
-    let take = data.storyboard.shot(shot)?.selected_take?;
+    let owner = selection.owner()?;
+    let take = data.owned(owner).ok()?.selected_take?;
     Some(Target {
         project,
-        source: PlaybackSource::Shot {
-            shot,
-            take: Some(take),
-        },
+        source: PlaybackSource::take_of(owner, Some(take)),
     })
 }
 

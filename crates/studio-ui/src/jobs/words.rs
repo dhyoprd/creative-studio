@@ -13,6 +13,7 @@ use crate::compiled::{dollars, estimated};
 use crate::legible;
 use crate::outside::excerpt;
 use crate::words::media_name;
+use crate::words::short_name;
 
 const MINUTE: u64 = 60_000;
 const HOUR: u64 = 60 * MINUTE;
@@ -108,18 +109,21 @@ pub(super) fn name(line: &Line) -> String {
     }
 }
 
-/// The Shot a Job is for, or what its analysis looks at.
-pub(super) fn shot(job: &JobRecord, project: &Project) -> String {
-    let Some(shot) = job.owner.and_then(Owner::shot) else {
+/// The Shot or Cue a Job is for, or what its analysis looks at.
+pub(super) fn owner(job: &JobRecord, project: &Project) -> String {
+    let Some(owner) = job.owner else {
         return match &job.analysis {
             Some(analysis) => subject(&analysis.subject, project),
-            None => "Not for a Shot".to_owned(),
+            None => "Not for a Shot or a Cue".to_owned(),
         };
     };
-    match project.storyboard.shot(shot) {
-        Some(shot) => format!("“{}”", shot.name),
-        None => "A Shot that was deleted".to_owned(),
-    }
+    short_name(project, owner).unwrap_or_else(|| {
+        let deleted = match owner {
+            Owner::Shot(_) => "A Shot that was deleted",
+            Owner::Cue(_) => "A Cue that was deleted",
+        };
+        deleted.to_owned()
+    })
 }
 
 /// What to know about where a Job stands, if anything.

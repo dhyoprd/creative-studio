@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use egui::{RichText, Role, Ui, WidgetInfo};
 use studio_core::{
     CompileWarning, DagNode, EndpointChoice, EndpointDescriptor, ModelChoice, ModelId, Node,
-    NodeId, NodePin, ParamValue, Project, RejectionReason, Resolution, ResolutionChoice, ShotId,
+    NodeId, NodePin, Owner, ParamValue, Project, RejectionReason, Resolution, ResolutionChoice,
 };
 
 use super::{Edit, Outcome};
@@ -20,7 +20,7 @@ use crate::words::sentence;
 /// What a Node may be pinned to now, as the engine last said.
 #[derive(Debug, Clone)]
 pub(crate) struct Choices {
-    pub(crate) shot: ShotId,
+    pub(crate) owner: Owner,
     pub(crate) node: NodeId,
     /// Every Endpoint that offers its Capability, by id.
     pub(crate) endpoints: Vec<EndpointChoice>,
@@ -477,7 +477,7 @@ mod tests {
     use crate::compiled::tests::{graph_of, one_node};
     use crate::jobs::tests::project;
     use crate::legible::tests::assert_legible_everywhere;
-    use studio_core::{Capability, CompileError, EndpointId, Estimate, Reach, Usd};
+    use studio_core::{Capability, CompileError, EndpointId, Estimate, Reach, ShotId, Usd};
 
     fn choice(id: &str, against: Vec<RejectionReason>) -> EndpointChoice {
         let t2v = &[Capability::TextToVideo];
@@ -501,7 +501,7 @@ mod tests {
         let reach = Reach::LocalOnly;
         let far = || RejectionReason::OutOfReach { reach };
         let choices = Choices {
-            shot: ShotId(1),
+            owner: ShotId(1).into(),
             node: NodeId(1),
             endpoints: vec![
                 choice("a", vec![over(60)]),
@@ -548,7 +548,7 @@ mod tests {
             }],
         );
         let choices = Choices {
-            shot: ShotId(1),
+            owner: ShotId(1).into(),
             node: node.id,
             endpoints: vec![choice("a", vec![over(60)]), choice("b", Vec::new())],
             models: vec![ModelChoice {

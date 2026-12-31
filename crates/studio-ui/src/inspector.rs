@@ -1,6 +1,6 @@
 //! The Inspector: the selected Node's params, whether it is an Output Node,
 //! for a generation Node its Routing and a re-roll; and
-//! the selected Shot's Takes, of which it selects one. It
+//! the Takes of the selected Shot or Cue, of which it selects one. It
 //! draws what the project holds and hands back what the user asked for as
 //! [`Edit`]s; it sends nothing itself and holds no project data.
 //!
@@ -14,9 +14,9 @@ use studio_core::api::Command;
 use studio_core::{
     Asset, AssetId, CAMERA_FIT_PARAM, CameraFit, Capability, CharacterId, ControlKind,
     DURATION_PARAM, DriftSource, EditRate, EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM,
-    Format, Millionths, ModelId, Node, NodeGraph, NodeId, NodeTypeDescriptor, ParamKind,
-    ParamRange, ParamValue, Place, Project, ProjectId, RESOLUTION_PARAM, Rational, Resolution,
-    ResolutionChoice, Share, Shot, ShotId, Strength, TakeId,
+    Format, Millionths, ModelId, Node, NodeGraph, NodeId, NodeTypeDescriptor, Owned, Owner,
+    ParamKind, ParamRange, ParamValue, Place, Project, ProjectId, RESOLUTION_PARAM, Rational,
+    Resolution, ResolutionChoice, Share, Strength, TakeId,
 };
 
 use crate::compiled::Compiled;
@@ -36,8 +36,8 @@ mod routing;
 
 pub(crate) use routing::Choices;
 
-/// A change the user made to the selected Node, or to the Shot's selected
-/// Take.
+/// A change the user made to the selected Node, or to which Take of its Shot
+/// or Cue is selected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Edit {
     /// Sets a param, or without a value returns it to its default.
@@ -62,30 +62,30 @@ pub(crate) enum Edit {
         allow_other_models: bool,
     },
     Reroll(NodeId),
-    /// Makes this Take the one the Shot's Clips follow.
+    /// Makes this Take the one the Clips follow.
     SelectTake(TakeId),
 }
 
 impl Edit {
-    /// The API command that makes this change to `shot` of `project`.
-    pub(crate) fn command(self, project: ProjectId, shot: ShotId) -> Command {
+    /// The API command that makes this change to `owner` of `project`.
+    pub(crate) fn command(self, project: ProjectId, owner: Owner) -> Command {
         match self {
             Edit::SetParam { node, name, value } => Command::SetParam {
                 project,
-                owner: shot.into(),
+                owner,
                 node,
                 name,
                 value,
             },
             Edit::SetOutput { node, output } => Command::SetOutputNode {
                 project,
-                owner: shot.into(),
+                owner,
                 node,
                 output,
             },
             Edit::Pin { node, endpoint } => Command::PinEndpoint {
                 project,
-                owner: shot.into(),
+                owner,
                 node,
                 endpoint,
             },
@@ -95,19 +95,19 @@ impl Edit {
                 allow_other_models,
             } => Command::SetNodeRouting {
                 project,
-                owner: shot.into(),
+                owner,
                 node,
                 model: Some(model),
                 allow_other_models,
             },
             Edit::Reroll(node) => Command::Reroll {
                 project,
-                owner: shot.into(),
+                owner,
                 node,
             },
             Edit::SelectTake(take) => Command::SelectTake {
                 project,
-                owner: shot.into(),
+                owner,
                 take,
             },
         }
@@ -134,22 +134,33 @@ pub(crate) struct Outcome {
     pub(crate) refused: Option<String>,
 }
 
-/// The Shot's Takes, newest first, with the selected one marked and a button
-/// to select each of the others, and how well each kept its Characters.
-fn takes(ui: &mut Ui, project: &Project, shot: &Shot, scores: &mut Scores, out: &mut Outcome) {
+/// The Takes of `owner`, which has `owned`, newest first, with the selected
+/// one marked and a button to select each of the others, and how well each of
+/// a Shot's kept its Characters.
+fn takes(
+    ui: &mut Ui,
+    project: &Project,
+    (owner, owned): (Owner, Owned<'_>),
+    scores: &mut Scores,
+    out: &mut Outcome,
+) {
     ui.label(RichText::new("Takes").strong());
-    if shot.takes.is_empty() {
-        ui.weak("No Takes yet: Run the Shot to make one");
+    if owned.takes.is_empty() {
+        ui.weak(match owner {
+            Owner::Shot(_) => "No Takes yet: Run the Shot to make one",
+            Owner::Cue(_) => "No Takes yet: Run the Cue to make one",
+        });
     }
-    for take in shot.takes.iter().rev() {
-        let source = DriftSource::Take {
-            shot: shot.id,
+    for take in owned.takes.iter().rev() {
+        // Nobody is seen in a Cue's.
+        let source = owner.shot().map(|shot| DriftSource::Take {
+            shot,
             take: take.id,
-        };
+        });
         let name = format!("Take {}", take.id);
         ui.horizontal(|ui| {
             ui.label(&name);
-            if shot.selected_take == Some(take.id) {
+            if owned.selected_take == Some(take.id) {
                 ui.label(RichText::new("Selected").strong());
             } else {
                 let select = ui.small_button("Select");
@@ -162,10 +173,14 @@ fn takes(ui: &mut Ui, project: &Project, shot: &Shot, scores: &mut Scores, out: 
             if action(ui, "Play", &format!("Play {name}")).clicked() {
                 out.play = Some(take.id);
             }
-            scores.menu(ui, project, source, &name);
+            if let Some(source) = source {
+                scores.menu(ui, project, source, &name);
+            }
         });
-        let shown = scores.show(ui, project, source, &name);
-        out.scores = std::mem::take(&mut out.scores).or(shown);
+        if let Some(source) = source {
+            let shown = scores.show(ui, project, source, &name);
+            out.scores = std::mem::take(&mut out.scores).or(shown);
+        }
     }
 }
 
@@ -176,11 +191,11 @@ pub(crate) type Endpoints = BTreeMap<Capability, Vec<EndpointDescriptor>>;
 #[derive(Clone, Copy)]
 pub(crate) struct Shown<'a> {
     pub(crate) types: &'a [NodeTypeDescriptor],
-    /// What compile last said of the selected Shot's graph.
+    /// What compile last said of the selected graph.
     pub(crate) compiled: Option<&'a Compiled>,
-    /// What a Node of that Shot may be pinned to, as last asked.
+    /// What a Node of it may be pinned to, as last asked.
     pub(crate) choices: Option<&'a Choices>,
-    /// Where the Set Viewport is in that Shot's own time.
+    /// Where the Set Viewport is in the selected Shot's own time.
     pub(crate) playhead: Rational,
 }
 
@@ -202,20 +217,17 @@ impl InspectorPanel {
     ) -> Outcome {
         let mut out = Outcome::default();
         let clip = selection.clip_in(project);
-        let shot = selection
-            .shot()
-            .and_then(|shot| project.storyboard.shot(shot));
-        let selected = shot
-            .zip(selection.node())
-            .and_then(|(shot, node)| shot.graph.node(node));
-        match shot {
-            Some(shot) => {
+        let selected = selection.owner();
+        let selected = selected.and_then(|owner| Some((owner, project.owned(owner).ok()?)));
+        match selected {
+            Some((owner, owned)) => {
+                let node = selection.node().and_then(|node| owned.graph.node(node));
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    if let Some(node) = selected {
-                        self.node(ui, project, shot, node, shown, &mut out);
+                    if let Some(node) = node {
+                        self.node(ui, project, owned, node, shown, &mut out);
                         ui.separator();
                     }
-                    takes(ui, project, shot, scores, &mut out);
+                    takes(ui, project, (owner, owned), scores, &mut out);
                 });
             }
             None => match clip {
@@ -240,7 +252,7 @@ impl InspectorPanel {
         &mut self,
         ui: &mut Ui,
         project: &Project,
-        shot: &Shot,
+        owned: Owned<'_>,
         node: &Node,
         shown: Shown<'_>,
         out: &mut Outcome,
@@ -266,10 +278,10 @@ impl InspectorPanel {
                 continue;
             }
             let control = ControlKind::of_strength_param(name);
-            if control.is_some_and(|kind| !is_fed(&shot.graph, node.id, kind.input())) {
+            if control.is_some_and(|kind| !is_fed(owned.graph, node.id, kind.input())) {
                 continue;
             }
-            if name == CAMERA_FIT_PARAM && !is_fed(&shot.graph, node.id, CAMERA) {
+            if name == CAMERA_FIT_PARAM && !is_fed(owned.graph, node.id, CAMERA) {
                 continue;
             }
             let range = declared.ranges.get(name);
@@ -300,9 +312,14 @@ impl InspectorPanel {
                 aside(ui, "0 s: the Model decides how long it is");
             }
         }
-        self.inputs(ui, project, &shot.graph, (node, declared), shown, out);
-        if declared.reads_set {
-            let (path, rate) = (&shot.set.camera, project.edit_rate);
+        self.inputs(ui, project, owned.graph, (node, declared), shown, out);
+        if declared.reads_set && owned.set.is_none() {
+            aside(ui, "A Cue has no Set, and so no virtual camera");
+        }
+        if declared.reads_set
+            && let Some(set) = owned.set
+        {
+            let (path, rate) = (&set.camera, project.edit_rate);
             match camera::numbers(ui, &mut self.drafts, path, shown.playhead, rate) {
                 Some(Ok(edit)) => out.camera = Some(edit),
                 Some(Err(why)) => out.refused = Some(why),

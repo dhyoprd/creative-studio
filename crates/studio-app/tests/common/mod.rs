@@ -7,6 +7,7 @@ pub mod elevenlabs;
 pub mod faces;
 pub mod fal;
 pub mod film;
+pub mod graph_ui;
 pub mod headless;
 pub mod heard_timeline;
 pub mod jobs;
@@ -370,13 +371,13 @@ impl TestRoot {
     pub fn connect(
         &self,
         project: ProjectId,
-        shot: ShotId,
+        owner: impl Into<Owner>,
         (from, output): (NodeId, &str),
         (to, input): (NodeId, &str),
     ) {
         self.apply(Command::Connect {
             project,
-            owner: shot.into(),
+            owner: owner.into(),
             from: PortRef::new(from, output),
             to: PortRef::new(to, input),
         })

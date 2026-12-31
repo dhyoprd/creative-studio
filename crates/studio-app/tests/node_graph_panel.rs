@@ -12,8 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use common::TestRoot;
+use common::graph_ui::{LABEL_HEIGHT, PIN, header, input_pin, label_rect, output_pin};
 use common::ui::UiHarness;
-use egui::{Key, Pos2, Role, pos2};
+use egui::{Key, Role};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::{Command, Reply};
 use studio_core::{
@@ -65,12 +66,6 @@ fn an_optional_input_says_in_words_that_it_is_until_it_is_connected() {
     assert_eq!(graph(&ui).1.len(), 1, "it is wired as any input");
     assert!(ui.painted_at("optional").is_empty());
 }
-
-/// Where a pin is from the text of its port, in canvas units: the canvas is
-/// zoomed, so the labels' height says how many screen points one is.
-const PIN: f32 = 9.4;
-/// The height of a port's label, in canvas units.
-const LABEL_HEIGHT: f32 = 12.0;
 
 /// Opens a project in the workspace after `setup` has built it through the
 /// engine, as a project the user made earlier.
@@ -141,38 +136,6 @@ fn revision(ui: &UiHarness) -> Revision {
     ui.engine_project().1.revision
 }
 
-/// Where the Node titled `title` is drawn, on its header.
-fn header(ui: &UiHarness, title: &str) -> Pos2 {
-    let found = ui.painted_at(title);
-    assert_eq!(found.len(), 1, "{title:?} is drawn {} times", found.len());
-    found[0].center()
-}
-
-/// Where a port is, by the text of its label: the Node's `n`th label of
-/// that text, counting from the left.
-fn label_rect(ui: &UiHarness, text: &str, n: usize) -> egui::Rect {
-    let mut found = ui.painted_at(text);
-    found.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
-    *found
-        .get(n)
-        .unwrap_or_else(|| panic!("no label {text:?} number {n}: {found:?}"))
-}
-
-/// The pin of the input labelled `text`.
-fn input_pin(ui: &UiHarness, text: &str, n: usize) -> Pos2 {
-    let rect = label_rect(ui, text, n);
-    let zoom = rect.height() / LABEL_HEIGHT;
-    pos2(rect.left() - PIN * zoom, rect.center().y)
-}
-
-/// The pin of the output labelled `text`. An output's label is aligned right,
-/// so it is painted leftwards from what [`label_rect`] has as its left.
-fn output_pin(ui: &UiHarness, text: &str, n: usize) -> Pos2 {
-    let rect = label_rect(ui, text, n);
-    let zoom = rect.height() / LABEL_HEIGHT;
-    pos2(rect.left() + PIN * zoom, rect.center().y)
-}
-
 #[test]
 fn it_asks_for_a_shot_before_drawing_a_graph_and_then_draws_it_with_its_ports() {
     let mut ui = UiHarness::open();
@@ -180,11 +143,11 @@ fn it_asks_for_a_shot_before_drawing_a_graph_and_then_draws_it_with_its_ports() 
         wired(root, project);
     });
     ui.click("Shot");
-    assert!(ui.has("No Shot selected"));
+    assert!(ui.has("No Shot or Cue selected"));
 
     ui.click("Lighthouse");
 
-    assert!(!ui.has("No Shot selected"));
+    assert!(!ui.has("No Shot or Cue selected"));
     for text in ["Prompt #1", "Text to video #2", "text", "prompt"] {
         assert_eq!(ui.painted_at(text).len(), 1, "{text:?} is drawn once");
     }

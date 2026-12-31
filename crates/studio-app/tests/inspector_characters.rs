@@ -190,7 +190,7 @@ fn a_character_leads_to_the_shots_that_use_it_and_says_so_before_it_goes() {
     film.ui.click("Go to Shot “Lighthouse”, which uses “Ana”");
 
     let used = Selection::Node {
-        shot: film.shots[0],
+        owner: film.shots[0].into(),
         node: film.still,
     };
     assert_eq!(film.ui.harness.state().selection(), used);

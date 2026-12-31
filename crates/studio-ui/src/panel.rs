@@ -15,10 +15,11 @@ pub enum Panel {
     Jobs,
     SetViewport,
     Characters,
+    Cues,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 9] = [
+    pub const ALL: [Panel; 10] = [
         Panel::Storyboard,
         Panel::NodeGraph,
         Panel::PreviewViewport,
@@ -28,6 +29,7 @@ impl Panel {
         Panel::Jobs,
         Panel::SetViewport,
         Panel::Characters,
+        Panel::Cues,
     ];
 
     /// What its header reads.
@@ -42,6 +44,7 @@ impl Panel {
             Panel::Jobs => "Jobs",
             Panel::SetViewport => "Set Viewport",
             Panel::Characters => "Characters",
+            Panel::Cues => "Cues",
         }
     }
 
@@ -53,6 +56,7 @@ impl Panel {
             Panel::SetViewport => Some(Panel::NodeGraph),
             // Not in one tab bar with the Assets, which are dragged to it.
             Panel::Characters => Some(Panel::Inspector),
+            Panel::Cues => Some(Panel::Storyboard),
             Panel::Storyboard
             | Panel::NodeGraph
             | Panel::PreviewViewport
@@ -66,7 +70,7 @@ impl Panel {
     pub(crate) fn empty_heading(self) -> &'static str {
         match self {
             Panel::Storyboard => "No project open",
-            Panel::NodeGraph => "No Shot selected",
+            Panel::NodeGraph => "No Shot or Cue selected",
             Panel::PreviewViewport => "Nothing to play",
             Panel::Timeline => "No Clips yet",
             Panel::Assets => "No Assets yet",
@@ -74,6 +78,7 @@ impl Panel {
             Panel::Jobs => "No Jobs yet",
             Panel::SetViewport => "No Shot selected",
             Panel::Characters => "No Characters yet",
+            Panel::Cues => "No Cues yet",
         }
     }
 }

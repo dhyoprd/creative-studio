@@ -24,6 +24,7 @@ use crate::characters::{self, CharactersPanel};
 use crate::client::{Client, Incoming, Ticket};
 use crate::compiled::Compiled;
 use crate::confirmation::{self, Answer, Confirmation, StandIns};
+use crate::cues::{self, CuesPanel};
 use crate::dialogs::Dialogs;
 use crate::drift::{self, Scores};
 use crate::fonts;
@@ -48,6 +49,7 @@ use crate::timeline::{self, TimelinePanel};
 use crate::transport;
 use crate::viewport::{Previews, Viewport};
 use crate::waveform::WaveformView;
+use crate::words::full_name;
 
 /// How long closing the window waits for the engine to say it is done.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
@@ -76,15 +78,16 @@ const REDO_ALSO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Ke
 struct Open {
     projection: Projection,
     storyboard: StoryboardPanel,
+    cues: CuesPanel,
     node_graph: NodeGraphPanel,
     inspector: InspectorPanel,
     characters: CharactersPanel,
     timeline: TimelinePanel,
-    /// What compile last said of the selected Shot's graph.
+    /// What compile last said of the selected graph.
     compiled: Option<Compiled>,
-    /// The Shot and revision compile was last asked about, so that it is
+    /// The graph's owner and the revision compile was last asked about, so that it is
     /// asked once for each state of the graph.
-    compile_asked: Option<(ShotId, Revision)>,
+    compile_asked: Option<(Owner, Revision)>,
     /// Compile has yet to answer, and is asked nothing more until it has.
     compiling: bool,
     /// How many times compile answered: what a Node may be pinned to is asked
@@ -93,7 +96,7 @@ struct Open {
     /// What the selected Node may be pinned to.
     choices: Option<Choices>,
     /// The Node that was last asked for, and after which compile.
-    choices_asked: Option<(ShotId, NodeId, u64)>,
+    choices_asked: Option<(Owner, NodeId, u64)>,
     /// What the Runs of this project have previewed.
     previews: Previews,
     /// How the latest Run of the project went.
@@ -107,7 +110,7 @@ struct Open {
     set_viewport: SetViewport,
     /// Every Job of the project, and what they cost.
     jobs: JobsPanel,
-    /// Playback of the selected Shot's Take in the Preview Viewport.
+    /// Playback of the selected Take in the Preview Viewport.
     playback: PlaybackUi,
     /// The waveform of what plays there, if it has no picture.
     waveform: WaveformView,
@@ -121,7 +124,7 @@ struct Open {
 
 impl Open {
     /// Takes in the answers to what this window asks to show the project's
-    /// Routing. Shot ids repeat from one project to the next, so an answer
+    /// Routing. Ids repeat from one project to the next, so an answer
     /// about another project is not taken.
     fn answered(&mut self, request: &Request, result: &Result<Reply, Error>) {
         let id = self.projection.project_id();
@@ -132,12 +135,12 @@ impl Open {
             }
             &Command::ListNodeEndpoints {
                 project,
-                owner: Owner::Shot(shot),
+                owner,
                 node,
             } if project == id => {
                 if let Ok(Reply::NodeEndpoints { endpoints, models }) = result {
                     self.choices = Some(Choices {
-                        shot,
+                        owner,
                         node,
                         endpoints: endpoints.clone(),
                         models: models.clone(),
@@ -148,16 +151,16 @@ impl Open {
         }
     }
 
-    /// The Endpoints that could take over in a Run of `targets` of `shot`, or
+    /// The Endpoints that could take over in a Run of `targets` of `owner`, or
     /// of all of it, if the last one failed for want of the user's agreement.
-    fn stand_ins(&self, shot: ShotId, targets: Option<&[NodeId]>) -> Option<StandIns> {
+    fn stand_ins(&self, owner: Owner, targets: Option<&[NodeId]>) -> Option<StandIns> {
         let project = self.projection.project()?;
-        let graph = &project.storyboard.shot(shot)?.graph;
-        let compiled = self.compiled.as_ref().and_then(|c| c.of(shot));
+        let graph = project.owned(owner).ok()?.graph;
+        let compiled = self.compiled.as_ref().and_then(|c| c.of(owner));
         // Compile knows it for the whole graph alone.
         let cost = compiled.filter(|_| targets.is_none());
         let cost = cost.and_then(Compiled::new_cost);
-        StandIns::after(self.runs.of(shot)?, graph, targets, cost)
+        StandIns::after(self.runs.of(owner)?, graph, targets, cost)
     }
 }
 
@@ -180,18 +183,19 @@ enum Intent {
     /// Import these media files.
     Import(Vec<PathBuf>),
     Edit(Edit),
+    /// A change of the Cues.
+    Cues(cues::Edit),
     /// A change of a Character.
     Character(characters::Edit),
     /// A change of a Shot's virtual camera.
     Camera(ShotId, set_viewport::Edit),
-    /// Changes to the Node Graph of a Shot, made by one gesture.
-    Graph(ShotId, Vec<node_graph::Edit>),
-    /// Changes made in the Inspector to a Node of a Shot, or to which Take of
-    /// the Shot is selected.
-    Inspect(ShotId, Vec<inspector::Edit>),
-    /// A Run of a Shot, or of some of its Nodes, or the cancel of the one
-    /// under way.
-    Run(ShotId, RunAction),
+    /// Changes to a Node Graph, made by one gesture.
+    Graph(Owner, Vec<node_graph::Edit>),
+    /// Changes made in the Inspector to a Node, or to which Take is selected.
+    Inspect(Owner, Vec<inspector::Edit>),
+    /// A Run of a Shot or a Cue, or of some of its Nodes, or the cancel of the
+    /// one under way.
+    Run(Owner, RunAction),
     /// The project's Routing Policy after each edit of it.
     RoutingPolicy(Vec<RoutingPolicy>),
     /// The cancel of a Job, or that the user has seen an `unknown` one.
@@ -297,14 +301,14 @@ impl Workspace {
     }
 
     /// The stream whose latest Frame the Preview Viewport shows: the latest
-    /// Preview of the selected Shot's Run, if there is one.
+    /// Preview of the Run of the selected Shot or Cue, if there is one.
     pub fn previewed_stream(&self) -> Option<FrameStreamId> {
         let open = self.open.as_ref()?;
-        let stream = open.previews.of(self.selection.shot()?)?;
+        let stream = open.previews.of(self.selection.owner()?)?;
         self.viewport.is_showing(stream).then_some(stream)
     }
 
-    /// The stream playing the selected Shot's selected Take, if playback is
+    /// The stream playing the selected Take of the selected Shot or Cue, if playback is
     /// running.
     pub fn playback_stream(&self) -> Option<FrameStreamId> {
         self.open.as_ref()?.playback.stream()
@@ -411,8 +415,8 @@ impl Workspace {
 
     /// Starts, replaces or stops the Preview Viewport's playback so that it
     /// plays the Timeline when a Clip is selected or the Timeline has focus
-    /// and has Clips, otherwise the selected Shot's selected Take, or
-    /// nothing.
+    /// and has Clips, otherwise the selected Take of the selected Shot or Cue,
+    /// or nothing.
     fn sync_playback(&mut self) {
         let selection = self.selection;
         let timeline_focused = self.timeline_focused;
@@ -440,23 +444,23 @@ impl Workspace {
         }
     }
 
-    /// Asks what compile makes of the selected Shot's graph, once for each
+    /// Asks what compile makes of the selected graph, once for each
     /// state the graph is in, so that what is drawn on it is never older
     /// than the project the window shows. It waits for the answer before it
     /// asks again.
     fn compile_selected(&mut self) {
         let Some(open) = &mut self.open else { return };
-        let (Some(project), Some(revision), Some(shot)) = (
+        let (Some(project), Some(revision), Some(owner)) = (
             open.projection.project(),
             open.projection.revision(),
-            self.selection.shot(),
+            self.selection.owner(),
         ) else {
             return;
         };
-        let asked = Some((shot, revision));
+        let asked = Some((owner, revision));
         if open.compiling
             || !open.projection.is_current()
-            || project.storyboard.shot(shot).is_none()
+            || project.owned(owner).is_err()
             || open.compile_asked == asked
         {
             return;
@@ -465,27 +469,27 @@ impl Workspace {
         open.compiling = true;
         self.client.send(Request::new(Command::Compile {
             project: open.projection.project_id(),
-            owner: shot.into(),
+            owner,
         }));
     }
 
     /// Asks what the selected Node may be pinned to, once after each compile
-    /// of its Shot. A Node that asks for no Capability is not asked about.
+    /// of its graph. A Node that asks for no Capability is not asked about.
     fn ask_choices(&mut self) {
         let Some(open) = &mut self.open else { return };
-        let (Some(project), Some(shot), Some(node)) = (
+        let (Some(project), Some(owner), Some(node)) = (
             open.projection.project(),
-            self.selection.shot(),
+            self.selection.owner(),
             self.selection.node(),
         ) else {
             return;
         };
-        let compiled = open.compiled.as_ref().and_then(|c| c.of(shot));
-        let asked = Some((shot, node, open.compiles));
+        let compiled = open.compiled.as_ref().and_then(|c| c.of(owner));
+        let asked = Some((owner, node, open.compiles));
         if open.compiling || compiled.is_none() || open.choices_asked == asked {
             return;
         }
-        let graph = project.storyboard.shot(shot).map(|shot| &shot.graph);
+        let graph = project.owned(owner).ok().map(|owned| owned.graph);
         let routed = graph
             .and_then(|graph| graph.node(node))
             .and_then(|node| self.node_types.iter().find(|t| t.id == node.node_type))
@@ -496,7 +500,7 @@ impl Workspace {
         open.choices_asked = asked;
         self.client.send(Request::new(Command::ListNodeEndpoints {
             project: open.projection.project_id(),
-            owner: shot.into(),
+            owner,
             node,
         }));
     }
@@ -679,6 +683,7 @@ impl Workspace {
                 self.open = Some(Open {
                     projection: Projection::opened(project, revision),
                     storyboard: StoryboardPanel::default(),
+                    cues: CuesPanel::default(),
                     node_graph: NodeGraphPanel::default(),
                     inspector: InspectorPanel::default(),
                     characters: CharactersPanel::default(),
@@ -833,7 +838,7 @@ impl Workspace {
             }
         } else if let Command::Run {
             project,
-            owner: Owner::Shot(shot),
+            owner,
             targets,
             ..
         } = &request.command
@@ -850,7 +855,7 @@ impl Workspace {
                             confirmation.refused_again(new_cost, needs);
                             confirmation
                         }
-                        None => Confirmation::new(*shot, targets.clone(), new_cost, needs),
+                        None => Confirmation::new(*owner, targets.clone(), new_cost, needs),
                     };
                     self.confirm(asked);
                     return;
@@ -867,7 +872,7 @@ impl Workspace {
         } else if let Command::ListNodeEndpoints { .. } = request.command
             && matches!(
                 error,
-                Error::ShotNotFound { .. } | Error::NodeNotFound { .. }
+                Error::ShotNotFound { .. } | Error::CueNotFound { .. } | Error::NodeNotFound { .. }
             )
         {
             // The Node was deleted before the question arrived, which the
@@ -966,10 +971,7 @@ impl Workspace {
     fn in_use(&self, what: &str, owner: Owner, clip: ClipId) -> String {
         let open = self.open.as_ref();
         let project = open.and_then(|open| open.projection.project());
-        let name = project.and_then(|project| match owner {
-            Owner::Shot(shot) => Some(format!("Shot “{}”", project.storyboard.shot(shot)?.name)),
-            Owner::Cue(cue) => Some(format!("Cue “{}”", project.cue(cue)?.name)),
-        });
+        let name = project.and_then(|project| full_name(project, owner));
         let name = name.unwrap_or_else(|| owner.to_string());
         format!("{what} was refused: Clip {clip} on the Timeline uses {name}.")
     }
@@ -1014,24 +1016,25 @@ impl Workspace {
             }
             Intent::Import(files) => self.import(files),
             Intent::Edit(edit) => self.edit(|project| edit.command(project)),
+            Intent::Cues(edit) => self.edit(|project| edit.command(project)),
             Intent::Character(edit) => self.edit(|project| edit.command(project)),
             Intent::Camera(shot, edit) => self.edit(|project| edit.command(project, shot)),
-            Intent::Graph(shot, edits) => self.edits(
+            Intent::Graph(owner, edits) => self.edits(
                 edits
                     .into_iter()
-                    .map(|edit| move |project| edit.command(project, shot)),
+                    .map(|edit| move |project| edit.command(project, owner)),
             ),
-            Intent::Inspect(shot, edits) => self.edits(
+            Intent::Inspect(owner, edits) => self.edits(
                 edits
                     .into_iter()
-                    .map(|edit| move |project| edit.command(project, shot)),
+                    .map(|edit| move |project| edit.command(project, owner)),
             ),
             Intent::RoutingPolicy(policies) => self.edits(
                 policies
                     .into_iter()
                     .map(|policy| move |project| Command::SetRoutingPolicy { project, policy }),
             ),
-            Intent::Run(shot, action) => self.run(ctx, shot, action),
+            Intent::Run(owner, action) => self.run(ctx, owner, action),
             Intent::Job(ask) => self.job(ask),
             Intent::ListJobs => {
                 if let Some(open) = &mut self.open {
@@ -1076,10 +1079,10 @@ impl Workspace {
         ctx.request_repaint();
     }
 
-    /// Starts a Run of `shot`, or asks for the one under way to be cancelled.
+    /// Starts a Run of `owner`, or asks for the one under way to be cancelled.
     /// Neither changes the project, so neither expects a revision. Every Run
     /// starts here, so that every one is asked about that needs it.
-    fn run(&mut self, ctx: &egui::Context, shot: ShotId, action: RunAction) {
+    fn run(&mut self, ctx: &egui::Context, owner: Owner, action: RunAction) {
         let Some(open) = &mut self.open else { return };
         let project = open.projection.project_id();
         let targets = match action {
@@ -1102,18 +1105,18 @@ impl Workspace {
         }
         self.notice = None;
         open.run_from = ctx.memory(|memory| memory.focused());
-        match open.stand_ins(shot, targets.as_deref()) {
+        match open.stand_ins(owner, targets.as_deref()) {
             Some(stand_ins) => {
-                self.confirm(Confirmation::for_stand_ins(shot, targets, stand_ins));
+                self.confirm(Confirmation::for_stand_ins(owner, targets, stand_ins));
             }
-            None => self.start(shot, targets, None),
+            None => self.start(owner, targets, None),
         }
     }
 
-    /// Sends a Run of `shot` with what the user agreed to.
+    /// Sends a Run of `owner` with what the user agreed to.
     fn start(
         &mut self,
-        shot: ShotId,
+        owner: Owner,
         targets: Option<Vec<NodeId>>,
         acceptance: Option<RunAcceptance>,
     ) {
@@ -1121,7 +1124,7 @@ impl Workspace {
         open.runs.starting();
         self.client.send(Request::new(Command::Run {
             project: open.projection.project_id(),
-            owner: shot.into(),
+            owner,
             targets,
             acceptance,
         }));
@@ -1153,14 +1156,14 @@ impl Workspace {
         let Some(answer) = confirmation.show(ctx, project, escaped) else {
             return;
         };
-        let (shot, targets) = (confirmation.shot, confirmation.targets.clone());
+        let (owner, targets) = (confirmation.owner, confirmation.targets.clone());
         match answer {
             Answer::Decline => open.confirmation = None,
             // It stays until the engine says that the Run started.
-            Answer::Accept(acceptance) => self.start(shot, targets, Some(acceptance)),
+            Answer::Accept(acceptance) => self.start(owner, targets, Some(acceptance)),
             Answer::WithoutStandIns => {
                 open.confirmation = None;
-                self.start(shot, targets, None);
+                self.start(owner, targets, None);
             }
         }
         ctx.request_repaint();
@@ -1700,7 +1703,10 @@ fn action_name(command: &Command) -> &'static str {
         Command::ListEndpoints { .. } => "Listing the Endpoints",
         Command::ListNodeEndpoints { .. } => "Listing what the Node can be pinned to",
         Command::Compile { .. } => "Compiling the Node Graph",
-        Command::Run { .. } => "Running the Shot",
+        Command::Run { owner, .. } => match owner {
+            Owner::Shot(_) => "Running the Shot",
+            Owner::Cue(_) => "Running the Cue",
+        },
         Command::CancelRun { .. } => "Cancelling the Run",
         Command::CancelJob { .. } => "Cancelling the Job",
         Command::AnalyzeReferences { .. } => "Looking at the references",
@@ -1782,6 +1788,16 @@ impl Behavior<Panel> for Panels<'_> {
                 }
             }
             (Panel::Storyboard, None) => self.no_project(ui),
+            (Panel::Cues, Some(open)) => {
+                if let Some(project) = open.projection.project() {
+                    let outcome = open.cues.show(ui, project, self.selection);
+                    self.intents
+                        .extend(outcome.edits.into_iter().map(Intent::Cues));
+                    self.intents.extend(outcome.select.map(Intent::Select));
+                } else {
+                    ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
+                }
+            }
             (Panel::NodeGraph, Some(open)) => {
                 if let Some(project) = open.projection.project() {
                     let shown = Shown {
@@ -1792,14 +1808,12 @@ impl Behavior<Panel> for Panels<'_> {
                         settled: self.settled,
                     };
                     let outcome = open.node_graph.show(ui, project, self.selection, shown);
-                    if let Some(shot) = self.selection.shot()
-                        && !outcome.edits.is_empty()
-                    {
-                        self.intents.push(Intent::Graph(shot, outcome.edits));
-                    }
-                    if let Some(shot) = self.selection.shot() {
+                    if let Some(owner) = self.selection.owner() {
+                        if !outcome.edits.is_empty() {
+                            self.intents.push(Intent::Graph(owner, outcome.edits));
+                        }
                         self.intents
-                            .extend(outcome.run.map(|action| Intent::Run(shot, action)));
+                            .extend(outcome.run.map(|action| Intent::Run(owner, action)));
                     }
                     self.intents.extend(outcome.select.map(Intent::Select));
                     self.intents.extend(outcome.refused.map(Intent::Refused));
@@ -1822,23 +1836,21 @@ impl Behavior<Panel> for Panels<'_> {
             }
             (Panel::Inspector, Some(open)) => {
                 if let Some(project) = open.projection.project() {
+                    let owner = self.selection.owner();
                     let shot = self.selection.shot();
                     let compiled = open.compiled.as_ref();
                     let shown = inspector::Shown {
                         types: self.node_types,
-                        compiled: compiled.and_then(|compiled| compiled.of(shot?)),
-                        choices: (open.choices.as_ref()).filter(|c| Some(c.shot) == shot),
+                        compiled: compiled.and_then(|compiled| compiled.of(owner?)),
+                        choices: (open.choices.as_ref()).filter(|c| Some(c.owner) == owner),
                         playhead: (shot.map(|shot| open.set_viewport.playhead(shot)))
                             .unwrap_or(Rational::ZERO),
                     };
                     let outcome =
                         (open.inspector).show(ui, project, self.selection, shown, &mut open.scores);
                     self.intents.extend(looks(&outcome.scores));
-                    let play = shot.zip(outcome.play);
-                    let play = play.map(|(shot, take)| PlaybackSource::Shot {
-                        shot,
-                        take: Some(take),
-                    });
+                    let play = owner.zip(outcome.play);
+                    let play = play.map(|(owner, take)| PlaybackSource::take_of(owner, Some(take)));
                     self.intents.extend(play.map(Intent::Play));
                     if outcome.characters {
                         self.intents.push(Intent::ShowPanel(Panel::Characters));
@@ -1846,12 +1858,12 @@ impl Behavior<Panel> for Panels<'_> {
                     if outcome.project_settings {
                         self.intents.push(Intent::OpenProjectSettings);
                     }
-                    if let Some(shot) = self.selection.shot()
+                    if let Some(owner) = owner
                         && !outcome.edits.is_empty()
                     {
-                        self.intents.push(Intent::Inspect(shot, outcome.edits));
+                        self.intents.push(Intent::Inspect(owner, outcome.edits));
                     }
-                    let camera = self.selection.shot().zip(outcome.camera);
+                    let camera = shot.zip(outcome.camera);
                     self.intents
                         .extend(camera.map(|(shot, edit)| Intent::Camera(shot, edit)));
                     if !outcome.timeline.is_empty() {
@@ -1916,11 +1928,13 @@ impl Behavior<Panel> for Panels<'_> {
                     let clip =
                         (shot.and_then(|shot| project.storyboard.shot(shot))).and_then(|shot| {
                             let compiled = open.compiled.as_ref();
-                            let compiled = compiled.and_then(|compiled| compiled.of(shot.id));
+                            let compiled =
+                                compiled.and_then(|compiled| compiled.of(shot.id.into()));
                             set_viewport::longest_fed(shot, self.node_types, compiled)
                         });
                     let settled = self.settled;
-                    let edit = viewport.show(ui, project, shot, clip, settled, self.screen);
+                    let selected = self.selection.owner();
+                    let edit = viewport.show(ui, project, selected, clip, settled, self.screen);
                     let edit = shot.zip(edit);
                     self.intents
                         .extend(edit.map(|(shot, edit)| Intent::Camera(shot, edit)));
@@ -1932,7 +1946,7 @@ impl Behavior<Panel> for Panels<'_> {
                 if let Some(project) = open.projection.project() {
                     let shown = preview_panel::Shown {
                         project,
-                        shot: self.selection.shot(),
+                        owner: self.selection.owner(),
                         playback: &open.playback,
                         previews: &open.previews,
                         listening: self.listening,

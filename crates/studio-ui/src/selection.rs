@@ -1,7 +1,7 @@
 //! The one selection the whole workspace shares. It is UI state, not project
 //! data: it never goes through the API and undo never reverts it.
 
-use studio_core::{Clip, ClipId, NodeId, Project, SceneId, ShotId, Track, TrackId};
+use studio_core::{Clip, ClipId, CueId, NodeId, Owner, Project, SceneId, ShotId, Track, TrackId};
 
 /// What is selected. Later panels select other things; each is one more
 /// variant, and every panel reads this same value.
@@ -11,25 +11,43 @@ pub enum Selection {
     Nothing,
     Scene(SceneId),
     Shot(ShotId),
-    /// A Node within a Shot's Node Graph. The Shot stays selected with it.
+    Cue(CueId),
+    /// A Node within the Node Graph of a Shot or a Cue, which stays selected
+    /// with it.
     Node {
-        shot: ShotId,
+        owner: Owner,
         node: NodeId,
     },
     Clip(ClipId),
     Track(TrackId),
 }
 
+impl From<Owner> for Selection {
+    fn from(owner: Owner) -> Selection {
+        match owner {
+            Owner::Shot(shot) => Selection::Shot(shot),
+            Owner::Cue(cue) => Selection::Cue(cue),
+        }
+    }
+}
+
 impl Selection {
-    /// The Shot whose Node Graph, Takes and the like the workspace shows:
-    /// the selected Shot, or the Shot a selected Node is in.
-    pub fn shot(self) -> Option<ShotId> {
+    /// Whose Node Graph, Takes and the like the workspace shows: the selected
+    /// Shot or Cue, or the one a selected Node is in.
+    pub fn owner(self) -> Option<Owner> {
         match self {
-            Selection::Shot(shot) | Selection::Node { shot, .. } => Some(shot),
+            Selection::Shot(shot) => Some(shot.into()),
+            Selection::Cue(cue) => Some(cue.into()),
+            Selection::Node { owner, .. } => Some(owner),
             Selection::Nothing | Selection::Scene(_) | Selection::Clip(_) | Selection::Track(_) => {
                 None
             }
         }
+    }
+
+    /// The same, if it is a Shot.
+    pub fn shot(self) -> Option<ShotId> {
+        self.owner()?.shot()
     }
 
     /// The selected Clip as `project` holds it, if one is.
@@ -69,17 +87,18 @@ impl Selection {
             Selection::Nothing => true,
             Selection::Scene(scene) => storyboard.scenes.iter().any(|s| s.id == scene),
             Selection::Shot(shot) => storyboard.shot(shot).is_some(),
-            Selection::Node { shot, node } => storyboard
-                .shot(shot)
-                .is_some_and(|shot| shot.graph.node(node).is_some()),
+            Selection::Cue(cue) => project.cue(cue).is_some(),
+            Selection::Node { owner, node } => {
+                (project.owned(owner)).is_ok_and(|owned| owned.graph.node(node).is_some())
+            }
             Selection::Clip(clip) => project.timeline.clip(clip).is_some(),
             Selection::Track(track) => project.timeline.track(track).is_ok(),
         };
         if exists {
             self
-        } else if let Selection::Node { shot, .. } = self {
-            // The Node is gone; its Shot may well not be.
-            Selection::Shot(shot).within(project)
+        } else if let Selection::Node { owner, .. } = self {
+            // The Node is gone; whose it was may well not be.
+            Selection::from(owner).within(project)
         } else {
             Selection::Nothing
         }

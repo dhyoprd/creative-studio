@@ -25,6 +25,7 @@ use crate::legible;
 use crate::outside::{BRIEF, FULL};
 use crate::rows::action;
 use crate::selection::Selection;
+use crate::words::full_name;
 use ledger::{Ledger, Line, Listing};
 use rows::Rows;
 
@@ -240,7 +241,7 @@ impl JobsPanel {
         let asked = self.is_asked(line);
         let state = words::state(job, asked);
         let name = words::name(line);
-        let shot = words::shot(job, project);
+        let owner = words::owner(job, project);
         let cost = words::cost(job);
         let (time, changes) = words::ago(line.created_at, now);
 
@@ -248,7 +249,7 @@ impl JobsPanel {
         let row = ui.interact(rect, row_id(line.id), Sense::click());
         row.widget_info(|| {
             let ran_on = &job.ran_on;
-            let label = format!("{name}: {state}, {shot}, {ran_on}, {time}, {cost}");
+            let label = format!("{name}: {state}, {owner}, {ran_on}, {time}, {cost}");
             WidgetInfo::selected(Role::ListItem, true, selected, label)
         });
         let visuals = ui.visuals();
@@ -290,11 +291,16 @@ impl JobsPanel {
         );
         Sides::new().shrink_left().truncate().show(
             ui,
-            |ui| ui.label(&shot),
+            |ui| ui.label(&owner),
             |ui| {
                 if let Some(to) = go_to {
-                    let label = format!("Go to Shot {shot} of Job {}", job.id.0);
-                    if action(ui, "Go to Shot", &label).clicked() {
+                    let go = match to.shot() {
+                        Some(_) => "Go to Shot",
+                        None => "Go to Cue",
+                    };
+                    let of = to.owner().and_then(|owner| full_name(project, owner));
+                    let label = format!("Go to {} of Job {}", of.unwrap_or_default(), job.id.0);
+                    if action(ui, go, &label).clicked() {
                         out.select = Some(to);
                     }
                 }
@@ -332,7 +338,7 @@ impl JobsPanel {
             }
         }
         if selected {
-            let gone = matches!(destination(job, project), Some(Selection::Shot(_)));
+            let gone = destination(job, project).is_some_and(|to| to.node().is_none());
             let node = match job.node {
                 Some(_) if gone => "Its Node was deleted.".to_owned(),
                 Some(node) if job.owner.is_some() => format!("For Node {node}."),
@@ -467,13 +473,13 @@ fn hand_back(button: &Response, job: JobRecordId) {
     }
 }
 
-/// What to select to see where `job` came from: its Node, or its Shot if the
-/// Node is gone, or nothing if that is gone too.
+/// What to select to see where `job` came from: its Node, or its Shot or Cue if
+/// the Node is gone, or nothing if that is gone too.
 fn destination(job: &JobRecord, project: &Project) -> Option<Selection> {
-    let shot = job.owner?.shot()?;
+    let owner = job.owner?;
     let from = match job.node {
-        Some(node) => Selection::Node { shot, node },
-        None => Selection::Shot(shot),
+        Some(node) => Selection::Node { owner, node },
+        None => owner.into(),
     };
     Some(from.within(project)).filter(|&to| to != Selection::Nothing)
 }

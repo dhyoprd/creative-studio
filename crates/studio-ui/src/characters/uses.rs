@@ -42,7 +42,7 @@ pub(super) fn show(
             let label = format!("Go to Shot “{}”, which uses “{name}”", shot.name);
             if action(ui, &shot.name, &label).clicked() {
                 to = Some(Selection::Node {
-                    shot: shot.id,
+                    owner: shot.id.into(),
                     node,
                 });
             }

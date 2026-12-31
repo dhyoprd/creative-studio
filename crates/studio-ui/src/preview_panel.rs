@@ -3,7 +3,7 @@
 
 use egui::{Rect, Role, Sense, Ui, WidgetInfo};
 use studio_core::{
-    AssetId, EditRate, FrameStreamId, ListeningVolume, Project, Rational, ShotId, SilentReason,
+    AssetId, EditRate, FrameStreamId, ListeningVolume, Owner, Project, Rational, SilentReason,
     TimeRange,
 };
 
@@ -19,8 +19,8 @@ use crate::words::{ended, media_name};
 /// What the panel is drawn from.
 pub(crate) struct Shown<'a> {
     pub(crate) project: &'a Project,
-    /// The selected Shot, whose Previews show while its Run goes on.
-    pub(crate) shot: Option<ShotId>,
+    /// The selected Shot or Cue, whose Previews show while its Run goes on.
+    pub(crate) owner: Option<Owner>,
     pub(crate) playback: &'a PlaybackUi,
     pub(crate) previews: &'a Previews,
     pub(crate) listening: Listening,
@@ -44,16 +44,16 @@ pub(crate) fn show(
 ) -> Option<Ask> {
     let Shown {
         project,
-        shot,
+        owner,
         playback,
         previews,
         listening,
     } = *shown;
     let held = |stream: &FrameStreamId| viewport.is_showing(*stream);
     let running = playback.stream().filter(held);
-    let live = shot.and_then(|shot| previews.live(shot));
+    let live = owner.and_then(|owner| previews.live(owner));
     let over = playback.ended_stream().filter(held);
-    let preview = shot.and_then(|shot| previews.of(shot));
+    let preview = owner.and_then(|owner| previews.of(owner));
     let stream = running.or(live).or(over).or(preview);
 
     let at = match running {

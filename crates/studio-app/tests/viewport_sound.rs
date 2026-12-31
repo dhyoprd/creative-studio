@@ -339,6 +339,22 @@ fn the_volume_is_kept_for_the_user_and_not_in_the_project() {
 }
 
 #[test]
+fn the_volume_stays_clear_of_the_time_in_every_preset() {
+    let mut bench = Bench::open(None, speech);
+    let ui = &mut bench.ui;
+    ui.click("Play speech.wav");
+
+    for preset in ["Story", "Shot", "Edit"] {
+        ui.click(preset);
+        let length = ui.rect("of 00:00:02:00");
+        for beside in ["Mute", "Listening volume"] {
+            let beside = ui.rect(beside);
+            assert!(!beside.intersects(length), "{preset}: {beside} on {length}");
+        }
+    }
+}
+
+#[test]
 fn it_says_in_words_that_nothing_is_heard_and_plays_on() {
     let mut bench = Bench::open(None, speech);
     bench.device.unplug();
