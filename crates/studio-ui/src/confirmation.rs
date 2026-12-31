@@ -674,7 +674,7 @@ mod tests {
     use studio_core::{
         BlobHash, Connection, EditRate, Format, JobRecordId, MissedFallback, ModelId, Node,
         NodeEditor, NodeTypeId, PortRef, ProjectId, ProviderId, RunId, ShotId, VoiceId,
-        WeightManifest,
+        VoiceRecording, WeightManifest,
     };
 
     use super::*;
