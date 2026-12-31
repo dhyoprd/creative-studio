@@ -1,12 +1,12 @@
 //! What to tell of a seed that left something out.
 
-use studio_core::{ClipId, CueLacks, Project, ShotId, UnplacedCue};
+use studio_core::{ClipId, CueLacks, Owner, Project, ShotId, UnplacedCue};
 
 /// What a seed did, as the engine says it.
 pub(crate) struct Seeded<'a> {
     /// The Clips of Shots and of Cues that it placed.
-    pub(crate) shots: &'a [ClipId],
-    pub(crate) cues: &'a [ClipId],
+    pub(crate) shot_clips: &'a [ClipId],
+    pub(crate) cue_clips: &'a [ClipId],
     /// The Clips it placed without knowing yet whether they have sound.
     pub(crate) unmeasured: &'a [ClipId],
     /// The Shots it skipped, as they have no Take or, for `audio_only`, one
@@ -22,33 +22,29 @@ impl Seeded<'_> {
     pub(crate) fn notice(&self, project: Option<&Project>) -> Option<String> {
         let (only_audio, unmade): (Vec<ShotId>, Vec<ShotId>) =
             (self.skipped.iter()).partition(|shot| self.audio_only.contains(shot));
-        let because = |why: &str, shots: &[ShotId]| {
-            let names: Vec<_> = (shots.iter())
-                .map(|&shot| shot_name(project, shot))
-                .collect();
-            (!names.is_empty()).then(|| format!(" Skipped, {why}: {}.", names.join(", ")))
+        let shots = |shots: &[ShotId]| -> Vec<_> {
+            let names = shots.iter().map(|&shot| name(project, shot.into()));
+            names.collect()
         };
-        let clips = self.unmeasured.iter();
-        let unheard: Vec<_> = clips.map(|clip| format!("Clip {clip}")).collect();
-        let unheard = (!unheard.is_empty()).then(|| {
-            let clips = unheard.join(", ");
-            format!(" Without sound, as it isn't known yet whether there is any: {clips}.")
-        });
-        let cues = self.unplaced_cues.iter();
-        let cues: Vec<_> = cues.map(|cue| left_out(project, cue)).collect();
-        let cues = (!cues.is_empty()).then(|| format!(" Cues not placed: {}.", cues.join("; ")));
+        let clips = self.unmeasured.iter().map(|clip| format!("Clip {clip}"));
+        let cues = self.unplaced_cues.iter().map(|cue| left_out(project, cue));
         let reasons = [
-            because("with no Take yet", &unmade),
-            because(
-                "as they are only audio, which goes on an audio Track",
-                &only_audio,
+            listed("Skipped, with no Take yet", &shots(&unmade), ", "),
+            listed(
+                "Skipped, as they are only audio, which goes on an audio Track",
+                &shots(&only_audio),
+                ", ",
             ),
-            unheard,
-            cues,
+            listed(
+                "Without sound, as it isn't known yet whether there is any",
+                &Vec::from_iter(clips),
+                ", ",
+            ),
+            listed("Cues not placed", &Vec::from_iter(cues), "; "),
         ];
         let reasons: String = reasons.into_iter().flatten().collect();
 
-        let is_nothing = self.shots.is_empty() && self.cues.is_empty();
+        let is_nothing = self.shot_clips.is_empty() && self.cue_clips.is_empty();
         match (is_nothing, reasons.is_empty()) {
             (true, true) => {
                 Some("Nothing to seed: no Shot in a Scene is waiting to be placed.".to_owned())
@@ -60,25 +56,29 @@ impl Seeded<'_> {
     }
 }
 
-fn shot_name(project: Option<&Project>, shot: ShotId) -> String {
-    let found = project.and_then(|project| project.storyboard.shot(shot));
-    found.map_or_else(|| format!("Shot {shot}"), |shot| format!("“{}”", shot.name))
+/// A sentence that names `items`, if there are any.
+fn listed(lead: &str, items: &[String], between: &str) -> Option<String> {
+    (!items.is_empty()).then(|| format!(" {lead}: {}.", items.join(between)))
+}
+
+fn name(project: Option<&Project>, owner: Owner) -> String {
+    let found = project.and_then(|project| project.owned(owner).ok());
+    found.map_or_else(|| owner.to_string(), |owned| format!("“{}”", owned.name))
 }
 
 /// Which Cue wasn't placed, and why.
 fn left_out(project: Option<&Project>, UnplacedCue { cue, lacks }: &UnplacedCue) -> String {
-    let found = project.and_then(|project| project.cue(*cue));
-    let name = found.map_or_else(|| format!("Cue {cue}"), |cue| format!("“{}”", cue.name));
+    let cue = name(project, (*cue).into());
     match *lacks {
-        CueLacks::Take => format!("{name} has no Take yet"),
-        CueLacks::AnchoredShots => format!("{name} is anchored to no Shot"),
+        CueLacks::Take => format!("{cue} has no Take yet"),
+        CueLacks::AnchoredShots => format!("{cue} is anchored to no Shot"),
         CueLacks::ShotClip { shot } => {
-            let shot = shot_name(project, shot);
-            format!("{name} starts with {shot}, which isn't on the Timeline")
+            let shot = name(project, shot.into());
+            format!("{cue} starts with {shot}, which isn't on the Timeline")
         }
-        CueLacks::Sound => format!("nothing is heard of {name}"),
-        CueLacks::ExactTime => format!("the times of {name} are too fine to be held exactly"),
+        CueLacks::Sound => format!("{cue} has no sound in its selected Take"),
+        CueLacks::ExactTime => format!("{cue} can't start at exactly the time its first Shot does"),
         // What a seed is there to add.
-        CueLacks::Clip => format!("{name} has no Clip"),
+        CueLacks::Clip => format!("{cue} has no Clip"),
     }
 }

@@ -116,6 +116,14 @@ impl Project {
         })
     }
 
+    /// The last Shot that `cue` is anchored to and when it ends, which is there to
+    /// be known before the Cue has a Take. `None` if it isn't on the Timeline.
+    pub fn anchored_end(&self, cue: &Cue) -> Option<(ShotId, Rational)> {
+        let &shot = cue.anchored_shots.last()?;
+        let ending = self.last_of(shot.into()).ok()??;
+        Some((shot, ending.end))
+    }
+
     /// The Clip of `owner` that ends last, if any places it. One that nothing is
     /// left of counts only if there is nothing left of the others either.
     fn last_of(&self, owner: Owner) -> Result<Option<Ending<'_>>, CueLacks> {
@@ -227,6 +235,10 @@ mod tests {
         assert_eq!(project.cue_fit(CUE), Ok(known(4, 2, -1, 2)));
         let start = project.start_beside_shots(&project.cues[0]);
         assert_eq!(start, Ok(Rational::ZERO), "the first start does");
+        let mut cue = project.cues[0].clone();
+        cue.selected_take = None;
+        let end = project.anchored_end(&cue);
+        assert_eq!(end, Some((ShotId(1), r(7, 1))), "it needs no Take");
     }
 
     #[test]

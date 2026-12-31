@@ -11,8 +11,7 @@ use studio_core::api::Command;
 use studio_core::{Cue, CueId, FitOfCue, Project, ProjectId, Scene, Shot, ShotId};
 
 use crate::Panel;
-use crate::fit::{self, Mark};
-use crate::legible;
+use crate::fit::{self, Said};
 use crate::naming::Renaming;
 use crate::reach;
 use crate::rows::{self, Dragging, action, draw_landing, landing};
@@ -66,12 +65,12 @@ pub(crate) struct Outcome {
 struct Dragged(CueId);
 
 /// What one row is drawn from.
-struct Row<'a> {
+struct CueRow<'a> {
     cue: &'a Cue,
     /// Which it is of how many.
     place: (usize, usize),
-    /// How it fits its Shots, if there is something to say.
-    mark: Option<Mark>,
+    /// How it fits its Shots.
+    said: Said,
 }
 
 /// The panel's own state: what it is in the middle of, never project data.
@@ -114,9 +113,8 @@ impl CuesPanel {
                 let rows: Vec<_> = (project.cues.iter().enumerate())
                     .map(|(index, cue)| {
                         let place = (index, project.cues.len());
-                        let fit = fit::of(fits, cue.id);
-                        let mark = fit.and_then(|fit| fit::mark(fit, project.edit_rate));
-                        let row = Row { cue, place, mark };
+                        let said = fit::of_cue(fits, cue.id, project.edit_rate);
+                        let row = CueRow { cue, place, said };
                         (cue.id, self.cue(ui, project, row, selection, &mut out))
                     })
                     .collect();
@@ -131,11 +129,11 @@ impl CuesPanel {
         &mut self,
         ui: &mut Ui,
         project: &Project,
-        row: Row<'_>,
+        row: CueRow<'_>,
         selection: Selection,
         out: &mut Outcome,
     ) -> Rect {
-        let Row { cue, place, mark } = row;
+        let CueRow { cue, place, said } = row;
         let (index, count) = place;
         let selected = selection.owner() == Some(cue.id.into());
         let id = ui.scope_id().with(("cue", cue.id));
@@ -176,24 +174,20 @@ impl CuesPanel {
                     });
                 });
                 ui.horizontal(|ui| {
-                    if let Some(mark) = &mark {
-                        let text = RichText::new(mark.text()).small();
-                        // On the selection's colour that of its text is the one
-                        // that can be read.
-                        ui.label(match mark {
-                            Mark::Misfit(_) if !selected => {
-                                text.color(legible::warning(ui.visuals()))
-                            }
-                            _ => text,
-                        });
+                    if let Some(misfit) = &said.misfit {
+                        let colour = fit::colour(ui.visuals(), selected);
+                        ui.label(RichText::new(misfit).small().color(colour));
+                    }
+                    if let Some(cut_off) = &said.cut_off {
+                        ui.label(RichText::new(cut_off).small());
                     }
                     small(ui, &anchors);
                 });
             });
         });
         let mut label = format!("Cue {title}: {takes}, {anchors}");
-        if let Some(mark) = &mark {
-            label.push_str(&format!(", {}", mark.text()));
+        for said in said.misfit.iter().chain(&said.cut_off) {
+            label.push_str(&format!(", {said}"));
         }
         (drawn.response)
             .widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, &label));

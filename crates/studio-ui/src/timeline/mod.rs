@@ -28,7 +28,7 @@ use studio_core::{
 
 use self::anchored::Anchored;
 use self::dials::Dials;
-use self::draw::{HANDLE, Highlight, REACH, lane_height};
+use self::draw::{Beside, HANDLE, Highlight, REACH, lane_height};
 use self::gesture::{Drag, Grip, Pointer};
 use self::meter::Meter;
 use self::mix::{FadedClip, Landing, MixHandles};
@@ -415,7 +415,7 @@ impl TimelinePanel {
                 project,
                 fits,
                 selection,
-                anchored: Anchored::of(project, fits, selection),
+                anchored: Anchored::of(project, selection),
                 scale,
             };
             self.ruler(ui, drawn, area, out);
@@ -590,16 +590,17 @@ impl TimelinePanel {
         };
         let id = lane_id(ui, lane.track).with(clip.id);
         let response = ui.interact(rect, id, Sense::click_and_drag());
-        let mut caption = draw::caption(project, track, clip);
-        caption.mark = fit::of_clip(project, fits, clip);
-        let mut label = draw::label(clip, &caption, project.edit_rate);
+        let beside = Beside {
+            said: fit::of_clip(fits, clip, project.edit_rate),
+            anchored_to: (selection.clip_in(project))
+                .filter(|_| drawn.anchored.is_some_and(|shots| shots.has(clip)))
+                .map(|selected| selected.id),
+        };
+        let caption = draw::caption(project, track, clip, beside);
+        let label = draw::label(clip, &caption, project.edit_rate);
         let highlight = match selection {
             Selection::Clip(selected) if selected == clip.id => Highlight::Selected,
             Selection::Clip(selected) if clip.linked == Some(selected) => Highlight::Linked,
-            Selection::Clip(selected) if drawn.anchored.is_some_and(|shots| shots.has(clip)) => {
-                label.push_str(&format!(", Clip {selected} is anchored to it"));
-                Highlight::Anchored
-            }
             _ => Highlight::None,
         };
         let selected = highlight == Highlight::Selected;
@@ -623,9 +624,9 @@ impl TimelinePanel {
             });
         }
         let body = draw::clip(ui, rect, scale, &caption, highlight);
-        let response = match &caption.mark {
+        let response = match caption.misfit() {
             // On a narrow Clip there is no room for its words.
-            Some(mark) => response.on_hover_text(mark.text()),
+            Some(misfit) => response.on_hover_text(misfit),
             None => response,
         };
         if let Some(why) = self.waveform(ui, drawn, track, clip, body) {

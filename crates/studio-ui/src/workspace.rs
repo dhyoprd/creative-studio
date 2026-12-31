@@ -56,6 +56,8 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 
 /// Where eframe keeps the layout among the user's UI state.
 const LAYOUT: &str = "workspace_layout";
+/// The room beside a notice for Dismiss, and around both, in points.
+const DISMISS_ROOM: f32 = 120.0;
 /// Where eframe keeps how loud the user listens.
 const LISTENING: &str = "listening";
 /// Where eframe keeps the recent projects.
@@ -757,8 +759,8 @@ impl Workspace {
                     && project == open.projection.project_id()
                 {
                     let seeded = Seeded {
-                        shots: &placed,
-                        cues: &cues,
+                        shot_clips: &placed,
+                        cue_clips: &cues,
                         unmeasured: &unmeasured,
                         skipped: &skipped,
                         audio_only: &audio_only,
@@ -1477,7 +1479,7 @@ impl Workspace {
                         let text = RichText::new(notice).color(legible::warning(ui.visuals()));
                         // A long one takes several lines, and leaves Dismiss in the
                         // window.
-                        let widest = ui.ctx().content_rect().width() - 120.0;
+                        let widest = ui.ctx().content_rect().width() - DISMISS_ROOM;
                         ui.scope(|ui| {
                             ui.set_max_width(widest);
                             ui.add(egui::Label::new(text).wrap());

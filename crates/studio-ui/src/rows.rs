@@ -74,16 +74,16 @@ pub(crate) fn row<Payload: Any + Send + Sync>(
     Row { response, rect }
 }
 
-/// What `wanted` finds in the `Payload` let go over `area` this frame, if one was,
-/// for another panel than the one it is from. While one it wants is being dragged
+/// What `pick` finds in the `Payload` let go over `area` this frame, if one was,
+/// for another panel than the one it is from. While something it finds is being dragged
 /// over it, `area` is outlined.
 pub(crate) fn dropped<Payload: Any + Copy + Send + Sync, Wanted>(
     ui: &Ui,
     area: Rect,
-    wanted: impl FnOnce(Payload) -> Option<Wanted>,
+    pick: impl FnOnce(Payload) -> Option<Wanted>,
 ) -> Option<Wanted> {
     let ctx = ui.ctx();
-    let wanted = wanted(*DragAndDrop::payload::<Payload>(ctx)?)?;
+    let wanted = pick(*DragAndDrop::payload::<Payload>(ctx)?)?;
     let (released, at) = ctx.input(|i| (i.pointer.any_released(), i.pointer.latest_pos()));
     if !at.is_some_and(|at| area.contains(at)) {
         return None;
