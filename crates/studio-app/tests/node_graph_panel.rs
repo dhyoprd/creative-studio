@@ -205,6 +205,10 @@ fn opening_a_shot_shows_every_node_whole_and_returning_keeps_the_users_view() {
     });
 
     select_the_shot(&mut ui);
+    // A Node's ports come after its title, once there is room for them.
+    ui.wait_until("the Nodes are drawn", |ui| {
+        !ui.painted_at("video").is_empty()
+    });
     for title in ["Prompt #1", "Text to video #2"] {
         assert!(ui.shows_whole(title), "{title:?} is cut off");
     }
