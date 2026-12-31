@@ -805,11 +805,12 @@ impl Worker {
         let sounds_alike = plan.sounds == self.plan.sounds
             && plan.window() == self.plan.window()
             && plan.looping == self.plan.looping;
+        let goes_on = sounds_alike || self.can_change_to(&plan);
         let now = self.now();
         let current = if self.paused || self.audible.is_awaited() {
             self.playhead
-        } else if sounds_alike {
-            // An edit of the picture alone is not to be heard.
+        } else if goes_on {
+            // No edit is heard as a gap.
             self.playhead_at(now)?
         } else {
             self.hold()?
@@ -825,15 +826,30 @@ impl Worker {
         self.grid = grid;
         if !sounds_alike {
             self.held_at = None;
+            if goes_on && let Some(sound) = self.audible.sound() {
+                sound.change(&self.plan);
+            }
         }
         if self.paused {
             self.present_at(target, target)?;
         }
-        match self.paused || sounds_alike {
+        match self.paused || goes_on {
             true => self.anchor(target, now)?,
             false => self.go_on(target)?,
         }
         Ok(UpdateOutcome::Continue)
+    }
+
+    /// Whether what is heard can go over to `plan` while it plays. It can't if
+    /// that makes each pass of a loop longer or shorter.
+    fn can_change_to(&self, plan: &PlaybackPlan) -> bool {
+        let (old, new) = (self.plan.window(), plan.window());
+        let is_in_step = match plan.looping {
+            true => old == new,
+            false => old.start == new.start,
+        };
+        let is_playing = !self.paused && self.audible.sound().is_some();
+        is_playing && !plan.sounds.is_empty() && plan.looping == self.plan.looping && is_in_step
     }
 
     /// Playback is at `playhead` when the clock says `now`.

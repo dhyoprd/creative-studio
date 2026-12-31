@@ -11,7 +11,8 @@ use crate::asset::{Asset, AssetId};
 use crate::blobs::{BlobHash, BlobStore};
 use crate::cue::CueId;
 use crate::error::Error;
-use crate::media::{Frame, MediaKind, SoundLayout};
+use crate::media::{Frame, MediaKind};
+use crate::mixing::{ClipSound, TrackSound};
 use crate::model::{Format, Project};
 use crate::owner::Owner;
 use crate::preview::FrameStreamId;
@@ -134,15 +135,22 @@ pub struct PlaybackClip {
     pub in_point: Rational,
 }
 
+/// One planned stretch of a source's sound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeardClip {
+    /// It is heard for as long as it lasts, or until its media runs out.
+    pub clip: PlaybackClip,
+    pub sound: ClipSound,
+}
+
 /// What is heard of a Track, or of a source on its own: its Clips, all at once
 /// where they overlap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaybackTrack {
-    /// How many channels its Clips are read in. A single one is heard on both
-    /// sides alike.
-    pub layout: SoundLayout,
-    /// Each is heard for as long as it lasts, or until its media runs out.
-    pub clips: Vec<PlaybackClip>,
+    /// Its Clips are read in its layout. A muted Track is here too, so that it
+    /// can be heard again at once.
+    pub sound: TrackSound,
+    pub clips: Vec<HeardClip>,
 }
 
 /// Everything a playback session needs to show a source and let it be heard:
@@ -221,7 +229,11 @@ impl PlaybackPlan {
                 // A video holds its last frame while its sound goes on.
                 let picture = whole(media.picture, end);
                 let sound = whole(media.sound, media.sound_length());
-                let sounds = planned(SoundLayout::Stereo, sound);
+                let heard = sound.into_iter().map(|clip| HeardClip {
+                    clip,
+                    sound: ClipSound::default(),
+                });
+                let sounds = planned(TrackSound::default(), heard.collect());
                 (picture, Vec::from_iter(sounds), end)
             }
             None => {
@@ -235,8 +247,11 @@ impl PlaybackPlan {
                     let (clips, end) = planned_clips(project, blobs, track)?;
                     source_end = source_end.max(end);
                     match track.kind {
-                        TrackKind::Video => pictures.extend(clips),
-                        TrackKind::Audio(sound) => sounds.extend(planned(sound.layout, clips)),
+                        TrackKind::Video => pictures.extend(clips.map(|(clip, _)| clip)),
+                        TrackKind::Audio(sound) => {
+                            let heard = clips.map(|(clip, sound)| HeardClip { clip, sound });
+                            sounds.extend(planned(sound, heard.collect()));
+                        }
                     }
                 }
                 (pictures, sounds, source_end)
@@ -290,13 +305,13 @@ impl PlaybackPlan {
     }
 }
 
-/// The Clips of `track` that have media, each up to where that runs out, and
-/// when the last Clip of all ends.
+/// The Clips of `track` that have media, each up to where that runs out and
+/// with how it sounds, and when the last Clip of all ends.
 fn planned_clips(
     project: &Project,
     blobs: &BlobStore,
     track: &Track,
-) -> Result<(Vec<PlaybackClip>, Rational), Error> {
+) -> Result<(impl Iterator<Item = (PlaybackClip, ClipSound)>, Rational), Error> {
     let mut planned = Vec::new();
     let mut track_end = Rational::ZERO;
     for clip in &track.clips {
@@ -309,21 +324,22 @@ fn planned_clips(
         };
         let end = project.media_end(track.kind, clip).ok_or_else(inexact)?;
         if end > clip.start {
-            planned.push(PlaybackClip {
+            let stretch = PlaybackClip {
                 blob: asset.blob,
                 file: blobs.path(&asset.blob),
                 start: clip.start,
                 end,
                 in_point: clip.in_point,
-            });
+            };
+            planned.push((stretch, clip.sound));
         }
     }
-    Ok((planned, track_end))
+    Ok((planned.into_iter(), track_end))
 }
 
 /// A Track of `clips`, unless there are none.
-fn planned(layout: SoundLayout, clips: Vec<PlaybackClip>) -> Option<PlaybackTrack> {
-    (!clips.is_empty()).then_some(PlaybackTrack { layout, clips })
+fn planned(sound: TrackSound, clips: Vec<HeardClip>) -> Option<PlaybackTrack> {
+    (!clips.is_empty()).then_some(PlaybackTrack { sound, clips })
 }
 
 /// The engine's request to play something, as the writer plans it.

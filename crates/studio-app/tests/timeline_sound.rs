@@ -1,6 +1,6 @@
-//! Ticket #254: audio Tracks and Clips. Sound is placed on the Timeline through
-//! the Command/Event API, and the Timeline is heard on a manual device, whose
-//! samples are compared with those of the files placed.
+//! Tickets #254 and #255: audio Tracks and Clips, and how loud they are. Sound
+//! is placed and set through the Command/Event API, and the Timeline is heard on
+//! a manual device, whose samples are compared with those of the files placed.
 
 mod common;
 
@@ -13,16 +13,16 @@ use common::shot::{until_finished, yielded};
 use common::sounds::{RATE, fixture, read, write};
 use studio_core::api::{Command, Event, Reply, Request};
 use studio_core::{
-    AssetId, Clip, ClipId, ClipSource, Error, FrameStreamId, NodeId, ParamValue, PlaybackSource,
-    PlaybackStopReason, ProjectId, Rational, ShotId, SoundLayout, TakeId, Timeline, Track, TrackId,
-    TrackKind, TrackSound,
+    AssetId, Clip, ClipId, ClipSound, ClipSource, Error, FrameStreamId, Gain, NodeId, Pan,
+    ParamValue, PlaybackSource, PlaybackStopReason, ProjectId, Rational, ShotId, SoundLayout,
+    TakeId, Timeline, Track, TrackId, TrackKind, TrackSound,
 };
 use studio_media::ManualDevice;
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
 const fn audio(layout: SoundLayout) -> TrackKind {
-    TrackKind::Audio(TrackSound { layout })
+    TrackKind::Audio(TrackSound::plain(layout))
 }
 
 const STEREO: TrackKind = audio(SoundLayout::Stereo);
@@ -180,6 +180,7 @@ fn sounds_go_on_audio_tracks_and_are_edited_like_pictures_to_the_sample() {
             start,
             in_point,
             out_point,
+            sound: ClipSound::default(),
         };
         Some((track, clip))
     };
@@ -483,6 +484,219 @@ fn heard_soon(bench: &Bench, level: f32) {
     assert!(after.is_some(), "{level} is never heard");
 }
 
+/// Gains that are exact factors: 20 dB is ten times, and the media are at
+/// levels whose tenth is exact enough to tell.
+#[test]
+fn a_creator_sets_how_loud_a_clip_and_a_track_are_and_undoes_it() {
+    let bench = Bench::new();
+    let (root, project) = (&bench.root, bench.project);
+    let one = bench.steady("one.wav", 0.03125, 48_000);
+    let two = bench.steady("two.wav", 0.25, 48_000);
+    let (first, second) = (bench.add_track(STEREO), bench.add_track(STEREO));
+    let whole = (Rational::ZERO, Rational::whole(1));
+    let clip = bench.place(first, asset(one), at(0), whole).unwrap();
+    bench.place(second, asset(two), at(0), whole).unwrap();
+    let gain = |hundredths| Some(Gain::new(hundredths).unwrap());
+    let of_track = |track, gain, pan: Option<i32>, muted| Command::SetTrackSound {
+        project,
+        track,
+        gain,
+        pan: pan.map(|percent| Pan::new(percent).unwrap()),
+        muted,
+    };
+    let heard = || {
+        let (_, events) = bench.play();
+        bench.device.play(48_000);
+        ended(&events);
+        let heard = bench.device.take_played();
+        let first = [heard[0], heard[1]];
+        assert!(heard.chunks_exact(2).all(|pair| pair == first));
+        first
+    };
+    let mut states = vec![(bench.timeline(), [0.28125; 2])];
+    assert_eq!(heard(), states[0].1);
+
+    for (edit, expected) in [
+        // 0.3125 + 0.25.
+        (
+            Command::SetClipSound {
+                project,
+                clip,
+                gain: gain(2000),
+            },
+            [0.5625; 2],
+        ),
+        // Half of the first Track on the right: 0.15625 + 0.25.
+        (of_track(first, None, Some(-50), None), [0.5625, 0.40625]),
+        // A gain leaves the pan: 3.125 + 0.25, which is cut off, and so is
+        // half of that.
+        (of_track(first, gain(2000), None, None), [1.0; 2]),
+        (of_track(first, None, None, Some(true)), [0.25; 2]),
+        (of_track(second, None, Some(100), None), [0.0, 0.25]),
+        // Two values at once are still one step.
+        (
+            of_track(first, gain(0), None, Some(false)),
+            [0.3125, 0.40625],
+        ),
+    ] {
+        root.apply(edit).unwrap();
+        assert_eq!(heard(), expected);
+        states.push((bench.timeline(), expected));
+    }
+
+    let clip = |timeline: &Timeline| timeline.clip(clip).unwrap().1.clone();
+    let (before, after) = (clip(&states[0].0), clip(&states[6].0));
+    assert_eq!(Some(after.sound.gain), gain(2000));
+    let sound = after.sound;
+    assert_eq!(
+        after,
+        Clip { sound, ..before },
+        "nothing else of it changed"
+    );
+    for (timeline, _) in states.iter().rev().skip(1) {
+        root.undo(project).unwrap();
+        assert_eq!(&bench.timeline(), timeline);
+    }
+    assert_eq!(heard(), states[0].1);
+    for (timeline, _) in &states[1..] {
+        root.apply(Command::Redo { project }).unwrap();
+        assert_eq!(&bench.timeline(), timeline);
+    }
+
+    // It is all kept.
+    bench.root.apply_session(Command::CloseProject { project });
+    let bundle = root.bundles().join("Pilot.studio");
+    let (project, _) = root.open(&bundle).unwrap();
+    let kept = root.snapshot(project).project.timeline;
+    assert_eq!(kept, states[6].0);
+}
+
+#[test]
+fn only_what_is_on_an_audio_track_has_a_sound_to_set() {
+    let bench = Bench::new();
+    let (root, project) = (&bench.root, bench.project);
+    let talking = bench.import("counter-sound.webm");
+    let tone = bench.import("tone.wav");
+    let (shot, take, nodes) = bench.take_of(&[bench.import("quadrants.png"), tone]);
+    let (pictures, sounds) = (bench.add_track(TrackKind::Video), bench.add_track(STEREO));
+    let span = (Rational::ZERO, at(480));
+    let seen = bench.place(pictures, asset(talking), at(0), span).unwrap();
+    let heard = bench.place(sounds, asset(talking), at(0), span).unwrap();
+    let spoken = bench.place(sounds, ClipSource::following(shot), at(480), span);
+    let spoken = spoken.unwrap();
+    let before = root.snapshot(project);
+
+    let clip = |clip, gain| Command::SetClipSound {
+        project,
+        clip,
+        gain,
+    };
+    let track = |track, muted| Command::SetTrackSound {
+        project,
+        track,
+        gain: None,
+        pan: None,
+        muted,
+    };
+    let output = |clip, output| Command::SetClipOutput {
+        project,
+        clip,
+        output,
+    };
+    let is_video = Err(Error::TrackIsVideo { track: pictures });
+    assert_eq!(root.apply(clip(seen, Some(Gain::NONE))), is_video);
+    assert_eq!(root.apply(track(pictures, Some(true))), is_video);
+    assert_eq!(root.apply(output(seen, None)), is_video);
+    let silent = Error::OutputIsSilent {
+        owner: shot.into(),
+        take,
+        node: nodes[0],
+    };
+    assert_eq!(root.apply(output(spoken, Some(nodes[0]))), Err(silent));
+    for nothing in [
+        clip(heard, None),
+        track(sounds, None),
+        // It has no Output Nodes.
+        output(heard, Some(nodes[1])),
+    ] {
+        let refused = root.apply(nothing);
+        assert!(
+            matches!(refused, Err(Error::InvalidArgument { .. })),
+            "{refused:?}"
+        );
+    }
+    let missing = Err(Error::TrackNotFound { track: TrackId(99) });
+    assert_eq!(root.apply(track(TrackId(99), Some(true))), missing);
+    assert_eq!(root.snapshot(project), before);
+
+    root.apply(output(spoken, Some(nodes[1]))).unwrap();
+    let named = |timeline: Timeline| match timeline.clip(spoken).unwrap().1.source {
+        ClipSource::Shot { output, .. } => output,
+        _ => None,
+    };
+    assert_eq!(named(bench.timeline()), Some(nodes[1]));
+    root.undo(project).unwrap();
+    assert_eq!(named(bench.timeline()), None);
+}
+
+#[test]
+fn a_track_that_is_muted_or_panned_while_it_plays_goes_on_where_it_is() {
+    let bench = Bench::new();
+    let project = bench.project;
+    let track = bench.add_track(STEREO);
+    // Every sample is its own, so a gap or a repeat would show.
+    let rising = |index: usize| (index + 1) as f32 / 131_072.0;
+    let file = bench.root.bundles().join("rising.wav");
+    write(
+        &file,
+        SoundLayout::Mono,
+        &Vec::from_iter((0..96_000).map(rising)),
+    );
+    let rising = bench.root.import(project, file);
+    let whole = (Rational::ZERO, Rational::whole(2));
+    bench.place(track, asset(rising), at(0), whole).unwrap();
+    let _playing = bench.play();
+    let mut heard = Vec::new();
+    let mut hear_until = |is_so: fn([f32; 2]) -> bool| loop {
+        bench.device.play(400);
+        heard.extend(bench.device.take_played());
+        if is_so([heard[heard.len() - 2], heard[heard.len() - 1]]) {
+            break heard.clone();
+        }
+    };
+    hear_until(|_| true);
+
+    let set = |pan, muted| {
+        let set = Command::SetTrackSound {
+            project,
+            track,
+            gain: None,
+            pan,
+            muted,
+        };
+        bench.root.apply(set).unwrap();
+    };
+    set(Some(Pan::LEFT), None);
+    let heard = hear_until(|[_, right]| right == 0.0);
+    let left = heard.iter().step_by(2).enumerate();
+    let whole = |index: usize| (index + 1) as f32 / 131_072.0;
+    let gap = left.clone().find(|&(index, &left)| left != whole(index));
+    assert_eq!(gap, None, "the left goes on throughout");
+
+    set(None, Some(true));
+    let from = hear_until(|[left, _]| left == 0.0).len() / 2;
+    set(None, Some(false));
+    let heard = hear_until(|[left, _]| left > 0.0);
+    assert!(heard.len() / 2 > from);
+    let ends = Vec::from_iter(heard.iter().step_by(2).copied());
+    // It fades in, and has caught up by a while later.
+    let count = ends.len();
+    bench.device.play(2000);
+    let later = bench.device.take_played();
+    assert_eq!(later[2 * 1999], whole(count + 1999));
+    assert_eq!(bench.device.opened(), 1);
+}
+
 #[test]
 fn audio_tracks_and_their_clips_survive_closing_and_reopening() {
     let bench = Bench::new();
@@ -555,6 +769,9 @@ fn audio_tracks_cross_the_wire() {
     });
     assert_eq!(snapshot.project.timeline.tracks, Vec::from_iter(expected));
     let mono = serde_json::to_value(&snapshot.project.timeline.tracks[0]).unwrap();
-    let expected = serde_json::json!({ "id": 1, "kind": "audio", "layout": "mono", "clips": [] });
+    let expected = serde_json::json!({
+        "id": 1, "kind": "audio", "layout": "mono", "gain": 0, "pan": 0, "muted": false,
+        "clips": [],
+    });
     assert_eq!(mono, expected);
 }

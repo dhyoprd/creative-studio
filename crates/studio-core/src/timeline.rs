@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::asset::{Asset, AssetId};
 use crate::error::Error;
 use crate::graph::NodeId;
-use crate::media::{MediaSpec, SoundLayout};
+use crate::media::MediaSpec;
+use crate::mixing::{ClipSound, TrackSound};
 use crate::model::{EditRate, Project};
 use crate::owner::Owner;
 use crate::storyboard::{ShotId, Storyboard};
@@ -77,15 +78,6 @@ impl TrackKind {
     }
 }
 
-/// How an audio Track sounds.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct TrackSound {
-    /// A mono Track makes one channel of all its Clips, which is heard on both
-    /// sides alike.
-    #[serde(default)]
-    pub layout: SoundLayout,
-}
-
 /// One lane of the Timeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Track {
@@ -109,6 +101,9 @@ pub struct Clip {
     pub in_point: Rational,
     /// Where in the source it stops, in seconds: the first time left out.
     pub out_point: Rational,
+    /// How it sounds, on an audio Track.
+    #[serde(default, skip_serializing_if = "ClipSound::is_default")]
+    pub sound: ClipSound,
 }
 
 /// What a Clip places.
@@ -291,6 +286,19 @@ impl Timeline {
     pub(crate) fn remove_track(&mut self, track: TrackId) -> Result<(Track, usize), Error> {
         let index = self.track_index(track)?;
         Ok((self.tracks.remove(index), index))
+    }
+
+    /// Sets how an audio Track sounds, returning how it did.
+    pub(crate) fn set_track_sound(
+        &mut self,
+        track: TrackId,
+        sound: TrackSound,
+    ) -> Result<TrackSound, Error> {
+        let index = self.track_index(track)?;
+        match &mut self.tracks[index].kind {
+            TrackKind::Audio(now) => Ok(std::mem::replace(now, sound)),
+            TrackKind::Video => Err(Error::TrackIsVideo { track }),
+        }
     }
 
     /// Puts `clip` on `track`, refused if it would overlap a Clip there.
@@ -588,7 +596,7 @@ pub(crate) mod tests {
     use crate::blobs::BlobHash;
     use crate::compile::CacheKey;
     use crate::graph::NodeId;
-    use crate::media::{AudioSpec, ImageSpec, VideoSound, VideoSpec};
+    use crate::media::{AudioSpec, ImageSpec, SoundLayout, VideoSound, VideoSpec};
     use crate::model::{Format, Revision};
     use crate::storyboard::Shot;
     use crate::take::{Take, TakeOutput};
@@ -690,6 +698,7 @@ pub(crate) mod tests {
             start,
             in_point,
             out_point: out,
+            sound: ClipSound::default(),
         }
     }
 
@@ -809,9 +818,7 @@ pub(crate) mod tests {
         assert_eq!(project.source_media(VIDEO, &imported), None);
     }
 
-    const AUDIO: TrackKind = TrackKind::Audio(TrackSound {
-        layout: SoundLayout::Stereo,
-    });
+    const AUDIO: TrackKind = TrackKind::Audio(TrackSound::plain(SoundLayout::Stereo));
 
     /// A video of `picture` seconds with a sound of `sound` seconds, or with
     /// none if that is 0.

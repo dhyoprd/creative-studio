@@ -11,8 +11,8 @@ use common::headless::Headless;
 use common::shot::{Shot, yielded};
 use studio_core::api::{Command, Event, Mutation, Reply, Request};
 use studio_core::{
-    AssetId, Clip, ClipId, ClipSource, Error, ProjectId, Rational, Revision, SceneId, ShotId,
-    TakeId, Timeline, Track, TrackId, TrackKind,
+    AssetId, Clip, ClipId, ClipSound, ClipSource, Error, ProjectId, Rational, Revision, SceneId,
+    ShotId, TakeId, Timeline, Track, TrackId, TrackKind,
 };
 
 fn r(num: i64, den: u32) -> Rational {
@@ -96,6 +96,7 @@ fn adding_a_track_and_placing_a_clip_are_revisioned_undoable_mutations() {
         start: r(5, 24),
         in_point: span.0,
         out_point: span.1,
+        sound: ClipSound::default(),
     };
     let expected = Timeline {
         tracks: vec![video_track(track, vec![placed])],
@@ -701,6 +702,7 @@ fn seeding_places_every_storyboard_shot_with_a_take_as_one_undoable_step() {
         start,
         in_point: Rational::ZERO,
         out_point: r(1, 2),
+        sound: ClipSound::default(),
     };
     let seeded = timeline(&root, project);
     let [track] = &seeded.tracks[..] else {

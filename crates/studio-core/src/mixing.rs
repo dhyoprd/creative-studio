@@ -1,0 +1,184 @@
+//! How the Clips and Tracks of the Timeline sound: their gain, pan and mute.
+//! What plays or Exports them keeps to one order: the Clip's gain, the sum of
+//! the Track, the Track's gain, pan and mute, and the sum of all Tracks.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::error::Error;
+use crate::media::SoundLayout;
+
+/// A change of level in hundredths of a decibel, from -6000 to 2400. 0 changes
+/// nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "i32", into = "i32")]
+pub struct Gain(#[schemars(range(min = -6000, max = 2400))] i32);
+
+impl Gain {
+    pub const NONE: Gain = Gain(0);
+    pub const LOWEST: Gain = Gain(-6000);
+    pub const HIGHEST: Gain = Gain(2400);
+
+    pub fn new(hundredths: i32) -> Result<Gain, Error> {
+        match hundredths {
+            -6000..=2400 => Ok(Gain(hundredths)),
+            _ => Err(Error::InvalidArgument {
+                reason: format!(
+                    "a gain goes from -6000 to 2400 hundredths of a decibel, not {hundredths}"
+                ),
+            }),
+        }
+    }
+
+    /// What samples are multiplied by.
+    pub fn factor(self) -> f32 {
+        10_f64.powf(f64::from(self.0) / 2000.0) as f32
+    }
+}
+
+impl TryFrom<i32> for Gain {
+    type Error = Error;
+
+    fn try_from(hundredths: i32) -> Result<Gain, Error> {
+        Gain::new(hundredths)
+    }
+}
+
+impl From<Gain> for i32 {
+    fn from(gain: Gain) -> i32 {
+        gain.0
+    }
+}
+
+/// Where a Track is heard between the sides, from -100, which is only on the
+/// left, to 100, which is only on the right. 0 is the centre and changes
+/// nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "i32", into = "i32")]
+pub struct Pan(#[schemars(range(min = -100, max = 100))] i32);
+
+impl Pan {
+    pub const CENTRE: Pan = Pan(0);
+    pub const LEFT: Pan = Pan(-100);
+    pub const RIGHT: Pan = Pan(100);
+
+    pub fn new(percent: i32) -> Result<Pan, Error> {
+        match percent {
+            -100..=100 => Ok(Pan(percent)),
+            _ => Err(Error::InvalidArgument {
+                reason: format!("a pan goes from -100 to 100, not {percent}"),
+            }),
+        }
+    }
+
+    /// What the left and the right are multiplied by. The side it goes to stays
+    /// as it is, and the other gets that much of its level less.
+    pub fn factors(self) -> [f32; 2] {
+        let lowered = |by: i32| (100 - by.max(0)) as f32 / 100.0;
+        [lowered(self.0), lowered(-self.0)]
+    }
+}
+
+impl TryFrom<i32> for Pan {
+    type Error = Error;
+
+    fn try_from(percent: i32) -> Result<Pan, Error> {
+        Pan::new(percent)
+    }
+}
+
+impl From<Pan> for i32 {
+    fn from(pan: Pan) -> i32 {
+        pan.0
+    }
+}
+
+/// How a Clip on an audio Track sounds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClipSound {
+    /// Changes its level before the Clips of its Track add up.
+    #[serde(default)]
+    pub gain: Gain,
+}
+
+impl ClipSound {
+    /// Whether it leaves the Clip as its media is.
+    pub fn is_default(&self) -> bool {
+        *self == ClipSound::default()
+    }
+}
+
+/// How an audio Track sounds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TrackSound {
+    /// A mono Track makes one channel of all its Clips, which is heard on both
+    /// sides alike.
+    #[serde(default)]
+    pub layout: SoundLayout,
+    /// Changes the level of its Clips together.
+    #[serde(default)]
+    pub gain: Gain,
+    #[serde(default)]
+    pub pan: Pan,
+    /// Nothing on it is heard.
+    #[serde(default)]
+    pub muted: bool,
+}
+
+impl TrackSound {
+    /// One that changes nothing of its Clips.
+    pub const fn plain(layout: SoundLayout) -> TrackSound {
+        TrackSound {
+            layout,
+            gain: Gain::NONE,
+            pan: Pan::CENTRE,
+            muted: false,
+        }
+    }
+
+    /// What its samples are multiplied by on the left and on the right.
+    pub fn factors(&self) -> [f32; 2] {
+        let gain = match self.muted {
+            true => 0.0,
+            false => self.gain.factor(),
+        };
+        self.pan.factors().map(|side| gain * side)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gain_is_hundredths_of_a_decibel_within_its_limits() {
+        let factor = |hundredths| Gain::new(hundredths).unwrap().factor();
+        assert_eq!(factor(0), 1.0);
+        // Ten times and a thousandth of the level, and 6.02 dB, which is
+        // double to a part in ten thousand.
+        assert_eq!(factor(2000), 10.0);
+        assert!((factor(-6000) - 0.001).abs() < 1e-9);
+        assert!((factor(602) - 2.0).abs() < 2e-4);
+
+        for (hundredths, limit) in [(-6000, Gain::LOWEST), (2400, Gain::HIGHEST)] {
+            assert_eq!(Gain::new(hundredths), Ok(limit));
+        }
+        for outside in [-6001, 2401] {
+            assert!(Gain::new(outside).is_err());
+            assert!(serde_json::from_value::<Gain>(outside.into()).is_err());
+        }
+    }
+
+    #[test]
+    fn a_pan_lowers_the_side_it_goes_away_from() {
+        let factors = |percent| Pan::new(percent).unwrap().factors();
+        assert_eq!(factors(0), [1.0, 1.0]);
+        assert_eq!(factors(-100), [1.0, 0.0]);
+        assert_eq!(factors(100), [0.0, 1.0]);
+        assert_eq!(factors(25), [0.75, 1.0]);
+        for outside in [-101, 101] {
+            assert!(Pan::new(outside).is_err());
+            assert!(serde_json::from_value::<Pan>(outside.into()).is_err());
+        }
+    }
+}

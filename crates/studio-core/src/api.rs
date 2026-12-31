@@ -24,6 +24,7 @@ use crate::frames::DEFAULT_JPEG_QUALITY;
 use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::{FailureKind, JobId, JobPhase};
 use crate::ledger::{JobRecord, JobRecordId, Spend};
+use crate::mixing::{Gain, Pan};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::money::Usd;
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
@@ -385,6 +386,32 @@ pub enum Command {
         clip: ClipId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         take: Option<TakeId>,
+    },
+    /// Names the Output Node whose audio a Shot's Clip on an audio Track lets be
+    /// heard, or without `output` goes by the sound of the whole Take again.
+    SetClipOutput {
+        project: ProjectId,
+        clip: ClipId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<NodeId>,
+    },
+    /// Changes how a Clip on an audio Track sounds, in what is given.
+    SetClipSound {
+        project: ProjectId,
+        clip: ClipId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gain: Option<Gain>,
+    },
+    /// Changes how an audio Track sounds, in what is given.
+    SetTrackSound {
+        project: ProjectId,
+        track: TrackId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gain: Option<Gain>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pan: Option<Pan>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        muted: Option<bool>,
     },
     /// Makes a first cut: places a Clip covering the whole selected Take of
     /// every Shot in a Scene that has one and no Clip on a video Track, in
@@ -1343,6 +1370,9 @@ pub enum Mutation {
     TrimClip,
     RemoveClip,
     PinClip,
+    SetClipOutput,
+    SetClipSound,
+    SetTrackSound,
     SeedTimeline,
     /// A `select_take`, or a Run whose result is a Take its owner already
     /// has, which the engine selects. The engine's is not undoable.

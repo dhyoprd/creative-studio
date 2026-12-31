@@ -25,6 +25,7 @@ use crate::ledger::{
     JobChange, JobRecord, JobRecordId, JobState, LastResult, NewJob, Timestamp, Unfinished,
 };
 use crate::media::MediaSpec;
+use crate::mixing::{ClipSound, Gain, TrackSound};
 use crate::model::{EditRate, Format, NextIds, Project, Revision, State};
 use crate::money::Usd;
 use crate::owner::Owner;
@@ -229,6 +230,12 @@ const MIGRATIONS: &[&str] = &[
     // on one names for its sound.
     "ALTER TABLE track ADD COLUMN layout TEXT;
      ALTER TABLE clip ADD COLUMN output INTEGER;",
+    // 20: how Clips and Tracks sound, of which those with pictures keep the
+    // defaults.
+    "ALTER TABLE clip ADD COLUMN gain INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE track ADD COLUMN gain INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE track ADD COLUMN pan INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE track ADD COLUMN muted INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -679,22 +686,23 @@ impl Bundle {
         let mut timeline = Timeline::default();
         let mut tracks = self
             .conn
-            .prepare("SELECT id, kind, layout FROM track ORDER BY position")
+            .prepare("SELECT id, kind, layout, gain, pan, muted FROM track ORDER BY position")
             .map_err(Error::storage)?;
         let rows = tracks
             .query_map([], |row| {
                 let id = TrackId(unsigned(row, 0)?);
-                Ok((
-                    id,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
+                let written = serde_json::json!({
+                    "kind": row.get::<_, String>(1)?,
+                    "layout": row.get::<_, Option<String>>(2)?,
+                    "gain": row.get::<_, i32>(3)?,
+                    "pan": row.get::<_, i32>(4)?,
+                    "muted": row.get::<_, bool>(5)?,
+                });
+                Ok((id, written))
             })
             .map_err(Error::storage)?;
         for row in rows {
-            let (id, kind, layout) =
-                row.map_err(|error| self.reading("damaged Track rows", error))?;
-            let written = serde_json::json!({ "kind": kind, "layout": layout });
+            let (id, written) = row.map_err(|error| self.reading("damaged Track rows", error))?;
             let kind: TrackKind = serde_json::from_value(written).map_err(|error| {
                 self.damaged(format!("the kind of Track {id} is damaged: {error}"))
             })?;
@@ -709,7 +717,7 @@ impl Bundle {
             .conn
             .prepare(
                 "SELECT id, track, shot, pinned_take, asset,
-                        start_num, start_den, in_num, in_den, out_num, out_den, output
+                        start_num, start_den, in_num, in_den, out_num, out_den, output, gain
                  FROM clip ORDER BY id",
             )
             .map_err(Error::storage)?;
@@ -729,11 +737,12 @@ impl Bundle {
                 };
                 let time =
                     |column| Ok::<_, rusqlite::Error>((row.get(column)?, row.get(column + 1)?));
-                Ok((id, track, source, [time(5)?, time(7)?, time(9)?]))
+                let times = [time(5)?, time(7)?, time(9)?];
+                Ok((id, track, source, times, row.get::<_, i32>(12)?))
             })
             .map_err(Error::storage)?;
         for row in rows {
-            let (id, track, source, times) =
+            let (id, track, source, times, gain) =
                 row.map_err(|error| self.reading("damaged Clip rows", error))?;
             let damaged = |error: Error| self.damaged(format!("Clip {id} is damaged: {error}"));
             let [start, in_point, out_point] =
@@ -744,6 +753,9 @@ impl Bundle {
                 start: start.map_err(damaged)?,
                 in_point: in_point.map_err(damaged)?,
                 out_point: out_point.map_err(damaged)?,
+                sound: ClipSound {
+                    gain: Gain::new(gain).map_err(damaged)?,
+                },
             };
             let kind = timeline.track(track).map_err(damaged)?.kind;
             (clip.check_source(kind, storyboard, assets)).map_err(damaged)?;
@@ -1279,26 +1291,36 @@ impl Bundle {
 /// Writes the Tracks and Clips, after the Shots, Takes and Assets they name.
 fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<(), Error> {
     let mut track_row = tx
-        .prepare("INSERT INTO track (id, position, kind, layout) VALUES (?1, ?2, ?3, ?4)")
+        .prepare(
+            "INSERT INTO track (id, position, kind, layout, gain, pan, muted)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )
         .map_err(Error::storage)?;
     let mut clip_row = tx
         .prepare(
             "INSERT INTO clip (id, track, shot, pinned_take, asset,
                                start_num, start_den, in_num, in_den, out_num, out_den,
-                               output)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                               output, gain)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )
         .map_err(Error::storage)?;
     for (position, track) in timeline.tracks.iter().enumerate() {
         let kind = serde_json::to_value(track.kind).map_err(|error| Error::Internal {
             message: format!("cannot serialise a Track kind: {error}"),
         })?;
+        let sound = match track.kind {
+            TrackKind::Audio(sound) => sound,
+            TrackKind::Video => TrackSound::default(),
+        };
         track_row
             .execute(params![
                 stored(track.id.0)?,
                 stored(position as u64)?,
                 kind["kind"].as_str(),
                 kind["layout"].as_str(),
+                i32::from(sound.gain),
+                i32::from(sound.pan),
+                sound.muted,
             ])
             .map_err(Error::storage)?;
         for clip in &track.clips {
@@ -1324,6 +1346,7 @@ fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<
                     clip.out_point.num(),
                     clip.out_point.den(),
                     output.map(|node| stored(node.0)).transpose()?,
+                    i32::from(clip.sound.gain),
                 ])
                 .map_err(Error::storage)?;
         }
@@ -1629,6 +1652,7 @@ mod tests {
                 start,
                 in_point,
                 out_point,
+                sound: ClipSound::default(),
             }],
         };
         let expected = [

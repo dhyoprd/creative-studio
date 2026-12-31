@@ -1119,6 +1119,10 @@
           "$ref": "#/$defs/Rational",
           "description": "Where in the source it stops, in seconds: the first time left out."
         },
+        "sound": {
+          "$ref": "#/$defs/ClipSound",
+          "description": "How it sounds, on an audio Track."
+        },
         "source": {
           "$ref": "#/$defs/ClipSource"
         },
@@ -1141,6 +1145,17 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "ClipSound": {
+      "description": "How a Clip on an audio Track sounds.",
+      "properties": {
+        "gain": {
+          "$ref": "#/$defs/Gain",
+          "default": 0,
+          "description": "Changes its level before the Clips of its Track add up."
+        }
+      },
+      "type": "object"
     },
     "ClipSource": {
       "description": "What a Clip places.",
@@ -5620,6 +5635,11 @@
       ],
       "type": "object"
     },
+    "Gain": {
+      "description": "A change of level in hundredths of a decibel, from -6000 to 2400. 0 changes\nnothing.",
+      "format": "int32",
+      "type": "integer"
+    },
     "ImageSpec": {
       "description": "A still image: one frame, shown at every time.",
       "properties": {
@@ -7168,6 +7188,9 @@
             "trim_clip",
             "remove_clip",
             "pin_clip",
+            "set_clip_output",
+            "set_clip_sound",
+            "set_track_sound",
             "seed_timeline",
             "undo",
             "redo"
@@ -7625,6 +7648,11 @@
           "type": "string"
         }
       ]
+    },
+    "Pan": {
+      "description": "Where a Track is heard between the sides, from -100, which is only on the\nleft, to 100, which is only on the right. 0 is the centre and changes\nnothing.",
+      "format": "int32",
+      "type": "integer"
     },
     "ParamKind": {
       "description": "The type of a [`ParamValue`].",
@@ -11253,6 +11281,139 @@
           "type": "object"
         },
         {
+          "description": "Names the Output Node whose audio a Shot's Clip on an audio Track lets be\nheard, or without `output` goes by the sound of the whole Take again.",
+          "properties": {
+            "method": {
+              "const": "set_clip_output",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "clip": {
+                  "$ref": "#/$defs/ClipId"
+                },
+                "output": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/NodeId"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "clip"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Changes how a Clip on an audio Track sounds, in what is given.",
+          "properties": {
+            "method": {
+              "const": "set_clip_sound",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "clip": {
+                  "$ref": "#/$defs/ClipId"
+                },
+                "gain": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Gain"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "clip"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Changes how an audio Track sounds, in what is given.",
+          "properties": {
+            "method": {
+              "const": "set_track_sound",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "gain": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Gain"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "muted": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "pan": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Pan"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "track": {
+                  "$ref": "#/$defs/TrackId"
+                }
+              },
+              "required": [
+                "project",
+                "track"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on a video Track, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds, and one that holds only\naudio is skipped for now. `track` can't be an audio Track. It is one mutation and\none undo step; with nothing to place it changes nothing, and the\nrevision stays.",
           "properties": {
             "method": {
@@ -13674,10 +13835,24 @@
     "TrackSound": {
       "description": "How an audio Track sounds.",
       "properties": {
+        "gain": {
+          "$ref": "#/$defs/Gain",
+          "default": 0,
+          "description": "Changes the level of its Clips together."
+        },
         "layout": {
           "$ref": "#/$defs/SoundLayout",
           "default": "stereo",
           "description": "A mono Track makes one channel of all its Clips, which is heard on both\nsides alike."
+        },
+        "muted": {
+          "default": false,
+          "description": "Nothing on it is heard.",
+          "type": "boolean"
+        },
+        "pan": {
+          "$ref": "#/$defs/Pan",
+          "default": 0
         }
       },
       "type": "object"

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use studio_core::{
-    MediaError, MediaReader, PlaybackClip, PlaybackTrack, Rational, SampleStream, SoundFormat,
-    SoundLayout,
+    HeardClip, MediaError, MediaReader, PlaybackClip, PlaybackTrack, Rational, SampleStream,
+    SoundFormat, SoundLayout,
 };
 
 /// The samples of a second in each channel, and how many channels there are.
@@ -61,8 +61,10 @@ impl Mixer {
         }
     }
 
-    /// Puts into `out` what is heard of `tracks` from the `from`th sample on:
-    /// the sum of the Clips that play then, however loud it gets.
+    /// Puts into `out` what is heard of `tracks` from the `from`th sample on,
+    /// however loud it gets: of each Track the sum of the Clips that play then,
+    /// each with its gain, then the Track's own gain, pan and mute, and then the
+    /// sum of all.
     pub(crate) fn mix(
         &mut self,
         tracks: &[PlaybackTrack],
@@ -72,17 +74,16 @@ impl Mixer {
         out.fill(0.0);
         self.used = 0;
         for track in tracks {
-            if self.mix_track(track, from, out.len() / CHANNELS)? {
+            // Nothing is read for a Track that is muted.
+            if !track.sound.muted && self.mix_track(track, from, out.len() / CHANNELS)? {
+                let [left, right] = track.sound.factors();
                 for (heard, sample) in out
                     .chunks_exact_mut(CHANNELS)
-                    .zip(self.track.chunks_exact(track.layout.channels()))
+                    .zip(self.track.chunks_exact(track.sound.layout.channels()))
                 {
-                    let [left, right] = match track.layout {
-                        SoundLayout::Mono => [sample[0]; 2],
-                        SoundLayout::Stereo => [sample[0], sample[1]],
-                    };
-                    heard[0] += left;
-                    heard[1] += right;
+                    // A single channel is heard on both sides.
+                    heard[0] += sample[0] * left;
+                    heard[1] += sample[sample.len() - 1] * right;
                 }
             }
         }
@@ -98,13 +99,14 @@ impl Mixer {
         from: u64,
         count: usize,
     ) -> Result<bool, MediaError> {
-        let channels = track.layout.channels();
+        let layout = track.sound.layout;
+        let channels = layout.channels();
         let to = from + count as u64;
         let mut sum = std::mem::take(&mut self.track);
         sum.clear();
         sum.resize(count * channels, 0.0);
         let mut is_heard = false;
-        for clip in &track.clips {
+        for HeardClip { clip, sound } in &track.clips {
             let (start, end) = (first_sample(clip.start), first_sample(clip.end));
             let (start, end) = (start.max(from), end.min(to));
             if start >= end {
@@ -114,7 +116,7 @@ impl Mixer {
                 continue;
             };
             let part = (start - from) as usize * channels..(end - from) as usize * channels;
-            self.add(clip, track.layout, at, &mut sum[part])?;
+            self.add(clip, layout, at, sound.gain.factor(), &mut sum[part])?;
             is_heard = true;
         }
         self.track = sum;
@@ -122,12 +124,13 @@ impl Mixer {
     }
 
     /// Adds the samples of `clip`'s media from the `at`th on to `out`, which is
-    /// in `layout`. Past its end it is silent.
+    /// in `layout`, each times `gain`. Past its end it is silent.
     fn add(
         &mut self,
         clip: &PlaybackClip,
         layout: SoundLayout,
         at: u64,
+        gain: f32,
         out: &mut [f32],
     ) -> Result<(), MediaError> {
         // What another Clip plays now isn't taken from it.
@@ -166,7 +169,7 @@ impl Mixer {
             heard += got;
         }
         for (sum, sample) in out.iter_mut().zip(&self.read[..heard]) {
-            *sum += sample;
+            *sum += sample * gain;
         }
         open.at = at + (out.len() / channels) as u64;
         self.open.insert(0, open);
@@ -191,7 +194,10 @@ mod tests {
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use studio_core::{BlobHash, FrameRequest, FrameStream, MediaSpec, MediaWriter};
+    use studio_core::{
+        BlobHash, ClipSound, FrameRequest, FrameStream, Gain, MediaSpec, MediaWriter, Pan,
+        TrackSound,
+    };
     use tempfile::TempDir;
 
     use super::*;
@@ -269,19 +275,23 @@ mod tests {
     }
 
     /// `file` from the `in_point`th sample on, heard between two times.
-    fn clip(file: &Path, start: Rational, end: Rational, in_point: i64) -> PlaybackClip {
-        PlaybackClip {
+    fn clip(file: &Path, start: Rational, end: Rational, in_point: i64) -> HeardClip {
+        let clip = PlaybackClip {
             blob: BlobHash::of(b"sound"),
             file: file.to_owned(),
             start,
             end,
             in_point: at(in_point, 1),
+        };
+        HeardClip {
+            clip,
+            sound: ClipSound::default(),
         }
     }
 
-    fn track<const N: usize>(layout: SoundLayout, clips: [PlaybackClip; N]) -> PlaybackTrack {
+    fn track<const N: usize>(layout: SoundLayout, clips: [HeardClip; N]) -> PlaybackTrack {
         PlaybackTrack {
-            layout,
+            sound: TrackSound::plain(layout),
             clips: clips.into(),
         }
     }
@@ -322,6 +332,63 @@ mod tests {
         // However it is asked for.
         assert_eq!(bench.mixed(&tracks, 40, 1), expected);
         assert_eq!(bench.mixed(&tracks, 40, 7), expected);
+    }
+
+    /// Worked out by hand, at gains that are exact factors: 20 dB is ten times.
+    #[test]
+    fn a_clips_gain_comes_before_the_sum_and_the_tracks_gain_pan_and_mute_after_it() {
+        let bench = Bench::new();
+        let steady = |name: &str, layout, samples: &[f32]| {
+            let samples = samples.repeat(4);
+            let file = bench.file(name, layout, &samples);
+            move |hundredths: i32| {
+                let mut placed = clip(&file, at(0, 1), at(4, 1), 0);
+                placed.sound.gain = Gain::new(hundredths).unwrap();
+                placed
+            }
+        };
+        let wide = steady("wide.wav", STEREO, &[0.5, -0.25]);
+        let narrow = steady("narrow.wav", SoundLayout::Mono, &[0.125]);
+        let sounds = |layout, gain, pan, muted| TrackSound {
+            layout,
+            gain: Gain::new(gain).unwrap(),
+            pan: Pan::new(pan).unwrap(),
+            muted,
+        };
+        let heard = |tracks: &[PlaybackTrack]| {
+            let heard = bench.mixed(tracks, 4, 4);
+            assert_eq!(heard, [heard[0]; 4]);
+            heard[0]
+        };
+        // Two Clips at once, though the Timeline has none that overlap.
+        let both = |sound| PlaybackTrack {
+            sound,
+            clips: vec![wide(0), narrow(2000)],
+        };
+        const MONO: SoundLayout = SoundLayout::Mono;
+
+        // 0.5 + 1.25 and -0.25 + 1.25.
+        assert_eq!(heard(&[both(sounds(STEREO, 0, 0, false))]), [1.75, 1.0]);
+        // Ten times that.
+        assert_eq!(heard(&[both(sounds(STEREO, 2000, 0, false))]), [17.5, 10.0]);
+        // Then the pan: a half less on the left, and nothing on the right.
+        let to_right = both(sounds(STEREO, 2000, 50, false));
+        assert_eq!(heard(std::slice::from_ref(&to_right)), [8.75, 10.0]);
+        let to_left = both(sounds(STEREO, 2000, -100, false));
+        assert_eq!(heard(&[to_left]), [17.5, 0.0]);
+        // A mono Track makes one channel first, (0.5 - 0.25) / 2 + 1.25, and
+        // that is panned.
+        let mono = both(sounds(MONO, 0, 0, false));
+        assert_eq!(heard(&[mono]), [1.375; 2]);
+        let mono = both(sounds(MONO, 0, -75, false));
+        assert_eq!(heard(&[mono]), [1.375, 1.375 * 0.25]);
+        // A muted Track adds nothing, whatever its gain, and the others stay.
+        let muted = both(sounds(STEREO, 2000, 0, true));
+        assert_eq!(heard(&[to_right.clone(), muted.clone()]), [8.75, 10.0]);
+        assert_eq!(heard(&[muted]), [0.0; 2]);
+        // What each Track is set to is no matter to the others.
+        let plain = track(STEREO, [narrow(0)]);
+        assert_eq!(heard(&[to_right, plain]), [8.875, 10.125]);
     }
 
     #[test]
