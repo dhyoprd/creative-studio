@@ -315,6 +315,7 @@ fn demanding(host: &Loopback) -> TestRoot {
         };
         let open_ended = NodeTypeDescriptor {
             ordered_params: Vec::new(),
+            ranges: BTreeMap::new(),
             id: NodeTypeId::new("open_ended"),
             version: NodeVersion::Native(1),
             inputs: vec![PortDecl::new("prompt", PortType::Text)],

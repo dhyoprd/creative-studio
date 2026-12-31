@@ -203,6 +203,7 @@ fn node(expert: &EndpointDescriptor, asked: &impl Serialize) -> DagNode {
         makes_user_media: true,
         warnings: Vec::new(),
         rejected: Vec::new(),
+        sound_length: None,
         inputs: Vec::new(),
         output: false,
         key: hashed(&("analysis job", 1, &expert.id, &expert.model_hash, asked)),

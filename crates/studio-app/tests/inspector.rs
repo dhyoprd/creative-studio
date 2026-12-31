@@ -10,8 +10,8 @@ use egui::{Key, Pos2};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::Command;
 use studio_core::{
-    AssetId, EndpointId, Node, NodeId, NodePin, ParamValue, ProjectId, Rational, Share, ShotId,
-    Storyboard, Strength,
+    AssetId, EndpointId, Millionths, Node, NodeId, NodePin, ParamValue, ProjectId, Rational, Share,
+    ShotId, Storyboard, Strength,
 };
 
 /// Opens a project in the workspace after `setup` has built it through the
@@ -308,4 +308,36 @@ fn a_connected_control_maps_strength_is_edited_and_shown_as_it_is_sent() {
     );
     select_node(&mut ui, "Text to image #2");
     ui.wait_until("the strength asked for", |ui| ui.has("Sent as 0.5 now"));
+}
+
+#[test]
+fn a_param_with_a_range_says_its_unit_and_limits_and_refuses_what_is_outside() {
+    let mut ui = UiHarness::open();
+    let (mut gain, mut trim) = (NodeId(0), NodeId(0));
+    open_project(&mut ui, |root, project| {
+        let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+        gain = root.add_node(project, shot, "gain", []);
+        trim = root.add_node(project, shot, "trim_pad_offset", []);
+    });
+    select_the_shot(&mut ui);
+    select_node(&mut ui, "Gain #1");
+    assert!(ui.has("-60 to 60 dB"));
+
+    set_param(&mut ui, "Param gain", "-99");
+    assert!(ui.has("gain is -60 to 60 dB."), "it says why not");
+    assert!(node(&ui, gain).params.is_empty());
+
+    select_node(&mut ui, "Gain #1");
+    set_param(&mut ui, "Param gain", "-6.5");
+    let louder = Millionths::new(-6.5).map(ParamValue::Number);
+    assert_eq!(node(&ui, gain).params.get("gain"), louder.as_ref());
+
+    select_node(&mut ui, "Trim pad offset #2");
+    assert!(ui.has("0 s: the end of the sound"));
+    select_node(&mut ui, "Trim pad offset #2");
+    set_param(&mut ui, "Param out_point", "2.5");
+    select_node(&mut ui, "Trim pad offset #2");
+    assert!(!ui.has("0 s: the end of the sound"));
+    let until = ParamValue::Rational(Rational::new(5, 2).unwrap());
+    assert_eq!(node(&ui, trim).params.get("out_point"), Some(&until));
 }

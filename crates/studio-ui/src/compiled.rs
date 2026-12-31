@@ -166,6 +166,7 @@ pub(crate) mod tests {
         let routed = DagNode {
             characters: Vec::new(),
             camera: None,
+            sound_length: None,
             id: node,
             node_type: NodeTypeId::new("text_to_video"),
             version: NodeVersion::Native(1),

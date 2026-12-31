@@ -81,6 +81,7 @@ mod tests {
         DagNode {
             characters: Vec::new(),
             camera: None,
+            sound_length: None,
             id: NodeId(id),
             node_type: NodeTypeId::new("any"),
             version: NodeVersion::Native(1),

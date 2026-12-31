@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use studio_core::{
     ColorMeta, ColorRange, Frame, FrameRequest, ImageSpec, MediaError, MediaReader, MediaSpec,
-    MediaWriter, PixelFormat, Rational, VideoCodec, VideoEncoding, YuvMatrix,
+    MediaWriter, PixelFormat, Rational, SoundFormat, SoundLayout, VideoCodec, VideoEncoding,
+    YuvMatrix,
 };
 use studio_media::{Decoding, Reader, Writer};
 
@@ -702,4 +703,109 @@ fn round_trips(format: PixelFormat, size: (u32, u32)) {
         assert_eq!((read.width, read.height), size);
         assert!(read.data == written.data, "{what} differs");
     }
+}
+
+fn sound_format(sample_rate: u32, layout: SoundLayout) -> SoundFormat {
+    SoundFormat {
+        sample_rate,
+        layout,
+    }
+}
+
+/// Writes `samples` in pieces that fit nothing.
+fn write_sound(file: &Path, format: SoundFormat, samples: &[f32]) {
+    let mut sink = Writer::new().create_sound(file, format).unwrap();
+    for piece in samples.chunks(777 * format.layout.channels()) {
+        sink.write(piece).unwrap();
+    }
+    sink.finish().unwrap();
+}
+
+/// Tiny, huge, negative zero and far over full scale: nothing is rounded or
+/// cut off.
+#[test]
+fn sound_is_read_back_bit_for_bit() {
+    let awkward = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        1.5,
+        -40.0,
+        1e-30,
+        f32::MIN_POSITIVE,
+        0.1,
+    ];
+    let samples: Vec<f32> = awkward.into_iter().cycle().take(20_000).collect();
+    for (rate, layout) in [
+        (48_000, SoundLayout::Stereo),
+        (48_000, SoundLayout::Mono),
+        (24_000, SoundLayout::Mono),
+    ] {
+        let (_dir, file) = temp("sound.wav");
+        let format = sound_format(rate, layout);
+
+        write_sound(&file, format, &samples);
+
+        let reader = Reader::new(Decoding::Software);
+        let MediaSpec::Audio(spec) = reader.probe(&file).unwrap() else {
+            panic!("expected audio");
+        };
+        let count = samples.len() / layout.channels();
+        assert_eq!(spec.codec, "pcm_f32le");
+        assert_eq!(spec.sample_rate, rate);
+        assert_eq!(spec.channels as usize, layout.channels());
+        assert_eq!(spec.duration, Rational::new(count as i64, rate).unwrap());
+        let mut read = vec![0.0; samples.len() + layout.channels()];
+        let mut stream = reader.open_sound(&file, format).unwrap();
+        assert_eq!(stream.read(&mut read).unwrap(), count);
+        let bits = |samples: &[f32]| samples.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
+        assert!(bits(&read[..samples.len()]) == bits(&samples), "{format:?}");
+    }
+}
+
+#[test]
+fn the_same_sound_gives_the_same_bytes() {
+    let (_dir, first) = temp("first.wav");
+    let (_other, second) = temp("second.wav");
+    let samples: Vec<f32> = (0..9_000).map(|n| (n as f32 * 0.05).sin()).collect();
+
+    write_sound(&first, SoundFormat::PROJECT, &samples);
+    write_sound(&second, SoundFormat::PROJECT, &samples);
+
+    assert_eq!(
+        std::fs::read(first).unwrap(),
+        std::fs::read(second).unwrap()
+    );
+}
+
+#[test]
+fn unfinished_sound_leaves_no_file() {
+    let (_dir, file) = temp("sound.wav");
+    let mut sink = (Writer::new())
+        .create_sound(&file, SoundFormat::PROJECT)
+        .unwrap();
+    sink.write(&[0.5; 20_000]).unwrap();
+
+    drop(sink);
+
+    assert!(!file.exists());
+}
+
+#[test]
+fn sound_nobody_can_play_is_refused() {
+    let (_dir, file) = temp("sound.wav");
+    let writer = Writer::new();
+
+    let timeless = writer.create_sound(&file, sound_format(0, SoundLayout::Mono));
+    assert!(matches!(
+        timeless.err(),
+        Some(MediaError::InvalidRequest { .. })
+    ));
+    let mut sink = writer.create_sound(&file, SoundFormat::PROJECT).unwrap();
+    let halved = sink.write(&[0.0; 3]);
+    assert!(
+        matches!(halved, Err(MediaError::InvalidRequest { .. })),
+        "{halved:?}"
+    );
 }

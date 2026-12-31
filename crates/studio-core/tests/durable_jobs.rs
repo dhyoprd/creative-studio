@@ -340,6 +340,7 @@ fn node_types() -> NodeRegistry {
     for (id, ty) in [("film", PortType::Video), ("still", PortType::Image)] {
         let descriptor = NodeTypeDescriptor {
             ordered_params: Vec::new(),
+            ranges: BTreeMap::new(),
             id: NodeTypeId::new(id),
             version: NodeVersion::Native(1),
             inputs: Vec::new(),

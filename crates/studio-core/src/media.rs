@@ -65,6 +65,17 @@ impl MediaSpec {
         }
     }
 
+    /// Why the sound that a video has can't be read, if it can't.
+    pub fn unreadable_sound(&self) -> Option<&str> {
+        match self {
+            MediaSpec::Video(VideoSpec {
+                sound: Some(VideoSound::Silent { note }),
+                ..
+            }) => note.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Whether it is a video that nobody has measured the sound of yet.
     pub(crate) fn is_sound_unmeasured(&self) -> bool {
         matches!(self, MediaSpec::Video(video) if video.sound.is_none())
@@ -247,20 +258,21 @@ impl SoundLayout {
     }
 }
 
-/// How a consumer wants its samples: 32-bit float, interleaved. Full scale is
-/// from -1 to 1, and what goes over it is kept.
+/// What samples are read as, or written from: 32-bit float, interleaved. Full
+/// scale is from -1 to 1, and what goes over it is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SoundRequest {
+pub struct SoundFormat {
     /// Samples per second in each channel.
     pub sample_rate: u32,
-    /// One channel becomes two alike, and two become one by their average.
-    /// More than two are mixed down so that they can't go over full scale.
+    /// Read as this, one channel becomes two alike, and two become one by
+    /// their average. More than two are mixed down so that they can't go over
+    /// full scale.
     pub layout: SoundLayout,
 }
 
-impl SoundRequest {
+impl SoundFormat {
     /// The project's own sound: 48 kHz stereo.
-    pub const PROJECT: SoundRequest = SoundRequest {
+    pub const PROJECT: SoundFormat = SoundFormat {
         sample_rate: 48_000,
         layout: SoundLayout::Stereo,
     };
@@ -349,9 +361,9 @@ pub trait MediaReader: Send + Sync {
     fn open_sound(
         &self,
         file: &Path,
-        request: SoundRequest,
+        format: SoundFormat,
     ) -> Result<Box<dyn SampleStream>, MediaError> {
-        let _ = (file, request);
+        let _ = (file, format);
         Err(MediaError::Unsupported {
             reason: "this reader reads no sound".to_owned(),
         })
@@ -415,8 +427,8 @@ pub trait MediaReader: Send + Sync {
 /// the caller likes, so it stops when the caller does, and it holds no more
 /// than a moment of the sound however long that is.
 pub trait SampleStream: Send {
-    /// What it was opened with.
-    fn request(&self) -> SoundRequest;
+    /// What it was opened as.
+    fn format(&self) -> SoundFormat;
 
     /// Positions the stream at exactly `sample`, counted in each channel at
     /// the rate asked for. Past the end, the stream is at its end.
@@ -486,7 +498,7 @@ pub struct VideoEncoding {
     pub color: ColorMeta,
 }
 
-/// Encodes media files (ADR-0015): video Frame by Frame, and stills. Only
+/// Encodes media files (ADR-0015): video Frame by Frame, stills, and sound. Only
 /// `studio-media` implements it, and
 /// `studio-app` injects it through [`Services`](crate::Services). Whatever a
 /// writer produces, a [`MediaReader`] reads back.
@@ -524,6 +536,31 @@ pub trait MediaWriter: Send + Sync {
     /// the YUV ones, which no still format keeps exactly. The time the Frame
     /// starts at is not kept. Leaves no file if it fails.
     fn write_still(&self, file: &Path, frame: &Frame) -> Result<(), MediaError>;
+
+    /// Starts writing `file` as sound alone, replacing anything there. It is
+    /// lossless: a reader gives every sample back bit for bit, those over full
+    /// scale too, and the same samples give the same bytes. Fails with
+    /// [`MediaError::InvalidRequest`] for a sample rate it can't write.
+    fn create_sound(
+        &self,
+        file: &Path,
+        format: SoundFormat,
+    ) -> Result<Box<dyn SampleSink>, MediaError> {
+        let _ = (file, format);
+        Err(MediaError::Unsupported {
+            reason: "this writer writes no sound".to_owned(),
+        })
+    }
+}
+
+/// A sound file being written. Dropping it unfinished removes the file.
+pub trait SampleSink: Send {
+    /// Appends interleaved `samples`. Any number that isn't a whole one for
+    /// every channel is an [`MediaError::InvalidRequest`].
+    fn write(&mut self, samples: &[f32]) -> Result<(), MediaError>;
+
+    /// Writes whatever is buffered and closes the file.
+    fn finish(self: Box<Self>) -> Result<(), MediaError>;
 }
 
 /// A media file being written. Dropping it unfinished removes the file.

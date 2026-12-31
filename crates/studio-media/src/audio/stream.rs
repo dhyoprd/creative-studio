@@ -2,7 +2,7 @@
 
 use std::f32::consts::FRAC_1_SQRT_2;
 
-use studio_core::{MediaError, SampleStream, SoundLayout, SoundRequest};
+use studio_core::{MediaError, SampleStream, SoundFormat, SoundLayout};
 
 use super::source::{Piece, Source};
 use crate::libav::{Resampler, Speaker};
@@ -16,7 +16,7 @@ const FILTER: u128 = 32;
 /// An open file's samples.
 pub(crate) struct SoundStream {
     source: Source,
-    request: SoundRequest,
+    format: SoundFormat,
     mix: Mix,
     /// `None` if the source has the rate asked for.
     resampler: Option<Resampler>,
@@ -35,11 +35,11 @@ pub(crate) struct SoundStream {
 }
 
 impl SoundStream {
-    pub(super) fn new(source: Source, request: SoundRequest) -> Result<SoundStream, MediaError> {
+    pub(super) fn new(source: Source, format: SoundFormat) -> Result<SoundStream, MediaError> {
         let mut stream = SoundStream {
-            mix: Mix::new(source.speakers(), request.layout),
+            mix: Mix::new(source.speakers(), format.layout),
             source,
-            request,
+            format,
             resampler: None,
             piece: None,
             taken: 0,
@@ -59,11 +59,11 @@ impl SoundStream {
     }
 
     fn channels(&self) -> usize {
-        self.request.layout.channels()
+        self.format.layout.channels()
     }
 
     fn new_resampler(&self) -> Result<Option<Resampler>, MediaError> {
-        let (from, to) = (self.source.sample_rate(), self.request.sample_rate);
+        let (from, to) = (self.source.sample_rate(), self.format.sample_rate);
         let resampler = (from != to).then(|| Resampler::new(self.channels(), from, to));
         resampler.transpose()
     }
@@ -100,7 +100,7 @@ impl SoundStream {
         if let Some(resampler) = &mut self.resampler {
             resampler.finish(&mut self.made)?;
         }
-        let (from, to) = (self.source.sample_rate(), self.request.sample_rate);
+        let (from, to) = (self.source.sample_rate(), self.format.sample_rate);
         let ends = u128::from(self.source.end().max(0).unsigned_abs()) * u128::from(to);
         let ends = (ends + u128::from(from / 2)) / u128::from(from);
         let ends = u64::try_from(ends).unwrap_or(u64::MAX);
@@ -121,14 +121,14 @@ impl SoundStream {
 }
 
 impl SampleStream for SoundStream {
-    fn request(&self) -> SoundRequest {
-        self.request
+    fn format(&self) -> SoundFormat {
+        self.format
     }
 
     /// The resampler starts anew at a sample that falls on one of the source,
     /// so that it gives what it would have given from the start.
     fn seek(&mut self, sample: u64) -> Result<(), MediaError> {
-        let (from, to) = (self.source.sample_rate(), self.request.sample_rate);
+        let (from, to) = (self.source.sample_rate(), self.format.sample_rate);
         let shared = gcd(from, to);
         let (from, to) = (u128::from(from / shared), u128::from(to / shared));
         let run_up = if self.resampler.is_some() {

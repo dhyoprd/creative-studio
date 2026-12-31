@@ -1,5 +1,7 @@
 //! Feature: Cues, Voices and audio Nodes.
 
+mod dsp;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -9,6 +11,8 @@ use studio_core::{
     Values,
 };
 
+pub use dsp::{FADE, GAIN, TRIM_PAD_OFFSET};
+
 /// A generic Job Node for `Capability::TextToSoundEffect`: a sound effect
 /// from its `prompt` input, on its `audio` output. It is at least `duration`
 /// seconds long, or as long as the Model finds right if that is 0.
@@ -16,16 +20,19 @@ pub const SOUND_EFFECT: &str = "sound_effect";
 
 /// This crate's Node types, for `studio-app` to register.
 pub fn node_types() -> Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> {
-    vec![(
+    let mut types: Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> = vec![(
         sound_effect(),
         Arc::new(JobNode::new(sound_effect_request, &["audio"])),
-    )]
+    )];
+    types.extend(dsp::node_types());
+    types
 }
 
 fn sound_effect() -> NodeTypeDescriptor {
     let any_length = ParamValue::Rational(Rational::ZERO);
     NodeTypeDescriptor {
         ordered_params: Vec::new(),
+        ranges: BTreeMap::new(),
         id: NodeTypeId::new(SOUND_EFFECT),
         version: NodeVersion::Native(1),
         inputs: vec![PortDecl::new("prompt", PortType::Text)],

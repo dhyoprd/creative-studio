@@ -10,8 +10,6 @@ mod encode;
 mod mjpeg;
 mod resample;
 mod scale;
-// Used by the DSP Nodes (#248) and by Exports with sound (#258).
-#[cfg(test)]
 mod sound;
 
 use std::ffi::{CStr, c_char};
@@ -27,6 +25,7 @@ pub(crate) use encode::Encoder;
 pub(crate) use mjpeg::MjpegEncoder;
 pub(crate) use resample::{Resampler, ToFloat};
 pub(crate) use scale::Converter;
+pub(crate) use sound::{SoundCodec, SoundFile};
 
 use crate::License;
 

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use studio_core::{
     AudioSpec, ColorMeta, ColorRange, Frame, FrameRequest, MediaError, MediaKind, MediaReader,
-    MediaSpec, PixelFormat, Rational, SampleStream, SoundLayout, SoundRequest, VideoSound,
+    MediaSpec, PixelFormat, Rational, SampleStream, SoundFormat, SoundLayout, VideoSound,
     VideoSpec, YuvMatrix,
 };
 
@@ -585,15 +585,15 @@ const fn clicks(
     }
 }
 
-const REQUESTS: [SoundRequest; 4] = [
-    SoundRequest::PROJECT,
-    sound_request(44100, SoundLayout::Mono),
-    sound_request(16000, SoundLayout::Mono),
-    sound_request(96000, SoundLayout::Stereo),
+const REQUESTS: [SoundFormat; 4] = [
+    SoundFormat::PROJECT,
+    sound_format(44100, SoundLayout::Mono),
+    sound_format(16000, SoundLayout::Mono),
+    sound_format(96000, SoundLayout::Stereo),
 ];
 
-const fn sound_request(sample_rate: u32, layout: SoundLayout) -> SoundRequest {
-    SoundRequest {
+const fn sound_format(sample_rate: u32, layout: SoundLayout) -> SoundFormat {
+    SoundFormat {
         sample_rate,
         layout,
     }
@@ -601,7 +601,7 @@ const fn sound_request(sample_rate: u32, layout: SoundLayout) -> SoundRequest {
 
 /// What is left of `stream`, read in pieces that fit no codec's frames.
 fn rest_of(stream: &mut dyn SampleStream) -> Vec<f32> {
-    let channels = stream.request().layout.channels();
+    let channels = stream.format().layout.channels();
     let mut samples = Vec::new();
     let mut piece = vec![0.0; 1777 * channels];
     loop {
@@ -614,9 +614,9 @@ fn rest_of(stream: &mut dyn SampleStream) -> Vec<f32> {
     }
 }
 
-fn all_sound(reader: &dyn MediaReader, file: &Path, request: SoundRequest) -> Vec<f32> {
+fn all_sound(reader: &dyn MediaReader, file: &Path, request: SoundFormat) -> Vec<f32> {
     let mut stream = reader.open_sound(file, request).unwrap();
-    assert_eq!(stream.request(), request);
+    assert_eq!(stream.format(), request);
     rest_of(&mut *stream)
 }
 
@@ -740,7 +740,7 @@ pub fn sound_is_as_long_as_its_probe_says(reader: &dyn MediaReader) {
         let sound = spec.sound().expect("it has sound");
 
         assert_eq!(sound.sample_rate, clicks.sample_rate, "{}", clicks.file);
-        let request = sound_request(sound.sample_rate, SoundLayout::Mono);
+        let request = sound_format(sound.sample_rate, SoundLayout::Mono);
         let samples = all_sound(reader, &fixture(clicks.file), request);
         assert_eq!(
             sound.duration,
@@ -766,7 +766,7 @@ pub fn resampling_keeps_a_tone(reader: &dyn MediaReader) {
     ] {
         let file = wav(dir.path(), from, 0b100, &tone(from));
 
-        let samples = all_sound(reader, &file, sound_request(to, SoundLayout::Mono));
+        let samples = all_sound(reader, &file, sound_format(to, SoundLayout::Mono));
 
         // Away from the ends, where the tone starts and stops at once.
         let middle = 1000..to as usize - 1000;
@@ -791,7 +791,7 @@ pub fn channels_become_those_asked_for(reader: &dyn MediaReader) {
             })
             .collect();
         let file = wav(dir.path(), 48000, mask, &samples);
-        let samples = all_sound(reader, &file, sound_request(48000, layout));
+        let samples = all_sound(reader, &file, sound_format(48000, layout));
         samples[..layout.channels()].to_vec()
     };
 
@@ -820,14 +820,14 @@ pub fn loud_channels_together_do_not_clip(reader: &dyn MediaReader) {
     let dir = tempfile::tempdir().unwrap();
     let file = wav(dir.path(), 48000, 0b11_1111, &[1.0; 600]);
 
-    let samples = all_sound(reader, &file, SoundRequest::PROJECT);
+    let samples = all_sound(reader, &file, SoundFormat::PROJECT);
 
     assert!(samples.iter().all(|&sample| sample <= 1.0), "{samples:?}");
 }
 
 pub fn what_has_no_sound_opens_none(reader: &dyn MediaReader) {
     for file in [H264.file, VP9.file, "quadrants.png", "quadrants.jpg"] {
-        let opened = reader.open_sound(&fixture(file), SoundRequest::PROJECT);
+        let opened = reader.open_sound(&fixture(file), SoundFormat::PROJECT);
 
         assert!(matches!(opened, Err(MediaError::NoSound)), "{file}");
     }
@@ -842,7 +842,7 @@ pub fn sound_after_damage_stays_in_its_place(reader: &dyn MediaReader) {
     let file = dir.path().join("damaged.mp4");
     std::fs::write(&file, bytes).unwrap();
 
-    let samples = all_sound(reader, &file, SoundRequest::PROJECT);
+    let samples = all_sound(reader, &file, SoundFormat::PROJECT);
 
     assert_eq!(samples.len(), 2 * 3 * 48000);
     let heard = clicks_in(&samples, 2);
@@ -894,7 +894,7 @@ pub fn measuring_sound_says_what_probing_does_unless_it_is_cancelled(reader: &dy
 
 pub fn room_for_part_of_a_sample_is_refused(reader: &dyn MediaReader) {
     let mut stream = reader
-        .open_sound(&fixture("tone.wav"), SoundRequest::PROJECT)
+        .open_sound(&fixture("tone.wav"), SoundFormat::PROJECT)
         .unwrap();
 
     let read = stream.read(&mut [0.0; 3]);
