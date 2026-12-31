@@ -23,9 +23,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 use studio_core::{
-    BlobHash, CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobOutput,
-    JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, PhaseSink, Price, Provider,
-    ProviderError, ProviderFuture, ProviderId, ProviderKey,
+    BlobHash, CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobInput,
+    JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, MediaRef,
+    PhaseSink, Price, Provider, ProviderError, ProviderFuture, ProviderId, ProviderKey,
 };
 use tokio::time::timeout;
 
@@ -143,11 +143,16 @@ impl Fal {
         let mut input = (model.input)(request)?;
         let client = self.client(Some(&*workspace.phases)).await?;
         let mut source = None;
+        let mut links = Vec::new();
         for media in request.inputs() {
-            let given = workspace.inputs.iter().find(|given| given.media == *media);
-            let given = given.ok_or_else(|| ProviderError::Unsupported {
-                reason: "it wasn't given the media to work from".to_owned(),
-            })?;
+            let given = given(workspace, media)?;
+            if let Takes::Pictures { largest, .. } = model.takes {
+                // So that none is sent if another can't be.
+                Upload::picture(given, largest.unwrap_or(u64::MAX)).await?;
+            }
+        }
+        for media in request.inputs() {
+            let given = given(workspace, media)?;
             let (field, link) = match model.takes {
                 Takes::Words => {
                     return Err(ProviderError::Unsupported {
@@ -160,6 +165,12 @@ impl Fal {
                     let link = self.storage.link(&client, media, picture, workspace);
                     (field, unless_cancelled(workspace, link).await?)
                 }
+                Takes::Pictures { largest, .. } => {
+                    let picture = Upload::picture(given, largest.unwrap_or(u64::MAX));
+                    let link = self.storage.link(&client, media, picture, workspace);
+                    links.push(unless_cancelled(workspace, link).await?);
+                    continue;
+                }
                 Takes::VideoToMap { field, frames } => {
                     let video = Source::of(given, frames, workspace);
                     let video = unless_cancelled(workspace, video).await?;
@@ -171,6 +182,9 @@ impl Fal {
                 }
             };
             input[field] = link.into();
+        }
+        if let Takes::Pictures { place, .. } = model.takes {
+            place(request, links, &mut input);
         }
         if workspace.cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
@@ -335,6 +349,14 @@ impl Provider for Fal {
             Queue(self.client(None).await?).cancel(&queued).await
         })
     }
+}
+
+/// The file of `media`, one of the inputs of a Job in `workspace`.
+fn given<'a>(workspace: &'a JobWorkspace, media: &MediaRef) -> Result<&'a JobInput, ProviderError> {
+    let given = workspace.inputs.iter().find(|given| given.media == *media);
+    given.ok_or_else(|| ProviderError::Unsupported {
+        reason: "it wasn't given the media to work from".to_owned(),
+    })
 }
 
 /// The request in fal's queue that `handle` names.

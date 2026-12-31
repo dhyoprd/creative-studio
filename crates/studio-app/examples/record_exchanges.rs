@@ -43,10 +43,10 @@ use std::time::{Duration, Instant};
 use studio_app::AppConfig;
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
-    BlobHash, CancelOutcome, CancelSignal, EditRate, EndpointDescriptor, Extent, Format, Frame,
-    FrameStreamId, JobHandle, JobInput, JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck,
-    KeyReader, KeyStatus, MediaReader, MediaRef, PhaseSink, PreviewSink, Provider, ProviderId,
-    ProviderKey, Rational, Resolution, SecretError, Usd,
+    BlobHash, CancelOutcome, CancelSignal, CharacterImages, EditRate, EndpointDescriptor, Extent,
+    Format, Frame, FrameStreamId, JobHandle, JobInput, JobPhase, JobRequest, JobStatus,
+    JobWorkspace, KeyCheck, KeyReader, KeyStatus, MediaReader, MediaRef, PhaseSink, PreviewSink,
+    Provider, ProviderId, ProviderKey, Rational, Resolution, SecretError, Usd,
 };
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::ProvidersConfig;
@@ -137,6 +137,14 @@ enum What {
     Wan,
     /// Two seconds at 480p from [`PICTURE`], on Wan.
     WanAnimation,
+    /// A still of the smallest size that Seedream makes, of a Character.
+    Portrait,
+    /// Three seconds at 720p of a Character, from [`PICTURE`], on Kling.
+    Kling,
+    /// Three seconds at 720p of a Character, from text, on Kling's Flash.
+    KlingFlash,
+    /// Two seconds at 480p of a Character, from text, on Wan.
+    WanCharacter,
 }
 
 impl What {
@@ -151,6 +159,10 @@ impl What {
             What::Veo => "fal-ai/veo3.1/lite",
             What::Wan => "alibaba/wan-3.0/text-to-video",
             What::WanAnimation => "alibaba/wan-3.0/image-to-video",
+            What::Portrait => "fal-ai/bytedance/seedream/v4.5/edit",
+            What::Kling => "kling/v4/reference-to-video",
+            What::KlingFlash => "kling/v4/flash/reference-to-video",
+            What::WanCharacter => "alibaba/wan-3.0/reference-to-video",
         }
     }
 
@@ -165,20 +177,36 @@ impl What {
     /// How long what it makes is, in seconds.
     fn duration(self) -> Rational {
         match self {
-            What::Still | What::Seedream => Rational::ZERO,
+            What::Still | What::Seedream | What::Portrait => Rational::ZERO,
             What::Video | What::Depth => Rational::whole(1),
-            What::Wan | What::WanAnimation => Rational::whole(2),
+            What::Wan | What::WanAnimation | What::WanCharacter => Rational::whole(2),
+            What::Kling | What::KlingFlash => Rational::whole(3),
             What::Animation | What::Veo => Rational::whole(4),
             What::Sound => Rational::new(1, 2).expect("half a second"),
         }
     }
 
-    /// The file it is made from, under this crate's folder.
-    fn source(self) -> Option<&'static str> {
+    /// The files it is made from, under this crate's folder, with those that
+    /// show a Character last.
+    fn sources(self) -> &'static [&'static str] {
         match self {
-            What::Animation | What::WanAnimation => Some(PICTURE),
-            What::Depth => Some(FOOTAGE),
-            _ => None,
+            What::Animation | What::WanAnimation | What::Portrait | What::WanCharacter => {
+                &[PICTURE]
+            }
+            // Kling wants two views of whom it shows.
+            What::KlingFlash => &[PICTURE; 2],
+            What::Kling => &[PICTURE; 3],
+            What::Depth => &[FOOTAGE],
+            _ => &[],
+        }
+    }
+
+    /// How many of its files show a Character.
+    fn views(self) -> usize {
+        match self {
+            What::Portrait | What::WanCharacter => 1,
+            What::Kling | What::KlingFlash => 2,
+            _ => 0,
         }
     }
 
@@ -186,9 +214,13 @@ impl What {
     fn size(self) -> (Format, Option<Resolution>) {
         let (width, height, resolution) = match self {
             What::Still => (SIDE, SIDE, None),
-            What::Seedream => (1920, 1920, Resolution::new(1920)),
-            What::Animation | What::Veo => (1280, 720, Resolution::new(720)),
-            What::Video | What::Wan | What::WanAnimation => (853, 480, Resolution::new(480)),
+            What::Seedream | What::Portrait => (1920, 1920, Resolution::new(1920)),
+            What::Animation | What::Veo | What::Kling | What::KlingFlash => {
+                (1280, 720, Resolution::new(720))
+            }
+            What::Video | What::Wan | What::WanAnimation | What::WanCharacter => {
+                (853, 480, Resolution::new(480))
+            }
             What::Depth | What::Sound => (1, 1, None),
         };
         (Format::new(width, height).expect("a size"), resolution)
@@ -199,29 +231,40 @@ impl What {
         let (prompt, seed) = (prompt.to_owned(), 0);
         let duration = self.duration();
         let (frame_size, resolution) = self.size();
+        let views = &inputs[inputs.len() - self.views()..];
+        let shown = CharacterImages {
+            name: "Skerry".to_owned(),
+            images: views.iter().map(|view| view.media.clone()).collect(),
+        };
+        let characters = match views {
+            [] => Vec::new(),
+            _ => vec![shown],
+        };
         match self {
-            What::Still | What::Seedream => JobRequest::TextToImage {
+            What::Still | What::Seedream | What::Portrait => JobRequest::TextToImage {
                 controls: Vec::new(),
-                characters: Vec::new(),
+                characters,
                 prompt,
                 frame_size,
                 resolution,
                 seed,
             },
-            What::Video | What::Veo | What::Wan => JobRequest::TextToVideo {
+            What::Video | What::Veo | What::Wan | What::KlingFlash | What::WanCharacter => {
+                JobRequest::TextToVideo {
+                    controls: Vec::new(),
+                    characters,
+                    prompt,
+                    duration,
+                    frame_size,
+                    resolution,
+                    rate,
+                    camera: None,
+                    seed,
+                }
+            }
+            What::Animation | What::WanAnimation | What::Kling => JobRequest::ImageToVideo {
                 controls: Vec::new(),
-                characters: Vec::new(),
-                prompt,
-                duration,
-                frame_size,
-                resolution,
-                rate,
-                camera: None,
-                seed,
-            },
-            What::Animation | What::WanAnimation => JobRequest::ImageToVideo {
-                controls: Vec::new(),
-                characters: Vec::new(),
+                characters,
                 first_image: inputs[0].media.clone(),
                 prompt,
                 duration,
@@ -254,7 +297,7 @@ impl What {
             ..Extent::default()
         };
         match self {
-            What::Still | What::Seedream | What::Sound => price.amount,
+            What::Still | What::Seedream | What::Portrait | What::Sound => price.amount,
             _ => price.estimate(&made, self.size().1).usd,
         }
     }
@@ -373,6 +416,30 @@ const REST: &[Made] = &[
         what: What::WanAnimation,
         recording: "wan_from_picture",
         prompt: "A lighthouse at dusk",
+        cancel: Cancel::Late,
+    },
+    Made {
+        what: What::Portrait,
+        recording: "seedream_of_a_character",
+        prompt: "Skerry in a storm",
+        cancel: Cancel::Late,
+    },
+    Made {
+        what: What::Kling,
+        recording: "kling_of_a_character",
+        prompt: "Skerry at dusk",
+        cancel: Cancel::Late,
+    },
+    Made {
+        what: What::KlingFlash,
+        recording: "kling_flash_of_a_character",
+        prompt: "Skerry at dusk",
+        cancel: Cancel::Late,
+    },
+    Made {
+        what: What::WanCharacter,
+        recording: "wan_of_a_character",
+        prompt: "Skerry at dusk",
         cancel: Cancel::Late,
     },
 ];
@@ -588,6 +655,19 @@ fn what_it_costs(made: &[Made], maker: &Maker) -> String {
             What::WanAnimation,
             "video of 2 seconds at 480p from a picture",
         ),
+        (What::Portrait, "still of 1920 by 1920 of a Character"),
+        (
+            What::Kling,
+            "video of 3 seconds at 720p of a Character, from a picture",
+        ),
+        (
+            What::KlingFlash,
+            "video of 3 seconds at 720p of a Character",
+        ),
+        (
+            What::WanCharacter,
+            "video of 2 seconds at 480p of a Character",
+        ),
     ] {
         let count = made.iter().filter(|made| made.what == what).count() as u64;
         if count == 0 || what.maker().provider != maker.provider {
@@ -687,8 +767,8 @@ async fn make(
 ) -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
     let sinks = Arc::new(Sinks::default());
-    let inputs = wanted.what.source().map(input);
-    let inputs: Vec<_> = inputs.into_iter().collect::<Result<_, _>>()?;
+    let inputs = wanted.what.sources().iter().map(|file| input(file));
+    let inputs: Vec<_> = inputs.collect::<Result<_, _>>()?;
     let request = wanted.what.request(wanted.prompt, &inputs);
     let workspace = JobWorkspace {
         dir: dir.path().to_owned(),
@@ -875,7 +955,15 @@ mod tests {
              each at most\n\
              making 1 video of 2 seconds at 480p from a picture with \
              alibaba/wan-3.0/image-to-video, for $0.10 each at most\n\
-             that is $0.36 in all on fal"
+             making 1 still of 1920 by 1920 of a Character with \
+             fal-ai/bytedance/seedream/v4.5/edit, for $0.04 each at most\n\
+             making 1 video of 3 seconds at 720p of a Character, from a picture with \
+             kling/v4/reference-to-video, for $0.471 each at most\n\
+             making 1 video of 3 seconds at 720p of a Character with \
+             kling/v4/flash/reference-to-video, for $0.282 each at most\n\
+             making 1 video of 2 seconds at 480p of a Character with \
+             alibaba/wan-3.0/reference-to-video, for $0.10 each at most\n\
+             that is $1.253 in all on fal"
         );
     }
 
@@ -931,15 +1019,44 @@ mod tests {
                 }),
             ),
             ("fal/video_made", What::Video, wan(None)),
+            ("fal/picture_animated", What::Animation, wan(Some(UPLOADED))),
             (
-                "fal/picture_animated",
-                What::Animation,
-                wan(Some(
-                    "https://v3b.fal.media/files/b/scrubbed0001/scrubbed0002.png",
-                )),
+                "fal/still_made",
+                What::Still,
+                json!({
+                    "prompt": "Figure 1 shows Skerry.\nSkerry in a storm",
+                    "image_size": { "width": 1920, "height": 1920 },
+                    "seed": 0,
+                    "num_images": 1,
+                    "max_images": 1,
+                    "image_urls": [UPLOADED],
+                }),
             ),
+            ("fal/picture_animated", What::Animation, {
+                let mut input = kling();
+                input["start_image_url"] = UPLOADED.into();
+                input
+            }),
+            ("fal/picture_animated", What::Animation, kling()),
+            ("fal/picture_animated", What::Animation, {
+                let mut input = wan(None);
+                input["prompt"] = "Image 1 shows Skerry.\nSkerry at dusk".into();
+                input["reference_image_urls"] = json!([UPLOADED]);
+                input
+            }),
         ]) {
-            let vendor = Loopback::replay([in_place_of(like, theirs, made.what, &input)]);
+            // Any of them may upload the picture first, and look whether it
+            // is still there before giving it again.
+            let mut upload = Recording::load("fal/picture_animated");
+            upload.exchanges.truncate(2);
+            let mut there = upload.exchanges[1].clone();
+            there.request.method = "GET".to_owned();
+            there.request.url = UPLOADED.to_owned();
+            there.request.headers.clear();
+            there.response.body = there.request.body.take();
+            upload.exchanges.push(there);
+            let answers = in_place_of(like, theirs, made.what, &input);
+            let vendor = Loopback::replay([answers, upload]);
 
             record_made(
                 made,
@@ -979,6 +1096,22 @@ mod tests {
             .find(|exchange| exchange.request.url.ends_with(ours.endpoint()));
         submission.unwrap().request.body = Some(Body::Json(input.clone()));
         recording
+    }
+
+    /// Where fal keeps the picture in `fal/picture_animated`.
+    const UPLOADED: &str = "https://v3b.fal.media/files/b/scrubbed0001/scrubbed0002.png";
+
+    fn kling() -> Value {
+        json!({
+            "prompt": "@Element1 shows Skerry.\nSkerry at dusk",
+            "aspect_ratio": "16:9",
+            "duration": 3,
+            "resolution": "720p",
+            "elements": [{
+                "frontal_image_url": UPLOADED,
+                "reference_image_urls": [UPLOADED],
+            }],
+        })
     }
 
     fn wan(picture: Option<&str>) -> Value {

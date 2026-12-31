@@ -435,7 +435,9 @@ fn the_inspector_says_why_an_endpoint_is_chosen_and_why_others_are_not() {
 
     assert!(ui.has(&format!("Goes to {chosen}")));
     assert!(ui.has("Why: it is best of 2 eligible Endpoints by the preset Economy."));
-    assert!(ui.has(&format!("Ruled out: {ruled_out} of {all} Endpoints")));
+    let header = format!("Ruled out: {ruled_out} of {all} Endpoints");
+    assert!(!ui.has(METERED), "they are many, so they are folded away");
+    click(&mut ui, &header);
     assert!(ui.has(METERED));
     let mut words = reason.to_string();
     words[..1].make_ascii_uppercase();

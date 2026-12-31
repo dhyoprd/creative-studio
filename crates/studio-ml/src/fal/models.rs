@@ -6,13 +6,13 @@ use std::ops::RangeInclusive;
 
 use serde_json::{Value, json};
 use studio_core::{
-    Aspect, Capability, Date, Durations, EndpointDescriptor, Format, JobRequest, Limits, MediaKind,
-    OutputRights, Price, PriceUnit, ProviderError, Rational, Resolution, ResolutionPrice,
-    UsageTerms, Usd,
+    Aspect, Capability, CharacterLimits, Date, Durations, EndpointDescriptor, EndpointId, Format,
+    JobRequest, Limits, MediaKind, MediaSpec, ModelId, OutputRights, Price, PriceUnit,
+    ProviderError, Rational, Resolution, ResolutionPrice, UsageTerms, Usd,
 };
 
 use super::storage::{MEDIA_TERMS, VIDEO_TERMS};
-use crate::{FAL, camera};
+use crate::{FAL, camera, characters};
 
 /// One Model on fal.
 pub(super) struct Model {
@@ -61,6 +61,14 @@ pub(super) enum Takes {
     Picture {
         /// The field of its input that takes the link to it.
         field: &'static str,
+        /// The largest one, in bytes, if fal says.
+        largest: Option<u64>,
+    },
+    /// All the pictures of a request.
+    Pictures {
+        /// Writes the links to them, in the order of [`JobRequest::inputs`],
+        /// into its input.
+        place: fn(&JobRequest, Vec<String>, &mut Value),
         /// The largest one, in bytes, if fal says.
         largest: Option<u64>,
     },
@@ -133,6 +141,46 @@ pub(super) const MODELS: &[Model] = &[
         listed: listed(50_000_000, "seconds"),
     },
     Model {
+        endpoint: seedream_edit,
+        input: seedream_edit_input,
+        takes: Takes::Pictures {
+            place: |_, links, input| input["image_urls"] = links.into(),
+            largest: None,
+        },
+        bills_by_price: true,
+        listed: listed(40_000_000, "images"),
+    },
+    Model {
+        endpoint: kling,
+        input: kling_input,
+        takes: Takes::Pictures {
+            place: place_elements,
+            largest: Some(KLING_LARGEST),
+        },
+        bills_by_price: false,
+        listed: listed(157_000_000, "seconds"),
+    },
+    Model {
+        endpoint: kling_flash,
+        input: kling_flash_input,
+        takes: Takes::Pictures {
+            place: place_elements,
+            largest: Some(KLING_LARGEST),
+        },
+        bills_by_price: false,
+        listed: listed(94_000_000, "seconds"),
+    },
+    Model {
+        endpoint: wan_from_references,
+        input: wan_from_references_input,
+        takes: Takes::Pictures {
+            place: |_, links, input| input["reference_image_urls"] = links.into(),
+            largest: None,
+        },
+        bills_by_price: false,
+        listed: listed(50_000_000, "seconds"),
+    },
+    Model {
         endpoint: video_depth,
         input: video_depth_input,
         takes: Takes::VideoToMap {
@@ -165,6 +213,10 @@ pub(super) fn model(id: &str) -> Option<&'static Model> {
 
 /// The day the pages of the Models below were read.
 const CHECKED: Date = Date::new(2026, 12, 24).expect("a day in December");
+
+/// The day those were read that came with Characters, cameras and Control
+/// Maps, and the ratings of these.
+const CHECKED_M4: Date = Date::new(2026, 12, 31).expect("a day in December");
 
 /// Z-Image Turbo by Tongyi-MAI.
 ///
@@ -290,6 +342,71 @@ const SEEDREAM_SHAPES: [(u32, u32); 9] = [
 
 /// How long each side of a picture may be, in pixels.
 const SEEDREAM_SIDES: RangeInclusive<u32> = 1920..=4096;
+
+/// Seedream 4.5, making a picture from others: of Characters by what their
+/// references show.
+///
+/// - Price: <https://fal.ai/models/fal-ai/bytedance/seedream/v4.5/edit> says
+///   "$0.04" for each image, which are those it makes, however many it is
+///   given.
+/// - Limits: "Presently, up to 10 image inputs are allowed", and the field is
+///   required, <https://fal.ai/models/fal-ai/bytedance/seedream/v4.5/edit/api>.
+///   The sizes are those of [`seedream`].
+/// - The rest is as with [`seedream`].
+///
+/// Read 2026-12-31.
+fn seedream_edit() -> EndpointDescriptor {
+    let made = seedream();
+    EndpointDescriptor {
+        id: EndpointId("fal-ai/bytedance/seedream/v4.5/edit".to_owned()),
+        model_hash: "2026-12-31".to_owned(),
+        // Rated 1038, on the board for editing:
+        // <https://artificialanalysis.ai/image/leaderboard/editing>.
+        quality: 0.55,
+        price: Some(Price::new(
+            Usd::from_nanos(40_000_000),
+            PriceUnit::Job,
+            CHECKED_M4,
+        )),
+        limits: Limits {
+            characters: ANY_TEN,
+            ..made.limits.clone()
+        },
+        media_terms: Some(MEDIA_TERMS.to_owned()),
+        ..made
+    }
+}
+
+/// Ten images, of one Character or of ten.
+const ANY_TEN: CharacterLimits = CharacterLimits {
+    most: 10,
+    images_each: 10,
+    images: 10,
+    fewest_each: 1,
+    needed: true,
+};
+
+/// Its page calls the pictures "Figure 1" and so on.
+fn seedream_edit_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let mut input = seedream_input(request)?;
+    let JobRequest::TextToImage { prompt, .. } = request else {
+        return Err(not_offered(request));
+    };
+    shows_somebody(request)?;
+    let token = |index| format!("Figure {}", index + 1);
+    input["prompt"] = characters::introduced(prompt, request, token).into();
+    Ok(input)
+}
+
+/// Refuses a request without Characters, for a Model that needs some.
+fn shows_somebody(request: &JobRequest) -> Result<(), ProviderError> {
+    match request.characters() {
+        [] => Err(ProviderError::Unsupported {
+            reason: "it makes nothing without a Character".to_owned(),
+        }),
+        _ => Ok(()),
+    }
+}
 
 /// The only number that costs more is that of the pictures.
 fn seedream_input(request: &JobRequest) -> Result<Value, ProviderError> {
@@ -549,6 +666,220 @@ fn wan_input(request: &JobRequest) -> Result<Value, ProviderError> {
     }))
 }
 
+/// Wan 3.0, making a video of Characters by what their references show.
+///
+/// - Price: <https://fal.ai/models/alibaba/wan-3.0/reference-to-video> says
+///   the same as [`wan`]'s pages. Only "Input video duration is billed in
+///   addition", and it is given none.
+/// - Limits: "Up to 10 reference image URLs", on its `/api` page. It says
+///   nothing of how large one may be. It has no field for a first image.
+/// - The rest is as with [`wan`].
+///
+/// Read 2026-12-31.
+fn wan_from_references() -> EndpointDescriptor {
+    let mut endpoint = wan(
+        "alibaba/wan-3.0/reference-to-video",
+        Capability::TextToVideo,
+        // Rated 1169, from text alone.
+        0.73,
+    );
+    endpoint.model_hash = "2026-12-31".to_owned();
+    if let Some(price) = &mut endpoint.price {
+        price.checked = CHECKED_M4;
+    }
+    endpoint.limits.characters = ANY_TEN;
+    endpoint.media_terms = Some(MEDIA_TERMS.to_owned());
+    endpoint
+}
+
+/// "Reference media can be addressed positionally, e.g. 'the subject in Image
+/// 1 walks past Video 1'."
+fn wan_from_references_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let JobRequest::TextToVideo { prompt, .. } = request else {
+        return Err(not_offered(request));
+    };
+    shows_somebody(request)?;
+    let mut input = wan_input(request)?;
+    let told = camera::in_words(prompt, request);
+    let said = characters::introduced(&told, request, |index| format!("Image {}", index + 1));
+    WAN.takes(&said)?;
+    input["prompt"] = said.into();
+    Ok(input)
+}
+
+/// Kling 4 by Kuaishou, making a video of Characters by what their references
+/// show, from a first image or without one.
+///
+/// - Price: <https://fal.ai/models/kling/v4/reference-to-video> says "Without
+///   video input, each second of output costs $0.157 at 720p, $0.235 at 1080p,
+///   or $0.549 at 4K". It is given none, and no HDR is asked for. The price
+///   has the sound in it, which can't be left out.
+/// - Limits: its `/api` page has 3 to 30 seconds and up to 7 elements, each
+///   with a "frontal image (main view)" and "additional views of the element
+///   from different angles (1-3)". So a Character needs two images. What its
+///   schema says of an image is [`kling_takes`].
+/// - Its `elements` are optional there, but this is the Model for references,
+///   and nobody says what it does without any.
+/// - Use: fal's registry has it as "commercial".
+/// - It takes no seed.
+///
+/// Read 2026-12-31. Kling 3's image to video takes elements too, but its page
+/// doesn't say how many, nor how large its videos are.
+fn kling() -> EndpointDescriptor {
+    EndpointDescriptor {
+        // Rated 1144 from text and 1134 from an image. This is by the lower.
+        quality: 0.68,
+        // Five seconds at 720p.
+        est_cost_usd: 0.785,
+        price: Some(Price {
+            by_resolution: vec![at(1080, 235_000_000), at(2160, 549_000_000)],
+            ..Price::new(
+                Usd::from_nanos(157_000_000),
+                PriceUnit::OutputSecond,
+                CHECKED_M4,
+            )
+        }),
+        limits: Limits {
+            inputs: vec![MediaKind::Image],
+            characters: ELEMENTS,
+            ..KLING.limits()
+        },
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Commercial),
+        media_terms: Some(MEDIA_TERMS.to_owned()),
+        ..EndpointDescriptor::new(
+            "kling/v4/reference-to-video",
+            FAL,
+            "kling-4.0",
+            "2026-12-31",
+            &[Capability::TextToVideo, Capability::ImageToVideo],
+        )
+    }
+}
+
+/// Kling 4 Flash, which is [`kling`] for less.
+///
+/// - Price: <https://fal.ai/models/kling/v4/flash/reference-to-video> says
+///   "Video costs $0.094 per second at 720p".
+/// - Limits: its `/api` page has 3 to 20 seconds, at 720p only.
+///
+/// Read 2026-12-31.
+fn kling_flash() -> EndpointDescriptor {
+    let dearer = kling();
+    EndpointDescriptor {
+        id: EndpointId("kling/v4/flash/reference-to-video".to_owned()),
+        model: ModelId("kling-4.0-flash".to_owned()),
+        // No board rates it. It is taken to be as good as Kling 3, which is
+        // rated 1000 on both.
+        quality: 0.50,
+        est_cost_usd: 0.47,
+        price: Some(Price::new(
+            Usd::from_nanos(94_000_000),
+            PriceUnit::OutputSecond,
+            CHECKED_M4,
+        )),
+        limits: Limits {
+            inputs: vec![MediaKind::Image],
+            characters: ELEMENTS,
+            ..KLING_FLASH.limits()
+        },
+        ..dearer
+    }
+}
+
+const KLING: Videos = Videos {
+    shapes: &[(16, 9), (9, 16), (1, 1), (4, 3), (3, 4), (21, 9)],
+    resolutions: &[720, 1080, 2160],
+    seconds: 3..=30,
+    step: 1,
+    longest_prompt: 26_000,
+};
+
+const KLING_FLASH: Videos = Videos {
+    resolutions: &[720],
+    seconds: 3..=20,
+    ..KLING
+};
+
+const ELEMENTS: CharacterLimits = CharacterLimits {
+    most: 7,
+    images_each: 4,
+    images: 28,
+    fewest_each: 2,
+    needed: true,
+};
+
+/// "Max file size: 30.0MB", in millions of bytes to be on the safe side.
+const KLING_LARGEST: u64 = 30_000_000;
+
+fn kling_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    kling_input_of(&KLING, request)
+}
+
+fn kling_flash_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    kling_input_of(&KLING_FLASH, request)
+}
+
+fn kling_input_of(videos: &Videos, request: &JobRequest) -> Result<Value, ProviderError> {
+    let asked = videos.asked(request)?;
+    shows_somebody(request)?;
+    for picture in request.inputs() {
+        kling_takes(&picture.spec)?;
+    }
+    let token = |index| format!("@Element{}", index + 1);
+    let said = characters::introduced_whole(&asked.prompt, request, token);
+    videos.takes(&said)?;
+    Ok(json!({
+        "prompt": said,
+        "aspect_ratio": asked.shape,
+        "duration": asked.seconds,
+        "resolution": match asked.resolution.as_str() {
+            "2160p" => "4k",
+            offered => offered,
+        },
+    }))
+}
+
+/// "Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect
+/// ratio: 2.50". Said before anything is uploaded.
+fn kling_takes(picture: &MediaSpec) -> Result<(), ProviderError> {
+    let Some((width, height)) = picture.size() else {
+        return Err(ProviderError::Unsupported {
+            reason: "it takes a picture".to_owned(),
+        });
+    };
+    let (short, long) = (width.min(height), width.max(height));
+    let unsupported = |why: &str| {
+        Err(ProviderError::Unsupported {
+            reason: format!("a picture of {width}x{height} pixels is {why}"),
+        })
+    };
+    if short < 300 {
+        return unsupported("smaller than the 300x300 it takes at least");
+    }
+    if u64::from(long) * 2 > u64::from(short) * 5 {
+        return unsupported("more than 2.5 times as long as it is wide, and it takes none that is");
+    }
+    Ok(())
+}
+
+/// A first image has its own field, and each Character is an element: the
+/// first of its images is the main view.
+fn place_elements(request: &JobRequest, links: Vec<String>, input: &mut Value) {
+    let mut links = links.into_iter();
+    if let JobRequest::ImageToVideo { .. } = request {
+        input["start_image_url"] = links.next().into();
+    }
+    let elements = request.characters().iter().map(|character| {
+        let mut views = links.by_ref().take(character.images.len());
+        json!({
+            "frontal_image_url": views.next(),
+            "reference_image_urls": views.collect::<Vec<_>>(),
+        })
+    });
+    input["elements"] = elements.collect();
+}
+
 /// Video Depth Anything Small, which maps the depth of a video.
 ///
 /// - Price: <https://fal.ai/models/fal-ai/depth-anything-video> says "Your
@@ -690,12 +1021,7 @@ impl Videos {
         };
         let unsupported = |reason| ProviderError::Unsupported { reason };
         let prompt = camera::in_words(prompt, request);
-        if prompt.chars().count() > self.longest_prompt {
-            let longest = self.longest_prompt;
-            return Err(unsupported(format!(
-                "it takes a prompt of up to {longest} characters, with what it says of the camera"
-            )));
-        }
+        self.takes(&prompt)?;
         let (width, height) = (frame_size.width(), frame_size.height());
         let shape = self
             .shape(*frame_size)
@@ -720,6 +1046,20 @@ impl Videos {
         })
     }
 
+    /// Refuses a `prompt` that is too long, with all that is said in it.
+    fn takes(&self, prompt: &str) -> Result<(), ProviderError> {
+        if prompt.chars().count() <= self.longest_prompt {
+            return Ok(());
+        }
+        let longest = self.longest_prompt;
+        Err(ProviderError::Unsupported {
+            reason: format!(
+                "it takes a prompt of up to {longest} characters, with what it says of the \
+                 camera and of Characters"
+            ),
+        })
+    }
+
     fn shape(&self, size: Format) -> Option<String> {
         let mut shapes = self.shapes.iter();
         let (width, height) =
@@ -736,7 +1076,7 @@ fn not_offered(request: &JobRequest) -> ProviderError {
 
 #[cfg(test)]
 mod tests {
-    use studio_core::{BlobHash, EditRate, ImageSpec, MediaRef, MediaSpec};
+    use studio_core::{BlobHash, CharacterImages, EditRate, ImageSpec, MediaRef, MediaSpec};
 
     use super::*;
 
@@ -768,9 +1108,16 @@ mod tests {
             let (inputs, frames) = match model.takes {
                 Takes::Words => (vec![], None),
                 Takes::Picture { .. } => (vec![MediaKind::Image], None),
+                Takes::Pictures { .. } => {
+                    assert!(endpoint.media_terms.is_some(), "{id}");
+                    let animates = endpoint.offers(Capability::ImageToVideo);
+                    let first = animates.then_some(MediaKind::Image);
+                    (Vec::from_iter(first), None)
+                }
                 Takes::VideoToMap { frames, .. } => (vec![MediaKind::Video], Some(frames)),
             };
-            assert_eq!(endpoint.media_terms.is_some(), !inputs.is_empty(), "{id}");
+            let takes_media = !matches!(model.takes, Takes::Words);
+            assert_eq!(endpoint.media_terms.is_some(), takes_media, "{id}");
             assert_eq!(endpoint.limits.inputs, inputs, "{id}");
             assert_eq!(endpoint.limits.source_frames, frames, "{id}");
             // One price for all units, or what they came to isn't known.
@@ -783,7 +1130,7 @@ mod tests {
     }
 
     /// What #121 asks for: a choice of prices for whatever a Shot begins with,
-    /// and nothing that retires within 90 days of 2026-12-24.
+    /// and nothing that retires within 90 days of 2026-12-31.
     #[test]
     fn there_is_a_dear_and_a_cheap_model_for_each_capability_and_none_retires_soon() {
         let endpoints: Vec<_> = MODELS.iter().map(|model| (model.endpoint)()).collect();
@@ -797,7 +1144,8 @@ mod tests {
                 duration: Some(Rational::whole(4)),
                 ..Default::default()
             };
-            let offering = endpoints.iter().filter(|e| e.offers(capability));
+            let offering =
+                (endpoints.iter()).filter(|e| e.offers(capability) && !e.limits.characters.needed);
             let price = |e: &EndpointDescriptor| {
                 let price = e.price.as_ref().unwrap();
                 price.estimate(&made, Resolution::new(resolution)).usd
@@ -811,7 +1159,7 @@ mod tests {
                 "{capability}"
             );
         }
-        let soon = Date::new(2027, 3, 24).unwrap();
+        let soon = Date::new(2027, 3, 31).unwrap();
         for endpoint in endpoints {
             let on = endpoint.retirement.map(|retirement| retirement.on);
             assert!(on.is_none_or(|on| on > soon), "{}", endpoint.id);
@@ -865,6 +1213,124 @@ mod tests {
             rate,
             camera,
             seed,
+        }
+    }
+
+    /// What #209 asks for: Characters in stills and in videos of either
+    /// kind, those from text alone at different prices.
+    #[test]
+    fn characters_can_be_in_whatever_is_made() {
+        let endpoints: Vec<_> = MODELS.iter().map(|model| (model.endpoint)()).collect();
+        let prices = |capability| {
+            let offering =
+                (endpoints.iter()).filter(|e| e.offers(capability) && e.limits.characters.most > 0);
+            let prices = offering.map(|e| e.price.as_ref().unwrap().amount);
+            prices.collect::<std::collections::BTreeSet<_>>()
+        };
+        assert!(!prices(Capability::TextToImage).is_empty());
+        assert!(!prices(Capability::ImageToVideo).is_empty());
+        assert!(prices(Capability::TextToVideo).len() >= 2);
+    }
+
+    /// `request`, showing these Characters by so many images each.
+    fn showing(mut request: JobRequest, shown: &[(&str, u8)]) -> JobRequest {
+        let picture = |name: &str, index: u8| MediaRef {
+            blob: BlobHash::of(format!("{name} {index}").as_bytes()),
+            spec: MediaSpec::Image(ImageSpec {
+                width: 400,
+                height: 300,
+                codec: "png".to_owned(),
+            }),
+        };
+        let shown = shown.iter().map(|&(name, images)| CharacterImages {
+            name: name.to_owned(),
+            images: (0..images).map(|index| picture(name, index)).collect(),
+        });
+        match &mut request {
+            JobRequest::TextToImage { characters, .. }
+            | JobRequest::TextToVideo { characters, .. }
+            | JobRequest::ImageToVideo { characters, .. } => *characters = shown.collect(),
+            other => unreachable!("{other:?}"),
+        }
+        request
+    }
+
+    fn links(count: usize) -> Vec<String> {
+        (1..=count).map(|n| format!("https://{n}")).collect()
+    }
+
+    #[test]
+    fn each_character_is_an_element_beside_the_first_image() {
+        let film = video(Rational::whole(5), (1280, 720), 720);
+        let shown = [("Ana", 2), ("Bo", 3)];
+        let mut elements = json!({ "elements": [
+            { "frontal_image_url": "https://1", "reference_image_urls": ["https://2"] },
+            {
+                "frontal_image_url": "https://3",
+                "reference_image_urls": ["https://4", "https://5"],
+            },
+        ]});
+        let mut input = json!({});
+        place_elements(&showing(film.clone(), &shown), links(5), &mut input);
+        assert_eq!(input, elements);
+
+        elements["start_image_url"] = "https://0".into();
+        let mut all = vec!["https://0".to_owned()];
+        all.extend(links(5));
+        let mut input = json!({});
+        place_elements(&showing(animated(film), &shown), all, &mut input);
+        assert_eq!(input, elements);
+    }
+
+    #[test]
+    fn a_character_is_named_in_the_vendors_words_before_the_prompt() {
+        let film = showing(
+            video(Rational::whole(5), (3840, 2160), 2160),
+            &[("Ana", 2), ("Bo", 2)],
+        );
+        let kling = json!({
+            "prompt": "@Element1 shows Ana. @Element2 shows Bo.\nA lighthouse at dusk",
+            "aspect_ratio": "16:9",
+            "duration": 5,
+            "resolution": "4k",
+        });
+        assert_eq!(kling_input(&film), Ok(kling));
+        assert!(kling_flash_input(&film).is_err(), "it makes 720p only");
+
+        let film = showing(
+            video(Rational::whole(5), (1280, 720), 720),
+            &[("Ana", 2), ("Bo", 1)],
+        );
+        let named = "Image 1 and Image 2 show Ana. Image 3 shows Bo.\nA lighthouse at dusk";
+        assert_eq!(wan_from_references_input(&film).unwrap()["prompt"], named);
+        assert!(wan_from_references_input(&animated(film)).is_err());
+
+        let picture = showing(still(2048, 2048), &[("Ana", 2), ("Bo", 1)]);
+        let input = seedream_edit_input(&picture).unwrap();
+        let named = "Figure 1 and Figure 2 show Ana. Figure 3 shows Bo.\nA lighthouse at dusk";
+        assert_eq!(input["prompt"], named);
+        assert_eq!(input["num_images"], 1);
+    }
+
+    #[test]
+    fn a_model_for_references_makes_nothing_without_any_or_with_odd_ones() {
+        let film = video(Rational::whole(5), (1280, 720), 720);
+        assert!(kling_input(&film).is_err());
+        assert!(wan_from_references_input(&film).is_err());
+        assert!(seedream_edit_input(&still(2048, 2048)).is_err());
+
+        let of = |width, height| {
+            MediaSpec::Image(ImageSpec {
+                width,
+                height,
+                codec: "png".to_owned(),
+            })
+        };
+        for size in [(300, 300), (300, 750), (750, 300), (4000, 3000)] {
+            assert!(kling_takes(&of(size.0, size.1)).is_ok(), "{size:?}");
+        }
+        for size in [(299, 400), (400, 299), (300, 751), (751, 300)] {
+            assert!(kling_takes(&of(size.0, size.1)).is_err(), "{size:?}");
         }
     }
 
@@ -933,6 +1399,10 @@ mod tests {
         assert_eq!(cost(wan_from_text(), 5, 720), cents(50));
         assert_eq!(cost(wan_from_image(), 2, 480), cents(10));
         assert_eq!(cost(wan_from_text(), 30, 1080), cents(600));
+        assert_eq!(cost(wan_from_references(), 5, 720), cents(50));
+        assert_eq!(cost(kling(), 5, 2160), Usd::from_nanos(2_745_000_000));
+        assert_eq!(cost(kling(), 5, 1080), Usd::from_nanos(1_175_000_000));
+        assert_eq!(cost(kling_flash(), 10, 720), cents(94));
     }
 
     /// The Large Model, fal's default, has other rights.

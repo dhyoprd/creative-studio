@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use studio_core::{
-    BlobHash, CancelSignal, EndpointDescriptor, Frame, FrameRequest, FrameStreamId, JobFailure,
-    JobHandle, JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, MediaError,
-    MediaReader, MediaRef, MediaSink, MediaSpec, MediaWriter, PhaseSink, PixelFormat, PreviewSink,
-    Provider, ProviderError, Rational, VideoEncoding,
+    BlobHash, CancelSignal, Crop, EndpointDescriptor, Frame, FrameRequest, FrameStreamId,
+    JobFailure, JobHandle, JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace,
+    MediaError, MediaReader, MediaRef, MediaSink, MediaSpec, MediaWriter, PhaseSink, PixelFormat,
+    PreviewSink, Provider, ProviderError, Rational, VideoEncoding,
 };
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::ProvidersConfig;
@@ -277,4 +277,23 @@ pub fn decode(file: &Path, format: PixelFormat) -> (MediaSpec, Vec<Frame>) {
         frames.push(frame);
     }
     (stream.spec().clone(), frames)
+}
+
+/// The file of `crop` of the still `file`, as the engine should cut it.
+pub fn cut(file: &Path, crop: Crop) -> Vec<u8> {
+    let (_, frames) = decode(file, PixelFormat::Rgb8);
+    let whole = &frames[0];
+    let lines = whole.data.chunks_exact(whole.width as usize * 3);
+    let lines = lines.skip(crop.y as usize).take(crop.height as usize);
+    let (from, to) = (crop.x as usize * 3, (crop.x + crop.width) as usize * 3);
+    let part = Frame {
+        width: crop.width,
+        height: crop.height,
+        data: lines.flat_map(|line| &line[from..to]).copied().collect(),
+        ..whole.clone()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cut = dir.path().join("cut.png");
+    Writer::new().write_still(&cut, &part).unwrap();
+    std::fs::read(cut).unwrap()
 }

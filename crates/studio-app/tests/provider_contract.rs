@@ -16,9 +16,10 @@ use common::jobs::{
 };
 use common::local::{Local, depth_fixture, ml_fixture, rembrandts_landmarks};
 use common::secrecy::KEY;
+use serde_json::json;
 use studio_core::{
-    BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, CharacterImages, ControlMap,
-    EditRate, EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format, JobHandle, JobId,
+    BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, ControlMap, EditRate,
+    EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format, JobHandle, JobId,
     JobOutput, JobPhase, JobRequest, JobStatus, MediaReader, MediaRef, MediaSpec, Millionths,
     MoveDirection, PixelFormat, Provider, ProviderError, Rational, Value,
 };
@@ -824,15 +825,22 @@ fn test_provider(forgetful: bool, request: fn(&str, u64) -> JobRequest) -> Subje
 
 /// fal by its Endpoint for stills, on exchanges with its queue.
 fn fal_stills() -> Subject {
-    let hosts = Loopback::replay(fal::recordings([
-        "fal/still_made",
-        "fal/still_cancelled",
-        "fal/still_others",
-        "fal/still_failed",
-    ]));
+    let hosts = Loopback::replay(fal::recordings(STILLS));
+    fal_stills_by(fal::ENDPOINT, hosts, still)
+}
+
+const STILLS: [&str; 4] = [
+    "fal/still_made",
+    "fal/still_cancelled",
+    "fal/still_others",
+    "fal/still_failed",
+];
+
+/// fal by its Endpoint `id` for stills, on `hosts`. `request` makes a request
+/// of a prompt and a seed.
+fn fal_stills_by(id: &str, hosts: Loopback, request: impl Fn(&str, u64) -> JobRequest) -> Subject {
     let provider = fal(hosts.port());
-    let mut endpoints = provider.endpoints().into_iter();
-    let endpoint = endpoints.find(|e| e.id.0 == fal::ENDPOINT).unwrap();
+    let endpoint = common::local::endpoint(&*provider, id);
     let failing = [
         ("with a bad key", Some(FailureKind::BadKey)),
         ("with a limited key", Some(FailureKind::BadKey)),
@@ -850,12 +858,12 @@ fn fal_stills() -> Subject {
         fresh: fal(hosts.port()),
         provider,
         endpoint,
-        request: still(fal::PROMPT, 0),
-        cancelled: still("A lighthouse nobody waits for", 0),
-        others: vec![still(fal::PROMPT, 1), still("A lighthouse at dawn", 0)],
+        request: request(fal::PROMPT, 0),
+        cancelled: request("A lighthouse nobody waits for", 0),
+        others: vec![request(fal::PROMPT, 1), request("A lighthouse at dawn", 0)],
         files: Vec::new(),
         failing: failing
-            .map(|(why, kind)| (still(&format!("A lighthouse {why}"), 0), kind))
+            .map(|(why, kind)| (request(&format!("A lighthouse {why}"), 0), kind))
             .into(),
         hosts: Some(hosts),
         kept: None,
@@ -906,6 +914,152 @@ fn fal_animating() -> Subject {
     subject.others.push(animation(&picture, fal::PROMPT, 1));
     subject.files = vec![picture];
     subject
+}
+
+/// Seedream's Endpoint for editing, which shows Ana by two pictures and Bo by
+/// one.
+fn fal_drawing_characters() -> Subject {
+    let dir = tempfile::tempdir().unwrap();
+    let pictures = fal::pictures(dir.path(), 3);
+    let (uploads, links) = fal::uploads(&fal::read_all(&pictures));
+    let mut recordings = fal::recordings(STILLS).to_vec();
+    fal::submit_to(&mut recordings, fal::CHARACTERS_ENDPOINT, |prompt, seed| {
+        json!({
+            "prompt": format!("Figure 1 and Figure 2 show Ana. Figure 3 shows Bo.\n{prompt}"),
+            "image_size": { "width": 2048, "height": 2048 },
+            "num_images": 1,
+            "max_images": 1,
+            "seed": seed,
+            "image_urls": links,
+        })
+    });
+    recordings.push(uploads);
+    let shown: [(&str, &[PathBuf]); 2] = [("Ana", &pictures[..2]), ("Bo", &pictures[2..])];
+    let hosts = Loopback::replay(recordings);
+    let request = |prompt: &str, seed| {
+        let mut request = fal::showing(still(prompt, seed), &shown);
+        if let JobRequest::TextToImage { frame_size, .. } = &mut request {
+            *frame_size = Format::new(2048, 2048).unwrap();
+        }
+        request
+    };
+    let subject = fal_stills_by(fal::CHARACTERS_ENDPOINT, hosts, request);
+    Subject {
+        files: pictures,
+        kept: Some(dir),
+        ..subject
+    }
+}
+
+/// fal by its Endpoint `id` for videos, which shows Ana by two pictures.
+/// `input` is what fal should be sent for a prompt, a seed and the links to
+/// the pictures: the first image, unless it is made `from_text`, and Ana's.
+fn fal_filming_ana(
+    id: &str,
+    from_text: bool,
+    input: fn(&str, u64, &[String]) -> serde_json::Value,
+) -> Subject {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pictures = fal::pictures(dir.path(), 2);
+    let ana = pictures.clone();
+    if !from_text {
+        pictures.insert(0, fal::picture());
+    }
+    let (uploads, links) = fal::uploads(&fal::read_all(&pictures));
+    let mut recordings = fal::recordings(["fal/picture_animated", "fal/animations_more"]);
+    // The picture that was recorded isn't uploaded here.
+    recordings[0].exchanges.drain(..2);
+    fal::submit_to(&mut recordings, id, |prompt, seed| {
+        input(prompt, seed, &links)
+    });
+    recordings.push(uploads);
+    let subject = fal_videos(id, Loopback::replay(recordings), |prompt| {
+        let mut request = animation(&fal::picture(), prompt, 0);
+        if from_text {
+            request = from_text_alone(request);
+        }
+        fal::showing(request, &[("Ana", &ana)])
+    });
+    Subject {
+        files: pictures,
+        kept: Some(dir),
+        ..subject
+    }
+}
+
+/// `request` for a video, without its first image.
+fn from_text_alone(request: JobRequest) -> JobRequest {
+    let JobRequest::ImageToVideo {
+        prompt,
+        duration,
+        frame_size,
+        resolution,
+        rate,
+        camera,
+        characters,
+        controls,
+        seed,
+        ..
+    } = request
+    else {
+        panic!("{request:?} has no first image");
+    };
+    JobRequest::TextToVideo {
+        prompt,
+        duration,
+        frame_size,
+        resolution,
+        rate,
+        camera,
+        characters,
+        controls,
+        seed,
+    }
+}
+
+/// What Kling is sent to show Ana as an element.
+fn as_an_element(prompt: &str, ana: &[String]) -> serde_json::Value {
+    json!({
+        "prompt": format!("@Element1 shows Ana.\n{prompt}"),
+        "aspect_ratio": "16:9",
+        "duration": 4,
+        "resolution": "720p",
+        "elements": [{
+            "frontal_image_url": ana[0],
+            "reference_image_urls": [ana[1]],
+        }],
+    })
+}
+
+/// Kling 4, from a first image.
+fn fal_animating_a_character() -> Subject {
+    fal_filming_ana(fal::ELEMENTS_ENDPOINT, false, |prompt, _, links| {
+        let mut input = as_an_element(prompt, &links[1..]);
+        input["start_image_url"] = links[0].as_str().into();
+        input
+    })
+}
+
+/// Kling 4 Flash, from text alone.
+fn fal_filming_a_character() -> Subject {
+    fal_filming_ana(fal::CHEAPER_ELEMENTS_ENDPOINT, true, |prompt, _, links| {
+        as_an_element(prompt, links)
+    })
+}
+
+/// Wan 3.0 from references.
+fn fal_filming_a_character_by_references() -> Subject {
+    fal_filming_ana(fal::REFERENCES_ENDPOINT, true, |prompt, seed, links| {
+        json!({
+            "prompt": format!("Image 1 and Image 2 show Ana.\n{prompt}"),
+            "aspect_ratio": "16:9",
+            "duration": 4,
+            "resolution": "720p",
+            "audio": false,
+            "seed": seed,
+            "reference_image_urls": links,
+        })
+    })
 }
 
 /// fal by its Endpoint for the depth maps of videos. Its Jobs differ in
@@ -1020,25 +1174,11 @@ fn following_a_camera(id: &str) -> Subject {
 }
 
 /// `request`, showing Ana from two sides and, if there are to be `two`, Rex.
-fn showing(mut request: JobRequest, two: bool) -> JobRequest {
-    let images = |files: &[&str]| files.iter().map(|file| media(&fixture(file))).collect();
-    let mut shown = vec![CharacterImages {
-        name: "Ana".to_owned(),
-        images: images(&["quadrants.png", "quadrants.jpg"]),
-    }];
-    if two {
-        shown.push(CharacterImages {
-            name: "Rex".to_owned(),
-            images: vec![media(&fal::picture())],
-        });
-    }
-    match &mut request {
-        JobRequest::TextToVideo { characters, .. }
-        | JobRequest::TextToImage { characters, .. }
-        | JobRequest::ImageToVideo { characters, .. } => *characters = shown,
-        other => panic!("{other:?} shows nobody"),
-    }
-    request
+fn showing(request: JobRequest, two: bool) -> JobRequest {
+    let ana = ["quadrants.png", "quadrants.jpg"].map(fixture);
+    let rex = [fal::picture()];
+    let shown: [(&str, &[PathBuf]); 2] = [("Ana", &ana), ("Rex", &rex)];
+    fal::showing(request, &shown[..1 + usize::from(two)])
 }
 
 /// The test Provider by its Endpoint `id`, one of those that take Characters,
@@ -1421,6 +1561,23 @@ contract_suite!(fal_making_stills, fal_stills());
 contract_suite!(fal_making_videos, fal_filming());
 contract_suite!(fal_animating_a_picture, fal_animating());
 input_suite!(fal_given_a_picture, fal_animating());
+contract_suite!(fal_making_a_still_of_characters, fal_drawing_characters());
+input_suite!(fal_given_characters_for_a_still, fal_drawing_characters());
+contract_suite!(fal_animating_a_character, fal_animating_a_character());
+input_suite!(
+    fal_given_a_picture_and_a_character,
+    fal_animating_a_character()
+);
+contract_suite!(fal_filming_a_character, fal_filming_a_character());
+input_suite!(fal_given_a_character, fal_filming_a_character());
+contract_suite!(
+    fal_filming_a_character_by_references,
+    fal_filming_a_character_by_references()
+);
+input_suite!(
+    fal_given_references,
+    fal_filming_a_character_by_references()
+);
 contract_suite!(fal_mapping_a_video, fal_mapping());
 input_suite!(fal_given_a_video, fal_mapping());
 contract_suite!(elevenlabs_making_sounds, elevenlabs_sounds());

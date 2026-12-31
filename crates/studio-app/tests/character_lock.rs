@@ -9,14 +9,14 @@ use std::path::{Path, PathBuf};
 
 use common::film::Film;
 use common::headless::Headless;
-use common::jobs::decode;
+use common::jobs::{cut, decode};
 use common::studio::{InProcess, Studio};
 use common::{TestRoot, blob};
 use studio_core::api::{Command, Reply, Request, RunOutcome};
 use studio_core::{
     BlobHash, CHARACTERS_PARAM, CharacterId, CharacterReference, CompileError, CompileWarning,
-    Crop, DagNode, Error, FailureKind, Frame, LimitUnmet, MediaKind, MediaWriter, NodeId,
-    ParamValue, PixelFormat, Rejection, RejectionReason, RunAcceptance, RunNeed, TakeCharacter,
+    Crop, DagNode, Error, FailureKind, LimitUnmet, MediaKind, NodeId, ParamValue, PixelFormat,
+    Rejection, RejectionReason, RunAcceptance, RunNeed, TakeCharacter,
 };
 use studio_ml::test_provider::{
     CHARACTER_VIEWS_ENDPOINT, CHARACTERS_ENDPOINT, InputStamp, TEXT_TO_IMAGE_ENDPOINT, only_on,
@@ -325,27 +325,6 @@ fn set_references(film: &mut Film, character: CharacterId, references: &[Charact
     });
 }
 
-/// `crop` of the still `file`, as the engine should cut it.
-fn cut(file: &Path, crop: Crop) -> BlobHash {
-    let (_, frames) = decode(file, PixelFormat::Rgb8);
-    let whole = &frames[0];
-    let lines = whole.data.chunks_exact(whole.width as usize * 3);
-    let lines = lines.skip(crop.y as usize).take(crop.height as usize);
-    let (from, to) = (crop.x as usize * 3, (crop.x + crop.width) as usize * 3);
-    let part = Frame {
-        width: crop.width,
-        height: crop.height,
-        data: lines.flat_map(|line| &line[from..to]).copied().collect(),
-        ..whole.clone()
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let cut = dir.path().join("cut.png");
-    studio_media::Writer::new()
-        .write_still(&cut, &part)
-        .unwrap();
-    BlobHash::of(&std::fs::read(cut).unwrap())
-}
-
 /// A photo of a person goes to a cloud Endpoint once the user agrees, cut to
 /// its crop, and the Take says which images went.
 fn crops_go_once_agreed_to_and_the_take_records_them(studio: &mut dyn Studio, bundles: &Path) {
@@ -396,7 +375,12 @@ fn crops_go_once_agreed_to_and_the_take_records_them(studio: &mut dyn Studio, bu
     assert_eq!(film.finish().0, RunOutcome::Succeeded);
 
     let whole = BlobHash::of(&std::fs::read(whole).unwrap());
-    let shown = |x| InputStamp::shown(None, &[("Ana", &[cut(photo, crop(x)), whole])]);
+    let shown = |x| {
+        InputStamp::shown(
+            None,
+            &[("Ana", &[BlobHash::of(&cut(photo, crop(x))), whole])],
+        )
+    };
     let record = |x| TakeCharacter {
         node: still,
         character: ana,
