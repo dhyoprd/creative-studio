@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use egui::{Color32, Visuals};
 use studio_core::{
-    AnalysisSubject, Estimate, Fallback, JobFailure, JobRecord, JobState, Project, Spend,
-    Timestamp, Usd,
+    AnalysisSubject, CharacterId, DriftSource, Estimate, Fallback, JobFailure, JobRecord, JobState,
+    Project, Spend, Timestamp, Usd,
 };
 
 use super::ledger::Line;
@@ -80,13 +80,33 @@ fn is_free(job: &JobRecord) -> bool {
 
 /// What an analysis looks at.
 fn subject(subject: &AnalysisSubject, project: &Project) -> String {
+    let name = |character: &CharacterId| {
+        let mut characters = project.characters.iter();
+        let found = characters.find(|other| other.id == *character);
+        found.map_or("a Character that was deleted".to_owned(), |character| {
+            format!("“{}”", character.name)
+        })
+    };
     match subject {
         AnalysisSubject::References { character } => {
-            let mut characters = project.characters.iter();
-            match characters.find(|other| other.id == *character) {
-                Some(character) => format!("The references of “{}”", character.name),
-                None => "The references of a Character that was deleted".to_owned(),
-            }
+            format!("The references of {}", name(character))
+        }
+        AnalysisSubject::Drift { source, characters } => {
+            let characters: Vec<String> = characters.iter().map(name).collect();
+            let media = match source {
+                DriftSource::Take { shot, take } => match project.storyboard.shot(*shot) {
+                    Some(shot) => format!("Take {take} of “{}”", shot.name),
+                    None => "a Take of a Shot that was deleted".to_owned(),
+                },
+                DriftSource::Asset { asset } => {
+                    let mut assets = project.assets.iter();
+                    match assets.find(|other| other.id == *asset) {
+                        Some(asset) => format!("“{}”", asset.name),
+                        None => format!("Asset {asset}"),
+                    }
+                }
+            };
+            format!("{} in {media}", characters.join(" and "))
         }
     }
 }

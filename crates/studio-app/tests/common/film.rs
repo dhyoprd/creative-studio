@@ -55,6 +55,21 @@ impl<'a> Film<'a> {
         film
     }
 
+    /// The project at `path`, as another [`Film`] left it with its `shot`.
+    pub fn reopened(studio: &'a mut dyn Studio, path: &Path, shot: ShotId) -> Film<'a> {
+        let path = path.to_owned();
+        let opened = studio.request(Request::new(Command::OpenProject { path }));
+        let Ok(Reply::Opened { project, .. }) = opened else {
+            panic!("expected Opened, got {opened:?}");
+        };
+        studio.watch(project);
+        Film {
+            studio,
+            project,
+            shot,
+        }
+    }
+
     pub fn send(&mut self, command: Command) -> Reply {
         self.studio.request(Request::new(command)).unwrap()
     }

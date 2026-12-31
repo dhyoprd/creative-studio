@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 
 use studio_core::api::{Command, Event, Reply, Request};
 use studio_core::{
-    AnalysisId, AnalysisOutcome, CharacterId, CharacterReference, ColorMeta, ColorRange, Error,
-    Findings, Frame, JobRecord, MediaWriter, PixelFormat, Rational, ReferenceFindings,
-    RunAcceptance, YuvMatrix,
+    AnalysisId, AnalysisOutcome, CharacterId, CharacterReference, ColorMeta, ColorRange, Drift,
+    DriftSource, Error, Findings, Frame, JobRecord, MediaWriter, PixelFormat, Rational,
+    ReferenceFindings, RunAcceptance, YuvMatrix,
 };
 use studio_media::Writer;
 use studio_ml::test_provider::MadeUpFace;
@@ -42,6 +42,15 @@ pub fn still(dir: &Path, name: &str, faces: &[MadeUpFace]) -> PathBuf {
     let file = dir.join(format!("{name}.png"));
     let written = Writer::new().write_still(&file, &picture(faces));
     written.expect("write a picture of made-up faces");
+    file
+}
+
+/// A video in `dir`, 24 Frames a second, that shows each of `scenes` for half a
+/// second.
+pub fn clip(dir: &Path, name: &str, scenes: &[Vec<MadeUpFace>]) -> PathBuf {
+    let file = dir.join(format!("{name}.mkv"));
+    let frames = scenes.iter().flat_map(|faces| vec![picture(faces); 12]);
+    super::videos::film(&file, frames.collect());
     file
 }
 
@@ -135,9 +144,39 @@ impl Film<'_> {
             character: of,
             references,
             suggested,
-        } = self.analyze(command);
+        } = self.analyze(command)
+        else {
+            panic!("expected findings of references");
+        };
         assert_eq!(of, character);
         (references, suggested)
+    }
+
+    /// The command that scores `source` against `characters`, agreeing to
+    /// nothing.
+    pub fn score(&self, source: DriftSource, characters: &[CharacterId]) -> Command {
+        Command::ScoreDrift {
+            project: self.project,
+            source,
+            characters: characters.to_vec(),
+            acceptance: None,
+        }
+    }
+
+    /// How well `source` kept each of `characters`, in their order.
+    pub fn drift(&mut self, source: DriftSource, characters: &[CharacterId]) -> Vec<Drift> {
+        let command = self.score(source, characters);
+        let Findings::Drift {
+            source: of,
+            characters: found,
+        } = self.analyze(command)
+        else {
+            panic!("expected findings of drift");
+        };
+        assert_eq!(of, source);
+        let ids: Vec<_> = found.iter().map(|found| found.character).collect();
+        assert_eq!(ids, characters);
+        found.into_iter().map(|found| found.drift).collect()
     }
 
     /// The Jobs of `analysis`, by the ledger.

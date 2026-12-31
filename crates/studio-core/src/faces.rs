@@ -7,6 +7,7 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::character::Crop;
 use crate::positions::{Confidence, Point, millionths, share};
 use crate::time::Rational;
 
@@ -31,6 +32,21 @@ impl FaceLandmarks {
             self.right_mouth,
             self.left_mouth,
         ]
+    }
+}
+
+impl FaceLandmarks {
+    /// The same places in the `crop` of a picture this wide and high.
+    pub(crate) fn within(&self, crop: Crop, (width, height): (u32, u32)) -> FaceLandmarks {
+        let along = |at: f32, all: u32, from: u32, len: u32| {
+            (at * all as f32 - from as f32) / (len.max(1) as f32)
+        };
+        let points = self.points().map(|point| {
+            let x = along(point.x.share(), width, crop.x, crop.width);
+            let y = along(point.y.share(), height, crop.y, crop.height);
+            Point::new(x, y).expect("a finite number of pixels")
+        });
+        points.into()
     }
 }
 
@@ -139,6 +155,18 @@ impl FaceEmbedding {
         }
         let unit = vector.iter().map(|&n| (f64::from(n) / length) as f32);
         unit.map(millionths).collect::<Option<_>>().map(Self)
+    }
+
+    /// The average direction of `embeddings`, all by the same Model. `None` if
+    /// there are none, or they point nowhere together.
+    pub(crate) fn mean(embeddings: &[FaceEmbedding]) -> Option<FaceEmbedding> {
+        let mut sum = vec![0.0; embeddings.first()?.0.len()];
+        for embedding in embeddings {
+            for (sum, number) in sum.iter_mut().zip(embedding.numbers()) {
+                *sum += number;
+            }
+        }
+        FaceEmbedding::new(&sum)
     }
 
     /// Its numbers, each from -1 to 1.

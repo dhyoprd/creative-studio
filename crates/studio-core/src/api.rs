@@ -16,6 +16,7 @@ use crate::camera::{CameraKey, CameraSample, CameraTimes};
 use crate::camera_moves::{CameraMove, CameraReading};
 use crate::character::{CharacterId, CharacterReference};
 use crate::compile::ExecutionDag;
+use crate::drift::DriftSource;
 use crate::error::Error;
 use crate::export::{ExportCodec, ExportId, ExportRecord};
 use crate::fallback::{FailedTry, Fallback, MissedFallback};
@@ -609,6 +610,20 @@ pub enum Command {
     AnalyzeReferences {
         project: ProjectId,
         character: CharacterId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acceptance: Option<RunAcceptance>,
+    },
+    /// Compares the faces in a Take, or in any image or video Asset, with
+    /// those in the references of one or more Characters, as they are now, and
+    /// starts at once, on the same terms as `analyze_references`. How well it
+    /// kept each of them comes with `analysis_finished`. Nothing is selected,
+    /// rejected or run again because of it.
+    ScoreDrift {
+        project: ProjectId,
+        source: DriftSource,
+        /// Those it should show. Each face counts for one of them at most, so
+        /// name all who should be there.
+        characters: Vec<CharacterId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         acceptance: Option<RunAcceptance>,
     },

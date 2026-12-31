@@ -19,8 +19,10 @@ use serde::{Deserialize, Serialize};
 use crate::acceptance::{Clearance, UnknownJobs};
 use crate::api::Event;
 use crate::blobs::BlobHash;
-use crate::character::{CharacterId, CharacterReference};
+use crate::character::{CharacterId, CharacterReference, Crop};
 use crate::compile::{CacheKey, DagNode};
+use crate::crop;
+use crate::drift::{CharacterDrift, DriftSource};
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::exec::{ExecError, GivesUp, MediaRef, Supervisor, Value, Values};
@@ -33,13 +35,14 @@ use crate::job_watch::{JobHome, JobProject};
 use crate::jobs::{FailureKind, JobPhase, JobRequest};
 use crate::ledger::JobRecordId;
 use crate::map_frames::failed;
-use crate::media::{Frame, FrameRequest, MediaReader, PixelFormat};
+use crate::media::{Frame, FrameRequest, FrameStream, MediaReader, MediaWriter, PixelFormat};
 use crate::model::ProjectId;
 use crate::node_types::{CostClass, NodeTypeId, NodeVersion, PortDecl, PortType};
 use crate::pricing::Estimate;
 use crate::providers::{Capability, EndpointDescriptor};
 use crate::references::ReferenceNote;
 use crate::routing::{Reach, RoutingPolicy};
+use crate::samples::{self, Samples};
 
 /// How long a project that closes waits for its analyses to end. They stop
 /// between two steps.
@@ -64,6 +67,11 @@ impl fmt::Display for AnalysisId {
 pub enum AnalysisSubject {
     /// The references of a Character.
     References { character: CharacterId },
+    /// How well some media kept these Characters.
+    Drift {
+        source: DriftSource,
+        characters: Vec<CharacterId>,
+    },
 }
 
 /// The analysis that a Job is part of.
@@ -105,6 +113,12 @@ pub enum Findings {
         /// come last, as they were. It is a suggestion: nothing has it until a
         /// client sets the Character's references to it.
         suggested: Vec<CharacterReference>,
+    },
+    /// Of each of the Characters that `source` was scored against, as they
+    /// were when the analysis started, in the order asked for.
+    Drift {
+        source: DriftSource,
+        characters: Vec<CharacterDrift>,
     },
 }
 
@@ -235,6 +249,7 @@ pub(crate) struct Analysis {
     pub(crate) project: JobProject,
     pub(crate) jobs: Arc<JobLayer>,
     pub(crate) reader: Arc<dyn MediaReader>,
+    pub(crate) writer: Arc<dyn MediaWriter>,
     pub(crate) events: EventBus,
 }
 
@@ -454,13 +469,40 @@ impl Lab<'_> {
 
     /// The picture that the still `media` is, in RGB.
     pub(crate) fn still(&self, media: &MediaRef) -> Result<Frame, ExecError> {
+        let mut frames = self.open(media, FrameRequest::new(PixelFormat::Rgb8))?;
+        self.next_frame(&mut *frames)
+    }
+
+    /// Frames of `media`, evenly spread over it.
+    pub(crate) fn samples(&self, media: &MediaRef) -> Result<Samples, ExecError> {
+        let (reader, writer) = (&*self.analysis.reader, &*self.analysis.writer);
+        samples::of(media, &self.home.blobs, reader, writer, self)
+    }
+
+    /// The Frames of `media`, as `request` asks for them.
+    pub(crate) fn open(
+        &self,
+        media: &MediaRef,
+        request: FrameRequest,
+    ) -> Result<Box<dyn FrameStream>, ExecError> {
         let file = self.home.blobs.path(&media.blob);
-        let request = FrameRequest::new(PixelFormat::Rgb8);
-        let mut frames = (self.analysis.reader)
-            .open(&file, request)
-            .map_err(failed("open the image"))?;
-        let frame = frames.next_frame().map_err(failed("decode the image"))?;
-        frame.ok_or_else(|| ExecError::failed("the image has no picture"))
+        let opened = self.analysis.reader.open(&file, request);
+        opened.map_err(failed("open the media"))
+    }
+
+    /// The next of `frames`, which must have one.
+    pub(crate) fn next_frame(&self, frames: &mut dyn FrameStream) -> Result<Frame, ExecError> {
+        if self.is_cancelled() {
+            return Err(ExecError::Cancelled);
+        }
+        let frame = frames.next_frame().map_err(failed("decode the media"))?;
+        frame.ok_or_else(|| ExecError::failed("the media has no more Frames"))
+    }
+
+    /// The `crop` of `frame` as a still.
+    pub(crate) fn cut_out(&self, frame: &Frame, crop: Crop) -> Result<MediaRef, ExecError> {
+        let (reader, writer) = (&*self.analysis.reader, &*self.analysis.writer);
+        crop::cut_from(&self.home.blobs, reader, writer, frame, crop)
     }
 
     /// What the expert for `request` answers, which is a value of type `ty`:

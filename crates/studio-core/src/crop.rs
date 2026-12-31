@@ -32,6 +32,30 @@ pub(crate) fn cut_out(
             "the crop {crop} is not inside the {width}x{height} image"
         ))
     })?;
+    keep(blobs, reader, writer, cut)
+}
+
+/// Cuts `crop` out of a `frame` in RGB or RGBA and ingests it into `blobs` as
+/// a lossless still.
+pub(crate) fn cut_from(
+    blobs: &BlobStore,
+    reader: &dyn MediaReader,
+    writer: &dyn MediaWriter,
+    frame: &Frame,
+    crop: Crop,
+) -> Result<MediaRef, ExecError> {
+    let cut = part(frame, crop)
+        .ok_or_else(|| ExecError::failed(format!("the crop {crop} is not inside the Frame")))?;
+    keep(blobs, reader, writer, cut)
+}
+
+/// Ingests `cut` into `blobs` as a lossless still.
+fn keep(
+    blobs: &BlobStore,
+    reader: &dyn MediaReader,
+    writer: &dyn MediaWriter,
+    cut: Frame,
+) -> Result<MediaRef, ExecError> {
     // Dropped with everything in it, however this ends.
     let workspace = blobs.workspace().map_err(failed("make a workspace"))?;
     let file = workspace.path().join("crop.png");
@@ -59,14 +83,14 @@ fn whole(
     frame.ok_or_else(|| ExecError::failed("the image has no picture"))
 }
 
-/// The `crop` of an RGBA `frame`, or `None` if it isn't all inside it.
+/// The `crop` of an RGB or RGBA `frame`, or `None` if it isn't all inside it.
 fn part(frame: &Frame, crop: Crop) -> Option<Frame> {
     let inside =
         |from: u32, len: u32, all: u32| from.checked_add(len).is_some_and(|end| end <= all);
     if !inside(crop.x, crop.width, frame.width) || !inside(crop.y, crop.height, frame.height) {
         return None;
     }
-    let bytes = |pixels: u32| pixels as usize * 4;
+    let bytes = |pixels: u32| pixels as usize * pixel_len(frame);
     let lines = frame.data.chunks_exact(bytes(frame.width));
     let lines = lines.skip(crop.y as usize).take(crop.height as usize);
     let cut = lines.flat_map(|line| &line[bytes(crop.x)..bytes(crop.x + crop.width)]);
@@ -78,11 +102,19 @@ fn part(frame: &Frame, crop: Crop) -> Option<Frame> {
     })
 }
 
-/// An RGBA `frame` as RGB if it is opaque everywhere, as a photo is: not
+/// How many bytes a pixel of `frame` has.
+fn pixel_len(frame: &Frame) -> usize {
+    match frame.format {
+        PixelFormat::Rgba8 => 4,
+        _ => 3,
+    }
+}
+
+/// A `frame` as RGB if it is opaque everywhere, as a photo is: not
 /// every Model takes an image with alpha.
 fn without_unused_alpha(frame: Frame) -> Frame {
     let pixels = || frame.data.chunks_exact(4);
-    if pixels().any(|pixel| pixel[3] != u8::MAX) {
+    if pixel_len(&frame) != 4 || pixels().any(|pixel| pixel[3] != u8::MAX) {
         return frame;
     }
     let data = pixels().flat_map(|pixel| &pixel[..3]).copied().collect();

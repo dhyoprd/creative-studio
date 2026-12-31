@@ -1,4 +1,4 @@
-//! Ticket #200: a Face Embedding is in the memory of the open project and
+//! Tickets #200 and #201: a Face Embedding is in the memory of the open project and
 //! nowhere else. Everything the engine says and writes while it compares
 //! faces is searched for one, as `provider_key_secrecy.rs` searches for keys.
 //! One test for the process, as it keeps the process's log.
@@ -7,14 +7,16 @@ mod common;
 
 use std::path::Path;
 
-use common::faces::{SIZE, portrait, still};
+use common::faces::{SIZE, clip, portrait, still};
 use common::film::Film;
 use common::headless::Headless;
 use common::secrecy::Log;
 use common::studio::{InProcess, Studio};
 use common::{TestRoot, files_under};
 use studio_core::api::{Command, EngineEvent, Event, Reply, Request};
-use studio_core::{EncodedFrame, Error, FaceEmbedding, FrameOptions, FrameStreamId, ProjectId};
+use studio_core::{
+    Drift, DriftSource, EncodedFrame, Error, FaceEmbedding, FrameOptions, FrameStreamId, ProjectId,
+};
 use studio_ml::test_provider::embedding_of;
 
 /// Whose faces are compared. None of their numbers is round.
@@ -112,6 +114,10 @@ fn compare_faces(studio: &mut dyn Studio, bundles: &Path) -> String {
     film.suggestion_for(mara);
     let embedded = film.jobs().len() - PEOPLE.len();
     assert_eq!(embedded, PEOPLE.len(), "their faces were compared");
+    let scenes = PEOPLE.map(|person| vec![portrait(person)]);
+    let asset = film.import(&clip(bundles, "all of them", &scenes));
+    let drift = film.drift(DriftSource::Asset { asset }, &[mara]);
+    assert!(matches!(drift[0], Drift::Scored { seen_in: 3, .. }));
     let project = film.project;
     film.send(Command::CloseProject { project });
     studio.heard

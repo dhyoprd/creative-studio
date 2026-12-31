@@ -141,6 +141,10 @@ _Avoid_: task, request
 A question a client asks of media outside any Run, such as which references of a Character show a face; its Jobs run on this machine, and it changes no project data.
 _Avoid_: scan, check, Run
 
+**Drift**:
+How far the faces in a Take or an Asset are from those in a Character's references; an Analysis scores it on request, and nothing is selected or rejected because of it.
+_Avoid_: identity score, consistency check
+
 **Provider**:
 Anything that executes Jobs: a cloud generation API, a Remote Worker, or the local machine.
 _Avoid_: backend, vendor
