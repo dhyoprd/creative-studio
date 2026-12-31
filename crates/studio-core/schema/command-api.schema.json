@@ -153,6 +153,32 @@
       ],
       "type": "object"
     },
+    "CameraMove": {
+      "description": "A named camera movement over a span of a Shot.",
+      "properties": {
+        "amount": {
+          "$ref": "#/$defs/Millionths",
+          "description": "How far, always positive: a pan, tilt or roll in degrees, a dolly,\ntruck or pedestal in metres. A zoom's is how many times longer or\nshorter the focal length gets, which is more than 1."
+        },
+        "direction": {
+          "$ref": "#/$defs/MoveDirection"
+        },
+        "end": {
+          "$ref": "#/$defs/Rational"
+        },
+        "start": {
+          "$ref": "#/$defs/Rational",
+          "description": "When it starts and ends, in seconds from the start of the Shot."
+        }
+      },
+      "required": [
+        "direction",
+        "amount",
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
     "CameraPath": {
       "description": "The keyframed motion and lens of a Set's virtual camera, in Shot-local\ntime. It has at least one key, in order of time, and each is sound.",
       "properties": {
@@ -315,8 +341,90 @@
             "time"
           ],
           "type": "object"
+        },
+        {
+          "description": "A Move takes no time.",
+          "properties": {
+            "end": {
+              "$ref": "#/$defs/Rational"
+            },
+            "problem": {
+              "const": "empty_span",
+              "type": "string"
+            },
+            "start": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "problem",
+            "start",
+            "end"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Move goes nowhere, or a zoom gets no longer or shorter.",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/Millionths"
+            },
+            "direction": {
+              "$ref": "#/$defs/MoveDirection"
+            },
+            "problem": {
+              "const": "amount_too_small",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "direction",
+            "amount"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Move takes the camera further than any number here goes.",
+          "properties": {
+            "problem": {
+              "const": "out_of_range",
+              "type": "string"
+            },
+            "time": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "problem",
+            "time"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "CameraReading": {
+      "description": "A Camera Path as Camera Moves.",
+      "properties": {
+        "moves": {
+          "description": "In order of their start. There is none if the camera only rests.",
+          "items": {
+            "$ref": "#/$defs/CameraMove"
+          },
+          "type": "array"
+        },
+        "unexpressed": {
+          "description": "What the Moves leave out of the path.",
+          "items": {
+            "$ref": "#/$defs/Unexpressed"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "moves"
+      ],
+      "type": "object"
     },
     "CameraSample": {
       "description": "A Shot's camera at one moment.",
@@ -4768,6 +4876,58 @@
       ],
       "type": "object"
     },
+    "MoveDirection": {
+      "description": "Which way a camera moves. All are the camera's own directions, as seen by\nwhoever stands behind it.",
+      "oneOf": [
+        {
+          "enum": [
+            "pan_right",
+            "tilt_down",
+            "roll_counterclockwise",
+            "dolly_out",
+            "truck_right",
+            "pedestal_down",
+            "zoom_out"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "pan_left",
+          "description": "It turns to its left where it stands.",
+          "type": "string"
+        },
+        {
+          "const": "tilt_up",
+          "description": "It turns to look further up.",
+          "type": "string"
+        },
+        {
+          "const": "roll_clockwise",
+          "description": "It turns about where it looks. The picture seems to turn the other way.",
+          "type": "string"
+        },
+        {
+          "const": "dolly_in",
+          "description": "It goes where it looks.",
+          "type": "string"
+        },
+        {
+          "const": "truck_left",
+          "description": "It goes to its left without turning.",
+          "type": "string"
+        },
+        {
+          "const": "pedestal_up",
+          "description": "It rises without turning.",
+          "type": "string"
+        },
+        {
+          "const": "zoom_in",
+          "description": "Its focal length grows. It stays where it is.",
+          "type": "string"
+        }
+      ]
+    },
     "Mutation": {
       "description": "The project mutation behind a `changed` event, named as its command's method.",
       "oneOf": [
@@ -4784,6 +4944,7 @@
             "move_shot",
             "delete_shot",
             "set_camera",
+            "apply_camera_moves",
             "add_node",
             "remove_node",
             "connect",
@@ -6388,6 +6549,23 @@
           "type": "object"
         },
         {
+          "description": "A Shot's virtual camera as Camera Moves.",
+          "properties": {
+            "reading": {
+              "$ref": "#/$defs/CameraReading"
+            },
+            "reply": {
+              "const": "camera_moves",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "reading"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A Shot's Takes, oldest first.",
           "properties": {
             "reply": {
@@ -7283,6 +7461,42 @@
           "type": "object"
         },
         {
+          "description": "Adds Camera Moves to a Shot's virtual camera, in the order given, as\none undo step. They are written as keys, and not kept as Moves. A Move\nchanges nothing before its span. Over it its change grows evenly, and\nit stays afterwards, so later keys are carried along. Its direction is\nthe camera's own at the start of its span, and Moves that overlap add\nup.",
+          "properties": {
+            "method": {
+              "const": "apply_camera_moves",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "moves": {
+                  "items": {
+                    "$ref": "#/$defs/CameraMove"
+                  },
+                  "type": "array"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "moves"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Adds a Node of `node_type` to a Shot's Node Graph, with `params` set.\nWhether the type exists, and the params fit it, is for `compile` to say.",
           "properties": {
             "method": {
@@ -8117,6 +8331,35 @@
                 "project",
                 "shot",
                 "times"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Shot's virtual camera as the Camera Moves that come nearest to it,\nwith what they don't express.",
+          "properties": {
+            "method": {
+              "const": "read_camera_moves",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot"
               ],
               "type": "object"
             }
@@ -9836,6 +10079,31 @@
         "reason"
       ],
       "type": "object"
+    },
+    "Unexpressed": {
+      "description": "What Camera Moves can't say of a Camera Path.",
+      "oneOf": [
+        {
+          "const": "motion",
+          "description": "How it goes from key to key: the Moves lead to the same places, by a\nway that differs visibly.",
+          "type": "string"
+        },
+        {
+          "const": "focus_distance",
+          "description": "That the focus distance changes.",
+          "type": "string"
+        },
+        {
+          "const": "f_stop",
+          "description": "That the f-stop changes.",
+          "type": "string"
+        },
+        {
+          "const": "sensor",
+          "description": "That the sensor changes.",
+          "type": "string"
+        }
+      ]
     },
     "UsageTerms": {
       "description": "What a Provider's terms allow of an Endpoint (ADR-0027).",

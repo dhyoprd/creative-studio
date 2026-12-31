@@ -294,6 +294,11 @@ impl Engine {
                 let camera = keys.map(CameraPath::new).transpose()?.unwrap_or_default();
                 self.change(project, expect, Change::SetCamera { shot, camera })
             }
+            Command::ApplyCameraMoves {
+                project,
+                shot,
+                moves,
+            } => self.change(project, expect, Change::ApplyCameraMoves { shot, moves }),
             Command::AddNode {
                 project,
                 shot,
@@ -525,6 +530,9 @@ impl Engine {
                 shot,
                 times,
             } => self.to_writer(project, expect, ProjectOp::SampleCamera { shot, times }),
+            Command::ReadCameraMoves { project, shot } => {
+                self.to_writer(project, expect, ProjectOp::ReadCameraMoves(shot))
+            }
             Command::ListTakes { project, shot } => {
                 self.to_writer(project, expect, ProjectOp::ListTakes(shot))
             }

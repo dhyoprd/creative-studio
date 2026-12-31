@@ -48,6 +48,8 @@ pub(crate) enum ProjectOp {
         shot: ShotId,
         times: CameraTimes,
     },
+    /// Reads a Shot's camera as Camera Moves.
+    ReadCameraMoves(ShotId),
     /// Lists a Shot's Takes.
     ListTakes(ShotId),
     /// Lists the Export history.
@@ -682,6 +684,9 @@ impl Writer {
                     samples: camera.sample(&times, format)?,
                 })
             }
+            ProjectOp::ReadCameraMoves(shot) => Ok(Reply::CameraMoves {
+                reading: self.shot(shot)?.set.camera.as_moves(),
+            }),
             ProjectOp::ListTakes(shot) => {
                 let shot = self.shot(shot)?;
                 Ok(Reply::Takes {

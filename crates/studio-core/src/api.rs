@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::acceptance::RunAcceptance;
 use crate::asset::AssetId;
 use crate::camera::{CameraKey, CameraSample, CameraTimes};
+use crate::camera_moves::{CameraMove, CameraReading};
 use crate::compile::ExecutionDag;
 use crate::error::Error;
 use crate::export::{ExportCodec, ExportId, ExportRecord};
@@ -168,6 +169,17 @@ pub enum Command {
         shot: ShotId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         keys: Option<Vec<CameraKey>>,
+    },
+    /// Adds Camera Moves to a Shot's virtual camera, in the order given, as
+    /// one undo step. They are written as keys, and not kept as Moves. A Move
+    /// changes nothing before its span. Over it its change grows evenly, and
+    /// it stays afterwards, so later keys are carried along. Its direction is
+    /// the camera's own at the start of its span, and Moves that overlap add
+    /// up.
+    ApplyCameraMoves {
+        project: ProjectId,
+        shot: ShotId,
+        moves: Vec<CameraMove>,
     },
     /// Adds a Node of `node_type` to a Shot's Node Graph, with `params` set.
     /// Whether the type exists, and the params fit it, is for `compile` to say.
@@ -366,6 +378,12 @@ pub enum Command {
         project: ProjectId,
         shot: ShotId,
         times: CameraTimes,
+    },
+    /// A Shot's virtual camera as the Camera Moves that come nearest to it,
+    /// with what they don't express.
+    ReadCameraMoves {
+        project: ProjectId,
+        shot: ShotId,
     },
     /// The Shot's Takes, oldest first, and which one is selected.
     ListTakes {
@@ -734,6 +752,10 @@ pub enum Reply {
     /// A Shot's virtual camera at each moment asked for, in that order.
     CameraSamples {
         samples: Vec<CameraSample>,
+    },
+    /// A Shot's virtual camera as Camera Moves.
+    CameraMoves {
+        reading: CameraReading,
     },
     /// A Shot's Takes, oldest first.
     Takes {
@@ -1109,6 +1131,7 @@ pub enum Mutation {
     MoveShot,
     DeleteShot,
     SetCamera,
+    ApplyCameraMoves,
     // Node Graph mutations, each on one Shot's Node Graph.
     AddNode,
     RemoveNode,
