@@ -48,14 +48,16 @@ pub(super) struct Pointer {
 }
 
 /// The frames, the playhead and every Clip's edges, but for those of the
-/// Clip being dragged.
+/// Clip being dragged and of the one linked with it, which comes along.
 fn snapping(project: &Project, pointer: &Pointer, dragged: Option<ClipId>) -> Snapping {
     let edges = project
         .timeline
         .tracks
         .iter()
         .flat_map(|track| track.clips.iter().map(move |clip| (track.kind, clip)))
-        .filter(|(_, clip)| Some(clip.id) != dragged)
+        .filter(|(_, clip)| {
+            dragged.is_none_or(|dragged| clip.id != dragged && clip.linked != Some(dragged))
+        })
         .flat_map(|(kind, clip)| [Some(clip.start), clip.end(), project.media_end(kind, clip)])
         .flatten();
     Snapping {

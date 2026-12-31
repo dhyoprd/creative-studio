@@ -450,6 +450,7 @@ fn an_image_take_plays_and_goes_on_the_timeline_and_into_an_export() {
         start: Rational::ZERO,
         in_point: Rational::ZERO,
         out_point: r(1, 4),
+        with_sound: false,
     });
     assert!(matches!(placed, Ok(Reply::ClipPlaced { .. })), "{placed:?}");
     let frame = made.shown(PlaybackSource::Timeline, r(5, FPS));

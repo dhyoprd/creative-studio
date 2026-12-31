@@ -101,6 +101,11 @@ pub struct Clip {
     pub in_point: Rational,
     /// Where in the source it stops, in seconds: the first time left out.
     pub out_point: Rational,
+    /// The Clip it stays with: on a video Track that with its sound, and on an
+    /// audio Track that with its picture. Moving, trimming, pinning or removing the
+    /// one does the same to the other; it can go to another Track alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked: Option<ClipId>,
     /// How it sounds, on an audio Track.
     #[serde(default, skip_serializing_if = "ClipSound::is_default")]
     pub sound: ClipSound,
@@ -255,6 +260,13 @@ impl Timeline {
         clips.any(|clip| clip.is_of(shot))
     }
 
+    /// Whether any Clip places the sound of `shot`.
+    pub(crate) fn lets_hear(&self, shot: ShotId) -> bool {
+        let sounds = self.tracks.iter().filter(|track| track.kind.is_audio());
+        let mut clips = sounds.flat_map(|track| &track.clips);
+        clips.any(|clip| clip.is_of(shot))
+    }
+
     fn user_of(&self, shot: ShotId) -> Option<&Clip> {
         self.clips().find(|clip| clip.is_of(shot))
     }
@@ -337,7 +349,7 @@ impl Timeline {
     /// Where `track` is, if `clip`'s times are sound, it names an Output Node
     /// only for its sound, and no other Clip on the Track plays during
     /// them. Clips that only touch don't overlap.
-    fn room_for(&self, track: TrackId, clip: &Clip) -> Result<usize, Error> {
+    pub(crate) fn room_for(&self, track: TrackId, clip: &Clip) -> Result<usize, Error> {
         let end = clip.check_times()?;
         let index = self.track_index(track)?;
         if let ClipSource::Shot {
@@ -699,6 +711,7 @@ pub(crate) mod tests {
             in_point,
             out_point: out,
             sound: ClipSound::default(),
+            linked: None,
         }
     }
 

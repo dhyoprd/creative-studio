@@ -246,7 +246,8 @@ pub enum Error {
     #[error("Clip {clip} uses Shot {shot}")]
     ShotInUse { shot: ShotId, clip: ClipId },
 
-    /// An Export can't show a Clip whose Shot has no Take yet.
+    /// The Clip's Shot has no Take yet, so an Export can't show it, nor has it
+    /// a sound to place.
     #[error("Clip {clip} has no media: its Shot has no Take")]
     ClipHasNoMedia { clip: ClipId },
 
@@ -303,6 +304,29 @@ pub enum Error {
     /// No Clip ends where the Clip starts, and it was to be crossfaded with that.
     #[error("no Clip ends where Clip {clip} starts, to crossfade it with")]
     NothingToCrossfade { clip: ClipId },
+
+    /// The Clip is linked with another, and was to be linked or given a sound.
+    #[error("Clip {clip} is linked already")]
+    ClipIsLinked { clip: ClipId },
+
+    /// The Clip is linked with none.
+    #[error("Clip {clip} isn't linked")]
+    ClipIsNotLinked { clip: ClipId },
+
+    /// What was asked of a Clip can't be done to the one linked with it, so it is
+    /// done to neither.
+    #[error("Clip {clip}, which is linked with it, can't follow: {reason}")]
+    LinkedClipStays { clip: ClipId, reason: String },
+
+    /// The Clip's sound was to be placed, and this Clip lets it be heard over
+    /// the same time.
+    #[error("Clip {clip} plays that sound already")]
+    SoundIsPlaced { clip: ClipId },
+
+    /// The Clip's sound was to be placed, and its video is from before M5 and
+    /// hasn't been measured since.
+    #[error("it isn't known yet whether Clip {clip} has sound: try again in a moment")]
+    SoundUnmeasured { clip: ClipId },
 
     /// The Track holds sound, and pictures were to go on it.
     #[error("Track {track} holds sound, not pictures")]
@@ -478,6 +502,11 @@ impl Error {
             Error::OutputIsSilent { .. } => 2013,
             Error::FadesTooLong { .. } => 2014,
             Error::NothingToCrossfade { .. } => 2015,
+            Error::ClipIsLinked { .. } => 2016,
+            Error::ClipIsNotLinked { .. } => 2017,
+            Error::LinkedClipStays { .. } => 2018,
+            Error::SoundIsPlaced { .. } => 2019,
+            Error::SoundUnmeasured { .. } => 2020,
             Error::ExportNotRunning { .. } => 2100,
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
@@ -844,6 +873,34 @@ mod tests {
                 Error::NothingToCrossfade { clip: ClipId(1) },
                 2015,
                 "nothing_to_crossfade",
+            ),
+            (
+                Error::ClipIsLinked { clip: ClipId(1) },
+                2016,
+                "clip_is_linked",
+            ),
+            (
+                Error::ClipIsNotLinked { clip: ClipId(1) },
+                2017,
+                "clip_is_not_linked",
+            ),
+            (
+                Error::LinkedClipStays {
+                    clip: ClipId(1),
+                    reason: "it would start before 0".to_owned(),
+                },
+                2018,
+                "linked_clip_stays",
+            ),
+            (
+                Error::SoundIsPlaced { clip: ClipId(1) },
+                2019,
+                "sound_is_placed",
+            ),
+            (
+                Error::SoundUnmeasured { clip: ClipId(1) },
+                2020,
+                "sound_unmeasured",
             ),
             (
                 Error::ExportNotRunning {

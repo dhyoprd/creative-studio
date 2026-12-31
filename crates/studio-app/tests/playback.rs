@@ -293,6 +293,7 @@ fn place(
             start,
             in_point,
             out_point,
+            with_sound: false,
         })
         .expect("place clip")
     {

@@ -83,6 +83,7 @@ fn place(
             start,
             in_point: from,
             out_point: to,
+            with_sound: false,
         })
         .unwrap()
     {
@@ -214,6 +215,7 @@ fn place_media(
         start: r(0, 1),
         in_point: from,
         out_point: to,
+        with_sound: false,
     })
     .unwrap();
 }
@@ -842,6 +844,7 @@ fn an_export_is_driven_over_json_rpc_like_any_command() {
         start: r(0, 1),
         in_point: r(0, 1),
         out_point: r(2, 24),
+        with_sound: false,
     });
     client
         .connection(ConnectionCommand::Subscribe { project })

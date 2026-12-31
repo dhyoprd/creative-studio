@@ -418,6 +418,7 @@ fn a_shot_a_clip_uses_is_not_deleted_and_the_message_names_the_clip() {
                 start: Rational::ZERO,
                 in_point: Rational::ZERO,
                 out_point: Rational::whole(1),
+                with_sound: false,
             })
             .unwrap()
         else {

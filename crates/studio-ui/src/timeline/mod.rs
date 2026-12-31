@@ -76,6 +76,7 @@ impl Edit {
                 start,
                 in_point: Rational::ZERO,
                 out_point,
+                with_sound: false,
             },
             Edit::Move { clip, track, start } => Command::MoveClip {
                 project,

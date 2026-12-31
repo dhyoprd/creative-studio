@@ -517,6 +517,7 @@ impl Engine {
                 start,
                 in_point,
                 out_point,
+                with_sound,
             } => self.change(
                 project,
                 expect,
@@ -526,8 +527,20 @@ impl Engine {
                     start,
                     in_point,
                     out_point,
+                    with_sound,
                 },
             ),
+            Command::AddClipSound { project, clip } => {
+                self.change(project, expect, Change::AddClipSound { clip })
+            }
+            Command::LinkClips {
+                project,
+                picture,
+                sound,
+            } => self.change(project, expect, Change::LinkClips { picture, sound }),
+            Command::UnlinkClip { project, clip } => {
+                self.change(project, expect, Change::UnlinkClip { clip })
+            }
             Command::MoveClip {
                 project,
                 clip,

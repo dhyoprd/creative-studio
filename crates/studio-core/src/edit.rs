@@ -12,6 +12,7 @@ use crate::character::{self, Character, CharacterId, CharacterReference};
 use crate::error::Error;
 use crate::fades;
 use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
+use crate::links::{self, HasSound, WithSound};
 use crate::mixing::{ClipSound, ClipSoundChange, Gain, Pan, TrackSound};
 use crate::model::{Project, State};
 use crate::node_types::NodeTypeId;
@@ -143,6 +144,17 @@ pub(crate) enum Change {
         start: Rational,
         in_point: Rational,
         out_point: Rational,
+        with_sound: bool,
+    },
+    AddClipSound {
+        clip: ClipId,
+    },
+    LinkClips {
+        picture: ClipId,
+        sound: ClipId,
+    },
+    UnlinkClip {
+        clip: ClipId,
     },
     MoveClip {
         clip: ClipId,
@@ -205,11 +217,20 @@ pub(crate) enum Report {
     Asset(AssetId),
     Take(TakeId),
     Track(TrackId),
-    Clip(ClipId),
-    /// What seeding the Timeline placed, which Shots it skipped, and which of
-    /// those hold only audio.
+    /// A Clip, the one with its sound if that was placed too, and whether it
+    /// wasn't as nobody knows yet whether there is any.
+    Clip {
+        clip: ClipId,
+        sound: Option<ClipId>,
+        unmeasured: bool,
+    },
+    /// What seeding the Timeline placed, of pictures and of sounds, of which
+    /// pictures nobody knows yet whether they have any, which Shots it skipped,
+    /// and which of those hold only audio.
     Seeded {
         placed: Vec<ClipId>,
+        sounds: Vec<ClipId>,
+        unmeasured: Vec<ClipId>,
         skipped: Vec<ShotId>,
         audio_only: Vec<ShotId>,
     },
@@ -247,6 +268,9 @@ impl Change {
             Change::SetNodeEditor { .. } => Mutation::SetNodeEditor,
             Change::AddTrack { .. } => Mutation::AddTrack,
             Change::PlaceClip { .. } => Mutation::PlaceClip,
+            Change::AddClipSound { .. } => Mutation::AddClipSound,
+            Change::LinkClips { .. } => Mutation::LinkClips,
+            Change::UnlinkClip { .. } => Mutation::UnlinkClip,
             Change::MoveClip { .. } => Mutation::MoveClip,
             Change::TrimClip { .. } => Mutation::TrimClip,
             Change::RemoveClip { .. } => Mutation::RemoveClip,
@@ -454,23 +478,94 @@ impl Change {
                 start,
                 in_point,
                 out_point,
+                with_sound,
             } => {
                 let kind = state.project.timeline.track(track)?.kind;
                 state.project.media_for(kind, &source)?;
-                let id = state.next_ids.clip();
-                let clip = Clip {
-                    id,
+                let mut clip = Clip {
+                    id: state.next_ids.clip(),
                     source,
                     start,
                     in_point,
                     out_point,
+                    linked: None,
                     sound: ClipSound::default(),
                 };
-                (Edit::InsertClip { track, clip }, Some(Report::Clip(id)))
+                let has_sound = match with_sound && !kind.is_audio() {
+                    true => state.project.has_sound(&clip.source),
+                    false => HasSound::No,
+                };
+                let id = clip.id;
+                let (mut edits, mut sound) = (Vec::new(), None);
+                if let HasSound::Yes(_) = has_sound {
+                    let mut timeline = state.project.timeline.clone();
+                    let made = links::with_sound(&mut state.next_ids, &mut timeline, clip)?;
+                    (clip, edits, sound) = (made.picture, made.edits, Some(made.sound));
+                }
+                edits.push(Edit::InsertClip { track, clip });
+                let report = Report::Clip {
+                    clip: id,
+                    sound,
+                    unmeasured: matches!(has_sound, HasSound::Unmeasured),
+                };
+                (Edit::All(edits), Some(report))
+            }
+            Change::AddClipSound { clip } => {
+                let (track, clip) = placed_on_video(state, clip)?;
+                ensure_unlinked(&clip)?;
+                let project = &state.project;
+                let sound = match project.has_sound(&clip.source) {
+                    HasSound::Yes(sound) => sound,
+                    HasSound::Unmeasured => return Err(Error::SoundUnmeasured { clip: clip.id }),
+                    HasSound::No => {
+                        // Why, if there is any media.
+                        project.sound(&clip.source)?;
+                        return Err(Error::ClipHasNoMedia { clip: clip.id });
+                    }
+                };
+                if let Some(clip) = project.sound_beside(&clip, sound) {
+                    return Err(Error::SoundIsPlaced { clip });
+                }
+                let mut timeline = project.timeline.clone();
+                let WithSound {
+                    picture: clip,
+                    sound,
+                    mut edits,
+                } = links::with_sound(&mut state.next_ids, &mut timeline, clip)?;
+                edits.push(Edit::ReplaceClip { track, clip });
+                let report = Report::Clip {
+                    clip: sound,
+                    sound: None,
+                    unmeasured: false,
+                };
+                (Edit::All(edits), Some(report))
+            }
+            Change::LinkClips { picture, sound } => {
+                let (seen_on, mut picture) = placed_on_video(state, picture)?;
+                let (heard_on, mut sound) = placed_on_audio(state, sound)?;
+                ensure_unlinked(&picture)?;
+                ensure_unlinked(&sound)?;
+                picture.linked = Some(sound.id);
+                sound.linked = Some(picture.id);
+                let edits = [(seen_on, picture), (heard_on, sound)];
+                let edits = edits.map(|(track, clip)| Edit::ReplaceClip { track, clip });
+                (Edit::All(edits.into()), None)
+            }
+            Change::UnlinkClip { clip } => {
+                let (_, clip) = placed(state, clip)?;
+                let linked = clip
+                    .linked
+                    .ok_or(Error::ClipIsNotLinked { clip: clip.id })?;
+                let mut edits = Vec::new();
+                for clip in [clip.id, linked] {
+                    let (track, mut clip) = placed(state, clip)?;
+                    clip.linked = None;
+                    edits.push(Edit::ReplaceClip { track, clip });
+                }
+                (Edit::All(edits), None)
             }
             Change::MoveClip { clip, track, start } => {
                 let (on, clip) = placed(state, clip)?;
-                let clip = Clip { start, ..clip };
                 let track = track.unwrap_or(on);
                 let timeline = &state.project.timeline;
                 let onto = timeline.track(track)?.kind;
@@ -480,7 +575,13 @@ impl Change {
                         TrackKind::Video => Error::TrackIsVideo { track },
                     });
                 }
-                (Edit::ReplaceClip { track, clip }, None)
+                let was = clip.start;
+                let clip = Clip { start, ..clip };
+                let edit = links::replace_both(&state.project, track, clip, |other, _| {
+                    other.start = links::shifted(other.start, was, start)?;
+                    Ok(())
+                })?;
+                (edit, None)
             }
             Change::TrimClip {
                 clip,
@@ -488,25 +589,53 @@ impl Change {
                 out_point,
             } => {
                 let (track, clip) = placed(state, clip)?;
+                let was = (clip.in_point, clip.out_point);
                 let clip = Clip {
                     in_point,
                     out_point,
                     ..clip
                 };
-                (Edit::ReplaceClip { track, clip }, None)
+                let edit = links::replace_both(&state.project, track, clip, |other, _| {
+                    other.in_point = links::shifted(other.in_point, was.0, in_point)?;
+                    other.out_point = links::shifted(other.out_point, was.1, out_point)?;
+                    Ok(())
+                })?;
+                (edit, None)
             }
-            Change::RemoveClip { clip } => (Edit::RemoveClip { clip }, None),
+            Change::RemoveClip { clip } => {
+                let (_, found) = placed(state, clip)?;
+                let both = std::iter::once(clip).chain(found.linked);
+                let edits = both.map(|clip| Edit::RemoveClip { clip });
+                (Edit::All(edits.collect()), None)
+            }
             Change::PinClip { clip, take } => {
                 let (track, mut clip) = placed(state, clip)?;
-                let ClipSource::Shot { pinned_take, .. } = &mut clip.source else {
+                let ClipSource::Shot {
+                    shot, pinned_take, ..
+                } = &mut clip.source
+                else {
                     return Err(Error::InvalidArgument {
                         reason: format!("Clip {} places an Asset, which has no Takes", clip.id),
                     });
                 };
+                let pinned = *shot;
                 *pinned_take = take;
-                let kind = state.project.timeline.track(track)?.kind;
-                state.project.media_for(kind, &clip.source)?;
-                (Edit::ReplaceClip { track, clip }, None)
+                let project = &state.project;
+                let kind = project.timeline.track(track)?.kind;
+                project.media_for(kind, &clip.source)?;
+                // The one linked with it may place something else.
+                let edit = links::replace_both(project, track, clip, |other, kind| {
+                    if let ClipSource::Shot {
+                        shot, pinned_take, ..
+                    } = &mut other.source
+                        && *shot == pinned
+                    {
+                        *pinned_take = take;
+                        project.media_for(kind, &other.source)?;
+                    }
+                    Ok(())
+                })?;
+                (edit, None)
             }
             Change::SetClipOutput { clip, output } => {
                 let (track, mut clip) = placed_on_audio(state, clip)?;
@@ -565,7 +694,9 @@ impl Change {
                     audio_only,
                 } = state.project.seeding(track)?;
                 let mut edits = Vec::new();
-                let mut placed = Vec::new();
+                let (mut placed, mut sounds) = (Vec::new(), Vec::new());
+                let mut unmeasured = Vec::new();
+                let mut timeline = state.project.timeline.clone();
                 if !clips.is_empty() {
                     let track = track.unwrap_or_else(|| {
                         let track = Track {
@@ -583,21 +714,39 @@ impl Change {
                         out_point,
                     } in clips
                     {
-                        let id = state.next_ids.clip();
-                        let clip = Clip {
-                            id,
+                        let mut clip = Clip {
+                            id: state.next_ids.clip(),
                             source: ClipSource::following(shot),
                             start,
                             in_point: Rational::ZERO,
                             out_point,
+                            linked: None,
                             sound: ClipSound::default(),
                         };
+                        placed.push(clip.id);
+                        // One that was placed by itself stays the only one.
+                        let has_sound = match state.project.timeline.lets_hear(shot) {
+                            true => HasSound::No,
+                            false => state.project.has_sound(&clip.source),
+                        };
+                        match has_sound {
+                            HasSound::Yes(_) => {
+                                let made =
+                                    links::with_sound(&mut state.next_ids, &mut timeline, clip)?;
+                                edits.extend(made.edits);
+                                sounds.push(made.sound);
+                                clip = made.picture;
+                            }
+                            HasSound::Unmeasured => unmeasured.push(clip.id),
+                            HasSound::No => {}
+                        }
                         edits.push(Edit::InsertClip { track, clip });
-                        placed.push(id);
                     }
                 }
                 let report = Report::Seeded {
                     placed,
+                    sounds,
+                    unmeasured,
                     skipped,
                     audio_only,
                 };
@@ -683,6 +832,23 @@ fn placed_on_audio(state: &State, clip: ClipId) -> Result<(TrackId, Clip), Error
     match state.project.timeline.track(track)?.kind {
         TrackKind::Audio(_) => Ok((track, clip)),
         TrackKind::Video => Err(Error::TrackIsVideo { track }),
+    }
+}
+
+/// A copy of a Clip that is on a video Track, and that Track.
+fn placed_on_video(state: &State, clip: ClipId) -> Result<(TrackId, Clip), Error> {
+    let (track, clip) = placed(state, clip)?;
+    match state.project.timeline.track(track)?.kind {
+        TrackKind::Video => Ok((track, clip)),
+        TrackKind::Audio(_) => Err(Error::TrackIsAudio { track }),
+    }
+}
+
+/// Refuses a Clip that is linked.
+fn ensure_unlinked(clip: &Clip) -> Result<(), Error> {
+    match clip.linked {
+        Some(_) => Err(Error::ClipIsLinked { clip: clip.id }),
+        None => Ok(()),
     }
 }
 

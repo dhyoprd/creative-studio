@@ -221,6 +221,7 @@ mod tests {
                 in_point: Rational::ZERO,
                 out_point: r(1, 1),
                 sound: ClipSound::default(),
+                linked: None,
             }],
         });
 
@@ -228,6 +229,28 @@ mod tests {
 
         assert_eq!(seeding.track, None, "the audio Track isn't for it");
         assert_eq!(seeding.clips.len(), 1);
+    }
+
+    #[test]
+    fn a_video_whose_sound_nobody_has_measured_is_named_as_such() {
+        let mut project = project();
+        scene(&mut project, &[Some(r(1, 1)), None]);
+        let mut state = State::new(project);
+        let change = Change::SeedTimeline { track: None };
+
+        let (edit, report) = change.into_edit(&mut state).unwrap();
+
+        edit.apply(&mut state.project).unwrap();
+        let Some(Report::Seeded {
+            placed, unmeasured, ..
+        }) = report
+        else {
+            panic!("seeding says what it placed");
+        };
+        assert_eq!((placed.len(), &unmeasured), (1, &placed));
+        let clip = placed[0];
+        let refused = Change::AddClipSound { clip }.into_edit(&mut state).err();
+        assert_eq!(refused, Some(Error::SoundUnmeasured { clip }));
     }
 
     #[test]
@@ -275,6 +298,7 @@ mod tests {
             in_point: r(0, 1),
             out_point: r(1, 1),
             sound: ClipSound::default(),
+            linked: None,
         };
         let track = |id, clips| Track {
             id: TrackId(id),

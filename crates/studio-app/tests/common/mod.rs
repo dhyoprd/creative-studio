@@ -8,6 +8,7 @@ pub mod faces;
 pub mod fal;
 pub mod film;
 pub mod headless;
+pub mod heard_timeline;
 pub mod jobs;
 pub mod local;
 pub mod m3_scenario;

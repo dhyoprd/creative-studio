@@ -603,6 +603,7 @@ impl<'a> Walk<'a> {
             start: Rational::ZERO,
             in_point: Rational::ZERO,
             out_point: half_second(),
+            with_sound: false,
         }) {
             Reply::ClipPlaced { clip, .. } => clip,
             other => panic!("expected ClipPlaced, got {other:?}"),

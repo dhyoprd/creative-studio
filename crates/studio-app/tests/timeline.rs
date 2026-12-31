@@ -60,6 +60,7 @@ fn place(
         start,
         in_point: from,
         out_point: to,
+        with_sound: false,
     })? {
         Reply::ClipPlaced { clip, .. } => Ok(clip),
         other => panic!("expected ClipPlaced, got {other:?}"),
@@ -97,6 +98,7 @@ fn adding_a_track_and_placing_a_clip_are_revisioned_undoable_mutations() {
         in_point: span.0,
         out_point: span.1,
         sound: ClipSound::default(),
+        linked: None,
     };
     let expected = Timeline {
         tracks: vec![video_track(track, vec![placed])],
@@ -626,6 +628,7 @@ fn clip_times_cross_the_wire_unchanged() {
         start,
         in_point: span.0,
         out_point: span.1,
+        with_sound: false,
     }) else {
         panic!("expected ClipPlaced");
     };
@@ -703,6 +706,7 @@ fn seeding_places_every_storyboard_shot_with_a_take_as_one_undoable_step() {
         in_point: Rational::ZERO,
         out_point: r(1, 2),
         sound: ClipSound::default(),
+        linked: None,
     };
     let seeded = timeline(&root, project);
     let [track] = &seeded.tracks[..] else {

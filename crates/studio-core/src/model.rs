@@ -451,6 +451,7 @@ mod tests {
                         in_point: Rational::ZERO,
                         out_point: Rational::whole(1),
                         sound: ClipSound::default(),
+                        linked: None,
                     }],
                 }],
             },

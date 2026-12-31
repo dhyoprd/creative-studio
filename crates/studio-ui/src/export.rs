@@ -578,6 +578,7 @@ mod tests {
                         in_point: Rational::new(0, 1).unwrap(),
                         out_point: Rational::new(2, 1).unwrap(),
                         sound: ClipSound::default(),
+                        linked: None,
                     }],
                 }],
             },
@@ -676,6 +677,7 @@ mod tests {
             in_point: Rational::new(0, 1).unwrap(),
             out_point: Rational::new(1, 1).unwrap(),
             sound: ClipSound::default(),
+            linked: None,
         });
         dialog.refresh_out(&data);
         assert_eq!(dialog.out_text, "00:00:05:00");
@@ -690,6 +692,7 @@ mod tests {
             in_point: Rational::new(0, 1).unwrap(),
             out_point: Rational::new(1, 1).unwrap(),
             sound: ClipSound::default(),
+            linked: None,
         });
         dialog.refresh_out(&data);
         assert_eq!(dialog.out_text, "00:00:01:12");

@@ -75,6 +75,10 @@ One lane of the Timeline holding Clips of a single media kind.
 A placement of imported media or of a Shot's Take on a Track, with in and out points. A Clip placed from a Shot follows that Shot's selected Take unless it is pinned to one Take.
 _Avoid_: Shot (when meaning a Timeline placement)
 
+**Linked Clips**:
+A picture Clip and an audio Clip that are moved, trimmed, pinned and removed together until they are unlinked. Usually the audio is the picture's own sound.
+_Avoid_: grouped, synced, attached
+
 **Crossfade**:
 The stretch around a cut between two Clips that touch on an audio Track, over which the one flows into the other. It is half before the cut and half after it, and belongs to the later Clip.
 _Avoid_: transition, dissolve

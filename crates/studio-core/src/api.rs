@@ -348,6 +348,10 @@ pub enum Command {
     /// Track its sound is placed instead of its picture. Clips on one Track
     /// can't overlap. What has no picture is refused on a video Track, and
     /// what has no sound on an audio Track.
+    ///
+    /// `with_sound` asks for the sound of a picture too. If it has any, that
+    /// goes over the same time on the first audio Track with room, or on a new
+    /// one, and the two Clips are linked.
     PlaceClip {
         project: ProjectId,
         track: TrackId,
@@ -355,9 +359,34 @@ pub enum Command {
         start: Rational,
         in_point: Rational,
         out_point: Rational,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        with_sound: bool,
+    },
+    /// Places the sound of a Clip on a video Track, as `place_clip` does when
+    /// asked for it. Refused if the Clip is linked already, or its sound is
+    /// heard over the same time from a Clip that it could be linked with.
+    AddClipSound {
+        project: ProjectId,
+        clip: ClipId,
+    },
+    /// Links a Clip on a video Track with one on an audio Track, neither of
+    /// which is linked. Whichever of them is then moved, trimmed, pinned or
+    /// removed, the same is done to the other, or to neither if that one can't
+    /// be. A Clip goes to another Track alone, and only Clips of the same Shot
+    /// are pinned together.
+    LinkClips {
+        project: ProjectId,
+        picture: ClipId,
+        sound: ClipId,
+    },
+    /// Unlinks a Clip and the one it is linked with.
+    UnlinkClip {
+        project: ProjectId,
+        clip: ClipId,
     },
     /// Moves a Clip to `start`, on `track` or, without one, on its own. It
-    /// can't move to a Track of the other kind.
+    /// can't move to a Track of the other kind. A Clip that is linked with it
+    /// moves as much, on its own Track.
     MoveClip {
         project: ProjectId,
         clip: ClipId,
@@ -366,14 +395,15 @@ pub enum Command {
         start: Rational,
     },
     /// Sets the stretch of its source a Clip shows. It still starts where it
-    /// did on the Timeline.
+    /// did on the Timeline. Of a Clip that is linked with it, both ends change
+    /// as much.
     TrimClip {
         project: ProjectId,
         clip: ClipId,
         in_point: Rational,
         out_point: Rational,
     },
-    /// Takes a Clip off the Timeline.
+    /// Takes a Clip off the Timeline, and the one that is linked with it.
     RemoveClip {
         project: ProjectId,
         clip: ClipId,
@@ -422,8 +452,10 @@ pub enum Command {
     /// Storyboard order, end to end after the last Clip of `track`, or
     /// without one of the first video Track, which is added if there is
     /// none. A still Take is placed for five seconds, and one that holds only
-    /// audio is skipped for now. `track` can't be an audio Track. It is one mutation and
-    /// one undo step; with nothing to place it changes nothing, and the
+    /// audio is skipped for now. The sound of each Clip placed goes along,
+    /// linked, as with `place_clip`, unless a Clip places the sound of its Shot
+    /// already. `track` can't be an audio Track. It is one mutation
+    /// and one undo step; with nothing to place it changes nothing, and the
     /// revision stays.
     SeedTimeline {
         project: ProjectId,
@@ -835,16 +867,32 @@ pub enum Reply {
         revision: Revision,
         track: TrackId,
     },
-    /// `place_clip` was applied; the project is now at `revision`.
+    /// `place_clip` or `add_clip_sound` was applied; the project is now at
+    /// `revision`.
     ClipPlaced {
         revision: Revision,
         clip: ClipId,
+        /// The Clip with its sound, if `place_clip` placed that too.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sound: Option<ClipId>,
+        /// Whether the sound was asked for, but nobody has looked yet whether
+        /// the video has any. `add_clip_sound` can place it later.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unmeasured: bool,
     },
     /// `seed_timeline` was applied; the project is now at `revision`.
     TimelineSeeded {
         revision: Revision,
-        /// The Clips it placed, in Storyboard order.
+        /// The Clips it placed on the video Track, in Storyboard order.
         placed: Vec<ClipId>,
+        /// The Clips with the sound of those that have any, in the same order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sounds: Vec<ClipId>,
+        /// Those of `placed` that have no Clip with their sound since nobody
+        /// has looked yet whether there is any. `add_clip_sound` can place it
+        /// later.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unmeasured: Vec<ClipId>,
         /// The Shots it would have placed but couldn't, in Storyboard order:
         /// they have no Take, or are in `audio_only`.
         skipped: Vec<ShotId>,
@@ -1370,6 +1418,9 @@ pub enum Mutation {
     ImportMedia,
     AddTrack,
     PlaceClip,
+    AddClipSound,
+    LinkClips,
+    UnlinkClip,
     MoveClip,
     TrimClip,
     RemoveClip,
