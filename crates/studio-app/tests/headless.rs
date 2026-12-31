@@ -6,6 +6,7 @@ mod common;
 use std::net::{IpAddr, Ipv4Addr, TcpStream, UdpSocket};
 use std::time::Duration;
 
+use common::TestRoot;
 use common::headless::{Client, Headless};
 use serde_json::json;
 use studio_core::api::{
@@ -13,7 +14,8 @@ use studio_core::api::{
     Role, RunOutcome,
 };
 use studio_core::{
-    EditRate, Error, Format, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId, Rational, Revision,
+    CueId, EditRate, Error, Format, NodeId, NodeTypeId, Owner, ParamValue, PlaybackSource, PortRef,
+    ProjectId, Rational, Revision, TakeId,
 };
 use tungstenite::Message;
 use tungstenite::protocol::frame::coding::CloseCode;
@@ -325,7 +327,7 @@ fn a_subscriber_follows_a_run_to_its_take() {
     let mut add = |node_type: &str, param: &str, value: ParamValue| -> NodeId {
         match send(Command::AddNode {
             project,
-            shot,
+            owner: shot.into(),
             node_type: NodeTypeId::new(node_type),
             params: [(param.to_owned(), value)].into(),
         }) {
@@ -343,13 +345,13 @@ fn a_subscriber_follows_a_run_to_its_take() {
     for command in [
         Command::Connect {
             project,
-            shot,
+            owner: shot.into(),
             from: PortRef::new(prompt, "text"),
             to: PortRef::new(video, "prompt"),
         },
         Command::SetOutputNode {
             project,
-            shot,
+            owner: shot.into(),
             node: video,
             output: true,
         },
@@ -362,7 +364,7 @@ fn a_subscriber_follows_a_run_to_its_take() {
 
     let Ok(Reply::RunStarted { run }) = client.request(Request::new(Command::Run {
         project,
-        shot,
+        owner: shot.into(),
         targets: None,
         acceptance: None,
     })) else {
@@ -401,9 +403,63 @@ fn a_subscriber_follows_a_run_to_its_take() {
     };
     assert!(events.contains(&Event::TakeSelected {
         project,
-        shot,
+        owner: shot.into(),
         take: Some(*take),
     }));
+}
+
+#[test]
+fn a_cue_the_project_lacks_is_refused_alike_on_both_transports() {
+    let root = TestRoot::new();
+    let engine = Headless::start();
+    let mut client = engine.client();
+    let there = create(&mut client, &engine, "Pilot");
+    let here = root.create("Pilot", "").0;
+    let cue = CueId(9);
+    let on = |project| {
+        let owner = Owner::Cue(cue);
+        [
+            Command::AddNode {
+                project,
+                owner,
+                node_type: NodeTypeId("text_prompt".to_owned()),
+                params: Default::default(),
+            },
+            Command::Compile { project, owner },
+            Command::ListTakes { project, owner },
+            Command::StartPlayback {
+                project,
+                source: PlaybackSource::Cue { cue, take: None },
+                start: Rational::ZERO,
+                range: None,
+                looping: false,
+                paused: false,
+            },
+            Command::SelectTake {
+                project,
+                owner,
+                take: TakeId(1),
+            },
+        ]
+    };
+
+    for (over_the_wire, in_process) in on(there).into_iter().zip(on(here)) {
+        let expected = Err(Error::CueNotFound { cue });
+        assert_eq!(client.request(Request::new(over_the_wire)), expected);
+        assert_eq!(root.send(in_process), expected);
+    }
+
+    for owners in [json!({}), json!({ "shot": 1, "cue": 1 })] {
+        let mut params = owners;
+        params["project"] = json!(there);
+        let refused = client
+            .call(json!({ "method": "list_takes", "params": params }))
+            .unwrap_err();
+        assert!(
+            matches!(refused.typed(), Error::InvalidRequest { .. }),
+            "{refused:?}"
+        );
+    }
 }
 
 #[test]

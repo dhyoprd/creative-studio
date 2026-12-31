@@ -321,7 +321,7 @@ fn a_clip_shows_its_shots_selected_take_as_it_is_when_exported() {
     shot.root
         .apply(Command::Reroll {
             project,
-            shot: shot.shot,
+            owner: shot.shot.into(),
             node: shot.video,
         })
         .unwrap();
@@ -384,7 +384,7 @@ fn selecting_a_shorter_take_leaves_a_gap_and_the_clips_points_as_they_were() {
     // A new Take a quarter of a second long: 6 frames.
     root.apply(Command::SetParam {
         project,
-        shot: above.shot,
+        owner: above.shot.into(),
         node: above.video,
         name: "duration".to_owned(),
         value: Some(ParamValue::Rational(r(1, 4))),

@@ -78,7 +78,7 @@ impl Graph {
                 studio,
                 Command::AddNode {
                     project,
-                    shot,
+                    owner: shot.into(),
                     node_type: NodeTypeId::new(node_type),
                     params,
                 },
@@ -98,7 +98,7 @@ impl Graph {
             studio,
             Command::Connect {
                 project,
-                shot,
+                owner: shot.into(),
                 from: PortRef::new(prompt, "text"),
                 to: PortRef::new(video, "prompt"),
             },
@@ -117,7 +117,7 @@ impl Graph {
             studio,
             Command::SetParam {
                 project: self.project,
-                shot: self.shot,
+                owner: self.shot.into(),
                 node: self.prompt,
                 name: "text".to_owned(),
                 value: Some(ParamValue::Text(prompt.to_owned())),
@@ -127,7 +127,7 @@ impl Graph {
             studio,
             Command::Run {
                 project: self.project,
-                shot: self.shot,
+                owner: self.shot.into(),
                 targets: None,
                 acceptance: None,
             },

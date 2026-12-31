@@ -361,7 +361,7 @@ fn a_takes_playback_starts_paused_presents_frames_and_follows_the_commands() {
     // Two seconds (48 frames) at 24 fps, so pausing after resuming has time.
     root.apply(Command::SetParam {
         project,
-        shot: shot.shot,
+        owner: shot.shot.into(),
         node: shot.video,
         name: "duration".to_owned(),
         value: Some(ParamValue::Rational(Rational::whole(2))),
@@ -755,7 +755,7 @@ fn timeline_playback_resolves_clips_gaps_and_the_shorter_take_rule() {
     b.run_to_end();
     root.apply(Command::SetParam {
         project,
-        shot: b.shot,
+        owner: b.shot.into(),
         node: b.video,
         name: "duration".to_owned(),
         value: Some(ParamValue::Rational(r(1, 4))),
@@ -956,7 +956,7 @@ fn a_changed_revision_replans_a_timeline_playback_mid_session() {
     let b = Shot::in_project(&root, project);
     root.apply(Command::Reroll {
         project,
-        shot: b.shot,
+        owner: b.shot.into(),
         node: b.video,
     })
     .unwrap();

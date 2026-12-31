@@ -108,7 +108,7 @@ impl<'a> Bench<'a> {
     fn add<const N: usize>(&mut self, node_type: &str, params: [(&str, ParamValue); N]) -> NodeId {
         let added = self.send(Command::AddNode {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node_type: NodeTypeId::new(node_type),
             params: params.map(|(name, value)| (name.to_owned(), value)).into(),
         });
@@ -121,7 +121,7 @@ impl<'a> Bench<'a> {
     fn connect(&mut self, from: PortRef, to: PortRef) {
         self.send(Command::Connect {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             from,
             to,
         });
@@ -130,7 +130,7 @@ impl<'a> Bench<'a> {
     fn output(&mut self, node: NodeId) {
         self.send(Command::SetOutputNode {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node,
             output: true,
         });
@@ -139,7 +139,7 @@ impl<'a> Bench<'a> {
     fn name_asset(&mut self, source: NodeId, asset: AssetId) {
         self.send(Command::SetParam {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node: source,
             name: "asset".to_owned(),
             value: Some(ParamValue::Asset(asset)),
@@ -165,7 +165,7 @@ impl<'a> Bench<'a> {
     fn compile(&mut self) -> Result<ExecutionDag, Vec<CompileError>> {
         let compiled = self.studio.request(Request::new(Command::Compile {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
         }));
         match compiled {
             Ok(Reply::Compiled { dag, .. }) => Ok(dag),
@@ -178,7 +178,7 @@ impl<'a> Bench<'a> {
     fn run(&mut self) -> Vec<Event> {
         self.send(Command::Run {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             targets: None,
             acceptance: None,
         });

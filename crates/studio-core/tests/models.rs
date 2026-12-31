@@ -522,7 +522,7 @@ fn a_run_that_agrees_to_a_download_accepts_its_licence_for_good() {
     };
     let node = Command::AddNode {
         project,
-        shot,
+        owner: shot.into(),
         node_type: NodeTypeId::new("clip"),
         params: Default::default(),
     };
@@ -530,7 +530,7 @@ fn a_run_that_agrees_to_a_download_accepts_its_licence_for_good() {
     let run = |items: &[RunNeed]| {
         root.send(Command::Run {
             project,
-            shot,
+            owner: shot.into(),
             targets: None,
             acceptance: Some(RunAcceptance {
                 items: items.to_vec(),

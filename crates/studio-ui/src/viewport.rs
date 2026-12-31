@@ -11,7 +11,7 @@ use std::sync::Arc;
 use eframe::egui_wgpu::{RenderState, wgpu};
 use egui::{Color32, Rect, Sense, TextureId, Ui, Vec2, pos2, vec2};
 use studio_core::api::Event;
-use studio_core::{Format, FrameStreamId, RunId, ShotId};
+use studio_core::{Format, FrameStreamId, Owner, RunId, ShotId};
 use studio_render::{Ring, TextureRegistry};
 
 use crate::Panel;
@@ -29,7 +29,11 @@ impl Previews {
     /// Takes in what an event says, if it is about Previews.
     pub(crate) fn event(&mut self, event: &Event) {
         match event {
-            Event::RunStarted { run, shot, .. } => {
+            Event::RunStarted {
+                run,
+                owner: Owner::Shot(shot),
+                ..
+            } => {
                 self.runs.insert(*run, *shot);
             }
             Event::Preview { run, stream, .. } => {
@@ -215,7 +219,7 @@ mod tests {
         previews.event(&Event::RunStarted {
             project,
             run: RunId(1),
-            shot,
+            owner: shot.into(),
             est_cost_usd: 0.0,
         });
         previews.event(&preview(1, 10));
@@ -233,7 +237,7 @@ mod tests {
         previews.event(&Event::RunStarted {
             project,
             run,
-            shot,
+            owner: shot.into(),
             est_cost_usd: 0.0,
         });
         assert_eq!(previews.live(shot), None);

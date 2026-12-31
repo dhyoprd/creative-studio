@@ -301,7 +301,7 @@ impl PlaybackUi {
             },
             PlaybackSource::Timeline => TargetSource::Timeline,
             PlaybackSource::Asset { asset } => TargetSource::Asset(*asset),
-            PlaybackSource::Shot { take: None, .. } => return,
+            PlaybackSource::Shot { take: None, .. } | PlaybackSource::Cue { .. } => return,
         };
         let failed = Target { project, source };
         if let Some(at) = self

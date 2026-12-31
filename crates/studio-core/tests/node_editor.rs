@@ -120,7 +120,7 @@ impl Fixture {
             &self.engine,
             Command::AddNode {
                 project: self.project,
-                shot: self.shot,
+                owner: self.shot.into(),
                 node_type: NodeTypeId::new(node_type),
                 params: BTreeMap::new(),
             },
@@ -140,7 +140,7 @@ impl Fixture {
             &self.engine,
             Command::SetNodeEditor {
                 project: self.project,
-                shot: self.shot,
+                owner: self.shot.into(),
                 nodes,
             },
         )?;

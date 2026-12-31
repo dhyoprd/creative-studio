@@ -113,14 +113,14 @@ fn shot_with_take(
     if reroll {
         root.apply(Command::Reroll {
             project,
-            shot: shot.shot,
+            owner: shot.shot.into(),
             node: shot.video,
         })
         .unwrap();
     }
     root.apply(Command::SetParam {
         project,
-        shot: shot.shot,
+        owner: shot.shot.into(),
         node: shot.video,
         name: "duration".to_owned(),
         value: Some(ParamValue::Rational(r(SECONDS, 1))),

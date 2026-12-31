@@ -478,7 +478,7 @@ fn run(
 ) -> Result<RunId, Error> {
     let started = ui.root.send(Command::Run {
         project,
-        shot,
+        owner: shot.into(),
         targets: None,
         acceptance: Some(RunAcceptance {
             items,

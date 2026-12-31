@@ -638,7 +638,7 @@ fn a_clip_longer_than_its_take_shows_where_the_gap_begins() {
         place(root, project, track, shot.shot, r(0, 1));
         root.apply(Command::SetParam {
             project,
-            shot: shot.shot,
+            owner: shot.shot.into(),
             node: shot.video,
             name: "duration".to_owned(),
             value: Some(ParamValue::Rational(r(1, 4))),

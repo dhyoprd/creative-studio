@@ -2371,6 +2371,12 @@
       ],
       "type": "object"
     },
+    "CueId": {
+      "description": "A Cue's id within its project. Like Shot ids, never reused.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
     "DagCharacter": {
       "description": "A Character of a Node as compile resolved it, with what the Node's\nEndpoint is sent of it.",
       "properties": {
@@ -3303,6 +3309,23 @@
           "type": "object"
         },
         {
+          "description": "The project has no Cue with this id.",
+          "properties": {
+            "cue": {
+              "$ref": "#/$defs/CueId"
+            },
+            "error": {
+              "const": "cue_not_found",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "cue"
+          ],
+          "type": "object"
+        },
+        {
           "description": "No virtual camera can be as asked.",
           "properties": {
             "error": {
@@ -3354,7 +3377,7 @@
           "type": "object"
         },
         {
-          "description": "The Shot's Node Graph has no Node with this id.",
+          "description": "The Node Graph has no Node with this id.",
           "properties": {
             "error": {
               "const": "node_not_found",
@@ -3371,7 +3394,7 @@
           "type": "object"
         },
         {
-          "description": "The Shot's Node Graph has no such connection.",
+          "description": "The Node Graph has no such connection.",
           "properties": {
             "error": {
               "const": "connection_not_found",
@@ -3413,7 +3436,31 @@
           "type": "object"
         },
         {
-          "description": "The Shot's Node Graph does not compile, for every listed reason.",
+          "description": "The Node Graph does not compile, for every listed reason.",
+          "oneOf": [
+            {
+              "properties": {
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "shot"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                }
+              },
+              "required": [
+                "cue"
+              ],
+              "type": "object"
+            }
+          ],
           "properties": {
             "error": {
               "const": "graph_invalid",
@@ -3424,14 +3471,10 @@
                 "$ref": "#/$defs/CompileError"
               },
               "type": "array"
-            },
-            "shot": {
-              "$ref": "#/$defs/ShotId"
             }
           },
           "required": [
             "error",
-            "shot",
             "errors"
           ],
           "type": "object"
@@ -3479,14 +3522,35 @@
           "type": "object"
         },
         {
-          "description": "The Shot has no Take with this id.",
+          "description": "The Shot or Cue has no Take with this id.",
+          "oneOf": [
+            {
+              "properties": {
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "shot"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                }
+              },
+              "required": [
+                "cue"
+              ],
+              "type": "object"
+            }
+          ],
           "properties": {
             "error": {
               "const": "take_not_found",
               "type": "string"
-            },
-            "shot": {
-              "$ref": "#/$defs/ShotId"
             },
             "take": {
               "$ref": "#/$defs/TakeId"
@@ -3494,7 +3558,6 @@
           },
           "required": [
             "error",
-            "shot",
             "take"
           ],
           "type": "object"
@@ -3838,13 +3901,34 @@
         },
         {
           "description": "The Take's media is all audio, which can't be played or placed on the\nTimeline until audio Tracks and playback arrive.",
+          "oneOf": [
+            {
+              "properties": {
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "shot"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                }
+              },
+              "required": [
+                "cue"
+              ],
+              "type": "object"
+            }
+          ],
           "properties": {
             "error": {
               "const": "take_is_audio_only",
               "type": "string"
-            },
-            "shot": {
-              "$ref": "#/$defs/ShotId"
             },
             "take": {
               "$ref": "#/$defs/TakeId"
@@ -3852,7 +3936,6 @@
           },
           "required": [
             "error",
-            "shot",
             "take"
           ],
           "type": "object"
@@ -4182,7 +4265,31 @@
           "type": "object"
         },
         {
-          "description": "A Shot's selected Take changed, by a command, an undo or redo, or a\nRun's new Take. It follows the `changed` event of the same change.",
+          "description": "A Shot's or a Cue's selected Take changed, by a command, an undo or redo, or a\nRun's new Take. It follows the `changed` event of the same change.",
+          "oneOf": [
+            {
+              "properties": {
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "shot"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                }
+              },
+              "required": [
+                "cue"
+              ],
+              "type": "object"
+            }
+          ],
           "properties": {
             "event": {
               "const": "take_selected",
@@ -4190,9 +4297,6 @@
             },
             "project": {
               "$ref": "#/$defs/ProjectId"
-            },
-            "shot": {
-              "$ref": "#/$defs/ShotId"
             },
             "take": {
               "anyOf": [
@@ -4207,13 +4311,36 @@
           },
           "required": [
             "event",
-            "project",
-            "shot"
+            "project"
           ],
           "type": "object"
         },
         {
-          "description": "A Run of `shot` started. What it costs if nothing is cached.",
+          "description": "A Run of a Shot or a Cue started. What it costs if nothing is cached.",
+          "oneOf": [
+            {
+              "properties": {
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "shot"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                }
+              },
+              "required": [
+                "cue"
+              ],
+              "type": "object"
+            }
+          ],
           "properties": {
             "est_cost_usd": {
               "format": "float",
@@ -4228,16 +4355,12 @@
             },
             "run": {
               "$ref": "#/$defs/RunId"
-            },
-            "shot": {
-              "$ref": "#/$defs/ShotId"
             }
           },
           "required": [
             "event",
             "project",
             "run",
-            "shot",
             "est_cost_usd"
           ],
           "type": "object"
@@ -4748,7 +4871,31 @@
       ]
     },
     "ExecutionDag": {
-      "description": "The compiled form of one Shot's Node Graph at one revision.",
+      "description": "The compiled form of one Shot's or Cue's Node Graph at one revision.",
+      "oneOf": [
+        {
+          "properties": {
+            "shot": {
+              "$ref": "#/$defs/ShotId"
+            }
+          },
+          "required": [
+            "shot"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "cue": {
+              "$ref": "#/$defs/CueId"
+            }
+          },
+          "required": [
+            "cue"
+          ],
+          "type": "object"
+        }
+      ],
       "properties": {
         "cost": {
           "$ref": "#/$defs/Estimate",
@@ -4769,14 +4916,9 @@
         "revision": {
           "$ref": "#/$defs/Revision",
           "description": "The project revision the Node Graph was compiled at."
-        },
-        "shot": {
-          "$ref": "#/$defs/ShotId",
-          "description": "The Shot whose Node Graph this is."
         }
       },
       "required": [
-        "shot",
         "revision",
         "nodes",
         "cost",
@@ -5376,6 +5518,17 @@
           "$ref": "#/$defs/Timestamp",
           "description": "When it was recorded, just before its request was sent."
         },
+        "cue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CueId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Cue, if it is of one."
+        },
         "dismissed": {
           "description": "Whether the user dismissed it: an `unknown` Job that asks for no more\nattention.",
           "type": "boolean"
@@ -5463,7 +5616,7 @@
               "type": "null"
             }
           ],
-          "description": "The Shot whose Run submitted it, which may be deleted by now. A Job\noutside any Run has none."
+          "description": "The Shot, if it is of one."
         },
         "state": {
           "$ref": "#/$defs/JobState"
@@ -6706,7 +6859,7 @@
         },
         {
           "const": "select_take",
-          "description": "A `select_take`, or a Run whose result is a Take the Shot already\nhas, which the engine selects. The engine's is not undoable.",
+          "description": "A `select_take`, or a Run whose result is a Take its owner already\nhas, which the engine selects. The engine's is not undoable.",
           "type": "string"
         },
         {
@@ -7322,7 +7475,7 @@
       ]
     },
     "PlaybackSource": {
-      "description": "What a client asked to play: a Shot's Take, an imported Asset or the\nTimeline.",
+      "description": "What a client asked to play: a Shot's or a Cue's Take, an imported Asset\nor the Timeline.",
       "oneOf": [
         {
           "description": "A Shot's Take: `take` if given, else the Shot's selected Take.",
@@ -7348,6 +7501,33 @@
           "required": [
             "type",
             "shot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Cue's Take: `take` if given, else the Cue's selected Take.",
+          "properties": {
+            "cue": {
+              "$ref": "#/$defs/CueId"
+            },
+            "take": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TakeId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "cue",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cue"
           ],
           "type": "object"
         },
@@ -8369,7 +8549,7 @@
           "type": "object"
         },
         {
-          "description": "The Shot's Node Graph compiled.",
+          "description": "A Node Graph compiled.",
           "properties": {
             "dag": {
               "$ref": "#/$defs/ExecutionDag",
@@ -8515,7 +8695,7 @@
           "type": "object"
         },
         {
-          "description": "A Shot's Takes, oldest first.",
+          "description": "A Shot's or a Cue's Takes, oldest first.",
           "properties": {
             "reply": {
               "const": "takes",
@@ -9607,13 +9787,38 @@
           "type": "object"
         },
         {
-          "description": "Adds a Node of `node_type` to a Shot's Node Graph, with `params` set.\nWhether the type exists, and the params fit it, is for `compile` to say.",
+          "description": "Adds a Node of `node_type` to a Shot's or a Cue's Node Graph, with `params` set.\nWhether the type exists, and the params fit it, is for `compile` to say.",
           "properties": {
             "method": {
               "const": "add_node",
               "type": "string"
             },
             "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
               "properties": {
                 "node_type": {
                   "$ref": "#/$defs/NodeTypeId"
@@ -9626,14 +9831,10 @@
                 },
                 "project": {
                   "$ref": "#/$defs/ProjectId"
-                },
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
                 }
               },
               "required": [
                 "project",
-                "shot",
                 "node_type"
               ],
               "type": "object"
@@ -9653,20 +9854,41 @@
               "type": "string"
             },
             "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
               "properties": {
                 "node": {
                   "$ref": "#/$defs/NodeId"
                 },
                 "project": {
                   "$ref": "#/$defs/ProjectId"
-                },
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
                 }
               },
               "required": [
                 "project",
-                "shot",
                 "node"
               ],
               "type": "object"
@@ -9686,6 +9908,31 @@
               "type": "string"
             },
             "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
               "properties": {
                 "from": {
                   "$ref": "#/$defs/PortRef"
@@ -9693,16 +9940,12 @@
                 "project": {
                   "$ref": "#/$defs/ProjectId"
                 },
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
-                },
                 "to": {
                   "$ref": "#/$defs/PortRef"
                 }
               },
               "required": [
                 "project",
-                "shot",
                 "from",
                 "to"
               ],
@@ -9723,6 +9966,31 @@
               "type": "string"
             },
             "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
               "properties": {
                 "from": {
                   "$ref": "#/$defs/PortRef"
@@ -9730,16 +9998,12 @@
                 "project": {
                   "$ref": "#/$defs/ProjectId"
                 },
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
-                },
                 "to": {
                   "$ref": "#/$defs/PortRef"
                 }
               },
               "required": [
                 "project",
-                "shot",
                 "from",
                 "to"
               ],
@@ -9760,6 +10024,31 @@
               "type": "string"
             },
             "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
               "properties": {
                 "name": {
                   "type": "string"
@@ -9769,9 +10058,6 @@
                 },
                 "project": {
                   "$ref": "#/$defs/ProjectId"
-                },
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
                 },
                 "value": {
                   "anyOf": [
@@ -9786,7 +10072,6 @@
               },
               "required": [
                 "project",
-                "shot",
                 "node",
                 "name"
               ],
@@ -9807,6 +10092,31 @@
               "type": "string"
             },
             "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
               "properties": {
                 "node": {
                   "$ref": "#/$defs/NodeId"
@@ -9816,14 +10126,10 @@
                 },
                 "project": {
                   "$ref": "#/$defs/ProjectId"
-                },
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
                 }
               },
               "required": [
                 "project",
-                "shot",
                 "node",
                 "output"
               ],
@@ -9844,6 +10150,31 @@
               "type": "string"
             },
             "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
               "properties": {
                 "endpoint": {
                   "anyOf": [
@@ -9860,14 +10191,10 @@
                 },
                 "project": {
                   "$ref": "#/$defs/ProjectId"
-                },
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
                 }
               },
               "required": [
                 "project",
-                "shot",
                 "node"
               ],
               "type": "object"
@@ -9887,6 +10214,31 @@
               "type": "string"
             },
             "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
               "properties": {
                 "allow_other_models": {
                   "default": false,
@@ -9907,14 +10259,10 @@
                 },
                 "project": {
                   "$ref": "#/$defs/ProjectId"
-                },
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
                 }
               },
               "required": [
                 "project",
-                "shot",
                 "node"
               ],
               "type": "object"
@@ -9934,20 +10282,41 @@
               "type": "string"
             },
             "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
               "properties": {
                 "node": {
                   "$ref": "#/$defs/NodeId"
                 },
                 "project": {
                   "$ref": "#/$defs/ProjectId"
-                },
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
                 }
               },
               "required": [
                 "project",
-                "shot",
                 "node"
               ],
               "type": "object"
@@ -9960,13 +10329,38 @@
           "type": "object"
         },
         {
-          "description": "Sets how a Node editor shows one or more Nodes of a Shot: where each\nis, whether it is collapsed and its comment. Each Node may be named\nonce, and either every Node is set or none. It is one undo step, and\nit never changes a cache key, a compile or what a Run costs. A client\nsends it once per gesture, not once per movement.",
+          "description": "Sets how a Node editor shows one or more Nodes of a Shot or a Cue: where each\nis, whether it is collapsed and its comment. Each Node may be named\nonce, and either every Node is set or none. It is one undo step, and\nit never changes a cache key, a compile or what a Run costs. A client\nsends it once per gesture, not once per movement.",
           "properties": {
             "method": {
               "const": "set_node_editor",
               "type": "string"
             },
             "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
               "properties": {
                 "nodes": {
                   "items": {
@@ -9976,14 +10370,10 @@
                 },
                 "project": {
                   "$ref": "#/$defs/ProjectId"
-                },
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
                 }
               },
               "required": [
                 "project",
-                "shot",
                 "nodes"
               ],
               "type": "object"
@@ -10025,19 +10415,41 @@
           "type": "object"
         },
         {
-          "description": "Makes `take`, one of the Shot's Takes, its selected Take.",
+          "description": "Makes `take`, one of its owner's Takes, the selected Take.",
           "properties": {
             "method": {
               "const": "select_take",
               "type": "string"
             },
             "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
               "properties": {
                 "project": {
                   "$ref": "#/$defs/ProjectId"
-                },
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
                 },
                 "take": {
                   "$ref": "#/$defs/TakeId"
@@ -10045,7 +10457,6 @@
               },
               "required": [
                 "project",
-                "shot",
                 "take"
               ],
               "type": "object"
@@ -10390,24 +10801,45 @@
           "type": "object"
         },
         {
-          "description": "Compiles a Shot's Node Graph into the Execution DAG a Run would\nexecute: each Node's routed Endpoint and cost, the Endpoints that were\nruled out for it and why, and the full cost. With it comes what is\ncached or in flight, and so what a Run would newly cost. Runs nothing.",
+          "description": "Compiles a Shot's or a Cue's Node Graph into the Execution DAG a Run would\nexecute: each Node's routed Endpoint and cost, the Endpoints that were\nruled out for it and why, and the full cost. With it comes what is\ncached or in flight, and so what a Run would newly cost. Runs nothing.",
           "properties": {
             "method": {
               "const": "compile",
               "type": "string"
             },
             "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
               "properties": {
                 "project": {
                   "$ref": "#/$defs/ProjectId"
-                },
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
                 }
               },
               "required": [
-                "project",
-                "shot"
+                "project"
               ],
               "type": "object"
             }
@@ -10481,24 +10913,45 @@
           "type": "object"
         },
         {
-          "description": "The Shot's Takes, oldest first, and which one is selected.",
+          "description": "A Shot's or a Cue's Takes, oldest first, and which one is selected.",
           "properties": {
             "method": {
               "const": "list_takes",
               "type": "string"
             },
             "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
               "properties": {
                 "project": {
                   "$ref": "#/$defs/ProjectId"
-                },
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
                 }
               },
               "required": [
-                "project",
-                "shot"
+                "project"
               ],
               "type": "object"
             }
@@ -10590,20 +11043,41 @@
               "type": "string"
             },
             "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
               "properties": {
                 "node": {
                   "$ref": "#/$defs/NodeId"
                 },
                 "project": {
                   "$ref": "#/$defs/ProjectId"
-                },
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
                 }
               },
               "required": [
                 "project",
-                "shot",
                 "node"
               ],
               "type": "object"
@@ -10616,13 +11090,38 @@
           "type": "object"
         },
         {
-          "description": "Compiles the Shot's Node Graph as of now and Runs it. Its events\nfollow, from `run_started` to `run_finished`; a Run that completes\nthe Output Nodes yields a Take, which becomes the selected Take.\n\nA Run that would spend above the project's confirm threshold, send the\nuser's media to an Endpoint for the first time, download a Model's\nweights or repeat a Job whose fate is unknown is refused with\n`acceptance_required`, which lists all it needs, and submits nothing.\nWhat is cached or already being made needs nothing.\n\nOne that would pass the project's budget is refused before that, with\n`over_budget`, and no `acceptance` covers it. A Job that would, once\nthe Run is under way, isn't submitted, and its Node fails.",
+          "description": "Compiles a Shot's or a Cue's Node Graph as of now and Runs it. Its events\nfollow, from `run_started` to `run_finished`; a Run that completes\nthe Output Nodes yields a Take, which becomes the selected Take.\n\nA Run that would spend above the project's confirm threshold, send the\nuser's media to an Endpoint for the first time, download a Model's\nweights or repeat a Job whose fate is unknown is refused with\n`acceptance_required`, which lists all it needs, and submits nothing.\nWhat is cached or already being made needs nothing.\n\nOne that would pass the project's budget is refused before that, with\n`over_budget`, and no `acceptance` covers it. A Job that would, once\nthe Run is under way, isn't submitted, and its Node fails.",
           "properties": {
             "method": {
               "const": "run",
               "type": "string"
             },
             "params": {
+              "description": "A Shot or a Cue, as the owner of a Node Graph and its Takes. On the wire it\nis a `shot`, or else a `cue`, beside whatever is said about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "cue": {
+                      "$ref": "#/$defs/CueId"
+                    }
+                  },
+                  "required": [
+                    "cue"
+                  ],
+                  "type": "object"
+                }
+              ],
               "properties": {
                 "acceptance": {
                   "anyOf": [
@@ -10638,9 +11137,6 @@
                 "project": {
                   "$ref": "#/$defs/ProjectId"
                 },
-                "shot": {
-                  "$ref": "#/$defs/ShotId"
-                },
                 "targets": {
                   "description": "Given, a partial Run: only these Nodes and the Nodes that feed\nthem run, and it yields a Take only if those include every\nOutput Node.",
                   "items": {
@@ -10653,8 +11149,7 @@
                 }
               },
               "required": [
-                "project",
-                "shot"
+                "project"
               ],
               "type": "object"
             }
@@ -12226,7 +12721,7 @@
       "type": "object"
     },
     "Take": {
-      "description": "One generated result of a Shot: the Assets one Run produced, and how.",
+      "description": "One generated result of a Shot or a Cue: the Assets one Run produced, and how.",
       "properties": {
         "characters": {
           "description": "The Characters its media was made with, over every Node behind it, in\nthe Execution DAG's order. A Take from before Characters has none.",

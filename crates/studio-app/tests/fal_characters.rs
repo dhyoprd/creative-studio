@@ -149,7 +149,10 @@ fn with_a_fal_key(vendor: &Loopback, check: impl FnOnce(&mut Film<'_>)) {
 /// The Endpoint that `node` would run on.
 fn runs_on(film: &mut Film<'_>, node: NodeId) -> String {
     let (project, shot) = (film.project, film.shot);
-    let Reply::Compiled { dag, .. } = film.send(Command::Compile { project, shot }) else {
+    let Reply::Compiled { dag, .. } = film.send(Command::Compile {
+        project,
+        owner: shot.into(),
+    }) else {
         panic!("expected a DAG");
     };
     let node = dag.nodes.into_iter().find(|n| n.id == node).unwrap();

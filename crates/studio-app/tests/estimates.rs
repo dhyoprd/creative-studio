@@ -82,7 +82,7 @@ impl<'a> Bench<'a> {
     fn add<const N: usize>(&mut self, node_type: &str, params: [(&str, ParamValue); N]) -> NodeId {
         let added = self.send(Command::AddNode {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node_type: NodeTypeId::new(node_type),
             params: params.map(|(name, value)| (name.to_owned(), value)).into(),
         });
@@ -95,7 +95,7 @@ impl<'a> Bench<'a> {
     fn connect(&mut self, from: (NodeId, &str), to: (NodeId, &str)) {
         self.send(Command::Connect {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             from: PortRef::new(from.0, from.1),
             to: PortRef::new(to.0, to.1),
         });
@@ -113,7 +113,7 @@ impl<'a> Bench<'a> {
         if let Some(endpoint) = endpoint {
             self.send(Command::PinEndpoint {
                 project: self.project,
-                shot: self.shot,
+                owner: self.shot.into(),
                 node,
                 endpoint: Some(EndpointId(endpoint.to_owned())),
             });
@@ -124,7 +124,7 @@ impl<'a> Bench<'a> {
     fn set(&mut self, node: NodeId, param: &str, value: ParamValue) {
         self.send(Command::SetParam {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node,
             name: param.to_owned(),
             value: Some(value),
@@ -134,7 +134,7 @@ impl<'a> Bench<'a> {
     fn output(&mut self, node: NodeId) {
         self.send(Command::SetOutputNode {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node,
             output: true,
         });
@@ -143,7 +143,7 @@ impl<'a> Bench<'a> {
     fn try_compile(&mut self) -> Result<(ExecutionDag, Reuse), Error> {
         let compiled = self.studio.request(Request::new(Command::Compile {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
         }))?;
         match compiled {
             Reply::Compiled { dag, reuse } => Ok((dag, reuse)),
@@ -159,7 +159,7 @@ impl<'a> Bench<'a> {
     fn run(&mut self) -> Vec<Event> {
         self.send(Command::Run {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             targets: None,
             acceptance: None,
         });
@@ -255,7 +255,12 @@ fn a_paid_result_is_still_free_after_a_restart() {
     let root = root.restart();
     let (project, _) = root.open(&bundle).unwrap();
 
-    let compiled = root.send(Command::Compile { project, shot }).unwrap();
+    let compiled = root
+        .send(Command::Compile {
+            project,
+            owner: shot.into(),
+        })
+        .unwrap();
 
     let Reply::Compiled { reuse, .. } = compiled else {
         panic!("expected Compiled, got {compiled:?}");

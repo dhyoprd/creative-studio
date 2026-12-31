@@ -42,7 +42,7 @@ fn add_node<const N: usize>(
         client,
         Command::AddNode {
             project,
-            shot,
+            owner: shot.into(),
             node_type: NodeTypeId::new(node_type),
             params,
         },
@@ -108,7 +108,7 @@ fn a_frame_subscription_streams_jpeg_frames_over_json_rpc() {
         &mut client,
         Command::Connect {
             project,
-            shot,
+            owner: shot.into(),
             from: PortRef::new(prompt, "text"),
             to: PortRef::new(video, "prompt"),
         },
@@ -117,7 +117,7 @@ fn a_frame_subscription_streams_jpeg_frames_over_json_rpc() {
         &mut client,
         Command::SetOutputNode {
             project,
-            shot,
+            owner: shot.into(),
             node: video,
             output: true,
         },
@@ -135,7 +135,7 @@ fn a_frame_subscription_streams_jpeg_frames_over_json_rpc() {
         &mut client,
         Command::Run {
             project,
-            shot,
+            owner: shot.into(),
             targets: None,
             acceptance: None,
         },
@@ -160,7 +160,13 @@ fn a_frame_subscription_streams_jpeg_frames_over_json_rpc() {
         }
     };
 
-    let take_record = match send(&mut client, Command::ListTakes { project, shot }) {
+    let take_record = match send(
+        &mut client,
+        Command::ListTakes {
+            project,
+            owner: shot.into(),
+        },
+    ) {
         Reply::Takes { takes, selected } => {
             assert_eq!(selected, Some(take));
             takes

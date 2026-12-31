@@ -1,15 +1,21 @@
 //! Ticket #187: the cache keys of the graphs M1 to M3 made stay as they were,
-//! so that no upgrade makes anybody pay again. The list below was taken
-//! before any Node type gained an optional input.
+//! so that no upgrade makes anybody pay again. Their list was taken before
+//! any Node type gained an optional input.
+//!
+//! Ticket #245: nor do those of M4's, with a directed camera, Control Maps and
+//! Characters. Their list was taken before a Cue could own a graph too.
 
 mod common;
 
 use std::collections::BTreeMap;
 
 use common::TestRoot;
+use studio_core::api::{Command, Reply};
 use studio_core::{
-    Capability, Circumstances, Date, EndpointDescriptor, Machine, NodeId, NodeRegistry, ParamValue,
-    PortDecl, PortType, ProjectId, Rational, Resolution, ResolutionChoice, ShotId, compile,
+    CameraFit, CameraForm, CameraMove, Capability, CharacterLimits, CharacterReference,
+    Circumstances, ControlKind, ControlLimits, Crop, Date, EndpointDescriptor, Machine, Millionths,
+    MoveDirection, NodeId, NodeRegistry, ParamValue, PortDecl, PortType, ProjectId, Rational,
+    Resolution, ResolutionChoice, Share, ShotId, Strength, StrengthRange, compile,
 };
 
 /// An Endpoint for every Capability of M1 to M3, each with the id and the
@@ -114,14 +120,22 @@ fn graph(root: &TestRoot) -> (ProjectId, ShotId, Vec<(&'static str, NodeId)>) {
 
 /// The key of each of the graph's Nodes, compiled with `node_types`.
 fn keys(root: &TestRoot, node_types: &NodeRegistry) -> Vec<(&'static str, String)> {
-    let (project, shot, nodes) = graph(root);
+    keys_of(root, graph(root), node_types, &endpoints())
+}
+
+fn keys_of(
+    root: &TestRoot,
+    (project, shot, nodes): (ProjectId, ShotId, Vec<(&'static str, NodeId)>),
+    node_types: &NodeRegistry,
+    endpoints: &[EndpointDescriptor],
+) -> Vec<(&'static str, String)> {
     let snapshot = root.snapshot(project);
     let dag = compile(
         &snapshot.project,
-        shot,
+        shot.into(),
         snapshot.revision,
         node_types,
-        &endpoints(),
+        endpoints,
         &circumstances(),
     )
     .unwrap();
@@ -190,6 +204,171 @@ const GOLDEN: [(&str, &str); 14] = [
     ),
 ];
 
+/// Every Endpoint above, able to take all that M4 has to send.
+fn endpoints_of_m4() -> Vec<EndpointDescriptor> {
+    let every = endpoints().into_iter().map(|mut endpoint| {
+        endpoint.limits.camera = CameraForm::Path { lens: true };
+        endpoint.limits.characters = CharacterLimits {
+            most: 2,
+            images_each: 2,
+            images: 4,
+            fewest_each: 1,
+            ..CharacterLimits::default()
+        };
+        endpoint.limits.controls = ControlLimits {
+            images: ControlKind::ALL.into(),
+            videos: ControlKind::ALL.into(),
+            most: 3,
+            strength: Some(StrengthRange {
+                min: Millionths::new(0.0).unwrap(),
+                max: Millionths::new(1.0).unwrap(),
+                auto: Millionths::new(0.6).unwrap(),
+            }),
+            ..ControlLimits::default()
+        };
+        endpoint
+    });
+    every.collect()
+}
+
+/// A project whose one Shot has a camera that moves and zooms, and Nodes that
+/// use all that M4 added, and the names they have here.
+fn graph_of_m4(root: &TestRoot) -> (ProjectId, ShotId, Vec<(&'static str, NodeId)>) {
+    let (project, _, _) = root.create("Golden M4", "");
+    let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+    let still =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lighthouse.png");
+    let asset = root.import(project, still);
+    let moves = [
+        (MoveDirection::DollyIn, 2.5, 2),
+        (MoveDirection::ZoomIn, 1.5, 3),
+    ];
+    let moves = moves.map(|(direction, amount, end)| CameraMove {
+        direction,
+        amount: Millionths::new(amount).unwrap(),
+        start: Rational::ZERO,
+        end: Rational::whole(end),
+    });
+    root.send(Command::ApplyCameraMoves {
+        project,
+        shot,
+        moves: moves.into(),
+    })
+    .unwrap();
+    let created = root.send(Command::CreateCharacter {
+        project,
+        name: "Mara".to_owned(),
+    });
+    let Ok(Reply::CharacterCreated { character, .. }) = created else {
+        panic!("expected CharacterCreated, got {created:?}");
+    };
+    let crop = Crop {
+        x: 100,
+        y: 60,
+        width: 600,
+        height: 600,
+    };
+    let references = [Some(crop), None].map(|crop| CharacterReference { asset, crop });
+    root.send(Command::SetCharacterReferences {
+        project,
+        character,
+        references: references.into(),
+    })
+    .unwrap();
+
+    let mara = || ("characters", ParamValue::Characters(vec![character]));
+    let half = ParamValue::Strength(Strength::Share(Share::new(0.5).unwrap()));
+    let exact = ("camera_fit", ParamValue::CameraFit(CameraFit::Exact));
+    let add = |node_type, params: Vec<(&str, ParamValue)>| {
+        let node = root.add_node(project, shot, node_type, []);
+        for (name, value) in params {
+            root.send(Command::SetParam {
+                project,
+                owner: shot.into(),
+                node,
+                name: name.to_owned(),
+                value: Some(value),
+            })
+            .unwrap();
+        }
+        node
+    };
+    let text = ParamValue::Text("Mara climbs the stairs".to_owned());
+    let prompt = add("prompt", vec![("text", text)]);
+    let source = add("asset_source", vec![("asset", ParamValue::Asset(asset))]);
+    let set = add("set_source", vec![]);
+    let depth = add("depth_map", vec![]);
+    let poses = add("pose", vec![]);
+    let edges = add("edges", vec![]);
+    let cast = add("text_to_image", vec![mara()]);
+    let steered = add("text_to_image", vec![("depth_strength", half)]);
+    let directed = add("text_to_video", vec![exact]);
+    let cast_and_directed = add("text_to_video", vec![mara()]);
+    let animated = add("image_to_video", vec![]);
+    for (from, to) in [
+        ((source, "media"), (depth, "media")),
+        ((source, "media"), (poses, "media")),
+        ((source, "media"), (edges, "media")),
+        ((prompt, "text"), (cast, "prompt")),
+        ((prompt, "text"), (steered, "prompt")),
+        ((depth, "depth"), (steered, "depth")),
+        ((edges, "edges"), (steered, "edges")),
+        ((prompt, "text"), (directed, "prompt")),
+        ((set, "camera"), (directed, "camera")),
+        ((prompt, "text"), (cast_and_directed, "prompt")),
+        ((set, "camera"), (cast_and_directed, "camera")),
+        ((prompt, "text"), (animated, "prompt")),
+        ((steered, "image"), (animated, "first_image")),
+        ((set, "camera"), (animated, "camera")),
+    ] {
+        root.connect(project, shot, from, to);
+    }
+    let nodes = vec![
+        ("set source", set),
+        ("edges", edges),
+        ("text to image with a Character", cast),
+        ("text to image by depth and edges", steered),
+        ("text to video with a camera", directed),
+        (
+            "text to video with a camera and a Character",
+            cast_and_directed,
+        ),
+        ("image to video with a camera", animated),
+    ];
+    (project, shot, nodes)
+}
+
+const GOLDEN_OF_M4: [(&str, &str); 7] = [
+    (
+        "set source",
+        "80e43de3cfc4e08e6bc80764d93dfe5ec700d1b90d2a1ba742613867d07fb013",
+    ),
+    (
+        "edges",
+        "031d55dec1ba2525b4dcb4a0c88e1cfc064744ebc5ae3038e3e49e231b46a280",
+    ),
+    (
+        "text to image with a Character",
+        "98a917bc367f95d9e21708b6f2c4f7cb1467a5217c93896200eeb702527fa4d4",
+    ),
+    (
+        "text to image by depth and edges",
+        "b1054b8216ada1a67079242f6ab1a19b82d6c46bcec728516d7a81214fcfe5cc",
+    ),
+    (
+        "text to video with a camera",
+        "665e3c2ab44165c5a7c537dd5e31055d178875fba3e5d9fed4404002736d35cf",
+    ),
+    (
+        "text to video with a camera and a Character",
+        "8ded1e6d72f6db93c6f7ad699162e86233fc522adea7b35a24586241f786ed72",
+    ),
+    (
+        "image to video with a camera",
+        "8271e95bf9f456b2a634e52a13759dc1e21ad88724bd22dd63489ab8f0a50327",
+    ),
+];
+
 fn golden() -> Vec<(&'static str, String)> {
     GOLDEN.map(|(name, key)| (name, key.to_owned())).into()
 }
@@ -199,6 +378,17 @@ fn every_key_of_the_graphs_of_m1_to_m3_is_as_it_was() {
     let root = TestRoot::new();
 
     assert_eq!(keys(&root, &studio_app::nodes::node_types()), golden());
+}
+
+#[test]
+fn every_key_of_a_graph_of_m4_is_as_it_was() {
+    let root = TestRoot::new();
+    let node_types = studio_app::nodes::node_types();
+
+    let keys = keys_of(&root, graph_of_m4(&root), &node_types, &endpoints_of_m4());
+
+    let golden = GOLDEN_OF_M4.map(|(name, key)| (name, key.to_owned()));
+    assert_eq!(keys, golden);
 }
 
 #[test]

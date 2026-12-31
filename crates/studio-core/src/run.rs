@@ -1,9 +1,9 @@
-//! Runs (ADR-0006, ADR-0019): executing a Shot's Execution DAG off the
+//! Runs (ADR-0006, ADR-0019): executing a Shot's or a Cue's Execution DAG off the
 //! project's writer. Executors run synchronously on a CPU worker pool, and
 //! Nodes that wait on Provider Jobs run on a separate, bounded pool for each
 //! Provider, so a slow Job starves neither CPU work nor another Provider's. A
 //! Node whose key is cached is not run again (ADR-0006). A Run that completes
-//! the Shot's Output Nodes yields a Take, which goes back through the writer
+//! its owner's Output Nodes yields a Take, which goes back through the writer
 //! as its own change.
 
 use std::collections::BTreeMap;
@@ -47,6 +47,7 @@ use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
 use crate::model::{Format, ProjectId, Revision};
 use crate::models::WeightNews;
 use crate::node_types::{CostClass, NodeRegistry, NodeTypeDescriptor, PortDecl, PortType};
+use crate::owner::Owner;
 use crate::pool::WorkerPool;
 use crate::preview::PreviewSink;
 use crate::pricing::Estimate;
@@ -54,9 +55,8 @@ use crate::providers::{EndpointId, ProviderId};
 use crate::reuse::{Reuse, Standing};
 use crate::routing::RejectionReason;
 use crate::services::Services;
-use crate::storyboard::ShotId;
 use crate::time::Rational;
-use crate::writer::{ShotLedger, WriterClient};
+use crate::writer::{OwnerLedger, WriterClient};
 
 /// A Run's id, unique within the engine session.
 #[derive(
@@ -102,7 +102,7 @@ pub(crate) struct TakeMedia {
     pub(crate) user_media: bool,
 }
 
-/// What a Run of a Shot made, for the Take that keeps it.
+/// What a Run of a Shot or a Cue made, for the Take that keeps it.
 #[derive(Debug, Clone)]
 pub(crate) struct NewTake {
     /// The project revision the Run compiled.
@@ -160,7 +160,7 @@ impl Runner {
         &self.jobs
     }
 
-    /// Starts a Run of `plan`, a Shot of `project`, whose writer is `writer`.
+    /// Starts a Run of `plan`, of a Shot or a Cue of `project`, whose writer is `writer`.
     /// The Run happens on other threads, from `run_started` on, and submits
     /// only what its `clearance` covers. A Node whose Endpoint fails goes to
     /// another that `standby` finds.
@@ -175,11 +175,11 @@ impl Runner {
     ) -> std::io::Result<RunId> {
         let run = RunId(self.next_run.fetch_add(1, Ordering::Relaxed));
         let RunPlan { dag, yields_take } = plan;
-        let home = self.job_project(project, Some(dag.shot), &writer);
+        let home = self.job_project(project, Some(dag.owner), &writer);
         let cache = home.cache.clone();
-        let ledger = ShotLedger {
+        let ledger = OwnerLedger {
             writer: writer.clone(),
-            shot: dag.shot,
+            owner: dag.owner,
         };
         let env = Arc::new(NodeEnv {
             jobs: self.jobs.clone(),
@@ -320,12 +320,12 @@ impl Runner {
     fn job_project(
         &self,
         project: ProjectId,
-        shot: Option<ShotId>,
+        owner: Option<Owner>,
         writer: &WriterClient,
     ) -> JobProject {
         JobProject {
             id: project,
-            shot,
+            owner,
             analysis: None,
             writer: writer.clone(),
             cache: Arc::new(node_cache(&self.services, writer)),
@@ -342,7 +342,7 @@ pub(crate) fn node_cache(services: &Services, writer: &WriterClient) -> NodeCach
     )
 }
 
-/// Which results of `dag`, a Shot of `writer`'s project, a Run started now
+/// Which results of `dag`, of a Shot or a Cue of `writer`'s project, a Run started now
 /// would find cached or join. Without a `runner` there is nothing to join.
 pub(crate) fn reuse(
     dag: &ExecutionDag,
@@ -454,7 +454,7 @@ pub(crate) struct NodeEnv {
     previews: Arc<dyn PreviewSink>,
     /// What the Run was let start on, and the ledger to hold it against. The
     /// harness has neither, and submits whatever it is given.
-    clearance: Option<(Clearance, ShotLedger)>,
+    clearance: Option<(Clearance, OwnerLedger)>,
     /// What finds a Node another Endpoint. The harness has none, and its
     /// Nodes run where they were compiled to.
     standby: Option<Standby>,
@@ -905,7 +905,7 @@ struct Coordinator {
     project: ProjectId,
     run: RunId,
     dag: ExecutionDag,
-    /// Whether a Run of this DAG completes the Shot's Output Nodes.
+    /// Whether a Run of this DAG completes the graph's Output Nodes.
     yields_take: bool,
     env: Arc<NodeEnv>,
     events: EventBus,
@@ -926,7 +926,7 @@ impl Coordinator {
         self.publish(Event::RunStarted {
             project: self.project,
             run: self.run,
-            shot: self.dag.shot,
+            owner: self.dag.owner,
             est_cost_usd: self.dag.est_cost_usd,
         });
         let mut schedule = Schedule::new(&self.dag, &self.index);
@@ -1182,7 +1182,7 @@ impl Coordinator {
     }
 
     /// The Take of a Run whose every Node finished, kept through the writer,
-    /// if it completed the Shot's Output Nodes and there are any.
+    /// if it completed the graph's Output Nodes and there are any.
     fn yield_take(&self, states: &[NodeState]) -> (RunOutcome, Option<crate::take::TakeId>) {
         if !self.yields_take {
             return (RunOutcome::Succeeded, None);
@@ -1225,7 +1225,7 @@ impl Coordinator {
             characters: character_lock::behind(&self.dag, &fallbacks),
             fallbacks: behind.collect(),
         };
-        match self.writer.keep_take(self.dag.shot, made) {
+        match self.writer.keep_take(self.dag.owner, made) {
             Ok(take) => (RunOutcome::Succeeded, Some(take)),
             Err(error) => (
                 RunOutcome::Failed {

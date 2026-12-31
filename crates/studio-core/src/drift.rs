@@ -159,7 +159,13 @@ fn picture(project: &Project, source: DriftSource) -> Result<Option<MediaRef>, E
                 shot,
                 pinned_take: Some(take),
             };
-            (clip, Error::TakeNotFound { shot, take })
+            (
+                clip,
+                Error::TakeNotFound {
+                    owner: shot.into(),
+                    take,
+                },
+            )
         }
     };
     match project.picture(&clip) {

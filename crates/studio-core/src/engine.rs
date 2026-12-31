@@ -29,6 +29,7 @@ use crate::job_slots::JobSlots;
 use crate::ledger::{JobChange, JobRecordId};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
 use crate::models::Models;
+use crate::owner::Owner;
 use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
 use crate::playbacks::Playbacks;
 use crate::preview::FrameStreamId;
@@ -42,10 +43,10 @@ use crate::routing::weights_for;
 use crate::routing::{Circumstances, Reach, Router, RoutingError, RoutingPolicy};
 use crate::run::{RunId, Runner, node_cache, reuse};
 use crate::services::Services;
-use crate::storyboard::{ShotId, Slot, Storyboard};
+use crate::storyboard::{Slot, Storyboard};
 use crate::time::Rational;
 use crate::timeline::Timeline;
-use crate::writer::{Compiled, ProjectOp, ShotLedger, WriterClient, WriterHandle};
+use crate::writer::{Compiled, OwnerLedger, ProjectOp, WriterClient, WriterHandle};
 
 /// The studio engine: the open projects of one session and their writers.
 /// The in-process client of the Command/Event API; clones share one engine.
@@ -328,44 +329,44 @@ impl Engine {
             }
             Command::AddNode {
                 project,
-                shot,
+                owner,
                 node_type,
                 params,
             } => self.change(
                 project,
                 expect,
                 Change::AddNode {
-                    shot,
+                    owner,
                     node_type,
                     params,
                 },
             ),
             Command::RemoveNode {
                 project,
-                shot,
+                owner,
                 node,
-            } => self.change(project, expect, Change::RemoveNode { shot, node }),
+            } => self.change(project, expect, Change::RemoveNode { owner, node }),
             Command::Connect {
                 project,
-                shot,
+                owner,
                 from,
                 to,
             } => {
                 let connection = Connection { from, to };
-                self.change(project, expect, Change::Connect { shot, connection })
+                self.change(project, expect, Change::Connect { owner, connection })
             }
             Command::Disconnect {
                 project,
-                shot,
+                owner,
                 from,
                 to,
             } => {
                 let connection = Connection { from, to };
-                self.change(project, expect, Change::Disconnect { shot, connection })
+                self.change(project, expect, Change::Disconnect { owner, connection })
             }
             Command::SetParam {
                 project,
-                shot,
+                owner,
                 node,
                 name,
                 value,
@@ -373,7 +374,7 @@ impl Engine {
                 project,
                 expect,
                 Change::SetParam {
-                    shot,
+                    owner,
                     node,
                     name,
                     value,
@@ -381,31 +382,35 @@ impl Engine {
             ),
             Command::SetOutputNode {
                 project,
-                shot,
+                owner,
                 node,
                 output,
             } => self.change(
                 project,
                 expect,
-                Change::SetOutputNode { shot, node, output },
+                Change::SetOutputNode {
+                    owner,
+                    node,
+                    output,
+                },
             ),
             Command::PinEndpoint {
                 project,
-                shot,
+                owner,
                 node,
                 endpoint,
             } => self.change(
                 project,
                 expect,
                 Change::PinEndpoint {
-                    shot,
+                    owner,
                     node,
                     endpoint,
                 },
             ),
             Command::SetNodeRouting {
                 project,
-                shot,
+                owner,
                 node,
                 model,
                 allow_other_models,
@@ -413,33 +418,33 @@ impl Engine {
                 project,
                 expect,
                 Change::SetNodeRouting {
-                    shot,
+                    owner,
                     node,
                     model,
                     allow_other_models,
                 },
             ),
-            Command::Compile { project, shot } => {
+            Command::Compile { project, owner } => {
                 let writer = self.writer(project)?;
-                let Compiled { dag, asks, .. } = self.compile(&writer, expect, shot)?;
+                let Compiled { dag, asks, .. } = self.compile(&writer, expect, owner)?;
                 let reuse = self.reuse(&dag, &asks, &writer);
                 Ok(Reply::Compiled { dag, reuse })
             }
             Command::Reroll {
                 project,
-                shot,
+                owner,
                 node,
-            } => self.change(project, expect, Change::Reroll { shot, node }),
+            } => self.change(project, expect, Change::Reroll { owner, node }),
             Command::SetNodeEditor {
                 project,
-                shot,
+                owner,
                 nodes,
             } => {
                 let nodes = nodes
                     .into_iter()
                     .map(|update| (update.node, update.editor))
                     .collect();
-                self.change(project, expect, Change::SetNodeEditor { shot, nodes })
+                self.change(project, expect, Change::SetNodeEditor { owner, nodes })
             }
             Command::ListNodeTypes => {
                 expects_no_revision(expect, "list_node_types")?;
@@ -477,11 +482,11 @@ impl Engine {
             }
             Command::ListNodeEndpoints {
                 project,
-                shot,
+                owner,
                 node,
             } => {
                 let op = ProjectOp::ListNodeEndpoints {
-                    shot,
+                    owner,
                     node,
                     node_types: self.inner.services.node_types.clone(),
                     providers: self.inner.services.providers.clone(),
@@ -549,9 +554,9 @@ impl Engine {
             Command::Snapshot { project } => self.to_writer(project, expect, ProjectOp::Snapshot),
             Command::SelectTake {
                 project,
-                shot,
+                owner,
                 take,
-            } => self.change(project, expect, Change::SelectTake { shot, take }),
+            } => self.change(project, expect, Change::SelectTake { owner, take }),
             Command::SampleCamera {
                 project,
                 shot,
@@ -560,17 +565,17 @@ impl Engine {
             Command::ReadCameraMoves { project, shot } => {
                 self.to_writer(project, expect, ProjectOp::ReadCameraMoves(shot))
             }
-            Command::ListTakes { project, shot } => {
-                self.to_writer(project, expect, ProjectOp::ListTakes(shot))
+            Command::ListTakes { project, owner } => {
+                self.to_writer(project, expect, ProjectOp::ListTakes(owner))
             }
             Command::Run {
                 project,
-                shot,
+                owner,
                 targets,
                 acceptance,
             } => {
                 let acceptance = acceptance.unwrap_or_default();
-                self.run(project, expect, shot, targets.as_deref(), acceptance)
+                self.run(project, expect, owner, targets.as_deref(), acceptance)
             }
             Command::CancelRun { project, run } => self.cancel_run(project, expect, run),
             Command::CancelJob { project, job } => self.cancel_job(project, expect, job),
@@ -731,13 +736,13 @@ impl Engine {
         &self,
         writer: &WriterClient,
         expect: Option<Revision>,
-        shot: ShotId,
+        owner: Owner,
     ) -> Result<Compiled, Error> {
         let services = &self.inner.services;
         let circumstances = self.inner.circumstances();
         let compiled = writer.compile(
             expect,
-            shot,
+            owner,
             services.node_types.clone(),
             services.providers.clone(),
             circumstances.clone(),
@@ -756,20 +761,20 @@ impl Engine {
         reuse(dag, asks, &self.inner.services, writer, runner.as_deref())
     }
 
-    /// Compiles the Shot's Node Graph on its writer and starts a Run of it,
+    /// Compiles the owner's Node Graph on its writer and starts a Run of it,
     /// or with `targets` of them and what feeds them, unless it would pass
     /// the project's budget or needs more than its `acceptance` covers.
     fn run(
         &self,
         project: ProjectId,
         expect: Option<Revision>,
-        shot: ShotId,
+        owner: Owner,
         targets: Option<&[NodeId]>,
         acceptance: RunAcceptance,
     ) -> Result<Reply, Error> {
         let writer = self.writer(project)?;
         self.inner.provider_keys.ask_again();
-        let Compiled { dag, asks, policy } = self.compile(&writer, expect, shot)?;
+        let Compiled { dag, asks, policy } = self.compile(&writer, expect, owner)?;
         let plan = dag.plan(targets)?;
         // Read first: a Job submitted in between is then left out, and not
         // counted twice. Each of the Run's Jobs is held to the budget again.
@@ -778,9 +783,9 @@ impl Engine {
         if let (Some(budget), Some(spent)) = (policy.budget, spent) {
             spent.hold_to(budget, reuse.new_cost)?;
         }
-        let ledger = ShotLedger {
+        let ledger = OwnerLedger {
             writer: writer.clone(),
-            shot,
+            owner,
         };
         let consented = self.inner.consents.media();
         let weights = self.inner.services.weights.clone();

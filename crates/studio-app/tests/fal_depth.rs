@@ -296,7 +296,12 @@ fn a_project_that_feeds_the_old_input_opens_and_says_what_is_missing() {
 
     let (project, _) = root.open(&bundle).unwrap();
 
-    let compile = || root.send(Command::Compile { project, shot });
+    let compile = || {
+        root.send(Command::Compile {
+            project,
+            owner: shot.into(),
+        })
+    };
     let Err(Error::GraphInvalid { errors, .. }) = compile() else {
         panic!("it has an input that nothing feeds");
     };
@@ -314,7 +319,7 @@ fn a_project_that_feeds_the_old_input_opens_and_says_what_is_missing() {
 
     root.apply(Command::Disconnect {
         project,
-        shot,
+        owner: shot.into(),
         from: PortRef::new(source, "media"),
         to: PortRef::new(depth, "image"),
     })
@@ -344,8 +349,10 @@ fn the_policy_chooses_between_this_machine_and_fal_for_videos_alone() {
         move |policy| {
             root.apply(Command::SetRoutingPolicy { project, policy })
                 .unwrap();
-            let Ok(Reply::Compiled { dag, .. }) = root.send(Command::Compile { project, shot })
-            else {
+            let Ok(Reply::Compiled { dag, .. }) = root.send(Command::Compile {
+                project,
+                owner: shot.into(),
+            }) else {
                 panic!("it doesn't compile");
             };
             let node = dag.nodes.into_iter().find(|node| node.id == depth).unwrap();

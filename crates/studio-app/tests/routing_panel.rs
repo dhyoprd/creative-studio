@@ -107,7 +107,7 @@ fn shot_id(ui: &UiHarness) -> ShotId {
 fn choices(ui: &UiHarness) -> Vec<EndpointChoice> {
     let list = Command::ListNodeEndpoints {
         project: ui.engine_project().0,
-        shot: shot_id(ui),
+        owner: shot_id(ui).into(),
         node: NodeId(2),
     };
     match ui.root.send(list) {
@@ -389,7 +389,7 @@ fn a_pin_that_cannot_work_is_not_offered_and_says_why() {
     let shot = shot_id(&ui);
     let long = Command::SetParam {
         project: ui.engine_project().0,
-        shot,
+        owner: shot.into(),
         node: NodeId(2),
         name: "duration".to_owned(),
         value: Some(ParamValue::Rational(studio_core::Rational::whole(30))),
@@ -419,7 +419,7 @@ fn the_inspector_says_why_an_endpoint_is_chosen_and_why_others_are_not() {
     let project = ui.engine_project().0;
     let compile = Command::Compile {
         project,
-        shot: shot_id(&ui),
+        owner: shot_id(&ui).into(),
     };
     let Ok(Reply::Compiled { dag, .. }) = ui.root.send(compile) else {
         panic!("it compiles");
@@ -609,7 +609,7 @@ fn a_sound_effect_shows_its_price_and_that_a_duration_of_0_is_the_models_choice(
     for (node, name, value) in params {
         let set = Command::SetParam {
             project: ui.engine_project().0,
-            shot: shot_id(&ui),
+            owner: shot_id(&ui).into(),
             node: NodeId(node),
             name: name.to_owned(),
             value: Some(value),

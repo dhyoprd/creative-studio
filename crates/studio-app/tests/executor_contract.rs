@@ -139,7 +139,7 @@ fn compiled(root: &TestRoot, name: &str) -> (ExecutionDag, NodeId, NodeId) {
     let add = |project: ProjectId, node_type: &str, params: BTreeMap<String, ParamValue>| match root
         .send(Command::AddNode {
             project,
-            shot,
+            owner: shot.into(),
             node_type: NodeTypeId::new(node_type),
             params,
         })
@@ -162,12 +162,18 @@ fn compiled(root: &TestRoot, name: &str) -> (ExecutionDag, NodeId, NodeId) {
     );
     root.apply(Command::Connect {
         project,
-        shot,
+        owner: shot.into(),
         from: PortRef::new(prompt, "text"),
         to: PortRef::new(video, "prompt"),
     })
     .unwrap();
-    let Reply::Compiled { dag, .. } = root.send(Command::Compile { project, shot }).unwrap() else {
+    let Reply::Compiled { dag, .. } = root
+        .send(Command::Compile {
+            project,
+            owner: shot.into(),
+        })
+        .unwrap()
+    else {
         panic!("expected Compiled");
     };
     (dag, prompt, video)
@@ -214,7 +220,12 @@ fn media_subject(
         let source = root.add_node(project, shot, "asset_source", asset);
         let mapped = root.add_node(project, shot, node_type, []);
         root.connect(project, shot, (source, "media"), (mapped, port));
-        let Reply::Compiled { dag, .. } = root.send(Command::Compile { project, shot }).unwrap()
+        let Reply::Compiled { dag, .. } = root
+            .send(Command::Compile {
+                project,
+                owner: shot.into(),
+            })
+            .unwrap()
         else {
             panic!("expected Compiled");
         };
@@ -299,7 +310,12 @@ fn set_source() -> Subject {
         })
         .unwrap();
         root.add_node(project, shot, "set_source", []);
-        let Reply::Compiled { dag, .. } = root.send(Command::Compile { project, shot }).unwrap()
+        let Reply::Compiled { dag, .. } = root
+            .send(Command::Compile {
+                project,
+                owner: shot.into(),
+            })
+            .unwrap()
         else {
             panic!("expected Compiled");
         };

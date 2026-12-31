@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::camera::{CameraPath, Set};
 use crate::error::Error;
 use crate::graph::NodeGraph;
+use crate::owner::find_take;
 use crate::take::{Take, TakeId};
 
 /// A Scene's id within its project. Ids are never reused, even after a
@@ -97,6 +98,11 @@ impl Shot {
             takes: Vec::new(),
             selected_take: None,
         }
+    }
+
+    /// The Shot's Take with id `take`.
+    pub(crate) fn take(&self, take: TakeId) -> Option<&Take> {
+        find_take(&self.takes, take)
     }
 }
 
@@ -208,11 +214,6 @@ impl Storyboard {
     /// A Shot, wherever it is.
     pub fn shot(&self, shot: ShotId) -> Option<&Shot> {
         self.shots().find(|s| s.id == shot)
-    }
-
-    /// A Shot's Node Graph, to edit.
-    pub(crate) fn graph_mut(&mut self, shot: ShotId) -> Result<&mut NodeGraph, Error> {
-        Ok(&mut self.shot_mut(shot)?.graph)
     }
 
     /// A Shot, wherever it is, to edit.

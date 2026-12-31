@@ -11,8 +11,9 @@ use crate::asset::{Asset, AssetId};
 use crate::error::Error;
 use crate::media::MediaSpec;
 use crate::model::{EditRate, Project};
+use crate::owner::Owner;
 use crate::storyboard::{ShotId, Storyboard};
-use crate::take::TakeId;
+use crate::take::{Take, TakeId};
 use crate::time::Rational;
 
 /// How long a still is placed for when nothing else says.
@@ -144,7 +145,10 @@ impl Clip {
                 if let Some(take) = pinned_take
                     && target.take(take).is_none()
                 {
-                    return Err(Error::TakeNotFound { shot, take });
+                    return Err(Error::TakeNotFound {
+                        owner: shot.into(),
+                        take,
+                    });
                 }
             }
             ClipSource::Asset { asset } => {
@@ -326,16 +330,23 @@ impl Project {
                 let Some(take) = take.and_then(|take| target.take(take)) else {
                     return Ok(None);
                 };
-                let mut media = take.outputs.iter().filter_map(|output| held(output.asset));
-                match media.clone().find(|asset| asset.kind().has_picture()) {
-                    Some(picture) => Ok(Some(picture)),
-                    None if media.next().is_none() => Ok(None),
-                    None => Err(Error::TakeIsAudioOnly {
-                        shot,
-                        take: take.id,
-                    }),
-                }
+                self.take_picture(shot.into(), take)
             }
+        }
+    }
+
+    /// The picture of `take`, one of `owner`'s: that of its first Output Node
+    /// whose media has one. Refused if it is only audio.
+    pub(crate) fn take_picture(&self, owner: Owner, take: &Take) -> Result<Option<&Asset>, Error> {
+        let held = |asset: AssetId| self.assets.iter().find(|a| a.id == asset);
+        let mut media = take.outputs.iter().filter_map(|output| held(output.asset));
+        match media.clone().find(|asset| asset.kind().has_picture()) {
+            Some(picture) => Ok(Some(picture)),
+            None if media.next().is_none() => Ok(None),
+            None => Err(Error::TakeIsAudioOnly {
+                owner,
+                take: take.id,
+            }),
         }
     }
 
@@ -361,7 +372,13 @@ impl Project {
     /// the whole of its video, or for a still, or a Shot with no Take yet,
     /// five seconds rounded to whole frames at the Edit Rate.
     pub fn whole_length(&self, source: &ClipSource) -> Rational {
-        match self.source_media(source).map(|asset| &asset.spec) {
+        self.media_length(self.source_media(source))
+    }
+
+    /// How long all of `media` is placed or played for: a video's length, or
+    /// for a still, or for nothing, five seconds in whole frames.
+    pub(crate) fn media_length(&self, media: Option<&Asset>) -> Rational {
+        match media.map(|asset| &asset.spec) {
             Some(MediaSpec::Video(video)) => video.duration,
             _ => still_length(self.edit_rate),
         }
@@ -586,7 +603,7 @@ pub(crate) mod tests {
         };
 
         let audio_only = Error::TakeIsAudioOnly {
-            shot: ShotId(1),
+            owner: ShotId(1).into(),
             take: only,
         };
         assert_eq!(project.picture(&FOLLOWING), Err(audio_only.clone()));

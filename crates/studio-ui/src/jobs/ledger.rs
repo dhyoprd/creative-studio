@@ -185,7 +185,7 @@ mod tests {
 
     fn of_analysis(id: u64, state: JobState) -> JobRecord {
         JobRecord {
-            shot: None,
+            owner: None,
             node: None,
             analysis: Some(JobAnalysis {
                 id: AnalysisId(1),

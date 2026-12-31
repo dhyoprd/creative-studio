@@ -122,7 +122,7 @@ fn a_job_in_flight_is_in_the_panel_after_a_restart() {
 
     let job = job(&ui);
     assert_eq!(job.state, JobState::Submitted);
-    assert_eq!(job.shot, Some(film.shot));
+    assert_eq!(job.owner, Some(film.shot.into()));
     assert!(ui.has("In progress"));
     assert!(ui.has("“Lighthouse”"));
     assert!(ui.has(ENDPOINT));
@@ -270,7 +270,7 @@ fn a_job_leads_to_its_node_or_its_shot_or_says_that_the_shot_is_gone() {
 
     let remove = Command::RemoveNode {
         project,
-        shot,
+        owner: shot.into(),
         node,
     };
     ui.root.apply(remove).unwrap();
@@ -285,7 +285,7 @@ fn a_job_leads_to_its_node_or_its_shot_or_says_that_the_shot_is_gone() {
         .unwrap();
     ui.wait_until("the Shot to go", |ui| ui.has("A Shot that was deleted"));
     assert!(!ui.has(&go), "there is nowhere to go");
-    assert_eq!(job(&ui).shot, Some(shot), "the ledger keeps its id");
+    assert_eq!(job(&ui).owner, Some(shot.into()), "the ledger keeps its id");
 }
 
 #[test]

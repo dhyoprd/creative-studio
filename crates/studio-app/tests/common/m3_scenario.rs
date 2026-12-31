@@ -343,7 +343,10 @@ fn shot_of_a_still(film: &mut Film<'_>, prompt: &str) -> (ShotId, NodeId) {
 
 pub fn compile(film: &mut Film<'_>) -> Result<(ExecutionDag, Reuse), Vec<CompileError>> {
     let (project, shot) = (film.project, film.shot);
-    let compile = Request::new(Command::Compile { project, shot });
+    let compile = Request::new(Command::Compile {
+        project,
+        owner: shot.into(),
+    });
     match film.studio.request(compile) {
         Ok(Reply::Compiled { dag, reuse }) => Ok((dag, reuse)),
         Err(Error::GraphInvalid { errors, .. }) => Err(errors),
@@ -377,7 +380,10 @@ pub fn finish(film: &mut Film<'_>) -> Vec<Event> {
 
 pub fn takes(film: &mut Film<'_>) -> Vec<Take> {
     let (project, shot) = (film.project, film.shot);
-    match film.send(Command::ListTakes { project, shot }) {
+    match film.send(Command::ListTakes {
+        project,
+        owner: shot.into(),
+    }) {
         Reply::Takes { takes, .. } => takes,
         other => panic!("expected Takes, got {other:?}"),
     }
@@ -399,7 +405,7 @@ fn kinds(film: &mut Film<'_>, take: &Take) -> Vec<MediaKind> {
 /// The Jobs of the Shot.
 fn jobs(film: &mut Film<'_>) -> Vec<JobRecord> {
     let shot = film.shot;
-    let of_shot = |job: &JobRecord| job.shot == Some(shot);
+    let of_shot = |job: &JobRecord| job.owner == Some(shot.into());
     film.jobs().into_iter().filter(of_shot).collect()
 }
 
@@ -602,7 +608,7 @@ fn pins_and_policies(film: &mut Film<'_>, graph: &Graph) {
     let (project, shot, node) = (film.project, film.shot, graph.still);
     let to_model = |model: Option<&str>| Command::SetNodeRouting {
         project,
-        shot,
+        owner: shot.into(),
         node,
         model: model.map(|model| ModelId(model.to_owned())),
         allow_other_models: false,
@@ -672,7 +678,7 @@ fn fallback(film: &mut Film<'_>, vendor: &Loopback) {
     let (_, still) = add_still(film, STORM);
     let allow = Command::SetNodeRouting {
         project: film.project,
-        shot: film.shot,
+        owner: film.shot.into(),
         node: still,
         model: None,
         allow_other_models: true,
@@ -940,7 +946,13 @@ fn a_sound(film: &mut Film<'_>, vendor: &Loopback) {
     assert_eq!(of_asset, Err(Error::AssetIsAudio { asset }));
     let pinned_take = None;
     let of_shot = place(ClipSource::Shot { shot, pinned_take });
-    assert_eq!(of_shot, Err(Error::TakeIsAudioOnly { shot, take }));
+    assert_eq!(
+        of_shot,
+        Err(Error::TakeIsAudioOnly {
+            owner: shot.into(),
+            take
+        })
+    );
 
     run_again_for_free(film, vendor);
 }

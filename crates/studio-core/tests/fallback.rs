@@ -469,7 +469,7 @@ impl App {
     fn add(&self, shot: ShotId, node_type: &str) -> NodeId {
         let added = self.send(Command::AddNode {
             project: self.project,
-            shot,
+            owner: shot.into(),
             node_type: NodeTypeId::new(node_type),
             params: BTreeMap::new(),
         });
@@ -484,7 +484,7 @@ impl App {
         let sequel = self.add(self.shot, "sequel");
         self.send(Command::Connect {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             from: PortRef::new(film, "text"),
             to: PortRef::new(sequel, "text"),
         });
@@ -494,7 +494,7 @@ impl App {
     fn pin(&self, node: NodeId, endpoint: Option<&str>) {
         self.send(Command::PinEndpoint {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node,
             endpoint: endpoint.map(|id| EndpointId(id.to_owned())),
         });
@@ -507,12 +507,12 @@ impl App {
         let node = self.add(shot, "film");
         self.send(Command::Reroll {
             project,
-            shot,
+            owner: shot.into(),
             node,
         });
         self.send(Command::PinEndpoint {
             project,
-            shot,
+            owner: shot.into(),
             node,
             endpoint: Some(EndpointId(endpoint.to_owned())),
         });
@@ -526,7 +526,7 @@ impl App {
     fn start_agreeing(&self, shot: ShotId, items: &[RunNeed]) -> RunId {
         let started = self.send(Command::Run {
             project: self.project,
-            shot,
+            owner: shot.into(),
             targets: None,
             acceptance: Some(RunAcceptance {
                 items: items.to_vec(),
@@ -575,7 +575,10 @@ impl App {
     /// What compile says of the first Shot's `node`, and what a Run reuses.
     fn compile(&self, node: NodeId) -> (Vec<CompileWarning>, Reuse) {
         let (project, shot) = (self.project, self.shot);
-        match self.send(Command::Compile { project, shot }) {
+        match self.send(Command::Compile {
+            project,
+            owner: shot.into(),
+        }) {
             Reply::Compiled { dag, reuse } => {
                 let node = dag.nodes.into_iter().find(|n| n.id == node);
                 (node.expect("the Node is compiled").warnings, reuse)

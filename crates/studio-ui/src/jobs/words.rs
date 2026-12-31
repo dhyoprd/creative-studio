@@ -5,7 +5,7 @@ use std::time::Duration;
 use egui::{Color32, Visuals};
 use studio_core::{
     AnalysisSubject, CharacterId, DriftSource, Estimate, Fallback, JobFailure, JobRecord, JobState,
-    Project, Spend, Timestamp, Usd,
+    Owner, Project, Spend, Timestamp, Usd,
 };
 
 use super::ledger::Line;
@@ -121,7 +121,7 @@ pub(super) fn name(line: &Line) -> String {
 
 /// The Shot a Job is for, or what its analysis looks at.
 pub(super) fn shot(job: &JobRecord, project: &Project) -> String {
-    let Some(shot) = job.shot else {
+    let Some(shot) = job.owner.and_then(Owner::shot) else {
         return match &job.analysis {
             Some(analysis) => subject(&analysis.subject, project),
             None => "Not for a Shot".to_owned(),

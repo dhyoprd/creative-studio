@@ -29,10 +29,10 @@ use crate::model::ProjectId;
 use crate::models::WeightNews;
 use crate::money::Usd;
 use crate::node_types::{CostClass, PortDecl};
+use crate::owner::Owner;
 use crate::preview::{FrameStreamId, PreviewSink};
 use crate::providers::EndpointId;
 use crate::providers::{Provider, ProviderError};
-use crate::storyboard::ShotId;
 use crate::writer::WriterClient;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -56,8 +56,8 @@ pub(crate) struct JobHome {
 #[derive(Clone)]
 pub(crate) struct JobProject {
     pub(crate) id: ProjectId,
-    /// The Shot being Run. None for a Job no Run submits.
-    pub(crate) shot: Option<ShotId>,
+    /// The Shot or Cue being Run. None for a Job no Run submits.
+    pub(crate) owner: Option<Owner>,
     /// The analysis that submits it, if one does.
     pub(crate) analysis: Option<JobAnalysis>,
     pub(crate) writer: WriterClient,

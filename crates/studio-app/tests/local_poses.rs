@@ -277,7 +277,7 @@ async fn a_video_with_too_many_frames_is_refused_before_it_is_read() {
 fn run_alone(shot: &mut Film, node: NodeId, needs: &[RunNeed]) -> (RunOutcome, NodeOutcome) {
     shot.send(Command::Run {
         project: shot.project,
-        shot: shot.shot,
+        owner: shot.shot.into(),
         targets: Some(vec![node]),
         acceptance: Some(RunAcceptance {
             items: needs.to_vec(),
@@ -323,7 +323,7 @@ fn a_pose_node_runs_alone_and_is_cached_but_delivers_nothing() {
     shot.set_output(pose);
     let compiled = shot.studio.request(Request::new(Command::Compile {
         project: shot.project,
-        shot: shot.shot,
+        owner: shot.shot.into(),
     }));
 
     assert_eq!(first, (RunOutcome::Succeeded, NodeOutcome::Executed));

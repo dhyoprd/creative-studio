@@ -135,7 +135,7 @@ impl Bench {
         let events = self.root.engine.subscribe();
         let started = self.root.send(Command::Run {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             targets: None,
             acceptance,
         });
@@ -176,7 +176,10 @@ impl Bench {
     /// The fallback that the one Take remembers, if any.
     fn fallback_of_the_take(&self) -> Option<Fallback> {
         let (project, shot) = (self.project, self.shot);
-        match self.root.send(Command::ListTakes { project, shot }) {
+        match self.root.send(Command::ListTakes {
+            project,
+            owner: shot.into(),
+        }) {
             Ok(Reply::Takes { mut takes, .. }) => {
                 assert_eq!(takes.len(), 1);
                 let mut fallbacks = takes.remove(0).fallbacks.into_iter();
@@ -219,7 +222,7 @@ fn still_of(root: &TestRoot, (width, height): (u32, u32)) -> (ProjectId, ShotId,
     root.connect(project, shot, (prompt, "text"), (still, "prompt"));
     root.apply(Command::SetOutputNode {
         project,
-        shot,
+        owner: shot.into(),
         node: still,
         output: true,
     })
@@ -384,7 +387,7 @@ fn where_no_build_fits_the_cloud_is_used_if_the_policy_and_the_user_let_it() {
     let pin = |model: Option<&str>| {
         root.apply(Command::SetNodeRouting {
             project,
-            shot,
+            owner: shot.into(),
             node: still,
             model: model.map(|model| ModelId(model.to_owned())),
             allow_other_models: false,
@@ -398,7 +401,10 @@ fn where_no_build_fits_the_cloud_is_used_if_the_policy_and_the_user_let_it() {
 
     pin(Some("z-image-turbo"));
     set_policy(asking());
-    let dag = match root.send(Command::Compile { project, shot }) {
+    let dag = match root.send(Command::Compile {
+        project,
+        owner: shot.into(),
+    }) {
         Ok(Reply::Compiled { dag, .. }) => dag,
         other => panic!("expected Compiled, got {other:?}"),
     };
@@ -458,7 +464,7 @@ fn a_mac_makes_pictures_itself_with_the_largest_build_it_has_memory_for() {
         let (project, shot, still) = still_of(&root, (1280, 720));
         root.apply(Command::SetNodeRouting {
             project,
-            shot,
+            owner: shot.into(),
             node: still,
             model: Some(ModelId("z-image-turbo".to_owned())),
             allow_other_models: false,
@@ -476,7 +482,10 @@ fn a_mac_makes_pictures_itself_with_the_largest_build_it_has_memory_for() {
             };
             root.apply(Command::SetRoutingPolicy { project, policy })
                 .unwrap();
-            let dag = match root.send(Command::Compile { project, shot }) {
+            let dag = match root.send(Command::Compile {
+                project,
+                owner: shot.into(),
+            }) {
                 Ok(Reply::Compiled { dag, .. }) => dag,
                 other => panic!("expected Compiled, got {other:?}"),
             };

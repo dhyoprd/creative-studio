@@ -95,7 +95,7 @@ impl Film {
                 studio,
                 Command::AddNode {
                     project,
-                    shot,
+                    owner: shot.into(),
                     node_type: NodeTypeId::new(node_type),
                     params,
                 },
@@ -112,7 +112,7 @@ impl Film {
             studio,
             Command::Connect {
                 project,
-                shot,
+                owner: shot.into(),
                 from: PortRef::new(prompt, "text"),
                 to: PortRef::new(made, "prompt"),
             },
@@ -121,7 +121,7 @@ impl Film {
             studio,
             Command::SetOutputNode {
                 project,
-                shot,
+                owner: shot.into(),
                 node: made,
                 output: true,
             },
@@ -154,7 +154,7 @@ impl Film {
             studio,
             Command::Run {
                 project: self.project,
-                shot: self.shot,
+                owner: self.shot.into(),
                 targets: None,
                 acceptance: None,
             },
@@ -178,7 +178,7 @@ impl Film {
             studio,
             Command::ListTakes {
                 project: self.project,
-                shot: self.shot,
+                owner: self.shot.into(),
             },
         );
         match listed {
@@ -339,7 +339,10 @@ fn the_ledger_follows_a_job(studio: &mut dyn Studio, bundles: &Path) {
     let (jobs, _) = film.jobs(studio);
     let job = updates[2];
     assert_eq!(jobs, std::slice::from_ref(job));
-    assert_eq!((job.shot, job.node), (Some(film.shot), Some(film.made)));
+    assert_eq!(
+        (job.owner, job.node),
+        (Some(film.shot.into()), Some(film.made))
+    );
     assert_eq!((&*job.endpoint.0, &*job.ran_on.0), (ENDPOINT, ENDPOINT));
     assert_eq!(job.est_cost, est_cost());
     assert_eq!(job.actual_cost_usd, None);

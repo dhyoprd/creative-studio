@@ -155,7 +155,7 @@ impl<'a> Bench<'a> {
     fn add<const N: usize>(&mut self, node_type: &str, params: [(&str, ParamValue); N]) -> NodeId {
         let added = self.send(Command::AddNode {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node_type: NodeTypeId::new(node_type),
             params: params.map(|(name, value)| (name.to_owned(), value)).into(),
         });
@@ -168,7 +168,7 @@ impl<'a> Bench<'a> {
     fn connect(&mut self, from: PortRef, to: PortRef) {
         self.send(Command::Connect {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             from,
             to,
         });
@@ -177,7 +177,7 @@ impl<'a> Bench<'a> {
     fn set_text(&mut self, prompt: NodeId, text: &str) {
         self.send(Command::SetParam {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node: prompt,
             name: "text".to_owned(),
             value: Some(ParamValue::Text(text.to_owned())),
@@ -187,7 +187,7 @@ impl<'a> Bench<'a> {
     fn set_output(&mut self, node: NodeId, output: bool) {
         self.send(Command::SetOutputNode {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node,
             output,
         });
@@ -196,7 +196,7 @@ impl<'a> Bench<'a> {
     fn reroll(&mut self, node: NodeId) {
         self.send(Command::Reroll {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             node,
         });
     }
@@ -235,7 +235,7 @@ impl<'a> Bench<'a> {
     fn start(&mut self, acceptance: Option<RunAcceptance>) -> Result<(), Error> {
         let started = self.studio.request(Request::new(Command::Run {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             targets: None,
             acceptance,
         }))?;
@@ -269,7 +269,10 @@ impl<'a> Bench<'a> {
     /// What compile says of `node` that its author should know.
     fn warnings(&mut self, node: NodeId) -> Vec<CompileWarning> {
         let (project, shot) = (self.project, self.shot);
-        match self.send(Command::Compile { project, shot }) {
+        match self.send(Command::Compile {
+            project,
+            owner: shot.into(),
+        }) {
             Reply::Compiled { dag, .. } => {
                 let node = dag.nodes.into_iter().find(|n| n.id == node);
                 node.expect("the Node is compiled").warnings
@@ -307,7 +310,7 @@ impl<'a> Bench<'a> {
     fn asset_of(&mut self, take: TakeId) -> AssetId {
         let listed = self.send(Command::ListTakes {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
         });
         let Reply::Takes { takes, .. } = listed else {
             panic!("expected Takes, got {listed:?}");
@@ -416,7 +419,7 @@ fn a_pin_past_the_policy_still_needs_acceptance(studio: &mut dyn Studio, bundles
 
     bench.send(Command::SetNodeRouting {
         project,
-        shot,
+        owner: shot.into(),
         node: video,
         model: Some(ModelId(MODEL.to_owned())),
         allow_other_models: false,
@@ -469,7 +472,7 @@ fn what_was_agreed_for_one_endpoint_does_not_cover_the_one_a_later_run_goes_to()
     let mut pin = |endpoint: &str| {
         bench.send(Command::PinEndpoint {
             project: bench.project,
-            shot: bench.shot,
+            owner: bench.shot.into(),
             node: video,
             endpoint: Some(EndpointId(endpoint.to_owned())),
         });
@@ -559,7 +562,7 @@ fn a_run_whose_cost_moved_above_the_accepted_maximum_is_refused_again() {
     let (_, video) = bench.film("A lighthouse at dusk");
     bench.send(Command::PinEndpoint {
         project: bench.project,
-        shot: bench.shot,
+        owner: bench.shot.into(),
         node: video,
         endpoint: Some(EndpointId(METERED_TEXT_TO_VIDEO_ENDPOINT.to_owned())),
     });
@@ -574,7 +577,7 @@ fn a_run_whose_cost_moved_above_the_accepted_maximum_is_refused_again() {
     let two_seconds = Some(ParamValue::Rational(Rational::whole(2)));
     bench.send(Command::SetParam {
         project: bench.project,
-        shot: bench.shot,
+        owner: bench.shot.into(),
         node: video,
         name: "duration".to_owned(),
         value: two_seconds,
@@ -959,7 +962,7 @@ fn a_pinned_node_over_the_budget_is_refused() {
     let (_, video) = bench.film("A lighthouse at dusk");
     bench.send(Command::SetNodeRouting {
         project: bench.project,
-        shot: bench.shot,
+        owner: bench.shot.into(),
         node: video,
         model: Some(ModelId(MODEL.to_owned())),
         allow_other_models: false,

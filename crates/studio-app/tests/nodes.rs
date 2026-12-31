@@ -84,7 +84,7 @@ impl Bench {
             .root
             .send(Command::ListTakes {
                 project: self.project,
-                shot: self.shot,
+                owner: self.shot.into(),
             })
             .unwrap()
         {
@@ -141,13 +141,13 @@ fn compile_reports_an_unknown_asset_alongside_the_other_errors() {
 
     let compiled = bench.root.send(Command::Compile {
         project: bench.project,
-        shot: bench.shot,
+        owner: bench.shot.into(),
     });
 
     assert_eq!(
         compiled,
         Err(Error::GraphInvalid {
-            shot: bench.shot,
+            owner: bench.shot.into(),
             errors: vec![
                 CompileError::UnknownAsset {
                     node: source,
@@ -186,13 +186,13 @@ fn compile_reports_an_unset_or_mistyped_asset_param_once() {
 
     let compiled = bench.root.send(Command::Compile {
         project: bench.project,
-        shot: bench.shot,
+        owner: bench.shot.into(),
     });
 
     assert_eq!(
         compiled,
         Err(Error::GraphInvalid {
-            shot: bench.shot,
+            owner: bench.shot.into(),
             errors: vec![
                 CompileError::NoAsset {
                     node: unset,

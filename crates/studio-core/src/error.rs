@@ -12,11 +12,13 @@ use crate::asset::AssetId;
 use crate::camera::CameraProblem;
 use crate::character::{CharacterId, CharacterProblem};
 use crate::compile::{CompileError, reasons};
+use crate::cue::CueId;
 use crate::export::ExportId;
 use crate::graph::{NodeId, PortRef};
 use crate::ledger::{JobRecordId, JobState, Spend};
 use crate::model::{ProjectId, Revision};
 use crate::money::Usd;
+use crate::owner::Owner;
 use crate::preview::FrameStreamId;
 use crate::pricing::Estimate;
 use crate::providers::{Capability, EndpointId, ProviderId};
@@ -106,6 +108,10 @@ pub enum Error {
     #[error("Shot {shot} does not exist")]
     ShotNotFound { shot: ShotId },
 
+    /// The project has no Cue with this id.
+    #[error("Cue {cue} does not exist")]
+    CueNotFound { cue: CueId },
+
     /// No virtual camera can be as asked.
     #[error("the camera can't be that: {problem}")]
     CameraRefused { problem: CameraProblem },
@@ -118,11 +124,11 @@ pub enum Error {
     #[error("the Character can't be that: {problem}")]
     CharacterRefused { problem: CharacterProblem },
 
-    /// The Shot's Node Graph has no Node with this id.
+    /// The Node Graph has no Node with this id.
     #[error("Node {node} does not exist")]
     NodeNotFound { node: NodeId },
 
-    /// The Shot's Node Graph has no such connection.
+    /// The Node Graph has no such connection.
     #[error("{from} is not connected to {to}")]
     ConnectionNotFound { from: PortRef, to: PortRef },
 
@@ -130,13 +136,14 @@ pub enum Error {
     #[error("{input} is already fed by {from}")]
     InputAlreadyConnected { input: PortRef, from: PortRef },
 
-    /// The Shot's Node Graph does not compile, for every listed reason.
+    /// The Node Graph does not compile, for every listed reason.
     #[error(
-        "the Node Graph of Shot {shot} does not compile: {}",
+        "the Node Graph of {owner} does not compile: {}",
         errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
     )]
     GraphInvalid {
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         errors: Vec<CompileError>,
     },
     /// `import_media` could not read the file: it is missing, a folder, or
@@ -152,9 +159,13 @@ pub enum Error {
     )]
     MediaUnsupported { path: PathBuf, reason: String },
 
-    /// The Shot has no Take with this id.
-    #[error("Shot {shot} has no Take {take}")]
-    TakeNotFound { shot: ShotId, take: TakeId },
+    /// The Shot or Cue has no Take with this id.
+    #[error("{owner} has no Take {take}")]
+    TakeNotFound {
+        #[serde(flatten)]
+        owner: Owner,
+        take: TakeId,
+    },
 
     /// The project has no Run with this id in progress: it finished, or
     /// there never was one.
@@ -251,10 +262,14 @@ pub enum Error {
     /// The Take's media is all audio, which can't be played or placed on the
     /// Timeline until audio Tracks and playback arrive.
     #[error(
-        "Take {take} of Shot {shot} holds only audio, which can't be played or placed on the \
+        "Take {take} of {owner} holds only audio, which can't be played or placed on the \
          Timeline yet"
     )]
-    TakeIsAudioOnly { shot: ShotId, take: TakeId },
+    TakeIsAudioOnly {
+        #[serde(flatten)]
+        owner: Owner,
+        take: TakeId,
+    },
 
     /// No Provider with this id takes a Provider Key.
     #[error("no Provider {} takes a Provider Key", provider.0)]
@@ -390,6 +405,7 @@ impl Error {
             Error::CameraRefused { .. } => 1402,
             Error::CharacterNotFound { .. } => 1403,
             Error::CharacterRefused { .. } => 1404,
+            Error::CueNotFound { .. } => 1405,
             Error::NodeNotFound { .. } => 1500,
             Error::ConnectionNotFound { .. } => 1501,
             Error::InputAlreadyConnected { .. } => 1502,
@@ -554,6 +570,7 @@ mod tests {
                 1401,
                 "shot_not_found",
             ),
+            (Error::CueNotFound { cue: CueId(1) }, 1405, "cue_not_found"),
             (
                 Error::CameraRefused {
                     problem: CameraProblem::NoKeys,
@@ -598,7 +615,7 @@ mod tests {
             ),
             (
                 Error::GraphInvalid {
-                    shot: ShotId(1),
+                    owner: ShotId(1).into(),
                     errors: Vec::new(),
                 },
                 1503,
@@ -622,7 +639,7 @@ mod tests {
             ),
             (
                 Error::TakeNotFound {
-                    shot: ShotId(1),
+                    owner: ShotId(1).into(),
                     take: TakeId(2),
                 },
                 1700,
@@ -723,7 +740,7 @@ mod tests {
             ),
             (
                 Error::TakeIsAudioOnly {
-                    shot: ShotId(1),
+                    owner: ShotId(1).into(),
                     take: TakeId(2),
                 },
                 2007,

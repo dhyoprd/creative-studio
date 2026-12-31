@@ -17,9 +17,9 @@ use crate::graph::NodeId;
 use crate::jobs::{JobFailure, JobHandle, JobId, JobRequest};
 use crate::money::Usd;
 use crate::node_types::PortDecl;
+use crate::owner::{Owner, if_any};
 use crate::pricing::Estimate;
 use crate::providers::{EndpointDescriptor, EndpointId, ProviderId};
-use crate::storyboard::ShotId;
 
 /// A Job's id in its project's ledger. The Job has it before any Provider
 /// knows of it, and it is never handed out again.
@@ -116,10 +116,11 @@ impl fmt::Display for JobState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct JobRecord {
     pub id: JobRecordId,
-    /// The Shot whose Run submitted it, which may be deleted by now. A Job
-    /// outside any Run has none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shot: Option<ShotId>,
+    /// The Shot or Cue whose Run submitted it, which may be deleted by now. A
+    /// Job outside any Run has none.
+    #[serde(flatten, with = "if_any")]
+    #[schemars(with = "if_any::OwnerIfAny")]
+    pub owner: Option<Owner>,
     /// The Node it was submitted for. A Job outside any Run has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeId>,
@@ -296,7 +297,7 @@ impl Spend {
 /// A Job about to be submitted, to be recorded as [`JobState::Submitting`].
 #[derive(Debug, Clone)]
 pub(crate) struct NewJob {
-    pub(crate) shot: Option<ShotId>,
+    pub(crate) owner: Option<Owner>,
     pub(crate) node: Option<NodeId>,
     pub(crate) analysis: Option<JobAnalysis>,
     pub(crate) key: CacheKey,
@@ -438,6 +439,7 @@ mod tests {
     use super::*;
     use crate::blobs::BlobHash;
     use crate::jobs::FailureKind;
+    use crate::storyboard::ShotId;
 
     const STATES: [JobState; 7] = [
         JobState::Submitting,
@@ -453,7 +455,7 @@ mod tests {
         JobRecord {
             analysis: None,
             id: JobRecordId(1),
-            shot: Some(ShotId(1)),
+            owner: Some(Owner::Shot(ShotId(1))),
             node: Some(NodeId(2)),
             key: CacheKey(BlobHash::of(b"a Node")),
             endpoint: EndpointId("fake/video".to_owned()),

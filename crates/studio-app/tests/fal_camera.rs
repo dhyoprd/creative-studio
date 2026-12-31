@@ -279,7 +279,10 @@ async fn every_other_video_endpoint_is_told_the_moves_in_words() {
 /// The Node `id` as it compiles.
 fn compiled(film: &mut Film<'_>, id: NodeId) -> DagNode {
     let (project, shot) = (film.project, film.shot);
-    let Reply::Compiled { dag, .. } = film.send(Command::Compile { project, shot }) else {
+    let Reply::Compiled { dag, .. } = film.send(Command::Compile {
+        project,
+        owner: shot.into(),
+    }) else {
         panic!("expected a DAG");
     };
     dag.nodes.into_iter().find(|node| node.id == id).unwrap()

@@ -101,7 +101,7 @@ impl Scene {
                 .root
                 .send(Command::ListTakes {
                     project: self.project,
-                    shot: self.shot,
+                    owner: self.shot.into(),
                 })
                 .expect("list takes")
                 && selected.is_some()
@@ -159,7 +159,7 @@ impl Scene {
                 .root
                 .send(Command::ListTakes {
                     project: self.project,
-                    shot: self.shot,
+                    owner: self.shot.into(),
                 })
                 .unwrap()
             else {
@@ -307,7 +307,7 @@ fn each_ring_texture_is_registered_with_egui_once_however_often_it_runs() {
         .root
         .apply(Command::SetParam {
             project: scene.project,
-            shot: scene.shot,
+            owner: scene.shot.into(),
             node: prompt,
             name: "text".to_owned(),
             value: Some(studio_core::ParamValue::Text(

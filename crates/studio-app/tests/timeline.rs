@@ -159,7 +159,7 @@ fn two_takes(shot: &Shot) -> (TakeId, TakeId) {
     shot.root
         .apply(Command::Reroll {
             project: shot.project,
-            shot: shot.shot,
+            owner: shot.shot.into(),
             node: shot.video,
         })
         .unwrap();
@@ -317,7 +317,7 @@ fn pinning_needs_a_shot_clip_and_one_of_the_shots_takes() {
     assert_eq!(
         pin(of_shot, TakeId(99)),
         Err(Error::TakeNotFound {
-            shot: shot.shot,
+            owner: shot.shot.into(),
             take: TakeId(99),
         })
     );

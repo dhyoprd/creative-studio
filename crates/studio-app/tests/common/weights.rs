@@ -80,7 +80,7 @@ pub fn depth_shot(root: &TestRoot) -> ((ProjectId, ShotId), PathBuf) {
     let add = |node_type: &str, params: BTreeMap<String, ParamValue>| {
         let added = root.send(Command::AddNode {
             project,
-            shot,
+            owner: shot.into(),
             node_type: NodeTypeId::new(node_type),
             params,
         });
@@ -95,19 +95,19 @@ pub fn depth_shot(root: &TestRoot) -> ((ProjectId, ShotId), PathBuf) {
     for command in [
         Command::Connect {
             project,
-            shot,
+            owner: shot.into(),
             from: PortRef::new(image, "media"),
             to: PortRef::new(depth, "media"),
         },
         Command::SetOutputNode {
             project,
-            shot,
+            owner: shot.into(),
             node: depth,
             output: true,
         },
         Command::PinEndpoint {
             project,
-            shot,
+            owner: shot.into(),
             node: depth,
             endpoint: Some(id(DEPTH)),
         },

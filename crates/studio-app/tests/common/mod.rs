@@ -300,7 +300,7 @@ impl TestRoot {
     ) -> Result<RunId, Error> {
         match self.send(Command::Run {
             project,
-            shot,
+            owner: shot.into(),
             targets,
             acceptance: None,
         })? {
@@ -320,7 +320,7 @@ impl TestRoot {
         match self
             .send(Command::AddNode {
                 project,
-                shot,
+                owner: shot.into(),
                 node_type: NodeTypeId::new(node_type),
                 params: params
                     .into_iter()
@@ -344,7 +344,7 @@ impl TestRoot {
     ) {
         self.apply(Command::Connect {
             project,
-            shot,
+            owner: shot.into(),
             from: PortRef::new(from, output),
             to: PortRef::new(to, input),
         })
@@ -355,7 +355,7 @@ impl TestRoot {
     pub fn set_output(&self, project: ProjectId, shot: ShotId, node: NodeId) {
         self.apply(Command::SetOutputNode {
             project,
-            shot,
+            owner: shot.into(),
             node,
             output: true,
         })

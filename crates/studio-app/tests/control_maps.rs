@@ -84,7 +84,7 @@ fn set_strength(film: &mut Film, node: NodeId, kind: ControlKind, strength: Opti
     let share = |share| Strength::Share(Share::new(share).unwrap());
     film.send(Command::SetParam {
         project,
-        shot,
+        owner: shot.into(),
         node,
         name: kind.strength_param().to_owned(),
         value: strength.map(|strength| ParamValue::Strength(share(strength))),
@@ -93,7 +93,10 @@ fn set_strength(film: &mut Film, node: NodeId, kind: ControlKind, strength: Opti
 
 fn compiled(film: &mut Film, node: NodeId) -> Result<DagNode, Vec<CompileError>> {
     let (project, shot) = (film.project, film.shot);
-    let compile = Request::new(Command::Compile { project, shot });
+    let compile = Request::new(Command::Compile {
+        project,
+        owner: shot.into(),
+    });
     match film.studio.request(compile) {
         Ok(Reply::Compiled { dag, .. }) => {
             Ok(dag.nodes.into_iter().find(|n| n.id == node).unwrap())
@@ -488,7 +491,7 @@ fn a_map_may_not_end_before_its_clip(studio: &mut dyn Studio, bundles: &Path) {
     };
     film.send(Command::Disconnect {
         project,
-        shot,
+        owner: shot.into(),
         from: port(footage, "media"),
         to: port(video, POSE.input()),
     });
@@ -513,7 +516,7 @@ fn a_map_may_not_end_before_its_clip(studio: &mut dyn Studio, bundles: &Path) {
 
     film.send(Command::SetParam {
         project,
-        shot,
+        owner: shot.into(),
         node: video,
         name: "duration".to_owned(),
         value: Some(ParamValue::Rational(half)),

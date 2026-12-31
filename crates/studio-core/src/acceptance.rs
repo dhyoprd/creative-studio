@@ -534,7 +534,7 @@ mod tests {
         accepted: RunAcceptance,
     ) -> Result<Clearance, (Estimate, Vec<RunNeed>)> {
         let dag = ExecutionDag {
-            shot: ShotId(1),
+            owner: ShotId(1).into(),
             revision: Revision(1),
             nodes: nodes.to_vec(),
             cost: Estimate::default(),

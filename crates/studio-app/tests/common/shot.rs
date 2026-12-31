@@ -67,7 +67,7 @@ impl<'a> Shot<'a> {
         self.root
             .apply(Command::SetParam {
                 project: self.project,
-                shot: self.shot,
+                owner: self.shot.into(),
                 node: prompt,
                 name: "text".to_owned(),
                 value: Some(ParamValue::Text(text.to_owned())),
@@ -107,7 +107,7 @@ impl<'a> Shot<'a> {
             .root
             .send(Command::ListTakes {
                 project: self.project,
-                shot: self.shot,
+                owner: self.shot.into(),
             })
             .unwrap()
         {
@@ -119,7 +119,7 @@ impl<'a> Shot<'a> {
     pub fn select(&self, take: TakeId) -> Result<Reply, Error> {
         self.root.send(Command::SelectTake {
             project: self.project,
-            shot: self.shot,
+            owner: self.shot.into(),
             take,
         })
     }

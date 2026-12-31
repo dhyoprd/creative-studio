@@ -127,7 +127,7 @@ fn reroll(shot: &Shot<'_>, node: NodeId) -> Result<(), Error> {
     shot.root
         .apply(Command::Reroll {
             project: shot.project,
-            shot: shot.shot,
+            owner: shot.shot.into(),
             node,
         })
         .map(|_| ())

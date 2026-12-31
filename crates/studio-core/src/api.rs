@@ -27,6 +27,7 @@ use crate::ledger::{JobRecord, JobRecordId, Spend};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::money::Usd;
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
+use crate::owner::Owner;
 use crate::playback::{PlaybackSource, PlaybackStopReason};
 use crate::preview::FrameStreamId;
 use crate::pricing::Estimate;
@@ -213,11 +214,12 @@ pub enum Command {
         character: CharacterId,
         references: Vec<CharacterReference>,
     },
-    /// Adds a Node of `node_type` to a Shot's Node Graph, with `params` set.
+    /// Adds a Node of `node_type` to a Shot's or a Cue's Node Graph, with `params` set.
     /// Whether the type exists, and the params fit it, is for `compile` to say.
     AddNode {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         node_type: NodeTypeId,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         params: BTreeMap<String, ParamValue>,
@@ -225,28 +227,32 @@ pub enum Command {
     /// Removes a Node together with its connections.
     RemoveNode {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         node: NodeId,
     },
     /// Feeds the input `to` from the output `from`. An input takes one
     /// connection; whether the ports exist and fit is for `compile` to say.
     Connect {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         from: PortRef,
         to: PortRef,
     },
     /// Removes the connection from `from` to `to`.
     Disconnect {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         from: PortRef,
         to: PortRef,
     },
     /// Sets a Node's param or, without a `value`, returns it to its default.
     SetParam {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         node: NodeId,
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -255,7 +261,8 @@ pub enum Command {
     /// Marks a Node as an Output Node, or with `output: false` unmarks it.
     SetOutputNode {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         node: NodeId,
         output: bool,
     },
@@ -266,7 +273,8 @@ pub enum Command {
     /// pinned to an Endpoint.
     PinEndpoint {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         node: NodeId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         endpoint: Option<EndpointId>,
@@ -282,7 +290,8 @@ pub enum Command {
     /// while it runs.
     SetNodeRouting {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         node: NodeId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<ModelId>,
@@ -294,17 +303,19 @@ pub enum Command {
     /// a new result from unchanged inputs (ADR-0006).
     Reroll {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         node: NodeId,
     },
-    /// Sets how a Node editor shows one or more Nodes of a Shot: where each
+    /// Sets how a Node editor shows one or more Nodes of a Shot or a Cue: where each
     /// is, whether it is collapsed and its comment. Each Node may be named
     /// once, and either every Node is set or none. It is one undo step, and
     /// it never changes a cache key, a compile or what a Run costs. A client
     /// sends it once per gesture, not once per movement.
     SetNodeEditor {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         nodes: Vec<NodeEditorUpdate>,
     },
     /// Imports the image, video or audio file at `path`, a path on the engine's
@@ -315,10 +326,11 @@ pub enum Command {
         project: ProjectId,
         path: PathBuf,
     },
-    /// Makes `take`, one of the Shot's Takes, its selected Take.
+    /// Makes `take`, one of its owner's Takes, the selected Take.
     SelectTake {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         take: TakeId,
     },
     /// Adds an empty Track to the Timeline, above the others.
@@ -395,13 +407,14 @@ pub enum Command {
     Snapshot {
         project: ProjectId,
     },
-    /// Compiles a Shot's Node Graph into the Execution DAG a Run would
+    /// Compiles a Shot's or a Cue's Node Graph into the Execution DAG a Run would
     /// execute: each Node's routed Endpoint and cost, the Endpoints that were
     /// ruled out for it and why, and the full cost. With it comes what is
     /// cached or in flight, and so what a Run would newly cost. Runs nothing.
     Compile {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
     },
     /// A Shot's virtual camera at the moments `times` names, as the preview
     /// and every Provider get it. Before its first key and after its last, it
@@ -417,10 +430,11 @@ pub enum Command {
         project: ProjectId,
         shot: ShotId,
     },
-    /// The Shot's Takes, oldest first, and which one is selected.
+    /// A Shot's or a Cue's Takes, oldest first, and which one is selected.
     ListTakes {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
     },
     /// The project's Jobs, oldest first, with those of earlier sessions, and
     /// what they cost. Undo changes neither.
@@ -455,12 +469,13 @@ pub enum Command {
     /// those are. It agrees with what `compile` makes of each pin.
     ListNodeEndpoints {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         node: NodeId,
     },
 
     // Work commands: they start async work and return its id.
-    /// Compiles the Shot's Node Graph as of now and Runs it. Its events
+    /// Compiles a Shot's or a Cue's Node Graph as of now and Runs it. Its events
     /// follow, from `run_started` to `run_finished`; a Run that completes
     /// the Output Nodes yields a Take, which becomes the selected Take.
     ///
@@ -475,7 +490,8 @@ pub enum Command {
     /// the Run is under way, isn't submitted, and its Node fails.
     Run {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         /// Given, a partial Run: only these Nodes and the Nodes that feed
         /// them run, and it yields a Take only if those include every
         /// Output Node.
@@ -785,7 +801,7 @@ pub enum Reply {
     Snapshot {
         snapshot: Snapshot,
     },
-    /// The Shot's Node Graph compiled.
+    /// A Node Graph compiled.
     Compiled {
         /// What a Run executes, with each Node's cost and warnings, and the
         /// full cost.
@@ -827,7 +843,7 @@ pub enum Reply {
     CameraMoves {
         reading: CameraReading,
     },
-    /// A Shot's Takes, oldest first.
+    /// A Shot's or a Cue's Takes, oldest first.
     Takes {
         takes: Vec<Take>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -966,19 +982,21 @@ pub enum Event {
         revision: Revision,
         what: Mutation,
     },
-    /// A Shot's selected Take changed, by a command, an undo or redo, or a
+    /// A Shot's or a Cue's selected Take changed, by a command, an undo or redo, or a
     /// Run's new Take. It follows the `changed` event of the same change.
     TakeSelected {
         project: ProjectId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         take: Option<TakeId>,
     },
-    /// A Run of `shot` started. What it costs if nothing is cached.
+    /// A Run of a Shot or a Cue started. What it costs if nothing is cached.
     RunStarted {
         project: ProjectId,
         run: RunId,
-        shot: ShotId,
+        #[serde(flatten)]
+        owner: Owner,
         est_cost_usd: f32,
     },
     /// The Job of a Node went to another Endpoint than the one compiled for
@@ -1239,7 +1257,7 @@ pub enum Mutation {
     RenameCharacter,
     DeleteCharacter,
     SetCharacterReferences,
-    // Node Graph mutations, each on one Shot's Node Graph.
+    // Node Graph mutations, each on one Shot's or Cue's.
     AddNode,
     RemoveNode,
     Connect,
@@ -1258,7 +1276,7 @@ pub enum Mutation {
     RemoveClip,
     PinClip,
     SeedTimeline,
-    /// A `select_take`, or a Run whose result is a Take the Shot already
+    /// A `select_take`, or a Run whose result is a Take its owner already
     /// has, which the engine selects. The engine's is not undoable.
     SelectTake,
     /// A Run's Take, applied by the engine rather than by a command. It

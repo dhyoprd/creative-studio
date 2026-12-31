@@ -115,7 +115,7 @@ fn selecting_a_shot_plays_its_take_and_the_keyboard_pauses_seeks_and_steps() {
     ui.root
         .apply(Command::SetParam {
             project,
-            shot: shot_id,
+            owner: shot_id.into(),
             node: shot.video,
             name: "duration".to_owned(),
             value: Some(ParamValue::Rational(Rational::whole(i64::from(SECONDS)))),
@@ -234,7 +234,7 @@ fn play_short_take<'a>() -> UiHarness<'a> {
     ui.root
         .apply(Command::SetParam {
             project,
-            shot: shot.shot,
+            owner: shot.shot.into(),
             node: shot.video,
             name: "duration".to_owned(),
             value: Some(ParamValue::Rational(Rational::whole(2))),
@@ -312,7 +312,7 @@ fn selecting_a_shot_shows_its_image_take() {
     // The Shot's one Output Node makes a still instead of the video.
     let remove = Command::RemoveNode {
         project,
-        shot: shot.shot,
+        owner: shot.shot.into(),
         node: shot.video,
     };
     ui.root.apply(remove).unwrap();

@@ -881,7 +881,7 @@ mod tests {
                 },
             }],
         };
-        let refused = Compiled::invalid(ShotId(1), vec![refused]);
+        let refused = Compiled::invalid(ShotId(1).into(), vec![refused]);
         let failed = NodeOutcome::Failed {
             reason: "503".to_owned(),
             failure: None,
