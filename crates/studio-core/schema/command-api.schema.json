@@ -1406,6 +1406,40 @@
           "type": "object"
         },
         {
+          "description": "An Output Node of a Cue makes a picture, and a Cue is only heard.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "picture_in_cue",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Node of a Cue reads the Set, which only a Shot has.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "set_in_cue",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A param is set that the Node's type doesn't take.",
           "properties": {
             "node": {
@@ -2502,6 +2536,51 @@
         "y",
         "width",
         "height"
+      ],
+      "type": "object"
+    },
+    "Cue": {
+      "description": "Audio of its own that belongs to no single Shot, such as Narration or music.\nIt owns exactly one Node Graph.",
+      "properties": {
+        "anchored_shots": {
+          "description": "The Shots it goes with, in order and each once. It may have none.",
+          "items": {
+            "$ref": "#/$defs/ShotId"
+          },
+          "type": "array"
+        },
+        "graph": {
+          "$ref": "#/$defs/NodeGraph"
+        },
+        "id": {
+          "$ref": "#/$defs/CueId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "selected_take": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TakeId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Take Clips of this Cue follow, if it has any."
+        },
+        "takes": {
+          "description": "Every Take its Runs yielded, oldest first.",
+          "items": {
+            "$ref": "#/$defs/Take"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "graph"
       ],
       "type": "object"
     },
@@ -7327,6 +7406,11 @@
             "rename_shot",
             "move_shot",
             "delete_shot",
+            "create_cue",
+            "rename_cue",
+            "reorder_cue",
+            "delete_cue",
+            "set_anchored_shots",
             "set_camera",
             "apply_camera_moves",
             "create_character",
@@ -8436,6 +8520,14 @@
           },
           "type": "array"
         },
+        "cues": {
+          "default": [],
+          "description": "Its Cues, in order.",
+          "items": {
+            "$ref": "#/$defs/Cue"
+          },
+          "type": "array"
+        },
         "edit_rate": {
           "$ref": "#/$defs/EditRate"
         },
@@ -9037,6 +9129,27 @@
             "reply",
             "revision",
             "shot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`create_cue` was applied; the project is now at `revision`.",
+          "properties": {
+            "cue": {
+              "$ref": "#/$defs/CueId"
+            },
+            "reply": {
+              "const": "cue_created",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "reply",
+            "revision",
+            "cue"
           ],
           "type": "object"
         },
@@ -10159,7 +10272,7 @@
           "type": "object"
         },
         {
-          "description": "Deletes a Scene together with its Shots.",
+          "description": "Deletes a Scene together with its Shots. A Cue that is anchored to one\nof them no longer is.",
           "properties": {
             "method": {
               "const": "delete_scene",
@@ -10315,7 +10428,7 @@
           "type": "object"
         },
         {
-          "description": "Deletes a Shot together with its Node Graph.",
+          "description": "Deletes a Shot together with its Node Graph. A Cue that is anchored to\nit no longer is.",
           "properties": {
             "method": {
               "const": "delete_shot",
@@ -10333,6 +10446,176 @@
               "required": [
                 "project",
                 "shot"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Creates a Cue with an empty Node Graph, at position `index` among the\nCues or after the last.",
+          "properties": {
+            "method": {
+              "const": "create_cue",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "index": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Renames a Cue; a name must not be blank.",
+          "properties": {
+            "method": {
+              "const": "rename_cue",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "cue",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Moves a Cue so that it is at position `index` among the Cues.",
+          "properties": {
+            "method": {
+              "const": "reorder_cue",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                },
+                "index": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "cue",
+                "index"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Deletes a Cue together with its Node Graph.",
+          "properties": {
+            "method": {
+              "const": "delete_cue",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "cue"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Replaces the Shots a Cue is anchored to as a whole, in the order given.\nThere may be none, and none may be named twice.",
+          "properties": {
+            "method": {
+              "const": "set_anchored_shots",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shots": {
+                  "items": {
+                    "$ref": "#/$defs/ShotId"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "project",
+                "cue",
+                "shots"
               ],
               "type": "object"
             }

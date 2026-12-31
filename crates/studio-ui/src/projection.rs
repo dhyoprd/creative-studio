@@ -107,6 +107,7 @@ mod tests {
         Snapshot {
             revision: Revision(revision),
             project: Project {
+                cues: Vec::new(),
                 characters: Vec::new(),
                 name: "Lighthouse".to_owned(),
                 script: String::new(),

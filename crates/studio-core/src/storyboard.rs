@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::camera::{CameraPath, Set};
 use crate::error::Error;
 use crate::graph::NodeGraph;
+use crate::ordered::{check_name, insertion, reorder};
 use crate::owner::find_take;
 use crate::take::{Take, TakeId};
 
@@ -139,11 +140,7 @@ impl Storyboard {
     /// Moves a Scene to `index` among the Scenes, returning where it was.
     pub(crate) fn reorder_scene(&mut self, scene: SceneId, index: usize) -> Result<usize, Error> {
         let from = self.scene_index(scene)?;
-        if index >= self.scenes.len() {
-            return Err(out_of_range("Scene", index, self.scenes.len() - 1));
-        }
-        let moved = self.scenes.remove(from);
-        self.scenes.insert(index, moved);
+        reorder(&mut self.scenes, from, index, "Scene")?;
         Ok(from)
     }
 
@@ -211,6 +208,10 @@ impl Storyboard {
         })
     }
 
+    pub(crate) fn scene(&self, scene: SceneId) -> Option<&Scene> {
+        self.scenes.iter().find(|s| s.id == scene)
+    }
+
     /// A Shot, wherever it is.
     pub fn shot(&self, shot: ShotId) -> Option<&Shot> {
         self.shots().find(|s| s.id == shot)
@@ -261,32 +262,6 @@ impl Storyboard {
         in_scenes
             .or_else(unplaced)
             .ok_or(Error::ShotNotFound { shot })
-    }
-}
-
-/// A Scene or Shot needs a name that isn't blank.
-fn check_name(kind: &str, name: &str) -> Result<(), Error> {
-    if name.trim().is_empty() {
-        return Err(Error::InvalidArgument {
-            reason: format!("a {kind} needs a name that isn't blank"),
-        });
-    }
-    Ok(())
-}
-
-/// The position to insert at among `len` items: `index`, or the end.
-fn insertion(index: Option<usize>, len: usize, kind: &str) -> Result<usize, Error> {
-    match index {
-        None => Ok(len),
-        Some(index) if index <= len => Ok(index),
-        Some(index) => Err(out_of_range(kind, index, len)),
-    }
-}
-
-/// The error for a position past `last`.
-fn out_of_range(kind: &str, index: usize, last: usize) -> Error {
-    Error::InvalidArgument {
-        reason: format!("{kind} position {index} is out of range: the last position is {last}"),
     }
 }
 

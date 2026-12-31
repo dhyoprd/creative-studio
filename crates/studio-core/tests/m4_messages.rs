@@ -18,7 +18,8 @@ fn read_and_written_alike<T: Serialize + DeserializeOwned>(of: &str) {
     for message in fixture(of) {
         match serde_json::from_value::<T>(message.clone()) {
             Ok(read) => {
-                let written = serde_json::to_value(&read).unwrap();
+                let mut written = serde_json::to_value(&read).unwrap();
+                without_cues(&mut written);
                 if written != message {
                     changed.push(format!("{message}\nis now written\n{written}"));
                 }
@@ -27,6 +28,15 @@ fn read_and_written_alike<T: Serialize + DeserializeOwned>(of: &str) {
         }
     }
     assert!(changed.is_empty(), "{}", changed.join("\n\n"));
+}
+
+/// A snapshot also lists the Cues since, which no M4 project has. A client that
+/// knows none passes over them.
+fn without_cues(message: &mut Value) {
+    if let Some(project) = message.pointer_mut("/snapshot/project") {
+        let cues = project.as_object_mut().unwrap().remove("cues");
+        assert_eq!(cues, Some(Value::Array(Vec::new())));
+    }
 }
 
 #[test]

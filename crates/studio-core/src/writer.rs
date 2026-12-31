@@ -717,6 +717,7 @@ impl Writer {
             None => Reply::Applied { revision },
             Some(Report::Scene(scene)) => Reply::SceneCreated { revision, scene },
             Some(Report::Shot(shot)) => Reply::ShotCreated { revision, shot },
+            Some(Report::Cue(cue)) => Reply::CueCreated { revision, cue },
             Some(Report::Character(character)) => Reply::CharacterCreated {
                 revision,
                 character,
@@ -898,6 +899,7 @@ mod tests {
     /// The writer of a new project with `budget`.
     fn writer_with(budget: Usd, dir: &std::path::Path) -> WriterHandle {
         let project = Project {
+            cues: Vec::new(),
             characters: Vec::new(),
             name: "Pilot".to_owned(),
             script: String::new(),

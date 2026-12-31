@@ -278,27 +278,11 @@ fn a_fallback_keeps_the_character(studio: &mut dyn Studio, bundles: &Path) {
 
     // With that one down too there is nowhere to go.
     let views = only_on(CHARACTER_VIEWS_ENDPOINT, &refuse);
-    let mut film = Film {
-        shot: another_shot(film),
-        project: film.project,
-        studio: &mut *film.studio,
-    };
+    let shot = film.create_shot("Quay");
+    let mut film = Film::of(&mut *film.studio, film.project, shot);
     still_of(&mut film, &format!("Ana leaves {away}{views}"), &[ana]);
     let why = film.run_in_vain();
     assert!(why.contains("it doesn't take Characters"), "{why}");
-}
-
-fn another_shot(film: &mut Film) -> studio_core::ShotId {
-    let created = film.send(Command::CreateShot {
-        project: film.project,
-        name: "Quay".to_owned(),
-        scene: None,
-        index: None,
-    });
-    match created {
-        Reply::ShotCreated { shot, .. } => shot,
-        other => panic!("expected ShotCreated, got {other:?}"),
-    }
 }
 
 #[test]

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
 use crate::character::{Character, CharacterId};
+use crate::cue::{Cue, CueId};
 use crate::error::Error;
 use crate::routing::RoutingPolicy;
 use crate::storyboard::{SceneId, ShotId, Storyboard};
@@ -221,6 +222,9 @@ pub struct Project {
     pub edit_rate: EditRate,
     pub primary_format: Format,
     pub storyboard: Storyboard,
+    /// Its Cues, in order.
+    #[serde(default)]
+    pub cues: Vec<Cue>,
     /// The project's cast, in the order it was made.
     #[serde(default)]
     pub characters: Vec<Character>,
@@ -235,6 +239,10 @@ impl Project {
         let mut assets = self.assets.iter();
         let found = assets.find(|found| found.id == asset);
         found.ok_or(Error::AssetNotFound { asset })
+    }
+
+    pub fn cue(&self, cue: CueId) -> Option<&Cue> {
+        self.cues.iter().find(|found| found.id == cue)
     }
 }
 
@@ -262,6 +270,7 @@ impl State {
 pub(crate) struct NextIds {
     pub(crate) scene: SceneId,
     pub(crate) shot: ShotId,
+    pub(crate) cue: CueId,
     pub(crate) asset: AssetId,
     pub(crate) take: TakeId,
     pub(crate) track: TrackId,
@@ -274,6 +283,7 @@ impl NextIds {
     pub(crate) const FIRST: NextIds = NextIds {
         scene: SceneId(1),
         shot: ShotId(1),
+        cue: CueId(1),
         asset: AssetId(1),
         take: TakeId(1),
         track: TrackId(1),
@@ -292,6 +302,13 @@ impl NextIds {
     pub(crate) fn shot(&mut self) -> ShotId {
         let id = self.shot;
         self.shot = ShotId(id.0 + 1);
+        id
+    }
+
+    /// Hands out the next Cue id.
+    pub(crate) fn cue(&mut self) -> CueId {
+        let id = self.cue;
+        self.cue = CueId(id.0 + 1);
         id
     }
 
@@ -340,11 +357,9 @@ impl NextIds {
             .map(|s| s.id.0)
             .fold(self.scene.0, past);
         let shot = storyboard.shots().map(|s| s.id.0).fold(self.shot.0, past);
-        let take = storyboard
-            .shots()
-            .flat_map(|s| &s.takes)
-            .map(|t| t.id.0)
-            .fold(self.take.0, past);
+        let cue = project.cues.iter().map(|c| c.id.0).fold(self.cue.0, past);
+        let takes = project.takes().map(|(_, take)| take.id.0);
+        let take = takes.fold(self.take.0, past);
         let asset = project
             .assets
             .iter()
@@ -365,6 +380,7 @@ impl NextIds {
         NextIds {
             scene: SceneId(scene),
             shot: ShotId(shot),
+            cue: CueId(cue),
             asset: AssetId(asset),
             take: TakeId(take),
             track: TrackId(track),
@@ -407,6 +423,7 @@ mod tests {
         use crate::media::{ImageSpec, MediaSpec};
         use crate::mixing::ClipSound;
         use crate::storyboard::{Scene, Shot};
+        use crate::take::Take;
         use crate::time::Rational;
         use crate::timeline::{Clip, ClipSource, Track, TrackKind};
 
@@ -415,6 +432,14 @@ mod tests {
             Shot::new(ShotId(1), "a".into()),
             Shot::new(ShotId(2), "b".into()),
         ];
+        let mut narration = Cue::new(CueId(4), "Narration".into());
+        narration.takes = vec![Take {
+            id: TakeId(8),
+            compiled_at: Revision(1),
+            outputs: Vec::new(),
+            fallbacks: Vec::new(),
+            characters: Vec::new(),
+        }];
         let project = Project {
             characters: vec![Character {
                 id: CharacterId(3),
@@ -429,6 +454,7 @@ mod tests {
                 scenes: vec![scene],
                 unplaced: vec![Shot::new(ShotId(3), "c".into())],
             },
+            cues: vec![narration],
             assets: vec![Asset {
                 id: AssetId(5),
                 name: "still.png".into(),
@@ -460,8 +486,9 @@ mod tests {
         let ahead = NextIds {
             scene: SceneId(7),
             shot: ShotId(9),
+            cue: CueId(6),
             asset: AssetId(8),
-            take: TakeId(3),
+            take: TakeId(12),
             track: TrackId(9),
             clip: ClipId(2),
             character: CharacterId(5),
@@ -472,8 +499,9 @@ mod tests {
             NextIds {
                 scene: SceneId(2),
                 shot: ShotId(4),
+                cue: CueId(5),
                 asset: AssetId(6),
-                take: TakeId(1),
+                take: TakeId(9),
                 track: TrackId(5),
                 clip: ClipId(7),
                 character: CharacterId(4),

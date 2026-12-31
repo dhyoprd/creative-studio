@@ -302,6 +302,33 @@ impl Engine {
             Command::DeleteShot { project, shot } => {
                 self.change(project, expect, Change::DeleteShot { shot })
             }
+            Command::CreateCue {
+                project,
+                name,
+                index,
+            } => {
+                let index = index.map(position);
+                self.change(project, expect, Change::CreateCue { name, index })
+            }
+            Command::RenameCue { project, cue, name } => {
+                self.change(project, expect, Change::RenameCue { cue, name })
+            }
+            Command::ReorderCue {
+                project,
+                cue,
+                index,
+            } => {
+                let index = position(index);
+                self.change(project, expect, Change::ReorderCue { cue, index })
+            }
+            Command::DeleteCue { project, cue } => {
+                self.change(project, expect, Change::DeleteCue { cue })
+            }
+            Command::SetAnchoredShots {
+                project,
+                cue,
+                shots,
+            } => self.change(project, expect, Change::SetAnchoredShots { cue, shots }),
             Command::SetCamera {
                 project,
                 shot,
@@ -1289,6 +1316,7 @@ impl Inner {
         primary_format: Format,
     ) -> Result<Reply, Error> {
         let project = Project {
+            cues: Vec::new(),
             characters: Vec::new(),
             name,
             script,

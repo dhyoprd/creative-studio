@@ -7,7 +7,8 @@
 //! [`TestProviderConfig::steered`] one that follows a Camera Path, one that
 //! knows Camera Moves by name, one that takes Characters and one that makes
 //! nothing without any. The others take a camera in words. With
-//! [`TestProviderConfig::faces`] it finds [`MadeUpFace`]s and embeds them. With
+//! [`TestProviderConfig::faces`] it finds [`MadeUpFace`]s and embeds them, and
+//! with [`TestProviderConfig::sounds`] it makes [`Tone`]s for sound effects. With
 //! [`TestProviderConfig::cloud`] they all pass for cloud ones.
 //!
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
@@ -29,6 +30,7 @@
 
 mod faces;
 mod frames;
+mod tones;
 
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
@@ -53,6 +55,7 @@ pub use frames::{
     CameraStamp, Frames, InputStamp, MIN_SIDE, Stamp, read_camera_stamp, read_input_stamp,
     read_stamp,
 };
+pub use tones::{LEVEL as TONE_LEVEL, Tone};
 
 use crate::{TestProviderConfig, camera, characters};
 
@@ -113,6 +116,8 @@ pub const FACE_DETECTION_ENDPOINT: &str = "test/face-detection";
 /// Its Endpoint for `Capability::FaceEmbedding`, which says whose a
 /// [`MadeUpFace`] is.
 pub const FACE_EMBEDDING_ENDPOINT: &str = "test/face-embedding";
+/// Its Endpoint for `Capability::TextToSoundEffect`, which makes a [`Tone`].
+pub const SOUND_EFFECT_ENDPOINT: &str = "test/text-to-sound-effect";
 /// How alike two of [`MadeUpFace`]s are if they are one person's.
 pub const SAME_PERSON: SamePerson = SamePerson {
     likely: Similarity::from_millionths(400_000).expect("in range"),
@@ -345,8 +350,10 @@ impl TestProvider {
             });
         }
         let (request, named) = &as_taken(&ours, request);
-        if !analyses(request) {
-            Frames::new(request)?;
+        match request.capability() {
+            Capability::TextToSoundEffect => drop(Tone::new(request)?),
+            _ if analyses(request) => {}
+            _ => drop(Frames::new(request)?),
         }
         let script = script(prompt(request), &endpoint.id.0);
         if let Some(refused) = scripted(&script, refuse_marker) {
@@ -568,6 +575,20 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
     if analyses(request) {
         return analyse(request, workspace);
     }
+    if request.capability() == Capability::TextToSoundEffect {
+        let tone = match Tone::new(request) {
+            Ok(tone) => tone,
+            Err(error) => return JobStatus::Failed(JobFailure::other(error.to_string())),
+        };
+        workspace.phases.enter(JobPhase::Saving);
+        let file = file.with_extension("wav");
+        return match tone.write(&file, &*workspace.media_writer) {
+            Ok(()) => JobStatus::Succeeded {
+                outputs: vec![JobOutput::File(file)],
+            },
+            Err(error) => unwritten(&error),
+        };
+    }
     let mut generated = match Frames::new(request) {
         Ok(generated) => generated,
         Err(error) => return JobStatus::Failed(JobFailure::other(error.to_string())),
@@ -618,10 +639,14 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
             JobStatus::Succeeded { outputs }
         }
         Ok(false) => JobStatus::Cancelled,
-        Err(error) => JobStatus::Failed(JobFailure::other(format!(
-            "cannot write the output: {error}"
-        ))),
+        Err(error) => unwritten(&error),
     }
+}
+
+fn unwritten(error: &MediaError) -> JobStatus {
+    JobStatus::Failed(JobFailure::other(format!(
+        "cannot write the output: {error}"
+    )))
 }
 
 /// An Endpoint that makes whatever it is asked for, for the nominal cost.
@@ -825,6 +850,12 @@ impl Provider for TestProvider {
                 same_person: Some(SAME_PERSON),
                 ..free(FACE_EMBEDDING_ENDPOINT, Capability::FaceEmbedding)
             });
+        }
+        if self.config.sounds {
+            endpoints.push(endpoint(
+                SOUND_EFFECT_ENDPOINT,
+                Capability::TextToSoundEffect,
+            ));
         }
         for endpoint in &mut endpoints {
             endpoint.local = !self.config.cloud;

@@ -322,7 +322,7 @@ pub fn new_shot(film: &mut Film<'_>, name: &str) {
     let Reply::ShotCreated { shot, .. } = created else {
         panic!("expected ShotCreated, got {created:?}");
     };
-    film.shot = shot;
+    film.turn_to(shot);
 }
 
 /// A Text to image Node, fed by a new Prompt Node that says `prompt`.
@@ -604,7 +604,7 @@ fn one_list_and_a_free_re_run(film: &mut Film<'_>, vendor: &Loopback, graph: &Gr
 /// What the first Shot's still and video would go to, and why nowhere else.
 fn pins_and_policies(film: &mut Film<'_>, graph: &Graph) {
     step("pins and policies: the choice, or the reasons");
-    film.shot = graph.shot;
+    film.turn_to(graph.shot);
     let (project, shot, node) = (film.project, film.shot, graph.still);
     let to_model = |model: Option<&str>| Command::SetNodeRouting {
         project,
@@ -802,7 +802,7 @@ fn stop_with_two_jobs_out(
     step("the engine stops: one Job is queued, and the other sent");
     // Nobody opens these: the engine that hears nothing is gone by then.
     let never = || Fault::Hold(Gate::default());
-    film.shot = queued.0;
+    film.turn_to(queued.0);
     let asked = received(vendor, "GET", STATUS).len();
     vendor.script(STATUS, [never()]);
     film.start(None).unwrap();
@@ -835,11 +835,7 @@ pub fn reopen<'a>(studio: &'a mut dyn Studio, bundle: &Path, project: ProjectId)
     };
     assert_eq!(opened, project);
     studio.watch(project);
-    Film {
-        studio,
-        project,
-        shot: ShotId(0),
-    }
+    Film::of(studio, project, ShotId(0))
 }
 
 fn resumed_and_unknown(
@@ -851,7 +847,7 @@ fn resumed_and_unknown(
     step("the next engine: the queued Job goes on, and the other is unknown");
     // Its own stills cost nothing, so they would be preferred.
     set_policy(film, on_fal());
-    film.shot = queued;
+    film.turn_to(queued);
     let deadline = Instant::now() + PATIENCE;
     while jobs(film)[0].state != JobState::Succeeded {
         // Its last event may have come before anybody watched.
@@ -864,7 +860,7 @@ fn resumed_and_unknown(
     assert_eq!(outcomes(&events)[&still], NodeOutcome::DiskHit);
     assert_eq!(submissions(vendor, DAWN), 1, "one in total");
 
-    film.shot = sent;
+    film.turn_to(sent);
     let [job] = &jobs(film)[..] else {
         panic!("expected one Job");
     };

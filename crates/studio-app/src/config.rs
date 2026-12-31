@@ -118,15 +118,15 @@ impl Launch {
     /// [--test-provider-progress-steps <n>] [--test-loopback-port <n>]
     /// [--test-provider-cloud] [--test-provider-metered]
     /// [--test-provider-other-model] [--test-provider-steered]
-    /// [--test-provider-faces] [--test-z-image]`, `--test-loopback-port`
-    /// to send what is for a cloud Provider to this machine, and
-    /// `--test-z-image` to make pictures with fixture weights too. A headless
-    /// engine downloads weights for a Job only with `--allow-model-downloads`.
-    /// With `--no-price-refresh`, cloud Providers aren't asked what they charge
-    /// now, and the prices last known are gone by. `--cpu-only` rules out the
-    /// local Models that need a GPU. Without `--headless` it is the desktop
-    /// workspace, which takes no server flags. The keys file is kept beside the
-    /// token file by default.
+    /// [--test-provider-faces] [--test-provider-sounds]
+    /// [--test-z-image]`, `--test-loopback-port` to send what is for a cloud
+    /// Provider to this machine, and `--test-z-image` to make pictures with
+    /// fixture weights too. A headless engine downloads weights for a Job only
+    /// with `--allow-model-downloads`. With `--no-price-refresh`, cloud
+    /// Providers aren't asked what they charge now, and the prices last known
+    /// are gone by. `--cpu-only` rules out the local Models that need a GPU.
+    /// Without `--headless` it is the desktop workspace, which takes no server
+    /// flags. The keys file is kept beside the token file by default.
     pub fn from_args(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
         let mut headless = false;
         let (mut cache_dir, mut port) = (None, None);
@@ -182,6 +182,9 @@ impl Launch {
                 Some("--test-provider-faces") if studio_ml::HAS_TEST_PROVIDER => {
                     providers.test_provider.faces = true;
                 }
+                Some("--test-provider-sounds") if studio_ml::HAS_TEST_PROVIDER => {
+                    providers.test_provider.sounds = true;
+                }
                 Some("--test-z-image") if studio_ml::HAS_TEST_PROVIDER => {
                     providers.test_z_image = true;
                 }
@@ -197,6 +200,7 @@ impl Launch {
                     | "--test-provider-other-model"
                     | "--test-provider-steered"
                     | "--test-provider-faces"
+                    | "--test-provider-sounds"
                     | "--test-z-image"
                     | "--test-loopback-port"),
                 ) => require_test_build(flag)?,
@@ -498,6 +502,7 @@ mod tests {
             "--test-provider-other-model",
             "--test-provider-steered",
             "--test-provider-faces",
+            "--test-provider-sounds",
             "--test-z-image",
             "--test-loopback-port",
             "4000",
@@ -515,6 +520,7 @@ mod tests {
         assert!(test_provider.other_model);
         assert!(test_provider.steered);
         assert!(test_provider.faces);
+        assert!(test_provider.sounds);
     }
 
     #[test]

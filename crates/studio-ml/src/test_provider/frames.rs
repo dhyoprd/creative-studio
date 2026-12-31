@@ -193,7 +193,7 @@ impl Frames {
                 ..
             } => (frame_size, seed, (*duration, rate_of(*rate))),
             JobRequest::TextToSoundEffect { .. } => {
-                return Err(unsupported("the test Provider makes no sound".to_owned()));
+                return Err(unsupported("a sound has no frames".to_owned()));
             }
             analysis @ (JobRequest::DepthEstimation { .. }
             | JobRequest::FaceDetection { .. }

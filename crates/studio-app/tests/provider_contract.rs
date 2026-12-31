@@ -211,7 +211,13 @@ fn is_as_asked(made: &MediaSpec, request: &JobRequest) {
         | JobRequest::PoseEstimation { .. } => {
             panic!("{request:?} makes no media")
         }
-        JobRequest::TextToSoundEffect { .. } => panic!("no Provider here makes sound itself"),
+        JobRequest::TextToSoundEffect { duration, .. } => {
+            let MediaSpec::Audio(sound) = made else {
+                panic!("{request:?} made {made:?}");
+            };
+            assert!(duration.is_none_or(|asked| sound.duration == asked));
+            return;
+        }
     };
     assert_eq!(made.size(), Some((frame_size.width(), frame_size.height())));
     match (made, time) {
@@ -795,6 +801,7 @@ fn test_provider(forgetful: bool, request: fn(&str, u64) -> JobRequest) -> Subje
             other_model: false,
             steered: true,
             faces: true,
+            sounds: true,
             cloud: false,
         }))
     };
@@ -1542,6 +1549,14 @@ contract_suite!(
 contract_suite!(
     the_test_provider_making_images,
     test_provider(false, text_to_image)
+);
+contract_suite!(
+    the_test_provider_making_sounds,
+    test_provider(false, |prompt, seed| JobRequest::TextToSoundEffect {
+        prompt: prompt.to_owned(),
+        duration: Rational::new(1, 2).ok(),
+        seed,
+    })
 );
 contract_suite!(the_test_provider_animating, animating(false));
 contract_suite!(

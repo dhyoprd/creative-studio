@@ -2,11 +2,12 @@
 //! the Command/Event API, in process or over JSON-RPC.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use studio_core::api::{Command, Event, Mutation, Reply, Request, RunOutcome, Snapshot};
 use studio_core::{
     AssetId, BlobHash, Character, CharacterId, EditRate, EndpointId, Error, Format, JobPhase,
-    JobRecord, MediaKind, MediaSpec, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId,
+    JobRecord, MediaKind, MediaSpec, NodeId, NodeTypeId, Owner, ParamValue, PortRef, ProjectId,
     RunAcceptance, RunId, ShotId,
 };
 
@@ -16,6 +17,9 @@ pub struct Film<'a> {
     pub studio: &'a mut dyn Studio,
     pub project: ProjectId,
     pub shot: ShotId,
+    /// Whose Node Graph is built and Run: that of `shot`, unless a test turns
+    /// to another.
+    pub owner: Owner,
 }
 
 impl<'a> Film<'a> {
@@ -37,22 +41,20 @@ impl<'a> Film<'a> {
             panic!("expected Opened, got {created:?}");
         };
         studio.watch(project);
-        let mut film = Film {
+        let mut film = Film::of(studio, project, ShotId(0));
+        let shot = film.create_shot("Lighthouse");
+        film.turn_to(shot);
+        film
+    }
+
+    /// `shot` of a project that is open.
+    pub fn of(studio: &'a mut dyn Studio, project: ProjectId, shot: ShotId) -> Film<'a> {
+        Film {
             studio,
             project,
-            shot: ShotId(0),
-        };
-        let created = film.send(Command::CreateShot {
-            project,
-            name: "Lighthouse".to_owned(),
-            scene: None,
-            index: None,
-        });
-        let Reply::ShotCreated { shot, .. } = created else {
-            panic!("expected ShotCreated, got {created:?}");
-        };
-        film.shot = shot;
-        film
+            shot,
+            owner: shot.into(),
+        }
     }
 
     /// The project at `path`, as another [`Film`] left it with its `shot`.
@@ -63,10 +65,26 @@ impl<'a> Film<'a> {
             panic!("expected Opened, got {opened:?}");
         };
         studio.watch(project);
-        Film {
-            studio,
-            project,
-            shot,
+        Film::of(studio, project, shot)
+    }
+
+    /// From here on, `shot` is the one that is built and Run.
+    pub fn turn_to(&mut self, shot: ShotId) {
+        self.shot = shot;
+        self.owner = shot.into();
+    }
+
+    /// Another Shot, unplaced.
+    pub fn create_shot(&mut self, name: &str) -> ShotId {
+        let created = self.send(Command::CreateShot {
+            project: self.project,
+            name: name.to_owned(),
+            scene: None,
+            index: None,
+        });
+        match created {
+            Reply::ShotCreated { shot, .. } => shot,
+            other => panic!("expected ShotCreated, got {other:?}"),
         }
     }
 
@@ -122,7 +140,7 @@ impl<'a> Film<'a> {
     ) -> NodeId {
         let added = self.send(Command::AddNode {
             project: self.project,
-            owner: self.shot.into(),
+            owner: self.owner,
             node_type: NodeTypeId::new(node_type),
             params: params.map(|(name, value)| (name.to_owned(), value)).into(),
         });
@@ -135,7 +153,7 @@ impl<'a> Film<'a> {
     pub fn connect(&mut self, from: (NodeId, &str), to: (NodeId, &str)) {
         self.send(Command::Connect {
             project: self.project,
-            owner: self.shot.into(),
+            owner: self.owner,
             from: PortRef::new(from.0, from.1),
             to: PortRef::new(to.0, to.1),
         });
@@ -145,7 +163,7 @@ impl<'a> Film<'a> {
     pub fn set_param(&mut self, node: NodeId, name: &str, value: Option<ParamValue>) {
         self.send(Command::SetParam {
             project: self.project,
-            owner: self.shot.into(),
+            owner: self.owner,
             node,
             name: name.to_owned(),
             value,
@@ -155,7 +173,7 @@ impl<'a> Film<'a> {
     pub fn pin(&mut self, node: NodeId, endpoint: &str) {
         self.send(Command::PinEndpoint {
             project: self.project,
-            owner: self.shot.into(),
+            owner: self.owner,
             node,
             endpoint: Some(EndpointId(endpoint.to_owned())),
         });
@@ -164,17 +182,17 @@ impl<'a> Film<'a> {
     pub fn set_output(&mut self, node: NodeId) {
         self.send(Command::SetOutputNode {
             project: self.project,
-            owner: self.shot.into(),
+            owner: self.owner,
             node,
             output: true,
         });
     }
 
-    /// Starts a Run of the Shot, which may be refused.
+    /// Starts a Run of the owner, which may be refused.
     pub fn start(&mut self, acceptance: Option<RunAcceptance>) -> Result<RunId, Error> {
         let started = self.studio.request(Request::new(Command::Run {
             project: self.project,
-            owner: self.shot.into(),
+            owner: self.owner,
             targets: None,
             acceptance,
         }))?;
@@ -184,13 +202,13 @@ impl<'a> Film<'a> {
         }
     }
 
-    /// Runs the Shot, and returns how that ended.
+    /// Runs the owner, and returns how that ended.
     pub fn run(&mut self) -> RunOutcome {
         self.start(None).unwrap();
         self.finish().0
     }
 
-    /// Runs the Shot, which must fail, and returns every word about it.
+    /// Runs the owner, which must fail, and returns every word about it.
     pub fn run_in_vain(&mut self) -> String {
         match self.run() {
             outcome @ RunOutcome::Failed { .. } => format!("{outcome:?}"),
@@ -223,6 +241,20 @@ impl<'a> Film<'a> {
         }
     }
 
+    /// The first Job that is as `wanted`, once one is.
+    pub fn job_once(&mut self, wanted: impl Fn(&JobRecord) -> bool) -> JobRecord {
+        let since = Instant::now();
+        loop {
+            let jobs = self.jobs();
+            if let Some(job) = jobs.iter().find(|job| wanted(job)) {
+                return job.clone();
+            }
+            let waited = since.elapsed();
+            assert!(waited < Duration::from_secs(60), "none is: {jobs:#?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// What every Asset is, and its content.
     pub fn assets(&mut self) -> Vec<(MediaSpec, BlobHash)> {
         let assets = self.snapshot().project.assets.into_iter();
@@ -236,11 +268,8 @@ impl<'a> Film<'a> {
     }
 
     pub fn takes(&mut self) -> usize {
-        let (project, shot) = (self.project, self.shot);
-        match self.send(Command::ListTakes {
-            project,
-            owner: shot.into(),
-        }) {
+        let (project, owner) = (self.project, self.owner);
+        match self.send(Command::ListTakes { project, owner }) {
             Reply::Takes { takes, .. } => takes.len(),
             other => panic!("expected Takes, got {other:?}"),
         }
