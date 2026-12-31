@@ -21,7 +21,7 @@ use studio_core::{
     BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, ControlMap, EditRate,
     EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format, JobHandle, JobId,
     JobOutput, JobPhase, JobRequest, JobStatus, MediaReader, MediaRef, MediaSpec, Millionths,
-    MoveDirection, PixelFormat, Provider, ProviderError, Rational, Value,
+    MoveDirection, PixelFormat, Provider, ProviderError, Rational, Resolution, Value,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::loopback::{Fault, Loopback, Recording};
@@ -1062,6 +1062,43 @@ fn fal_filming_a_character_by_references() -> Subject {
     })
 }
 
+/// fal by its Endpoint that follows a camera, without one.
+fn fal_animating_undirected() -> Subject {
+    let picture = fal::picture();
+    let (uploads, links) = fal::uploads(&[std::fs::read(&picture).unwrap()]);
+    let mut recordings = fal::recordings(["fal/picture_animated", "fal/animations_more"]);
+    recordings[0].exchanges.drain(..2);
+    fal::submit_to(&mut recordings, fal::CAMERA_ENDPOINT, |prompt, seed| {
+        json!({
+            "prompt": prompt,
+            "duration": 3.75,
+            "resolution": "768P",
+            "prompt_expansion_mode": "disabled",
+            "seed": seed,
+            "image_url": links[0],
+        })
+    });
+    recordings.push(uploads);
+    let animation = |prompt: &str, seed| {
+        let mut request = animation(&picture, prompt, seed);
+        if let JobRequest::ImageToVideo {
+            duration,
+            resolution,
+            ..
+        } = &mut request
+        {
+            *duration = Rational::new(15, 4).unwrap();
+            *resolution = Resolution::new(768);
+        }
+        request
+    };
+    let hosts = Loopback::replay(recordings);
+    let mut subject = fal_videos(fal::CAMERA_ENDPOINT, hosts, |prompt| animation(prompt, 0));
+    subject.others.push(animation(fal::PROMPT, 1));
+    subject.files = vec![picture];
+    subject
+}
+
 /// fal by its Endpoint for the depth maps of videos. Its Jobs differ in
 /// nothing but the video.
 fn fal_mapping() -> Subject {
@@ -1578,6 +1615,8 @@ input_suite!(
     fal_given_references,
     fal_filming_a_character_by_references()
 );
+contract_suite!(fal_animating_undirected, fal_animating_undirected());
+input_suite!(fal_given_a_picture_to_go_into, fal_animating_undirected());
 contract_suite!(fal_mapping_a_video, fal_mapping());
 input_suite!(fal_given_a_video, fal_mapping());
 contract_suite!(elevenlabs_making_sounds, elevenlabs_sounds());

@@ -6,9 +6,9 @@ use std::ops::RangeInclusive;
 
 use serde_json::{Value, json};
 use studio_core::{
-    Aspect, Capability, CharacterLimits, Date, Durations, EndpointDescriptor, EndpointId, Format,
-    JobRequest, Limits, MediaKind, MediaSpec, ModelId, OutputRights, Price, PriceUnit,
-    ProviderError, Rational, Resolution, ResolutionPrice, UsageTerms, Usd,
+    Aspect, CameraForm, Capability, CharacterLimits, Date, Durations, EndpointDescriptor,
+    EndpointId, Format, JobRequest, Limits, MediaKind, MediaSpec, ModelId, OutputRights, Price,
+    PriceUnit, ProviderError, Rational, Resolution, ResolutionPrice, UsageTerms, Usd,
 };
 
 use super::storage::{MEDIA_TERMS, VIDEO_TERMS};
@@ -175,6 +175,16 @@ pub(super) const MODELS: &[Model] = &[
         input: wan_from_references_input,
         takes: Takes::Pictures {
             place: |_, links, input| input["reference_image_urls"] = links.into(),
+            largest: None,
+        },
+        bills_by_price: false,
+        listed: listed(50_000_000, "seconds"),
+    },
+    Model {
+        endpoint: h3_camera,
+        input: h3_camera_input,
+        takes: Takes::Picture {
+            field: "image_url",
             largest: None,
         },
         bills_by_price: false,
@@ -878,6 +888,142 @@ fn place_elements(request: &JobRequest, links: Vec<String>, input: &mut Value) {
         })
     });
     input["elements"] = elements.collect();
+}
+
+/// MiniMax H3 Max with its camera adapter, which makes a video from a picture
+/// and follows a camera's path.
+///
+/// - Price: <https://fal.ai/models/minimax/h3-max/camera-controls> says "Video
+///   costs $0.05 per second at 480p, $0.08 per second at 768p and $0.16 per
+///   second at 1080p".
+/// - Limits: its `/api` page has those resolutions. For the lengths see
+///   [`H3_FRAMES`]. A video is of the shape of its first image, so there is
+///   no field for that.
+/// - Use: fal's registry has it as "commercial".
+/// - It takes one pose for each Frame and says nothing of a lens.
+///
+/// Read 2026-12-31.
+fn h3_camera() -> EndpointDescriptor {
+    EndpointDescriptor {
+        // No board rates it with the adapter. Without, it is rated 1114, but
+        // this one is for a scene that is "frozen", as the prompt it has of
+        // its own says. So for a Node without a camera it is a middling one.
+        quality: 0.50,
+        // Five seconds at 768p, as in the page's example.
+        est_cost_usd: 0.40,
+        price: Some(Price {
+            by_resolution: vec![at(480, 50_000_000), at(1080, 160_000_000)],
+            ..Price::new(
+                Usd::from_nanos(80_000_000),
+                PriceUnit::OutputSecond,
+                CHECKED_M4,
+            )
+        }),
+        limits: Limits {
+            resolutions: [480, 768, 1080].map(resolution).into(),
+            durations: Durations::Between {
+                min: h3_seconds(*H3_FRAMES.start()),
+                max: h3_seconds(*H3_FRAMES.end()),
+                step: Some(h3_seconds(H3_STEP)),
+            },
+            inputs: vec![MediaKind::Image],
+            camera: CameraForm::Path { lens: false },
+            ..Limits::default()
+        },
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Commercial),
+        media_terms: Some(MEDIA_TERMS.to_owned()),
+        takes_seed: true,
+        ..EndpointDescriptor::new(
+            "minimax/h3-max/camera-controls",
+            FAL,
+            "minimax-h3-max-camera",
+            "2026-12-31",
+            &[Capability::ImageToVideo],
+        )
+    }
+}
+
+/// How many Frames its videos have, every [`H3_STEP`] from the first.
+///
+/// Its page has "0.92–15" seconds, and "The output can run up to about 0.7 s
+/// longer than requested". It doesn't say which lengths it makes, but both
+/// numbers are those of 22 Frames and of 17 more at 24 a second. So those are
+/// the lengths offered here: what is asked for is then what is made and paid
+/// for, and the poses are at its own Frames. The shortest is left out, as it
+/// is a little under 0.92.
+const H3_FRAMES: RangeInclusive<i64> = 39..=345;
+const H3_STEP: i64 = 17;
+const H3_RATE: u32 = 24;
+
+fn h3_seconds(frames: i64) -> Rational {
+    Rational::new(frames, H3_RATE).expect("a rate")
+}
+
+/// "Up to 50,000 characters."
+const H3_LONGEST_PROMPT: usize = 50_000;
+
+/// The poses go in the camera's own axes from the first Frame on, in metres.
+/// "One model unit is the depth of the nearest scene content in the first
+/// frame, so a Blender scene whose nearest object is 5 m away needs 0.2": the
+/// distance the camera is focused at stands for that depth.
+fn h3_camera_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let JobRequest::ImageToVideo {
+        first_image,
+        prompt,
+        duration,
+        frame_size,
+        resolution,
+        camera,
+        seed,
+        ..
+    } = request
+    else {
+        return Err(not_offered(request));
+    };
+    let unsupported = |reason| Err(ProviderError::Unsupported { reason });
+    if prompt.chars().count() > H3_LONGEST_PROMPT {
+        return unsupported(format!(
+            "it takes a prompt of up to {H3_LONGEST_PROMPT} characters"
+        ));
+    }
+    if !(first_image.spec.size()).is_some_and(|image| is_about_of(image, *frame_size)) {
+        return unsupported(format!(
+            "its videos have the shape of their first image, which isn't that of {}x{}",
+            frame_size.width(),
+            frame_size.height()
+        ));
+    }
+    let mut lengths = H3_FRAMES.step_by(H3_STEP as usize);
+    let Some(frames) = lengths.find(|&frames| h3_seconds(frames) == *duration) else {
+        return unsupported(format!("it makes no video of {duration} seconds"));
+    };
+    let offered = [480, 768, 1080].map(self::resolution);
+    let Some(resolution) = resolution.filter(|asked| offered.contains(asked)) else {
+        return unsupported("it makes no video of this resolution".to_owned());
+    };
+    let mut input = json!({
+        "prompt": prompt,
+        // Never above, or it might make the next length.
+        "duration": (frames * 1000 / i64::from(H3_RATE)) as f64 / 1000.0,
+        "resolution": format!("{}P", resolution.short_side()),
+        "prompt_expansion_mode": "disabled",
+        "seed": seed % (1 << 31),
+    });
+    if let Some(path) = camera {
+        let poses = camera::since_the_first(path, (0..frames).map(h3_seconds));
+        let focused = path.at(Rational::ZERO).focus_distance.value();
+        input["camera_poses"] = json!({ "convention": "blender", "c2w": poses });
+        input["camera_poses_scale"] = (1.0 / focused).into();
+    }
+    Ok(input)
+}
+
+/// Whether a picture of these sides has the shape of `size`, but for how its
+/// sides were rounded.
+fn is_about_of((width, height): (u32, u32), size: Format) -> bool {
+    let shape = |width, height| f64::from(width) / f64::from(height);
+    (shape(width, height) / shape(size.width(), size.height()) - 1.0).abs() < 0.02
 }
 
 /// Video Depth Anything Small, which maps the depth of a video.

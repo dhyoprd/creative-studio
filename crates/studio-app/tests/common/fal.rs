@@ -37,6 +37,8 @@ pub const ELEMENTS_ENDPOINT: &str = "kling/v4/reference-to-video";
 pub const CHEAPER_ELEMENTS_ENDPOINT: &str = "kling/v4/flash/reference-to-video";
 /// Its Endpoint that makes video of Characters from text alone.
 pub const REFERENCES_ENDPOINT: &str = "alibaba/wan-3.0/reference-to-video";
+/// Its image-to-video Endpoint that follows a camera's path.
+pub const CAMERA_ENDPOINT: &str = "minimax/h3-max/camera-controls";
 /// The prompt of `fal/still_made`, `fal/video_made` and
 /// `fal/picture_animated`.
 pub const PROMPT: &str = "A lighthouse at dusk";
