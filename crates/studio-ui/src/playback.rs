@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 use studio_core::api::{Command, Event, Reply};
 use studio_core::{
-    Asset, FrameStreamId, MediaSpec, PlaybackSound, PlaybackSource, Project, ProjectId, Rational,
-    SeenAndHeard, SilentReason, VideoSound, VideoSpec,
+    Asset, FrameStreamId, PlaybackSound, PlaybackSource, Project, ProjectId, Rational,
+    SeenAndHeard, SilentReason,
 };
 
 use crate::selection::Selection;
@@ -210,13 +210,8 @@ impl PlaybackUi {
         if played.sound.is_some() {
             return Some(Sound::Heard);
         }
-        match &played.picture?.spec {
-            MediaSpec::Video(VideoSpec {
-                sound: Some(VideoSound::Silent { note: Some(note) }),
-                ..
-            }) => Some(Sound::Unreadable { note }),
-            _ => None,
-        }
+        let note = played.picture?.spec.unreadable_sound()?;
+        Some(Sound::Unreadable { note })
     }
 
     /// Why nothing is heard of what plays, or last played, although it has
