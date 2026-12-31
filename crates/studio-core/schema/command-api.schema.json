@@ -11385,6 +11385,7 @@
               "type": "string"
             },
             "params": {
+              "description": "What to change of how a Clip sounds. What isn't given stays.",
               "properties": {
                 "clip": {
                   "$ref": "#/$defs/ClipId"

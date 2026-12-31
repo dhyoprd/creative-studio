@@ -18,15 +18,7 @@ const KEPT: usize = 2;
 
 /// The first sample that starts at or after `time`, in the project's rate.
 pub(crate) fn first_sample(time: Rational) -> u64 {
-    first_sample_of(time, 1)
-}
-
-/// The first sample that starts at or after `times` times `time`.
-pub(crate) fn first_sample_of(time: Rational, times: u64) -> u64 {
-    let den = i128::from(time.den());
-    let samples = i128::from(time.num().max(0)) * i128::from(RATE);
-    let samples = samples.saturating_mul(i128::from(times));
-    u64::try_from(samples.saturating_add(den - 1) / den).unwrap_or(u64::MAX)
+    SoundFormat::PROJECT.first_sample(time)
 }
 
 /// Mixes the sounds of a plan, and keeps those open that it is at.
@@ -92,8 +84,8 @@ impl Mixer {
 
     /// Puts into `out` what is heard of `tracks` from the `from`th sample on,
     /// however loud it gets: of each Track the sum of the Clips that play then,
-    /// each with its gain and fades, then the Track's own gain, pan and mute, and then the
-    /// sum of all.
+    /// each with its gain and fades, then the Track's own gain, pan and mute, and
+    /// then the sum of all.
     pub(crate) fn mix(
         &mut self,
         tracks: &[PlaybackTrack],
@@ -138,15 +130,16 @@ impl Mixer {
         sum.resize(count * channels, 0.0);
         let mut is_heard = false;
         for heard in &track.clips {
-            let clip = &heard.clip;
-            let (start, end) = (first_sample(clip.start), first_sample(clip.end));
-            let (start, end) = (start.max(from), end.min(to));
+            let ahead = samples_ahead(&heard.clip);
+            let start = first_sample(heard.clip.start).saturating_sub(heard.lead);
+            let end = first_sample(heard.clip.end) + heard.tail;
+            // Its media has nothing before its first sample.
+            let first = u64::try_from(-ahead).unwrap_or(0);
+            let (start, end) = (start.max(first).max(from), end.min(to));
             if start >= end {
                 continue;
             }
-            let Some(at) = media_sample(clip, start) else {
-                continue;
-            };
+            let at = u64::try_from(i128::from(start) + ahead).unwrap_or(u64::MAX);
             let part = (start - from) as usize * channels..(end - from) as usize * channels;
             self.add(heard, layout, start, at, &mut sum[part])?;
             is_heard = true;
@@ -197,7 +190,7 @@ impl Mixer {
         let channels = layout.channels();
         let played = open.last.chunks_exact(channels);
         for ((sum, played), sample) in out.chunks_exact_mut(channels).zip(played).zip(from..) {
-            let level = gain * heard.fade(sample);
+            let level = gain * heard.fade_factor(sample);
             for (sum, played) in sum.iter_mut().zip(played) {
                 *sum += played * level;
             }
@@ -208,15 +201,16 @@ impl Mixer {
     }
 }
 
-/// Which sample of its media `clip` plays at the `sample`th of all. The two
-/// are the same way apart throughout, so none is played twice or left out. A
-/// Clip that starts between two samples is heard from the next one on, so
-/// that one plays its first.
-fn media_sample(clip: &PlaybackClip, sample: u64) -> Option<u64> {
-    let ahead = clip.in_point.checked_sub(clip.start)?;
-    let (num, den) = (i128::from(ahead.num()), i128::from(ahead.den()));
-    let ahead = (num * i128::from(RATE)).div_euclid(den);
-    u64::try_from(i128::from(sample) + ahead).ok()
+/// How many samples further `clip` is in its media than in all. That is the same
+/// throughout, so no sample is played twice or left out. A Clip that starts
+/// between two samples is heard from the next one on, so that one plays its
+/// first.
+fn samples_ahead(clip: &PlaybackClip) -> i128 {
+    // Not as a time, which may be too fine to be held.
+    let [(a, b), (c, d)] =
+        [clip.in_point, clip.start].map(|time| (i128::from(time.num()), i128::from(time.den())));
+    let (num, den) = (a * d - c * b, b * d);
+    (num * i128::from(RATE)).div_euclid(den)
 }
 
 #[cfg(test)]

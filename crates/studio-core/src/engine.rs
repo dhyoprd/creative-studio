@@ -564,21 +564,8 @@ impl Engine {
             Command::SetClipSound {
                 project,
                 clip,
-                gain,
-                fade_in,
-                fade_out,
-                crossfade,
-            } => self.change(
-                project,
-                expect,
-                Change::SetClipSound {
-                    clip,
-                    gain,
-                    fade_in,
-                    fade_out,
-                    crossfade,
-                },
-            ),
+                change,
+            } => self.change(project, expect, Change::SetClipSound { clip, change }),
             Command::SetTrackSound {
                 project,
                 track,

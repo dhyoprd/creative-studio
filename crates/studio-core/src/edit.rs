@@ -12,7 +12,7 @@ use crate::character::{self, Character, CharacterId, CharacterReference};
 use crate::error::Error;
 use crate::fades;
 use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
-use crate::mixing::{ClipSound, Gain, Pan, TrackSound};
+use crate::mixing::{ClipSound, ClipSoundChange, Gain, Pan, TrackSound};
 use crate::model::{Project, State};
 use crate::node_types::NodeTypeId;
 use crate::owner::{Owner, find_take};
@@ -168,10 +168,7 @@ pub(crate) enum Change {
     /// Sets of how a Clip sounds what is given.
     SetClipSound {
         clip: ClipId,
-        gain: Option<Gain>,
-        fade_in: Option<Rational>,
-        fade_out: Option<Rational>,
-        crossfade: Option<Rational>,
+        change: ClipSoundChange,
     },
     /// Sets of how a Track sounds what is given.
     SetTrackSound {
@@ -528,33 +525,18 @@ impl Change {
                 }
                 (Edit::ReplaceClip { track, clip }, None)
             }
-            Change::SetClipSound {
-                clip,
-                gain,
-                fade_in,
-                fade_out,
-                crossfade,
-            } => {
+            Change::SetClipSound { clip, change } => {
                 let (track, mut clip) = placed_on_audio(state, clip)?;
-                let lengths = [fade_in, fade_out, crossfade];
-                if gain.is_none() && lengths == [None; 3] {
+                if change.is_empty() {
                     return Err(names_nothing("set_clip_sound"));
                 }
-                let sound = &mut clip.sound;
-                sound.gain = gain.unwrap_or(sound.gain);
-                sound.fade_in = fade_in.unwrap_or(sound.fade_in);
-                sound.fade_out = fade_out.unwrap_or(sound.fade_out);
-                sound.crossfade = crossfade.unwrap_or(sound.crossfade);
-                sound.check()?;
+                clip.sound = change.of(clip.sound);
+                clip.sound.check()?;
                 // Those that a trim left no room for don't stand in the way of
                 // the gain, or of taking one away.
-                let is_some = |length: Option<Rational>| length.is_some_and(|l| l > Rational::ZERO);
-                if lengths.into_iter().any(is_some) {
-                    let mut clips = state.project.timeline.track(track)?.clips.clone();
-                    let index = clips.iter().position(|placed| placed.id == clip.id);
-                    let index = index.ok_or(Error::ClipNotFound { clip: clip.id })?;
-                    clips[index] = clip.clone();
-                    fades::ensure_fit(&clips, index, is_some(crossfade))?;
+                if change.fades() {
+                    let placed = &state.project.timeline.track(track)?.clips;
+                    fades::ensure_fit(placed, &clip, change.crossfades())?;
                 }
                 (Edit::ReplaceClip { track, clip }, None)
             }

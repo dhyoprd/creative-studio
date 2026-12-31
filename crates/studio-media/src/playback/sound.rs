@@ -4,14 +4,16 @@
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use studio_core::{MediaError, MediaReader, PlaybackPlan, PlaybackTrack, Rational, TimeRange};
+use studio_core::{
+    MediaError, MediaReader, PlaybackPlan, PlaybackTrack, Rational, SoundFormat, TimeRange,
+};
 
 use super::line::{Line, Loudness};
 use super::near_add;
 use crate::device::{DeviceError, SoundDevice, SoundOutput};
 use crate::libav::Resampler;
 use crate::lock;
-use crate::mixer::{CHANNELS, Mixer, RATE, first_sample, first_sample_of};
+use crate::mixer::{CHANNELS, Mixer, RATE, first_sample};
 
 /// The samples of each channel that are mixed at a time. That is also how long
 /// one plan fades into another, some 20 ms: short enough to follow at once, and
@@ -226,7 +228,9 @@ impl Passage {
     /// don't drift apart.
     fn start_of(&self, pass: u64) -> u64 {
         let length = self.window.end.checked_sub(self.window.start);
-        length.map_or(u64::MAX, |length| first_sample_of(length, pass))
+        length.map_or(u64::MAX, |length| {
+            SoundFormat::PROJECT.first_sample_of(length, pass)
+        })
     }
 
     /// Plays `plan` from the next sample on.

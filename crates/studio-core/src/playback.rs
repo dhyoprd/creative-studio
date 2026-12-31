@@ -12,7 +12,7 @@ use crate::blobs::{BlobHash, BlobStore};
 use crate::cue::CueId;
 use crate::error::Error;
 use crate::fades::{Fade, FadeShape, FadesInEffect};
-use crate::media::{Frame, MediaKind};
+use crate::media::{Frame, MediaKind, SoundFormat};
 use crate::mixing::{Gain, TrackSound};
 use crate::model::{Format, Project};
 use crate::owner::Owner;
@@ -20,7 +20,7 @@ use crate::preview::FrameStreamId;
 use crate::storyboard::ShotId;
 use crate::take::TakeId;
 use crate::time::{Rational, TimeRange};
-use crate::timeline::{Clip, Track, TrackKind};
+use crate::timeline::{Track, TrackKind};
 
 /// What a client asked to play: a Shot's or a Cue's Take, an imported Asset
 /// or the Timeline.
@@ -139,9 +139,12 @@ pub struct PlaybackClip {
 /// One planned stretch of a source's sound.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeardClip {
-    /// It is heard for as long as it lasts, or until its media runs out. Where it
-    /// is crossfaded it goes on beyond the cut.
+    /// It is heard for as long as it lasts, or until its media runs out.
     pub clip: PlaybackClip,
+    /// How many of the project's samples it is heard before it starts, and after
+    /// it stops, where it is crossfaded: as far as its media goes.
+    pub lead: u64,
+    pub tail: u64,
     pub gain: Gain,
     /// How it starts, if it is faded in.
     pub rises: Option<Fade>,
@@ -154,6 +157,8 @@ impl HeardClip {
     pub fn plain(clip: PlaybackClip) -> HeardClip {
         HeardClip {
             clip,
+            lead: 0,
+            tail: 0,
             gain: Gain::NONE,
             rises: None,
             falls: None,
@@ -332,25 +337,30 @@ fn planned_clips(
         let inexact = || Error::InvalidArgument {
             reason: format!("Clip {} end doesn't fit in exact time", clip.id),
         };
-        track_end = track_end.max(clip.end().ok_or_else(inexact)?);
+        let clip_end = clip.end().ok_or_else(inexact)?;
+        track_end = track_end.max(clip_end);
         let Some(asset) = project.source_media(track.kind, &clip.source) else {
             continue;
         };
         let end = project.media_end(track.kind, clip).ok_or_else(inexact)?;
-        if end <= clip.start {
+        let fades = FadesInEffect::of(&track.clips, index, end);
+        // One that starts where its media is over may still be heard before.
+        if end <= clip.start && fades.reach_before == 0 {
             continue;
         }
-        let fades = FadesInEffect::of(&track.clips, index, end);
-        let faded = crossed(clip, &fades).zip(rise_and_fall(clip, &fades, end));
-        let (crossed, (rises, falls)) = faded.ok_or_else(inexact)?;
-        let end = project.media_end(track.kind, &crossed);
+        let (rises, falls) = rise_and_fall(clip.start, clip_end, end, &fades);
         planned.push(HeardClip {
             clip: PlaybackClip {
                 blob: asset.blob,
                 file: blobs.path(&asset.blob),
-                start: crossed.start,
-                end: end.ok_or_else(inexact)?,
-                in_point: crossed.in_point,
+                start: clip.start,
+                end,
+                in_point: clip.in_point,
+            },
+            lead: fades.reach_before,
+            tail: match end == clip_end {
+                true => fades.reach_after,
+                false => 0,
             },
             gain: clip.sound.gain,
             rises,
@@ -360,42 +370,25 @@ fn planned_clips(
     Ok((planned, track_end))
 }
 
-/// `clip` with what it plays beyond its cuts, as far as its source goes back.
-/// `None` if the times can't be held exactly.
-fn crossed(clip: &Clip, fades: &FadesInEffect) -> Option<Clip> {
-    let sooner = fades.crossfade_before.min(clip.in_point);
-    Some(Clip {
-        start: clip.start.checked_sub(sooner)?,
-        in_point: clip.in_point.checked_sub(sooner)?,
-        out_point: clip.out_point.checked_add(fades.crossfade_after)?,
-        ..clip.clone()
-    })
-}
-
-/// How `clip`, which is heard until `end`, starts and how it ends. `None` if the
-/// times can't be held exactly.
+/// How a Clip that is placed from `start` to `stop`, and whose media is over at
+/// `end` if that is sooner, starts and how it ends.
 fn rise_and_fall(
-    clip: &Clip,
-    fades: &FadesInEffect,
+    start: Rational,
+    stop: Rational,
     end: Rational,
-) -> Option<(Option<Fade>, Option<Fade>)> {
-    let fade = |start, end, shape| (start < end).then_some(Fade { start, end, shape });
-    let across = |cut: Rational, half| {
-        let (start, end) = (cut.checked_sub(half)?, cut.checked_add(half)?);
-        Some(fade(start, end, FadeShape::EvenPower))
+    fades: &FadesInEffect,
+) -> (Option<Fade>, Option<Fade>) {
+    let [start, stop, end] = [start, stop, end].map(|at| SoundFormat::PROJECT.first_sample(at));
+    let across = |cut: u64, reach| Fade::new(cut - reach, 2 * reach, FadeShape::EvenPower);
+    let rises = match fades.reach_before {
+        0 => Fade::new(start, fades.fade_in, FadeShape::Even),
+        reach => across(start, reach),
     };
-    let rises = match fades.crossfade_before {
-        Rational::ZERO => {
-            let full = clip.start.checked_add(fades.fade_in)?;
-            fade(clip.start, full, FadeShape::Even)
-        }
-        half => across(clip.start, half)?,
+    let falls = match fades.reach_after {
+        0 => Fade::new(end - fades.fade_out, fades.fade_out, FadeShape::Even),
+        reach => across(stop, reach),
     };
-    let falls = match fades.crossfade_after {
-        Rational::ZERO => fade(end.checked_sub(fades.fade_out)?, end, FadeShape::Even),
-        half => across(clip.end()?, half)?,
-    };
-    Some((rises, falls))
+    (rises, falls)
 }
 
 /// A Track of `clips`, unless there are none.

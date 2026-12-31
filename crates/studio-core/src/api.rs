@@ -24,7 +24,7 @@ use crate::frames::DEFAULT_JPEG_QUALITY;
 use crate::graph::{NodeEditor, NodeId, ParamValue, PortRef};
 use crate::jobs::{FailureKind, JobId, JobPhase};
 use crate::ledger::{JobRecord, JobRecordId, Spend};
-use crate::mixing::{Gain, Pan};
+use crate::mixing::{ClipSoundChange, Gain, Pan};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::money::Usd;
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
@@ -402,14 +402,8 @@ pub enum Command {
     SetClipSound {
         project: ProjectId,
         clip: ClipId,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        gain: Option<Gain>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        fade_in: Option<Rational>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        fade_out: Option<Rational>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        crossfade: Option<Rational>,
+        #[serde(flatten)]
+        change: ClipSoundChange,
     },
     /// Changes how an audio Track sounds, in what is given, which is at least
     /// one value.

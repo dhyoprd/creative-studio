@@ -14,9 +14,9 @@ use common::shot::{until_finished, yielded};
 use common::sounds::{RATE, fixture, read, write};
 use studio_core::api::{Command, Event, Reply, Request};
 use studio_core::{
-    AssetId, Clip, ClipId, ClipSound, ClipSource, Error, FrameStreamId, Gain, NodeId, Pan,
-    ParamValue, PlaybackSource, PlaybackStopReason, ProjectId, Rational, ShotId, SoundLayout,
-    TakeId, Timeline, Track, TrackId, TrackKind, TrackSound,
+    AssetId, Clip, ClipId, ClipSound, ClipSoundChange, ClipSource, Error, FrameStreamId, Gain,
+    NodeId, Pan, ParamValue, PlaybackSource, PlaybackStopReason, ProjectId, Rational, ShotId,
+    SoundLayout, TakeId, Timeline, Track, TrackId, TrackKind, TrackSound,
 };
 use studio_media::ManualDevice;
 
@@ -523,10 +523,10 @@ fn a_creator_sets_how_loud_a_clip_and_a_track_are_and_undoes_it() {
             Command::SetClipSound {
                 project,
                 clip,
-                gain: gain(2000),
-                fade_in: None,
-                fade_out: None,
-                crossfade: None,
+                change: ClipSoundChange {
+                    gain: gain(2000),
+                    ..ClipSoundChange::default()
+                },
             },
             [0.5625; 2],
         ),
@@ -593,10 +593,10 @@ fn only_what_is_on_an_audio_track_has_a_sound_to_set() {
     let clip = |clip, gain| Command::SetClipSound {
         project,
         clip,
-        gain,
-        fade_in: None,
-        fade_out: None,
-        crossfade: None,
+        change: ClipSoundChange {
+            gain,
+            ..ClipSoundChange::default()
+        },
     };
     let track = |track, muted| Command::SetTrackSound {
         project,
@@ -731,10 +731,12 @@ impl Bench {
         self.root.apply(Command::SetClipSound {
             project: self.project,
             clip,
-            gain: None,
-            fade_in,
-            fade_out,
-            crossfade,
+            change: ClipSoundChange {
+                gain: None,
+                fade_in,
+                fade_out,
+                crossfade,
+            },
         })?;
         Ok(())
     }
@@ -753,6 +755,20 @@ impl Bench {
     fn hear_all(&self, count: usize) -> Vec<f32> {
         let (_, events) = self.play();
         let heard = self.hear(count);
+        ended(&events);
+        heard
+    }
+
+    /// The samples of the Timeline from the `from`th on, up to `count`.
+    fn hear_from(&self, from: usize, count: usize) -> Vec<f32> {
+        let (stream, events) = self.play();
+        let seek = Command::SeekPlayback {
+            project: self.project,
+            stream,
+            time: at(from as i64),
+        };
+        self.root.send(seek).unwrap();
+        let heard = self.hear(count - from);
         ended(&events);
         heard
     }
@@ -781,6 +797,9 @@ fn a_clip_fades_in_and_out_and_a_trim_shortens_what_no_longer_fits() {
     assert_eq!(&heard[..101], [0.0; 101]);
     assert_eq!((heard[300], heard[1700]), (0.25, 0.25));
     assert_levels(&heard, both);
+    for from in [101, 333, 1999] {
+        assert_eq!(bench.hear_from(from, 2100), heard[from..], "from {from}");
+    }
     let set = bench.sound_of(clip);
     assert_eq!((set.fade_in, set.fade_out), (at(400), at(800)));
 
@@ -807,10 +826,10 @@ fn a_clip_fades_in_and_out_and_a_trim_shortens_what_no_longer_fits() {
     root.apply(Command::SetClipSound {
         project,
         clip,
-        gain: Some(Gain::NONE),
-        fade_in: None,
-        fade_out: None,
-        crossfade: None,
+        change: ClipSoundChange {
+            gain: Some(Gain::NONE),
+            ..ClipSoundChange::default()
+        },
     })
     .unwrap();
     let too_long = Err(Error::FadesTooLong { clip });
@@ -879,15 +898,7 @@ fn a_crossfade_plays_what_both_hold_beyond_the_cut_while_they_touch() {
 
     // It is the same wherever playback starts.
     for from in [701, 950, 1000, 1250] {
-        let (stream, events) = bench.play();
-        root.send(Command::SeekPlayback {
-            project,
-            stream,
-            time: at(from as i64),
-        })
-        .unwrap();
-        assert_eq!(bench.hear(2000 - from), heard[from..], "from {from}");
-        ended(&events);
+        assert_eq!(bench.hear_from(from, 2000), heard[from..], "from {from}");
     }
 
     // Apart it counts for nothing, and is there again when they touch.
@@ -915,6 +926,33 @@ fn a_crossfade_plays_what_both_hold_beyond_the_cut_while_they_touch() {
     assert_levels(&bench.hear_all(2000), cut);
     root.undo(project).unwrap();
     assert_eq!(bench.hear_all(2000), heard);
+}
+
+/// Its Take holds nothing from its in point on any more, but does before that.
+#[test]
+fn a_clip_whose_take_is_over_is_still_heard_before_the_cut() {
+    let bench = Bench::new();
+    let one = bench.steady("one.wav", 0.25, 2000);
+    let two = bench.steady("two.wav", 0.5, 900);
+    let (shot, ..) = bench.take_of(&[two]);
+    let track = bench.add_track(STEREO);
+    bench
+        .place(track, asset(one), at(0), (at(0), at(1000)))
+        .unwrap();
+    let over = (at(1000), at(2000));
+    let clip = bench.place(track, ClipSource::following(shot), at(1000), over);
+    bench.fade(clip.unwrap(), [None, None, Some(600)]).unwrap();
+
+    assert_levels(&bench.hear_all(2000), |index| {
+        let part = part(index, 700, 1300);
+        let one = if index < 1300 { 0.25 } else { 0.0 };
+        // Its last 100 samples before the in point are missing.
+        let two = if index < 900 { 0.5 } else { 0.0 };
+        match index {
+            0..700 => 0.25,
+            _ => one * risen(1.0 - part) + two * risen(part),
+        }
+    });
 }
 
 /// The Shot's selected Take is shorter than the Clip that follows it.

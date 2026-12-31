@@ -144,6 +144,48 @@ impl ClipSound {
     }
 }
 
+/// What to change of how a Clip sounds. What isn't given stays.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClipSoundChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<Gain>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_in: Option<Rational>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_out: Option<Rational>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade: Option<Rational>,
+}
+
+impl ClipSoundChange {
+    pub(crate) fn is_empty(&self) -> bool {
+        *self == ClipSoundChange::default()
+    }
+
+    /// `sound` with what is given.
+    pub(crate) fn of(&self, sound: ClipSound) -> ClipSound {
+        ClipSound {
+            gain: self.gain.unwrap_or(sound.gain),
+            fade_in: self.fade_in.unwrap_or(sound.fade_in),
+            fade_out: self.fade_out.unwrap_or(sound.fade_out),
+            crossfade: self.crossfade.unwrap_or(sound.crossfade),
+        }
+    }
+
+    /// Whether it makes a fade or a crossfade, rather than taking one away.
+    pub(crate) fn fades(&self) -> bool {
+        is_long(self.fade_in) || is_long(self.fade_out) || self.crossfades()
+    }
+
+    pub(crate) fn crossfades(&self) -> bool {
+        is_long(self.crossfade)
+    }
+}
+
+fn is_long(length: Option<Rational>) -> bool {
+    length.is_some_and(|length| length > Rational::ZERO)
+}
+
 /// How an audio Track sounds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TrackSound {
