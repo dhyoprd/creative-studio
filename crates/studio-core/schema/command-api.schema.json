@@ -5870,7 +5870,7 @@
             },
             "late_by": {
               "$ref": "#/$defs/Rational",
-              "description": "How much later the Cue ends than that Shot, in seconds: negative if\nit ends sooner."
+              "description": "How much later the Cue's Clip ends than the Shot's, in seconds:\nnegative if it ends sooner."
             },
             "shot_clip": {
               "$ref": "#/$defs/ClipId",
@@ -5878,7 +5878,7 @@
             },
             "unheard": {
               "$ref": "#/$defs/Rational",
-              "description": "How much of the end of its Take, in seconds, isn't heard as the Clip\nstops before it: so after a longer Take was selected."
+              "description": "How much of the end of its Take, in seconds, isn't heard, as the\nClip stops before it: the Clip was trimmed, or a longer Take was\nselected since. Played out, the Cue would end that much later."
             }
           },
           "required": [
@@ -5891,61 +5891,87 @@
           "type": "object"
         },
         {
-          "description": "It takes more on the Timeline to say.",
+          "description": "It takes something more to say.",
           "oneOf": [
             {
-              "description": "No Clip places the Cue.",
+              "description": "No Clip places the Cue. Seeding would add one.",
               "properties": {
-                "why": {
-                  "const": "cue_not_placed",
+                "lacks": {
+                  "const": "clip",
                   "type": "string"
                 }
               },
               "required": [
-                "why"
+                "lacks"
               ],
               "type": "object"
             },
             {
               "description": "The Cue has no Take.",
               "properties": {
-                "why": {
-                  "const": "no_take",
+                "lacks": {
+                  "const": "take",
                   "type": "string"
                 }
               },
               "required": [
-                "why"
+                "lacks"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Nothing is heard of the Cue's Clip: its Take has nothing of the Output\nNode that the Clip names.",
+              "properties": {
+                "lacks": {
+                  "const": "sound",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "lacks"
               ],
               "type": "object"
             },
             {
               "description": "The Cue is anchored to no Shot.",
               "properties": {
-                "why": {
-                  "const": "no_anchored_shots",
+                "lacks": {
+                  "const": "anchored_shots",
                   "type": "string"
                 }
               },
               "required": [
-                "why"
+                "lacks"
               ],
               "type": "object"
             },
             {
               "description": "No Clip places `shot`, the first of the Cue's Shots where it is to\nstart, or the last where it is to end.",
               "properties": {
+                "lacks": {
+                  "const": "shot_clip",
+                  "type": "string"
+                },
                 "shot": {
                   "$ref": "#/$defs/ShotId"
-                },
-                "why": {
-                  "const": "shot_not_placed",
+                }
+              },
+              "required": [
+                "lacks",
+                "shot"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The times are too fine to be held exactly.",
+              "properties": {
+                "lacks": {
+                  "const": "exact_time",
                   "type": "string"
                 }
               },
               "required": [
-                "why",
-                "shot"
+                "lacks"
               ],
               "type": "object"
             }
@@ -9693,7 +9719,7 @@
                 },
                 "late_by": {
                   "$ref": "#/$defs/Rational",
-                  "description": "How much later the Cue ends than that Shot, in seconds: negative if\nit ends sooner."
+                  "description": "How much later the Cue's Clip ends than the Shot's, in seconds:\nnegative if it ends sooner."
                 },
                 "shot_clip": {
                   "$ref": "#/$defs/ClipId",
@@ -9701,7 +9727,7 @@
                 },
                 "unheard": {
                   "$ref": "#/$defs/Rational",
-                  "description": "How much of the end of its Take, in seconds, isn't heard as the Clip\nstops before it: so after a longer Take was selected."
+                  "description": "How much of the end of its Take, in seconds, isn't heard, as the\nClip stops before it: the Clip was trimmed, or a longer Take was\nselected since. Played out, the Cue would end that much later."
                 }
               },
               "required": [
@@ -9714,61 +9740,87 @@
               "type": "object"
             },
             {
-              "description": "It takes more on the Timeline to say.",
+              "description": "It takes something more to say.",
               "oneOf": [
                 {
-                  "description": "No Clip places the Cue.",
+                  "description": "No Clip places the Cue. Seeding would add one.",
                   "properties": {
-                    "why": {
-                      "const": "cue_not_placed",
+                    "lacks": {
+                      "const": "clip",
                       "type": "string"
                     }
                   },
                   "required": [
-                    "why"
+                    "lacks"
                   ],
                   "type": "object"
                 },
                 {
                   "description": "The Cue has no Take.",
                   "properties": {
-                    "why": {
-                      "const": "no_take",
+                    "lacks": {
+                      "const": "take",
                       "type": "string"
                     }
                   },
                   "required": [
-                    "why"
+                    "lacks"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "Nothing is heard of the Cue's Clip: its Take has nothing of the Output\nNode that the Clip names.",
+                  "properties": {
+                    "lacks": {
+                      "const": "sound",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "lacks"
                   ],
                   "type": "object"
                 },
                 {
                   "description": "The Cue is anchored to no Shot.",
                   "properties": {
-                    "why": {
-                      "const": "no_anchored_shots",
+                    "lacks": {
+                      "const": "anchored_shots",
                       "type": "string"
                     }
                   },
                   "required": [
-                    "why"
+                    "lacks"
                   ],
                   "type": "object"
                 },
                 {
                   "description": "No Clip places `shot`, the first of the Cue's Shots where it is to\nstart, or the last where it is to end.",
                   "properties": {
+                    "lacks": {
+                      "const": "shot_clip",
+                      "type": "string"
+                    },
                     "shot": {
                       "$ref": "#/$defs/ShotId"
-                    },
-                    "why": {
-                      "const": "shot_not_placed",
+                    }
+                  },
+                  "required": [
+                    "lacks",
+                    "shot"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "The times are too fine to be held exactly.",
+                  "properties": {
+                    "lacks": {
+                      "const": "exact_time",
                       "type": "string"
                     }
                   },
                   "required": [
-                    "why",
-                    "shot"
+                    "lacks"
                   ],
                   "type": "object"
                 }
@@ -12323,7 +12375,7 @@
           "type": "object"
         },
         {
-          "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on a video Track, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds, and one that holds only\naudio is skipped for now. The sound of each Clip placed goes along,\nlinked, as with `place_clip`, unless a Clip places the sound of its Shot\nalready. `track` can't be an audio Track.\n\nThen it places each Cue that has a Take, anchored Shots and no Clip:\nall of its selected Take, from the start of its first anchored Shot's\nClip, on the first audio Track with room, or on a new one. It is one mutation\nand one undo step; with nothing to place it changes nothing, and the\nrevision stays.",
+          "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on a video Track, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds, and one that holds only\naudio is skipped for now. The sound of each Clip placed goes along,\nlinked, as with `place_clip`, unless a Clip places the sound of its Shot\nalready. `track` can't be an audio Track.\n\nThen it places each Cue that has a Take, anchored Shots and no Clip:\nall of its selected Take, from the start of its first anchored Shot's\nClip, on the first audio Track with room, or on a new one.\n\nAll of it is one mutation and one undo step; with nothing to place it\nchanges nothing, and the revision stays.",
           "properties": {
             "method": {
               "const": "seed_timeline",
@@ -14848,58 +14900,84 @@
       "description": "A Cue that seeding didn't place.",
       "oneOf": [
         {
-          "description": "No Clip places the Cue.",
+          "description": "No Clip places the Cue. Seeding would add one.",
           "properties": {
-            "why": {
-              "const": "cue_not_placed",
+            "lacks": {
+              "const": "clip",
               "type": "string"
             }
           },
           "required": [
-            "why"
+            "lacks"
           ],
           "type": "object"
         },
         {
           "description": "The Cue has no Take.",
           "properties": {
-            "why": {
-              "const": "no_take",
+            "lacks": {
+              "const": "take",
               "type": "string"
             }
           },
           "required": [
-            "why"
+            "lacks"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Nothing is heard of the Cue's Clip: its Take has nothing of the Output\nNode that the Clip names.",
+          "properties": {
+            "lacks": {
+              "const": "sound",
+              "type": "string"
+            }
+          },
+          "required": [
+            "lacks"
           ],
           "type": "object"
         },
         {
           "description": "The Cue is anchored to no Shot.",
           "properties": {
-            "why": {
-              "const": "no_anchored_shots",
+            "lacks": {
+              "const": "anchored_shots",
               "type": "string"
             }
           },
           "required": [
-            "why"
+            "lacks"
           ],
           "type": "object"
         },
         {
           "description": "No Clip places `shot`, the first of the Cue's Shots where it is to\nstart, or the last where it is to end.",
           "properties": {
+            "lacks": {
+              "const": "shot_clip",
+              "type": "string"
+            },
             "shot": {
               "$ref": "#/$defs/ShotId"
-            },
-            "why": {
-              "const": "shot_not_placed",
+            }
+          },
+          "required": [
+            "lacks",
+            "shot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The times are too fine to be held exactly.",
+          "properties": {
+            "lacks": {
+              "const": "exact_time",
               "type": "string"
             }
           },
           "required": [
-            "why",
-            "shot"
+            "lacks"
           ],
           "type": "object"
         }

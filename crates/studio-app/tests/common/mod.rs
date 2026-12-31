@@ -30,8 +30,8 @@ use std::sync::Arc;
 use studio_app::AppConfig;
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
-    AssetId, EditRate, Engine, Error, Format, NodeId, NodeTypeId, Owner, ParamValue, PortRef,
-    ProjectId, Revision, RunId, SceneId, Services, ShotId, Storyboard,
+    AssetId, CueId, EditRate, Engine, Error, Format, NodeId, NodeTypeId, Owner, ParamValue,
+    PortRef, ProjectId, Revision, RunId, SceneId, Services, ShotId, Storyboard,
 };
 use studio_media::{ManualDevice, SoundDevice};
 use studio_render::TextureRegistry;
@@ -274,6 +274,18 @@ impl TestRoot {
         })? {
             Reply::SceneCreated { scene, .. } => Ok(scene),
             other => panic!("expected SceneCreated, got {other:?}"),
+        }
+    }
+
+    pub fn create_cue(&self, project: ProjectId, name: &str) -> CueId {
+        let created = self.send(Command::CreateCue {
+            project,
+            name: name.to_owned(),
+            index: None,
+        });
+        match created {
+            Ok(Reply::CueCreated { cue, .. }) => cue,
+            other => panic!("expected CueCreated, got {other:?}"),
         }
     }
 

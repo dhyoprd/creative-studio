@@ -160,7 +160,7 @@ impl InspectorPanel {
     }
 }
 
-/// The menu that pins a Clip to one of its Shot's Takes, or lets it follow
+/// The menu that pins a Clip to one of its Shot's or Cue's Takes, or lets it follow
 /// the selected one.
 fn take_menu(ui: &mut Ui, takes: &[Take], clip: ClipId, pinned: Option<TakeId>, out: &mut Outcome) {
     const FOLLOWS: &str = "Follows the selected Take";

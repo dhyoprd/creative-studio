@@ -228,6 +228,25 @@ impl Clip {
         self.start.checked_add(duration)
     }
 
+    /// A new Clip of `owner`, which follows its selected Take from the start of
+    /// that to `out_point`.
+    pub(crate) fn following(
+        id: ClipId,
+        owner: impl Into<Owner>,
+        start: Rational,
+        out_point: Rational,
+    ) -> Clip {
+        Clip {
+            id,
+            source: ClipSource::following(owner),
+            start,
+            in_point: Rational::ZERO,
+            out_point,
+            linked: None,
+            sound: ClipSound::default(),
+        }
+    }
+
     /// Whether it places a Take of `owner`.
     pub fn is_of(&self, owner: Owner) -> bool {
         self.source.take().is_some_and(|take| take.owner == owner)
@@ -409,28 +428,13 @@ impl Timeline {
         Ok(previous)
     }
 
-    /// Where `track` is, if `clip`'s times are sound, it is on a Track that
-    /// holds what it places, names an Output Node only for its sound, and no other Clip on the Track plays during
-    /// them. Clips that only touch don't overlap.
+    /// Where `track` is, if `clip`'s times are sound, the Track is of the kind
+    /// for what it places, and no other Clip there plays during them. Clips that
+    /// only touch don't overlap.
     pub(crate) fn room_for(&self, track: TrackId, clip: &Clip) -> Result<usize, Error> {
         let end = clip.check_times()?;
         let index = self.track_index(track)?;
-        if let Some(PlacedTake { owner, output, .. }) = clip.source.take()
-            && !self.tracks[index].kind.is_audio()
-        {
-            let reason = match (owner, output) {
-                (Owner::Cue(_), _) => {
-                    Some(format!("{owner} has no picture, for a Track of pictures"))
-                }
-                (_, Some(node)) => Some(format!(
-                    "Node {node} is named for its sound, on a Track of pictures"
-                )),
-                (_, None) => None,
-            };
-            if let Some(reason) = reason {
-                return Err(Error::InvalidArgument { reason });
-            }
-        }
+        check_kind(self.tracks[index].kind, &clip.source)?;
         let taken = self.tracks[index].clips.iter().find(|other| {
             other.id != clip.id
                 && other.start < end
@@ -638,6 +642,24 @@ impl Project {
     }
 }
 
+/// Refuses on a Track of pictures what is only ever heard: a Cue, and an Output
+/// Node that is named for its sound.
+fn check_kind(kind: TrackKind, source: &ClipSource) -> Result<(), Error> {
+    let refuse = |reason: String| Err(Error::InvalidArgument { reason });
+    match source.take() {
+        Some(PlacedTake { owner, output, .. }) if !kind.is_audio() => match (owner, output) {
+            (Owner::Cue(_), _) => refuse(format!(
+                "{owner} has only sound, and this is a Track of pictures"
+            )),
+            (Owner::Shot(_), Some(node)) => refuse(format!(
+                "Node {node} is named for its sound, on a Track of pictures"
+            )),
+            (Owner::Shot(_), None) => Ok(()),
+        },
+        _ => Ok(()),
+    }
+}
+
 /// `asset`, if it has sound that can be read. `None` if nobody has looked yet.
 fn own_sound(asset: &Asset) -> Result<Option<&Asset>, Error> {
     let id = asset.id;
@@ -696,6 +718,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::blobs::BlobHash;
     use crate::compile::CacheKey;
+    use crate::cue::Cue;
     use crate::graph::NodeId;
     use crate::media::{AudioSpec, ImageSpec, SoundLayout, VideoSound, VideoSpec};
     use crate::model::{Format, Revision};
@@ -791,6 +814,21 @@ pub(crate) mod tests {
         });
         shot.selected_take = Some(id);
         id
+    }
+
+    /// A Cue anchored to `shots`, with a Take of `spec` that is selected.
+    pub(crate) fn cue_with(
+        project: &mut Project,
+        id: CueId,
+        shots: &[ShotId],
+        spec: MediaSpec,
+    ) -> Cue {
+        let mut maker = Shot::new(ShotId(u64::MAX), "maker".into());
+        take(project, &mut maker, spec);
+        let mut cue = Cue::new(id, format!("Cue {id}"));
+        cue.anchored_shots = shots.to_vec();
+        (cue.takes, cue.selected_take) = (maker.takes, maker.selected_take);
+        cue
     }
 
     fn clip_of(source: ClipSource, start: Rational, in_point: Rational, out: Rational) -> Clip {

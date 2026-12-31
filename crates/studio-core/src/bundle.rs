@@ -334,6 +334,25 @@ fn stored_owner(shot: Option<u64>, cue: Option<u64>) -> Result<Option<Owner>, &'
     }
 }
 
+/// What a Clip places by its columns, or what is wrong with them.
+fn stored_source(
+    [shot, cue]: [Option<u64>; 2],
+    pinned_take: Option<TakeId>,
+    output: Option<NodeId>,
+    asset: Option<AssetId>,
+) -> Result<ClipSource, &'static str> {
+    match (stored_owner(shot, cue)?, asset) {
+        (Some(owner), None) => Ok(ClipSource::from(PlacedTake {
+            owner,
+            pinned_take,
+            output,
+        })),
+        (None, Some(asset)) => Ok(ClipSource::Asset { asset }),
+        (Some(_), Some(_)) => Err("is of both a Take and an Asset"),
+        (None, None) => Err("places nothing"),
+    }
+}
+
 /// An open bundle. It holds SQLite's exclusive lock until dropped, so no
 /// other engine process can write the project meanwhile.
 pub(crate) struct Bundle {
@@ -867,7 +886,7 @@ impl Bundle {
                 let pinned_take = optional_unsigned(row, 3)?.map(TakeId);
                 let output = optional_unsigned(row, 11)?.map(NodeId);
                 let asset = optional_unsigned(row, 4)?.map(AssetId);
-                let source = (owner, pinned_take, output, asset);
+                let source = stored_source(owner, pinned_take, output, asset);
                 let time =
                     |column| Ok::<_, rusqlite::Error>((row.get(column)?, row.get(column + 1)?));
                 let times = [
@@ -886,18 +905,7 @@ impl Bundle {
             let (id, track, source, times, gain, linked) =
                 row.map_err(|error| self.reading("damaged Clip rows", error))?;
             let damaged = |error: Error| self.damaged(format!("Clip {id} is damaged: {error}"));
-            let ([shot, cue], pinned_take, output, asset) = source;
-            let owner =
-                stored_owner(shot, cue).map_err(|why| self.damaged(format!("Clip {id} {why}")))?;
-            let source = match (owner, asset) {
-                (Some(owner), None) => ClipSource::from(PlacedTake {
-                    owner,
-                    pinned_take,
-                    output,
-                }),
-                (None, Some(asset)) => ClipSource::Asset { asset },
-                _ => return Err(self.damaged(format!("Clip {id} doesn't place one thing"))),
-            };
+            let source = source.map_err(|why| self.damaged(format!("Clip {id} {why}")))?;
             let [start, in_point, out_point, fade_in, fade_out, crossfade] =
                 times.map(|(num, den): (i64, u32)| Rational::new(num, den));
             let clip = Clip {

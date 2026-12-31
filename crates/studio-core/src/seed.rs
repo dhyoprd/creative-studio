@@ -3,7 +3,7 @@
 //! it into one reversible edit.
 
 use crate::cue::{Cue, CueId};
-use crate::cue_fit::WhyUnplaced;
+use crate::cue_fit::CueLacks;
 use crate::error::Error;
 use crate::mixing::TrackSound;
 use crate::model::Project;
@@ -94,16 +94,18 @@ impl Project {
     /// The Cues that no Clip places, in their order, each with the Clip that
     /// seeding adds for it, once the Shots are placed: all of its selected Take,
     /// from where its first anchored Shot starts.
-    pub(crate) fn cues_to_seed(&self) -> Vec<(CueId, Result<SeededCue, WhyUnplaced>)> {
+    pub(crate) fn cues_to_seed(&self) -> Vec<(CueId, Result<SeededCue, CueLacks>)> {
         let is_placed = |cue: &&Cue| self.timeline.clips().any(|clip| clip.is_of(cue.id.into()));
         let cues = self.cues.iter().filter(|cue| !is_placed(cue));
+        let audio = TrackKind::Audio(TrackSound::default());
         let seeded = cues.map(|cue| {
-            let audio = TrackKind::Audio(TrackSound::default());
-            let start = self.start_beside_shots(cue).map(|start| SeededCue {
-                start,
-                out_point: self.whole_length(audio, &ClipSource::following(cue.id)),
+            let seeded = self.start_beside_shots(cue).and_then(|start| {
+                let out_point = self.whole_length(audio, &ClipSource::following(cue.id));
+                let end = start.checked_add(out_point);
+                end.ok_or(CueLacks::ExactTime)?;
+                Ok(SeededCue { start, out_point })
             });
-            (cue.id, start)
+            (cue.id, seeded)
         });
         seeded.collect()
     }
@@ -116,7 +118,7 @@ mod tests {
     use crate::mixing::ClipSound;
     use crate::model::State;
     use crate::storyboard::{Scene, SceneId, Shot};
-    use crate::timeline::tests::{asset, audio, project, r, still, take, take_of, video};
+    use crate::timeline::tests::{asset, audio, cue_with, project, r, still, take, take_of, video};
     use crate::timeline::{Clip, ClipId, Track};
 
     /// Adds a Scene of Shots, one for each entry of `takes`: with a selected
@@ -262,11 +264,7 @@ mod tests {
     fn a_cue_goes_on_the_first_audio_track_with_room() {
         let mut project = project();
         let shots = scene(&mut project, &[Some(r(2, 1))]);
-        let mut aside = Shot::new(ShotId(9), "aside".into());
-        take(&mut project, &mut aside, audio(r(1, 1)));
-        let mut cue = Cue::new(CueId(1), "Narration".into());
-        cue.anchored_shots = shots;
-        (cue.takes, cue.selected_take) = (aside.takes, aside.selected_take);
+        let cue = cue_with(&mut project, CueId(1), &shots, audio(r(1, 1)));
         project.cues.push(cue);
         let music = asset(&mut project, audio(r(9, 1)));
         let track = |id, clips| Track {

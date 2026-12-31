@@ -143,14 +143,7 @@ fn an_audio_clip_without_a_take_refuses_the_export_that_it_is_in() {
     let refused = Err(Error::ClipHasNoMedia { clip: unmade });
     assert_eq!(bench.export(None), refused);
     assert!(!bench.output().exists());
-    let cue = Command::CreateCue {
-        project: bench.project,
-        name: "Unmade".to_owned(),
-        index: None,
-    };
-    let Ok(Reply::CueCreated { cue, .. }) = bench.root.send(cue) else {
-        panic!("expected CueCreated");
-    };
+    let cue = bench.root.create_cue(bench.project, "Unmade");
     let after = bench.place(sounds, ClipSource::following(cue), at(2 * SECOND), whole);
     let refused = Err(Error::ClipHasNoMedia {
         clip: after.unwrap(),
@@ -182,16 +175,7 @@ fn a_clip_that_is_only_crossfaded_into_the_range_is_missed_too() {
 fn a_cue_is_heard_in_playback_and_in_an_export() {
     let bench = Bench::new();
     let (root, project) = (&bench.root, bench.project);
-    let name = "Narration".to_owned();
-    let index = None;
-    let cue = match root.send(Command::CreateCue {
-        project,
-        name,
-        index,
-    }) {
-        Ok(Reply::CueCreated { cue, .. }) => cue,
-        other => panic!("expected CueCreated, got {other:?}"),
-    };
+    let cue = root.create_cue(project, "Narration");
     let quarter = SECOND as usize / 4;
     let quiet = bench.steady("quiet.wav", 0.125, quarter);
     let loud = bench.steady("loud.wav", 0.5, quarter);

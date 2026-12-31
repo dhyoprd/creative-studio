@@ -25,33 +25,39 @@ pub enum CueFit {
         clip: ClipId,
         /// The Clip of its last anchored Shot.
         shot_clip: ClipId,
-        /// How much later the Cue ends than that Shot, in seconds: negative if
-        /// it ends sooner.
+        /// How much later the Cue's Clip ends than the Shot's, in seconds:
+        /// negative if it ends sooner.
         late_by: Rational,
-        /// How much of the end of its Take, in seconds, isn't heard as the Clip
-        /// stops before it: so after a longer Take was selected.
+        /// How much of the end of its Take, in seconds, isn't heard, as the
+        /// Clip stops before it: the Clip was trimmed, or a longer Take was
+        /// selected since. Played out, the Cue would end that much later.
         unheard: Rational,
     },
-    /// It takes more on the Timeline to say.
+    /// It takes something more to say.
     Unknown {
         #[serde(flatten)]
-        why: WhyUnplaced,
+        lacks: CueLacks,
     },
 }
 
-/// What a Cue needs, but lacks, to go beside its Shots.
+/// What is missing for a Cue to go beside its Shots, or to say how it fits them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "why", rename_all = "snake_case")]
-pub enum WhyUnplaced {
-    /// No Clip places the Cue.
-    CueNotPlaced,
+#[serde(tag = "lacks", rename_all = "snake_case")]
+pub enum CueLacks {
+    /// No Clip places the Cue. Seeding would add one.
+    Clip,
     /// The Cue has no Take.
-    NoTake,
+    Take,
+    /// Nothing is heard of the Cue's Clip: its Take has nothing of the Output
+    /// Node that the Clip names.
+    Sound,
     /// The Cue is anchored to no Shot.
-    NoAnchoredShots,
+    AnchoredShots,
     /// No Clip places `shot`, the first of the Cue's Shots where it is to
     /// start, or the last where it is to end.
-    ShotNotPlaced { shot: ShotId },
+    ShotClip { shot: ShotId },
+    /// The times are too fine to be held exactly.
+    ExactTime,
 }
 
 /// A Cue that seeding didn't place.
@@ -59,7 +65,7 @@ pub enum WhyUnplaced {
 pub struct UnplacedCue {
     pub cue: CueId,
     #[serde(flatten)]
-    pub why: WhyUnplaced,
+    pub lacks: CueLacks,
 }
 
 /// A Cue's fit, among those of the others.
@@ -74,61 +80,70 @@ impl Project {
     /// How the Cue `cue` ends beside its Shots.
     pub fn cue_fit(&self, cue: CueId) -> Result<CueFit, Error> {
         let cue = self.cue(cue).ok_or(Error::CueNotFound { cue })?;
-        match self.ends_of(cue) {
-            Err(why) => Ok(CueFit::Unknown { why }),
-            Ok([(clip, end), (shot_clip, shot_end)]) => {
-                let too_fine = || Error::InvalidArgument {
-                    reason: format!("the fit of Cue {} doesn't fit in exact time", cue.id),
-                };
-                let (track, placed) = (self.timeline.clip(clip)).ok_or_else(too_fine)?;
-                let track = self.timeline.track(track)?.kind;
-                let whole = self.whole_length(track, &placed.source);
-                let left = whole.checked_sub(placed.out_point).ok_or_else(too_fine)?;
-                Ok(CueFit::Known {
-                    clip,
-                    shot_clip,
-                    late_by: end.checked_sub(shot_end).ok_or_else(too_fine)?,
-                    unheard: left.max(Rational::ZERO),
-                })
-            }
-        }
+        Ok(self.fit_of(cue))
     }
 
     /// The fit of every Cue, in their order.
     pub(crate) fn cue_fits(&self) -> Vec<FitOfCue> {
-        let fits = self.cues.iter().filter_map(|cue| {
-            let fit = self.cue_fit(cue.id).ok()?;
-            Some(FitOfCue { cue: cue.id, fit })
+        let fits = self.cues.iter().map(|cue| FitOfCue {
+            cue: cue.id,
+            fit: self.fit_of(cue),
         });
         fits.collect()
     }
 
-    /// The Clips of `cue` and of its last Shot that end last, each with when.
-    fn ends_of(&self, cue: &Cue) -> Result<[(ClipId, Rational); 2], WhyUnplaced> {
-        let placed = self.last_end(cue.id.into());
-        let placed = placed.ok_or(WhyUnplaced::CueNotPlaced)?;
-        cue.selected_take.ok_or(WhyUnplaced::NoTake)?;
-        let last = cue.anchored_shots.last();
-        let &shot = last.ok_or(WhyUnplaced::NoAnchoredShots)?;
-        let beside = self.last_end(shot.into());
-        Ok([placed, beside.ok_or(WhyUnplaced::ShotNotPlaced { shot })?])
+    fn fit_of(&self, cue: &Cue) -> CueFit {
+        self.known_fit(cue)
+            .unwrap_or_else(|lacks| CueFit::Unknown { lacks })
     }
 
-    fn last_end(&self, owner: Owner) -> Option<(ClipId, Rational)> {
-        let clips = self.timeline.standing_for(owner).into_iter();
-        let ends = clips.filter_map(|(kind, clip)| Some((clip.id, self.media_end(kind, clip)?)));
-        ends.max_by_key(|&(_, end)| end)
+    fn known_fit(&self, cue: &Cue) -> Result<CueFit, CueLacks> {
+        let last = self.last_of(cue.id.into())?.ok_or(CueLacks::Clip)?;
+        cue.selected_take.ok_or(CueLacks::Take)?;
+        let heard = self.source_media(last.kind, &last.clip.source);
+        heard.ok_or(CueLacks::Sound)?;
+        let &shot = cue.anchored_shots.last().ok_or(CueLacks::AnchoredShots)?;
+        let beside = self.last_of(shot.into())?;
+        let beside = beside.ok_or(CueLacks::ShotClip { shot })?;
+        let whole = self.whole_length(last.kind, &last.clip.source);
+        let left = whole.checked_sub(last.clip.out_point);
+        let late_by = last.end.checked_sub(beside.end);
+        Ok(CueFit::Known {
+            clip: last.clip.id,
+            shot_clip: beside.clip.id,
+            late_by: late_by.ok_or(CueLacks::ExactTime)?,
+            unheard: left.ok_or(CueLacks::ExactTime)?.max(Rational::ZERO),
+        })
+    }
+
+    /// The Clip of `owner` that ends last, if any places it. One that nothing is
+    /// left of counts only if there is nothing left of the others either.
+    fn last_of(&self, owner: Owner) -> Result<Option<Ending<'_>>, CueLacks> {
+        let mut endings = Vec::new();
+        for (kind, clip) in self.timeline.standing_for(owner) {
+            let end = self.media_end(kind, clip).ok_or(CueLacks::ExactTime)?;
+            endings.push(Ending { kind, clip, end });
+        }
+        let last = |ending: &Ending<'_>| (ending.end > ending.clip.start, ending.end);
+        Ok(endings.into_iter().max_by_key(last))
     }
 
     /// When a Clip of `cue` starts if it starts with its first Shot.
-    pub(crate) fn start_beside_shots(&self, cue: &Cue) -> Result<Rational, WhyUnplaced> {
-        cue.selected_take.ok_or(WhyUnplaced::NoTake)?;
+    pub(crate) fn start_beside_shots(&self, cue: &Cue) -> Result<Rational, CueLacks> {
+        cue.selected_take.ok_or(CueLacks::Take)?;
         let first = cue.anchored_shots.first();
-        let &shot = first.ok_or(WhyUnplaced::NoAnchoredShots)?;
+        let &shot = first.ok_or(CueLacks::AnchoredShots)?;
         let clips = self.timeline.standing_for(shot.into()).into_iter();
         let start = clips.map(|(_, clip)| clip.start).min();
-        start.ok_or(WhyUnplaced::ShotNotPlaced { shot })
+        start.ok_or(CueLacks::ShotClip { shot })
     }
+}
+
+/// A Clip on a Track of `kind`, and when nothing is left of it.
+struct Ending<'a> {
+    kind: TrackKind,
+    clip: &'a Clip,
+    end: Rational,
 }
 
 impl Timeline {
@@ -148,10 +163,11 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::NodeId;
     use crate::mixing::{ClipSound, TrackSound};
     use crate::storyboard::Shot;
     use crate::take::TakeId;
-    use crate::timeline::tests::{audio, project, r, take, video};
+    use crate::timeline::tests::{audio, cue_with, project, r, take, video};
     use crate::timeline::{ClipSource, Track, TrackId};
 
     const VIDEO: TrackKind = TrackKind::Video;
@@ -177,11 +193,7 @@ mod tests {
         let mut shot = Shot::new(ShotId(1), "Lighthouse".into());
         take(&mut project, &mut shot, video(r(3, 1)));
         project.storyboard.unplaced.push(shot);
-        let mut aside = Shot::new(ShotId(2), "aside".into());
-        take(&mut project, &mut aside, audio(r(6, 1)));
-        let mut cue = Cue::new(CUE, "Narration".into());
-        cue.anchored_shots = vec![ShotId(1)];
-        (cue.takes, cue.selected_take) = (aside.takes, aside.selected_take);
+        let cue = cue_with(&mut project, CUE, &[ShotId(1)], audio(r(6, 1)));
         project.cues.push(cue);
         let tracks = tracks.into_iter().zip(1..);
         project.timeline.tracks = Vec::from_iter(tracks.map(|((kind, clips), id)| Track {
@@ -228,6 +240,49 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_that_nothing_is_left_of_does_not_count_beside_one_that_is_heard() {
+        let shots = vec![clip(1, ShotId(1), 0, 3)];
+        let mut past = clip(3, CUE, 10, 9);
+        past.in_point = r(7, 1);
+
+        let cues = vec![clip(2, CUE, 0, 4), past];
+        let project = placed(vec![(VIDEO, shots), (heard(), cues)]);
+
+        assert_eq!(project.cue_fit(CUE), Ok(known(2, 1, 1, 2)));
+    }
+
+    #[test]
+    fn a_clip_that_names_a_node_its_take_has_nothing_of_has_no_fit() {
+        let mut silent = clip(2, CUE, 0, 6);
+        silent.source = ClipSource::Cue {
+            cue: CUE,
+            pinned_take: None,
+            output: Some(NodeId(9)),
+        };
+        let shots = vec![clip(1, ShotId(1), 0, 3)];
+
+        let project = placed(vec![(VIDEO, shots), (heard(), vec![silent])]);
+
+        let lacks = CueLacks::Sound;
+        assert_eq!(project.cue_fit(CUE), Ok(CueFit::Unknown { lacks }));
+    }
+
+    #[test]
+    fn times_that_cannot_be_held_exactly_are_said_to_be_so() {
+        let mut fine = clip(2, CUE, 0, 6);
+        fine.start = r(1, 4_294_967_291);
+        let mut shot = clip(1, ShotId(1), 0, 3);
+        shot.start = r(1, 4_294_967_279);
+
+        let project = placed(vec![(VIDEO, vec![shot]), (heard(), vec![fine])]);
+
+        let lacks = CueLacks::ExactTime;
+        assert_eq!(project.cue_fit(CUE), Ok(CueFit::Unknown { lacks }));
+        let fits = project.cue_fits();
+        assert_eq!(fits.len(), 1, "a snapshot has it too");
+    }
+
+    #[test]
     fn the_sound_of_a_shot_stands_for_it_only_without_its_picture() {
         let cue = (heard(), vec![clip(1, CUE, 0, 6)]);
         let sound = (heard(), vec![clip(2, ShotId(1), 1, 9)]);
@@ -250,8 +305,7 @@ mod tests {
             (heard(), vec![clip(2, CUE, 0, 6)]),
         ]);
         let first = project.cues[0].selected_take;
-        let mut other = Shot::new(ShotId(9), "aside".into());
-        take(&mut project, &mut other, audio(r(2, 1)));
+        let other = cue_with(&mut project, CUE, &[], audio(r(2, 1)));
         project.cues[0].takes.extend(other.takes);
         project.cues[0].selected_take = other.selected_take;
         assert_eq!(project.cue_fit(CUE), Ok(known(2, 1, -1, 0)));

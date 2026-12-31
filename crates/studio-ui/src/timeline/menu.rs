@@ -91,7 +91,8 @@ pub(super) fn remove(ui: &mut Ui, clip: &Clip, out: &mut Outcome) {
     }
 }
 
-/// Pins a Shot's or a Cue's Clip to the Take it shows now, or lets a pinned one follow.
+/// Pins a Shot's or a Cue's Clip to the Take it places now, or lets a pinned
+/// one follow.
 pub(super) fn pin(ui: &mut Ui, project: &Project, clip: &Clip, out: &mut Outcome) {
     let Some(placed) = clip.source.take() else {
         return;

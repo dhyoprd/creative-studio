@@ -110,7 +110,7 @@ pub use control::{
     StrengthRange,
 };
 pub use cue::{Cue, CueId};
-pub use cue_fit::{CueFit, FitOfCue, UnplacedCue, WhyUnplaced};
+pub use cue_fit::{CueFit, CueLacks, FitOfCue, UnplacedCue};
 pub use date::Date;
 pub use drift::{CharacterDrift, Drift, DriftSource, DriftVerdict, Likeness, NotScorable};
 pub use engine::Engine;

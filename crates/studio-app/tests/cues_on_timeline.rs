@@ -12,9 +12,9 @@ use common::sounds::{RATE, fixture, in_process, over_json_rpc, write};
 use common::studio::Studio;
 use studio_core::api::{Command, Reply, RunOutcome};
 use studio_core::{
-    Clip, ClipId, ClipSource, CueFit, CueId, Error, FitOfCue, NodeId, Owner, ParamValue,
+    Clip, ClipId, ClipSource, CueFit, CueId, CueLacks, Error, FitOfCue, NodeId, Owner, ParamValue,
     PlaybackSource, Rational, ShotId, SoundLayout, TakeId, TrackId, TrackKind, TrackSound,
-    UnplacedCue, WhyUnplaced,
+    UnplacedCue,
 };
 
 /// Every picture is a video of a second, with sound.
@@ -180,7 +180,7 @@ fn seeding_places_cues_beside_their_shots(studio: &mut dyn Studio, bundles: &Pat
         take(&mut film, cue.into(), &sound(bundles, length), None);
     }
     let not_placed = CueFit::Unknown {
-        why: WhyUnplaced::CueNotPlaced,
+        lacks: CueLacks::Clip,
     };
     assert_eq!(fit(&mut film, narration), not_placed);
 
@@ -201,11 +201,11 @@ fn seeding_places_cues_beside_their_shots(studio: &mut dyn Studio, bundles: &Pat
         panic!("expected TimelineSeeded, got {seeded:?}");
     };
     assert_eq!((placed.len(), sounds.len(), cues.len()), (2, 2, 2));
-    let because = |cue, why| UnplacedCue { cue, why };
-    let off_timeline = WhyUnplaced::ShotNotPlaced { shot: aside };
+    let because = |cue, lacks| UnplacedCue { cue, lacks };
+    let off_timeline = CueLacks::ShotClip { shot: aside };
     let left = [
-        because(unmade, WhyUnplaced::NoTake),
-        because(loose, WhyUnplaced::NoAnchoredShots),
+        because(unmade, CueLacks::Take),
+        because(loose, CueLacks::AnchoredShots),
         because(off, off_timeline),
     ];
     assert_eq!(unplaced_cues, left);
@@ -293,8 +293,8 @@ fn fits_by_its_take(
         .cue(narration)
         .unwrap()
         .anchored_shots[1];
-    let why = WhyUnplaced::ShotNotPlaced { shot };
-    assert_eq!(fit(film, narration), CueFit::Unknown { why });
+    let lacks = CueLacks::ShotClip { shot };
+    assert_eq!(fit(film, narration), CueFit::Unknown { lacks });
 }
 
 fn a_cue_is_placed_and_kept_while_it_is(studio: &mut dyn Studio, bundles: &Path) {
@@ -354,7 +354,7 @@ fn a_cue_is_placed_and_kept_while_it_is(studio: &mut dyn Studio, bundles: &Path)
     // One that isn't there has no sound either.
     assert_eq!(film.refusal(other), missing);
     let no_shots = CueFit::Unknown {
-        why: WhyUnplaced::NoAnchoredShots,
+        lacks: CueLacks::AnchoredShots,
     };
     assert_eq!(fit(&mut film, rain), no_shots);
 

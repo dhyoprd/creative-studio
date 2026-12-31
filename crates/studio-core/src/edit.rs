@@ -16,7 +16,7 @@ use crate::fades;
 use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
 use crate::links::{self, HasSound, WithSound};
 use crate::mixing::{ClipSound, ClipSoundChange, Gain, Pan, TrackSound};
-use crate::model::{Project, State};
+use crate::model::{NextIds, Project, State};
 use crate::node_types::NodeTypeId;
 use crate::owner::{Owner, find_take};
 use crate::providers::{EndpointId, ModelId};
@@ -26,7 +26,7 @@ use crate::seed::{SeededClip, SeededCue, Seeding};
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Slot};
 use crate::take::{Take, TakeId, TakeOutput};
 use crate::time::Rational;
-use crate::timeline::{Clip, ClipId, ClipSource, PlacedTake, Track, TrackId, TrackKind};
+use crate::timeline::{Clip, ClipId, ClipSource, PlacedTake, Timeline, Track, TrackId, TrackKind};
 
 /// A project mutation as a client asks for it.
 pub(crate) enum Change {
@@ -769,15 +769,8 @@ impl Change {
                         out_point,
                     } in clips
                     {
-                        let mut clip = Clip {
-                            id: state.next_ids.clip(),
-                            source: ClipSource::following(shot),
-                            start,
-                            in_point: Rational::ZERO,
-                            out_point,
-                            linked: None,
-                            sound: ClipSound::default(),
-                        };
+                        let id = state.next_ids.clip();
+                        let mut clip = Clip::following(id, shot, start, out_point);
                         placed.push(clip.id);
                         // One that was placed by itself stays the only one.
                         let has_sound = match state.project.timeline.lets_hear(shot) {
@@ -801,31 +794,9 @@ impl Change {
                 // As it is with the Shots placed.
                 let mut after = state.project.clone();
                 Edit::All(edits.clone()).apply(&mut after)?;
-                let (mut cues, mut unplaced_cues) = (Vec::new(), Vec::new());
-                for (cue, seeded) in after.cues_to_seed() {
-                    let SeededCue { start, out_point } = match seeded {
-                        Ok(seeded) => seeded,
-                        Err(why) => {
-                            unplaced_cues.push(UnplacedCue { cue, why });
-                            continue;
-                        }
-                    };
-                    let clip = Clip {
-                        id: state.next_ids.clip(),
-                        source: ClipSource::following(cue),
-                        start,
-                        in_point: Rational::ZERO,
-                        out_point,
-                        linked: None,
-                        sound: ClipSound::default(),
-                    };
-                    cues.push(clip.id);
-                    edits.extend(links::let_hear(
-                        &mut state.next_ids,
-                        &mut after.timeline,
-                        clip,
-                    )?);
-                }
+                let seeded = seed_cues(&mut state.next_ids, after)?;
+                let (cues, unplaced_cues) = (seeded.placed, seeded.left);
+                edits.extend(seeded.edits);
                 let report = Report::Seeded {
                     cues,
                     unplaced_cues,
@@ -899,6 +870,63 @@ impl Change {
             }
         })
     }
+}
+
+/// What seeding does with the Cues.
+struct SeededCues {
+    edits: Vec<Edit>,
+    placed: Vec<ClipId>,
+    left: Vec<UnplacedCue>,
+}
+
+/// Places the Cues that wait for it in `project`, whose Shots are placed.
+fn seed_cues(next_ids: &mut NextIds, mut project: Project) -> Result<SeededCues, Error> {
+    let (mut edits, mut placed, mut left) = (Vec::new(), Vec::new(), Vec::new());
+    for (cue, seeded) in project.cues_to_seed() {
+        match seeded {
+            Ok(SeededCue { start, out_point }) => {
+                let clip = Clip::following(next_ids.clip(), cue, start, out_point);
+                placed.push(clip.id);
+                edits.extend(place_on_audio(next_ids, &mut project.timeline, clip)?);
+            }
+            Err(lacks) => left.push(UnplacedCue { cue, lacks }),
+        }
+    }
+    Ok(SeededCues {
+        edits,
+        placed,
+        left,
+    })
+}
+
+/// The edits that put `clip` on the first audio Track of `timeline` with room,
+/// or on a new one. `timeline` has it then.
+pub(crate) fn place_on_audio(
+    next_ids: &mut NextIds,
+    timeline: &mut Timeline,
+    clip: Clip,
+) -> Result<Vec<Edit>, Error> {
+    let mut edits = Vec::new();
+    let mut tracks = timeline.tracks.iter();
+    let has_room =
+        |track: &&Track| track.kind.is_audio() && timeline.room_for(track.id, &clip).is_ok();
+    let track = match tracks.find(has_room) {
+        Some(track) => track.id,
+        None => {
+            let track = Track {
+                id: next_ids.track(),
+                kind: TrackKind::Audio(TrackSound::default()),
+                clips: Vec::new(),
+            };
+            let id = track.id;
+            timeline.insert_track(track.clone(), None)?;
+            edits.push(Edit::InsertTrack { track, index: None });
+            id
+        }
+    };
+    timeline.insert_clip(track, clip.clone())?;
+    edits.push(Edit::InsertClip { track, clip });
+    Ok(edits)
 }
 
 /// The edits that take `shots`, which are to go, out of every Cue anchored to them.

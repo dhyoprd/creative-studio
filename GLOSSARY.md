@@ -72,7 +72,7 @@ The editable arrangement of Clips on Tracks over time that becomes the final out
 One lane of the Timeline holding Clips of a single media kind.
 
 **Clip**:
-A placement of imported media or of a Shot's or a Cue's Take on a Track, with in and out points. A Clip placed from a Shot follows that Shot's selected Take unless it is pinned to one Take.
+A placement of imported media or of a Shot's or a Cue's Take on a Track, with in and out points. A Clip placed from a Shot or a Cue follows its selected Take unless it is pinned to one Take.
 _Avoid_: Shot (when meaning a Timeline placement)
 
 **Linked Clips**:

@@ -495,9 +495,10 @@ pub enum Command {
     ///
     /// Then it places each Cue that has a Take, anchored Shots and no Clip:
     /// all of its selected Take, from the start of its first anchored Shot's
-    /// Clip, on the first audio Track with room, or on a new one. It is one mutation
-    /// and one undo step; with nothing to place it changes nothing, and the
-    /// revision stays.
+    /// Clip, on the first audio Track with room, or on a new one.
+    ///
+    /// All of it is one mutation and one undo step; with nothing to place it
+    /// changes nothing, and the revision stays.
     SeedTimeline {
         project: ProjectId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
