@@ -14,7 +14,7 @@ pub(crate) enum Grid {
 
 impl Grid {
     /// The time on it nearest `at` seconds.
-    fn nearest(self, at: f64) -> Option<Rational> {
+    pub(crate) fn nearest(self, at: f64) -> Option<Rational> {
         match self {
             Grid::Frames(rate) => frame(at, rate),
             Grid::Samples => {
@@ -37,6 +37,11 @@ pub(crate) struct Snapping {
 /// `time` in seconds, near enough to draw it or compare a pointer with it.
 pub(crate) fn seconds(time: Rational) -> f64 {
     time.num() as f64 / f64::from(time.den())
+}
+
+/// How long a frame is, in seconds.
+pub(crate) fn frame_length(rate: EditRate) -> f64 {
+    f64::from(rate.den()) / f64::from(rate.num())
 }
 
 /// The frame boundary nearest `at` seconds.

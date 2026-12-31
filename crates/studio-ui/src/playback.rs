@@ -242,10 +242,13 @@ impl PlaybackUi {
     /// Where the Timeline playback is, if the running session plays the
     /// Timeline.
     pub(crate) fn timeline_position(&self) -> Option<Rational> {
-        self.stream?;
-        self.target
-            .is_some_and(Target::is_timeline)
-            .then_some(self.position)
+        self.timeline_stream().map(|_| self.position)
+    }
+
+    /// The stream of the running session, if it plays the Timeline.
+    pub(crate) fn timeline_stream(&self) -> Option<FrameStreamId> {
+        let is_timeline = self.target.is_some_and(Target::is_timeline);
+        self.stream.filter(|_| is_timeline)
     }
 
     /// Makes playback match the selection: starts the Timeline when a Clip

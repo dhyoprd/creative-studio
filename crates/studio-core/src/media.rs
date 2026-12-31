@@ -279,6 +279,11 @@ impl SoundFormat {
         layout: SoundLayout::Stereo,
     };
 
+    /// How long `samples` samples are. `None` if that can't be held exactly.
+    pub fn time_of(self, samples: u64) -> Option<Rational> {
+        Rational::new(i64::try_from(samples).ok()?, self.sample_rate).ok()
+    }
+
     /// The first sample that starts at or after `time`, counted from 0.
     pub fn first_sample(self, time: Rational) -> u64 {
         self.first_sample_of(time, 1)

@@ -114,7 +114,9 @@ impl Waveforms {
             detail,
             index,
         };
+        // The line of the gain is on it, and stands out.
         let colour = ui.visuals().widgets.inactive.fg_stroke.color;
+        let colour = colour.gamma_multiply(0.45);
         let tiles = tile_of(area.left())..=tile_of(area.right());
         for tile in tiles.clone().map(tile) {
             let frame = self.frame;

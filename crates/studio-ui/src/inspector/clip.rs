@@ -1,12 +1,16 @@
-//! The Inspector's account of the selected Clip: its times in timecode and
-//! the Take it is pinned to. Its changes are the Timeline's own.
+//! The Inspector's account of the selected Clip or Track: a Clip's times in
+//! timecode, the Take it is pinned to, and how either sounds. Its changes are the Timeline's own.
 
-use egui::{RichText, Role, Ui, WidgetInfo};
-use studio_core::{Clip, ClipId, ClipSource, Project, Rational, Shot, TakeId};
+use egui::{Id, RichText, Role, Ui, WidgetInfo};
+use studio_core::{
+    Clip, ClipId, ClipSoundChange, ClipSource, Project, Rational, Shot, SoundLayout, TakeId, Track,
+    TrackKind,
+};
 
 use super::{InspectorPanel, Outcome};
 use crate::drafts::Entry;
-use crate::{timecode, timeline};
+use crate::timeline::TrackSoundChange;
+use crate::{decibels, timecode, timeline};
 
 impl InspectorPanel {
     /// The selected Clip: where it starts, what stretch of its source it
@@ -43,6 +47,101 @@ impl InspectorPanel {
         if let Some((shot, pinned)) = shot {
             take_menu(ui, shot, clip.id, pinned, out);
         }
+        let timeline = &project.timeline;
+        let track = (timeline.clip(clip.id)).and_then(|(track, _)| timeline.track(track).ok());
+        if track.is_some_and(|track| track.kind.is_audio()) {
+            ui.separator();
+            self.clip_sound(ui, project, clip, out);
+        }
+    }
+
+    /// How a Clip on an audio Track sounds.
+    fn clip_sound(&mut self, ui: &mut Ui, project: &Project, clip: &Clip, out: &mut Outcome) {
+        let sound = clip.sound;
+        let mut change = ClipSoundChange::default();
+        let id = ui.make_persistent_id(("clip sound", clip.id));
+        let gain = decibels::gain(sound.gain);
+        change.gain = self.typed(ui, id, ("Gain", "Clip gain"), &gain, out, |text| {
+            decibels::parse_gain(text)
+        });
+        let rate = project.edit_rate;
+        let mut length = |name: &str, label: &str, now: Rational| {
+            let shown = timecode::length(now, rate);
+            self.typed(ui, id, (name, label), &shown, out, |text| {
+                timecode::parse_length(text, rate).ok_or_else(|| {
+                    let text = text.trim();
+                    format!("“{text}” is not a length: write it like 00:00:01:12, or 1.5 s.")
+                })
+            })
+        };
+        change.fade_in = length("Fade in", "Clip fade in", sound.fade_in);
+        change.fade_out = length("Fade out", "Clip fade out", sound.fade_out);
+        change.crossfade = length(
+            "Crossfade with the Clip before",
+            "Clip crossfade",
+            sound.crossfade,
+        );
+        if change != ClipSoundChange::default() {
+            let clip = clip.id;
+            out.timeline
+                .push(timeline::Edit::ClipSound { clip, change });
+        }
+    }
+
+    /// How the selected Track sounds, if it is an audio one.
+    pub(super) fn track(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        track: &Track,
+        out: &mut Outcome,
+    ) {
+        let name = timeline::track_name(project, track.id);
+        ui.label(RichText::new(name).strong());
+        let TrackKind::Audio(sound) = track.kind else {
+            return;
+        };
+        ui.label(match sound.layout {
+            SoundLayout::Stereo => "Stereo",
+            SoundLayout::Mono => "Mono: heard on both sides alike",
+        });
+        let id = ui.make_persistent_id(("track sound", track.id));
+        let shown = decibels::gain(sound.gain);
+        let names = ("Gain", "Track gain");
+        let gain = self.typed(ui, id, names, &shown, out, decibels::parse_gain);
+        let shown = decibels::pan(sound.pan);
+        let names = ("Pan", "Track pan");
+        let pan = self.typed(ui, id, names, &shown, out, decibels::parse_pan);
+        let mut muted = sound.muted;
+        let muted = (ui.checkbox(&mut muted, "Muted").changed()).then_some(muted);
+        let change = TrackSoundChange { gain, pan, muted };
+        if change != TrackSoundChange::default() {
+            let track = track.id;
+            out.timeline
+                .push(timeline::Edit::TrackSound { track, change });
+        }
+    }
+
+    /// A box under `name`, for screen readers `label`, that holds `shown`.
+    /// Returns what `parse` makes of what was typed, once the box lets go.
+    fn typed<T>(
+        &mut self,
+        ui: &mut Ui,
+        id: Id,
+        (name, label): (&str, &str),
+        shown: &str,
+        out: &mut Outcome,
+        parse: impl FnOnce(&str) -> Result<T, String>,
+    ) -> Option<T> {
+        ui.label(name);
+        let typed = (self.drafts).text_box(ui, id.with(label), label, shown, Entry::Value)?;
+        match parse(&typed) {
+            Ok(value) => Some(value),
+            Err(why) => {
+                out.refused = Some(format!("{name}: {why}"));
+                None
+            }
+        }
     }
 
     /// A box holding one of the Clip's times as timecode. Returns the time
@@ -56,19 +155,16 @@ impl InspectorPanel {
         current: Rational,
         out: &mut Outcome,
     ) -> Option<Rational> {
-        ui.label(name);
-        let id = ui.make_persistent_id(("clip", clip, name));
-        let shown = timecode::format(current, project.edit_rate);
+        let id = ui.make_persistent_id(("clip", clip));
+        let rate = project.edit_rate;
         let label = format!("Clip {}", name.to_lowercase());
-        let typed = self.drafts.text_box(ui, id, &label, &shown, Entry::Value)?;
-        let parsed = timecode::parse(&typed, project.edit_rate);
-        if parsed.is_none() {
-            out.refused = Some(format!(
-                "{name}: “{}” is not a timecode: write it like 00:00:02:12.",
-                typed.trim()
-            ));
-        }
-        parsed
+        let shown = timecode::format(current, rate);
+        self.typed(ui, id, (name, &label), &shown, out, |typed| {
+            timecode::parse(typed, rate).ok_or_else(|| {
+                let typed = typed.trim();
+                format!("“{typed}” is not a timecode: write it like 00:00:02:12.")
+            })
+        })
     }
 }
 

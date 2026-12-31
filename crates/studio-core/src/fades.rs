@@ -5,9 +5,11 @@
 
 use crate::error::Error;
 use crate::media::SoundFormat;
+use crate::mixing::ClipSoundChange;
+use crate::model::Project;
 use crate::playback::HeardClip;
 use crate::time::Rational;
-use crate::timeline::Clip;
+use crate::timeline::{Clip, ClipId, Track};
 
 /// A rise from silence or a fall to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +33,7 @@ pub enum FadeShape {
 impl FadeShape {
     /// How loud a rise is once `part` of it is over, from 0 to 1. A fall is as
     /// loud as this with the same part left.
-    fn level(self, part: f64) -> f64 {
+    pub fn level(self, part: f64) -> f64 {
         match self {
             FadeShape::Even => part,
             FadeShape::EvenPower => (part * std::f64::consts::FRAC_PI_2).sin(),
@@ -78,14 +80,14 @@ impl HeardClip {
 /// don't. What is longer than there is room for is shortened, each by the same
 /// share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FadesInEffect {
+pub struct FadesInEffect {
     /// How far the crossfade with the Clip before reaches to either side of the
     /// cut.
-    pub(crate) reach_before: u64,
+    pub reach_before: u64,
     /// The same with the Clip after.
-    pub(crate) reach_after: u64,
-    pub(crate) fade_in: u64,
-    pub(crate) fade_out: u64,
+    pub reach_after: u64,
+    pub fade_in: u64,
+    pub fade_out: u64,
 }
 
 impl FadesInEffect {
@@ -112,24 +114,54 @@ impl FadesInEffect {
     }
 }
 
-/// Refuses the fades of `clip` if together they are longer than it, or if one of
-/// them overlaps a crossfade. `clips` are those of its Track, with it as it was.
-/// `crossfades` says that its crossfade was set, for which the Clip before has
-/// to be there and have room too.
-pub(crate) fn ensure_fit(clips: &[Clip], clip: &Clip, crossfades: bool) -> Result<(), Error> {
-    let same = |placed: &Clip| match placed.id == clip.id {
-        true => clip.clone(),
-        false => placed.clone(),
+impl Project {
+    /// What counts of the fades of the `index`th Clip of `track`. `None` if
+    /// there is no such Clip, or its times can't be held exactly.
+    pub fn fades_in_effect(&self, track: &Track, index: usize) -> Option<FadesInEffect> {
+        let end = self.media_end(track.kind, track.clips.get(index)?)?;
+        Some(FadesInEffect::of(&track.clips, index, end))
+    }
+}
+
+impl Track {
+    /// It with `change` made to how `clip` sounds, whether or not there is room
+    /// for that.
+    pub fn with_clip_sound(&self, clip: ClipId, change: ClipSoundChange) -> Track {
+        Track {
+            clips: with_sound(&self.clips, clip, change),
+            ..self.clone()
+        }
+    }
+}
+
+/// A Track's `clips` with `change` made to how `clip` sounds. A crossfade takes
+/// the place of the fades at its cut, but for a fade in that is asked for along
+/// with it.
+pub(crate) fn with_sound(clips: &[Clip], clip: ClipId, change: ClipSoundChange) -> Vec<Clip> {
+    let mut clips = clips.to_vec();
+    let Some(index) = clips.iter().position(|placed| placed.id == clip) else {
+        return clips;
     };
-    let clips = Vec::from_iter(clips.iter().map(same));
-    let clip = clip.id;
+    clips[index].sound = change.of(clips[index].sound);
+    if change.crossfades() && is_touched(&clips, index) {
+        clips[index - 1].sound.fade_out = Rational::ZERO;
+        clips[index].sound.fade_in = change.fade_in.unwrap_or_default();
+    }
+    clips
+}
+
+/// Refuses the fades of `clip`, one of a Track's `clips`, if together they are
+/// longer than it, or if one of them overlaps a crossfade. `crossfades` says that
+/// its crossfade was set, for which the Clip before has to be there and have room
+/// too.
+pub(crate) fn ensure_fit(clips: &[Clip], clip: ClipId, crossfades: bool) -> Result<(), Error> {
     let index = clips.iter().position(|placed| placed.id == clip);
     let index = index.ok_or(Error::ClipNotFound { clip })?;
-    if crossfades && !is_touched(&clips, index) {
+    if crossfades && !is_touched(clips, index) {
         return Err(Error::NothingToCrossfade { clip });
     }
     let first = if crossfades { index - 1 } else { index };
-    match (first..=index).find(|&index| !fits(&clips, index)) {
+    match (first..=index).find(|&index| !fits(clips, index)) {
         None => Ok(()),
         Some(index) => Err(Error::FadesTooLong {
             clip: clips[index].id,
@@ -205,7 +237,7 @@ mod tests {
     use super::*;
     use crate::mixing::ClipSound;
     use crate::storyboard::ShotId;
-    use crate::timeline::{ClipId, ClipSource};
+    use crate::timeline::ClipSource;
 
     /// A tenth of a second, `count` times.
     fn tenths(count: i64) -> Rational {
@@ -254,13 +286,13 @@ mod tests {
     #[test]
     fn fades_that_fit_count_as_they_are_set() {
         let alone = [clip(5, 15, [4, 6, 0])];
-        assert_eq!(ensure_fit(&alone, &alone[0], false), Ok(()));
+        assert_eq!(ensure_fit(&alone, alone[0].id, false), Ok(()));
         assert_eq!(in_effect(&alone, 0), [0, 4, 6, 0].map(long));
 
         // The crossfade goes a second to either side of the cut.
         let two = [clip(0, 30, [10, 0, 0]), clip(30, 60, [0, 20, 20])];
         for index in [0, 1] {
-            assert_eq!(ensure_fit(&two, &two[index], index == 1), Ok(()));
+            assert_eq!(ensure_fit(&two, two[index].id, index == 1), Ok(()));
         }
         assert_eq!(in_effect(&two, 0), [0, 10, 0, 10].map(long));
         assert_eq!(in_effect(&two, 1), [10, 0, 20, 0].map(long));
@@ -271,7 +303,7 @@ mod tests {
         let too_long = |clips: &[Clip], index: usize, crossfades, refused: u64| {
             let clip = ClipId(refused);
             let refusal = Err(Error::FadesTooLong { clip });
-            assert_eq!(ensure_fit(clips, &clips[index], crossfades), refusal);
+            assert_eq!(ensure_fit(clips, clips[index].id, crossfades), refusal);
         };
         too_long(&[clip(0, 10, [11, 0, 0])], 0, false, 1);
         too_long(&[clip(0, 10, [5, 6, 0])], 0, false, 1);
@@ -316,7 +348,7 @@ mod tests {
         ] {
             let last = clips.len() - 1;
             let refusal = Err(Error::NothingToCrossfade { clip: ClipId(31) });
-            assert_eq!(ensure_fit(&clips, &clips[last], true), refusal);
+            assert_eq!(ensure_fit(&clips, clips[last].id, true), refusal);
         }
         // Set while they touched. Apart, the other fades count again.
         let apart = [clip(0, 29, [0, 3, 0]), clip(30, 60, [5, 0, 4])];
@@ -364,10 +396,10 @@ mod tests {
         clips[1].start = Rational::new(3_000_000_001, 1_000_000_000).unwrap();
         clips[0].out_point = clips[1].start.checked_add(Rational::whole(7)).unwrap();
         clips[1].sound.crossfade = Rational::new(1, u32::MAX).unwrap();
-        assert_eq!(ensure_fit(&clips, &clips[1], true), Ok(()));
+        assert_eq!(ensure_fit(&clips, clips[1].id, true), Ok(()));
         assert_eq!(in_effect(&clips, 1), [0; 4], "less than a sample");
         clips[1].sound.crossfade = Rational::new(i64::from(u32::MAX) - 1, u32::MAX).unwrap();
-        assert_eq!(ensure_fit(&clips, &clips[1], true), Ok(()));
+        assert_eq!(ensure_fit(&clips, clips[1].id, true), Ok(()));
         assert_eq!(in_effect(&clips, 1), [24_000, 0, 0, 0]);
     }
 

@@ -11608,7 +11608,7 @@
           "type": "object"
         },
         {
-          "description": "Changes how a Clip on an audio Track sounds, in what is given, which is\nat least one value. Lengths are in seconds, and 0 is none. A fade needs\nroom in its Clip beside the others, and a crossfade also another Clip that\ntouches this one before it, and room in that.",
+          "description": "Changes how a Clip on an audio Track sounds, in what is given, which is\nat least one value. Lengths are in seconds, and 0 is none. A fade needs\nroom in its Clip beside the others, and a crossfade also another Clip that\ntouches this one before it, and room in that. A crossfade takes the place\nof the fades at its cut, in both Clips.",
           "properties": {
             "method": {
               "const": "set_clip_sound",

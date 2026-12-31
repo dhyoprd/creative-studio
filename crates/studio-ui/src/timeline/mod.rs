@@ -4,9 +4,13 @@
 //! gesture ends; it sends nothing itself. A refused edit therefore needs no
 //! undoing here: the Clip is drawn where the project has it.
 
+mod dials;
 mod draw;
 mod gesture;
+mod header;
 mod menu;
+mod meter;
+mod mix;
 mod waveforms;
 
 pub(crate) use draw::source_name;
@@ -15,12 +19,15 @@ use egui::containers::scroll_area::{DragScroll, ScrollSource};
 use egui::{CursorIcon, Id, Rect, Response, Sense, Ui, WidgetInfo, pos2, vec2};
 use studio_core::api::Command;
 use studio_core::{
-    Clip, ClipId, ClipSource, Project, ProjectId, Rational, SoundLayout, TakeId, Track, TrackId,
-    TrackKind, TrackSound,
+    Clip, ClipId, ClipSoundChange, ClipSource, Gain, Pan, Project, ProjectId, Rational,
+    SoundLayout, TakeId, Track, TrackId, TrackKind, TrackSound,
 };
 
-use self::draw::{HANDLE, HEADER, Highlight, REACH, lane_height};
+use self::dials::Dials;
+use self::draw::{HANDLE, Highlight, REACH, lane_height};
 use self::gesture::{Drag, Grip, Pointer};
+use self::meter::Meter;
+use self::mix::{FadedClip, Landing, MixHandles};
 use self::waveforms::{Placed, Waveforms};
 use crate::ruler::{self, RULER, Scale};
 use crate::selection::Selection;
@@ -63,6 +70,24 @@ pub(crate) enum Edit {
     },
     /// Unlinks the Clip and the one it is linked with.
     Unlink(ClipId),
+    /// Changes how a Clip on an audio Track sounds, in what is given.
+    ClipSound {
+        clip: ClipId,
+        change: ClipSoundChange,
+    },
+    /// Changes how an audio Track sounds, in what is given.
+    TrackSound {
+        track: TrackId,
+        change: TrackSoundChange,
+    },
+}
+
+/// What to change of how a Track sounds. What isn't given stays.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TrackSoundChange {
+    pub(crate) gain: Option<Gain>,
+    pub(crate) pan: Option<Pan>,
+    pub(crate) muted: Option<bool>,
 }
 
 impl Edit {
@@ -117,6 +142,18 @@ impl Edit {
                 sound,
             },
             Edit::Unlink(clip) => Command::UnlinkClip { project, clip },
+            Edit::ClipSound { clip, change } => Command::SetClipSound {
+                project,
+                clip,
+                change,
+            },
+            Edit::TrackSound { track, change } => Command::SetTrackSound {
+                project,
+                track,
+                gain: change.gain,
+                pan: change.pan,
+                muted: change.muted,
+            },
         }
     }
 }
@@ -132,6 +169,8 @@ pub(crate) struct Outcome {
     pub(crate) focused: bool,
     /// The user asked for the Export dialog.
     pub(crate) export: bool,
+    /// Why something the user typed was refused before it was ever sent.
+    pub(crate) refused: Option<String>,
 }
 
 /// How far zoomed, in points per second, and how fast.
@@ -165,6 +204,10 @@ pub(crate) struct TimelinePanel {
     drag: Option<Drag>,
     /// What the sounds on it look like.
     pub(crate) waveforms: Waveforms,
+    mix: MixHandles,
+    /// The gains and pans beside the lanes.
+    dials: Dials,
+    pub(crate) meter: Meter,
 }
 
 impl Default for TimelinePanel {
@@ -179,6 +222,9 @@ impl Default for TimelinePanel {
             snaps: true,
             drag: None,
             waveforms: Waveforms::default(),
+            mix: MixHandles::default(),
+            dials: Dials::default(),
+            meter: Meter::default(),
         }
     }
 }
@@ -236,7 +282,7 @@ impl TimelinePanel {
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    names(ui, project);
+                    header::show(ui, project, selection, &mut self.dials, &mut out);
                     self.lanes(ui, project, selection, panel, &mut out);
                 });
             });
@@ -289,6 +335,10 @@ impl TimelinePanel {
             shown.widget_info(|| {
                 WidgetInfo::labeled(egui::Role::Label, true, format!("Playhead {at}"))
             });
+            if project.timeline.tracks.iter().any(|t| t.kind.is_audio()) {
+                ui.separator();
+                self.meter.show(ui);
+            }
         });
     }
 
@@ -361,6 +411,10 @@ impl TimelinePanel {
                 for clip in &track.clips {
                     self.clip(ui, drawn, track, clip, lane, out);
                 }
+                // Over all of its Clips, as a crossfade is on two of them.
+                if track.kind.is_audio() {
+                    self.mixes(ui, drawn, track, lane, out);
+                }
             }
             let lanes: Vec<_> = lanes.into_iter().map(|(_, lane)| lane).collect();
             self.dragging(ui, drawn, &lanes, panel, out);
@@ -432,13 +486,54 @@ impl TimelinePanel {
         }
     }
 
+    /// The mix of every Clip in sight on an audio Track.
+    fn mixes(
+        &mut self,
+        ui: &mut Ui,
+        drawn: Drawn<'_>,
+        track: &Track,
+        lane: Lane,
+        out: &mut Outcome,
+    ) {
+        let Drawn {
+            project,
+            selection,
+            scale,
+        } = drawn;
+        let on = Landing {
+            scale,
+            snaps: self.snaps_now(ui),
+        };
+        // As it would be, while a handle of it is held.
+        let (shown, edit) = self.mix.follow(ui, project, track, on);
+        out.edits.extend(edit);
+        let shown = shown.as_ref().unwrap_or(track);
+        for (index, clip) in track.clips.iter().enumerate() {
+            let room = draw::under_words(draw::clip_box(scale, clip, lane.area));
+            // A crossfade goes on into the Clip beside it.
+            if !ui.is_rect_visible(room.expand2(vec2(room.width(), 0.0))) {
+                continue;
+            }
+            if let Some(faded) = FadedClip::of(project, shown, index) {
+                let id = lane_id(ui, lane.track).with(("mix", clip.id));
+                let is_selected = selection == Selection::Clip(clip.id);
+                self.mix.show(ui, id, faded, room, on, is_selected, out);
+            }
+        }
+    }
+
+    /// Whether what is dragged now snaps.
+    fn snaps_now(&self, ui: &Ui) -> bool {
+        self.snaps && !ui.input(|i| i.modifiers.contains(FREE))
+    }
+
     fn pointer(&self, ui: &Ui, scale: Scale, x: f32, lane: Option<TrackId>) -> Pointer {
         Pointer {
             at: scale.at(x),
             lane,
             playhead: self.pressed_at.unwrap_or(self.playhead),
             reach: f64::from(REACH / scale.pixels_per_second),
-            snaps: self.snaps && !ui.input(|i| i.modifiers.contains(FREE)),
+            snaps: self.snaps_now(ui),
         }
     }
 
@@ -483,10 +578,7 @@ impl TimelinePanel {
         response.widget_info(|| {
             WidgetInfo::selected(egui::Role::Button, true, selected, label.clone())
         });
-        if response.clicked() || response.secondary_clicked() || response.drag_started() {
-            out.select = Some(Selection::Clip(clip.id));
-            out.focused = true;
-        }
+        picked(&response, project, clip, out);
         if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(press) = ui.input(|i| i.pointer.press_origin())
         {
@@ -502,7 +594,6 @@ impl TimelinePanel {
                 Grip::Head | Grip::Tail => CursorIcon::ResizeHorizontal,
             });
         }
-        response.context_menu(|ui| menu::clip(ui, project, clip, out));
         let body = draw::clip(ui, rect, scale, &caption, highlight);
         if let Some(why) = self.waveform(ui, drawn, track, clip, body) {
             response.on_hover_text(why);
@@ -554,8 +645,9 @@ impl TimelinePanel {
                 i.pointer.latest_pos(),
             )
         });
+        let escaped = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         // Let go elsewhere, such as with the panel hidden: nothing happens.
-        if !(released || down) {
+        if escaped || !(released || down) {
             self.drag = None;
             return;
         }
@@ -621,6 +713,16 @@ fn height(project: &Project) -> f32 {
     RULER + tracks.map(|track| lane_height(track.kind)).sum::<f32>()
 }
 
+/// Selects `clip` once `response`, which is of it or of a handle on it, is
+/// clicked or dragged, and opens its menu on a click with the other button.
+fn picked(response: &Response, project: &Project, clip: &Clip, out: &mut Outcome) {
+    if response.clicked() || response.secondary_clicked() || response.drag_started() {
+        out.select = Some(Selection::Clip(clip.id));
+        out.focused = true;
+    }
+    response.context_menu(|ui| menu::clip(ui, project, clip, out));
+}
+
 fn lane_id(ui: &Ui, track: TrackId) -> Id {
     ui.scope_id().with(("lane", track))
 }
@@ -668,18 +770,4 @@ pub(crate) fn overlap(project: &Project, command: &Command, blocking: ClipId) ->
         Some(linked) => format!("Clip {linked}, which is linked with it, {there}"),
         None => format!("it {there}"),
     })
-}
-
-/// The column naming the Tracks, which doesn't scroll sideways.
-fn names(ui: &mut Ui, project: &Project) {
-    let (area, _) = ui.allocate_exact_size(vec2(HEADER, height(project)), Sense::hover());
-    for (track, lane) in rows(project, area) {
-        let mut name = track_name(project, track.id);
-        if let TrackKind::Audio(sound) = track.kind
-            && sound.layout == SoundLayout::Mono
-        {
-            name.push_str("\nMono");
-        }
-        ui.put(lane.area, egui::Label::new(name));
-    }
 }

@@ -655,19 +655,22 @@ impl Change {
                 (Edit::ReplaceClip { track, clip }, None)
             }
             Change::SetClipSound { clip, change } => {
-                let (track, mut clip) = placed_on_audio(state, clip)?;
+                let (track, before) = placed_on_audio(state, clip)?;
                 if change.is_empty() {
                     return Err(names_nothing("set_clip_sound"));
                 }
-                clip.sound = change.of(clip.sound);
-                clip.sound.check()?;
+                change.of(before.sound).check()?;
+                let placed = &state.project.timeline.track(track)?.clips;
+                let clips = fades::with_sound(placed, clip, change);
                 // Those that a trim left no room for don't stand in the way of
                 // the gain, or of taking one away.
                 if change.fades() {
-                    let placed = &state.project.timeline.track(track)?.clips;
-                    fades::ensure_fit(placed, &clip, change.crossfades())?;
+                    fades::ensure_fit(&clips, clip, change.crossfades())?;
                 }
-                (Edit::ReplaceClip { track, clip }, None)
+                let changed = clips.into_iter().zip(placed);
+                let changed = changed.filter(|(clip, placed)| clip != *placed);
+                let edits = changed.map(|(clip, _)| Edit::ReplaceClip { track, clip });
+                (Edit::All(edits.collect()), None)
             }
             Change::SetTrackSound {
                 track,
