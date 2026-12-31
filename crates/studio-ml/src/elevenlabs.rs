@@ -73,9 +73,16 @@ impl Detail {
         }
     }
 
-    /// The error code, or `status` for older ElevenLabs errors.
+    /// The most specific error code: `status` when it says more than a
+    /// generic `code` like `"unauthorized"`, otherwise `code` then `status`.
+    /// ElevenLabs answers a restricted key with `code: "unauthorized"` and
+    /// `status: "missing_permissions"`.
     fn code(&self) -> Option<&str> {
-        self.code.as_deref().or(self.status.as_deref())
+        match (self.code.as_deref(), self.status.as_deref()) {
+            (Some("unauthorized"), Some(status)) if status != "unauthorized" => Some(status),
+            (Some(code), _) => Some(code),
+            (None, status) => status,
+        }
     }
 
     /// Whether this refusal is about the key itself rather than permissions,
@@ -207,6 +214,10 @@ mod tests {
             (
                 401,
                 r#"{"detail":{"status":"missing_permissions","message":"user_read"}}"#,
+            ),
+            (
+                401,
+                r#"{"detail":{"type":"authentication_error","code":"unauthorized","message":"The API key you used is missing the permission user_read to execute this operation.","status":"missing_permissions","request_id":"scrubbed0001"}}"#,
             ),
             (
                 403,
