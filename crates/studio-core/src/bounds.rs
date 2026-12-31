@@ -8,6 +8,9 @@ use crate::faces::Face;
 /// How many of its own sizes a crop around a face is wide and high, so that it
 /// has the hair and some shoulder.
 const ROOM: f32 = 2.2;
+/// The shortest side that a crop is given where the picture allows: Endpoints
+/// exist that take no reference smaller than this, in pixels.
+const LEAST: f32 = 300.0;
 /// How far a crop's middle is below its face's, in sizes of the face.
 const LOWER: f32 = 0.15;
 
@@ -85,6 +88,30 @@ impl Bounds {
         }
     }
 
+    /// It, or a larger one around it that is not too small to be sent. Where
+    /// `part` itself is, nothing would help.
+    pub(crate) fn large_enough(self, part: Bounds) -> Bounds {
+        if part.size() < LEAST {
+            return self;
+        }
+        let spread = |(from, to): (f32, f32), (first, last): (f32, f32)| {
+            let missing = LEAST - (to - from);
+            if missing <= 0.0 {
+                return (from, to);
+            }
+            let from = (from - missing / 2.0).clamp(first, last - LEAST);
+            (from, from + LEAST)
+        };
+        let (left, right) = spread((self.left, self.right), (part.left, part.right));
+        let (top, bottom) = spread((self.top, self.bottom), (part.top, part.bottom));
+        Bounds {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
     /// The whole pixels of `part`, itself whole pixels, that have some of it.
     /// One at least, for a box that is all outside.
     pub(crate) fn to_crop(self, part: Bounds) -> Crop {
@@ -132,5 +159,31 @@ mod tests {
         assert_eq!(crop(-5.0, 0.0, 99.0, 99.0), (10, 10, 40, 30));
         assert_eq!(crop(60.0, 60.0, 70.0, 70.0), (49, 39, 1, 1));
         assert_eq!(crop(0.0, 0.0, 5.0, 5.0), (10, 10, 1, 1));
+    }
+
+    /// A small face at an edge gets what the picture has on the other side.
+    #[test]
+    fn a_crop_is_large_enough_to_be_sent_where_the_picture_is() {
+        let part = Bounds::whole((640, 480));
+        let sent = |left, top, right, bottom, part| {
+            let small = Bounds {
+                left,
+                top,
+                right,
+                bottom,
+            };
+            let Crop {
+                x,
+                y,
+                width,
+                height,
+            } = small.large_enough(part).to_crop(part);
+            (x, y, width, height)
+        };
+        assert_eq!(sent(200.0, 100.0, 300.0, 200.0, part), (100, 0, 300, 300));
+        assert_eq!(sent(0.0, 400.0, 80.0, 480.0, part), (0, 180, 300, 300));
+        assert_eq!(sent(600.0, 0.0, 640.0, 350.0, part), (340, 0, 300, 350));
+        let small = Bounds::whole((640, 200));
+        assert_eq!(sent(200.0, 50.0, 300.0, 150.0, small), (200, 50, 100, 100));
     }
 }

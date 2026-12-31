@@ -1,12 +1,12 @@
-//! Tickets #55, #86 and #137: the acceptance scenario of M1, M2 and M3,
-//! written once in `common::scenario` and `common::m3_scenario` against a
-//! transport-agnostic client, run twice: in process through the test
+//! Tickets #55, #86, #137 and #212: the acceptance scenario of M1 to M4,
+//! written once in `common::scenario`, `common::m3_scenario` and
+//! `common::m4_scenario` against a transport-agnostic client, run twice: in process through the test
 //! composition root, and over JSON-RPC 2.0 on WebSocket against the real
 //! `studio-app --headless` binary. It needs no Provider Key, no internet and
 //! no hardware GPU.
 //!
 //! Everything the engine then said, logged and wrote is searched for the test
-//! Provider Key (ADR-0034). The log of an engine in this process is this
+//! Provider Key (ADR-0034), and for a Face Embedding (ADR-0022). The log of an engine in this process is this
 //! whole process's. `tungstenite`'s records are left out of it: they are of
 //! the other test's client, which logs what it sends, the key included.
 
@@ -15,18 +15,19 @@ mod common;
 use std::fs::File;
 use std::path::PathBuf;
 
+use common::faces::{assert_no_file_holds, holds_any, traces};
 use common::headless::Headless;
+use common::m3_scenario::Setup;
 use common::scenario::{self, JOB_LATENCY};
 use common::secrecy::{Log, assert_no_file_leaks, leaks};
 use common::studio::{InProcess, Studio};
-use common::{TestRoot, files_under, m3_scenario};
+use common::{TestRoot, files_under, m3_scenario, m4_scenario};
 use studio_app::AppConfig;
 
 /// An engine in this process.
 struct Here {
     /// None only while one engine gives way to the next.
     root: Option<TestRoot>,
-    vendor: u16,
 }
 
 impl Here {
@@ -44,11 +45,12 @@ impl m3_scenario::Stage for Here {
         self.root().bundles().to_owned()
     }
 
-    fn restart(&mut self, z_image: bool) {
+    fn restart(&mut self, setup: Setup) {
         let configure = |config: &mut AppConfig| {
-            config.providers.loopback_port = Some(self.vendor);
+            config.providers.loopback_port = Some(setup.vendor);
             config.providers.test_provider.metered = true;
-            config.providers.test_z_image = z_image;
+            config.providers.test_provider.faces = setup.faces;
+            config.providers.test_z_image = setup.z_image;
         };
         let root = self.root.take().expect("an engine runs");
         self.root = Some(root.restart_with(configure));
@@ -59,7 +61,6 @@ impl m3_scenario::Stage for Here {
 struct Apart {
     /// None only while one engine gives way to the next.
     engine: Option<Headless>,
-    vendor: String,
 }
 
 /// The file in its folder that a headless engine's log goes to.
@@ -80,15 +81,16 @@ impl m3_scenario::Stage for Apart {
         self.engine().bundles()
     }
 
-    fn restart(&mut self, z_image: bool) {
+    fn restart(&mut self, setup: Setup) {
         let dir = self.engine.take().expect("an engine runs").stop();
         let log = dir.path().join(LOG);
         let log = File::options().create(true).append(true).open(log);
         self.engine = Some(Headless::start_as(dir, |process| {
             process
-                .args(["--test-loopback-port", &self.vendor])
+                .args(["--test-loopback-port", &setup.vendor.to_string()])
                 .args(["--test-provider-metered", "--allow-model-downloads"])
-                .args(z_image.then_some("--test-z-image"))
+                .args(setup.z_image.then_some("--test-z-image"))
+                .args(setup.faces.then_some("--test-provider-faces"))
                 .stderr(log.expect("a file for the log"));
         }));
     }
@@ -111,11 +113,10 @@ fn the_acceptance_scenario_passes_in_process() {
     drop(studio);
     // No key was set until here.
     let log = Log::keep();
-    let mut stage = Here {
-        root: Some(root),
-        vendor: vendor.port(),
-    };
-    let heard = m3_scenario::run(&mut stage, &vendor);
+    let mut stage = Here { root: Some(root) };
+    let mut heard = m3_scenario::run(&mut stage, &vendor);
+    let fal = m4_scenario::vendor();
+    heard += &m4_scenario::run(&mut stage, &fal);
 
     let folders = stage.root.unwrap().stop();
     let logged = log.bytes();
@@ -124,14 +125,20 @@ fn the_acceptance_scenario_passes_in_process() {
         .filter(|line| line.contains("connecting to "))
         .collect();
     assert!(!connections.is_empty(), "the HTTP client's log is here too");
-    let to_vendor = format!("connecting to 127.0.0.1:{}", vendor.port());
+    let to_vendor =
+        [vendor.port(), fal.server.port()].map(|p| format!("connecting to 127.0.0.1:{p}"));
     for connection in connections {
-        assert!(connection.contains(&to_vendor), "{connection}");
+        let is_known = to_vendor.iter().any(|to| connection.contains(to));
+        assert!(is_known, "{connection}");
     }
     assert_eq!(leaks(&logged), None, "in the log");
     assert_eq!(leaks(heard.as_bytes()), None, "in a reply or event");
+    let faces = traces(&m4_scenario::PEOPLE);
+    assert!(!holds_any(&logged, &faces), "in the log");
+    assert!(!holds_any(heard.as_bytes(), &faces), "in a reply or event");
     for folder in &folders {
         assert_no_file_leaks(folder.path(), None);
+        assert_no_file_holds(folder.path(), &faces);
     }
     assert!(
         (folders.iter()).any(|folder| holds(folder.path().to_owned(), "fal-links.json")),
@@ -163,9 +170,9 @@ fn the_acceptance_scenario_passes_over_json_rpc_against_the_headless_binary() {
     drop(client);
     let mut stage = Apart {
         engine: Some(engine),
-        vendor: port,
     };
-    let heard = m3_scenario::run(&mut stage, &vendor);
+    let mut heard = m3_scenario::run(&mut stage, &vendor);
+    heard += &m4_scenario::run(&mut stage, &m4_scenario::vendor());
 
     let engine = stage.engine.unwrap();
     // The one place where the key belongs.
@@ -176,6 +183,10 @@ fn the_acceptance_scenario_passes_over_json_rpc_against_the_headless_binary() {
     let log = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
     assert!(log.contains("libav loaded"), "the engine's log: {log}");
     assert_no_file_leaks(dir.path(), Some(&keys));
+    // The engine's log is one of the files.
+    let faces = traces(&m4_scenario::PEOPLE);
+    assert!(!holds_any(heard.as_bytes(), &faces), "in a reply or event");
+    assert_no_file_holds(dir.path(), &faces);
     assert!(holds(dir.path().to_owned(), "fal-links.json"));
 }
 

@@ -7,53 +7,20 @@ mod common;
 
 use std::path::Path;
 
-use common::faces::{SIZE, clip, portrait, still};
+use common::TestRoot;
+use common::faces::{SIZE, assert_no_file_holds, clip, holds_any, portrait, still, traces};
 use common::film::Film;
 use common::headless::Headless;
 use common::secrecy::Log;
 use common::studio::{InProcess, Studio};
-use common::{TestRoot, files_under};
 use studio_core::api::{Command, EngineEvent, Event, Reply, Request};
 use studio_core::{
-    Drift, DriftSource, EncodedFrame, Error, FaceEmbedding, FrameOptions, FrameStreamId, ProjectId,
+    Drift, DriftSource, EncodedFrame, Error, FrameOptions, FrameStreamId, ProjectId,
 };
 use studio_ml::test_provider::embedding_of;
 
 /// Whose faces are compared. None of their numbers is round.
 const PEOPLE: [u8; 3] = [41, 58, 73];
-
-/// Every way in which somebody's embedding may be written.
-fn traces() -> Vec<Vec<u8>> {
-    let traces = PEOPLE.map(|person| {
-        let embedding = embedding_of(person);
-        let numbers: Vec<f32> = embedding.numbers().collect();
-        let whole: Vec<i32> = serde_json::from_str(&json(&embedding)).unwrap();
-        let text = |numbers: Vec<String>| [numbers.join(","), numbers.join(", ")];
-        let texts = [
-            text(whole.iter().map(ToString::to_string).collect()),
-            text(numbers.iter().map(ToString::to_string).collect()),
-        ];
-        let bytes = [
-            whole.iter().flat_map(|n| n.to_le_bytes()).collect(),
-            numbers.iter().flat_map(|n| n.to_le_bytes()).collect(),
-            (numbers.iter())
-                .flat_map(|&n| f64::from(n).to_le_bytes())
-                .collect(),
-        ];
-        let texts = texts.into_iter().flatten().map(String::into_bytes);
-        texts.chain(bytes).collect::<Vec<_>>()
-    });
-    traces.concat()
-}
-
-fn json(embedding: &FaceEmbedding) -> String {
-    serde_json::to_string(embedding).unwrap()
-}
-
-fn is_leaked(bytes: &[u8]) -> bool {
-    let holds = |trace: &Vec<u8>| bytes.windows(trace.len()).any(|window| window == trace);
-    traces().iter().any(holds)
-}
 
 /// A client that keeps all it hears.
 struct Overheard<'a> {
@@ -123,18 +90,11 @@ fn compare_faces(studio: &mut dyn Studio, bundles: &Path) -> String {
     studio.heard
 }
 
-fn assert_no_file_leaks(dir: &Path) {
-    let files = files_under(dir);
-    assert!(!files.is_empty(), "nothing in {}", dir.display());
-    for file in files {
-        let bytes = std::fs::read(&file).unwrap();
-        assert!(!is_leaked(&bytes), "in {}", file.display());
-    }
-}
-
 #[test]
 fn a_face_embedding_is_in_nothing_the_engine_says_or_writes() {
-    let known = json(&embedding_of(PEOPLE[0]));
+    let traces = traces(&PEOPLE);
+    let is_leaked = |bytes: &[u8]| holds_any(bytes, &traces);
+    let known = serde_json::to_string(&embedding_of(PEOPLE[0])).unwrap();
     assert!(is_leaked(known.as_bytes()), "the search finds one");
     let log = Log::keep();
     tracing::trace!("the log is kept");
@@ -144,7 +104,7 @@ fn a_face_embedding_is_in_nothing_the_engine_says_or_writes() {
     assert!(!is_leaked(heard.as_bytes()), "in what a client heard");
     let dirs = root.stop();
     for dir in &dirs {
-        assert_no_file_leaks(dir.path());
+        assert_no_file_holds(dir.path(), &traces);
     }
 
     let flags = ["--test-provider-faces"];
@@ -152,7 +112,7 @@ fn a_face_embedding_is_in_nothing_the_engine_says_or_writes() {
     let heard = compare_faces(&mut engine.client(), &engine.bundles());
     assert!(!is_leaked(heard.as_bytes()), "in what a client heard");
     let dir = engine.stop();
-    assert_no_file_leaks(dir.path());
+    assert_no_file_holds(dir.path(), &traces);
 
     let log = log.bytes();
     assert!(!log.is_empty(), "it was kept");

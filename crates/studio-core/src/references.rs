@@ -353,7 +353,8 @@ impl Measured {
 /// of the others than can be helped.
 fn around(shown: &Shown, faces: &[Portrait], at: usize) -> Crop {
     let face = faces[at].bounds;
-    let mut crop = face.with_room().within(shown.part());
+    let part = shown.part();
+    let mut crop = face.with_room().within(part).large_enough(part);
     for (_, other) in faces.iter().enumerate().filter(|(other, _)| *other != at) {
         // Cut off on the side where the most room is between them.
         let other = other_side(&face, &other.bounds);
@@ -365,7 +366,7 @@ fn around(shown: &Shown, faces: &[Portrait], at: usize) -> Crop {
             Side::Overlapping => {}
         }
     }
-    crop.to_crop(shown.part())
+    crop.to_crop(part)
 }
 
 /// Where a face is from another, and where it begins.
