@@ -164,6 +164,7 @@ pub(crate) mod tests {
         let video = &[Capability::TextToVideo];
         let cost = Estimate::exactly(Usd::from_cents(10));
         let routed = DagNode {
+            camera: None,
             id: node,
             node_type: NodeTypeId::new("text_to_video"),
             version: NodeVersion::Native(1),

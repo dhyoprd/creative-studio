@@ -11,6 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::acceptance::{RunNeed, in_words};
+use crate::camera_fit::CameraForm;
 use crate::compile::{CacheKey, DagNode, resolve_fitted};
 use crate::error::over_budget;
 use crate::exec::{ExecError, Values};
@@ -52,6 +53,10 @@ pub struct Fallback {
     /// for, by the rules compile fits every request by.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<ChangedParam>,
+    /// The form in which `ran_on` took the camera, if it follows one less
+    /// closely than `chosen` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<CameraForm>,
 }
 
 /// An Endpoint that failed a Node's Job, and how.
@@ -538,9 +543,11 @@ impl<'a> Tries<'a> {
             other_model: (endpoint.model != chosen.model).then(|| endpoint.model.clone()),
             tried: self.tried.clone(),
             changed: changed(&self.node.params, &node.params),
+            camera: lesser(self.node.camera.as_ref(), quote.fitted.camera.as_ref()),
         };
         node.endpoint = Some(endpoint.clone());
         node.cost = Some(quote.cost);
+        node.camera = quote.fitted.camera.clone();
         StandIn {
             node,
             fallback: Some(fallback),
@@ -627,6 +634,12 @@ fn unfit(
         .map(|node| WhyMissed::OtherExtent { node })
 }
 
+/// The form `taken`, if it follows a camera less closely than `compiled`.
+fn lesser(compiled: Option<&CameraForm>, taken: Option<&CameraForm>) -> Option<CameraForm> {
+    let (compiled, taken) = (compiled?, taken?);
+    (taken.rank() > compiled.rank()).then(|| taken.clone())
+}
+
 fn in_order(tried: &[FailedTry]) -> String {
     let tried: Vec<String> = tried.iter().map(ToString::to_string).collect();
     tried.join(", then ")
@@ -663,6 +676,7 @@ pub(crate) mod tests {
     /// is another, because `a` was down.
     pub(crate) fn to(ran_on: &str, other_model: Option<&str>) -> Fallback {
         Fallback {
+            camera: None,
             chosen: EndpointId("a".to_owned()),
             ran_on: EndpointId(ran_on.to_owned()),
             other_model: other_model.map(|model| ModelId(model.to_owned())),

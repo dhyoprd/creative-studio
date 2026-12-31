@@ -897,6 +897,7 @@ mod tests {
     /// A Node that `slow` makes.
     fn film(slow: &Slow) -> DagNode {
         DagNode {
+            camera: None,
             id: NodeId(1),
             node_type: NodeTypeId::new("film"),
             version: NodeVersion::Native(1),

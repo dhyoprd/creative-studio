@@ -70,11 +70,11 @@ pub use camera::{
     Camera, CameraKey, CameraPath, CameraProblem, CameraSample, CameraTimes, Framing, Millionths,
     Sensor, Set,
 };
-pub use camera_fit::CameraForm;
+pub use camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish};
 pub use camera_moves::{CameraMove, CameraReading, MoveDirection, Unexpressed};
 pub use compile::{
-    CacheKey, CompileError, CompileWarning, DURATION_PARAM, DagInput, DagNode, EDIT_RATE_PARAM,
-    ExecutionDag, FRAME_SIZE_PARAM, RESOLUTION_PARAM, compile,
+    CAMERA_FIT_PARAM, CacheKey, CompileError, CompileWarning, DURATION_PARAM, DagInput, DagNode,
+    EDIT_RATE_PARAM, ExecutionDag, FRAME_SIZE_PARAM, RESOLUTION_PARAM, compile,
 };
 pub use date::Date;
 pub use engine::Engine;

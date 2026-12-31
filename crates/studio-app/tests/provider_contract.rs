@@ -17,14 +17,16 @@ use common::jobs::{
 use common::local::{Local, depth_fixture, ml_fixture, rembrandts_landmarks};
 use common::secrecy::KEY;
 use studio_core::{
-    BlobHash, CameraMove, CameraPath, CancelOutcome, EditRate, EndpointDescriptor, EndpointId,
-    FaceLandmarks, FailureKind, Format, JobHandle, JobId, JobOutput, JobPhase, JobRequest,
-    JobStatus, MediaReader, MediaRef, MediaSpec, Millionths, MoveDirection, PixelFormat, Provider,
-    ProviderError, Rational, Value,
+    BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, EditRate, EndpointDescriptor,
+    EndpointId, FaceLandmarks, FailureKind, Format, JobHandle, JobId, JobOutput, JobPhase,
+    JobRequest, JobStatus, MediaReader, MediaRef, MediaSpec, Millionths, MoveDirection,
+    PixelFormat, Provider, ProviderError, Rational, Value,
 };
 use studio_media::{Decoding, Reader};
-use studio_ml::loopback::{Loopback, Recording};
-use studio_ml::test_provider::CAMERA_PATH_ENDPOINT;
+use studio_ml::loopback::{Fault, Loopback, Recording};
+use studio_ml::test_provider::{
+    CAMERA_MOVES_ENDPOINT, CAMERA_PATH_ENDPOINT, CameraStamp, read_camera_stamp,
+};
 use studio_ml::weights::fixtures;
 
 /// A Provider under test, with requests it must fulfil and ones it must fail.
@@ -491,6 +493,74 @@ async fn refuses_foreign_endpoints_and_unknown_jobs(subject: Subject) {
     assert!(matches!(cancelled, Err(ProviderError::UnknownJob { .. })));
 }
 
+/// The Endpoint is sent a camera in the form it declares, and in no other. A
+/// vendor's host says what it was sent, and the test Provider's Frames do.
+async fn takes_a_camera_in_the_form_it_declares(subject: Subject) {
+    let request = directed(subject.request.clone(), 2.0);
+    let workspace = subject.workspace(&request);
+    let (provider, endpoint) = (subject.provider.as_ref(), &subject.endpoint);
+    let (JobRequest::TextToVideo {
+        camera, duration, ..
+    }
+    | JobRequest::ImageToVideo {
+        camera, duration, ..
+    }) = &request
+    else {
+        unreachable!("only a video is directed");
+    };
+    let path = camera.as_ref().unwrap();
+    let told = endpoint.limits.camera.told(path, *duration);
+    let said = |request: &JobRequest| match request {
+        JobRequest::TextToVideo { prompt, .. } | JobRequest::ImageToVideo { prompt, .. } => {
+            let moves: Vec<String> = told.iter().map(ToString::to_string).collect();
+            format!("{prompt}\n\n{}", moves.join(" "))
+        }
+        _ => unreachable!("only a video is directed"),
+    };
+    if let Some(hosts) = &subject.hosts {
+        assert_eq!(endpoint.limits.camera, CameraForm::Words, "{}", endpoint.id);
+        // Nobody recorded an answer to it, so it is turned away.
+        hosts.script(&endpoint.id.0, [Fault::status(422, [])]);
+        let _ = provider
+            .submit(endpoint, &request, &workspace.workspace)
+            .await;
+        let bodies = hosts.requests().into_iter();
+        let bodies =
+            bodies.filter_map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).ok());
+        let prompts: Vec<_> = bodies.map(|body| body["prompt"].clone()).collect();
+        assert!(prompts.contains(&said(&request).into()), "{prompts:?}");
+        return;
+    }
+    let files = outputs(&run(provider, endpoint, &request, &workspace).await);
+    let (_, shown) = decode(&files[0], PixelFormat::Nv12);
+    let stamps: Vec<_> = shown.iter().map(read_camera_stamp).collect();
+    let expected: Vec<_> = match &endpoint.limits.camera {
+        // The container may round a Frame's time.
+        CameraForm::Path { .. } => (0..shown.len() as i64)
+            .map(|index| Rational::new(index, 24).unwrap())
+            .map(|time| Some(CameraStamp::of(&path.at(time))))
+            .collect(),
+        CameraForm::Moves { .. } => {
+            let stamp = CameraStamp::told(told[0].direction);
+            vec![Some(stamp); shown.len()]
+        }
+        CameraForm::Words => {
+            let mut worded = subject.request.clone();
+            let words = said(&request);
+            if let JobRequest::TextToVideo { prompt, .. }
+            | JobRequest::ImageToVideo { prompt, .. } = &mut worded
+            {
+                *prompt = words;
+            }
+            let workspace = subject.workspace(&worded);
+            let same = outputs(&run(provider, endpoint, &worded, &workspace).await);
+            assert!(frames(&files[0]) == frames(&same[0]), "it had other words");
+            vec![None; shown.len()]
+        }
+    };
+    assert_eq!(stamps, expected);
+}
+
 macro_rules! contract_suite {
     ($name:ident, $subject:expr) => {
         mod $name {
@@ -574,6 +644,16 @@ macro_rules! input_suite {
             async fn an_input_it_cannot_read_is_an_invalid_request() {
                 super::an_input_it_cannot_read_is_an_invalid_request($subject).await;
             }
+        }
+    };
+}
+
+/// The check of an Endpoint that makes video, beside the rest.
+macro_rules! camera_suite {
+    ($name:ident, $subject:expr) => {
+        #[tokio::test]
+        async fn $name() {
+            takes_a_camera_in_the_form_it_declares($subject).await;
         }
     };
 }
@@ -839,9 +919,13 @@ fn following_a_camera(id: &str) -> Subject {
     let mut subject = test_provider(false, |prompt, seed| {
         directed(text_to_video(prompt, seed), 2.0)
     });
-    let further = directed(text_to_video("A lighthouse at dusk", 7), 3.0);
     let unsteered = text_to_video("A lighthouse at dusk", 7);
-    subject.others.extend([further, unsteered]);
+    subject.others.push(unsteered);
+    if id == CAMERA_PATH_ENDPOINT {
+        // One that is only told of the Move isn't told how far it goes.
+        let further = directed(text_to_video("A lighthouse at dusk", 7), 3.0);
+        subject.others.push(further);
+    }
     let mut endpoints = subject.provider.endpoints().into_iter();
     subject.endpoint = endpoints.find(|e| e.id.0 == id).unwrap();
     subject
@@ -1004,6 +1088,28 @@ contract_suite!(
     the_test_provider_following_a_camera_path,
     following_a_camera(CAMERA_PATH_ENDPOINT)
 );
+contract_suite!(
+    the_test_provider_told_camera_moves,
+    following_a_camera(CAMERA_MOVES_ENDPOINT)
+);
+camera_suite!(
+    the_test_provider_takes_a_camera_path,
+    following_a_camera(CAMERA_PATH_ENDPOINT)
+);
+camera_suite!(
+    the_test_provider_takes_a_camera_move,
+    following_a_camera(CAMERA_MOVES_ENDPOINT)
+);
+camera_suite!(
+    the_test_provider_takes_a_camera_in_words,
+    test_provider(false, text_to_video)
+);
+camera_suite!(
+    the_test_provider_animating_takes_a_camera_in_words,
+    animating(false)
+);
+camera_suite!(fal_filming_takes_a_camera_in_words, fal_filming());
+camera_suite!(fal_animating_takes_a_camera_in_words, fal_animating());
 input_suite!(the_test_provider_given_an_image, animating(false));
 input_suite!(the_forgetful_test_provider_given_an_image, animating(true));
 contract_suite!(the_local_provider_mapping_an_image, mapping_an_image());

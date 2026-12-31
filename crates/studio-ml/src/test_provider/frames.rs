@@ -7,8 +7,8 @@
 //! camera is.
 
 use studio_core::{
-    BlobHash, Camera, CameraPath, ColorMeta, ColorRange, EditRate, Frame, JobRequest, PixelFormat,
-    ProviderError, Rational, VideoCodec, VideoEncoding, YuvMatrix,
+    BlobHash, Camera, CameraPath, ColorMeta, ColorRange, EditRate, Frame, JobRequest,
+    MoveDirection, PixelFormat, ProviderError, Rational, VideoCodec, VideoEncoding, YuvMatrix,
 };
 
 /// The stamp's grid: 16 columns by 8 rows of cells, each one bit.
@@ -68,14 +68,24 @@ fn checked(stamp: u64) -> u64 {
     stamp | (check << 48)
 }
 
-/// Where the camera is in a frame: the start of a hash over all of it.
+/// Where the camera is in a frame, or which Move an Endpoint that knows it by
+/// name was told: the start of a hash over all of that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CameraStamp(u64);
 
 impl CameraStamp {
     /// The stamp of a frame seen by `camera`.
     pub fn of(camera: &Camera) -> CameraStamp {
-        CameraStamp(mix(fold(FOLD_START, &written(camera))) & 0xffff_ffff_ffff)
+        CameraStamp::over(camera)
+    }
+
+    /// The stamp of every frame of a clip whose Endpoint was told `direction`.
+    pub fn told(direction: MoveDirection) -> CameraStamp {
+        CameraStamp::over(&direction)
+    }
+
+    fn over(what: &impl serde::Serialize) -> CameraStamp {
+        CameraStamp(mix(fold(FOLD_START, &written(what))) & 0xffff_ffff_ffff)
     }
 
     /// The 64 bits it is drawn from.
@@ -101,6 +111,8 @@ pub struct Frames {
     input: Option<InputStamp>,
     /// The Camera Path it follows, if any.
     camera: Option<CameraPath>,
+    /// The Move it was told instead, if any.
+    named: Option<MoveDirection>,
     seed: u64,
     width: u32,
     height: u32,
@@ -174,6 +186,7 @@ impl Frames {
                 | JobRequest::ImageToVideo { camera, .. } => camera.clone(),
                 _ => None,
             },
+            named: None,
             seed: *seed,
             width,
             height,
@@ -188,6 +201,16 @@ impl Frames {
     pub fn made_from(self, digest: u64) -> Frames {
         Frames {
             content: mix(self.content ^ digest),
+            ..self
+        }
+    }
+
+    /// The frames of the same request on an Endpoint that was told
+    /// `direction`.
+    pub fn moving(self, direction: MoveDirection) -> Frames {
+        Frames {
+            content: mix(self.content ^ fold(FOLD_START, &written(&direction))),
+            named: Some(direction),
             ..self
         }
     }
@@ -266,8 +289,9 @@ impl Frames {
         if !self.still {
             let (w, h) = (w.div_ceil(2), h.div_ceil(2));
             let input = self.input.map(InputStamp::bits);
-            let camera = self.camera.as_ref().map(|path| path.at(pts));
-            let camera = camera.map(|camera| CameraStamp::of(&camera).bits());
+            let followed = (self.camera.as_ref()).map(|path| CameraStamp::of(&path.at(pts)));
+            let camera = followed.or(self.named.map(CameraStamp::told));
+            let camera = camera.map(CameraStamp::bits);
             for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x))) {
                 let cell = |at: usize, len: usize| (at * INPUT_GRID as usize / len) as u32;
                 let is_set = |bits: u64| (bits >> (cell(y, h) * INPUT_GRID + cell(x, w))) & 1 == 1;

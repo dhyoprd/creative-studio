@@ -79,6 +79,7 @@ mod tests {
 
     fn node(id: u64, key: &str, cost: Option<Estimate>) -> DagNode {
         DagNode {
+            camera: None,
             id: NodeId(id),
             node_type: NodeTypeId::new("any"),
             version: NodeVersion::Native(1),

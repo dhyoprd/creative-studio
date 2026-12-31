@@ -258,13 +258,19 @@ impl CameraPath {
     /// out. Added to a camera that stands where the path starts, they make
     /// the path again but for that.
     pub fn as_moves(&self) -> CameraReading {
+        let moves = self.moves();
+        let unexpressed = self.unexpressed(&moves);
+        CameraReading { moves, unexpressed }
+    }
+
+    /// The moves of [`CameraPath::as_moves`] alone, which is far less work for
+    /// a path of many keys.
+    pub(crate) fn moves(&self) -> Vec<CameraMove> {
         let mut reader = Reader::new(&self.keys()[0]);
         for two in self.keys().windows(2) {
             reader.read(&two[0], &two[1]);
         }
-        let moves = reader.moves();
-        let unexpressed = self.unexpressed(&moves);
-        CameraReading { moves, unexpressed }
+        reader.moves()
     }
 
     /// What of the path is lost if `moves` are all that is known of it.
@@ -358,9 +364,48 @@ impl Strand {
 
 /// Reads a path from its start, segment by segment.
 struct Reader {
-    first: Camera,
-    /// In the order they start, which is that they are to be applied in.
+    rotation: Reading,
+    position: Reading,
+    lens: Reading,
+}
+
+/// What is read so far of one channel.
+struct Reading {
+    channel: Channel,
+    /// Every strand, in the order they start, which is that they are to be
+    /// applied in.
     strands: Vec<Strand>,
+    /// How many of the first of them are over, and so stay as they are.
+    settled: usize,
+    /// Where those bring the camera the path starts at.
+    reached: Reached,
+}
+
+/// Where strands bring a camera, in the channel they are of.
+#[derive(Debug, Clone, Copy)]
+struct Reached {
+    rotation: [f64; 4],
+    position: [f64; 3],
+    /// The logarithm of the focal length.
+    lens: f64,
+}
+
+impl Reached {
+    fn after(mut self, strand: &Strand) -> Reached {
+        match strand.channel {
+            Channel::Rotation => {
+                let turn = about(strand.axis, strand.amount.to_radians());
+                self.rotation = followed(self.rotation, turn);
+            }
+            Channel::Position => {
+                for (at, axis) in self.position.iter_mut().zip(strand.axis) {
+                    *at += axis * strand.amount;
+                }
+            }
+            Channel::Lens => self.lens += strand.amount,
+        }
+        self
+    }
 }
 
 /// How far apart two numbers may be only because each was rounded to
@@ -375,118 +420,35 @@ fn rounding(channel: Channel) -> f64 {
 
 impl Reader {
     fn new(first: &CameraKey) -> Reader {
-        Reader {
-            first: first.camera,
+        let of = |channel| Reading {
+            channel,
             strands: Vec::new(),
+            settled: 0,
+            reached: Reached {
+                rotation: first.camera.unit_rotation(),
+                position: first.camera.position.map(Millionths::value),
+                lens: first.camera.focal_length.value().ln(),
+            },
+        };
+        Reader {
+            rotation: of(Channel::Rotation),
+            position: of(Channel::Position),
+            lens: of(Channel::Lens),
         }
     }
 
-    /// Reads the segment between two neighbouring keys. In each channel, as
-    /// few Moves as possible start there: those that ended at `from` go on if
-    /// that explains it.
+    /// Reads the segment between two neighbouring keys.
     fn read(&mut self, from: &CameraKey, to: &CameraKey) {
-        for channel in [Channel::Rotation, Channel::Position, Channel::Lens] {
-            let ending: Vec<usize> = (0..self.strands.len())
-                .filter(|i| self.strands[*i].channel == channel)
-                .filter(|i| self.strands[*i].end == from.time)
-                .collect();
-            let mut best: Option<Vec<Strand>> = None;
-            // Every choice of them, those of fewer first.
-            let mut choices: Vec<u32> = (0..1 << ending.len()).collect();
-            choices.sort_by_key(|choice| choice.count_ones());
-            for choice in choices {
-                let chosen = |place: usize| choice >> place & 1 == 1;
-                let going: Vec<usize> = ending
-                    .iter()
-                    .enumerate()
-                    .filter(|(place, _)| chosen(*place))
-                    .map(|(_, i)| *i)
-                    .collect();
-                let strands = self.explained(channel, &going, from, to);
-                if best.as_ref().is_none_or(|best| strands.len() < best.len()) {
-                    best = Some(strands);
-                }
-            }
-            self.strands = best.expect("choosing none is always a choice");
-        }
-    }
-
-    /// The strands if those of `going` go on until `to`, with the new ones
-    /// that it takes besides.
-    fn explained(
-        &self,
-        channel: Channel,
-        going: &[usize],
-        from: &CameraKey,
-        to: &CameraKey,
-    ) -> Vec<Strand> {
-        let mut strands = self.strands.clone();
-        // What was measured over a short span is less exact over a long one.
-        let mut slack = 1.0;
-        for i in going {
-            let strand = &mut strands[*i];
-            slack += strand.stretch(to.time);
-            strand.amount = strand.until(to.time);
-            strand.end = to.time;
-        }
-        let left = self.left(channel, &strands, &from.camera, &to.camera);
-        let tolerance = rounding(channel) * slack;
-        for (own_axis, amount) in left.into_iter().filter(|(_, x)| x.abs() > tolerance) {
-            strands.push(Strand {
-                channel,
-                own_axis,
-                axis: turned(own_axis, from.camera.unit_rotation()),
-                amount,
-                start: from.time,
-                end: to.time,
-            });
-        }
-        strands
-    }
-
-    /// What `strands` don't explain of the way to the camera `to`, by the own
-    /// axes of the camera `from`.
-    fn left(
-        &self,
-        channel: Channel,
-        strands: &[Strand],
-        from: &Camera,
-        to: &Camera,
-    ) -> Vec<([f64; 3], f64)> {
-        let strands = strands.iter().filter(|strand| strand.channel == channel);
-        match channel {
-            Channel::Lens => {
-                let ratio = to.focal_length.value() / self.first.focal_length.value();
-                let explained: f64 = strands.map(|strand| strand.amount).sum();
-                vec![(X, ratio.ln() - explained)]
-            }
-            Channel::Position => {
-                let mut left: [f64; 3] = std::array::from_fn(|i| {
-                    to.position[i].value() - self.first.position[i].value()
-                });
-                for strand in strands {
-                    for (left, axis) in left.iter_mut().zip(strand.axis) {
-                        *left -= axis * strand.amount;
-                    }
-                }
-                let [x, y, z] = turned(left, undone(from.unit_rotation()));
-                vec![(Z, z), (X, x), (Y, y)]
-            }
-            Channel::Rotation => {
-                let explained = strands.fold(self.first.unit_rotation(), |so_far, strand| {
-                    followed(so_far, about(strand.axis, strand.amount.to_radians()))
-                });
-                let left = followed(undone(explained), to.unit_rotation());
-                // By the camera's own axes, not the world's.
-                let own = from.unit_rotation();
-                let left = followed(followed(own, left), undone(own));
-                turns(left)
-            }
+        for reading in [&mut self.rotation, &mut self.position, &mut self.lens] {
+            reading.read(from, to);
         }
     }
 
     fn moves(self) -> Vec<CameraMove> {
-        let mut strands = self.strands;
+        let mut strands = self.rotation.strands;
+        strands.extend(self.position.strands);
+        strands.extend(self.lens.strands);
+        // Those that start together stay in that order.
         strands.sort_by_key(|strand| strand.start);
         let moves = strands.into_iter().filter_map(|strand| {
             // To what the keys are exact to, so that a Move reads as it was
@@ -506,6 +468,96 @@ impl Reader {
             })
         });
         moves.collect()
+    }
+}
+
+impl Reading {
+    /// Reads the segment between two neighbouring keys. As few Moves as
+    /// possible start there: those that ended at `from` go on if that explains
+    /// it.
+    fn read(&mut self, from: &CameraKey, to: &CameraKey) {
+        while let Some(first) = self.strands.get(self.settled)
+            && first.end < from.time
+        {
+            self.reached = self.reached.after(first);
+            self.settled += 1;
+        }
+        let live = self.strands.split_off(self.settled);
+        let ending: Vec<usize> = (0..live.len())
+            .filter(|i| live[*i].end == from.time)
+            .collect();
+        let mut best: Option<Vec<Strand>> = None;
+        // Every choice of them, those of fewer first.
+        let mut choices: Vec<u32> = (0..1 << ending.len()).collect();
+        choices.sort_by_key(|choice| choice.count_ones());
+        for choice in choices {
+            let chosen = |place: usize| choice >> place & 1 == 1;
+            let going: Vec<usize> = ending
+                .iter()
+                .enumerate()
+                .filter(|(place, _)| chosen(*place))
+                .map(|(_, i)| *i)
+                .collect();
+            let strands = self.explained(live.clone(), &going, from, to);
+            if best.as_ref().is_none_or(|best| strands.len() < best.len()) {
+                best = Some(strands);
+            }
+        }
+        let best = best.expect("choosing none is always a choice");
+        self.strands.extend(best);
+    }
+
+    /// `strands` if those of `going` go on until `to`, with the new ones that
+    /// it takes besides.
+    fn explained(
+        &self,
+        mut strands: Vec<Strand>,
+        going: &[usize],
+        from: &CameraKey,
+        to: &CameraKey,
+    ) -> Vec<Strand> {
+        // What was measured over a short span is less exact over a long one.
+        let mut slack = 1.0;
+        for i in going {
+            let strand = &mut strands[*i];
+            slack += strand.stretch(to.time);
+            strand.amount = strand.until(to.time);
+            strand.end = to.time;
+        }
+        let left = self.left(&strands, &from.camera, &to.camera);
+        let tolerance = rounding(self.channel) * slack;
+        for (own_axis, amount) in left.into_iter().filter(|(_, x)| x.abs() > tolerance) {
+            strands.push(Strand {
+                channel: self.channel,
+                own_axis,
+                axis: turned(own_axis, from.camera.unit_rotation()),
+                amount,
+                start: from.time,
+                end: to.time,
+            });
+        }
+        strands
+    }
+
+    /// What the settled strands and then `strands` don't explain of the way to
+    /// the camera `to`, by the own axes of the camera `from`.
+    fn left(&self, strands: &[Strand], from: &Camera, to: &Camera) -> Vec<([f64; 3], f64)> {
+        let reached = strands.iter().fold(self.reached, Reached::after);
+        let own = from.unit_rotation();
+        match self.channel {
+            Channel::Lens => vec![(X, to.focal_length.value().ln() - reached.lens)],
+            Channel::Position => {
+                let left: [f64; 3] =
+                    std::array::from_fn(|i| to.position[i].value() - reached.position[i]);
+                let [x, y, z] = turned(left, undone(own));
+                vec![(Z, z), (X, x), (Y, y)]
+            }
+            Channel::Rotation => {
+                let left = followed(undone(reached.rotation), to.unit_rotation());
+                // By the camera's own axes, not the world's.
+                turns(followed(followed(own, left), undone(own)))
+            }
+        }
     }
 }
 

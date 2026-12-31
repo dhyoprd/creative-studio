@@ -176,6 +176,9 @@ pub(super) fn fell_back(fallback: &Fallback, most: Option<usize>) -> Vec<String>
         let said = said.map_or_else(String::new, |said| format!(" {said}"));
         lines.push(format!("{}: {kind}.{said}", tried.endpoint));
     }
+    if let Some(form) = &fallback.camera {
+        lines.push(format!("{} takes {form} only.", fallback.ran_on));
+    }
     lines
 }
 
@@ -198,7 +201,7 @@ pub(super) fn spent(spend: &Spend, budget: Option<Usd>) -> (String, String) {
 mod tests {
     use super::super::tests::job;
     use super::*;
-    use studio_core::{EndpointId, FailedTry, FailureKind, ModelId};
+    use studio_core::{CameraForm, EndpointId, FailedTry, FailureKind, ModelId};
 
     fn cents(cents: u64) -> Usd {
         Usd::from_cents(cents)
@@ -321,6 +324,7 @@ mod tests {
     #[test]
     fn a_fallback_names_each_endpoint_that_failed_and_how() {
         let fallback = Fallback {
+            camera: None,
             chosen: EndpointId("test/one".to_owned()),
             ran_on: EndpointId("test/two".to_owned()),
             other_model: Some(ModelId("other".to_owned())),
@@ -340,6 +344,14 @@ mod tests {
         assert_eq!(
             fell_back(&fallback, Some(200))[1],
             "test/one: the Endpoint is unavailable. The Provider said: “503”"
+        );
+        let in_words = Fallback {
+            camera: Some(CameraForm::Words),
+            ..fallback
+        };
+        assert_eq!(
+            fell_back(&in_words, None)[2],
+            "test/two takes the camera in words only."
         );
     }
 }

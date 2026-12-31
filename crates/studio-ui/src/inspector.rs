@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 use egui::{RichText, Role, Ui, WidgetInfo};
 use studio_core::api::Command;
 use studio_core::{
-    Asset, AssetId, Capability, DURATION_PARAM, EditRate, EndpointDescriptor, EndpointId,
-    FRAME_SIZE_PARAM, Format, ModelId, Node, NodeId, NodeTypeDescriptor, ParamKind, ParamValue,
-    Project, ProjectId, RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Shot, ShotId,
-    TakeId,
+    Asset, AssetId, CameraFit, Capability, DURATION_PARAM, EditRate, EndpointDescriptor,
+    EndpointId, FRAME_SIZE_PARAM, Format, ModelId, Node, NodeId, NodeTypeDescriptor, ParamKind,
+    ParamValue, Project, ProjectId, RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Shot,
+    ShotId, TakeId,
 };
 
 use crate::compiled::Compiled;
@@ -304,6 +304,10 @@ impl InspectorPanel {
                 let picked = routing::resolution_menu(ui, node.id, name, &label, *current, choices);
                 change = picked.map(Some).or(change);
             }
+            ParamValue::CameraFit(current) => {
+                let picked = camera_fit_menu(ui, node.id, name, &label, *current);
+                change = picked.map(Some).or(change);
+            }
             ParamValue::Text(text) => {
                 let id = ui.make_persistent_id(("param", node.id, name));
                 if let Some(typed) = self.drafts.text_box(ui, id, &label, text, Entry::Prose) {
@@ -337,6 +341,33 @@ fn made_at(ui: &mut Ui, node: NodeId, compiled: Option<&Compiled>) {
     if let Some(size) = routed.and_then(|routed| routed.params.get(FRAME_SIZE_PARAM)) {
         aside(ui, format!("Made at {} now", format_param(size)));
     }
+}
+
+/// The menu of how much of the camera a Node insists on, returning the one
+/// picked.
+fn camera_fit_menu(
+    ui: &mut Ui,
+    node: NodeId,
+    param: &str,
+    label: &str,
+    current: CameraFit,
+) -> Option<ParamValue> {
+    let mut picked = None;
+    let menu = egui::ComboBox::from_id_salt(("camera fit", node, param))
+        .selected_text(current.to_string())
+        .show_ui(ui, |ui| {
+            for fit in CameraFit::ALL {
+                let item = ui.selectable_label(fit == current, fit.to_string());
+                let name = format!("Camera fit {fit}");
+                item.widget_info(|| WidgetInfo::labeled(Role::Button, true, name.clone()));
+                if item.clicked() && fit != current {
+                    picked = Some(ParamValue::CameraFit(fit));
+                }
+            }
+        });
+    menu.response
+        .widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, label));
+    picked
 }
 
 /// The menu of the project's Assets, returning the one picked.
@@ -387,6 +418,7 @@ pub(crate) fn format_param(value: &ParamValue) -> String {
         ParamValue::EditRate(rate) if rate.den() == 1 => rate.num().to_string(),
         ParamValue::EditRate(rate) => format!("{}/{}", rate.num(), rate.den()),
         ParamValue::Asset(asset) => asset.to_string(),
+        ParamValue::CameraFit(fit) => fit.to_string(),
     }
 }
 
@@ -430,6 +462,11 @@ pub(crate) fn parse_param(kind: ParamKind, written: &str) -> Result<ParamValue, 
             })
         }
         ParamKind::Asset => Err("An Asset is picked from the project's Assets.".to_owned()),
+        ParamKind::CameraFit => CameraFit::ALL
+            .into_iter()
+            .find(|fit| text.eq_ignore_ascii_case(&fit.to_string()))
+            .map(ParamValue::CameraFit)
+            .ok_or_else(|| format!("“{text}” is not a camera fit: write any or exact.")),
     }
 }
 
