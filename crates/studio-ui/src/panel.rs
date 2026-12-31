@@ -14,10 +14,11 @@ pub enum Panel {
     Inspector,
     Jobs,
     SetViewport,
+    Characters,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 8] = [
+    pub const ALL: [Panel; 9] = [
         Panel::Storyboard,
         Panel::NodeGraph,
         Panel::PreviewViewport,
@@ -26,6 +27,7 @@ impl Panel {
         Panel::Inspector,
         Panel::Jobs,
         Panel::SetViewport,
+        Panel::Characters,
     ];
 
     /// What its header reads.
@@ -39,6 +41,7 @@ impl Panel {
             Panel::Inspector => "Inspector",
             Panel::Jobs => "Jobs",
             Panel::SetViewport => "Set Viewport",
+            Panel::Characters => "Characters",
         }
     }
 
@@ -48,6 +51,8 @@ impl Panel {
         match self {
             Panel::Jobs => Some(Panel::Assets),
             Panel::SetViewport => Some(Panel::NodeGraph),
+            // Not in one tab bar with the Assets, which are dragged to it.
+            Panel::Characters => Some(Panel::Inspector),
             Panel::Storyboard
             | Panel::NodeGraph
             | Panel::PreviewViewport
@@ -68,6 +73,7 @@ impl Panel {
             Panel::Inspector => "Nothing selected",
             Panel::Jobs => "No Jobs yet",
             Panel::SetViewport => "No Shot selected",
+            Panel::Characters => "No Characters yet",
         }
     }
 }

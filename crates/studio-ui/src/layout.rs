@@ -47,7 +47,8 @@ impl Default for Layout {
 impl Layout {
     pub(crate) fn of(preset: Preset) -> Layout {
         use Panel::{
-            Assets, Inspector, Jobs, NodeGraph, PreviewViewport, SetViewport, Storyboard, Timeline,
+            Assets, Characters, Inspector, Jobs, NodeGraph, PreviewViewport, SetViewport,
+            Storyboard, Timeline,
         };
 
         let mut tiles = Tiles::default();
@@ -58,10 +59,10 @@ impl Layout {
                 let viewport = pane(t, PreviewViewport);
                 let below = tabs(t, &[NodeGraph, SetViewport, Timeline]);
                 let middle = split(t, LinearDir::Vertical, &[(viewport, 1.0), (below, 1.0)]);
-                let inspector = pane(t, Inspector);
+                let inspector = tabs(t, &[Inspector, Characters]);
                 let below = tabs(t, &[Assets, Jobs]);
                 let right = split(t, LinearDir::Vertical, &[(inspector, 1.0), (below, 1.0)]);
-                let columns = [(storyboard, 2.0), (middle, 2.0), (right, 1.0)];
+                let columns = [(storyboard, 1.75), (middle, 2.0), (right, 1.35)];
                 split(t, LinearDir::Horizontal, &columns)
             }
             Preset::Shot => {
@@ -70,16 +71,16 @@ impl Layout {
                 let below = tabs(t, &[Timeline, Jobs]);
                 let middle = split(t, LinearDir::Vertical, &[(graph, 3.0), (below, 1.0)]);
                 let viewport = pane(t, PreviewViewport);
-                let inspector = pane(t, Inspector);
+                let inspector = tabs(t, &[Inspector, Characters]);
                 let right = split(t, LinearDir::Vertical, &[(viewport, 1.0), (inspector, 1.0)]);
-                let columns = [(left, 1.5), (middle, 3.0), (right, 1.5)];
+                let columns = [(left, 1.4), (middle, 2.8), (right, 1.8)];
                 split(t, LinearDir::Horizontal, &columns)
             }
             Preset::Edit => {
                 let left = tabs(t, &[Assets, Storyboard]);
                 let viewport = pane(t, PreviewViewport);
-                let inspector = pane(t, Inspector);
-                let columns = [(left, 1.0), (viewport, 2.0), (inspector, 1.0)];
+                let inspector = tabs(t, &[Inspector, Characters]);
+                let columns = [(left, 1.0), (viewport, 1.8), (inspector, 1.2)];
                 let above = split(t, LinearDir::Horizontal, &columns);
                 let below = tabs(t, &[Timeline, NodeGraph, SetViewport, Jobs]);
                 split(t, LinearDir::Vertical, &[(above, 3.0), (below, 2.0)])
