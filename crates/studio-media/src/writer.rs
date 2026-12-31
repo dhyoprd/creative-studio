@@ -1,17 +1,18 @@
 //! `studio-media`'s [`MediaWriter`]: video through libav, FFV1 in Matroska
 //! for lossless intermediates and AV1 or VP9 in WebM for Export (ADR-0013,
-//! ADR-0015), and lossless stills as PNG.
+//! ADR-0015), lossless stills as PNG, and sound alone as 32-bit float WAV.
 
 use std::path::Path;
 
 use studio_core::{
-    Frame, MediaError, MediaSink, MediaWriter, PixelFormat, Rational, VideoEncoding,
+    Frame, MediaError, MediaSink, MediaWriter, PixelFormat, Rational, SampleSink, SoundFormat,
+    VideoEncoding,
 };
 
-use crate::libav::{self, Encoder};
+use crate::libav::{self, Encoder, SoundCodec, SoundFile};
 use crate::still;
 
-/// Encodes video files and stills.
+/// Encodes video files, stills and sound.
 #[derive(Debug, Clone)]
 pub struct Writer;
 
@@ -92,6 +93,19 @@ impl MediaWriter for Writer {
 
     fn write_still(&self, file: &Path, frame: &Frame) -> Result<(), MediaError> {
         still::write(file, frame)
+    }
+
+    fn create_sound(
+        &self,
+        file: &Path,
+        format: SoundFormat,
+    ) -> Result<Box<dyn SampleSink>, MediaError> {
+        let channels = format.layout.channels();
+        let codec = SoundCodec::PcmFloat;
+        Ok(Box::new(Samples {
+            channels,
+            file: SoundFile::create(file, codec, format.sample_rate, channels as u32)?,
+        }))
     }
 }
 
@@ -208,6 +222,26 @@ impl MediaSink for TimedSink {
             self.encoder.push(last.tick, shows.max(1), &last.data)?;
         }
         self.encoder.finish()
+    }
+}
+
+/// A sound file being written.
+struct Samples {
+    channels: usize,
+    file: SoundFile,
+}
+
+impl SampleSink for Samples {
+    fn write(&mut self, samples: &[f32]) -> Result<(), MediaError> {
+        if !samples.len().is_multiple_of(self.channels) {
+            let (count, channels) = (samples.len(), self.channels);
+            return Err(invalid(format!("{count} samples for {channels} channels")));
+        }
+        self.file.push(samples)
+    }
+
+    fn finish(self: Box<Self>) -> Result<(), MediaError> {
+        self.file.finish()
     }
 }
 

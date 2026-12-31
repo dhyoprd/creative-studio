@@ -26,6 +26,7 @@ impl Executor for Quiet {
 fn prompt() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
         ordered_params: Vec::new(),
+        ranges: BTreeMap::new(),
         id: NodeTypeId::new("prompt"),
         version: NodeVersion::Native(1),
         inputs: Vec::new(),
@@ -41,6 +42,7 @@ fn prompt() -> NodeTypeDescriptor {
 fn text_to_video() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
         ordered_params: Vec::new(),
+        ranges: BTreeMap::new(),
         id: NodeTypeId::new("text_to_video"),
         version: NodeVersion::Native(1),
         inputs: vec![PortDecl::new("prompt", PortType::Text)],

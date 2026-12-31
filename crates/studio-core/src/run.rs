@@ -55,6 +55,7 @@ use crate::providers::{EndpointId, ProviderId};
 use crate::reuse::{Reuse, Standing};
 use crate::routing::RejectionReason;
 use crate::services::Services;
+use crate::sound_io::SoundIo;
 use crate::sounds::measure_values;
 use crate::time::Rational;
 use crate::writer::{OwnerLedger, WriterClient};
@@ -625,6 +626,15 @@ impl NodeEnv {
             cache.put(key, CostClass::Cheap, &outputs);
         }
         Ok(made)
+    }
+
+    /// Where the Node's sound comes from and goes.
+    pub(crate) fn sound_io(&self) -> SoundIo<'_> {
+        SoundIo {
+            blobs: &self.home.blobs,
+            reader: &*self.reader,
+            writer: &*self.writer,
+        }
     }
 
     /// Maps the Frames of `input` into media of its kind, stopping once the

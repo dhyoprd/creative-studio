@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use studio_core::{
     BlobHash, FrameRequest, FrameStream, MediaError, MediaReader, MediaSpec, PixelFormat,
-    PlaybackStream, Rational, SampleStream, SoundRequest, VideoSound, YuvMatrix,
+    PlaybackStream, Rational, SampleStream, SoundFormat, VideoSound, YuvMatrix,
 };
 
 use crate::audio;
@@ -113,7 +113,7 @@ impl MediaReader for Reader {
     fn open_sound(
         &self,
         file: &Path,
-        request: SoundRequest,
+        request: SoundFormat,
     ) -> Result<Box<dyn SampleStream>, MediaError> {
         readable(file)?;
         if proxy::probe(file)?.is_some() || Still::decode(file)?.is_some() {

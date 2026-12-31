@@ -1420,6 +1420,73 @@
           "type": "object"
         },
         {
+          "description": "A param is set to less or more than it may be.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "param": {
+              "type": "string"
+            },
+            "problem": {
+              "const": "param_out_of_range",
+              "type": "string"
+            },
+            "range": {
+              "$ref": "#/$defs/ParamRange"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "param",
+            "range"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An input that takes audio is fed a video that has no sound.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "port": {
+              "type": "string"
+            },
+            "problem": {
+              "const": "no_sound",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "port"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Node can't make any sound of what it is given.",
+          "properties": {
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "problem": {
+              "const": "nothing_to_hear",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "node",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
           "description": "An Asset param is not set.",
           "properties": {
             "node": {
@@ -2532,6 +2599,17 @@
             }
           ],
           "description": "The Shot's Set as of compile, for a Node whose type reads it."
+        },
+        "sound_length": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rational"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long the sound it makes is, in seconds, if that is known before it\nruns."
         },
         "takes_user_media": {
           "description": "Whether it works from the user's media: images, video or audio they\nimported, or that was made from such. If its Endpoint isn't on this\nmachine, running it sends that there. Text isn't media, whatever it\nwas made from.",
@@ -7193,6 +7271,13 @@
           "description": "Each param a Node of this type takes, with its default.",
           "type": "object"
         },
+        "ranges": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ParamRange"
+          },
+          "description": "What each of the number and seconds `params` that has a range is\nmeasured in, and how far it goes.",
+          "type": "object"
+        },
         "reads_set": {
           "description": "Whether a Node of this type works from the Set of the Shot whose Node\nGraph it is in. Compile gives it that Set as of then, and it is part\nof the cache key.",
           "type": "boolean"
@@ -7317,6 +7402,41 @@
         "characters",
         "strength",
         "number"
+      ],
+      "type": "string"
+    },
+    "ParamRange": {
+      "description": "What a param is measured in and how far it goes, both ends included.",
+      "properties": {
+        "max": {
+          "$ref": "#/$defs/Millionths"
+        },
+        "min": {
+          "$ref": "#/$defs/Millionths"
+        },
+        "unit": {
+          "$ref": "#/$defs/ParamUnit"
+        },
+        "zero": {
+          "description": "What 0 stands for, if that isn't none of the unit.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "unit",
+        "min",
+        "max"
+      ],
+      "type": "object"
+    },
+    "ParamUnit": {
+      "description": "What a param is measured in.",
+      "enum": [
+        "decibels",
+        "seconds"
       ],
       "type": "string"
     },

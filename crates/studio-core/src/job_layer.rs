@@ -900,6 +900,7 @@ mod tests {
         DagNode {
             characters: Vec::new(),
             camera: None,
+            sound_length: None,
             id: NodeId(1),
             node_type: NodeTypeId::new("film"),
             version: NodeVersion::Native(1),

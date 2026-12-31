@@ -35,6 +35,7 @@ pub(crate) fn node_type() -> (NodeTypeDescriptor, Arc<dyn Executor>) {
         // Compile types it as the image or the video its input is.
         outputs: vec![PortDecl::new("edges", PortType::Frames)],
         ordered_params: vec![[low.0.clone(), high.0.clone()]],
+        ranges: BTreeMap::new(),
         params: BTreeMap::from([low, high]),
         added_params: BTreeSet::new(),
         reads_set: false,

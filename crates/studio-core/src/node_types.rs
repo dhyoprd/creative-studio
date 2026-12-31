@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::asset::Asset;
+use crate::camera::Millionths;
 use crate::exec::Executor;
 use crate::graph::{Node, ParamKind, ParamValue};
 use crate::media::MediaKind;
@@ -84,8 +85,14 @@ impl PortType {
         )
     }
 
-    /// Whether an output of type `from` may feed an input of this type.
+    /// Whether an output of type `from` may feed an input of this type. One
+    /// that takes audio takes a video too, and uses its sound.
     pub fn accepts(self, from: PortType) -> bool {
+        self.carries(from) || (self == PortType::Audio && from == PortType::Video)
+    }
+
+    /// Whether what is of type `from` is what a port of this type carries.
+    pub(crate) fn carries(self, from: PortType) -> bool {
         let picture = |ty| matches!(ty, PortType::Video | PortType::Image);
         self == from
             || (self == PortType::Frames && picture(from))
@@ -150,6 +157,72 @@ pub enum CostClass {
     Expensive,
 }
 
+/// What a param is measured in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ParamUnit {
+    Decibels,
+    Seconds,
+}
+
+impl fmt::Display for ParamUnit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ParamUnit::Decibels => "dB",
+            ParamUnit::Seconds => "s",
+        })
+    }
+}
+
+/// What a param is measured in and how far it goes, both ends included.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ParamRange {
+    pub unit: ParamUnit,
+    pub min: Millionths,
+    pub max: Millionths,
+    /// What 0 stands for, if that isn't none of the unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zero: Option<String>,
+}
+
+impl ParamRange {
+    /// From `min` to `max` whole `unit`s.
+    pub fn whole(unit: ParamUnit, min: i32, max: i32) -> ParamRange {
+        let whole = |value: i32| {
+            let millionths = i64::from(value) * Millionths::ONE.millionths();
+            Millionths::from_millionths(millionths).unwrap_or(Millionths::MAX)
+        };
+        ParamRange {
+            unit,
+            min: whole(min),
+            max: whole(max),
+            zero: None,
+        }
+    }
+
+    /// Whether `value` is in it, as whatever isn't a number is.
+    pub fn holds(&self, value: &ParamValue) -> bool {
+        // Exactly: in millionths of the value's denominator.
+        let (millionths, den) = match value {
+            ParamValue::Number(number) => (i128::from(number.millionths()), 1),
+            ParamValue::Rational(rational) => {
+                let one = i128::from(Millionths::ONE.millionths());
+                (i128::from(rational.num()) * one, i128::from(rational.den()))
+            }
+            _ => return true,
+        };
+        let bound = |end: Millionths| i128::from(end.millionths()) * den;
+        (bound(self.min)..=bound(self.max)).contains(&millionths)
+    }
+}
+
+impl fmt::Display for ParamRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (min, max) = (self.min.value(), self.max.value());
+        write!(f, "{min} to {max} {}", self.unit)
+    }
+}
+
 /// A Node type as the compiler sees it, and as a client lists it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeTypeDescriptor {
@@ -171,6 +244,10 @@ pub struct NodeTypeDescriptor {
     /// the second.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ordered_params: Vec<[String; 2]>,
+    /// What each of the number and seconds `params` that has a range is
+    /// measured in, and how far it goes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ranges: BTreeMap<String, ParamRange>,
     /// Whether a Node of this type works from the Set of the Shot whose Node
     /// Graph it is in. Compile gives it that Set as of then, and it is part
     /// of the cache key.

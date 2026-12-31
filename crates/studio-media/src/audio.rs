@@ -6,7 +6,7 @@ mod stream;
 
 use std::path::Path;
 
-use studio_core::{AudioSpec, MediaError, SoundRequest, VideoSound};
+use studio_core::{AudioSpec, MediaError, SoundFormat, VideoSound};
 
 use self::source::Source;
 pub(crate) use self::stream::SoundStream;
@@ -55,7 +55,7 @@ pub(crate) fn of_video(
 /// Opens the sound of `file` as `request` asks, at its first sample.
 pub(crate) fn open(
     file: &Path,
-    request: SoundRequest,
+    request: SoundFormat,
     decoding: Decoding,
 ) -> Result<SoundStream, MediaError> {
     let input = Input::open_sound(file)?.ok_or(MediaError::NoSound)?;

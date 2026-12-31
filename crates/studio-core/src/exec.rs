@@ -20,7 +20,7 @@ use crate::fitting::seconds;
 use crate::graph::ParamValue;
 use crate::job_layer::JobOrder;
 use crate::jobs::{CharacterImages, FailureKind, JobId, JobPhase, JobRequest};
-use crate::media::{Frame, FrameRequest, MediaKind, MediaSpec};
+use crate::media::{Frame, FrameRequest, MediaKind, MediaSpec, SampleStream, SoundFormat};
 use crate::node_types::{PortDecl, PortType};
 use crate::poses::PoseTrack;
 use crate::preview::FrameStreamId;
@@ -95,7 +95,7 @@ impl Value {
             Value::Faces(_) => return ty == PortType::Faces,
             Value::FaceEmbedding(_) => return ty == PortType::FaceEmbedding,
         };
-        ty.accepts(match media.spec.kind() {
+        ty.carries(match media.spec.kind() {
             MediaKind::Video => PortType::Video,
             MediaKind::Image => PortType::Image,
             MediaKind::Audio => PortType::Audio,
@@ -139,7 +139,23 @@ pub trait Executor: Send + Sync {
     /// Runs the Node with `inputs` on its input ports, returning a value for
     /// each of its type's output ports. Blocks until done.
     fn execute(&self, ctx: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError>;
+
+    /// How long, in seconds, the sound is that a Node with these `params`
+    /// makes of `sounds`, for compile to know before it runs. `None` if that
+    /// can't be told yet, or it makes none. An error is why it can't make any.
+    fn sound_length(
+        &self,
+        params: &BTreeMap<String, ParamValue>,
+        sounds: &SoundLengths,
+    ) -> Result<Option<Rational>, String> {
+        let _ = (params, sounds);
+        Ok(None)
+    }
 }
+
+/// How long the sound on each audio input that something feeds is, in
+/// seconds, by port name. `None` where that isn't known yet.
+pub type SoundLengths = BTreeMap<String, Option<Rational>>;
 
 /// Whether a cancelled executor gives its Job up, for whoever has to know
 /// before the executor has noticed that it is to stop.
@@ -297,6 +313,29 @@ impl ExecCtx<'_> {
         map: impl FnMut(Frame) -> Result<Frame, ExecError>,
     ) -> Result<MediaRef, ExecError> {
         self.env.map_frames(input, request, map, self.supervisor)
+    }
+
+    /// Opens the sound of `input`, an audio file or a video, as `format`
+    /// says.
+    pub fn open_sound(
+        &self,
+        input: &MediaRef,
+        format: SoundFormat,
+    ) -> Result<Box<dyn SampleStream>, ExecError> {
+        self.env.sound_io().open(input, format)
+    }
+
+    /// Writes a sound in `format`, block by block: `fill` puts the next
+    /// samples in the room it is given, interleaved, and returns how many of
+    /// each channel those are, with less than the room only at the end. It is
+    /// lossless, what is over full scale included, and is ingested into the
+    /// project's bundle. Stops between blocks once cancelled.
+    pub fn make_sound(
+        &self,
+        format: SoundFormat,
+        fill: impl FnMut(&mut [f32]) -> Result<usize, ExecError>,
+    ) -> Result<MediaRef, ExecError> {
+        self.env.sound_io().make(self.supervisor, format, fill)
     }
 
     /// Submits `request` to the Node's routed Endpoint and blocks this

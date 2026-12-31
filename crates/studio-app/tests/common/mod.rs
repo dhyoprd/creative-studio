@@ -15,6 +15,7 @@ pub mod m4_scenario;
 pub mod scenario;
 pub mod secrecy;
 pub mod shot;
+pub mod sounds;
 pub mod studio;
 pub mod ui;
 pub mod videos;

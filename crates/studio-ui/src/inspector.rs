@@ -15,8 +15,8 @@ use studio_core::{
     Asset, AssetId, CAMERA_FIT_PARAM, CameraFit, Capability, CharacterId, ControlKind,
     DURATION_PARAM, DriftSource, EditRate, EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM,
     Format, Millionths, ModelId, Node, NodeGraph, NodeId, NodeTypeDescriptor, ParamKind,
-    ParamValue, Project, ProjectId, RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice,
-    Share, Shot, ShotId, Strength, TakeId,
+    ParamRange, ParamValue, Project, ProjectId, RESOLUTION_PARAM, Rational, Resolution,
+    ResolutionChoice, Share, Shot, ShotId, Strength, TakeId,
 };
 
 use crate::compiled::Compiled;
@@ -257,7 +257,15 @@ impl InspectorPanel {
             if name == CAMERA_FIT_PARAM && !is_fed(&shot.graph, node.id, CAMERA) {
                 continue;
             }
-            self.param(ui, project, node, (name.as_str(), default), shown, out);
+            let range = declared.ranges.get(name);
+            self.param(
+                ui,
+                project,
+                node,
+                (name.as_str(), default, range),
+                shown,
+                out,
+            );
             if name == CAMERA_FIT_PARAM
                 && let Some(routed) = shown.compiled.and_then(|c| c.node(node.id))
             {
@@ -311,7 +319,7 @@ impl InspectorPanel {
         ui: &mut Ui,
         project: &Project,
         node: &Node,
-        (name, default): (&str, &ParamValue),
+        (name, default, range): (&str, &ParamValue, Option<&ParamRange>),
         shown: Shown<'_>,
         out: &mut Outcome,
     ) {
@@ -321,6 +329,9 @@ impl InspectorPanel {
         let mut change = None;
         ui.horizontal(|ui| {
             ui.label(name);
+            if let Some(range) = range {
+                ui.weak(range.to_string());
+            }
             if set.is_some() {
                 let reset = ui
                     .small_button("Reset")
@@ -372,11 +383,24 @@ impl InspectorPanel {
                 let shown = format_param(scalar);
                 if let Some(typed) = self.drafts.text_box(ui, id, &label, &shown, Entry::Value) {
                     match parse_param(scalar.kind(), &typed) {
-                        Ok(parsed) => change = Some(Some(parsed)),
+                        Ok(parsed) => match range.filter(|range| !range.holds(&parsed)) {
+                            Some(range) => out.refused = Some(format!("{name} is {range}.")),
+                            None => change = Some(Some(parsed)),
+                        },
                         Err(why) => out.refused = Some(format!("{name}: {why}")),
                     }
                 }
             }
+        }
+        let is_zero = match value {
+            ParamValue::Rational(value) => *value == Rational::ZERO,
+            ParamValue::Number(value) => *value == Millionths::ZERO,
+            _ => false,
+        };
+        if let Some((range, zero)) = range.and_then(|range| Some((range, range.zero.as_ref()?)))
+            && is_zero
+        {
+            aside(ui, format!("0 {}: {zero}", range.unit));
         }
         if let Some(value) = change {
             out.edits.push(Edit::SetParam {

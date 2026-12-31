@@ -68,6 +68,7 @@ mod samples;
 mod secrets;
 mod seed;
 mod services;
+mod sound_io;
 mod sounds;
 mod storyboard;
 mod take;
@@ -106,7 +107,7 @@ pub use date::Date;
 pub use drift::{CharacterDrift, Drift, DriftSource, DriftVerdict, Likeness, NotScorable};
 pub use engine::Engine;
 pub use error::Error;
-pub use exec::{ExecCtx, ExecError, Executor, JobNode, MediaRef, Value, Values};
+pub use exec::{ExecCtx, ExecError, Executor, JobNode, MediaRef, SoundLengths, Value, Values};
 pub use export::{
     ExportCodec, ExportControl, ExportError, ExportId, ExportPlan, ExportRecord, ExportSettings,
     PlannedClip, SessionHost,
@@ -135,13 +136,14 @@ pub use machine::{ComputeDevice, DeviceNeed, DeviceTier, Machine, UnavailableTie
 pub use media::{
     AudioSpec, ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError,
     MediaKind, MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, PlaybackStream,
-    SampleStream, SoundLayout, SoundRequest, VideoCodec, VideoEncoding, VideoSound, VideoSpec,
-    YuvMatrix,
+    SampleSink, SampleStream, SoundFormat, SoundLayout, VideoCodec, VideoEncoding, VideoSound,
+    VideoSpec, YuvMatrix,
 };
 pub use model::{EditRate, Format, Project, ProjectId, Resolution, Revision};
 pub use money::Usd;
 pub use node_types::{
-    CostClass, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortDecl, PortType,
+    CostClass, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamRange, ParamUnit,
+    PortDecl, PortType,
 };
 pub use owner::{Owned, Owner};
 pub use playback::{

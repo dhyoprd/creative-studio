@@ -494,6 +494,7 @@ mod tests {
             makes_user_media: false,
             warnings: Vec::new(),
             rejected: Vec::new(),
+            sound_length: None,
             inputs: Vec::new(),
             output: false,
             key: CacheKey(BlobHash::of(&id.to_le_bytes())),

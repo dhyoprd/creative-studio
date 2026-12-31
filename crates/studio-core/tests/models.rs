@@ -213,6 +213,7 @@ impl Provider for Refusing {
 fn clip() -> NodeRegistry {
     let descriptor = NodeTypeDescriptor {
         ordered_params: Vec::new(),
+        ranges: Default::default(),
         id: NodeTypeId::new("clip"),
         version: NodeVersion::Native(1),
         inputs: Vec::new(),

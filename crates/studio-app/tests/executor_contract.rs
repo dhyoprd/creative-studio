@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use common::TestRoot;
+use common::{TestRoot, files_under};
 use studio_core::api::{Command, Reply};
 use studio_core::{
     BlobHash, CameraMove, ColorMeta, ColorRange, DagNode, ExecError, ExecutionDag, Frame,
@@ -73,16 +73,23 @@ fn the_same_key_gives_the_same_output(subject: Subject) {
 }
 
 fn a_cancelled_node_does_not_execute(subject: Subject) {
-    let (harness, _blobs) = subject.harness();
+    let (harness, blobs) = subject.harness();
+    let before = files_under(blobs.path());
     let cancelled = AtomicBool::new(true);
 
     let result = harness.execute(&subject.node, &subject.inputs, &cancelled);
 
     assert_eq!(result, Err(ExecError::Cancelled));
+    assert_eq!(
+        files_under(blobs.path()),
+        before,
+        "it leaves nothing behind"
+    );
 }
 
 fn cancelling_a_running_node_stops_it_promptly(subject: Subject) {
-    let (harness, _blobs) = subject.harness();
+    let (harness, blobs) = subject.harness();
+    let before = files_under(blobs.path());
     let cancel = Arc::new(AtomicBool::new(false));
     let canceller = {
         let cancel = cancel.clone();
@@ -101,6 +108,11 @@ fn cancelling_a_running_node_stops_it_promptly(subject: Subject) {
     // where it could still stop.
     if let Err(error) = result {
         assert_eq!(error, ExecError::Cancelled);
+        assert_eq!(
+            files_under(blobs.path()),
+            before,
+            "it leaves nothing behind"
+        );
     }
     let late = returned.saturating_duration_since(cancelled_at);
     assert!(
@@ -200,14 +212,26 @@ fn subject(node_of: fn(NodeId, NodeId) -> NodeId, inputs: Values) -> Subject {
     }
 }
 
-/// The video the media Node types run on.
-fn counter() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../studio-media/tests/fixtures/counter-vp9.webm")
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../studio-media/tests/fixtures")
+        .join(name)
 }
 
-/// An Asset source of the imported [`counter`] feeding the input `port` of a
+/// The video the per-frame Node types run on.
+fn counter() -> PathBuf {
+    fixture("counter-vp9.webm")
+}
+
+/// The video the Node types for sound run on.
+fn clicks() -> PathBuf {
+    fixture("clicks.mp4")
+}
+
+/// An Asset source of the imported `file` feeding the input `port` of a
 /// `node_type`, compiled in two projects, taking the Node `node_of` picks.
 fn media_subject(
+    file: &Path,
     (node_type, port): (&str, &str),
     node_of: fn(NodeId, NodeId) -> NodeId,
 ) -> Subject {
@@ -215,7 +239,7 @@ fn media_subject(
     let compiled = |name: &str| {
         let (project, _, _) = root.create(name, "");
         let shot = root.create_shot(project, None, "Lighthouse").unwrap();
-        let asset = ParamValue::Asset(root.import(project, counter()));
+        let asset = ParamValue::Asset(root.import(project, file.to_owned()));
         let asset = [("asset", asset)];
         let source = root.add_node(project, shot, "asset_source", asset);
         let mapped = root.add_node(project, shot, node_type, []);
@@ -243,21 +267,32 @@ fn media_subject(
 }
 
 fn asset_source() -> Subject {
-    media_subject(("test_tint", "frames"), |source, _| source)
+    media_subject(&counter(), ("test_tint", "frames"), |source, _| source)
+}
+
+/// A `node_type`, given `file` on its input `port`.
+fn given(file: PathBuf, node_type: &str, port: &str) -> Subject {
+    let mut subject = media_subject(&file, (node_type, port), |_, mapped| mapped);
+    let bytes = std::fs::read(&file).unwrap();
+    let media = MediaRef {
+        blob: BlobHash::of(&bytes),
+        spec: Reader::new(Decoding::Software).probe(&file).unwrap(),
+    };
+    subject.blobs = vec![(media.blob, file)];
+    subject.inputs = Values::from([(port.to_owned(), Value::Media(media))]);
+    subject
 }
 
 /// A per-frame `node_type`, given the [`counter`] on its input `port`.
 fn per_frame(node_type: &str, port: &str) -> Subject {
-    let mut subject = media_subject((node_type, port), |_, mapped| mapped);
-    let bytes = std::fs::read(counter()).unwrap();
-    let media = MediaRef {
-        blob: BlobHash::of(&bytes),
-        spec: Reader::new(Decoding::Software).probe(&counter()).unwrap(),
-    };
-    subject.blobs = vec![(media.blob, counter())];
-    subject.inputs = Values::from([(port.to_owned(), Value::Media(media))]);
+    let subject = given(counter(), node_type, port);
     warm_up_previews(&subject.root);
     subject
+}
+
+/// A `node_type` for sound, given the [`clicks`].
+fn sound(node_type: &str) -> Subject {
+    given(clicks(), node_type, "audio")
 }
 
 /// Shows one Frame, so that the GPU the first Preview opens is open. A cold
@@ -337,5 +372,8 @@ contract_suite! {
     asset_source_node => asset_source();
     test_tint_node => per_frame("test_tint", "frames");
     edges_node => per_frame("edges", "media");
+    gain_node => sound("gain");
+    fade_node => sound("fade");
+    trim_pad_offset_node => sound("trim_pad_offset");
     text_to_video_node => text_to_video();
 }

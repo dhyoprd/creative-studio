@@ -1,0 +1,123 @@
+//! The DSP Nodes (ADR-0027): what finishes a sound inside a Node Graph. They
+//! are Cheap Nodes in pure Rust, read any sound, a video's too, and write
+//! 48 kHz float. A mono sound stays mono, and any other becomes stereo.
+
+mod fade;
+mod gain;
+mod trim;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+pub use fade::FADE;
+pub use gain::GAIN;
+use studio_core::{
+    CostClass, ExecError, Executor, MediaError, MediaRef, NodeTypeDescriptor, NodeTypeId,
+    NodeVersion, ParamRange, ParamValue, PortDecl, PortType, Rational, SoundFormat, SoundLayout,
+    SoundLengths, Value, Values,
+};
+pub use trim::TRIM_PAD_OFFSET;
+
+/// The one input and the one output of a Node that changes a sound.
+const AUDIO: &str = "audio";
+/// The rate they all write, in samples a second.
+const RATE: u32 = SoundFormat::PROJECT.sample_rate;
+/// The longest a length that is asked for may be, in seconds.
+const HOUR: i32 = 3600;
+
+pub(crate) fn node_types() -> Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> {
+    vec![
+        (gain::descriptor(), Arc::new(gain::Gain)),
+        (fade::descriptor(), Arc::new(fade::Fade)),
+        (trim::descriptor(), Arc::new(trim::Trim)),
+    ]
+}
+
+/// A DSP Node type that makes one sound of one, and whose `params` each have a
+/// default and a range.
+fn one_to_one<const N: usize>(
+    id: &str,
+    params: [(&str, ParamValue, ParamRange); N],
+) -> NodeTypeDescriptor {
+    let names = params.into_iter().map(|(name, default, range)| {
+        let name = name.to_owned();
+        ((name.clone(), default), (name, range))
+    });
+    let (params, ranges): (BTreeMap<_, _>, BTreeMap<_, _>) = names.unzip();
+    NodeTypeDescriptor {
+        id: NodeTypeId::new(id),
+        version: NodeVersion::Native(1),
+        inputs: vec![PortDecl::new(AUDIO, PortType::Audio)],
+        outputs: vec![PortDecl::new(AUDIO, PortType::Audio)],
+        params,
+        added_params: BTreeSet::new(),
+        ordered_params: Vec::new(),
+        ranges,
+        reads_set: false,
+        cost: CostClass::Cheap,
+        capability: None,
+    }
+}
+
+/// The sound on the one input, what it is read and written as, and how many
+/// samples each channel of it has then.
+struct Input<'a> {
+    media: &'a MediaRef,
+    format: SoundFormat,
+    samples: u64,
+}
+
+impl<'a> Input<'a> {
+    fn of(inputs: &'a Values) -> Result<Input<'a>, ExecError> {
+        let media = inputs.get(AUDIO).and_then(Value::as_media);
+        let media = media.ok_or_else(|| ExecError::failed("there is no sound to work on"))?;
+        // A video that has no sound, or none that can be read.
+        let sound = (media.spec.sound())
+            .ok_or_else(|| ExecError::failed("the video it is given has no sound"))?;
+        Ok(Input {
+            media,
+            format: SoundFormat {
+                sample_rate: RATE,
+                layout: match sound.channels {
+                    1 => SoundLayout::Mono,
+                    _ => SoundLayout::Stereo,
+                },
+            },
+            samples: samples(sound.duration),
+        })
+    }
+
+    /// The one output, `made`.
+    fn output(made: MediaRef) -> Values {
+        Values::from([(AUDIO.to_owned(), Value::Media(made))])
+    }
+}
+
+fn unreadable(error: MediaError) -> ExecError {
+    ExecError::failed(format!("cannot read the sound: {error}"))
+}
+
+/// How many samples there are in `seconds`, to the nearest one.
+fn samples(seconds: Rational) -> u64 {
+    let den = i128::from(seconds.den());
+    let samples = i128::from(seconds.num()) * i128::from(RATE);
+    u64::try_from((samples + den / 2).div_euclid(den)).unwrap_or(0)
+}
+
+/// How long `samples` play, in seconds.
+fn seconds(samples: u64) -> Option<Rational> {
+    Rational::new(i64::try_from(samples).ok()?, RATE).ok()
+}
+
+/// How long the sound on the one input is as it is read, if that is known.
+fn input_samples(sounds: &SoundLengths) -> Option<u64> {
+    sounds.get(AUDIO).copied().flatten().map(samples)
+}
+
+/// The param `name` of `params`, which compile has made sure is a length.
+fn length(params: &BTreeMap<String, ParamValue>, name: &str) -> u64 {
+    match params.get(name) {
+        Some(ParamValue::Rational(length)) => samples(*length),
+        _ => 0,
+    }
+}

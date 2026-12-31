@@ -17,8 +17,12 @@ use super::error_text;
 pub(crate) enum SoundCodec {
     /// Lossless, and keeps what goes over full scale.
     PcmFloat,
+    // Used by lip-sync and what else sends sound to a Provider (#277).
+    #[cfg_attr(not(test), expect(dead_code))]
     /// What every Provider reads. Samples over full scale are cut off there.
     Pcm16,
+    // Used by Exports with sound (#258).
+    #[cfg_attr(not(test), expect(dead_code))]
     /// Opus at this many bits a second, for Exports (ADR-0014). It takes
     /// 48 kHz.
     Opus { bit_rate: u32 },
@@ -383,7 +387,12 @@ impl SoundFile {
                 return Err(encode_error("cannot create the file", opened));
             }
             output.created = true;
-            let written = sys::avformat_write_header(format, ptr::null_mut());
+            // A WAV has room for 4 GB, some three hours. This lets a longer
+            // one go on as RF64. Other muxers don't know the option.
+            let mut options = ptr::null_mut();
+            sys::av_dict_set(&mut options, c"rf64".as_ptr(), c"auto".as_ptr(), 0);
+            let written = sys::avformat_write_header(format, &mut options);
+            sys::av_dict_free(&mut options);
             if written < 0 {
                 return Err(encode_error("cannot write the header", written));
             }

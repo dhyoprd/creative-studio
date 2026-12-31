@@ -17,15 +17,17 @@ use crate::character_lock::{self, DagCharacter, DagReference};
 use crate::control::{ControlKind, ControlWish, Strength, is_short};
 use crate::date::Date;
 use crate::error::Error;
-use crate::exec::MediaRef;
+use crate::exec::{MediaRef, SoundLengths};
 use crate::fallback::{Ask, Asks};
 use crate::fitting::{Aspect, Fitted, LimitUnmet, ResolutionChoice, Wishes, seconds};
 use crate::graph::{Node, NodeGraph, NodeId, NodePin, ParamKind, ParamValue, PortRef};
 use crate::ledger::LastResult;
-use crate::media::MediaKind;
+use crate::media::{MediaKind, MediaSpec, VideoSound, VideoSpec};
 use crate::model::{Format, Project, Revision};
 use crate::money::Usd;
-use crate::node_types::{NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, PortType};
+use crate::node_types::{
+    NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamRange, PortType,
+};
 use crate::owner::{Owned, Owner};
 use crate::pricing::{Estimate, Extent};
 use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId, ProviderId, Quote};
@@ -221,6 +223,10 @@ pub struct DagNode {
     /// unless it goes to another, and one pinned to an Endpoint has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rejected: Vec<Rejection>,
+    /// How long the sound it makes is, in seconds, if that is known before it
+    /// runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_length: Option<Rational>,
     /// Each input with the output that feeds it. An optional input that
     /// nothing feeds is left out, and the Node runs without it.
     pub inputs: Vec<DagInput>,
@@ -512,6 +518,22 @@ pub enum CompileError {
         high: String,
     },
 
+    /// A param is set to less or more than it may be.
+    #[error("Node {node}'s param {param:?} must be {range}")]
+    ParamOutOfRange {
+        node: NodeId,
+        param: String,
+        range: ParamRange,
+    },
+
+    /// An input that takes audio is fed a video that has no sound.
+    #[error("Node {node}'s input {port:?} is given a video without sound")]
+    NoSound { node: NodeId, port: String },
+
+    /// The Node can't make any sound of what it is given.
+    #[error("Node {node} {reason}")]
+    NothingToHear { node: NodeId, reason: String },
+
     /// An Asset param is not set.
     #[error("Node {node}'s param {param:?} names no Asset")]
     NoAsset { node: NodeId, param: String },
@@ -638,6 +660,9 @@ impl CompileError {
             | CompileError::UnknownParam { node, .. }
             | CompileError::MistypedParam { node, .. }
             | CompileError::ParamsOutOfOrder { node, .. }
+            | CompileError::ParamOutOfRange { node, .. }
+            | CompileError::NoSound { node, .. }
+            | CompileError::NothingToHear { node, .. }
             | CompileError::NoAsset { node, .. }
             | CompileError::UnknownAsset { node, .. }
             | CompileError::UnknownCharacter { node, .. }
@@ -853,11 +878,36 @@ struct Compiler<'a> {
     /// what its Endpoint will be asked for. Any other Node may change what
     /// it is given, so nothing is known of what it makes.
     made: BTreeMap<NodeId, Extent>,
+    /// What is known of the sound that each Node so far makes. That of a
+    /// video has a length of its own.
+    sounds: BTreeMap<NodeId, KnownSound>,
     /// The Nodes so far whose outputs derive from the user's media.
     user_media: BTreeSet<NodeId>,
     /// What each Node so far asked Routing for.
     asks: Asks,
     errors: Vec<CompileError>,
+}
+
+/// What is known of a sound before it is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KnownSound {
+    /// A video that has none.
+    Silent,
+    /// This many seconds of it.
+    Lasts(Rational),
+}
+
+impl KnownSound {
+    /// That of media which exists.
+    fn of(spec: &MediaSpec) -> Option<KnownSound> {
+        match spec {
+            MediaSpec::Video(VideoSpec {
+                sound: Some(VideoSound::Silent { .. }),
+                ..
+            }) => Some(KnownSound::Silent),
+            spec => Some(KnownSound::Lasts(spec.sound()?.duration)),
+        }
+    }
 }
 
 impl<'a> Compiler<'a> {
@@ -879,6 +929,7 @@ impl<'a> Compiler<'a> {
                 circumstances,
             },
             made: BTreeMap::new(),
+            sounds: BTreeMap::new(),
             user_media: BTreeSet::new(),
             asks: Asks::default(),
             errors: Vec::new(),
@@ -902,9 +953,17 @@ impl<'a> Compiler<'a> {
         let mut params = self.params(node, node_type);
         let assets = self.assets(node.id, &params);
         let inputs = self.inputs(node, node_type);
-        if let Some(source) = node_type.source_param().and_then(|p| assets.get(p)) {
-            self.made.insert(node.id, Extent::of(&source.spec));
+        if let Some(param) = node_type.source_param() {
+            if let Some(source) = assets.get(param) {
+                self.made.insert(node.id, Extent::of(&source.spec));
+                let sound = KnownSound::of(&source.spec);
+                self.sounds.extend(sound.map(|sound| (node.id, sound)));
+            }
+        } else if node_type.outputs.iter().any(|p| p.ty == PortType::Frames) {
+            // Drawn frame by frame, so nothing is heard on it.
+            self.sounds.insert(node.id, KnownSound::Silent);
         }
+        let heard = self.heard(node.id, node_type, &inputs);
         let mut characters = self.characters(node.id, &params);
         let derived = |input: &&DagInput| self.user_media.contains(&input.from.node);
         let is_media = |input: &DagInput| {
@@ -927,6 +986,10 @@ impl<'a> Compiler<'a> {
             character_lock::send(&mut characters, &routed.quote.fitted.references);
             self.ask(node, capability, wishes, &routed.quote, &inputs);
             self.made.insert(node.id, routed.quote.made);
+            let makes_sound = node_type.outputs.iter().any(|p| p.ty == PortType::Audio);
+            if let Some(length) = routed.quote.made.duration.filter(|_| makes_sound) {
+                self.sounds.insert(node.id, KnownSound::Lasts(length));
+            }
             self.resolve(capability, &routed.quote.fitted, &mut params);
             endpoint = Some(routed.endpoint);
             cost = Some(routed.quote.cost);
@@ -934,6 +997,20 @@ impl<'a> Compiler<'a> {
             warnings = routed.quote.fitted.warnings;
             warnings.extend(routed.warnings);
             rejected = routed.rejected;
+        }
+        if let Some(executor) = self.node_types.executor(&node.node_type) {
+            match executor.sound_length(&params, &heard) {
+                Ok(Some(length)) => {
+                    self.sounds.insert(node.id, KnownSound::Lasts(length));
+                    let made = self.made.entry(node.id).or_default();
+                    made.duration = Some(length);
+                }
+                Ok(None) => {}
+                Err(reason) => self.errors.push(CompileError::NothingToHear {
+                    node: node.id,
+                    reason,
+                }),
+            }
         }
         if self.names_user_media(&params, &characters) {
             (takes_user_media, makes_user_media) = (true, true);
@@ -966,11 +1043,42 @@ impl<'a> Compiler<'a> {
             makes_user_media,
             warnings,
             rejected,
+            sound_length: match self.sounds.get(&node.id) {
+                Some(KnownSound::Lasts(length)) => Some(*length),
+                Some(KnownSound::Silent) | None => None,
+            },
             inputs,
             output: node.output,
             // Set once every upstream key is known.
             key: CacheKey(BlobHash::of(&[])),
         })
+    }
+
+    /// How long the sound on each of `inputs` that take audio is, as far as
+    /// known. One fed a video that has none is recorded.
+    fn heard(
+        &mut self,
+        node: NodeId,
+        node_type: &NodeTypeDescriptor,
+        inputs: &[DagInput],
+    ) -> SoundLengths {
+        let mut heard = SoundLengths::new();
+        for input in inputs {
+            if node_type.input(&input.port) != Some(PortType::Audio) {
+                continue;
+            }
+            let length = match self.sounds.get(&input.from.node) {
+                Some(KnownSound::Lasts(length)) => Some(*length),
+                Some(KnownSound::Silent) => {
+                    let port = input.port.clone();
+                    self.errors.push(CompileError::NoSound { node, port });
+                    None
+                }
+                None => None,
+            };
+            heard.insert(input.port.clone(), length);
+        }
+        heard
     }
 
     /// The type's defaults, overlaid with the params set on the Node.
@@ -1001,6 +1109,15 @@ impl<'a> Compiler<'a> {
                 Some(_) => {
                     params.insert(param.clone(), value.clone());
                 }
+            }
+        }
+        for (param, range) in &node_type.ranges {
+            if params.get(param).is_some_and(|value| !range.holds(value)) {
+                self.errors.push(CompileError::ParamOutOfRange {
+                    node: node.id,
+                    param: param.clone(),
+                    range: range.clone(),
+                });
             }
         }
         for [low, high] in &node_type.ordered_params {
@@ -1675,6 +1792,7 @@ mod tests {
             |ports: &[(&str, PortType)]| ports.iter().map(|(n, t)| PortDecl::new(n, *t)).collect();
         NodeTypeDescriptor {
             ordered_params: Vec::new(),
+            ranges: BTreeMap::new(),
             id: NodeTypeId::new(id),
             version: NodeVersion::Native(1),
             inputs: ports(inputs),
@@ -1995,6 +2113,7 @@ mod tests {
         let node = DagNode {
             characters: Vec::new(),
             camera: None,
+            sound_length: None,
             id: NodeId(3),
             node_type: NodeTypeId::new("text_to_video"),
             version: NodeVersion::Native(1),
@@ -2921,8 +3040,13 @@ mod tests {
                 to_type: PortType::Image,
             }]
         );
-        let sound = mapped_twice(clip, any(), "listen", "sound");
-        assert_eq!(sound.len(), 1, "a map is not sound: {sound:?}");
+        assert_eq!(
+            mapped_twice(clip, any(), "listen", "sound"),
+            [CompileError::NoSound {
+                node: NodeId(4),
+                port: "sound".to_owned(),
+            }]
+        );
 
         let stills = Limits {
             inputs: vec![MediaKind::Image],
