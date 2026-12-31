@@ -1010,7 +1010,8 @@ impl<'a> Walk<'a> {
             source: PlaybackSource::Timeline,
             start: Rational::ZERO,
             range: None,
-            looping: false,
+            // Its second and a half may pass before the stop on a slow machine.
+            looping: true,
             paused: true,
         });
         let Reply::PlaybackStarted { stream } = reply else {
