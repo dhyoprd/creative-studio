@@ -325,6 +325,13 @@ impl CameraPath {
         &self.keys
     }
 
+    /// This path with `key` in place of the one at its time, if there is one,
+    /// or else added to it.
+    pub fn with(&self, key: CameraKey) -> Result<CameraPath, CameraProblem> {
+        let others = self.keys.iter().filter(|other| other.time != key.time);
+        CameraPath::new(others.copied().chain([key]).collect())
+    }
+
     /// Whether the camera is the same all the time.
     pub fn is_still(&self) -> bool {
         self.keys

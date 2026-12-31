@@ -1,15 +1,17 @@
-//! Ticket #192: the Set Viewport shows the selected Shot's virtual camera
+//! Tickets #192 and #193: the Set Viewport shows the selected Shot's virtual camera
 //! from outside or through the lens, over a strip of Shot-local time. Looking
-//! is no change: nothing of it reaches the engine.
+//! is no change: nothing of it reaches the engine. In the view from outside the
+//! pointer moves and turns the camera itself.
 
 mod common;
 
 use common::ui::UiHarness;
 use egui::accesskit::Toggled;
-use egui::{Key, Modifiers, Rect, vec2};
+use egui::{Key, Modifiers, Pos2, Rect, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use studio_core::api::Command;
-use studio_core::{Camera, CameraKey, Millionths, ProjectId, Rational, ShotId};
+use studio_core::{Camera, CameraKey, CameraPath, Millionths, ProjectId, Rational, ShotId};
+use studio_render::{Orbit, View};
 
 const OUTSIDE: &str = "The Set of Lighthouse from outside";
 const LENS: &str = "What the camera of Lighthouse films";
@@ -58,6 +60,40 @@ fn set_camera(ui: &mut UiHarness, project: ProjectId, shot: ShotId, keys: Vec<Ca
         keys,
     };
     ui.root.apply(set).unwrap();
+    ui.settle();
+}
+
+/// The camera of `shot` as the engine has it.
+fn camera(ui: &UiHarness, project: ProjectId, shot: ShotId) -> CameraPath {
+    let snapshot = ui.root.snapshot(project);
+    let shot = snapshot.project.storyboard.shot(shot).unwrap();
+    shot.set.camera.clone()
+}
+
+/// Where the view from outside, as it is at first, shows `point`.
+fn shown(ui: &UiHarness, point: [Millionths; 3]) -> Pos2 {
+    let area = ui.rect(OUTSIDE);
+    let aspect = f64::from(area.width() / area.height());
+    let view = View::outside(&Orbit::default(), aspect);
+    let [x, y] = view.seen(point.map(Millionths::value)).unwrap();
+    area.center() + vec2(x as f32 * area.width(), -y as f32 * area.height()) / 2.0
+}
+
+/// Presses the first button at `from` and moves to `to`, without letting go.
+fn hold(ui: &mut UiHarness, from: Pos2, to: Pos2) {
+    ui.harness.hover_at(from);
+    ui.harness.run_ok();
+    ui.harness.drag_at(from);
+    ui.harness.run_ok();
+    ui.harness.hover_at(from.lerp(to, 0.5));
+    ui.harness.run_ok();
+    ui.harness.hover_at(to);
+    ui.harness.run_ok();
+}
+
+fn let_go(ui: &mut UiHarness, at: Pos2) {
+    ui.harness.drop_at(at);
+    ui.harness.run_ok();
     ui.settle();
 }
 
@@ -237,4 +273,123 @@ fn the_view_follows_what_any_client_does_to_the_camera() {
     ui.click("Harbour");
     assert!(ui.has("What the camera of Harbour films"));
     assert_eq!(playhead(&ui), "00:00:00:00");
+}
+
+/// The circle at the middle of the handles goes where the pointer does.
+#[test]
+fn a_drag_moves_the_camera_at_the_playhead_in_one_undo_step() {
+    let (mut ui, project, shot) = open();
+    let from = key(Rational::ZERO, -2.0, 3.0);
+    let mut to = key(seconds(4, 1), 2.0, 3.0);
+    to.camera.focal_length = Millionths::new(70.0).unwrap();
+    to.camera.f_stop = Millionths::new(2.8);
+    set_camera(&mut ui, project, shot, vec![from, to]);
+    let before = ui.root.snapshot(project).revision;
+
+    // At a key it changes that key's position, and nothing else.
+    let start = shown(&ui, from.camera.position);
+    let end = start + vec2(60.0, -45.0);
+    hold(&mut ui, start, end);
+    assert_eq!(ui.root.snapshot(project).revision, before, "not sent yet");
+    let_go(&mut ui, end);
+    let path = camera(&ui, project, shot);
+    let moved = path.keys()[0].camera;
+    let off = shown(&ui, moved.position).distance(end);
+    assert!(off < 1.0, "the camera is {off} points from the pointer");
+    let position = moved.position;
+    let expected = Camera {
+        position,
+        ..from.camera
+    };
+    assert_eq!(moved, expected);
+    assert_eq!(path.keys()[1..], [to]);
+
+    ui.command(Key::Z);
+    assert_eq!(camera(&ui, project, shot).keys(), [from, to]);
+
+    // Between two keys it writes one, with the lens as it was there.
+    let (_, at) = strip(&ui);
+    ui.click_at(at(0.5));
+    assert_eq!(playhead(&ui), "00:00:02:00");
+    let there = camera(&ui, project, shot).at(seconds(2, 1));
+    let start = shown(&ui, there.position);
+    let end = start + vec2(-40.0, -30.0);
+    hold(&mut ui, start, end);
+    // It is seen on the strip before it is one.
+    assert!(ui.has("Camera key at 00:00:02:00"));
+    assert_eq!(camera(&ui, project, shot).keys().len(), 2);
+    let_go(&mut ui, end);
+    let path = camera(&ui, project, shot);
+    let [first, new, last] = path.keys() else {
+        panic!("expected three keys, got {path:?}");
+    };
+    assert_eq!([*first, *last], [from, to]);
+    assert_eq!(new.time, seconds(2, 1));
+    let position = new.camera.position;
+    assert!(shown(&ui, position).distance(end) < 1.0);
+    let expected = Camera { position, ..there };
+    assert_eq!(new.camera, expected);
+
+    ui.command(Key::Z);
+    assert_eq!(camera(&ui, project, shot).keys(), [from, to]);
+}
+
+/// The ring that lies level pans: its nearest and farthest to either side are
+/// at the ends of what is level in the view.
+#[test]
+fn a_ring_turns_the_camera_where_it_stands() {
+    let (mut ui, project, shot) = open();
+    let still = key(Rational::ZERO, 0.0, 3.0);
+    set_camera(&mut ui, project, shot, vec![still]);
+
+    let middle = shown(&ui, still.camera.position);
+    let end = middle + vec2(45.0, 22.0);
+    hold(&mut ui, middle + vec2(75.0, 0.0), end);
+    let_go(&mut ui, end);
+
+    let path = camera(&ui, project, shot);
+    let [key] = path.keys() else {
+        panic!("expected one key, got {path:?}");
+    };
+    let rotation = key.camera.rotation;
+    let expected = Camera {
+        rotation,
+        ..still.camera
+    };
+    assert_eq!(key.camera, expected, "only turned");
+    let [right, up, _] = key.camera.axes();
+    assert!(up[1] > 0.99999, "it is still level: {up:?}");
+    assert!(right[0] < 0.95, "and has panned: {right:?}");
+
+    ui.command(Key::Z);
+    assert_eq!(camera(&ui, project, shot).keys(), [still]);
+}
+
+#[test]
+fn escape_gives_a_drag_up() {
+    let (mut ui, project, shot) = open();
+    let still = key(Rational::ZERO, 0.0, 3.0);
+    set_camera(&mut ui, project, shot, vec![still]);
+    let before = ui.root.snapshot(project).revision;
+    let start = shown(&ui, still.camera.position);
+    ui.harness.hover_at(start);
+    ui.settle();
+    let first = ui.harness.render().expect("a rendered frame");
+
+    hold(&mut ui, start, start + vec2(80.0, 20.0));
+    assert!(ui.harness.render().expect("a rendered frame") != first);
+    ui.harness.key_press(Key::Escape);
+    ui.harness.run_ok();
+    // The rest of the drag neither moves the camera nor turns the view.
+    hold(&mut ui, start + vec2(80.0, 20.0), start);
+    assert!(!ui.is_enabled("Reset view"));
+    let_go(&mut ui, start);
+
+    let after = ui.root.snapshot(project);
+    assert_eq!(after.revision, before, "nothing was sent");
+    assert!(!ui.is_enabled("Reset view"));
+    // The next drag is one as before.
+    hold(&mut ui, start, start + vec2(20.0, 20.0));
+    let_go(&mut ui, start + vec2(20.0, 20.0));
+    assert!(ui.root.snapshot(project).revision > before);
 }

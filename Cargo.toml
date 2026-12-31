@@ -44,6 +44,7 @@ eframe = { version = "0.38.0", default-features = false, features = [
 egui-wgpu = { version = "0.38.0", default-features = false, features = ["macos-window-resize-jitter-fix"] }
 egui_tiles = "0.19.0"
 egui-snarl = "0.13.0"
+transform-gizmo = "0.11.0"
 # Native file dialogs. `xdg-portal` is the Linux backend that needs neither GTK nor
 # Wayland headers; macOS and Windows use their own.
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
@@ -59,6 +60,8 @@ all = { level = "warn", priority = -1 }
 # Temporary (ADR-0012): drop each once its upstream releases for egui 0.38.
 # https://github.com/zakarumych/egui-snarl/pull/109
 # https://github.com/zakarumych/egui-scale/pull/9
+# https://github.com/urholaukkarinen/transform-gizmo/pull/116
 [patch.crates-io]
 egui-snarl = { git = "https://github.com/dhyoprd/egui-snarl", rev = "4c8187331cdc0dd83e76694703d10d46fd63a162" }
 egui-scale = { git = "https://github.com/dhyoprd/egui-scale", rev = "4a3f38e18f6af507fbb807ba52634a295298fa54" }
+transform-gizmo = { git = "https://github.com/dhyoprd/transform-gizmo", rev = "d22f494e80387200a1798f4058120e11b3c210f2" }

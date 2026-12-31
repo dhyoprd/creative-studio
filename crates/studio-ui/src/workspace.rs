@@ -37,7 +37,7 @@ use crate::projection::Projection;
 use crate::recent::RecentProjects;
 use crate::runs::Runs;
 use crate::selection::Selection;
-use crate::set_viewport::{Screen, SetViewport};
+use crate::set_viewport::{self, Screen, SetViewport};
 use crate::settings::Settings;
 use crate::storyboard::{Edit, StoryboardPanel};
 use crate::timeline::{self, TimelinePanel};
@@ -165,6 +165,8 @@ enum Intent {
     /// Import these media files.
     Import(Vec<PathBuf>),
     Edit(Edit),
+    /// A change of a Shot's virtual camera.
+    Camera(ShotId, set_viewport::Edit),
     /// Changes to the Node Graph of a Shot, made by one gesture.
     Graph(ShotId, Vec<node_graph::Edit>),
     /// Changes made in the Inspector to a Node of a Shot, or to which Take of
@@ -888,6 +890,7 @@ impl Workspace {
             }
             Intent::Import(files) => self.import(files),
             Intent::Edit(edit) => self.edit(|project| edit.command(project)),
+            Intent::Camera(shot, edit) => self.edit(|project| edit.command(project, shot)),
             Intent::Graph(shot, edits) => self.edits(
                 edits
                     .into_iter()
@@ -1700,7 +1703,11 @@ impl Behavior<Panel> for Panels<'_> {
             (Panel::SetViewport, Some(open)) => {
                 if let Some(project) = open.projection.project() {
                     let shot = self.selection.shot();
-                    open.set_viewport.show(ui, project, shot, self.screen);
+                    let viewport = &mut open.set_viewport;
+                    let edit = viewport.show(ui, project, shot, self.settled, self.screen);
+                    let edit = shot.zip(edit);
+                    self.intents
+                        .extend(edit.map(|(shot, edit)| Intent::Camera(shot, edit)));
                 } else {
                     ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
                 }

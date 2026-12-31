@@ -4,16 +4,20 @@
 //! client's change is seen as everywhere else. Where it is looked at from is
 //! UI state and goes through no API.
 
+mod edit;
+mod gizmo;
 mod screen;
 mod strip;
 
 use egui::{
-    Align, Color32, EventFilter, Key, Layout, PointerButton, Rect, Response, Sense, Ui, Vec2,
-    WidgetInfo, pos2, vec2,
+    Align, Color32, EventFilter, Key, Layout, Modifiers, PointerButton, Rect, Response, Sense, Ui,
+    Vec2, WidgetInfo, pos2, vec2,
 };
-use studio_core::{Project, Rational, Shot, ShotId};
-use studio_render::{Eye, Orbit, SetView};
+use studio_core::{CameraKey, CameraPath, Project, Rational, Shot, ShotId};
+use studio_render::{Eye, Orbit, SetView, View};
 
+pub(crate) use edit::Edit;
+use gizmo::{Handled, Handles};
 pub(crate) use screen::Screen;
 
 use crate::legible;
@@ -27,6 +31,12 @@ const STEP: f64 = 1.2;
 /// How many radians a drag over a point turns.
 const TURN: f64 = 0.01;
 
+/// How to work the view from outside.
+const OUTSIDE: &str = "Drag the camera's handles to move and turn it. Anywhere else, drag to look \
+     around, drag with the right button to move, and scroll to come nearer. With the keyboard: \
+     the arrows, with Shift to move, and + and \u{2212}.";
+const LENS: &str = "What the camera films, in the project's primary Format";
+
 /// From where the Shot's Set is looked at, and when.
 #[derive(Debug, Default)]
 pub(crate) struct SetViewport {
@@ -35,36 +45,48 @@ pub(crate) struct SetViewport {
     /// The Shot its playhead was last put in, and where, in seconds from the
     /// Shot's start.
     playhead: Option<(ShotId, Rational)>,
+    handles: Handles,
+    /// Whether a drag of a handle was given up whose button is still down.
+    abandoned: bool,
+    /// The Shot's camera as a drag has it, shown until the project does.
+    draft: Option<(ShotId, CameraPath)>,
 }
 
 impl SetViewport {
-    /// Draws the Set of `selected`, or says that no Shot is.
+    /// Draws the Set of `selected`, or says that no Shot is, and returns what
+    /// the user changed of its camera. `settled` is whether the project is
+    /// shown with all that was asked for.
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
         project: &Project,
         selected: Option<ShotId>,
+        settled: bool,
         screen: &mut Screen,
-    ) {
+    ) -> Option<Edit> {
         let Some(shot) = selected.and_then(|shot| project.storyboard.shot(shot)) else {
             ui.centered_and_justified(|ui| ui.heading(Panel::SetViewport.empty_heading()));
-            return;
+            return None;
         };
-        let camera = &shot.set.camera;
+        let draft = self.draft.take().filter(|(of, _)| *of == shot.id);
+        // A drag says in each frame anew how far it is.
+        let draft = draft.filter(|_| !settled && !self.handles.are_held());
+        let mut path = draft.map_or_else(|| shot.set.camera.clone(), |(_, path)| path);
         let put = self.playhead.filter(|(of, _)| *of == shot.id);
         let playhead = put.map_or(Rational::ZERO, |(_, time)| time);
         // Another client may have made it shorter.
-        let playhead = playhead.min(strip::length(camera));
-        self.toolbar(ui, project, shot, playhead);
+        let playhead = playhead.min(strip::length(&path));
+        self.toolbar(ui, project, &path, playhead);
         let gap = ui.spacing().item_spacing.y;
         let height = (ui.available_height() - strip::HEIGHT - gap).max(0.0);
         let room = vec2(ui.available_width(), height);
         let (area, response) = ui.allocate_exact_size(room, Sense::click_and_drag());
+        let mut edit = None;
         if !self.through_the_lens {
-            self.fly(ui, &response);
+            (path, edit) = self.directed(ui, &response, path, playhead);
         }
         let view = SetView {
-            camera: camera.clone(),
+            camera: path,
             time: playhead,
             format: project.primary_format,
             eye: match self.through_the_lens {
@@ -73,15 +95,23 @@ impl SetViewport {
             },
         };
         picture(ui, area, &view, screen);
-        described(ui, response, shot, &view.eye);
-        let playhead = strip::show(ui, camera, playhead, project.edit_rate);
+        if !self.through_the_lens {
+            self.handles.draw(ui, area);
+        }
+        described(ui, &response, shot, &view.eye);
+        let playhead = strip::show(ui, &view.camera, playhead, project.edit_rate);
         self.playhead = Some((shot.id, playhead));
+        if self.handles.are_held() || edit.is_some() || !settled {
+            self.draft = Some((shot.id, view.camera));
+        }
+        edit
     }
 
-    fn toolbar(&mut self, ui: &mut Ui, project: &Project, shot: &Shot, playhead: Rational) {
+    fn toolbar(&mut self, ui: &mut Ui, project: &Project, path: &CameraPath, playhead: Rational) {
         ui.horizontal(|ui| {
-            for (lens, name) in [(false, "Outside"), (true, "Lens")] {
-                if (ui.selectable_label(self.through_the_lens == lens, name)).clicked() {
+            for (lens, name, about) in [(false, "Outside", OUTSIDE), (true, "Lens", LENS)] {
+                let choice = ui.selectable_label(self.through_the_lens == lens, name);
+                if choice.on_hover_text(about).clicked() {
                     self.through_the_lens = lens;
                 }
             }
@@ -91,7 +121,7 @@ impl SetViewport {
                 self.orbit = Orbit::default();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let camera = shot.set.camera.at(playhead);
+                let camera = path.at(playhead);
                 let lens = (camera.focal_length.value() * 10.0).round() / 10.0;
                 let at = timecode::format(playhead, project.edit_rate);
                 ui.monospace(format!("{at}  {lens} mm"));
@@ -99,8 +129,47 @@ impl SetViewport {
         });
     }
 
+    /// Lets the pointer take the camera by its handles in the view from
+    /// outside, and the view with it otherwise. Returns the path as it is
+    /// then, and the edit that a drag makes when it ends.
+    fn directed(
+        &mut self,
+        ui: &Ui,
+        picture: &Response,
+        path: CameraPath,
+        playhead: Rational,
+    ) -> (CameraPath, Option<Edit>) {
+        let escaped = self.handles.are_held()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+        if escaped {
+            self.handles = Handles::default();
+        }
+        self.abandoned = (self.abandoned || escaped) && ui.input(|input| input.pointer.any_down());
+        let size = picture.rect.size().max(Vec2::splat(1.0));
+        let view = View::outside(&self.orbit, f64::from(size.x / size.y));
+        let handled = self.handles.show(ui, picture, &view, &path.at(playhead));
+        // What is left of a drag given up does nothing else.
+        self.fly(ui, picture, handled == Handled::No && !self.abandoned);
+        let (camera, dropped) = match handled {
+            Handled::No | Handled::Over => return (path, None),
+            Handled::Dragged(camera) => (camera, false),
+            Handled::Dropped(camera) => (camera, true),
+        };
+        let key = CameraKey {
+            time: playhead,
+            camera,
+        };
+        // Only a path with as many keys as there may be takes no other.
+        let Ok(path) = path.with(key) else {
+            return (path, None);
+        };
+        let edit = dropped.then(|| Edit::Set(path.keys().to_vec()));
+        (path, edit)
+    }
+
     /// Takes the view from outside where the pointer or the keyboard says.
-    fn fly(&mut self, ui: &Ui, response: &Response) {
+    /// `is_free` is whether the pointer's first button is for that.
+    fn fly(&mut self, ui: &Ui, response: &Response, is_free: bool) {
         let side = response.rect.size().min_elem().max(1.0);
         let turn =
             |orbit: Orbit, by: Vec2| orbit.turned(-f64::from(by.x) * TURN, f64::from(by.y) * TURN);
@@ -111,7 +180,7 @@ impl SetViewport {
             response.request_focus();
         }
         let by = response.drag_delta();
-        if response.dragged_by(PointerButton::Primary) {
+        if response.dragged_by(PointerButton::Primary) && is_free {
             self.orbit = match ui.input(|input| input.modifiers.shift) {
                 true => go(self.orbit, by),
                 false => turn(self.orbit, by),
@@ -180,8 +249,8 @@ fn picture(ui: &mut Ui, area: Rect, view: &SetView, screen: &mut Screen) {
     }
 }
 
-/// Says what the picture is, and how to look around in it.
-fn described(ui: &Ui, picture: Response, shot: &Shot, eye: &Eye) {
+/// Says what the picture is.
+fn described(ui: &Ui, picture: &Response, shot: &Shot, eye: &Eye) {
     let name = match eye {
         Eye::Lens => format!("What the camera of {} films", shot.name),
         Eye::Outside(_) => format!("The Set of {} from outside", shot.name),
@@ -191,11 +260,5 @@ fn described(ui: &Ui, picture: Response, shot: &Shot, eye: &Eye) {
         let stroke = ui.visuals().selection.stroke;
         let kind = egui::StrokeKind::Inside;
         ui.painter().rect_stroke(picture.rect, 0.0, stroke, kind);
-    }
-    if let Eye::Outside(_) = eye {
-        picture.on_hover_text(
-            "Drag to turn, drag with the right button to move, and scroll to come nearer. \
-             With the keyboard: the arrows, with Shift to move, and + and \u{2212}.",
-        );
     }
 }
