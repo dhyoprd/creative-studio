@@ -1,64 +1,69 @@
-//! Audio through libav: what a file of sound alone holds. It is measured, not
-//! yet played (ADR-0015's mixer comes with audio Tracks).
+//! Sound through libav, of a file that is only that or of a video: decoded
+//! from any exact sample, and measured (ADR-0015).
+
+mod source;
+mod stream;
 
 use std::path::Path;
 
-use studio_core::{AudioSpec, MediaError, Rational};
+use studio_core::{AudioSpec, MediaError, SoundRequest, VideoSound};
 
+use self::source::Source;
+pub(crate) use self::stream::SoundStream;
 use crate::Decoding;
-use crate::libav::{Decoder, Input, Packet, RawFrame, Received, Sound};
+use crate::libav::Input;
 
-/// What the sound in `file` is, or `None` if the file has a picture besides
-/// cover art, or no sound. All of it is decoded, because only that says how
-/// long it plays: containers round, guess, and count their encoder's padding.
-/// Packets that don't decode are left out, as a player leaves them out.
+/// What an audio file is, or `None` if the file has a picture besides cover
+/// art, or no sound. All of it is decoded, because only that says how long it
+/// plays: containers round, guess, and count their encoder's padding.
 pub(crate) fn probe(file: &Path, decoding: Decoding) -> Result<Option<AudioSpec>, MediaError> {
-    let Some(mut input) = Input::open_audio(file)? else {
+    let Some(input) = Input::open_sound(file)?.filter(|input| !input.has_picture()) else {
         return Ok(None);
     };
-    let mut decoder = Decoder::open(&input, decoding)?;
-    let mut packet = Packet::new();
-    let mut raw = RawFrame::new();
-    let mut first: Option<Sound> = None;
-    let mut duration = Rational::ZERO;
-    let mut draining = false;
-    loop {
-        match decoder.receive(&mut raw) {
-            Ok(Received::Frame) => {
-                let sound = raw.sound();
-                first.get_or_insert(sound);
-                duration = seconds(sound)
-                    .and_then(|played| duration.checked_add(played))
-                    .ok_or_else(|| unsupported("its length can't be held in exact time"))?;
-            }
-            Ok(Received::Ended) => break,
-            // Nothing more can come of a decoder that is already draining.
-            Ok(Received::NeedsInput) | Err(_) if draining => break,
-            Ok(Received::NeedsInput) | Err(_) => {
-                if input.read(&mut packet)? {
-                    // A damaged packet, which gives no sound.
-                    let _ = decoder.send(Some(&packet));
-                } else {
-                    decoder.send(None)?;
-                    draining = true;
-                }
-            }
-        }
-    }
-    match first {
-        Some(sound) if duration > Rational::ZERO => Ok(Some(AudioSpec {
-            codec: input.codec_name(),
-            sample_rate: sound.sample_rate,
-            channels: sound.channels,
-            duration,
-        })),
-        _ => Err(unsupported("none of its sound decodes")),
-    }
+    let source = Source::new(file, input, decoding);
+    let measured = source.and_then(|source| source.measure(&|| false));
+    measured.map_err(|error| match error {
+        MediaError::Decode { reason } => MediaError::Unsupported { reason },
+        error => error,
+    })
 }
 
-/// How long `sound` plays.
-fn seconds(sound: Sound) -> Option<Rational> {
-    Rational::new(i64::from(sound.samples), sound.sample_rate).ok()
+/// What sound the video `file` has, or `None` once `cancelled` says so. Sound
+/// that can't be read counts as none, with a note.
+pub(crate) fn of_video(
+    file: &Path,
+    decoding: Decoding,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<VideoSound> {
+    let measured = Input::open_sound(file).and_then(|input| {
+        let Some(input) = input else {
+            return Ok(Some(VideoSound::Silent { note: None }));
+        };
+        let sound = Source::new(file, input, decoding)?.measure(cancelled)?;
+        Ok(sound.map(VideoSound::Heard))
+    });
+    measured.unwrap_or_else(|error| {
+        let note = Some(match error {
+            // Said of the sound alone: the video is one that plays.
+            MediaError::Unsupported { reason } | MediaError::Decode { reason } => reason,
+            error => error.to_string(),
+        });
+        Some(VideoSound::Silent { note })
+    })
+}
+
+/// Opens the sound of `file` as `request` asks, at its first sample.
+pub(crate) fn open(
+    file: &Path,
+    request: SoundRequest,
+    decoding: Decoding,
+) -> Result<SoundStream, MediaError> {
+    let input = Input::open_sound(file)?.ok_or(MediaError::NoSound)?;
+    SoundStream::new(Source::new(file, input, decoding)?, request)
+}
+
+fn undecodable() -> MediaError {
+    unsupported("none of its sound decodes")
 }
 
 fn unsupported(reason: &str) -> MediaError {

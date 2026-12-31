@@ -96,6 +96,7 @@ impl MediaReader for AnyVideo {
             frame_rate: Rational::whole(24),
             frames: 1,
             duration: Rational::new(1, 24).unwrap(),
+            sound: None,
         }))
     }
 

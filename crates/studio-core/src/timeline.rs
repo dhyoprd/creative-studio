@@ -446,6 +446,7 @@ pub(crate) mod tests {
             frame_rate: Rational::whole(24),
             frames: 0,
             duration,
+            sound: None,
         })
     }
 

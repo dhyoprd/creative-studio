@@ -53,6 +53,35 @@ impl MediaSpec {
         }
     }
 
+    /// The sound it is known to have: its own if it is audio, or a video's.
+    pub fn sound(&self) -> Option<&AudioSpec> {
+        match self {
+            MediaSpec::Audio(audio) => Some(audio),
+            MediaSpec::Video(VideoSpec {
+                sound: Some(VideoSound::Heard(sound)),
+                ..
+            }) => Some(sound),
+            MediaSpec::Video(_) | MediaSpec::Image(_) => None,
+        }
+    }
+
+    /// Whether it is a video that nobody has measured the sound of yet.
+    pub(crate) fn is_sound_unmeasured(&self) -> bool {
+        matches!(self, MediaSpec::Video(video) if video.sound.is_none())
+    }
+
+    /// Notes what sound it has, if it is a video that nobody has measured.
+    /// Whether it was.
+    pub(crate) fn note_sound(&mut self, sound: VideoSound) -> bool {
+        match self {
+            MediaSpec::Video(video) if video.sound.is_none() => {
+                video.sound = Some(sound);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The coded frame size in pixels, or `None` for audio, which has none.
     pub fn size(&self) -> Option<(u32, u32)> {
         match self {
@@ -77,6 +106,26 @@ pub struct VideoSpec {
     pub frames: u64,
     /// When the last frame stops showing, in seconds.
     pub duration: Rational,
+    /// Whether it has sound. Absent for a video from before M5 that hasn't
+    /// been measured yet, and in what a [`FrameStream`] says of itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<VideoSound>,
+}
+
+/// What is known of a video's sound.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum VideoSound {
+    /// It has none.
+    Silent {
+        /// Why it counts as having none, if it does have sound, but none that
+        /// can be read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    /// It has this sound. Its time counts from the video's first frame, so
+    /// `duration` is when it ends, which may be before or after the picture.
+    Heard(AudioSpec),
 }
 
 /// A still image: one frame, shown at every time.
@@ -89,7 +138,8 @@ pub struct ImageSpec {
     pub codec: String,
 }
 
-/// Sound on its own, as it decodes. Cover art in the file doesn't count.
+/// Sound as it decodes: a file of it alone, where cover art doesn't count, or
+/// a video's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct AudioSpec {
     /// The codec's short name, such as `mp3` or `pcm_s16le`.
@@ -180,6 +230,42 @@ impl FrameRequest {
     }
 }
 
+/// How many channels a consumer wants its samples in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SoundLayout {
+    Mono,
+    /// Left, then right.
+    Stereo,
+}
+
+impl SoundLayout {
+    pub const fn channels(self) -> usize {
+        match self {
+            SoundLayout::Mono => 1,
+            SoundLayout::Stereo => 2,
+        }
+    }
+}
+
+/// How a consumer wants its samples: 32-bit float, interleaved. Full scale is
+/// from -1 to 1, and what goes over it is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SoundRequest {
+    /// Samples per second in each channel.
+    pub sample_rate: u32,
+    /// One channel becomes two alike, and two become one by their average.
+    /// More than two are mixed down so that they can't go over full scale.
+    pub layout: SoundLayout,
+}
+
+impl SoundRequest {
+    /// The project's own sound: 48 kHz stereo.
+    pub const PROJECT: SoundRequest = SoundRequest {
+        sample_rate: 48_000,
+        layout: SoundLayout::Stereo,
+    };
+}
+
 /// One decoded picture in host memory. The Tensor Bus handle (ADR-0009)
 /// replaces `data` when device frames arrive.
 #[derive(Clone, PartialEq, Eq)]
@@ -216,6 +302,9 @@ pub enum MediaError {
     /// The bytes are not an image, video or audio file this engine decodes.
     #[error("it is not a supported image, video or audio file: {reason}")]
     Unsupported { reason: String },
+    /// It is an image, or a video without sound, and samples were asked for.
+    #[error("it has no sound")]
+    NoSound,
     /// The media opened but a frame could not be decoded.
     #[error("cannot decode it: {reason}")]
     Decode { reason: String },
@@ -250,6 +339,39 @@ pub trait MediaReader: Send + Sync {
     /// positioned at its first frame. Audio has no Frames, so it is
     /// [`MediaError::Unsupported`] here.
     fn open(&self, file: &Path, request: FrameRequest) -> Result<Box<dyn FrameStream>, MediaError>;
+
+    /// Opens the sound of `file`, an audio file or a video, as a stream of
+    /// samples at the rate and in the layout asked for, positioned at its
+    /// first sample. Time counts from the first sample of an audio file, and
+    /// from a video's first frame: sound that starts later than the picture
+    /// starts with silence. What an encoder padded is left out.
+    /// [`MediaError::NoSound`] for what has none.
+    fn open_sound(
+        &self,
+        file: &Path,
+        request: SoundRequest,
+    ) -> Result<Box<dyn SampleStream>, MediaError> {
+        let _ = (file, request);
+        Err(MediaError::Unsupported {
+            reason: "this reader reads no sound".to_owned(),
+        })
+    }
+
+    /// Measures the sound of the video `file`, as [`MediaReader::probe`] does.
+    /// Sound that can't be read is none, with a note, and an error says the
+    /// file itself can't be read. `None` once `cancelled` says so, or if this
+    /// reader can't tell.
+    fn measure_sound(
+        &self,
+        file: &Path,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<VideoSound>, MediaError> {
+        let _ = cancelled;
+        match self.probe(file)? {
+            MediaSpec::Video(video) => Ok(video.sound),
+            MediaSpec::Image(_) | MediaSpec::Audio(_) => Ok(None),
+        }
+    }
 
     /// Opens `file` for playback of `blob`, preferring a ready proxy when
     /// one exists. `target` is the playback size; a larger source may queue
@@ -287,6 +409,24 @@ pub trait MediaReader: Send + Sync {
         let _ = blob;
         None
     }
+}
+
+/// An open media file's samples, in order. Reading is in pieces as large as
+/// the caller likes, so it stops when the caller does, and it holds no more
+/// than a moment of the sound however long that is.
+pub trait SampleStream: Send {
+    /// What it was opened with.
+    fn request(&self) -> SoundRequest;
+
+    /// Positions the stream at exactly `sample`, counted in each channel at
+    /// the rate asked for. Past the end, the stream is at its end.
+    fn seek(&mut self, sample: u64) -> Result<(), MediaError>;
+
+    /// Fills `samples` with the next ones, interleaved, and returns how many
+    /// it gave each channel: fewer than there is room for only at the end,
+    /// and 0 from then on. A room that isn't a whole number of samples for
+    /// every channel is an [`MediaError::InvalidRequest`].
+    fn read(&mut self, samples: &mut [f32]) -> Result<usize, MediaError>;
 }
 
 /// An open media file's Frames, in presentation order.

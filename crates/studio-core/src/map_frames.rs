@@ -164,6 +164,7 @@ mod tests {
             frame_rate: Rational::whole(2),
             frames: 2,
             duration: Rational::whole(1),
+            sound: None,
         })
     }
 

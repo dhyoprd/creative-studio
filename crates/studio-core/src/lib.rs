@@ -68,6 +68,7 @@ mod samples;
 mod secrets;
 mod seed;
 mod services;
+mod sounds;
 mod storyboard;
 mod take;
 mod tensor;
@@ -134,7 +135,8 @@ pub use machine::{ComputeDevice, DeviceNeed, DeviceTier, Machine, UnavailableTie
 pub use media::{
     AudioSpec, ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError,
     MediaKind, MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, PlaybackStream,
-    VideoCodec, VideoEncoding, VideoSpec, YuvMatrix,
+    SampleStream, SoundLayout, SoundRequest, VideoCodec, VideoEncoding, VideoSound, VideoSpec,
+    YuvMatrix,
 };
 pub use model::{EditRate, Format, Project, ProjectId, Resolution, Revision};
 pub use money::Usd;

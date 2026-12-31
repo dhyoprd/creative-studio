@@ -11,7 +11,7 @@ use crate::acceptance::UnknownJobs;
 use crate::analysis::AnalysisId;
 use crate::api::{Event, Mutation, Reply, Snapshot};
 use crate::asset;
-use crate::blobs::BlobStore;
+use crate::blobs::{BlobHash, BlobStore};
 use crate::bundle::Bundle;
 use crate::cache::MemoryCache;
 use crate::camera::CameraTimes;
@@ -23,7 +23,7 @@ use crate::export::{Export, ExportPlan, ExportRecord, ExportSettings, destinatio
 use crate::fallback::Asks;
 use crate::graph::NodeId;
 use crate::ledger::{JobChange, JobRecord, JobRecordId, JobState, NewJob, Spend, Timestamp};
-use crate::media::MediaReader;
+use crate::media::{MediaReader, VideoSound};
 use crate::model::{Project, ProjectId, Revision, State};
 use crate::node_types::NodeRegistry;
 use crate::owner::Owner;
@@ -89,6 +89,8 @@ enum Work {
     /// change it is not recorded for undo, so undo keeps reverting the
     /// client's own edits.
     KeepTake { owner: Owner, made: NewTake },
+    /// Notes what sound these videos have. Not recorded for undo either.
+    KeepSounds(BTreeMap<BlobHash, VideoSound>),
     /// Compiles a Shot's or a Cue's Node Graph as of the current revision, against the
     /// registries current when the request was made.
     Compile {
@@ -161,7 +163,7 @@ struct Message {
 
 /// What a writer's inbox carries.
 enum Inbox {
-    Message(Message),
+    Message(Box<Message>),
     /// Stop once every earlier message is applied.
     Close,
 }
@@ -383,6 +385,14 @@ impl WriterClient {
         }
     }
 
+    /// Notes what sound the project's videos have, by their bytes.
+    pub(crate) fn keep_sounds(&self, sounds: BTreeMap<BlobHash, VideoSound>) -> Result<(), Error> {
+        match self.send(None, Work::KeepSounds(sounds))? {
+            Done::Recorded => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
     /// The project's blobs, which Runs ingest Job outputs into.
     pub(crate) fn blobs(&self) -> &BlobStore {
         &self.blobs
@@ -399,11 +409,11 @@ impl WriterClient {
             message: "the project's writer stopped".to_owned(),
         };
         self.sender
-            .send(Inbox::Message(Message {
+            .send(Inbox::Message(Box::new(Message {
                 expect_revision,
                 work,
                 reply,
-            }))
+            })))
             .map_err(|_| gone())?;
         response.recv().map_err(|_| gone())?
     }
@@ -456,6 +466,10 @@ impl Writer {
         match work {
             Work::Client(op) => self.reply(op).map(Done::Reply),
             Work::KeepTake { owner, made } => self.keep_take(owner, made).map(Done::Take),
+            Work::KeepSounds(sounds) => {
+                self.keep_sounds(&sounds)?;
+                Ok(Done::Recorded)
+            }
             Work::Compile {
                 owner,
                 node_types,
@@ -573,6 +587,20 @@ impl Writer {
                 message: "adding a Take handed out no Take id".to_owned(),
             }),
         }
+    }
+
+    fn keep_sounds(&mut self, sounds: &BTreeMap<BlobHash, VideoSound>) -> Result<(), Error> {
+        let mut next = self.state.clone();
+        let mut news = false;
+        for asset in &mut next.project.assets {
+            if let Some(sound) = sounds.get(&asset.blob) {
+                news |= asset.spec.note_sound(sound.clone());
+            }
+        }
+        if news {
+            self.commit(next, Edit::All(Vec::new()), Mutation::MeasureSounds)?;
+        }
+        Ok(())
     }
 
     fn shot(&self, shot: ShotId) -> Result<&Shot, Error> {

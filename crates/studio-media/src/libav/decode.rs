@@ -114,13 +114,20 @@ impl Drop for Decoder {
     }
 }
 
-/// How much sound a decoded audio frame holds, and in what layout.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Sound {
-    /// Samples in each channel, without any padding the encoder added.
-    pub(crate) samples: u32,
-    pub(crate) sample_rate: u32,
-    pub(crate) channels: u32,
+/// Where a channel is heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Speaker {
+    Left,
+    Right,
+    Centre,
+    /// Beside or behind the listener.
+    SurroundLeft,
+    SurroundRight,
+    SurroundCentre,
+    /// A subwoofer.
+    LowFrequency,
+    /// The container doesn't say, or it is somewhere rarer.
+    Elsewhere,
 }
 
 /// A decoded frame in libav's own layout.
@@ -151,15 +158,55 @@ impl RawFrame {
             .find(|&t| t != sys::AV_NOPTS_VALUE)
     }
 
-    /// What it holds of an audio stream.
-    pub(crate) fn sound(&self) -> Sound {
-        let frame = self.get();
-        let count = |value: libc::c_int| u32::try_from(value).unwrap_or(0);
-        Sound {
-            samples: count(frame.nb_samples),
-            sample_rate: count(frame.sample_rate),
-            channels: count(frame.ch_layout.nb_channels),
+    /// The samples in each channel of an audio frame, without any padding the
+    /// encoder added.
+    pub(crate) fn samples(&self) -> u32 {
+        u32::try_from(self.get().nb_samples).unwrap_or(0)
+    }
+
+    /// The samples a second in each channel of an audio frame.
+    pub(crate) fn sample_rate(&self) -> u32 {
+        u32::try_from(self.get().sample_rate).unwrap_or(0)
+    }
+
+    /// Where each channel of an audio frame is heard, in their order.
+    pub(crate) fn speakers(&self) -> Vec<Speaker> {
+        let layout = &self.get().ch_layout;
+        let count = usize::try_from(layout.nb_channels).unwrap_or(0);
+        let mut speakers = Vec::with_capacity(count);
+        if layout.order == sys::AVChannelOrder::AV_CHANNEL_ORDER_NATIVE {
+            // SAFETY: a layout in native order holds a mask, whose bits are the
+            // channels in their order. It is read as a number because a file
+            // may set bits that no `AVChannel` names.
+            let mask = unsafe { layout.u.mask };
+            let named = (0..u64::BITS).filter(|bit| mask & 1 << bit != 0);
+            speakers.extend(named.map(speaker_of));
         }
+        speakers.resize(count, Speaker::Elsewhere);
+        speakers
+    }
+}
+
+/// Who plays the channel at `bit` of a native layout's mask.
+fn speaker_of(bit: u32) -> Speaker {
+    use sys::AVChannel::*;
+    let is = |channels: &[sys::AVChannel]| channels.iter().any(|&channel| channel as u32 == bit);
+    if is(&[AV_CHAN_FRONT_LEFT]) {
+        Speaker::Left
+    } else if is(&[AV_CHAN_FRONT_RIGHT]) {
+        Speaker::Right
+    } else if is(&[AV_CHAN_FRONT_CENTER]) {
+        Speaker::Centre
+    } else if is(&[AV_CHAN_BACK_LEFT, AV_CHAN_SIDE_LEFT]) {
+        Speaker::SurroundLeft
+    } else if is(&[AV_CHAN_BACK_RIGHT, AV_CHAN_SIDE_RIGHT]) {
+        Speaker::SurroundRight
+    } else if is(&[AV_CHAN_BACK_CENTER]) {
+        Speaker::SurroundCentre
+    } else if is(&[AV_CHAN_LOW_FREQUENCY, AV_CHAN_LOW_FREQUENCY_2]) {
+        Speaker::LowFrequency
+    } else {
+        Speaker::Elsewhere
     }
 }
 

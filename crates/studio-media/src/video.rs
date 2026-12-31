@@ -208,6 +208,7 @@ impl VideoStream {
             frame_rate: index.frame_rate,
             frames: index.starts.len() as u64,
             duration: index.duration,
+            sound: None,
         });
         let mut stream = VideoStream {
             spec,

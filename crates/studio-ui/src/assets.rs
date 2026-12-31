@@ -9,7 +9,7 @@
 use egui::{Align, Layout, RichText, Sense, Ui, UiBuilder, vec2};
 use studio_core::{
     Asset, AssetId, DriftSource, MediaKind, MediaSpec, NodeTypeDescriptor, NodeTypeId, Project,
-    Rational,
+    Rational, VideoSound,
 };
 
 use crate::Panel;
@@ -105,6 +105,22 @@ fn what(ui: &mut Ui, asset: &Asset) {
         MediaSpec::Video(video) => {
             ui.label(duration_text(video.duration));
             ui.label(frame_rate_text(video.frame_rate));
+            match &video.sound {
+                Some(VideoSound::Heard(sound)) => {
+                    ui.weak("Sound");
+                    ui.label(duration_text(sound.duration));
+                    ui.label(sample_rate_text(sound.sample_rate));
+                    ui.label(channels_text(sound.channels));
+                }
+                Some(VideoSound::Silent { note: None }) => {
+                    ui.weak("No sound");
+                }
+                Some(VideoSound::Silent { note: Some(note) }) => {
+                    ui.weak("No sound that can be read").on_hover_text(note);
+                }
+                // Being measured.
+                None => {}
+            }
         }
         MediaSpec::Audio(audio) => {
             ui.label(duration_text(audio.duration));

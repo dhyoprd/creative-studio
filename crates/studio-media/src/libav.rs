@@ -1,12 +1,14 @@
 //! The narrow safe wrapper over `ffmpeg-sys-next` (ADR-0013). This module is
 //! the only place in the workspace that calls libav, and the only one allowed
 //! `unsafe`. It reports which libav the process loaded, and demuxes, decodes,
-//! seeks and converts video, and encodes and muxes it for the `MediaWriter`.
+//! seeks and converts video and sound, and encodes and muxes video for the
+//! `MediaWriter`.
 
 mod decode;
 mod demux;
 mod encode;
 mod mjpeg;
+mod resample;
 mod scale;
 // Used by the DSP Nodes (#248) and by Exports with sound (#258).
 #[cfg(test)]
@@ -19,10 +21,11 @@ use std::sync::Once;
 use ffmpeg_sys_next as sys;
 use studio_core::MediaError;
 
-pub(crate) use decode::{Decoder, RawFrame, Received, Sound};
+pub(crate) use decode::{Decoder, RawFrame, Received, Speaker};
 pub(crate) use demux::{Input, Packet};
 pub(crate) use encode::Encoder;
 pub(crate) use mjpeg::MjpegEncoder;
+pub(crate) use resample::{Resampler, ToFloat};
 pub(crate) use scale::Converter;
 
 use crate::License;

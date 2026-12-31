@@ -50,3 +50,32 @@ ffmpeg -y -v error -f lavfi -i "$(counter 24 2)" \
     -c:v libvpx-vp9 -lossless 1 -colorspace bt709 -color_primaries bt709 -color_trc bt709 \
     -color_range tv -map_metadata -1 -fflags +bitexact \
     bt709.webm
+
+# 3 s of sound that says where it is: a click at 0.1 s and every half second
+# after, smooth enough that lossy codecs keep its peak in place, over a quiet
+# tone. In each kind of file that pads, rounds and seeks in its own way.
+clicks() { # rate
+    echo "aevalsrc='0.8*exp(-pow((mod(t+0.15,0.5)-0.25)*4000,2))+0.02*sin(2*PI*330*t)':s=$1:d=3"
+}
+ffmpeg -y -v error -f lavfi -i "$(clicks 44100)" -c:a flac -map_metadata -1 -fflags +bitexact clicks.flac
+ffmpeg -y -v error -f lavfi -i "$(clicks 44100)" -c:a libmp3lame -b:a 48k -map_metadata -1 -fflags +bitexact clicks.mp3
+ffmpeg -y -v error -f lavfi -i "$(clicks 48000)" -c:a libopus -b:a 24k -map_metadata -1 -fflags +bitexact clicks.opus
+
+# The same beside a picture that shows a frame every quarter second: in MP4
+# with AAC, and in Matroska with sound that starts 0.5 s after the picture and
+# 0.25 s before it.
+slides="color=black:s=64x48:r=4:d=3"
+ffmpeg -y -v error -f lavfi -i "$slides" -f lavfi -i "$(clicks 44100)" \
+    -c:v libx264 -g 4 -c:a aac -b:a 48k -map_metadata -1 -fflags +bitexact clicks.mp4
+ffmpeg -y -v error -f lavfi -i "$slides" -itsoffset 0.5 -f lavfi -i "$(clicks 48000)" \
+    -c:v libvpx-vp9 -g 4 -c:a libopus -b:a 24k -map_metadata -1 -fflags +bitexact clicks-late.webm
+ffmpeg -y -v error -itsoffset 0.25 -f lavfi -i "$slides" -f lavfi -i "$(clicks 48000)" \
+    -c:v libvpx-vp9 -g 4 -c:a flac -map_metadata -1 -fflags +bitexact clicks-early.mkv
+
+# Matroska again, whose timestamps are milliseconds: Vorbis, which mixes blocks
+# of two sizes, and Opus with its second packet and one halfway lost.
+ffmpeg -y -v error -f lavfi -i "$slides" -f lavfi -i "$(clicks 44100)" \
+    -c:v libvpx-vp9 -g 4 -c:a libvorbis -q:a 0 -map_metadata -1 -fflags +bitexact clicks-vorbis.webm
+ffmpeg -y -v error -f lavfi -i "$slides" -f lavfi -i "$(clicks 48000)" \
+    -c:v libvpx-vp9 -g 4 -c:a libopus -b:a 24k -bsf:a "noise=drop='eq(n,1)+eq(n,70)'" \
+    -map_metadata -1 -fflags +bitexact clicks-lost.webm
