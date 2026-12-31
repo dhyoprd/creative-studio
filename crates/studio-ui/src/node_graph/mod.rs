@@ -328,6 +328,8 @@ pub(crate) fn port_color(ty: PortType) -> Color32 {
         PortType::Video => Color32::from_rgb(0x4C, 0x9B, 0xE8),
         PortType::Audio => Color32::from_rgb(0xB1, 0x7B, 0xE0),
         PortType::Frames => Color32::from_rgb(0x3F, 0xC1, 0xC0),
+        // No Node has a pin of it.
+        PortType::Faces => Color32::GRAY,
         PortType::PoseTrack => Color32::from_rgb(0xE8, 0x6A, 0x8D),
         PortType::Camera => Color32::from_rgb(0xC6, 0xD1, 0x4E),
     }

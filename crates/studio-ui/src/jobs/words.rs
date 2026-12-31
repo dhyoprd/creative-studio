@@ -4,9 +4,11 @@ use std::time::Duration;
 
 use egui::{Color32, Visuals};
 use studio_core::{
-    Estimate, Fallback, JobFailure, JobRecord, JobState, Project, Spend, Timestamp, Usd,
+    AnalysisSubject, Estimate, Fallback, JobFailure, JobRecord, JobState, Project, Spend,
+    Timestamp, Usd,
 };
 
+use super::ledger::Line;
 use crate::compiled::{dollars, estimated};
 use crate::legible;
 use crate::outside::excerpt;
@@ -76,10 +78,34 @@ fn is_free(job: &JobRecord) -> bool {
     job.est_cost == Estimate::default()
 }
 
-/// The Shot a Job is for.
+/// What an analysis looks at.
+fn subject(subject: &AnalysisSubject, project: &Project) -> String {
+    match subject {
+        AnalysisSubject::References { character } => {
+            let mut characters = project.characters.iter();
+            match characters.find(|other| other.id == *character) {
+                Some(character) => format!("The references of “{}”", character.name),
+                None => "The references of a Character that was deleted".to_owned(),
+            }
+        }
+    }
+}
+
+/// What a line is of, as its buttons and a screen reader call it.
+pub(super) fn name(line: &Line) -> String {
+    match &line.job.analysis {
+        Some(analysis) => format!("analysis {}", analysis.id),
+        None => format!("Job {}", line.id.0),
+    }
+}
+
+/// The Shot a Job is for, or what its analysis looks at.
 pub(super) fn shot(job: &JobRecord, project: &Project) -> String {
     let Some(shot) = job.shot else {
-        return "Not for a Shot".to_owned();
+        return match &job.analysis {
+            Some(analysis) => subject(&analysis.subject, project),
+            None => "Not for a Shot".to_owned(),
+        };
     };
     match project.storyboard.shot(shot) {
         Some(shot) => format!("“{}”", shot.name),

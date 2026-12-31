@@ -1,6 +1,7 @@
 //! Kernel: ids, rational time, project model, Node Graph, Execution DAG, Command/Event API and the core traits. Depends on no workspace crate (ADR-0001).
 
 mod acceptance;
+mod analysis;
 pub mod api;
 mod asset;
 mod blobs;
@@ -54,6 +55,7 @@ mod price_watch;
 mod pricing;
 mod provider_keys;
 mod providers;
+mod references;
 mod reuse;
 mod routing;
 mod run;
@@ -69,6 +71,9 @@ mod weights;
 mod writer;
 
 pub use acceptance::{RunAcceptance, RunNeed};
+pub use analysis::{
+    AnalysisId, AnalysisOutcome, AnalysisSubject, Findings, JobAnalysis, ReferenceFindings,
+};
 pub use asset::{Asset, AssetId};
 pub use blobs::BlobHash;
 pub use camera::{
@@ -138,6 +143,7 @@ pub use providers::{
     Capability, EndpointDescriptor, EndpointId, KeyedProvider, ModelId, OutputRights, Provider,
     ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Quote, Retirement, UsageTerms,
 };
+pub use references::ReferenceNote;
 pub use reuse::Reuse;
 pub use routing::{
     Circumstances, EndpointChoice, KeyGap, ModelChoice, NoDownload, Reach, Rejection,

@@ -10,6 +10,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, Row, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::analysis::AnalysisId;
 use crate::asset::{Asset, AssetId};
 use crate::blobs::{BlobHash, BlobStore};
 use crate::character::{Character, CharacterId};
@@ -212,13 +213,17 @@ const MIGRATIONS: &[&str] = &[
     );",
     // 15: the Characters behind each Take, in their serde form.
     "ALTER TABLE take ADD COLUMN characters TEXT NOT NULL DEFAULT '[]';",
+    // 16: the analysis each Job is part of, in its serde form, and the id of
+    // the next one.
+    "ALTER TABLE project ADD COLUMN next_analysis INTEGER NOT NULL DEFAULT 1;
+     ALTER TABLE job ADD COLUMN analysis TEXT;",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
 const JOB_RECORD: &str = "id, shot, node, cache_key, endpoint, ran_on, state, handle, \
                           est_cost, actual_cost, created_at, submitted_at, \
                           finished_at, error, dismissed, cancel_requested_at, \
-                          est_cost_is_minimum, fallbacks";
+                          est_cost_is_minimum, fallbacks, analysis";
 
 /// An open bundle. It holds SQLite's exclusive lock until dropped, so no
 /// other engine process can write the project meanwhile.
@@ -754,6 +759,20 @@ impl Bundle {
         Ok(ExportId(next))
     }
 
+    /// Hands out the next analysis id, never to be handed out again.
+    pub(crate) fn allocate_analysis(&mut self) -> Result<AnalysisId, Error> {
+        let next: u64 = self
+            .conn
+            .query_row(
+                "UPDATE project SET next_analysis = next_analysis + 1 WHERE id = 1
+                 RETURNING next_analysis - 1",
+                [],
+                |row| unsigned(row, 0),
+            )
+            .map_err(|error| self.reading("a damaged project row", error))?;
+        Ok(AnalysisId(next))
+    }
+
     /// Adds an entry to the Export history, at no new revision.
     pub(crate) fn record_export(&mut self, record: &ExportRecord) -> Result<(), Error> {
         let settings =
@@ -811,8 +830,8 @@ impl Bundle {
             .execute(
                 "INSERT INTO job (shot, node, cache_key, endpoint, ran_on, provider, local,
                                   request, ports, state, est_cost, est_cost_is_minimum,
-                                  created_at, fallbacks)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                                  created_at, fallbacks, analysis)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 params![
                     job.shot.map(|s| stored(s.0)).transpose()?,
                     job.node.map(|n| stored(n.0)).transpose()?,
@@ -828,6 +847,7 @@ impl Bundle {
                     job.est_cost.minimum,
                     stored(at.0)?,
                     json(&job.fallbacks)?,
+                    job.analysis.as_ref().map(json).transpose()?,
                 ],
             )
             .map_err(Error::storage)?;
@@ -894,9 +914,9 @@ impl Bundle {
             let record = self.job_record(row)?;
             Ok(Unfinished {
                 fallbacks: self.job_json(row, 17)?,
-                provider: ProviderId(self.job_column(row, 18)?),
-                local: self.job_column(row, 19)?,
-                ports: self.job_json(row, 20)?,
+                provider: ProviderId(self.job_column(row, 19)?),
+                local: self.job_column(row, 20)?,
+                ports: self.job_json(row, 21)?,
                 handle: self.optional_job_json(row, 7)?,
                 record,
             })
@@ -1009,6 +1029,7 @@ impl Bundle {
             id,
             shot: optional(1)?.map(ShotId),
             node: optional(2)?.map(NodeId),
+            analysis: self.optional_job_json(row, 18)?,
             key: CacheKey(key),
             endpoint: EndpointId(self.job_column(row, 4)?),
             ran_on: EndpointId(self.job_column(row, 5)?),
@@ -1524,6 +1545,7 @@ mod tests {
 
     fn a_new_job() -> NewJob {
         NewJob {
+            analysis: None,
             shot: Some(ShotId(1)),
             node: Some(NodeId(2)),
             key: CacheKey(BlobHash::of(b"a Node")),

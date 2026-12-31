@@ -213,9 +213,18 @@ impl Terms {
         reuse: &Reuse,
         unknown: &impl UnknownJobs,
     ) -> Result<Clearance, Error> {
-        let submitted = reuse.missing(dag);
-        let new_cost = reuse.new_cost;
-        let needs = self.needs(&submitted, new_cost, unknown)?;
+        self.admit_jobs(&reuse.missing(dag), reuse.new_cost, unknown)
+    }
+
+    /// As [`Terms::admit`], for work that submits a Job for each of the Nodes
+    /// `submitted`, which newly cost `new_cost`.
+    pub(crate) fn admit_jobs(
+        self,
+        submitted: &[&DagNode],
+        new_cost: Estimate,
+        unknown: &impl UnknownJobs,
+    ) -> Result<Clearance, Error> {
+        let needs = self.needs(submitted, new_cost, unknown)?;
         if !self.unmet(&needs, new_cost).is_empty() {
             return Err(Error::AcceptanceRequired { new_cost, needs });
         }
@@ -227,7 +236,7 @@ impl Terms {
             })
             .collect();
         let mut agreed_weights: Vec<WeightManifest> = Vec::new();
-        for node in &submitted {
+        for node in submitted {
             if let Some((manifest, gap)) = self.weights.to_download(node)
                 && !gap.is_closed()
                 && !agreed_weights.contains(manifest)

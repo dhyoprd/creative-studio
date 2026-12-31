@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 
+use crate::analysis::JobAnalysis;
 use crate::asset;
 use crate::blobs::BlobStore;
 use crate::cache::NodeCache;
@@ -57,6 +58,8 @@ pub(crate) struct JobProject {
     pub(crate) id: ProjectId,
     /// The Shot being Run. None for a Job no Run submits.
     pub(crate) shot: Option<ShotId>,
+    /// The analysis that submits it, if one does.
+    pub(crate) analysis: Option<JobAnalysis>,
     pub(crate) writer: WriterClient,
     pub(crate) cache: Arc<NodeCache>,
 }

@@ -555,11 +555,10 @@ impl Workspace {
             }
             return;
         }
-        if let Command::CancelJob { project, job } | Command::DismissJob { project, job } =
-            &request.command
-            && let Some(open) = open_as(&mut self.open, *project)
+        if let Some((project, ask)) = jobs::Ask::of(&request.command)
+            && let Some(open) = open_as(&mut self.open, project)
         {
-            open.jobs.answered(*job);
+            open.jobs.answered(ask);
         }
         match result {
             Ok(Reply::Opened {
@@ -767,6 +766,11 @@ impl Workspace {
             // Nor does a Job that ended before the cancel arrived: its row
             // says how.
             if matches!(error, Error::JobIsOver { .. }) {
+                return;
+            }
+        } else if let Command::CancelAnalysis { .. } = request.command {
+            // The same goes for an analysis.
+            if matches!(error, Error::AnalysisNotRunning { .. }) {
                 return;
             }
         } else if let Command::StartPlayback {
@@ -1529,6 +1533,8 @@ fn action_name(command: &Command) -> &'static str {
         Command::Run { .. } => "Running the Shot",
         Command::CancelRun { .. } => "Cancelling the Run",
         Command::CancelJob { .. } => "Cancelling the Job",
+        Command::AnalyzeReferences { .. } => "Looking at the references",
+        Command::CancelAnalysis { .. } => "Cancelling the analysis",
         Command::DismissJob { .. } => "Dismissing the Job",
         Command::ListJobs { .. } => "Listing the Jobs",
         Command::ImportMedia { .. } => "Importing the media",

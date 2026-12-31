@@ -134,8 +134,12 @@ One execution of all or part of an Execution DAG; only a successful Run that com
 _Avoid_: job, execution, pipeline, preview (when meaning a partial Run)
 
 **Job**:
-One unit of work a Node or the agent submits to a Provider.
+One unit of work a Node, an Analysis or the agent submits to a Provider.
 _Avoid_: task, request
+
+**Analysis**:
+A question a client asks of media outside any Run, such as which references of a Character show a face; its Jobs run on this machine, and it changes no project data.
+_Avoid_: scan, check, Run
 
 **Provider**:
 Anything that executes Jobs: a cloud generation API, a Remote Worker, or the local machine.

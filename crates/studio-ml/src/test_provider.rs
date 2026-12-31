@@ -7,6 +7,7 @@
 //! [`TestProviderConfig::steered`] one that follows a Camera Path, one that
 //! knows Camera Moves by name, one that takes Characters and one that makes
 //! nothing without any. The others take a camera in words. With
+//! [`TestProviderConfig::faces`] it finds [`MadeUpFace`]s and embeds them. With
 //! [`TestProviderConfig::cloud`] they all pass for cloud ones.
 //!
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
@@ -26,6 +27,7 @@
 //! and reports what it cost with a [`charge_marker`]. Otherwise it says
 //! nothing of its cost. Inside [`only_on`] they count on one Endpoint alone.
 
+mod faces;
 mod frames;
 
 use std::collections::HashMap;
@@ -46,6 +48,7 @@ use studio_core::{
     UsageTerms, Usd, Value,
 };
 
+pub use faces::MadeUpFace;
 pub use frames::{
     CameraStamp, Frames, InputStamp, MIN_SIDE, Stamp, read_camera_stamp, read_input_stamp,
     read_stamp,
@@ -104,6 +107,12 @@ pub const CONTROL_MAPS_ENDPOINT: &str = "test/control-maps";
 /// edges, and has no setting for its strength, for the same Capabilities. It
 /// takes no first image beside it.
 pub const LAYOUT_ENDPOINT: &str = "test/layout";
+/// Its Endpoint for `Capability::FaceDetection`, which finds
+/// [`MadeUpFace`]s.
+pub const FACE_DETECTION_ENDPOINT: &str = "test/face-detection";
+/// Its Endpoint for `Capability::FaceEmbedding`, which says whose a
+/// [`MadeUpFace`] is.
+pub const FACE_EMBEDDING_ENDPOINT: &str = "test/face-embedding";
 /// What [`CONTROL_MAPS_ENDPOINT`] recommends as a strength.
 pub const CONTROL_STRENGTH: Millionths = Millionths::from_millionths(800_000).expect("in range");
 /// The procedural Model behind the others.
@@ -233,7 +242,7 @@ fn prompt(request: &JobRequest) -> &str {
         | JobRequest::TextToImage { prompt, .. }
         | JobRequest::ImageToVideo { prompt, .. }
         | JobRequest::TextToSoundEffect { prompt, .. } => prompt,
-        // It has none, and no Endpoint here takes it.
+        // It has none.
         JobRequest::DepthEstimation { .. }
         | JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }
@@ -331,7 +340,9 @@ impl TestProvider {
             });
         }
         let (request, named) = &as_taken(&ours, request);
-        Frames::new(request)?;
+        if !analyses(request) {
+            Frames::new(request)?;
+        }
         let script = script(prompt(request), &endpoint.id.0);
         if let Some(refused) = scripted(&script, refuse_marker) {
             return Err(ProviderError::Failed(refused));
@@ -518,10 +529,40 @@ fn read(input: &JobInput, reader: &dyn MediaReader, digest: u64) -> Result<u64, 
     Ok(frames::fold(frames::fold(digest, &bytes), &frame.data))
 }
 
+/// Whether `request` asks what is in media, and not for any.
+fn analyses(request: &JobRequest) -> bool {
+    matches!(
+        request.capability(),
+        Capability::FaceDetection | Capability::FaceEmbedding
+    )
+}
+
+/// What the Job finds in its one input.
+fn analyse(request: &JobRequest, workspace: &JobWorkspace) -> JobStatus {
+    let reader = &*workspace.media_reader;
+    let input = workspace.inputs.first();
+    let found = match (request, input.ok_or("it has no input".to_owned())) {
+        (_, Err(reason)) => Err(reason),
+        (JobRequest::FaceEmbedding { landmarks, .. }, Ok(input)) => {
+            faces::embed(input, landmarks, reader).map(Value::FaceEmbedding)
+        }
+        (_, Ok(input)) => faces::find(input, reader).map(Value::Faces),
+    };
+    match found {
+        Ok(found) => JobStatus::Succeeded {
+            outputs: vec![JobOutput::Value(found)],
+        },
+        Err(reason) => JobStatus::Failed(JobFailure::other(reason)),
+    }
+}
+
 /// Renders the Job into `file`, through the workspace's writer, with the
 /// extension of what it makes added.
 fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
     let (request, named, digest, script) = &job.work;
+    if analyses(request) {
+        return analyse(request, workspace);
+    }
     let mut generated = match Frames::new(request) {
         Ok(generated) => generated,
         Err(error) => return JobStatus::Failed(JobFailure::other(error.to_string())),
@@ -761,6 +802,17 @@ impl Provider for TestProvider {
         }
         if self.config.steered {
             endpoints.extend(steered());
+        }
+        if self.config.faces {
+            let free = |id, capability| EndpointDescriptor {
+                est_cost_usd: 0.0,
+                price: None,
+                // Whoever asks for made-up faces wants no real Model's say.
+                quality: 1.0,
+                ..endpoint(id, capability)
+            };
+            endpoints.push(free(FACE_DETECTION_ENDPOINT, Capability::FaceDetection));
+            endpoints.push(free(FACE_EMBEDDING_ENDPOINT, Capability::FaceEmbedding));
         }
         for endpoint in &mut endpoints {
             endpoint.local = !self.config.cloud;

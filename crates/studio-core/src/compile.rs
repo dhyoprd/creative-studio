@@ -716,7 +716,8 @@ fn pinned_model_ruled_out(
     format!("{short}: {}", reasons(rejected))
 }
 
-fn reasons(rejected: &[Rejection]) -> String {
+/// Why each of `rejected` was ruled out, in words.
+pub(crate) fn reasons(rejected: &[Rejection]) -> String {
     let reasons: Vec<String> = rejected.iter().map(ToString::to_string).collect();
     reasons.join("; ")
 }
@@ -1408,7 +1409,11 @@ fn kind(port: PortType) -> Option<MediaKind> {
         PortType::Image => Some(MediaKind::Image),
         PortType::Video => Some(MediaKind::Video),
         PortType::Audio => Some(MediaKind::Audio),
-        PortType::Text | PortType::Frames | PortType::PoseTrack | PortType::Camera => None,
+        PortType::Text
+        | PortType::Frames
+        | PortType::PoseTrack
+        | PortType::Camera
+        | PortType::Faces => None,
     }
 }
 
