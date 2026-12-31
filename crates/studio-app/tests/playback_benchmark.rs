@@ -15,8 +15,8 @@ use std::time::Duration;
 use studio_app::AppConfig;
 use studio_core::{
     BlobHash, ColorMeta, ColorRange, Format, Frame, FrameStreamId, MediaWriter, PixelFormat,
-    PlaybackClip, PlaybackObserver, PlaybackPlan, PlaybackStopReason, Rational, VideoCodec,
-    VideoEncoding, YuvMatrix,
+    PlaybackClip, PlaybackObserver, PlaybackPlan, PlaybackSound, PlaybackStopReason, Rational,
+    SoundLevels, VideoCodec, VideoEncoding, YuvMatrix,
 };
 use studio_media::{SystemClock, Writer};
 use studio_render::TextureRegistry;
@@ -69,7 +69,9 @@ fn source(dir: &Path, name: &str, (width, height): (u32, u32)) -> PathBuf {
 struct Ended(Mutex<Sender<(PlaybackStopReason, u64)>>);
 
 impl PlaybackObserver for Ended {
-    fn position(&self, _: FrameStreamId, _: Rational) {}
+    fn position(&self, _: FrameStreamId, _: Rational, _: Option<SoundLevels>) {}
+
+    fn sound(&self, _: FrameStreamId, _: PlaybackSound) {}
 
     fn stopped(&self, _: FrameStreamId, reason: PlaybackStopReason, dropped_frames: u64) {
         let _ = self.0.lock().unwrap().send((reason, dropped_frames));
@@ -81,10 +83,11 @@ impl PlaybackObserver for Ended {
 fn measure(label: &str, tracks: i64, size: (u32, u32)) {
     let dir = tempfile::tempdir().unwrap();
     let previews = Arc::new(TextureRegistry::new());
-    let services = studio_app::build_services_with_playback_clock(
+    let services = studio_app::build_services_to_play(
         &AppConfig::new(dir.path().join("cache")),
         previews,
         Arc::new(SystemClock::new()),
+        None,
     )
     .unwrap();
     // A higher Track is later in the plan. The Clips under the one showing
@@ -105,6 +108,7 @@ fn measure(label: &str, tracks: i64, size: (u32, u32)) {
         frame_rate: Rational::whole(FPS),
         format: Format::new(size.0, size.1).unwrap(),
         clips,
+        sounds: Vec::new(),
         start: Rational::ZERO,
         range: None,
         looping: false,

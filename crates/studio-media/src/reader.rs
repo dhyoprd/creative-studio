@@ -4,7 +4,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use studio_core::{
     BlobHash, FrameRequest, FrameStream, MediaError, MediaReader, MediaSpec, PixelFormat,
@@ -13,6 +13,7 @@ use studio_core::{
 
 use crate::audio;
 use crate::libav::{self, Input, MjpegEncoder};
+use crate::lock;
 use crate::proxy::{self, ProxyWriter};
 use crate::still::{Still, StillStream};
 use crate::video::VideoStream;
@@ -436,12 +437,6 @@ fn readable(file: &Path) -> Result<(), MediaError> {
         return Err(unreadable("it is a folder".to_owned()));
     }
     Ok(())
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Refuses a seek before the first frame, which every stream starts at 0.

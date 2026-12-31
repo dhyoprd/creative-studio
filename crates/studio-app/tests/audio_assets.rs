@@ -1,7 +1,7 @@
 //! Ticket #122: audio Assets, through the Command/Event API of the test
 //! composition root and over JSON-RPC against the headless binary. Audio is
-//! imported, kept and fed to Nodes like other media, and whatever would play
-//! it or place it on the Timeline says why it can't yet.
+//! imported, kept and fed to Nodes like other media, and whatever needs a
+//! picture of it says that it has none. `heard.rs` plays it.
 
 mod common;
 
@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 use common::headless::Headless;
 use common::shot::{until_finished, yielded};
 use common::{TestRoot, files_under};
-use studio_core::api::{Command, Event, Reply, Request};
+use studio_core::api::{Command, Reply, Request};
 use studio_core::{
     Asset, AssetId, AudioSpec, BlobHash, ClipId, ClipSource, CompileError, Error, ExportCodec,
-    FrameStreamId, MediaKind, MediaSpec, NodeId, ParamValue, PlaybackSource, PlaybackStopReason,
-    PortRef, PortType, ProjectId, Rational, SceneId, ShotId, TakeId, TrackId, TrackKind,
+    FrameStreamId, MediaKind, MediaSpec, NodeId, ParamValue, PlaybackSource, PortRef, PortType,
+    ProjectId, Rational, SceneId, ShotId, TakeId, TrackId, TrackKind,
 };
 
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -144,7 +144,7 @@ impl Bench {
         }
     }
 
-    /// The mean of the red channel of what `stream` first shows.
+    /// The mean of the red channel of what `stream` shows, once it does.
     fn brightness(&self, stream: FrameStreamId) -> u64 {
         let deadline = Instant::now() + PATIENCE;
         let frame = loop {
@@ -249,7 +249,7 @@ fn an_asset_source_naming_audio_is_refused_at_a_picture_input() {
 }
 
 #[test]
-fn placing_or_playing_audio_alone_is_refused_and_changes_nothing() {
+fn placing_audio_as_a_picture_is_refused_and_changes_nothing() {
     let bench = Bench::new();
     let (song, video) = (bench.import("tone.wav"), bench.import("counter-vp9.webm"));
     let shot = bench.shot("Narrated");
@@ -266,7 +266,6 @@ fn placing_or_playing_audio_alone_is_refused_and_changes_nothing() {
         shot,
         pinned_take: Some(take),
     };
-    let played = |take| PlaybackSource::Shot { shot, take };
     for (refused, why) in [
         (
             bench.place(ClipSource::Asset { asset: song }).err(),
@@ -274,12 +273,6 @@ fn placing_or_playing_audio_alone_is_refused_and_changes_nothing() {
         ),
         (bench.place(follow(shot)).err(), &audio_only),
         (bench.place(pinned(heard)).err(), &audio_only),
-        (
-            bench.play(PlaybackSource::Asset { asset: song }).err(),
-            &asset_is_audio,
-        ),
-        (bench.play(played(None)).err(), &audio_only),
-        (bench.play(played(Some(heard))).err(), &audio_only),
     ] {
         assert_eq!(refused.as_ref(), Some(why));
     }
@@ -287,7 +280,7 @@ fn placing_or_playing_audio_alone_is_refused_and_changes_nothing() {
     assert!(
         asset_is_audio
             .to_string()
-            .contains("is audio, which can't be played or placed on the Timeline yet")
+            .contains("is audio, which has no picture to place on the Timeline")
     );
 
     // Its other Take has a picture, but a Clip of it can't change to the one
@@ -313,7 +306,6 @@ fn a_clip_whose_shot_moves_on_to_an_audio_only_take_shows_nothing() {
     let seen = bench.take_of(shot, &[still]);
     let clip = bench.place(follow(shot)).unwrap();
     let project = bench.project;
-    let events = bench.root.engine.subscribe();
     let playing = bench
         .play(PlaybackSource::Shot { shot, take: None })
         .unwrap();
@@ -326,18 +318,11 @@ fn a_clip_whose_shot_moves_on_to_an_audio_only_take_shows_nothing() {
         owner: shot.into(),
         take: heard,
     };
-    let stopped = loop {
-        match events.recv_timeout(PATIENCE).expect("playback_stopped") {
-            Event::PlaybackStopped { stream, reason, .. } if stream == playing => break reason,
-            _ => {}
-        }
-    };
-    assert_eq!(
-        stopped,
-        PlaybackStopReason::Failed {
-            reason: audio_only.to_string()
-        }
-    );
+    let deadline = Instant::now() + PATIENCE;
+    while bench.brightness(playing) > 0 {
+        assert!(Instant::now() < deadline, "it still shows the old Take");
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert_eq!(
         bench.root.snapshot(project).project.clip_media(clip),
         None,
@@ -503,5 +488,5 @@ fn audio_and_what_it_is_refused_cross_the_wire() {
     };
     assert_eq!((audio.sample_rate, audio.duration), (44_100, r(1, 4)));
     assert_eq!(placed, Err(Error::AssetIsAudio { asset }));
-    assert_eq!(played, Err(Error::AssetIsAudio { asset }));
+    assert!(matches!(played, Ok(Reply::PlaybackStarted { .. })));
 }

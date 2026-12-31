@@ -12,7 +12,9 @@ use crate::media::{
     VideoEncoding,
 };
 use crate::node_types::NodeRegistry;
-use crate::playback::{PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession};
+use crate::playback::{
+    ListeningVolume, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession,
+};
 use crate::preview::{FrameStreamId, PreviewSink};
 use crate::providers::{ProviderFuture, ProviderId, ProviderRegistry};
 use crate::run::Workers;
@@ -160,6 +162,8 @@ impl SessionHost for NoMedia {
             reason: "this engine was built without a session host".to_owned(),
         })
     }
+
+    fn set_listening_volume(&self, _: ListeningVolume) {}
 }
 
 impl PreviewSink for NoMedia {

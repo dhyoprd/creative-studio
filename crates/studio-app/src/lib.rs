@@ -21,7 +21,7 @@ pub use config::{AppConfig, DEFAULT_PORT, KeyStorage, Launch, Mode, ServerConfig
 
 use std::sync::Arc;
 
-use studio_media::{Decoding, Reader, SystemClock, Writer};
+use studio_media::{Decoding, PlaybackClock, Player, Reader, SoundDevice, SystemClock, Writer};
 use studio_ml::ProvidersConfig;
 use studio_ml::local::Devices;
 use studio_ml::weights::{self, Store};
@@ -53,15 +53,17 @@ pub fn build_services_with(
     config: &AppConfig,
     previews: Arc<TextureRegistry>,
 ) -> std::io::Result<Services> {
-    build_services_with_playback_clock(config, previews, Arc::new(SystemClock::new()))
+    build_services_to_play(config, previews, Arc::new(SystemClock::new()), None)
 }
 
-/// [`build_services_with`] with playback driven by `clock`; tests advance a
-/// manual clock to step a Take's playback deterministically.
-pub fn build_services_with_playback_clock(
+/// [`build_services_with`] with playback heard on `device`, if there is one,
+/// and driven by `clock` while nothing is heard. Tests move a manual clock and
+/// a manual device to step a Take's playback deterministically.
+pub fn build_services_to_play(
     config: &AppConfig,
     previews: Arc<TextureRegistry>,
-    clock: Arc<dyn studio_media::PlaybackClock>,
+    clock: Arc<dyn PlaybackClock>,
+    device: Option<Arc<dyn SoundDevice>>,
 ) -> std::io::Result<Services> {
     std::fs::create_dir_all(&config.cache_dir)?;
     // M1 decodes in software only (ADR-0013).
@@ -70,12 +72,11 @@ pub fn build_services_with_playback_clock(
         config.cache_dir.clone(),
     ));
     let media_writer: Arc<dyn MediaWriter> = Arc::new(Writer::new());
-    let session_host = Arc::new(session::Session::with_clock(
+    let session_host = Arc::new(session::Session::new(
         media_reader.clone(),
         media_writer.clone(),
         Arc::new(Renderer::new()),
-        previews.clone(),
-        clock,
+        Player::new(media_reader.clone(), previews.clone(), clock, device),
     ));
     let frame_streams: Arc<dyn FrameSubscriptionHost> =
         Arc::new(frames::FrameHost::new(previews.clone()));
@@ -126,7 +127,14 @@ pub fn compose(config: &AppConfig) -> std::io::Result<Engine> {
     Ok(Engine::new(build_services(config)?))
 }
 
-/// [`compose`] with previews going to `previews`.
-pub fn compose_with(config: &AppConfig, previews: Arc<TextureRegistry>) -> std::io::Result<Engine> {
-    Ok(Engine::new(build_services_with(config, previews)?))
+/// [`compose`] with previews going to `previews`, and playback heard on
+/// `device`, if there is one.
+pub fn compose_with(
+    config: &AppConfig,
+    previews: Arc<TextureRegistry>,
+    device: Option<Arc<dyn SoundDevice>>,
+) -> std::io::Result<Engine> {
+    let clock = Arc::new(SystemClock::new());
+    let services = build_services_to_play(config, previews, clock, device)?;
+    Ok(Engine::new(services))
 }

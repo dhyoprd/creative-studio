@@ -313,8 +313,8 @@ impl Project {
     /// first Output Node of its pinned or selected Take whose media has one.
     /// `None` if there is no such Asset or Take. Refused with
     /// [`Error::AssetIsAudio`] or [`Error::TakeIsAudioOnly`] if it is only
-    /// audio, which can't be played or placed yet. This is the one rule for
-    /// what shows; everything that plays, places or Exports asks it.
+    /// audio, which shows nothing. This is the one rule for what shows;
+    /// everything that plays, places or Exports asks it.
     pub fn picture(&self, source: &ClipSource) -> Result<Option<&Asset>, Error> {
         let held = |asset: AssetId| self.assets.iter().find(|a| a.id == asset);
         match *source {
@@ -338,8 +338,7 @@ impl Project {
     /// The picture of `take`, one of `owner`'s: that of its first Output Node
     /// whose media has one. Refused if it is only audio.
     pub(crate) fn take_picture(&self, owner: Owner, take: &Take) -> Result<Option<&Asset>, Error> {
-        let held = |asset: AssetId| self.assets.iter().find(|a| a.id == asset);
-        let mut media = take.outputs.iter().filter_map(|output| held(output.asset));
+        let mut media = self.take_media(take);
         match media.clone().find(|asset| asset.kind().has_picture()) {
             Some(picture) => Ok(Some(picture)),
             None if media.next().is_none() => Ok(None),
@@ -348,6 +347,23 @@ impl Project {
                 take: take.id,
             }),
         }
+    }
+
+    /// The sound of `take`: that of its first Output Node whose media is audio,
+    /// or else that of the video it shows. `None` if it has none, or none that
+    /// is known yet. This is the one rule for what is heard of a Take.
+    pub(crate) fn take_sound(&self, take: &Take) -> Option<&Asset> {
+        let audio = |asset: &&Asset| !asset.kind().has_picture();
+        let picture = |asset: &&Asset| asset.kind().has_picture();
+        let mut media = self.take_media(take);
+        let sound = media.clone().find(audio).or_else(|| media.find(picture))?;
+        sound.spec.sound().map(|_| sound)
+    }
+
+    /// The media that the Output Nodes of `take` made, in their order.
+    fn take_media(&self, take: &Take) -> impl Iterator<Item = &Asset> + Clone {
+        let outputs = take.outputs.iter();
+        outputs.filter_map(|output| self.assets.iter().find(|asset| asset.id == output.asset))
     }
 
     /// When `clip` stops showing anything on the Timeline: its end, or sooner

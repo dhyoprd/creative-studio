@@ -150,8 +150,9 @@ pub use node_types::{
 pub use owner::{Owned, Owner};
 pub use place::Place;
 pub use playback::{
-    PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink,
-    PlaybackSource, PlaybackStopReason,
+    ListeningVolume, PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession,
+    PlaybackSink, PlaybackSound, PlaybackSource, PlaybackStopReason, SilentReason, SoundLevel,
+    SoundLevels,
 };
 pub use poses::{Keypoint, Pose, PoseTrack, PosesInFrame};
 pub use positions::{Confidence, Coordinate, Point};

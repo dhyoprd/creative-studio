@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use studio_app::headless::Server;
 use studio_app::{Launch, Mode, ServerConfig, desktop, models_cli};
+use studio_media::{SoundDevice, SystemDevice};
 use studio_render::TextureRegistry;
 
 fn main() -> ExitCode {
@@ -26,7 +27,12 @@ fn main() -> ExitCode {
     start_logging(&launch.mode);
     log_libav();
     let previews = Arc::new(TextureRegistry::new());
-    let engine = match studio_app::compose_with(&launch.app, previews.clone()) {
+    // Whoever uses a headless engine isn't at this machine to hear it.
+    let device = match launch.mode {
+        Mode::Desktop => Some(Arc::new(SystemDevice) as Arc<dyn SoundDevice>),
+        Mode::Headless(_) => None,
+    };
+    let engine = match studio_app::compose_with(&launch.app, previews.clone(), device) {
         Ok(engine) => engine,
         Err(error) => {
             eprintln!(

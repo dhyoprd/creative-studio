@@ -28,7 +28,9 @@ use crate::model::{EditRate, Format, Project, ProjectId, Revision};
 use crate::money::Usd;
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
 use crate::owner::Owner;
-use crate::playback::{PlaybackSource, PlaybackStopReason};
+use crate::playback::{
+    ListeningVolume, PlaybackSound, PlaybackSource, PlaybackStopReason, SoundLevels,
+};
 use crate::preview::FrameStreamId;
 use crate::pricing::Estimate;
 use crate::providers::{Capability, EndpointDescriptor, EndpointId, ModelId, ProviderId};
@@ -556,12 +558,13 @@ pub enum Command {
         project: ProjectId,
     },
 
-    // Playback commands: they show a Shot's Take or an Asset off the
+    // Playback commands: they play a Take, an Asset or the Timeline off the
     // project, and bump no revision.
-    /// Plays a Shot's Take or an Asset on a new stream. Frames follow as
-    /// `playback_position` events, ending with `playback_stopped`. It bumps
-    /// no revision. A Take holding picture and sound plays its picture; only
-    /// audio is refused for now.
+    /// Plays a Take, an Asset or the Timeline on a new stream. Frames follow
+    /// as `playback_position` events, ending with `playback_stopped`. It bumps
+    /// no revision. The sound of a Take is its first Output Node that is
+    /// audio, or else that of its video. A `playback_sound` event says whether
+    /// what has sound is heard: a headless engine is always silent.
     StartPlayback {
         project: ProjectId,
         source: PlaybackSource,
@@ -586,7 +589,7 @@ pub enum Command {
         project: ProjectId,
         stream: FrameStreamId,
     },
-    /// Seeks playback on `stream` to `time`.
+    /// Seeks playback on `stream` to `time`. That is silent while it is paused.
     SeekPlayback {
         project: ProjectId,
         stream: FrameStreamId,
@@ -596,6 +599,12 @@ pub enum Command {
     StopPlayback {
         project: ProjectId,
         stream: FrameStreamId,
+    },
+    /// Listens to every playback at `volume`, from 0 to 100, from now on. It
+    /// is for this engine until it ends, no part of any project, and changes
+    /// neither an Export nor the levels that are told.
+    SetListeningVolume {
+        volume: ListeningVolume,
     },
 
     // Frame subscription commands: they stream encoded preview Frames of a
@@ -921,6 +930,10 @@ pub enum Reply {
     PlaybackStopped {
         stream: FrameStreamId,
     },
+    /// Every playback is listened to at `volume`.
+    ListeningVolumeSet {
+        volume: ListeningVolume,
+    },
     /// This connection is subscribed to encoded preview Frames of `stream`.
     FramesSubscribed {
         stream: FrameStreamId,
@@ -1135,6 +1148,17 @@ pub enum Event {
         project: ProjectId,
         stream: FrameStreamId,
         pts: Rational,
+        /// The highest level of each channel since the last of these events.
+        /// Absent while nothing is heard.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        levels: Option<SoundLevels>,
+    },
+    /// The playback on `stream` has sound, and from now on it is heard or it
+    /// isn't.
+    PlaybackSound {
+        project: ProjectId,
+        stream: FrameStreamId,
+        sound: PlaybackSound,
     },
     /// The playback on `stream` paused at `pts`, in seconds.
     PlaybackPaused {
@@ -1173,6 +1197,7 @@ impl Event {
             | Event::AnalysisFinished { project, .. }
             | Event::PlaybackStarted { project, .. }
             | Event::PlaybackPosition { project, .. }
+            | Event::PlaybackSound { project, .. }
             | Event::PlaybackPaused { project, .. }
             | Event::PlaybackStopped { project, .. } => *project,
         }

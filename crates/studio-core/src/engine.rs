@@ -640,6 +640,12 @@ impl Engine {
             Command::StopPlayback { project, stream } => {
                 self.stop_playback(project, expect, stream)
             }
+            Command::SetListeningVolume { volume } => {
+                expects_no_revision(expect, "set_listening_volume")?;
+                let host = &self.inner.services.session_host;
+                host.set_listening_volume(volume);
+                Ok(Reply::ListeningVolumeSet { volume })
+            }
             Command::SubscribeFrames {
                 stream,
                 max_size,

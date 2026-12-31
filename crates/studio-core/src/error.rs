@@ -262,16 +262,15 @@ pub enum Error {
     #[error("the sound of Asset {asset} can't be read: {reason}")]
     SoundUnreadable { asset: AssetId, reason: String },
 
-    /// The Asset is audio, which can't be played or placed on the Timeline
-    /// until audio Tracks and playback arrive.
-    #[error("Asset {asset} is audio, which can't be played or placed on the Timeline yet")]
+    /// The Asset is audio, which has no picture, where one is needed: on a
+    /// video Track, for one.
+    #[error("Asset {asset} is audio, which has no picture to place on the Timeline")]
     AssetIsAudio { asset: AssetId },
 
-    /// The Take's media is all audio, which can't be played or placed on the
-    /// Timeline until audio Tracks and playback arrive.
+    /// The Take's media is all audio, which has no picture, where one is
+    /// needed: on a video Track, for one.
     #[error(
-        "Take {take} of {owner} holds only audio, which can't be played or placed on the \
-         Timeline yet"
+        "Take {take} of {owner} holds only audio, which has no picture to place on the Timeline"
     )]
     TakeIsAudioOnly {
         #[serde(flatten)]
