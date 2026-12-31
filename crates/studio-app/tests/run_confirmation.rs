@@ -5,7 +5,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -319,6 +319,7 @@ fn demanding(host: &Loopback) -> TestRoot {
             inputs: vec![PortDecl::new("prompt", PortType::Text)],
             outputs: vec![PortDecl::new("video", PortType::Video)],
             params: BTreeMap::new(),
+            added_params: BTreeSet::new(),
             cost: CostClass::Expensive,
             capability: Some(Capability::TextToVideo),
         };

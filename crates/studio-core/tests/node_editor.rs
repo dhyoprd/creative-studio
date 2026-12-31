@@ -1,7 +1,7 @@
 //! Node editor metadata and the Node type query, through the engine's public
 //! API with small fake Node types injected as the composition root would.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -30,6 +30,7 @@ fn prompt() -> NodeTypeDescriptor {
         inputs: Vec::new(),
         outputs: vec![PortDecl::new("text", PortType::Text)],
         params: BTreeMap::from([("text".to_owned(), ParamValue::Text(String::new()))]),
+        added_params: BTreeSet::new(),
         cost: CostClass::Cheap,
         capability: None,
     }
@@ -42,6 +43,7 @@ fn text_to_video() -> NodeTypeDescriptor {
         inputs: vec![PortDecl::new("prompt", PortType::Text)],
         outputs: vec![PortDecl::new("video", PortType::Video)],
         params: BTreeMap::new(),
+        added_params: BTreeSet::new(),
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToVideo),
     }

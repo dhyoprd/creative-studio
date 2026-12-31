@@ -10,7 +10,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -652,6 +652,7 @@ fn with_touch_up_and_describe() -> NodeRegistry {
             inputs: vec![PortDecl::new("image", PortType::Image)],
             outputs: vec![output],
             params: BTreeMap::new(),
+            added_params: BTreeSet::new(),
             cost: CostClass::Cheap,
             capability: None,
         };

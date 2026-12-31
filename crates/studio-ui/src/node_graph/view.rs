@@ -52,6 +52,8 @@ struct Drawn {
 struct Port {
     name: String,
     ty: PortType,
+    /// Whether it is an input that may be left unconnected.
+    optional: bool,
 }
 
 impl Drawn {
@@ -61,6 +63,7 @@ impl Drawn {
         let port = |port: &PortDecl, ty| Port {
             name: port.name.clone(),
             ty,
+            optional: port.optional,
         };
         let inputs = |t: &NodeTypeDescriptor| t.inputs.iter().map(|p| port(p, p.ty)).collect();
         // As compile types them, so a wire it would refuse can't be drawn.
@@ -487,6 +490,9 @@ impl SnarlViewer<Drawn> for Viewer<'_> {
         match snarl[pin.id.node].input(pin.id.input) {
             Some(port) => {
                 ui.label(&port.name);
+                if port.optional && pin.remotes.is_empty() {
+                    ui.weak("optional");
+                }
                 pin_of(port.ty)
             }
             None => PinInfo::circle(),

@@ -320,6 +320,7 @@ fn node_types() -> NodeRegistry {
         inputs: Vec::new(),
         outputs: text(),
         params: BTreeMap::new(),
+        added_params: BTreeSet::new(),
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToVideo),
     };

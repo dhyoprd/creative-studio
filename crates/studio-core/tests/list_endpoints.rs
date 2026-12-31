@@ -384,6 +384,7 @@ fn clip() -> NodeRegistry {
         inputs: Vec::new(),
         outputs: vec![PortDecl::new("video", PortType::Video)],
         params: Default::default(),
+        added_params: Default::default(),
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToVideo),
     };

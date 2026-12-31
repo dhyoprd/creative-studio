@@ -6,14 +6,17 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use common::TestRoot;
 use common::headless::Headless;
 use common::studio::{InProcess, Studio};
+use studio_app::ServerConfig;
+use studio_app::headless::Server;
 use studio_core::api::{Command, NodeEditorUpdate, Reply, Request};
 use studio_core::{
     Capability, CostClass, EditRate, EditorPosition, Format, NodeEditor, NodeId, NodeTypeId,
-    ParamValue, PortType, ProjectId, ShotId,
+    ParamValue, PortDecl, PortType, ProjectId, ShotId,
 };
 
 fn send(studio: &mut dyn Studio, command: Command) -> Reply {
@@ -33,6 +36,7 @@ fn walk(studio: &mut dyn Studio, bundles: &Path) {
     assert_eq!(video.inputs.len(), 1);
     assert_eq!(video.inputs[0].name, "prompt");
     assert_eq!(video.inputs[0].ty, PortType::Text);
+    assert!(!video.inputs[0].optional);
     assert_eq!(video.outputs[0].ty, PortType::Video);
     assert_eq!(video.cost, CostClass::Expensive);
     assert_eq!(video.capability, Some(Capability::TextToVideo));
@@ -152,4 +156,52 @@ fn node_types_and_editor_metadata_work_over_json_rpc() {
     let mut client = engine.client();
 
     walk(&mut client, &engine.bundles());
+}
+
+/// An engine whose Text to video also takes a `style`, or none.
+fn with_an_optional_input() -> TestRoot {
+    TestRoot::with_services(|services| {
+        let mut node_types = studio_core::NodeRegistry::default();
+        let first = studio_app::nodes::node_types();
+        for descriptor in first.descriptors() {
+            let executor = first.executor(&descriptor.id).unwrap().clone();
+            let mut descriptor = descriptor.clone();
+            if descriptor.id.0 == "text_to_video" {
+                let style = PortDecl::optional("style", PortType::Text);
+                descriptor.inputs.push(style);
+            }
+            node_types.register(descriptor, executor).unwrap();
+        }
+        services.node_types = Arc::new(node_types);
+    })
+}
+
+#[test]
+fn a_client_sees_which_inputs_are_optional_over_both_transports() {
+    let root = with_an_optional_input();
+    let config = ServerConfig {
+        port: 0,
+        token_file: root.dir().join("engine.token"),
+    };
+    let server = Server::bind(root.engine.clone(), &config).unwrap();
+    let address = server.local_addr().unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    // It serves until it is dropped, with the runtime.
+    runtime.spawn(server.serve());
+    let token = std::fs::read_to_string(&config.token_file).unwrap();
+    let mut over_json_rpc = common::wire::connect(address, token.trim());
+    let mut in_process = InProcess::new(&root.engine);
+
+    for studio in [&mut in_process as &mut dyn Studio, &mut over_json_rpc] {
+        let Reply::NodeTypes { node_types } = send(studio, Command::ListNodeTypes) else {
+            panic!("expected NodeTypes");
+        };
+        let optional: Vec<(&str, &str)> = node_types
+            .iter()
+            .flat_map(|t| t.inputs.iter().map(move |input| (t, input)))
+            .filter(|(_, input)| input.optional)
+            .map(|(t, input)| (t.id.0.as_str(), input.name.as_str()))
+            .collect();
+        assert_eq!(optional, [("text_to_video", "style")]);
+    }
 }

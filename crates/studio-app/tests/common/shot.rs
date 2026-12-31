@@ -1,7 +1,7 @@
 //! The Shot the Run tests share: a prompt feeding a Text-to-video Output
 //! Node, and what a Run of it yields.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -221,6 +221,7 @@ pub fn root_with_video_name() -> TestRoot {
                     inputs: vec![PortDecl::new("video", PortType::Video)],
                     outputs: vec![PortDecl::new("text", PortType::Text)],
                     params: BTreeMap::new(),
+                    added_params: BTreeSet::new(),
                     cost: CostClass::Cheap,
                     capability: None,
                 },

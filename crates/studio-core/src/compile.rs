@@ -197,7 +197,8 @@ pub struct DagNode {
     /// unless it goes to another, and one pinned to an Endpoint has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rejected: Vec<Rejection>,
-    /// Each input with the output that feeds it.
+    /// Each input with the output that feeds it. An optional input that
+    /// nothing feeds is left out, and the Node runs without it.
     pub inputs: Vec<DagInput>,
     /// Whether this is an Output Node.
     pub output: bool,
@@ -207,8 +208,15 @@ pub struct DagNode {
 
 impl DagNode {
     /// The key over everything that determines this Node's outputs, given
-    /// the keys of the Nodes feeding it.
-    fn content_key(&self, upstream: &BTreeMap<NodeId, CacheKey>) -> CacheKey {
+    /// its type and the keys of the Nodes feeding it. What the type gained
+    /// since it was first Run counts only where the Node makes use of it: an
+    /// optional input once it is connected, and an added param once it isn't
+    /// at its default.
+    fn content_key(
+        &self,
+        node_type: Option<&NodeTypeDescriptor>,
+        upstream: &BTreeMap<NodeId, CacheKey>,
+    ) -> CacheKey {
         /// What the key hashes, in a stable serde form.
         #[derive(Serialize)]
         struct Keyed<'a> {
@@ -223,6 +231,11 @@ impl DagNode {
             #[serde(skip_serializing_if = "Vec::is_empty")]
             assets: Vec<(&'a str, &'a BlobHash)>,
         }
+        let is_unused = |name: &String, value: &ParamValue| {
+            node_type.is_some_and(|node_type| {
+                node_type.added_params.contains(name) && node_type.params.get(name) == Some(value)
+            })
+        };
         let keyed = Keyed {
             node_type: &self.node_type,
             version: self.version,
@@ -230,6 +243,7 @@ impl DagNode {
                 .params
                 .iter()
                 .filter(|(_, value)| !matches!(value, ParamValue::Asset(_)))
+                .filter(|(name, value)| !is_unused(name, value))
                 .map(|(name, value)| (name.as_str(), value))
                 .collect(),
             seed: self.seed,
@@ -393,7 +407,7 @@ pub enum CompileError {
     #[error("Node {node} has no output {port:?}")]
     UnknownOutput { node: NodeId, port: String },
 
-    /// An input has no connection.
+    /// An input that isn't optional has no connection.
     #[error("Node {node}'s input {port:?} is not connected")]
     UnconnectedInput { node: NodeId, port: String },
 
@@ -676,7 +690,7 @@ pub(crate) fn compile_asking(
     let mut keys = BTreeMap::new();
     for node in &mut nodes {
         // Topological order: every upstream key is already known.
-        node.key = node.content_key(&keys);
+        node.key = node.content_key(node_types.get(&node.node_type), &keys);
         keys.insert(node.id, node.key);
         if let Some(ask) = asks.0.get_mut(&node.id) {
             ask.key = node.key;
@@ -1034,7 +1048,8 @@ impl<'a> Compiler<'a> {
         assets
     }
 
-    /// Each of the type's inputs with the output that feeds it.
+    /// Each of the type's inputs with the output that feeds it, but for the
+    /// optional ones that nothing feeds.
     fn inputs(&mut self, node: &Node, node_type: &NodeTypeDescriptor) -> Vec<DagInput> {
         let mut inputs = Vec::new();
         for input in &node_type.inputs {
@@ -1048,6 +1063,7 @@ impl<'a> Compiler<'a> {
                     port: input.name.clone(),
                     from: c.from.clone(),
                 }),
+                None if input.optional => {}
                 None => self.errors.push(CompileError::UnconnectedInput {
                     node: node.id,
                     port: input.name.clone(),
@@ -1378,6 +1394,7 @@ mod tests {
                 .iter()
                 .map(|(n, v)| ((*n).to_owned(), v.clone()))
                 .collect(),
+            added_params: BTreeSet::new(),
             cost: if capability.is_some() {
                 CostClass::Expensive
             } else {
@@ -1714,6 +1731,106 @@ mod tests {
         (node, upstream)
     }
 
+    /// [`registry`] and the type `steered`: Text to video as it is after it
+    /// gained an optional input and a param.
+    fn registry_with_steered() -> NodeRegistry {
+        let mut registry = registry();
+        let mut steered = registry
+            .get(&NodeTypeId::new("text_to_video"))
+            .unwrap()
+            .clone();
+        steered.id = NodeTypeId::new("steered");
+        steered
+            .inputs
+            .push(PortDecl::optional("style", PortType::Text));
+        let strength = ("strength".to_owned(), ParamValue::Integer(5));
+        steered.params.extend([strength]);
+        steered.added_params.insert("strength".to_owned());
+        registry
+            .register(steered, std::sync::Arc::new(crate::run::tests::NoOp))
+            .unwrap();
+        registry
+    }
+
+    /// A prompt and a caption of it that a `steered` Node takes its prompt
+    /// from, as `finish` leaves the graph. It compiles to the last Node.
+    fn steered(finish: impl FnOnce(&mut Graph, [NodeId; 3])) -> Result<DagNode, Error> {
+        let mut graph = Graph::default();
+        let nodes = ["prompt", "caption", "steered"].map(|node_type| graph.add(node_type));
+        let [prompt, caption, steered] = nodes;
+        graph.connect(prompt, "text", caption, "text");
+        finish(&mut graph, nodes);
+        let compiled = compile(
+            &project(graph),
+            SHOT,
+            Revision(1),
+            &registry_with_steered(),
+            &[endpoint("text-to-video", &[T2V])],
+            &circumstances(),
+        )?;
+        let node = compiled.nodes.into_iter().find(|node| node.id == steered);
+        Ok(node.unwrap())
+    }
+
+    #[test]
+    fn only_a_required_input_has_to_be_connected() {
+        let errors = |result: Result<DagNode, Error>| match result {
+            Err(Error::GraphInvalid { errors, .. }) => errors,
+            other => panic!("it compiled: {other:?}"),
+        };
+
+        let unwired = steered(|graph, [prompt, _, steered]| {
+            graph.connect(prompt, "text", steered, "prompt");
+        });
+        let without_a_prompt = steered(|graph, [_, caption, steered]| {
+            graph.connect(caption, "text", steered, "style");
+        });
+
+        let ports: Vec<_> = unwired
+            .unwrap()
+            .inputs
+            .into_iter()
+            .map(|i| i.port)
+            .collect();
+        assert_eq!(ports, ["prompt"], "the absent input is left out");
+        assert!(matches!(
+            &errors(without_a_prompt)[..],
+            [CompileError::UnconnectedInput { port, .. }] if port == "prompt"
+        ));
+    }
+
+    #[test]
+    fn an_added_input_or_param_changes_the_key_only_once_it_is_used() {
+        let key = |finish: fn(&mut Graph, [NodeId; 3])| {
+            let compiled = steered(|graph, nodes| {
+                graph.connect(nodes[0], "text", nodes[2], "prompt");
+                finish(graph, nodes);
+            });
+            compiled.unwrap().key
+        };
+
+        let plain = key(|_, _| {});
+
+        let at_its_default = key(|graph, [_, _, steered]| {
+            graph.set(steered, "strength", ParamValue::Integer(5));
+        });
+        assert_eq!(at_its_default, plain, "set to what it is anyway");
+        let changed = [
+            key(|graph, [_, caption, steered]| graph.connect(caption, "text", steered, "style")),
+            key(|graph, [_, _, steered]| graph.set(steered, "strength", ParamValue::Integer(6))),
+            key(|graph, [_, _, steered]| {
+                let longer = ParamValue::Rational(Rational::whole(5));
+                graph.set(steered, "duration", longer);
+            }),
+        ];
+        for (what, key) in ["an input", "an added param", "a first param"]
+            .iter()
+            .zip(changed)
+        {
+            assert_ne!(key, plain, "{what}");
+        }
+    }
+
     /// The key is kept on disk across engine builds, so changing how it is
     /// made throws away every paid result. Change this value only on purpose.
     #[test]
@@ -1721,7 +1838,7 @@ mod tests {
         let (node, upstream) = keyed_node();
 
         assert_eq!(
-            node.content_key(&upstream).to_string(),
+            node.content_key(None, &upstream).to_string(),
             "8fc1d7fae834b035e2dc02fb9a9bdd008030c908353c8512209ce0384f770246"
         );
     }
@@ -1763,19 +1880,19 @@ mod tests {
             }),
         ];
         let (node, upstream) = keyed_node();
-        let key = node.content_key(&upstream);
+        let key = node.content_key(None, &upstream);
 
         for (what, edit) in edits {
             let (mut node, mut upstream) = keyed_node();
             edit(&mut node, &mut upstream);
-            assert_ne!(node.content_key(&upstream), key, "{what}");
+            assert_ne!(node.content_key(None, &upstream), key, "{what}");
         }
     }
 
     #[test]
     fn nothing_else_changes_the_key() {
         let (node, upstream) = keyed_node();
-        let key = node.content_key(&upstream);
+        let key = node.content_key(None, &upstream);
         let (mut other, _) = keyed_node();
         // The same graph with other Node ids, not marked as an Output Node,
         // routed to the same Endpoint at another price and quality.
@@ -1799,7 +1916,7 @@ mod tests {
             made: Rational::whole(4),
         }];
 
-        assert_eq!(other.content_key(&renumbered), key);
+        assert_eq!(other.content_key(None, &renumbered), key);
     }
 
     #[test]
@@ -2326,7 +2443,7 @@ mod tests {
         // The only difference left is this test's name for the type.
         video.node_type = NodeTypeId::new("text_to_video");
         let upstream = BTreeMap::from([(NodeId(1), dag.nodes[0].key)]);
-        assert_eq!(dag.nodes[1].content_key(&upstream), old);
+        assert_eq!(dag.nodes[1].content_key(None, &upstream), old);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Node types: what a Node of each type takes, makes and asks for. Only the
 //! composition root registers them (ADR-0003, ADR-0018).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -97,6 +97,11 @@ impl fmt::Display for PortType {
 pub struct PortDecl {
     pub name: String,
     pub ty: PortType,
+    /// Whether an input of this port may be left unconnected. Its Node then
+    /// runs without it, under the key it would have if the input didn't
+    /// exist. No output is optional.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 impl PortDecl {
@@ -105,6 +110,15 @@ impl PortDecl {
         PortDecl {
             name: name.to_owned(),
             ty,
+            optional: false,
+        }
+    }
+
+    /// An input named `name` that takes `ty`, or nothing.
+    pub fn optional(name: &str, ty: PortType) -> PortDecl {
+        PortDecl {
+            optional: true,
+            ..PortDecl::new(name, ty)
         }
     }
 }
@@ -125,12 +139,17 @@ pub struct NodeTypeDescriptor {
     pub id: NodeTypeId,
     /// Part of every cache key of a Node of this type.
     pub version: NodeVersion,
-    /// Every input must be connected.
+    /// Every input that isn't optional must be connected.
     pub inputs: Vec<PortDecl>,
     /// What a Node of this type produces.
     pub outputs: Vec<PortDecl>,
     /// Each param a Node of this type takes, with its default.
     pub params: BTreeMap<String, ParamValue>,
+    /// Those of the `params` that the type gained after graphs with Nodes of
+    /// it had been Run. At its default such a param is left out of the cache
+    /// key, so that what those graphs made is still found.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub added_params: BTreeSet<String>,
     /// Where a Node of this type's outputs are cached.
     pub cost: CostClass,
     /// The Capability a Node of this type asks for. Set, Routing pins an

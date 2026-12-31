@@ -325,7 +325,7 @@
           "type": "object"
         },
         {
-          "description": "An input has no connection.",
+          "description": "An input that isn't optional has no connection.",
           "properties": {
             "node": {
               "$ref": "#/$defs/NodeId"
@@ -1226,7 +1226,7 @@
           "$ref": "#/$defs/NodeId"
         },
         "inputs": {
-          "description": "Each input with the output that feeds it.",
+          "description": "Each input with the output that feeds it. An optional input that\nnothing feeds is left out, and the Node runs without it.",
           "items": {
             "$ref": "#/$defs/DagInput"
           },
@@ -4726,6 +4726,14 @@
     "NodeTypeDescriptor": {
       "description": "A Node type as the compiler sees it, and as a client lists it.",
       "properties": {
+        "added_params": {
+          "description": "Those of the `params` that the type gained after graphs with Nodes of\nit had been Run. At its default such a param is left out of the cache\nkey, so that what those graphs made is still found.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "capability": {
           "anyOf": [
             {
@@ -4745,7 +4753,7 @@
           "$ref": "#/$defs/NodeTypeId"
         },
         "inputs": {
-          "description": "Every input must be connected.",
+          "description": "Every input that isn't optional must be connected.",
           "items": {
             "$ref": "#/$defs/PortDecl"
           },
@@ -5081,6 +5089,10 @@
       "properties": {
         "name": {
           "type": "string"
+        },
+        "optional": {
+          "description": "Whether an input of this port may be left unconnected. Its Node then\nruns without it, under the key it would have if the input didn't\nexist. No output is optional.",
+          "type": "boolean"
         },
         "ty": {
           "$ref": "#/$defs/PortType"
