@@ -53,6 +53,8 @@ pub enum PriceUnit {
     Megapixel,
     /// Each million pixels of a picture for each second it is made for.
     SecondMegapixel,
+    /// Each million pixels of all Frames of a video together.
+    FrameMegapixel,
 }
 
 /// A unit's price at one resolution.
@@ -70,7 +72,7 @@ pub struct Extent {
     pub frame_size: Option<Format>,
     /// Seconds.
     pub duration: Option<Rational>,
-    /// How many Frames a video has. `None` for one that isn't made yet, as
+    /// How many Frames a video has. `None` for one that isn't made yet, if
     /// its rate is the Model's.
     pub frames: Option<u64>,
 }
@@ -134,6 +136,10 @@ impl Price {
             PriceUnit::SecondMegapixel => seconds.zip(megapixels).map(|(s, m)| {
                 // At most 2^63 by 2^64, and 2^32 by 10^6.
                 (s.0 * m.0, s.1 * m.1)
+            }),
+            PriceUnit::FrameMegapixel => made.frames.zip(megapixels).map(|(frames, m)| {
+                // At most 2^64 by 2^64.
+                (u128::from(frames).saturating_mul(m.0), m.1)
             }),
         };
         match units {
@@ -245,6 +251,24 @@ mod tests {
         ] {
             assert_eq!(price.estimate(&made, None), exactly("0.04"));
         }
+    }
+
+    /// fal's example for LTX: 121 Frames of 1280 by 720 are about 112
+    /// megapixels, and cost $0.1344.
+    #[test]
+    fn a_price_per_frame_megapixel_goes_by_the_pixels_of_every_frame() {
+        let price = price("0.001205", PriceUnit::FrameMegapixel);
+        let made = Extent {
+            frames: Some(121),
+            ..made(Some((1280, 720)), Some((121, 24)))
+        };
+
+        assert_eq!(price.estimate(&made, None), exactly("0.134373888"));
+        let unknown = Extent {
+            frames: None,
+            ..made
+        };
+        assert_eq!(price.estimate(&unknown, None), AT_LEAST_NOTHING);
     }
 
     #[test]

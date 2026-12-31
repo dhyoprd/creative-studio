@@ -5092,6 +5092,32 @@
       ],
       "type": "object"
     },
+    "FrameCounts": {
+      "description": "How many Frames an Endpoint makes a video of: `min`, and every `step`\nafter it up to `max`.",
+      "properties": {
+        "max": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "min": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "step": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "min",
+        "max",
+        "step"
+      ],
+      "type": "object"
+    },
     "FrameStreamId": {
       "description": "A stream of preview Frames within an engine session.",
       "format": "uint64",
@@ -6122,6 +6148,17 @@
         "durations": {
           "$ref": "#/$defs/Durations",
           "description": "The lengths it makes."
+        },
+        "frames": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FrameCounts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How many Frames it makes, if it makes video at whatever rate it is\nasked for. `durations` then counts for nothing."
         },
         "inputs": {
           "description": "The kinds of media it works from. Empty for any its Capability takes.",
@@ -7392,6 +7429,11 @@
         {
           "const": "second_megapixel",
           "description": "Each million pixels of a picture for each second it is made for.",
+          "type": "string"
+        },
+        {
+          "const": "frame_megapixel",
+          "description": "Each million pixels of all Frames of a video together.",
           "type": "string"
         }
       ]

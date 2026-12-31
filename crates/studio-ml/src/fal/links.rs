@@ -44,9 +44,15 @@ struct Link {
 pub(super) struct MediaId(String);
 
 impl MediaId {
+    /// The media itself, or the one copy that is ever made of it.
     pub fn new(key: &ProviderKey, media: &BlobHash) -> MediaId {
+        MediaId::copied(key, media, "")
+    }
+
+    /// The copy of it that was made as `how` says.
+    pub fn copied(key: &ProviderKey, media: &BlobHash, how: &str) -> MediaId {
         let (key, media) = (key.expose(), media.to_hex());
-        let named = format!("creative-studio, a link at fal\0{key}\0{media}");
+        let named = format!("creative-studio, a link at fal\0{key}\0{media}{how}");
         MediaId(BlobHash::of(named.as_bytes()).to_hex())
     }
 }

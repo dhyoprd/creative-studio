@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use studio_core::{
-    CharacterImages, ColorMeta, ColorRange, EditRate, Format, Frame, JobRequest, KeyReader,
-    MediaWriter, PixelFormat, Provider, ProviderId, ProviderKey, Rational, Resolution, SecretError,
-    VideoCodec, VideoEncoding, YuvMatrix,
+    CharacterImages, ColorMeta, ColorRange, ControlKind, ControlMap, EditRate, Format, Frame,
+    JobRequest, KeyReader, MediaWriter, Millionths, PixelFormat, Provider, ProviderId, ProviderKey,
+    Rational, Resolution, SecretError, VideoCodec, VideoEncoding, YuvMatrix,
 };
 use studio_media::Writer;
 use studio_ml::ProvidersConfig;
@@ -39,6 +39,10 @@ pub const CHEAPER_ELEMENTS_ENDPOINT: &str = "kling/v4/flash/reference-to-video";
 pub const REFERENCES_ENDPOINT: &str = "alibaba/wan-3.0/reference-to-video";
 /// Its image-to-video Endpoint that follows a camera's path.
 pub const CAMERA_ENDPOINT: &str = "minimax/h3-max/camera-controls";
+/// Its text-to-image Endpoint for a Control Map.
+pub const CONTROLLED_ENDPOINT: &str = "fal-ai/z-image/turbo/controlnet";
+/// Its Endpoint that makes video by a Control Map.
+pub const RESTYLE_ENDPOINT: &str = "fal-ai/ltx-2.3-22b/distilled/reference-video-to-video";
 /// The prompt of `fal/still_made`, `fal/video_made` and
 /// `fal/picture_animated`.
 pub const PROMPT: &str = "A lighthouse at dusk";
@@ -365,6 +369,40 @@ pub fn uploads(pictures: &[Vec<u8>]) -> (Recording, Vec<String>) {
         links.push(own);
     }
     (uploads, links)
+}
+
+/// A server that takes a video, or the copy of one, whatever its bytes: no
+/// two builds of an encoder write the same. With where it has it.
+pub fn upload_of_a_video() -> (Recording, String) {
+    let mut upload = Recording::load("fal/video_mapped");
+    let link = uploaded_to(&upload);
+    upload.exchanges.truncate(2);
+    let own = link.replace("scrubbed", "map");
+    let recorded = serde_json::to_string(&upload).unwrap();
+    let mut upload: Recording = serde_json::from_str(&recorded.replace(&link, &own)).unwrap();
+    upload.exchanges.push(file_at(&own, b"a video"));
+    (upload, own)
+}
+
+/// `request`, steered by the map of `kind` that `file` is.
+pub fn steered(
+    mut request: JobRequest,
+    kind: ControlKind,
+    file: &Path,
+    strength: f64,
+) -> JobRequest {
+    let map = ControlMap {
+        kind,
+        media: media(file),
+        strength: Millionths::new(strength),
+    };
+    match &mut request {
+        JobRequest::TextToVideo { controls, .. }
+        | JobRequest::TextToImage { controls, .. }
+        | JobRequest::ImageToVideo { controls, .. } => *controls = vec![map],
+        other => panic!("{other:?} is steered by nothing"),
+    }
+    request
 }
 
 /// Has every submission in `recordings` be one to `endpoint`, for a Model that

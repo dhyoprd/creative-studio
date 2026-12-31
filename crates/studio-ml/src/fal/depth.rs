@@ -158,31 +158,12 @@ impl Source {
         let Some(rate) = self.even_rate() else {
             return Err(unsupported("its video has no length to copy".to_owned()));
         };
-        let limit = match self.width >= self.height {
-            true => LARGEST,
-            false => (LARGEST.1, LARGEST.0),
-        };
+        let limit = largest(self.width, self.height);
         let from = input.file.clone();
         let dir = workspace.dir.clone();
         let services = Services::of(workspace);
-        apart(move |stop| {
-            let not_written =
-                |error: String| failed(format!("a copy of the video can't be written: {error}"));
-            let made = tempfile::Builder::new().suffix(".webm").tempfile_in(dir);
-            let made = made
-                .map_err(|error| not_written(error.to_string()))?
-                .into_temp_path();
-            copy(&services, &from, limit, rate, &made, stop)?;
-            let length = fs::metadata(&made).map_err(|error| not_written(error.to_string()))?;
-            Ok(Upload {
-                what: "video",
-                content_type: "video/webm",
-                file: made.to_path_buf(),
-                length: length.len(),
-                _made: Some(made),
-            })
-        })
-        .await
+        apart(move |stop| written_in(&dir, |made| copy(&services, &from, limit, rate, made, stop)))
+            .await
     }
 
     /// Writes the map of this video, which `answer` holds as fal made it, as
@@ -302,13 +283,13 @@ impl Source {
 }
 
 /// `studio-media`, for a thread of its own.
-struct Services {
-    reader: Arc<dyn MediaReader>,
-    writer: Arc<dyn MediaWriter>,
+pub(super) struct Services {
+    pub reader: Arc<dyn MediaReader>,
+    pub writer: Arc<dyn MediaWriter>,
 }
 
 impl Services {
-    fn of(workspace: &JobWorkspace) -> Services {
+    pub fn of(workspace: &JobWorkspace) -> Services {
         Services {
             reader: workspace.media_reader.clone(),
             writer: workspace.media_writer.clone(),
@@ -338,6 +319,47 @@ fn starts(
     Ok(starts)
 }
 
+/// The largest copy of a video of this shape.
+pub(super) fn largest(width: u32, height: u32) -> (u32, u32) {
+    match width >= height {
+        true => LARGEST,
+        false => (LARGEST.1, LARGEST.0),
+    }
+}
+
+/// The video that `write` writes to the file it is given, which is in `dir`
+/// for as long as it is needed.
+pub(super) fn written_in(
+    dir: &Path,
+    write: impl FnOnce(&Path) -> Result<(), ProviderError>,
+) -> Result<Upload, ProviderError> {
+    let made = tempfile::Builder::new().suffix(".webm").tempfile_in(dir);
+    let made = made
+        .map_err(|error| not_copied(&error.to_string()))?
+        .into_temp_path();
+    write(&made)?;
+    let length = fs::metadata(&made).map_err(|error| not_copied(&error.to_string()))?;
+    Ok(Upload {
+        what: "video",
+        content_type: "video/webm",
+        file: made.to_path_buf(),
+        length: length.len(),
+        _made: Some(made),
+    })
+}
+
+/// How the Frames of a copy like `frame` are written, `rate` a second.
+pub(super) fn encoding(frame: &Frame, rate: Rational) -> VideoEncoding {
+    VideoEncoding {
+        codec: VideoCodec::Vp9Fine,
+        width: frame.width,
+        height: frame.height,
+        frame_rate: rate,
+        format: PixelFormat::Nv12,
+        color: frame.color,
+    }
+}
+
 /// Writes the Frames of `from`, no larger than `limit`, to `to` at `rate`.
 fn copy(
     services: &Services,
@@ -347,8 +369,7 @@ fn copy(
     to: &Path,
     stop: &CancelSignal,
 ) -> Result<(), ProviderError> {
-    let not_written =
-        |error: MediaError| failed(format!("a copy of the video can't be written: {error}"));
+    let not_written = |error: MediaError| not_copied(&error.to_string());
     let request = FrameRequest {
         format: PixelFormat::Nv12,
         max_size: Some(limit),
@@ -366,15 +387,7 @@ fn copy(
         let sink = match &mut sink {
             Some(sink) => sink,
             none => {
-                let encoding = VideoEncoding {
-                    codec: VideoCodec::Vp9Fine,
-                    width: frame.width,
-                    height: frame.height,
-                    frame_rate: rate,
-                    format: PixelFormat::Nv12,
-                    color: frame.color,
-                };
-                let created = services.writer.create(to, &encoding);
+                let created = services.writer.create(to, &encoding(&frame, rate));
                 none.insert(created.map_err(not_written)?)
             }
         };
@@ -388,7 +401,7 @@ fn copy(
 
 /// Does `work` on a thread where it may take its time. It is told to stop
 /// once nobody waits for it.
-async fn apart<T, E>(
+pub(super) async fn apart<T, E>(
     work: impl FnOnce(&CancelSignal) -> Result<T, E> + Send + 'static,
 ) -> Result<T, E>
 where
@@ -413,7 +426,7 @@ where
     }
 }
 
-fn unreadable(error: MediaError) -> ProviderError {
+pub(super) fn unreadable(error: MediaError) -> ProviderError {
     let reason = format!("the video can't be read: {error}");
     ProviderError::Failed(JobFailure::new(FailureKind::InvalidRequest, reason))
 }
@@ -424,6 +437,10 @@ fn unsupported(reason: String) -> ProviderError {
 
 fn failed(reason: String) -> ProviderError {
     ProviderError::Failed(JobFailure::other(reason))
+}
+
+pub(super) fn not_copied(why: &str) -> ProviderError {
+    failed(format!("a copy of the video can't be written: {why}"))
 }
 
 fn wrong(reason: String) -> NoMap {

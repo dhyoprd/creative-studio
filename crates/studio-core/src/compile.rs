@@ -1159,6 +1159,7 @@ impl<'a> Compiler<'a> {
             },
             duration: duration.filter(|_| !any_duration),
             any_duration,
+            rate: (duration.is_some() && !any_duration).then_some(self.project.edit_rate),
             inputs: media.iter().filter_map(|(port, _)| kind(*port)).collect(),
             source,
             camera,
