@@ -5,7 +5,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::heard_timeline::{Bench, PATIENCE, STEREO, asset, at};
+use common::heard_timeline::{Bench, PATIENCE, STEREO, asset, at, runs};
 use common::sounds;
 use studio_core::api::{Command, Event, ExportOutcome, Reply};
 use studio_core::{
@@ -44,6 +44,12 @@ impl Bench {
                 return outcome;
             }
         }
+    }
+
+    /// The left channel of what was Exported.
+    fn written(&self) -> Vec<f32> {
+        let both = sounds::read(&self.output(), SoundLayout::Stereo);
+        both.iter().step_by(2).copied().collect()
     }
 
     /// Imports `count` samples of a tone.
@@ -89,12 +95,15 @@ fn an_export_of_a_range_sounds_as_the_timeline_does() {
     assert_eq!(bench.export_to_end(Some(seconds(1, 3))), FINE);
 
     assert_eq!(bench.device.opened(), 0, "nothing is played for it");
-    let written = sounds::read(&bench.output(), SoundLayout::Stereo);
-    let written = Vec::from_iter(written.iter().step_by(2).copied());
     let played = bench.hear_from(SECOND as usize, 3 * SECOND as usize);
+    assert_alike(&bench.written(), &played);
+}
+
+/// Checks that they are as near as the codec keeps them.
+fn assert_alike(written: &[f32], played: &[f32]) {
     assert_eq!(written.len(), played.len());
     let power = |samples: &mut dyn Iterator<Item = f32>| samples.map(|s| s * s).sum::<f32>();
-    let noise = power(&mut written.iter().zip(&played).map(|(a, b)| a - b));
+    let noise = power(&mut written.iter().zip(played).map(|(a, b)| a - b));
     let signal = power(&mut played.iter().copied());
     assert!(noise < signal / 1000.0, "{noise} of {signal}");
 }
@@ -134,6 +143,19 @@ fn an_audio_clip_without_a_take_refuses_the_export_that_it_is_in() {
     let refused = Err(Error::ClipHasNoMedia { clip: unmade });
     assert_eq!(bench.export(None), refused);
     assert!(!bench.output().exists());
+    let cue = Command::CreateCue {
+        project: bench.project,
+        name: "Unmade".to_owned(),
+        index: None,
+    };
+    let Ok(Reply::CueCreated { cue, .. }) = bench.root.send(cue) else {
+        panic!("expected CueCreated");
+    };
+    let after = bench.place(sounds, ClipSource::following(cue), at(2 * SECOND), whole);
+    let refused = Err(Error::ClipHasNoMedia {
+        clip: after.unwrap(),
+    });
+    assert_eq!(bench.export(Some(seconds(2, 3))), refused);
     assert_eq!(bench.export_to_end(Some(seconds(0, 1))), FINE);
 }
 
@@ -152,6 +174,92 @@ fn a_clip_that_is_only_crossfaded_into_the_range_is_missed_too() {
 
     let refused = Err(Error::ClipHasNoMedia { clip: unmade });
     assert_eq!(bench.export(Some(seconds(0, 1))), refused);
+}
+
+/// A Cue's Clip is heard as any other: it follows the selected Take, or is
+/// pinned, or names an Output Node.
+#[test]
+fn a_cue_is_heard_in_playback_and_in_an_export() {
+    let bench = Bench::new();
+    let (root, project) = (&bench.root, bench.project);
+    let name = "Narration".to_owned();
+    let index = None;
+    let cue = match root.send(Command::CreateCue {
+        project,
+        name,
+        index,
+    }) {
+        Ok(Reply::CueCreated { cue, .. }) => cue,
+        other => panic!("expected CueCreated, got {other:?}"),
+    };
+    let quarter = SECOND as usize / 4;
+    let quiet = bench.steady("quiet.wav", 0.125, quarter);
+    let loud = bench.steady("loud.wav", 0.5, quarter);
+    let (both, nodes) = bench.take_for(cue.into(), &[quiet, loud]);
+    let track = bench.add_track(STEREO);
+    let whole = (Rational::ZERO, at(SECOND / 4));
+    let following = ClipSource::following(cue);
+    let clip = bench.place(track, following, at(0), whole).unwrap();
+    let count = quarter;
+    assert_eq!(runs(&bench.hear_all(count)), [(0.125, count)]);
+
+    let output = Some(nodes[1]);
+    root.apply(Command::SetClipOutput {
+        project,
+        clip,
+        output,
+    })
+    .unwrap();
+    assert_eq!(runs(&bench.hear_all(count)), [(0.5, count)]);
+    let output = None;
+    root.apply(Command::SetClipOutput {
+        project,
+        clip,
+        output,
+    })
+    .unwrap();
+
+    // Another Take, of the loud one alone.
+    root.apply(Command::SetOutputNode {
+        project,
+        owner: cue.into(),
+        node: nodes[0],
+        output: false,
+    })
+    .unwrap();
+    bench.run(cue);
+    assert_eq!(runs(&bench.hear_all(count)), [(0.5, count)]);
+
+    let take = Some(both);
+    root.apply(Command::PinClip {
+        project,
+        clip,
+        take,
+    })
+    .unwrap();
+    assert_eq!(runs(&bench.hear_all(count)), [(0.125, count)]);
+
+    let ClipSource::Asset { asset } = bench.tone("tone.wav", 0.25, count) else {
+        panic!("expected an Asset");
+    };
+    root.apply(Command::SetParam {
+        project,
+        owner: cue.into(),
+        node: nodes[1],
+        name: "asset".to_owned(),
+        value: Some(ParamValue::Asset(asset)),
+    })
+    .unwrap();
+    bench.run(cue);
+    let take = None;
+    root.apply(Command::PinClip {
+        project,
+        clip,
+        take,
+    })
+    .unwrap();
+    assert_eq!(bench.export_to_end(None), FINE);
+    assert_alike(&bench.written(), &bench.hear_all(count));
 }
 
 /// As it is played: the Clip is there, and its Take has nothing to be heard.

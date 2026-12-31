@@ -19,6 +19,7 @@ mod control;
 mod control_map;
 mod crop;
 mod cue;
+mod cue_fit;
 mod date;
 mod drift;
 mod edit;
@@ -109,6 +110,7 @@ pub use control::{
     StrengthRange,
 };
 pub use cue::{Cue, CueId};
+pub use cue_fit::{CueFit, FitOfCue, UnplacedCue, WhyUnplaced};
 pub use date::Date;
 pub use drift::{CharacterDrift, Drift, DriftSource, DriftVerdict, Likeness, NotScorable};
 pub use engine::Engine;
@@ -184,7 +186,9 @@ pub use storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 pub use take::{Take, TakeId, TakeOutput};
 pub use tensor::{DType, Device, HostStager, StageError, SyncToken, TensorHandle};
 pub use time::{Rational, TimeRange};
-pub use timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind};
+pub use timeline::{
+    Clip, ClipId, ClipSource, Placed, PlacedTake, Timeline, Track, TrackId, TrackKind,
+};
 pub use waveforms::Waveform;
 pub use weights::{
     ConsentGap, ConvertedFrom, EndpointWeights, Licence, ModelState, ModelStatus, OriginalFile,

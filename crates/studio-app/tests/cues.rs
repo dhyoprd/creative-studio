@@ -13,9 +13,9 @@ use common::film::Film;
 use common::headless::Headless;
 use common::sounds::fixture;
 use common::studio::{InProcess, Studio};
-use studio_core::api::{Command, Reply, RunOutcome, Snapshot};
+use studio_core::api::{Command, Reply, RunOutcome};
 use studio_core::{
-    CompileError, Cue, CueId, Error, ExecutionDag, JobState, MediaKind, NodeId, Owner, ParamValue,
+    CompileError, Cue, Error, ExecutionDag, JobState, MediaKind, NodeId, Owner, ParamValue,
     Rational, RoutingPolicy, ShotId, Take, TakeId, Usd,
 };
 use studio_ml::test_provider::{EST_COST_USD, SOUND_EFFECT_ENDPOINT};
@@ -39,18 +39,6 @@ fn film<'a>(studio: &'a mut dyn Studio, bundles: &Path) -> Film<'a> {
     Film::new(studio, bundles, 24, (128, 96))
 }
 
-fn create_cue(film: &mut Film<'_>, name: &str, index: Option<u32>) -> CueId {
-    let created = film.send(Command::CreateCue {
-        project: film.project,
-        name: name.to_owned(),
-        index,
-    });
-    match created {
-        Reply::CueCreated { cue, .. } => cue,
-        other => panic!("expected CueCreated, got {other:?}"),
-    }
-}
-
 /// The project's only Cue.
 fn the_cue(film: &mut Film<'_>) -> Cue {
     let mut cues = film.snapshot().project.cues;
@@ -63,21 +51,6 @@ fn names(film: &mut Film<'_>) -> Vec<String> {
     cues.into_iter().map(|cue| cue.name).collect()
 }
 
-/// Applies `command`, and checks that undoing it once brings back all there
-/// was, and that redoing it does it again.
-fn in_one_step(film: &mut Film<'_>, command: Command) -> Snapshot {
-    let project = film.project;
-    let before = film.snapshot();
-    film.send(command);
-    let after = film.snapshot();
-    assert_eq!(after.revision.0, before.revision.0 + 1);
-    film.send(Command::Undo { project });
-    assert_eq!(film.snapshot().project, before.project);
-    film.send(Command::Redo { project });
-    assert_eq!(film.snapshot().project, after.project);
-    after
-}
-
 fn cues_are_kept_in_order(studio: &mut dyn Studio, bundles: &Path) {
     let mut film = film(studio, bundles);
     let project = film.project;
@@ -88,9 +61,9 @@ fn cues_are_kept_in_order(studio: &mut dyn Studio, bundles: &Path) {
         name: "Music".to_owned(),
         index: None,
     };
-    in_one_step(&mut film, create);
+    film.in_one_step(create);
     let music = the_cue(&mut film).id;
-    let narration = create_cue(&mut film, "Narration", Some(0));
+    let narration = film.create_cue("Narration", Some(0));
     assert_eq!(names(&mut film), ["Narration", "Music"]);
     let name = "Opening narration".to_owned();
     let rename = Command::RenameCue {
@@ -98,19 +71,19 @@ fn cues_are_kept_in_order(studio: &mut dyn Studio, bundles: &Path) {
         cue: narration,
         name,
     };
-    in_one_step(&mut film, rename);
+    film.in_one_step(rename);
     let reorder = Command::ReorderCue {
         project,
         cue: music,
         index: 0,
     };
-    in_one_step(&mut film, reorder);
+    film.in_one_step(reorder);
     assert_eq!(names(&mut film), ["Music", "Opening narration"]);
     let delete = Command::DeleteCue {
         project,
         cue: music,
     };
-    in_one_step(&mut film, delete.clone());
+    film.in_one_step(delete.clone());
     assert_eq!(names(&mut film), ["Opening narration"]);
 
     assert_eq!(film.refusal(delete), Error::CueNotFound { cue: music });
@@ -139,7 +112,7 @@ fn cues_are_kept_in_order(studio: &mut dyn Studio, bundles: &Path) {
         let why = film.refusal(refused);
         assert!(matches!(why, Error::InvalidArgument { .. }), "{why:?}");
     }
-    let ambience = create_cue(&mut film, "Ambience", None);
+    let ambience = film.create_cue("Ambience", None);
     assert!(ambience > narration.max(music), "no id is used twice");
 }
 
@@ -161,14 +134,14 @@ fn a_cue_is_anchored_to_shots_until_they_go(studio: &mut dyn Studio, bundles: &P
         scene: Some(scene),
         index: None,
     });
-    let cue = create_cue(&mut film, "Narration", None);
+    let cue = film.create_cue("Narration", None);
     assert_eq!(the_cue(&mut film).anchored_shots, []);
     let anchor = |shots: &[ShotId]| Command::SetAnchoredShots {
         project,
         cue,
         shots: shots.to_vec(),
     };
-    in_one_step(&mut film, anchor(&[quay, lighthouse]));
+    film.in_one_step(anchor(&[quay, lighthouse]));
     assert_eq!(the_cue(&mut film).anchored_shots, [quay, lighthouse]);
 
     let missing = ShotId(99);
@@ -182,10 +155,10 @@ fn a_cue_is_anchored_to_shots_until_they_go(studio: &mut dyn Studio, bundles: &P
         project,
         shot: lighthouse,
     };
-    in_one_step(&mut film, delete);
+    film.in_one_step(delete);
     assert_eq!(the_cue(&mut film).anchored_shots, [quay]);
     // The Shots of a Scene go with it.
-    in_one_step(&mut film, Command::DeleteScene { project, scene });
+    film.in_one_step(Command::DeleteScene { project, scene });
     assert_eq!(the_cue(&mut film).anchored_shots, []);
 }
 
@@ -219,7 +192,7 @@ fn takes(film: &mut Film<'_>) -> (Vec<Take>, Option<TakeId>) {
 fn a_cue_is_compiled_and_run_as_a_shot_is(studio: &mut dyn Studio, bundles: &Path) {
     let mut film = film(studio, bundles);
     let project = film.project;
-    let cue = create_cue(&mut film, "Rain", None);
+    let cue = film.create_cue("Rain", None);
     film.owner = Owner::Cue(cue);
     let sound = half_a_second(&mut film);
 
@@ -265,7 +238,7 @@ fn a_cue_is_compiled_and_run_as_a_shot_is(studio: &mut dyn Studio, bundles: &Pat
         owner: film.owner,
         take: made[0].id,
     };
-    in_one_step(&mut film, select);
+    film.in_one_step(select);
     assert_eq!(takes(&mut film).1, Some(made[0].id));
 
     // Two Jobs are paid for, and there is no money for a third.
@@ -285,7 +258,7 @@ fn a_cue_is_compiled_and_run_as_a_shot_is(studio: &mut dyn Studio, bundles: &Pat
     assert!(matches!(why, Error::OverBudget { .. }), "{why:?}");
 
     // All of it goes with the Cue, and comes back with it.
-    in_one_step(&mut film, Command::DeleteCue { project, cue });
+    film.in_one_step(Command::DeleteCue { project, cue });
     film.send(Command::Undo { project });
     let kept = film.snapshot().project;
     assert_eq!((kept.cues[0].id, kept.cues[0].takes.len()), (cue, 2));
@@ -299,7 +272,7 @@ fn a_cue_is_compiled_and_run_as_a_shot_is(studio: &mut dyn Studio, bundles: &Pat
 fn what_a_cue_cannot_have_is_named(studio: &mut dyn Studio, bundles: &Path) {
     let mut film = film(studio, bundles);
     let project = film.project;
-    let owner = Owner::Cue(create_cue(&mut film, "Rain", None));
+    let owner = Owner::Cue(film.create_cue("Rain", None));
     film.owner = owner;
     half_a_second(&mut film);
     let text = ParamValue::Text("A lighthouse".to_owned());
@@ -330,7 +303,7 @@ fn a_cue_delivers_an_asset_only_if_it_is_audio(studio: &mut dyn Studio, bundles:
         ("counter-sound.webm", &["asset_source"], false),
         ("quadrants.png", &["asset_source", "edges"], false),
     ] {
-        let owner = Owner::Cue(create_cue(&mut film, file, None));
+        let owner = Owner::Cue(film.create_cue(file, None));
         film.owner = owner;
         let asset = film.import(&fixture(file));
         let mut output = film.add("asset_source", [("asset", ParamValue::Asset(asset))]);
@@ -405,7 +378,7 @@ fn a_cue_delivers_an_asset_only_if_it_is_audio_over_json_rpc() {
 fn queue_a_job(studio: &mut dyn Studio, bundles: &Path) {
     let mut film = film(studio, bundles);
     let (project, shot) = (film.project, film.shot);
-    let cue = create_cue(&mut film, "Rain", None);
+    let cue = film.create_cue("Rain", None);
     film.send(Command::SetAnchoredShots {
         project,
         cue,

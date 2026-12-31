@@ -181,6 +181,7 @@ fn a_snapshot_returns_the_project_at_the_current_revision() {
         snapshot,
         Snapshot {
             revision: Revision(1),
+            cue_fits: Vec::new(),
             project: Project {
                 cues: Vec::new(),
                 characters: Vec::new(),

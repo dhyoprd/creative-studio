@@ -35,7 +35,9 @@ use crate::routing::RoutingPolicy;
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 use crate::take::{Take, TakeId, TakeOutput};
 use crate::time::Rational;
-use crate::timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind};
+use crate::timeline::{
+    Clip, ClipId, ClipSource, Placed, PlacedTake, Timeline, Track, TrackId, TrackKind,
+};
 
 const DATABASE: &str = "project.sqlite";
 const BLOBS: &str = "blobs";
@@ -272,6 +274,42 @@ const MIGRATIONS: &[&str] = &[
         SELECT id, shot, position, compiled_at, fallbacks, characters FROM take;
      DROP TABLE take;
      ALTER TABLE new_take RENAME TO take;",
+    // 24: Clips of Cues.
+    "CREATE TABLE new_clip (
+        id INTEGER PRIMARY KEY,
+        track INTEGER NOT NULL REFERENCES track (id),
+        shot INTEGER REFERENCES shot (id),
+        cue INTEGER REFERENCES cue (id),
+        pinned_take INTEGER REFERENCES take (id),
+        output INTEGER,
+        asset INTEGER REFERENCES asset (id),
+        start_num INTEGER NOT NULL,
+        start_den INTEGER NOT NULL,
+        in_num INTEGER NOT NULL,
+        in_den INTEGER NOT NULL,
+        out_num INTEGER NOT NULL,
+        out_den INTEGER NOT NULL,
+        gain INTEGER NOT NULL,
+        fade_in_num INTEGER NOT NULL,
+        fade_in_den INTEGER NOT NULL,
+        fade_out_num INTEGER NOT NULL,
+        fade_out_den INTEGER NOT NULL,
+        crossfade_num INTEGER NOT NULL,
+        crossfade_den INTEGER NOT NULL,
+        linked INTEGER,
+        CHECK ((shot IS NOT NULL) + (cue IS NOT NULL) + (asset IS NOT NULL) = 1),
+        CHECK (asset IS NULL OR (pinned_take IS NULL AND output IS NULL))
+     );
+     INSERT INTO new_clip (id, track, shot, pinned_take, output, asset,
+                           start_num, start_den, in_num, in_den, out_num, out_den, gain,
+                           fade_in_num, fade_in_den, fade_out_num, fade_out_den,
+                           crossfade_num, crossfade_den, linked)
+        SELECT id, track, shot, pinned_take, output, asset,
+               start_num, start_den, in_num, in_den, out_num, out_den, gain,
+               fade_in_num, fade_in_den, fade_out_num, fade_out_den,
+               crossfade_num, crossfade_den, linked FROM clip;
+     DROP TABLE clip;
+     ALTER TABLE new_clip RENAME TO clip;",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -817,7 +855,7 @@ impl Bundle {
                 "SELECT id, track, shot, pinned_take, asset,
                         start_num, start_den, in_num, in_den, out_num, out_den, output, gain,
                         fade_in_num, fade_in_den, fade_out_num, fade_out_den,
-                        crossfade_num, crossfade_den, linked
+                        crossfade_num, crossfade_den, linked, cue
                  FROM clip ORDER BY id",
             )
             .map_err(Error::storage)?;
@@ -825,16 +863,11 @@ impl Bundle {
             .query_map([], |row| {
                 let id = ClipId(unsigned(row, 0)?);
                 let track = TrackId(unsigned(row, 1)?);
-                let source = match optional_unsigned(row, 2)? {
-                    Some(shot) => ClipSource::Shot {
-                        shot: ShotId(shot),
-                        pinned_take: optional_unsigned(row, 3)?.map(TakeId),
-                        output: optional_unsigned(row, 11)?.map(NodeId),
-                    },
-                    None => ClipSource::Asset {
-                        asset: AssetId(unsigned(row, 4)?),
-                    },
-                };
+                let owner = [optional_unsigned(row, 2)?, optional_unsigned(row, 20)?];
+                let pinned_take = optional_unsigned(row, 3)?.map(TakeId);
+                let output = optional_unsigned(row, 11)?.map(NodeId);
+                let asset = optional_unsigned(row, 4)?.map(AssetId);
+                let source = (owner, pinned_take, output, asset);
                 let time =
                     |column| Ok::<_, rusqlite::Error>((row.get(column)?, row.get(column + 1)?));
                 let times = [
@@ -853,6 +886,18 @@ impl Bundle {
             let (id, track, source, times, gain, linked) =
                 row.map_err(|error| self.reading("damaged Clip rows", error))?;
             let damaged = |error: Error| self.damaged(format!("Clip {id} is damaged: {error}"));
+            let ([shot, cue], pinned_take, output, asset) = source;
+            let owner =
+                stored_owner(shot, cue).map_err(|why| self.damaged(format!("Clip {id} {why}")))?;
+            let source = match (owner, asset) {
+                (Some(owner), None) => ClipSource::from(PlacedTake {
+                    owner,
+                    pinned_take,
+                    output,
+                }),
+                (None, Some(asset)) => ClipSource::Asset { asset },
+                _ => return Err(self.damaged(format!("Clip {id} doesn't place one thing"))),
+            };
             let [start, in_point, out_point, fade_in, fade_out, crossfade] =
                 times.map(|(num, den): (i64, u32)| Rational::new(num, den));
             let clip = Clip {
@@ -1435,9 +1480,9 @@ fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<
                                start_num, start_den, in_num, in_den, out_num, out_den,
                                output, gain,
                                fade_in_num, fade_in_den, fade_out_num, fade_out_den,
-                               crossfade_num, crossfade_den, linked)
+                               crossfade_num, crossfade_den, linked, cue)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                     ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                     ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
         )
         .map_err(Error::storage)?;
     for (position, track) in timeline.tracks.iter().enumerate() {
@@ -1457,19 +1502,18 @@ fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<
             ])
             .map_err(Error::storage)?;
         for clip in &track.clips {
-            let (shot, pinned_take, output, asset) = match clip.source {
-                ClipSource::Shot {
-                    shot,
-                    pinned_take,
-                    output,
-                } => (Some(shot.0), pinned_take, output, None),
-                ClipSource::Asset { asset } => (None, None, None, Some(asset.0)),
+            let ([shot, cue], pinned_take, output, asset) = match clip.source.placed() {
+                Placed::Take(take) => {
+                    let owner = owner_columns(take.owner)?;
+                    (owner, take.pinned_take, take.output, None)
+                }
+                Placed::Asset(asset) => ([None, None], None, None, Some(asset.0)),
             };
             clip_row
                 .execute(params![
                     stored(clip.id.0)?,
                     stored(track.id.0)?,
-                    shot.map(stored).transpose()?,
+                    shot,
                     pinned_take.map(|t| stored(t.0)).transpose()?,
                     asset.map(stored).transpose()?,
                     clip.start.num(),
@@ -1487,6 +1531,7 @@ fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<
                     clip.sound.crossfade.num(),
                     clip.sound.crossfade.den(),
                     clip.linked.map(|linked| stored(linked.0)).transpose()?,
+                    cue,
                 ])
                 .map_err(Error::storage)?;
         }

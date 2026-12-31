@@ -98,9 +98,8 @@ pub(crate) struct WithSound {
     pub(crate) edits: Vec<Edit>,
 }
 
-/// Links `picture` with a new Clip of its sound over the same time, on the
-/// first audio Track of `timeline` with room or on a new one. `timeline` has
-/// that Clip then, so that the next one finds its own room.
+/// Links `picture` with a new Clip of its sound over the same time, which goes
+/// where [`let_hear`] puts it.
 pub(crate) fn with_sound(
     next_ids: &mut NextIds,
     timeline: &mut Timeline,
@@ -113,6 +112,22 @@ pub(crate) fn with_sound(
         ..picture.clone()
     };
     picture.linked = Some(clip.id);
+    let sound = clip.id;
+    let edits = let_hear(next_ids, timeline, clip)?;
+    Ok(WithSound {
+        picture,
+        sound,
+        edits,
+    })
+}
+
+/// The edits that put `clip` on the first audio Track of `timeline` with room,
+/// or on a new one. `timeline` has it then.
+pub(crate) fn let_hear(
+    next_ids: &mut NextIds,
+    timeline: &mut Timeline,
+    clip: Clip,
+) -> Result<Vec<Edit>, Error> {
     let mut edits = Vec::new();
     let mut tracks = timeline.tracks.iter();
     let has_room =
@@ -132,13 +147,8 @@ pub(crate) fn with_sound(
         }
     };
     timeline.insert_clip(track, clip.clone())?;
-    let sound = clip.id;
     edits.push(Edit::InsertClip { track, clip });
-    Ok(WithSound {
-        picture,
-        sound,
-        edits,
-    })
+    Ok(edits)
 }
 
 impl Project {

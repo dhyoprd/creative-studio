@@ -2,7 +2,10 @@
 //! one command. What it places follows from the project alone; `edit` turns
 //! it into one reversible edit.
 
+use crate::cue::{Cue, CueId};
+use crate::cue_fit::WhyUnplaced;
 use crate::error::Error;
+use crate::mixing::TrackSound;
 use crate::model::Project;
 use crate::storyboard::ShotId;
 use crate::time::Rational;
@@ -24,6 +27,12 @@ pub(crate) struct Seeding {
 /// One Clip to place: all of a Shot's selected Take.
 pub(crate) struct SeededClip {
     pub(crate) shot: ShotId,
+    pub(crate) start: Rational,
+    pub(crate) out_point: Rational,
+}
+
+/// Where the Clip of a Cue goes.
+pub(crate) struct SeededCue {
     pub(crate) start: Rational,
     pub(crate) out_point: Rational,
 }
@@ -81,16 +90,33 @@ impl Project {
         }
         Ok(seeding)
     }
+
+    /// The Cues that no Clip places, in their order, each with the Clip that
+    /// seeding adds for it, once the Shots are placed: all of its selected Take,
+    /// from where its first anchored Shot starts.
+    pub(crate) fn cues_to_seed(&self) -> Vec<(CueId, Result<SeededCue, WhyUnplaced>)> {
+        let is_placed = |cue: &&Cue| self.timeline.clips().any(|clip| clip.is_of(cue.id.into()));
+        let cues = self.cues.iter().filter(|cue| !is_placed(cue));
+        let seeded = cues.map(|cue| {
+            let audio = TrackKind::Audio(TrackSound::default());
+            let start = self.start_beside_shots(cue).map(|start| SeededCue {
+                start,
+                out_point: self.whole_length(audio, &ClipSource::following(cue.id)),
+            });
+            (cue.id, start)
+        });
+        seeded.collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::edit::{Change, Edit, Report};
-    use crate::mixing::{ClipSound, TrackSound};
+    use crate::mixing::ClipSound;
     use crate::model::State;
     use crate::storyboard::{Scene, SceneId, Shot};
-    use crate::timeline::tests::{audio, project, r, still, take, take_of, video};
+    use crate::timeline::tests::{asset, audio, project, r, still, take, take_of, video};
     use crate::timeline::{Clip, ClipId, Track};
 
     /// Adds a Scene of Shots, one for each entry of `takes`: with a selected
@@ -229,6 +255,47 @@ mod tests {
 
         assert_eq!(seeding.track, None, "the audio Track isn't for it");
         assert_eq!(seeding.clips.len(), 1);
+    }
+
+    /// Its Cue has a Take of a second, and starts with the Shot, at 0.
+    #[test]
+    fn a_cue_goes_on_the_first_audio_track_with_room() {
+        let mut project = project();
+        let shots = scene(&mut project, &[Some(r(2, 1))]);
+        let mut aside = Shot::new(ShotId(9), "aside".into());
+        take(&mut project, &mut aside, audio(r(1, 1)));
+        let mut cue = Cue::new(CueId(1), "Narration".into());
+        cue.anchored_shots = shots;
+        (cue.takes, cue.selected_take) = (aside.takes, aside.selected_take);
+        project.cues.push(cue);
+        let music = asset(&mut project, audio(r(9, 1)));
+        let track = |id, clips| Track {
+            id: TrackId(id),
+            kind: TrackKind::Audio(TrackSound::default()),
+            clips,
+        };
+        let taken = Clip {
+            id: ClipId(9),
+            source: ClipSource::Asset { asset: music },
+            start: r(1, 2),
+            in_point: Rational::ZERO,
+            out_point: r(1, 1),
+            sound: ClipSound::default(),
+            linked: None,
+        };
+        project.timeline.tracks = vec![track(8, vec![taken]), track(9, Vec::new())];
+        let mut state = State::new(project);
+        state.next_ids = state.next_ids.past(&state.project);
+
+        seed(&mut state, None);
+
+        let tracks = &state.project.timeline.tracks;
+        assert_eq!(tracks.len(), 3, "and one of pictures is added");
+        let [clip] = &tracks[1].clips[..] else {
+            panic!("expected one Clip, got {:?}", tracks[1].clips);
+        };
+        assert_eq!(clip.source, ClipSource::following(CueId(1)));
+        assert_eq!((clip.start, clip.out_point), (Rational::ZERO, r(1, 1)));
     }
 
     #[test]

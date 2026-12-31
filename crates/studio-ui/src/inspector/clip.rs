@@ -3,8 +3,7 @@
 
 use egui::{Id, RichText, Role, Ui, WidgetInfo};
 use studio_core::{
-    Clip, ClipId, ClipSoundChange, ClipSource, Project, Rational, Shot, SoundLayout, TakeId, Track,
-    TrackKind,
+    Clip, ClipId, ClipSoundChange, Project, Rational, SoundLayout, Take, TakeId, Track, TrackKind,
 };
 
 use super::{InspectorPanel, Outcome};
@@ -14,17 +13,8 @@ use crate::{decibels, timecode, timeline};
 
 impl InspectorPanel {
     /// The selected Clip: where it starts, what stretch of its source it
-    /// shows and, for a Shot's, the Take it is pinned to.
+    /// shows and, for a Shot's or a Cue's, the Take it is pinned to.
     pub(super) fn clip(&mut self, ui: &mut Ui, project: &Project, clip: &Clip, out: &mut Outcome) {
-        let shot = match clip.source {
-            ClipSource::Shot {
-                shot, pinned_take, ..
-            } => project
-                .storyboard
-                .shot(shot)
-                .map(|shot| (shot, pinned_take)),
-            ClipSource::Asset { .. } => None,
-        };
         let name = timeline::source_name(project, &clip.source);
         ui.label(RichText::new(format!("Clip {} · {name}", clip.id)).strong());
         let start = self.time(ui, project, clip.id, "Start", clip.start, out);
@@ -44,8 +34,10 @@ impl InspectorPanel {
                 out_point: out_point.unwrap_or(clip.out_point),
             });
         }
-        if let Some((shot, pinned)) = shot {
-            take_menu(ui, shot, clip.id, pinned, out);
+        if let Some(placed) = clip.source.take()
+            && let Ok(owned) = project.owned(placed.owner)
+        {
+            take_menu(ui, owned.takes, clip.id, placed.pinned_take, out);
         }
         let timeline = &project.timeline;
         let track = (timeline.clip(clip.id)).and_then(|(track, _)| timeline.track(track).ok());
@@ -170,14 +162,14 @@ impl InspectorPanel {
 
 /// The menu that pins a Clip to one of its Shot's Takes, or lets it follow
 /// the selected one.
-fn take_menu(ui: &mut Ui, shot: &Shot, clip: ClipId, pinned: Option<TakeId>, out: &mut Outcome) {
+fn take_menu(ui: &mut Ui, takes: &[Take], clip: ClipId, pinned: Option<TakeId>, out: &mut Outcome) {
     const FOLLOWS: &str = "Follows the selected Take";
     ui.label("Take");
     let shown = pinned.map_or(FOLLOWS.to_owned(), |take| format!("Pinned to Take {take}"));
     let menu = egui::ComboBox::from_id_salt(("clip take", clip))
         .selected_text(shown)
         .show_ui(ui, |ui| {
-            let takes = shot.takes.iter().rev().map(|take| Some(take.id));
+            let takes = takes.iter().rev().map(|take| Some(take.id));
             for take in std::iter::once(None).chain(takes) {
                 let text = take.map_or(FOLLOWS.to_owned(), |take| format!("Pin to Take {take}"));
                 let item = ui.selectable_label(take == pinned, &text);

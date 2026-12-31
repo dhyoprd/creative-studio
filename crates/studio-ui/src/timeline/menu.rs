@@ -2,7 +2,7 @@
 //! of the toolbar for the one that is selected.
 
 use egui::Ui;
-use studio_core::{Clip, ClipSource, Project, Rational, TrackKind};
+use studio_core::{Clip, Project, Rational, TrackKind};
 
 use super::draw::source_name;
 use super::{Edit, Outcome};
@@ -91,24 +91,21 @@ pub(super) fn remove(ui: &mut Ui, clip: &Clip, out: &mut Outcome) {
     }
 }
 
-/// Pins a Shot's Clip to the Take it shows now, or lets a pinned one follow.
+/// Pins a Shot's or a Cue's Clip to the Take it shows now, or lets a pinned one follow.
 pub(super) fn pin(ui: &mut Ui, project: &Project, clip: &Clip, out: &mut Outcome) {
-    let ClipSource::Shot {
-        shot, pinned_take, ..
-    } = clip.source
-    else {
+    let Some(placed) = clip.source.take() else {
         return;
     };
     let edit = |take| Edit::Pin {
         clip: clip.id,
         take,
     };
-    if pinned_take.is_some() {
+    if placed.pinned_take.is_some() {
         if ui.button("Unpin Clip").clicked() {
             out.edits.push(edit(None));
         }
     } else {
-        let showing = project.storyboard.shot(shot).and_then(|s| s.selected_take);
+        let showing = (project.owned(placed.owner).ok()).and_then(|owned| owned.selected_take);
         let button = ui.add_enabled(showing.is_some(), egui::Button::new("Pin Clip"));
         if button.clicked() {
             out.edits.push(edit(showing));

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use studio_core::api::{Command, Event, Reply};
 use studio_core::{
-    AssetId, ClipId, ClipSound, ClipSoundChange, ClipSource, Error, FrameStreamId, NodeId,
+    AssetId, ClipId, ClipSound, ClipSoundChange, ClipSource, Error, FrameStreamId, NodeId, Owner,
     ParamValue, PlaybackSource, PlaybackStopReason, ProjectId, Rational, ShotId, SoundLayout,
     TakeId, Timeline, TrackId, TrackKind, TrackSound,
 };
@@ -62,18 +62,26 @@ impl Bench {
     pub fn take_of(&self, media: &[AssetId]) -> (ShotId, TakeId, Vec<NodeId>) {
         let project = self.project;
         let shot = self.root.create_shot(project, None, "Narrated").unwrap();
-        let nodes = Vec::from_iter(media.iter().map(|&asset| {
-            let params = [("asset", ParamValue::Asset(asset))];
-            let source = self.root.add_node(project, shot, "asset_source", params);
-            self.root.set_output(project, shot, source);
-            source
-        }));
-        (shot, self.run(shot), nodes)
+        let (take, nodes) = self.take_for(shot.into(), media);
+        (shot, take, nodes)
     }
 
-    pub fn run(&self, shot: ShotId) -> TakeId {
+    /// A new Take of `owner` with an Output Node for each of `media`, and those
+    /// Nodes.
+    pub fn take_for(&self, owner: Owner, media: &[AssetId]) -> (TakeId, Vec<NodeId>) {
+        let project = self.project;
+        let nodes = Vec::from_iter(media.iter().map(|&asset| {
+            let params = [("asset", ParamValue::Asset(asset))];
+            let source = self.root.add_node(project, owner, "asset_source", params);
+            self.root.set_output(project, owner, source);
+            source
+        }));
+        (self.run(owner), nodes)
+    }
+
+    pub fn run(&self, owner: impl Into<Owner>) -> TakeId {
         let events = self.root.engine.subscribe();
-        let run = self.root.run(self.project, shot, None).unwrap();
+        let run = self.root.run(self.project, owner, None).unwrap();
         yielded(&until_finished(&events, run))
     }
 

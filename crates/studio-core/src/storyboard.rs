@@ -11,7 +11,6 @@ use crate::camera::{CameraPath, Set};
 use crate::error::Error;
 use crate::graph::NodeGraph;
 use crate::ordered::{check_name, insertion, reorder};
-use crate::owner::find_take;
 use crate::take::{Take, TakeId};
 
 /// A Scene's id within its project. Ids are never reused, even after a
@@ -99,11 +98,6 @@ impl Shot {
             takes: Vec::new(),
             selected_take: None,
         }
-    }
-
-    /// The Shot's Take with id `take`.
-    pub(crate) fn take(&self, take: TakeId) -> Option<&Take> {
-        find_take(&self.takes, take)
     }
 }
 

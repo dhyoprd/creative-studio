@@ -17,6 +17,7 @@ use crate::camera_moves::{CameraMove, CameraReading};
 use crate::character::{CharacterId, CharacterReference};
 use crate::compile::ExecutionDag;
 use crate::cue::CueId;
+use crate::cue_fit::{CueFit, FitOfCue, UnplacedCue};
 use crate::drift::DriftSource;
 use crate::error::Error;
 use crate::export::{ExportCodec, ExportId, ExportRecord};
@@ -378,7 +379,7 @@ pub enum Command {
         #[serde(flatten)]
         kind: TrackKind,
     },
-    /// Places a Shot or an imported Asset on a Track as a Clip, showing it
+    /// Places a Shot, a Cue or an imported Asset on a Track as a Clip, showing it
     /// from `in_point` to `out_point` from `start` on the Timeline. On an audio
     /// Track its sound is placed instead of its picture. Clips on one Track
     /// can't overlap. What has no picture is refused on a video Track, and
@@ -408,7 +409,7 @@ pub enum Command {
     /// which is linked. Whichever of them is then moved, trimmed, pinned or
     /// removed, the same is done to the other, or to neither if that one can't
     /// be. A Clip goes to another Track alone, and only Clips of the same Shot
-    /// are pinned together.
+    /// or Cue are pinned together.
     LinkClips {
         project: ProjectId,
         picture: ClipId,
@@ -443,7 +444,7 @@ pub enum Command {
         project: ProjectId,
         clip: ClipId,
     },
-    /// Pins a Shot's Clip to one of the Shot's Takes, or without a `take`
+    /// Pins a Shot's or a Cue's Clip to one of its Takes, or without a `take`
     /// lets it follow the selected Take again. A Take that has nothing of the
     /// kind of the Clip's Track is refused.
     PinClip {
@@ -452,8 +453,8 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         take: Option<TakeId>,
     },
-    /// Names the Output Node whose audio a Shot's Clip on an audio Track lets be
-    /// heard, or without `output` goes by the sound of the whole Take again.
+    /// Names the Output Node whose audio a Shot's or a Cue's Clip on an audio
+    /// Track lets be heard, or without `output` goes by the sound of the whole Take again.
     SetClipOutput {
         project: ProjectId,
         clip: ClipId,
@@ -490,7 +491,11 @@ pub enum Command {
     /// none. A still Take is placed for five seconds, and one that holds only
     /// audio is skipped for now. The sound of each Clip placed goes along,
     /// linked, as with `place_clip`, unless a Clip places the sound of its Shot
-    /// already. `track` can't be an audio Track. It is one mutation
+    /// already. `track` can't be an audio Track.
+    ///
+    /// Then it places each Cue that has a Take, anchored Shots and no Clip:
+    /// all of its selected Take, from the start of its first anchored Shot's
+    /// Clip, on the first audio Track with room, or on a new one. It is one mutation
     /// and one undo step; with nothing to place it changes nothing, and the
     /// revision stays.
     SeedTimeline {
@@ -534,6 +539,13 @@ pub enum Command {
     ReadCameraMoves {
         project: ProjectId,
         shot: ShotId,
+    },
+    /// By how much a Cue on the Timeline ends after or before the last of the
+    /// Shots it is anchored to, or what it takes to say. A `snapshot` has it of
+    /// every Cue.
+    CueFit {
+        project: ProjectId,
+        cue: CueId,
     },
     /// A Shot's or a Cue's Takes, oldest first, and which one is selected.
     ListTakes {
@@ -945,6 +957,13 @@ pub enum Reply {
         /// can't be placed yet.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         audio_only: Vec<ShotId>,
+        /// The Clips of Cues it placed, in the order of the Cues.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cues: Vec<ClipId>,
+        /// The Cues it didn't place, though no Clip does, and why, in their
+        /// order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unplaced_cues: Vec<UnplacedCue>,
     },
     /// `add_node` was applied; the project is now at `revision`.
     NodeAdded {
@@ -1000,6 +1019,11 @@ pub enum Reply {
     /// A Shot's virtual camera as Camera Moves.
     CameraMoves {
         reading: CameraReading,
+    },
+    /// How a Cue fits its Shots.
+    CueFit {
+        #[serde(flatten)]
+        fit: CueFit,
     },
     /// A Shot's or a Cue's Takes, oldest first.
     Takes {
@@ -1147,6 +1171,10 @@ pub struct OpenProject {
 pub struct Snapshot {
     pub revision: Revision,
     pub project: Project,
+    /// How each Cue fits its Shots on the Timeline, in the order of the Cues.
+    /// It follows from the project, and isn't stored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cue_fits: Vec<FitOfCue>,
 }
 
 /// A notification to subscribers.

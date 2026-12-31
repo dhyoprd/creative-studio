@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 
 use studio_core::api::{Command, Event, Mutation, Reply, Request, RunOutcome, Snapshot};
 use studio_core::{
-    AssetId, BlobHash, Character, CharacterId, EditRate, EndpointId, Error, Format, JobPhase,
-    JobRecord, MediaKind, MediaSpec, NodeId, NodeTypeId, Owner, ParamValue, PortRef, ProjectId,
-    RunAcceptance, RunId, ShotId,
+    AssetId, BlobHash, Character, CharacterId, CueId, EditRate, EndpointId, Error, Format,
+    JobPhase, JobRecord, MediaKind, MediaSpec, NodeId, NodeTypeId, Owner, ParamValue, PortRef,
+    ProjectId, RunAcceptance, RunId, ShotId,
 };
 
 use super::studio::Studio;
@@ -233,6 +233,34 @@ impl<'a> Film<'a> {
             Reply::Jobs { jobs, .. } => jobs,
             other => panic!("expected Jobs, got {other:?}"),
         }
+    }
+
+    /// A new Cue at `index`, or after the last.
+    pub fn create_cue(&mut self, name: &str, index: Option<u32>) -> CueId {
+        let created = self.send(Command::CreateCue {
+            project: self.project,
+            name: name.to_owned(),
+            index,
+        });
+        match created {
+            Reply::CueCreated { cue, .. } => cue,
+            other => panic!("expected CueCreated, got {other:?}"),
+        }
+    }
+
+    /// Applies `command`, and checks that undoing it once brings back all there
+    /// was, and that redoing it does it again. Returns what it replied.
+    pub fn in_one_step(&mut self, command: Command) -> Reply {
+        let project = self.project;
+        let before = self.snapshot();
+        let reply = self.send(command);
+        let after = self.snapshot();
+        assert_eq!(after.revision.0, before.revision.0 + 1);
+        self.send(Command::Undo { project });
+        assert_eq!(self.snapshot().project, before.project);
+        self.send(Command::Redo { project });
+        assert_eq!(self.snapshot().project, after.project);
+        reply
     }
 
     /// The first Job that is as `wanted`, once one is.

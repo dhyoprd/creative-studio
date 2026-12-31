@@ -641,6 +641,9 @@ impl Engine {
             Command::ReadCameraMoves { project, shot } => {
                 self.to_writer(project, expect, ProjectOp::ReadCameraMoves(shot))
             }
+            Command::CueFit { project, cue } => {
+                self.to_writer(project, expect, ProjectOp::CueFit(cue))
+            }
             Command::ListTakes { project, owner } => {
                 self.to_writer(project, expect, ProjectOp::ListTakes(owner))
             }

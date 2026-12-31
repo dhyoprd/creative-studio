@@ -16,6 +16,7 @@ use crate::bundle::Bundle;
 use crate::cache::MemoryCache;
 use crate::camera::CameraTimes;
 use crate::compile::{CacheKey, DagNode, ExecutionDag, choices, compile_asking, rejected};
+use crate::cue::CueId;
 use crate::edit::{Change, Edit, Report};
 use crate::error::Error;
 use crate::events::EventBus;
@@ -52,6 +53,8 @@ pub(crate) enum ProjectOp {
     },
     /// Reads a Shot's camera as Camera Moves.
     ReadCameraMoves(ShotId),
+    /// Says how a Cue fits its Shots.
+    CueFit(CueId),
     /// Lists a Shot's or a Cue's Takes.
     ListTakes(Owner),
     /// Lists the Export history.
@@ -614,6 +617,7 @@ impl Writer {
                 snapshot: Snapshot {
                     revision: self.revision,
                     project: self.state.project.clone(),
+                    cue_fits: self.state.project.cue_fits(),
                 },
             }),
             ProjectOp::Change(change) => self.change(change),
@@ -694,6 +698,9 @@ impl Writer {
             ProjectOp::ReadCameraMoves(shot) => Ok(Reply::CameraMoves {
                 reading: self.shot(shot)?.set.camera.as_moves(),
             }),
+            ProjectOp::CueFit(cue) => Ok(Reply::CueFit {
+                fit: self.state.project.cue_fit(cue)?,
+            }),
             ProjectOp::ListTakes(owner) => {
                 let owned = self.state.project.owned(owner)?;
                 Ok(Reply::Takes {
@@ -742,6 +749,8 @@ impl Writer {
                 unmeasured,
                 skipped,
                 audio_only,
+                cues,
+                unplaced_cues,
             }) => Reply::TimelineSeeded {
                 revision,
                 placed,
@@ -749,6 +758,8 @@ impl Writer {
                 unmeasured,
                 skipped,
                 audio_only,
+                cues,
+                unplaced_cues,
             },
         })
     }

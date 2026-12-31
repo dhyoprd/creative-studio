@@ -743,6 +743,7 @@ impl Workspace {
                 unmeasured,
                 skipped,
                 audio_only,
+                cues,
                 ..
             }) => {
                 if let Some(open) = &self.open
@@ -750,6 +751,7 @@ impl Workspace {
                     && project == open.projection.project_id()
                 {
                     let project = open.projection.project();
+                    let placed = Vec::from_iter(placed.into_iter().chain(cues));
                     self.notice = seeded(project, &placed, &unmeasured, &skipped, &audio_only);
                 }
             }
@@ -939,6 +941,15 @@ impl Workspace {
                         || format!("Shot {shot}"),
                         |shot| format!("Shot “{}”", shot.name),
                     );
+                format!("{what} was refused: Clip {clip} on the Timeline uses {name}.")
+            }
+            Error::CueInUse { cue, clip } => {
+                let name = self
+                    .open
+                    .as_ref()
+                    .and_then(|open| open.projection.project())
+                    .and_then(|project| project.cue(*cue))
+                    .map_or_else(|| format!("Cue {cue}"), |cue| format!("Cue “{}”", cue.name));
                 format!("{what} was refused: Clip {clip} on the Timeline uses {name}.")
             }
             Error::ClipOverlap { clip } => {

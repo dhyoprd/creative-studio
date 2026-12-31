@@ -1234,6 +1234,43 @@
           "type": "object"
         },
         {
+          "description": "A Cue's Take, on an audio Track, as a Shot's is placed there.",
+          "properties": {
+            "cue": {
+              "$ref": "#/$defs/CueId"
+            },
+            "output": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pinned_take": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TakeId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "cue",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "cue"
+          ],
+          "type": "object"
+        },
+        {
           "description": "An imported Asset: a video or an image, or on an audio Track audio or a\nvideo with sound.",
           "properties": {
             "asset": {
@@ -4073,7 +4110,28 @@
           "type": "object"
         },
         {
-          "description": "The Clip's Shot has no Take yet, so an Export can't show it, nor has it\na sound to place.",
+          "description": "The Cue can't be deleted while a Clip places it.",
+          "properties": {
+            "clip": {
+              "$ref": "#/$defs/ClipId"
+            },
+            "cue": {
+              "$ref": "#/$defs/CueId"
+            },
+            "error": {
+              "const": "cue_in_use",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "cue",
+            "clip"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Clip's Shot or Cue has no Take yet, so an Export can't show it or\nlet it be heard, nor has it a sound to place.",
           "properties": {
             "clip": {
               "$ref": "#/$defs/ClipId"
@@ -5796,6 +5854,123 @@
           "type": "object"
         }
       ]
+    },
+    "FitOfCue": {
+      "description": "A Cue's fit, among those of the others.",
+      "oneOf": [
+        {
+          "properties": {
+            "clip": {
+              "$ref": "#/$defs/ClipId",
+              "description": "The Cue's Clip."
+            },
+            "fit": {
+              "const": "known",
+              "type": "string"
+            },
+            "late_by": {
+              "$ref": "#/$defs/Rational",
+              "description": "How much later the Cue ends than that Shot, in seconds: negative if\nit ends sooner."
+            },
+            "shot_clip": {
+              "$ref": "#/$defs/ClipId",
+              "description": "The Clip of its last anchored Shot."
+            },
+            "unheard": {
+              "$ref": "#/$defs/Rational",
+              "description": "How much of the end of its Take, in seconds, isn't heard as the Clip\nstops before it: so after a longer Take was selected."
+            }
+          },
+          "required": [
+            "fit",
+            "clip",
+            "shot_clip",
+            "late_by",
+            "unheard"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It takes more on the Timeline to say.",
+          "oneOf": [
+            {
+              "description": "No Clip places the Cue.",
+              "properties": {
+                "why": {
+                  "const": "cue_not_placed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "why"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The Cue has no Take.",
+              "properties": {
+                "why": {
+                  "const": "no_take",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "why"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The Cue is anchored to no Shot.",
+              "properties": {
+                "why": {
+                  "const": "no_anchored_shots",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "why"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "No Clip places `shot`, the first of the Cue's Shots where it is to\nstart, or the last where it is to end.",
+              "properties": {
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                },
+                "why": {
+                  "const": "shot_not_placed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "why",
+                "shot"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "fit": {
+              "const": "unknown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "fit"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "cue": {
+          "$ref": "#/$defs/CueId"
+        }
+      },
+      "required": [
+        "cue"
+      ],
+      "type": "object"
     },
     "Format": {
       "description": "A frame size the Timeline is delivered in, such as 1080×1920 for vertical\n9:16. M1 has one, the primary Format, fixed at project creation.",
@@ -9241,6 +9416,13 @@
               },
               "type": "array"
             },
+            "cues": {
+              "description": "The Clips of Cues it placed, in the order of the Cues.",
+              "items": {
+                "$ref": "#/$defs/ClipId"
+              },
+              "type": "array"
+            },
             "placed": {
               "description": "The Clips it placed on the video Track, in Storyboard order.",
               "items": {
@@ -9273,6 +9455,13 @@
               "description": "Those of `placed` that have no Clip with their sound since nobody\nhas looked yet whether there is any. `add_clip_sound` can place it\nlater.",
               "items": {
                 "$ref": "#/$defs/ClipId"
+              },
+              "type": "array"
+            },
+            "unplaced_cues": {
+              "description": "The Cues it didn't place, though no Clip does, and why, in their\norder.",
+              "items": {
+                "$ref": "#/$defs/UnplacedCue"
               },
               "type": "array"
             }
@@ -9486,6 +9675,124 @@
           "required": [
             "reply",
             "reading"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "How a Cue fits its Shots.",
+          "oneOf": [
+            {
+              "properties": {
+                "clip": {
+                  "$ref": "#/$defs/ClipId",
+                  "description": "The Cue's Clip."
+                },
+                "fit": {
+                  "const": "known",
+                  "type": "string"
+                },
+                "late_by": {
+                  "$ref": "#/$defs/Rational",
+                  "description": "How much later the Cue ends than that Shot, in seconds: negative if\nit ends sooner."
+                },
+                "shot_clip": {
+                  "$ref": "#/$defs/ClipId",
+                  "description": "The Clip of its last anchored Shot."
+                },
+                "unheard": {
+                  "$ref": "#/$defs/Rational",
+                  "description": "How much of the end of its Take, in seconds, isn't heard as the Clip\nstops before it: so after a longer Take was selected."
+                }
+              },
+              "required": [
+                "fit",
+                "clip",
+                "shot_clip",
+                "late_by",
+                "unheard"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "It takes more on the Timeline to say.",
+              "oneOf": [
+                {
+                  "description": "No Clip places the Cue.",
+                  "properties": {
+                    "why": {
+                      "const": "cue_not_placed",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "why"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "The Cue has no Take.",
+                  "properties": {
+                    "why": {
+                      "const": "no_take",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "why"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "The Cue is anchored to no Shot.",
+                  "properties": {
+                    "why": {
+                      "const": "no_anchored_shots",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "why"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "No Clip places `shot`, the first of the Cue's Shots where it is to\nstart, or the last where it is to end.",
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    },
+                    "why": {
+                      "const": "shot_not_placed",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "why",
+                    "shot"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "properties": {
+                "fit": {
+                  "const": "unknown",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "fit"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "reply": {
+              "const": "cue_fit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply"
           ],
           "type": "object"
         },
@@ -11565,7 +11872,7 @@
           "type": "object"
         },
         {
-          "description": "Places a Shot or an imported Asset on a Track as a Clip, showing it\nfrom `in_point` to `out_point` from `start` on the Timeline. On an audio\nTrack its sound is placed instead of its picture. Clips on one Track\ncan't overlap. What has no picture is refused on a video Track, and\nwhat has no sound on an audio Track.\n\n`with_sound` asks for the sound of a picture too. If it has any, that\ngoes over the same time on the first audio Track with room, or on a new\none, and the two Clips are linked.",
+          "description": "Places a Shot, a Cue or an imported Asset on a Track as a Clip, showing it\nfrom `in_point` to `out_point` from `start` on the Timeline. On an audio\nTrack its sound is placed instead of its picture. Clips on one Track\ncan't overlap. What has no picture is refused on a video Track, and\nwhat has no sound on an audio Track.\n\n`with_sound` asks for the sound of a picture too. If it has any, that\ngoes over the same time on the first audio Track with room, or on a new\none, and the two Clips are linked.",
           "properties": {
             "method": {
               "const": "place_clip",
@@ -11642,7 +11949,7 @@
           "type": "object"
         },
         {
-          "description": "Links a Clip on a video Track with one on an audio Track, neither of\nwhich is linked. Whichever of them is then moved, trimmed, pinned or\nremoved, the same is done to the other, or to neither if that one can't\nbe. A Clip goes to another Track alone, and only Clips of the same Shot\nare pinned together.",
+          "description": "Links a Clip on a video Track with one on an audio Track, neither of\nwhich is linked. Whichever of them is then moved, trimmed, pinned or\nremoved, the same is done to the other, or to neither if that one can't\nbe. A Clip goes to another Track alone, and only Clips of the same Shot\nor Cue are pinned together.",
           "properties": {
             "method": {
               "const": "link_clips",
@@ -11813,7 +12120,7 @@
           "type": "object"
         },
         {
-          "description": "Pins a Shot's Clip to one of the Shot's Takes, or without a `take`\nlets it follow the selected Take again. A Take that has nothing of the\nkind of the Clip's Track is refused.",
+          "description": "Pins a Shot's or a Cue's Clip to one of its Takes, or without a `take`\nlets it follow the selected Take again. A Take that has nothing of the\nkind of the Clip's Track is refused.",
           "properties": {
             "method": {
               "const": "pin_clip",
@@ -11852,7 +12159,7 @@
           "type": "object"
         },
         {
-          "description": "Names the Output Node whose audio a Shot's Clip on an audio Track lets be\nheard, or without `output` goes by the sound of the whole Take again.",
+          "description": "Names the Output Node whose audio a Shot's or a Cue's Clip on an audio\nTrack lets be heard, or without `output` goes by the sound of the whole Take again.",
           "properties": {
             "method": {
               "const": "set_clip_output",
@@ -12016,7 +12323,7 @@
           "type": "object"
         },
         {
-          "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on a video Track, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds, and one that holds only\naudio is skipped for now. The sound of each Clip placed goes along,\nlinked, as with `place_clip`, unless a Clip places the sound of its Shot\nalready. `track` can't be an audio Track. It is one mutation\nand one undo step; with nothing to place it changes nothing, and the\nrevision stays.",
+          "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on a video Track, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds, and one that holds only\naudio is skipped for now. The sound of each Clip placed goes along,\nlinked, as with `place_clip`, unless a Clip places the sound of its Shot\nalready. `track` can't be an audio Track.\n\nThen it places each Cue that has a Take, anchored Shots and no Clip:\nall of its selected Take, from the start of its first anchored Shot's\nClip, on the first audio Track with room, or on a new one. It is one mutation\nand one undo step; with nothing to place it changes nothing, and the\nrevision stays.",
           "properties": {
             "method": {
               "const": "seed_timeline",
@@ -12227,6 +12534,35 @@
               "required": [
                 "project",
                 "shot"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "By how much a Cue on the Timeline ends after or before the last of the\nShots it is anchored to, or what it takes to say. A `snapshot` has it of\nevery Cue.",
+          "properties": {
+            "method": {
+              "const": "cue_fit",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "cue"
               ],
               "type": "object"
             }
@@ -14079,6 +14415,13 @@
     "Snapshot": {
       "description": "A project at one revision. Clients fetch it, then apply `changed` events,\nand fetch it again if they see a gap in revisions (ADR-0008).",
       "properties": {
+        "cue_fits": {
+          "description": "How each Cue fits its Shots on the Timeline, in the order of the Cues.\nIt follows from the project, and isn't stored.",
+          "items": {
+            "$ref": "#/$defs/FitOfCue"
+          },
+          "type": "array"
+        },
         "project": {
           "$ref": "#/$defs/Project"
         },
@@ -14500,6 +14843,76 @@
           "type": "string"
         }
       ]
+    },
+    "UnplacedCue": {
+      "description": "A Cue that seeding didn't place.",
+      "oneOf": [
+        {
+          "description": "No Clip places the Cue.",
+          "properties": {
+            "why": {
+              "const": "cue_not_placed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "why"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Cue has no Take.",
+          "properties": {
+            "why": {
+              "const": "no_take",
+              "type": "string"
+            }
+          },
+          "required": [
+            "why"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Cue is anchored to no Shot.",
+          "properties": {
+            "why": {
+              "const": "no_anchored_shots",
+              "type": "string"
+            }
+          },
+          "required": [
+            "why"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No Clip places `shot`, the first of the Cue's Shots where it is to\nstart, or the last where it is to end.",
+          "properties": {
+            "shot": {
+              "$ref": "#/$defs/ShotId"
+            },
+            "why": {
+              "const": "shot_not_placed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "why",
+            "shot"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "cue": {
+          "$ref": "#/$defs/CueId"
+        }
+      },
+      "required": [
+        "cue"
+      ],
+      "type": "object"
     },
     "UsageTerms": {
       "description": "What a Provider's terms allow of an Endpoint (ADR-0027).",
