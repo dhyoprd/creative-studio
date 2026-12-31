@@ -93,7 +93,7 @@ impl Value {
             Value::PoseTrack(_) => return ty == PortType::PoseTrack,
             Value::Camera(_) => return ty == PortType::Camera,
             Value::Faces(_) => return ty == PortType::Faces,
-            Value::FaceEmbedding(_) => return false,
+            Value::FaceEmbedding(_) => return ty == PortType::FaceEmbedding,
         };
         ty.accepts(match media.spec.kind() {
             MediaKind::Video => PortType::Video,

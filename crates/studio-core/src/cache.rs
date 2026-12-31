@@ -155,7 +155,7 @@ pub(crate) fn copy_media(outputs: &Values, from: &BlobStore, into: &BlobStore) -
 }
 
 /// Whether any of `outputs` is biometric data (ADR-0006).
-fn identify_a_person(outputs: &Values) -> bool {
+pub(crate) fn identify_a_person(outputs: &Values) -> bool {
     let biometric = |value: &Value| matches!(value, Value::FaceEmbedding(_));
     outputs.values().any(biometric)
 }

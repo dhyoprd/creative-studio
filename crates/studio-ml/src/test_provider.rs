@@ -44,11 +44,11 @@ use studio_core::{
     JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase, JobRequest, JobStatus,
     JobWorkspace, Limits, MediaError, MediaKind, MediaReader, MediaRef, Millionths, ModelId,
     MoveDirection, OutputRights, PixelFormat, Price, PriceUnit, Provider, ProviderError,
-    ProviderFuture, ProviderId, Rational, RequestPart, Resolution, ResolutionPrice, StrengthRange,
-    UsageTerms, Usd, Value,
+    ProviderFuture, ProviderId, Rational, RequestPart, Resolution, ResolutionPrice, SamePerson,
+    Similarity, StrengthRange, UsageTerms, Usd, Value,
 };
 
-pub use faces::MadeUpFace;
+pub use faces::{MadeUpFace, embedding_of};
 pub use frames::{
     CameraStamp, Frames, InputStamp, MIN_SIDE, Stamp, read_camera_stamp, read_input_stamp,
     read_stamp,
@@ -113,6 +113,11 @@ pub const FACE_DETECTION_ENDPOINT: &str = "test/face-detection";
 /// Its Endpoint for `Capability::FaceEmbedding`, which says whose a
 /// [`MadeUpFace`] is.
 pub const FACE_EMBEDDING_ENDPOINT: &str = "test/face-embedding";
+/// How alike two of [`MadeUpFace`]s are if they are one person's.
+pub const SAME_PERSON: SamePerson = SamePerson {
+    likely: Similarity::from_millionths(400_000).expect("in range"),
+    sure: Similarity::from_millionths(800_000).expect("in range"),
+};
 /// What [`CONTROL_MAPS_ENDPOINT`] recommends as a strength.
 pub const CONTROL_STRENGTH: Millionths = Millionths::from_millionths(800_000).expect("in range");
 /// The procedural Model behind the others.
@@ -812,7 +817,10 @@ impl Provider for TestProvider {
                 ..endpoint(id, capability)
             };
             endpoints.push(free(FACE_DETECTION_ENDPOINT, Capability::FaceDetection));
-            endpoints.push(free(FACE_EMBEDDING_ENDPOINT, Capability::FaceEmbedding));
+            endpoints.push(EndpointDescriptor {
+                same_person: Some(SAME_PERSON),
+                ..free(FACE_EMBEDDING_ENDPOINT, Capability::FaceEmbedding)
+            });
         }
         for endpoint in &mut endpoints {
             endpoint.local = !self.config.cloud;

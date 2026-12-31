@@ -102,7 +102,7 @@ pub use export::{
     ExportCodec, ExportControl, ExportError, ExportId, ExportPlan, ExportRecord, ExportSettings,
     PlannedClip, SessionHost,
 };
-pub use faces::{Face, FaceEmbedding, FaceLandmarks, Faces, FacesInFrame};
+pub use faces::{Face, FaceEmbedding, FaceLandmarks, Faces, FacesInFrame, SamePerson, Similarity};
 pub use fallback::{ChangedParam, FailedTry, Fallback, MissedFallback, TakeFallback, WhyMissed};
 pub use fitting::{Aspect, Durations, Fitted, LimitUnmet, Limits, ResolutionChoice, Wishes};
 pub use frames::{

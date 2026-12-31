@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::date::Date;
+use crate::faces::SamePerson;
 use crate::fitting::{Fitted, LimitUnmet, Limits, Wishes};
 use crate::jobs::{
     CancelOutcome, FailureKind, JobFailure, JobHandle, JobId, JobRequest, JobStatus, JobWorkspace,
@@ -136,6 +137,10 @@ pub struct EndpointDescriptor {
     /// of which will do. Empty if it runs on any machine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<DeviceNeed>,
+    /// For one that embeds faces, how alike those of one person are to it.
+    /// `None` if nobody has said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_person: Option<SamePerson>,
 }
 
 /// What the output of a Model may be used for, by the Model's own licence
@@ -211,6 +216,7 @@ impl EndpointDescriptor {
             reproducible: false,
             retirement: None,
             devices: Vec::new(),
+            same_person: None,
         }
     }
 

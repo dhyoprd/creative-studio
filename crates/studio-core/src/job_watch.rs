@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use crate::analysis::JobAnalysis;
 use crate::asset;
 use crate::blobs::BlobStore;
-use crate::cache::NodeCache;
+use crate::cache::{NodeCache, identify_a_person};
 use crate::error::Error;
 use crate::exec::{ExecError, MediaRef, Value, Values};
 use crate::fallback::{JobError, NodeOutputs};
@@ -253,8 +253,9 @@ enum Polled {
 
 /// What became of a finished Job's outputs.
 enum Kept {
-    /// Ingested, and in the cache every project shares.
-    OnDisk(Values),
+    /// Ingested, and in the cache every project shares, unless it identifies
+    /// a person: then only this open project has it, as it should be.
+    ForGood(Values),
     /// Ingested, but only this open project can find them.
     InMemory(Values),
     /// They aren't what the Node makes.
@@ -329,7 +330,7 @@ impl Watch {
                     continue;
                 }
                 Polled::Made(outputs) => match self.keep(outputs).await {
-                    Kept::OnDisk(outputs) => {
+                    Kept::ForGood(outputs) => {
                         self.write(JobChange::Ended(JobEnd::Succeeded)).await;
                         return Ok(outputs);
                     }
@@ -445,13 +446,15 @@ impl Watch {
                 Ok(values) => values,
                 Err(kept) => return kept,
             };
+            // It never is on disk, and nobody may ask for it again.
+            let is_private = identify_a_person(&values);
             let outputs = NodeOutputs { values, fallbacks };
             let cached = home.project.is_none_or(|project| {
                 // What a Job makes is expensive, whatever its Node's type.
                 project.cache.put(key, CostClass::Expensive, &outputs)
             });
-            if cached {
-                Kept::OnDisk(outputs.values)
+            if cached || is_private {
+                Kept::ForGood(outputs.values)
             } else {
                 Kept::InMemory(outputs.values)
             }
