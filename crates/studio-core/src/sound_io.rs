@@ -27,7 +27,7 @@ impl SoundIo<'_> {
     ) -> Result<Box<dyn SampleStream>, ExecError> {
         let opened = (self.reader).open_sound(&self.blobs.path(&input.blob), format);
         opened.map_err(|error| match error {
-            MediaError::NoSound => ExecError::failed("the video it is given has no sound"),
+            MediaError::NoSound => ExecError::silent(&input.spec),
             error => failed("open the sound")(error),
         })
     }
@@ -64,11 +64,112 @@ impl SoundIo<'_> {
             return Err(ExecError::failed("the sound it makes is empty"));
         }
         sink.finish().map_err(failed("write the output"))?;
+        if supervisor.is_cancelled() {
+            return Err(ExecError::Cancelled);
+        }
         let ingested =
             asset::ingest(self.blobs, self.reader, &file).map_err(failed("ingest the output"))?;
         Ok(MediaRef {
             blob: ingested.blob,
             spec: ingested.spec,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+    use crate::media::{
+        Frame, FrameRequest, FrameStream, MediaSink, MediaSpec, SampleSink, VideoEncoding,
+    };
+    use crate::time::Rational;
+
+    /// Writes no more than the files themselves, and reads nothing.
+    struct Files;
+
+    impl MediaReader for Files {
+        fn probe(&self, _: &Path) -> Result<MediaSpec, MediaError> {
+            unimplemented!("a cancelled output is not ingested")
+        }
+
+        fn open(&self, _: &Path, _: FrameRequest) -> Result<Box<dyn FrameStream>, MediaError> {
+            unimplemented!("a sound has no frames")
+        }
+    }
+
+    impl MediaWriter for Files {
+        fn create(&self, _: &Path, _: &VideoEncoding) -> Result<Box<dyn MediaSink>, MediaError> {
+            unimplemented!("a sound has no frames")
+        }
+
+        fn create_timed(
+            &self,
+            _: &Path,
+            _: &VideoEncoding,
+            _: Rational,
+        ) -> Result<Box<dyn MediaSink>, MediaError> {
+            unimplemented!("a sound has no frames")
+        }
+
+        fn write_still(&self, _: &Path, _: &Frame) -> Result<(), MediaError> {
+            unimplemented!("a sound has no frames")
+        }
+
+        fn create_sound(
+            &self,
+            file: &Path,
+            _: SoundFormat,
+        ) -> Result<Box<dyn SampleSink>, MediaError> {
+            std::fs::write(file, b"a sound").unwrap();
+            Ok(Box::new(Files))
+        }
+    }
+
+    impl SampleSink for Files {
+        fn write(&mut self, _: &[f32]) -> Result<(), MediaError> {
+            Ok(())
+        }
+
+        fn finish(self: Box<Self>) -> Result<(), MediaError> {
+            Ok(())
+        }
+    }
+
+    /// Makes a sound of two blocks, and cancels once `after` of them are asked
+    /// for. Says how many were.
+    fn cancelled(after: usize) -> usize {
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = BlobStore::new(dir.path().to_owned());
+        let io = SoundIo {
+            blobs: &blobs,
+            reader: &Files,
+            writer: &Files,
+        };
+        let cancel = AtomicBool::new(false);
+        let mut asked = 0;
+
+        let result = io.make(&cancel, SoundFormat::PROJECT, |block| {
+            asked += 1;
+            cancel.store(asked == after, Ordering::Relaxed);
+            Ok(if asked > 2 { 0 } else { block.len() / 2 })
+        });
+
+        assert_eq!(result, Err(ExecError::Cancelled));
+        let staging = dir.path().join(".staging");
+        assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
+        asked
+    }
+
+    #[test]
+    fn a_cancel_stops_between_blocks_and_leaves_nothing() {
+        assert_eq!(cancelled(1), 1);
+    }
+
+    #[test]
+    fn a_cancel_at_the_end_of_the_sound_leaves_nothing() {
+        assert_eq!(cancelled(3), 3);
     }
 }

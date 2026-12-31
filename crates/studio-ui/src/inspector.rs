@@ -392,15 +392,8 @@ impl InspectorPanel {
                 }
             }
         }
-        let is_zero = match value {
-            ParamValue::Rational(value) => *value == Rational::ZERO,
-            ParamValue::Number(value) => *value == Millionths::ZERO,
-            _ => false,
-        };
-        if let Some((range, zero)) = range.and_then(|range| Some((range, range.zero.as_ref()?)))
-            && is_zero
-        {
-            aside(ui, format!("0 {}: {zero}", range.unit));
+        if let Some(note) = range.and_then(|range| range.zero_note(value)) {
+            aside(ui, note);
         }
         if let Some(value) = change {
             out.edits.push(Edit::SetParam {

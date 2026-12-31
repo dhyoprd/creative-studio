@@ -107,7 +107,8 @@ impl Plan {
     fn of(params: &BTreeMap<String, ParamValue>) -> Plan {
         Plan {
             from: length(params, IN_POINT),
-            to: Some(length(params, OUT_POINT)).filter(|&to| to > 0),
+            to: (params.get(OUT_POINT) != Some(&ParamValue::Rational(Rational::ZERO)))
+                .then(|| length(params, OUT_POINT)),
             offset: length(params, OFFSET),
             length: length(params, LENGTH),
         }

@@ -1445,10 +1445,16 @@
           "type": "object"
         },
         {
-          "description": "An input that takes audio is fed a video that has no sound.",
+          "description": "An input that takes audio is fed a video that has no sound, or for the\nreason in `note` none that can be read.",
           "properties": {
             "node": {
               "$ref": "#/$defs/NodeId"
+            },
+            "note": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "port": {
               "type": "string"

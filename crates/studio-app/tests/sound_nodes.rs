@@ -107,8 +107,8 @@ fn assert_close(heard: &[f32], expected: &[f32]) {
     }
 }
 
-/// Doubled twice in a row it is far over full scale, and halved twice it is
-/// what it was: nothing was cut off in between.
+/// Ten times as loud it is far over full scale, and a tenth of that is what it
+/// was: nothing was cut off in between.
 fn a_level_changes_by_decibels_and_survives_full_scale(studio: &mut dyn Studio, bundles: &Path) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("steps.wav");
@@ -272,6 +272,7 @@ fn a_videos_sound_is_used_and_one_without_is_refused(studio: &mut dyn Studio, bu
     let without = CompileError::NoSound {
         node: trim,
         port: "audio".to_owned(),
+        note: None,
     };
     assert_eq!(
         without.to_string(),

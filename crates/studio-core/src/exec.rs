@@ -129,6 +129,15 @@ impl ExecError {
             failure: None,
         }
     }
+
+    /// What a Node that needs sound says when nothing can be heard on the
+    /// `media` it is given.
+    pub fn silent(media: &MediaSpec) -> ExecError {
+        ExecError::failed(match media.unreadable_sound() {
+            Some(note) => format!("the sound of the video it is given can't be read: {note}"),
+            None => "the video it is given has no sound".to_owned(),
+        })
+    }
 }
 
 /// What runs Nodes of one type. Only the composition root registers
@@ -327,9 +336,9 @@ impl ExecCtx<'_> {
 
     /// Writes a sound in `format`, block by block: `fill` puts the next
     /// samples in the room it is given, interleaved, and returns how many of
-    /// each channel those are, with less than the room only at the end. It is
-    /// lossless, what is over full scale included, and is ingested into the
-    /// project's bundle. Stops between blocks once cancelled.
+    /// each channel those are, which is 0 only at the end. It is lossless,
+    /// what is over full scale included, and is ingested into the project's
+    /// bundle. Stops between blocks once cancelled.
     pub fn make_sound(
         &self,
         format: SoundFormat,

@@ -526,9 +526,15 @@ pub enum CompileError {
         range: ParamRange,
     },
 
-    /// An input that takes audio is fed a video that has no sound.
-    #[error("Node {node}'s input {port:?} is given a video without sound")]
-    NoSound { node: NodeId, port: String },
+    /// An input that takes audio is fed a video that has no sound, or for the
+    /// reason in `note` none that can be read.
+    #[error("Node {node}'s input {port:?} is given a video {}", without_sound(note.as_deref()))]
+    NoSound {
+        node: NodeId,
+        port: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
 
     /// The Node can't make any sound of what it is given.
     #[error("Node {node} {reason}")]
@@ -876,7 +882,7 @@ struct Compiler<'a> {
     /// How large and long what each Node so far makes is, where that is
     /// known: an Asset source's is its Asset's, and a generation Node's is
     /// what its Endpoint will be asked for. Any other Node may change what
-    /// it is given, so nothing is known of what it makes.
+    /// it is given, so only what its Executor says of a sound is known.
     made: BTreeMap<NodeId, Extent>,
     /// What is known of the sound that each Node so far makes. That of a
     /// video has a length of its own.
@@ -889,10 +895,11 @@ struct Compiler<'a> {
 }
 
 /// What is known of a sound before it is made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum KnownSound {
-    /// A video that has none.
-    Silent,
+    /// A video that has none, or for the reason in `note` none that can be
+    /// read.
+    Silent { note: Option<String> },
     /// This many seconds of it.
     Lasts(Rational),
 }
@@ -902,9 +909,9 @@ impl KnownSound {
     fn of(spec: &MediaSpec) -> Option<KnownSound> {
         match spec {
             MediaSpec::Video(VideoSpec {
-                sound: Some(VideoSound::Silent { .. }),
+                sound: Some(VideoSound::Silent { note }),
                 ..
-            }) => Some(KnownSound::Silent),
+            }) => Some(KnownSound::Silent { note: note.clone() }),
             spec => Some(KnownSound::Lasts(spec.sound()?.duration)),
         }
     }
@@ -961,7 +968,8 @@ impl<'a> Compiler<'a> {
             }
         } else if node_type.outputs.iter().any(|p| p.ty == PortType::Frames) {
             // Drawn frame by frame, so nothing is heard on it.
-            self.sounds.insert(node.id, KnownSound::Silent);
+            let silent = KnownSound::Silent { note: None };
+            self.sounds.insert(node.id, silent);
         }
         let heard = self.heard(node.id, node_type, &inputs);
         let mut characters = self.characters(node.id, &params);
@@ -986,10 +994,6 @@ impl<'a> Compiler<'a> {
             character_lock::send(&mut characters, &routed.quote.fitted.references);
             self.ask(node, capability, wishes, &routed.quote, &inputs);
             self.made.insert(node.id, routed.quote.made);
-            let makes_sound = node_type.outputs.iter().any(|p| p.ty == PortType::Audio);
-            if let Some(length) = routed.quote.made.duration.filter(|_| makes_sound) {
-                self.sounds.insert(node.id, KnownSound::Lasts(length));
-            }
             self.resolve(capability, &routed.quote.fitted, &mut params);
             endpoint = Some(routed.endpoint);
             cost = Some(routed.quote.cost);
@@ -1045,7 +1049,7 @@ impl<'a> Compiler<'a> {
             rejected,
             sound_length: match self.sounds.get(&node.id) {
                 Some(KnownSound::Lasts(length)) => Some(*length),
-                Some(KnownSound::Silent) | None => None,
+                Some(KnownSound::Silent { .. }) | None => None,
             },
             inputs,
             output: node.output,
@@ -1069,16 +1073,27 @@ impl<'a> Compiler<'a> {
             }
             let length = match self.sounds.get(&input.from.node) {
                 Some(KnownSound::Lasts(length)) => Some(*length),
-                Some(KnownSound::Silent) => {
-                    let port = input.port.clone();
-                    self.errors.push(CompileError::NoSound { node, port });
+                // A still that is given instead is an error already.
+                Some(KnownSound::Silent { note }) if self.is_video(&input.from) => {
+                    self.errors.push(CompileError::NoSound {
+                        node,
+                        port: input.port.clone(),
+                        note: note.clone(),
+                    });
                     None
                 }
+                Some(KnownSound::Silent { .. }) => None,
                 None => None,
             };
             heard.insert(input.port.clone(), length);
         }
         heard
+    }
+
+    fn is_video(&self, output: &PortRef) -> bool {
+        let types = |id: &NodeTypeId| self.node_types.get(id);
+        let ty = (self.graph).output_type(output, types, &self.project.assets);
+        ty == Some(PortType::Video)
     }
 
     /// The type's defaults, overlaid with the params set on the Node.
@@ -1723,6 +1738,14 @@ fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
         }
     }
     tarjan.components
+}
+
+/// What a video that nothing can be heard on is like, by the `note` on why.
+fn without_sound(note: Option<&str>) -> String {
+    match note {
+        Some(note) => format!("whose sound can't be read: {note}"),
+        None => "without sound".to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -3045,6 +3068,7 @@ mod tests {
             [CompileError::NoSound {
                 node: NodeId(4),
                 port: "sound".to_owned(),
+                note: None,
             }]
         );
 

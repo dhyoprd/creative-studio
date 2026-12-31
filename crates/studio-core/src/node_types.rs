@@ -14,6 +14,7 @@ use crate::exec::Executor;
 use crate::graph::{Node, ParamKind, ParamValue};
 use crate::media::MediaKind;
 use crate::providers::Capability;
+use crate::time::Rational;
 
 /// A Node type's id, such as `prompt` or `text_to_video`.
 #[derive(
@@ -198,6 +199,17 @@ impl ParamRange {
             max: whole(max),
             zero: None,
         }
+    }
+
+    /// What to say beside `value` if it is a 0 that stands for something.
+    pub fn zero_note(&self, value: &ParamValue) -> Option<String> {
+        let is_zero = match value {
+            ParamValue::Rational(value) => *value == Rational::ZERO,
+            ParamValue::Number(value) => *value == Millionths::ZERO,
+            _ => false,
+        };
+        let zero = self.zero.as_ref().filter(|_| is_zero)?;
+        Some(format!("0 {}: {zero}", self.unit))
     }
 
     /// Whether `value` is in it, as whatever isn't a number is.

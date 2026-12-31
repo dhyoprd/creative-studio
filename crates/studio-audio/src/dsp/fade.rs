@@ -7,7 +7,7 @@ use studio_core::{
     SoundLengths, Values,
 };
 
-use super::{HOUR, Input, input_samples, length, one_to_one, seconds, unreadable};
+use super::{HOUR, Input, change_level, length, one_to_one, same_length};
 
 /// Fades the sound on its `audio` input in from silence over `fade_in` seconds,
 /// and out to silence over its last `fade_out`. Both rise and fall evenly, and
@@ -39,19 +39,7 @@ impl Executor for Fade {
             falls: length(&ctx.node.params, FADE_OUT),
             ends: input.samples,
         };
-        let channels = input.format.layout.channels();
-        let mut sound = ctx.open_sound(input.media, input.format)?;
-        let mut at = 0;
-        let made = ctx.make_sound(input.format, |block| {
-            let count = sound.read(block).map_err(unreadable)?;
-            for sample in block[..count * channels].chunks_exact_mut(channels) {
-                let level = curve.level(at);
-                sample.iter_mut().for_each(|channel| *channel *= level);
-                at += 1;
-            }
-            Ok(count)
-        })?;
-        Ok(Input::output(made))
+        change_level(ctx, &input, |at| curve.level(at))
     }
 
     fn sound_length(
@@ -59,7 +47,7 @@ impl Executor for Fade {
         _: &BTreeMap<String, ParamValue>,
         sounds: &SoundLengths,
     ) -> Result<Option<Rational>, String> {
-        Ok(input_samples(sounds).and_then(seconds))
+        Ok(same_length(sounds))
     }
 }
 

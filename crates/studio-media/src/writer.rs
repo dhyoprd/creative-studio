@@ -102,7 +102,7 @@ impl MediaWriter for Writer {
     ) -> Result<Box<dyn SampleSink>, MediaError> {
         let channels = format.layout.channels();
         let codec = SoundCodec::PcmFloat;
-        Ok(Box::new(Samples {
+        Ok(Box::new(SoundSink {
             channels,
             file: SoundFile::create(file, codec, format.sample_rate, channels as u32)?,
         }))
@@ -226,12 +226,12 @@ impl MediaSink for TimedSink {
 }
 
 /// A sound file being written.
-struct Samples {
+struct SoundSink {
     channels: usize,
     file: SoundFile,
 }
 
-impl SampleSink for Samples {
+impl SampleSink for SoundSink {
     fn write(&mut self, samples: &[f32]) -> Result<(), MediaError> {
         if !samples.len().is_multiple_of(self.channels) {
             let (count, channels) = (samples.len(), self.channels);

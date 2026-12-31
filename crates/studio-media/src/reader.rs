@@ -113,13 +113,13 @@ impl MediaReader for Reader {
     fn open_sound(
         &self,
         file: &Path,
-        request: SoundFormat,
+        format: SoundFormat,
     ) -> Result<Box<dyn SampleStream>, MediaError> {
         readable(file)?;
         if proxy::probe(file)?.is_some() || Still::decode(file)?.is_some() {
             return Err(MediaError::NoSound);
         }
-        Ok(Box::new(audio::open(file, request, self.decoding)?))
+        Ok(Box::new(audio::open(file, format, self.decoding)?))
     }
 
     fn measure_sound(

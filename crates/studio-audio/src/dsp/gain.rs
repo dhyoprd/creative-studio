@@ -7,7 +7,7 @@ use studio_core::{
     ParamValue, Rational, SoundLengths, Values,
 };
 
-use super::{Input, input_samples, one_to_one, seconds, unreadable};
+use super::{Input, change_level, one_to_one, same_length};
 
 /// Changes the level of the sound on its `audio` input by `gain` decibels. What
 /// that brings over full scale is kept.
@@ -30,13 +30,7 @@ impl Executor for Gain {
             return Err(ExecError::failed("Gain has no gain"));
         };
         let factor = factor(gain.value());
-        let mut sound = ctx.open_sound(input.media, input.format)?;
-        let made = ctx.make_sound(input.format, |block| {
-            let count = sound.read(block).map_err(unreadable)?;
-            block.iter_mut().for_each(|sample| *sample *= factor);
-            Ok(count)
-        })?;
-        Ok(Input::output(made))
+        change_level(ctx, &input, |_| factor)
     }
 
     fn sound_length(
@@ -44,7 +38,7 @@ impl Executor for Gain {
         _: &BTreeMap<String, ParamValue>,
         sounds: &SoundLengths,
     ) -> Result<Option<Rational>, String> {
-        Ok(input_samples(sounds).and_then(seconds))
+        Ok(same_length(sounds))
     }
 }
 

@@ -65,6 +65,17 @@ impl MediaSpec {
         }
     }
 
+    /// Why the sound that a video has can't be read, if it can't.
+    pub fn unreadable_sound(&self) -> Option<&str> {
+        match self {
+            MediaSpec::Video(VideoSpec {
+                sound: Some(VideoSound::Silent { note }),
+                ..
+            }) => note.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Whether it is a video that nobody has measured the sound of yet.
     pub(crate) fn is_sound_unmeasured(&self) -> bool {
         matches!(self, MediaSpec::Video(video) if video.sound.is_none())
@@ -253,8 +264,9 @@ impl SoundLayout {
 pub struct SoundFormat {
     /// Samples per second in each channel.
     pub sample_rate: u32,
-    /// One channel becomes two alike, and two become one by their average.
-    /// More than two are mixed down so that they can't go over full scale.
+    /// Read as this, one channel becomes two alike, and two become one by
+    /// their average. More than two are mixed down so that they can't go over
+    /// full scale.
     pub layout: SoundLayout,
 }
 
@@ -349,9 +361,9 @@ pub trait MediaReader: Send + Sync {
     fn open_sound(
         &self,
         file: &Path,
-        request: SoundFormat,
+        format: SoundFormat,
     ) -> Result<Box<dyn SampleStream>, MediaError> {
-        let _ = (file, request);
+        let _ = (file, format);
         Err(MediaError::Unsupported {
             reason: "this reader reads no sound".to_owned(),
         })

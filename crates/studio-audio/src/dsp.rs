@@ -12,7 +12,7 @@ use std::sync::Arc;
 pub use fade::FADE;
 pub use gain::GAIN;
 use studio_core::{
-    CostClass, ExecError, Executor, MediaError, MediaRef, NodeTypeDescriptor, NodeTypeId,
+    CostClass, ExecCtx, ExecError, Executor, MediaError, MediaRef, NodeTypeDescriptor, NodeTypeId,
     NodeVersion, ParamRange, ParamValue, PortDecl, PortType, Rational, SoundFormat, SoundLayout,
     SoundLengths, Value, Values,
 };
@@ -71,9 +71,7 @@ impl<'a> Input<'a> {
     fn of(inputs: &'a Values) -> Result<Input<'a>, ExecError> {
         let media = inputs.get(AUDIO).and_then(Value::as_media);
         let media = media.ok_or_else(|| ExecError::failed("there is no sound to work on"))?;
-        // A video that has no sound, or none that can be read.
-        let sound = (media.spec.sound())
-            .ok_or_else(|| ExecError::failed("the video it is given has no sound"))?;
+        let sound = (media.spec.sound()).ok_or_else(|| ExecError::silent(&media.spec))?;
         Ok(Input {
             media,
             format: SoundFormat {
@@ -91,6 +89,28 @@ impl<'a> Input<'a> {
     fn output(made: MediaRef) -> Values {
         Values::from([(AUDIO.to_owned(), Value::Media(made))])
     }
+}
+
+/// Makes the sound on the one input again with each sample multiplied by what
+/// `level` says for its place in the sound.
+fn change_level(
+    ctx: &ExecCtx<'_>,
+    input: &Input<'_>,
+    level: impl Fn(u64) -> f32,
+) -> Result<Values, ExecError> {
+    let channels = input.format.layout.channels();
+    let mut sound = ctx.open_sound(input.media, input.format)?;
+    let mut at = 0;
+    let made = ctx.make_sound(input.format, |block| {
+        let count = sound.read(block).map_err(unreadable)?;
+        for sample in block[..count * channels].chunks_exact_mut(channels) {
+            let level = level(at);
+            sample.iter_mut().for_each(|channel| *channel *= level);
+            at += 1;
+        }
+        Ok(count)
+    })?;
+    Ok(Input::output(made))
 }
 
 fn unreadable(error: MediaError) -> ExecError {
@@ -112,6 +132,11 @@ fn seconds(samples: u64) -> Option<Rational> {
 /// How long the sound on the one input is as it is read, if that is known.
 fn input_samples(sounds: &SoundLengths) -> Option<u64> {
     sounds.get(AUDIO).copied().flatten().map(samples)
+}
+
+/// How long what a Node makes is, if that is as long as what it is given.
+fn same_length(sounds: &SoundLengths) -> Option<Rational> {
+    input_samples(sounds).and_then(seconds)
 }
 
 /// The param `name` of `params`, which compile has made sure is a length.

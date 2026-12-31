@@ -52,14 +52,14 @@ pub(crate) fn of_video(
     })
 }
 
-/// Opens the sound of `file` as `request` asks, at its first sample.
+/// Opens the sound of `file` as `format` says, at its first sample.
 pub(crate) fn open(
     file: &Path,
-    request: SoundFormat,
+    format: SoundFormat,
     decoding: Decoding,
 ) -> Result<SoundStream, MediaError> {
     let input = Input::open_sound(file)?.ok_or(MediaError::NoSound)?;
-    SoundStream::new(Source::new(file, input, decoding)?, request)
+    SoundStream::new(Source::new(file, input, decoding)?, format)
 }
 
 fn undecodable() -> MediaError {

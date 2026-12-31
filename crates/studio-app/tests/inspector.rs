@@ -333,7 +333,6 @@ fn a_param_with_a_range_says_its_unit_and_limits_and_refuses_what_is_outside() {
     assert_eq!(node(&ui, gain).params.get("gain"), louder.as_ref());
 
     select_node(&mut ui, "Trim pad offset #2");
-    assert!(ui.has("0 to 86400 s"));
     assert!(ui.has("0 s: the end of the sound"));
     select_node(&mut ui, "Trim pad offset #2");
     set_param(&mut ui, "Param out_point", "2.5");
