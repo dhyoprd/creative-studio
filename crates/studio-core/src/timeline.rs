@@ -102,8 +102,8 @@ pub struct Clip {
     /// Where in the source it stops, in seconds: the first time left out.
     pub out_point: Rational,
     /// The Clip it stays with: on a video Track that with its sound, and on an
-    /// audio Track that with its picture. What is done to where, what and which
-    /// Take the one plays is done to the other.
+    /// audio Track that with its picture. Moving, trimming, pinning or removing the
+    /// one does the same to the other; it can go to another Track alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked: Option<ClipId>,
     /// How it sounds, on an audio Track.
@@ -257,6 +257,13 @@ impl Timeline {
     pub(crate) fn shows(&self, shot: ShotId) -> bool {
         let pictures = self.tracks.iter().filter(|track| !track.kind.is_audio());
         let mut clips = pictures.flat_map(|track| &track.clips);
+        clips.any(|clip| clip.is_of(shot))
+    }
+
+    /// Whether any Clip places the sound of `shot`.
+    pub(crate) fn lets_hear(&self, shot: ShotId) -> bool {
+        let sounds = self.tracks.iter().filter(|track| track.kind.is_audio());
+        let mut clips = sounds.flat_map(|track| &track.clips);
         clips.any(|clip| clip.is_of(shot))
     }
 

@@ -91,8 +91,22 @@ impl Bench {
         track: TrackId,
         source: ClipSource,
         start: Rational,
-        (in_point, out_point): (Rational, Rational),
+        stretch: (Rational, Rational),
     ) -> Result<ClipId, Error> {
+        let placed = self.place_asking(track, source, start, stretch, false);
+        placed.map(|(clip, _)| clip)
+    }
+
+    /// [`Bench::place`], maybe asking for the sound too, whose Clip is the
+    /// other.
+    pub fn place_asking(
+        &self,
+        track: TrackId,
+        source: ClipSource,
+        start: Rational,
+        (in_point, out_point): (Rational, Rational),
+        with_sound: bool,
+    ) -> Result<(ClipId, Option<ClipId>), Error> {
         let placed = self.root.send(Command::PlaceClip {
             project: self.project,
             track,
@@ -100,10 +114,10 @@ impl Bench {
             start,
             in_point,
             out_point,
-            with_sound: false,
+            with_sound,
         })?;
         match placed {
-            Reply::ClipPlaced { clip, .. } => Ok(clip),
+            Reply::ClipPlaced { clip, sound, .. } => Ok((clip, sound)),
             other => panic!("expected ClipPlaced, got {other:?}"),
         }
     }

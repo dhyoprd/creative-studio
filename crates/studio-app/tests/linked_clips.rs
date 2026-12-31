@@ -21,7 +21,7 @@ struct Pair {
 }
 
 impl Bench {
-    /// A video of two seconds with sound.
+    /// A video of a second with sound.
     fn talking(&self) -> AssetId {
         self.import("counter-sound.webm")
     }
@@ -33,19 +33,37 @@ impl Bench {
         source: ClipSource,
         start: i64,
     ) -> Result<(ClipId, Option<ClipId>), Error> {
-        let placed = self.root.send(Command::PlaceClip {
+        let whole = (Rational::ZERO, Rational::whole(1));
+        self.place_asking(track, source, at(start), whole, true)
+    }
+
+    fn try_move(&self, clip: ClipId, track: Option<TrackId>, start: i64) -> Result<(), Error> {
+        self.root.apply(Command::MoveClip {
             project: self.project,
+            clip,
             track,
-            source,
             start: at(start),
-            in_point: Rational::ZERO,
-            out_point: Rational::whole(1),
-            with_sound: true,
         })?;
-        match placed {
-            Reply::ClipPlaced { clip, sound, .. } => Ok((clip, sound)),
-            other => panic!("expected ClipPlaced, got {other:?}"),
-        }
+        Ok(())
+    }
+
+    fn trim(&self, clip: ClipId, in_point: i64, out_point: i64) -> Result<(), Error> {
+        self.root.apply(Command::TrimClip {
+            project: self.project,
+            clip,
+            in_point: at(in_point),
+            out_point: at(out_point),
+        })?;
+        Ok(())
+    }
+
+    fn pin(&self, clip: ClipId, take: Option<TakeId>) -> Result<(), Error> {
+        self.root.apply(Command::PinClip {
+            project: self.project,
+            clip,
+            take,
+        })?;
+        Ok(())
     }
 
     fn pair(&self, track: TrackId, source: ClipSource, start: i64) -> Pair {
@@ -131,6 +149,7 @@ fn a_picture_is_placed_with_its_sound_where_there_is_room() {
     let (track, sound) = bench.on(first.sound);
     let (seen_on, picture) = bench.on(first.picture);
     assert_eq!((seen_on, track), (0, 1));
+    assert_eq!(picture.linked, Some(first.sound));
     let linked = Some(first.picture);
     let id = first.sound;
     assert_eq!(
@@ -141,7 +160,6 @@ fn a_picture_is_placed_with_its_sound_where_there_is_room() {
             ..picture
         }
     );
-    assert_eq!(picture_of(&bench, &first), Some(first.sound));
     let video = &bench.timeline().tracks[1].kind;
     assert_eq!(*video, STEREO);
 
@@ -165,10 +183,6 @@ fn a_picture_is_placed_with_its_sound_where_there_is_room() {
     let heard = bench.device.take_played();
     assert!(heard.iter().any(|&sample| sample.abs() > 0.25));
     ended(&events);
-}
-
-fn picture_of(bench: &Bench, pair: &Pair) -> Option<ClipId> {
-    bench.on(pair.picture).1.linked
 }
 
 #[test]
@@ -230,39 +244,21 @@ fn what_is_done_to_one_of_two_linked_clips_is_done_to_both() {
 
     for clip in [picture, sound] {
         let before = bench.timeline();
-        let start = bench.on(clip).1.start.checked_add(at(7)).unwrap();
-        let moved = Command::MoveClip {
-            project,
-            clip,
-            track: None,
-            start,
-        };
-        root.apply(moved).unwrap();
+        let start = SECOND + 7 * clip.0 as i64;
+        bench.try_move(clip, None, start).unwrap();
         is_one_step(&bench, &before);
-        assert_eq!(both().map(|(_, clip)| clip.start), [start; 2]);
+        assert_eq!(both().map(|(_, clip)| clip.start), [at(start); 2]);
 
         let before = bench.timeline();
-        let (in_point, out_point) = (at(clip.0 as i64), at(40_000 + clip.0 as i64));
-        let trim = Command::TrimClip {
-            project,
-            clip,
-            in_point,
-            out_point,
-        };
-        root.apply(trim).unwrap();
+        let (in_point, out_point) = (clip.0 as i64, 40_000 + clip.0 as i64);
+        bench.trim(clip, in_point, out_point).unwrap();
         is_one_step(&bench, &before);
         let trimmed = both().map(|(_, clip)| (clip.in_point, clip.out_point));
-        assert_eq!(trimmed, [(in_point, out_point); 2]);
+        assert_eq!(trimmed, [(at(in_point), at(out_point)); 2]);
     }
 
     // To another Track it goes alone, and the other keeps its own.
-    let up = Command::MoveClip {
-        project,
-        clip: picture,
-        track: Some(above),
-        start: at(3),
-    };
-    root.apply(up).unwrap();
+    bench.try_move(picture, Some(above), 3).unwrap();
     let places = both().map(|(track, clip)| (track, clip.start));
     assert_eq!(places, [(1, at(3)), (2, at(3))]);
 
@@ -304,22 +300,7 @@ fn an_edit_that_the_linked_clip_cannot_follow_changes_neither() {
     bench.link(picture, sound).unwrap();
     let before = root.snapshot(project);
 
-    let to = |clip, start| {
-        root.apply(Command::MoveClip {
-            project,
-            clip,
-            track: None,
-            start: at(start),
-        })
-    };
-    let trim = |clip, in_point, out_point| {
-        root.apply(Command::TrimClip {
-            project,
-            clip,
-            in_point: at(in_point),
-            out_point: at(out_point),
-        })
-    };
+    let to = |clip, start| bench.try_move(clip, None, start);
     let in_the_way = Err(Error::ClipOverlap { clip: blocker });
     assert_eq!(to(picture, SECOND + 101), in_the_way);
     let stays = |refused: Result<_, Error>| {
@@ -331,14 +312,40 @@ fn an_edit_that_the_linked_clip_cannot_follow_changes_neither() {
     };
     let reason = stays(to(picture, 99));
     assert!(reason.contains("before 0"), "{reason}");
-    assert_eq!(root.snapshot(project), before);
+    // What is wrong with the picture itself isn't put down to its sound.
+    let (invalid, wrong_track) = (
+        [to(picture, -1), bench.trim(picture, 9, 9)],
+        bench.try_move(picture, Some(sounds), 0),
+    );
+    for refused in invalid {
+        let is_own = matches!(refused, Err(Error::InvalidArgument { .. }));
+        assert!(is_own, "{refused:?}");
+    }
+    assert_eq!(wrong_track, Err(Error::TrackIsAudio { track: sounds }));
+    // Nor can the sound go where the picture can't.
+    let further = bench.pair(pictures, asset(talking), 5 * SECOND);
+    let onto_picture = to(sound, 5 * SECOND);
+    let in_its_way = Err(Error::ClipOverlap {
+        clip: further.sound,
+    });
+    assert_eq!(onto_picture, in_its_way);
+    root.undo(project).unwrap();
+    let away = bench.place(pictures, asset(talking), at(5 * SECOND), whole);
+    let in_its_way = Err(Error::ClipOverlap {
+        clip: away.unwrap(),
+    });
+    assert_eq!(to(sound, 5 * SECOND), in_its_way);
+    root.undo(project).unwrap();
+    assert_eq!(root.snapshot(project).project, before.project);
     // As far as it goes.
     to(picture, SECOND + 100).unwrap();
     assert_eq!(bench.on(sound).1.start, at(SECOND));
     root.undo(project).unwrap();
-    // The picture has room for that, and the sound hasn't.
-    to(picture, SECOND + 100).unwrap();
-    assert_eq!(trim(picture, 0, SECOND + 1), in_the_way);
+    // The picture has room and media for that, and the sound hasn't the room.
+    bench.trim(picture, 0, SECOND / 2).unwrap();
+    to(picture, SECOND * 3 / 2 + 100).unwrap();
+    assert_eq!(bench.trim(picture, 0, SECOND / 2 + 1), in_the_way);
+    root.undo(project).unwrap();
     root.undo(project).unwrap();
     assert_eq!(root.snapshot(project).project, before.project);
 }
@@ -371,13 +378,7 @@ fn linked_clips_of_a_shot_are_pinned_together() {
     .unwrap();
     let pictures = bench.add_track(VIDEO);
     let Pair { picture, sound } = bench.pair(pictures, ClipSource::following(shot), 0);
-    let pin = |clip, take| {
-        root.apply(Command::PinClip {
-            project,
-            clip,
-            take,
-        })
-    };
+    let pin = |clip, take| bench.pin(clip, take);
     let pinned = |clip| match bench.on(clip).1.source {
         ClipSource::Shot { pinned_take, .. } => pinned_take,
         ClipSource::Asset { .. } => None,
@@ -449,6 +450,13 @@ fn a_picture_and_a_sound_are_linked_until_they_are_unlinked() {
     let before = bench.timeline();
     bench.link(picture, sound).unwrap();
     is_one_step(&bench, &before);
+    // Its sound isn't placed again beside one that could be linked.
+    unlink(sound).unwrap();
+    bench.move_to(sound, SECOND / 2);
+    let add = |clip| root.send(Command::AddClipSound { project, clip });
+    assert_eq!(add(picture), Err(Error::SoundIsPlaced { clip: sound }));
+    bench.move_to(sound, 5 * SECOND);
+    bench.link(picture, sound).unwrap();
     // From here on they stay five seconds apart.
     bench.move_to(sound, 6 * SECOND);
     assert_eq!(bench.on(picture).1.start, at(SECOND));
@@ -505,6 +513,26 @@ fn seeding_brings_the_sound_of_each_shot_along() {
     let (project, _) = root.open(&root.bundles().join("Pilot.studio")).unwrap();
     let kept = root.snapshot(project).project.timeline;
     assert_eq!(kept, before.project.timeline);
+}
+
+/// A Shot whose sound was placed by itself, as before a picture was made for
+/// it, gets its picture and no second sound.
+#[test]
+fn seeding_does_not_place_a_sound_twice() {
+    let bench = Bench::new();
+    let (shot, ..) = bench.take_of(&[bench.talking()]);
+    bench.put_in_a_scene(&[shot]);
+    let sounds = bench.add_track(STEREO);
+    let whole = (Rational::ZERO, Rational::whole(1));
+    let source = ClipSource::following(shot);
+    let sound = bench.place(sounds, source, at(9), whole).unwrap();
+
+    let (placed, brought, _) = bench.seed();
+
+    assert_eq!((placed.len(), brought), (1, vec![]));
+    assert_eq!(bench.on(placed[0]).1.linked, None);
+    let kept = bench.timeline().tracks[0].clips.clone();
+    assert_eq!(Vec::from_iter(kept.iter().map(|clip| clip.id)), [sound]);
 }
 
 /// The sound goes where there is room for it, past what a creator placed there.

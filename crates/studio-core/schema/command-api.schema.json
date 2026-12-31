@@ -1124,7 +1124,7 @@
               "type": "null"
             }
           ],
-          "description": "The Clip it stays with: on a video Track that with its sound, and on an\naudio Track that with its picture. What is done to where, what and which\nTake the one plays is done to the other."
+          "description": "The Clip it stays with: on a video Track that with its sound, and on an\naudio Track that with its picture. Moving, trimming, pinning or removing the\none does the same to the other; it can go to another Track alone."
         },
         "out_point": {
           "$ref": "#/$defs/Rational",
@@ -3994,7 +3994,7 @@
           "type": "object"
         },
         {
-          "description": "An Export can't show a Clip whose Shot has no Take yet.",
+          "description": "The Clip's Shot has no Take yet, so an Export can't show it, nor has it\na sound to place.",
           "properties": {
             "clip": {
               "$ref": "#/$defs/ClipId"
@@ -4295,6 +4295,40 @@
             "error",
             "clip",
             "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Clip's sound was to be placed, and this Clip lets it be heard over\nthe same time.",
+          "properties": {
+            "clip": {
+              "$ref": "#/$defs/ClipId"
+            },
+            "error": {
+              "const": "sound_is_placed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "clip"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Clip's sound was to be placed, and its video is from before M5 and\nhasn't been measured since.",
+          "properties": {
+            "clip": {
+              "$ref": "#/$defs/ClipId"
+            },
+            "error": {
+              "const": "sound_unmeasured",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "clip"
           ],
           "type": "object"
         },
@@ -9067,6 +9101,10 @@
                 }
               ],
               "description": "The Clip with its sound, if `place_clip` placed that too."
+            },
+            "unmeasured": {
+              "description": "Whether the sound was asked for, but nobody has looked yet whether\nthe video has any. `add_clip_sound` can place it later.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -9109,6 +9147,13 @@
             },
             "sounds": {
               "description": "The Clips with the sound of those that have any, in the same order.",
+              "items": {
+                "$ref": "#/$defs/ClipId"
+              },
+              "type": "array"
+            },
+            "unmeasured": {
+              "description": "Those of `placed` that have no Clip with their sound since nobody\nhas looked yet whether there is any. `add_clip_sound` can place it\nlater.",
               "items": {
                 "$ref": "#/$defs/ClipId"
               },
@@ -11281,7 +11326,7 @@
           "type": "object"
         },
         {
-          "description": "Places the sound of a Clip on a video Track, as `place_clip` does when\nasked for it. Refused if the Clip is linked already.",
+          "description": "Places the sound of a Clip on a video Track, as `place_clip` does when\nasked for it. Refused if the Clip is linked already, or its sound is\nheard over the same time from a Clip that it could be linked with.",
           "properties": {
             "method": {
               "const": "add_clip_sound",
@@ -11372,7 +11417,7 @@
           "type": "object"
         },
         {
-          "description": "Moves a Clip to `start`, on `track` or, without one, on its own. It\ncan't move to a Track of the other kind.",
+          "description": "Moves a Clip to `start`, on `track` or, without one, on its own. It\ncan't move to a Track of the other kind. A Clip that is linked with it\nmoves as much, on its own Track.",
           "properties": {
             "method": {
               "const": "move_clip",
@@ -11415,7 +11460,7 @@
           "type": "object"
         },
         {
-          "description": "Sets the stretch of its source a Clip shows. It still starts where it\ndid on the Timeline.",
+          "description": "Sets the stretch of its source a Clip shows. It still starts where it\ndid on the Timeline. Of a Clip that is linked with it, both ends change\nas much.",
           "properties": {
             "method": {
               "const": "trim_clip",
@@ -11452,7 +11497,7 @@
           "type": "object"
         },
         {
-          "description": "Takes a Clip off the Timeline.",
+          "description": "Takes a Clip off the Timeline, and the one that is linked with it.",
           "properties": {
             "method": {
               "const": "remove_clip",
@@ -11684,7 +11729,7 @@
           "type": "object"
         },
         {
-          "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on a video Track, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds, and one that holds only\naudio is skipped for now. The sound of each goes along as with\n`place_clip`, linked. `track` can't be an audio Track. It is one mutation\nand one undo step; with nothing to place it changes nothing, and the\nrevision stays.",
+          "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on a video Track, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds, and one that holds only\naudio is skipped for now. The sound of each Clip placed goes along,\nlinked, as with `place_clip`, unless a Clip places the sound of its Shot\nalready. `track` can't be an audio Track. It is one mutation\nand one undo step; with nothing to place it changes nothing, and the\nrevision stays.",
           "properties": {
             "method": {
               "const": "seed_timeline",

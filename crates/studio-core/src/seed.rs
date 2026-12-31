@@ -232,6 +232,28 @@ mod tests {
     }
 
     #[test]
+    fn a_video_whose_sound_nobody_has_measured_is_named_as_such() {
+        let mut project = project();
+        scene(&mut project, &[Some(r(1, 1)), None]);
+        let mut state = State::new(project);
+        let change = Change::SeedTimeline { track: None };
+
+        let (edit, report) = change.into_edit(&mut state).unwrap();
+
+        edit.apply(&mut state.project).unwrap();
+        let Some(Report::Seeded {
+            placed, unmeasured, ..
+        }) = report
+        else {
+            panic!("seeding says what it placed");
+        };
+        assert_eq!((placed.len(), &unmeasured), (1, &placed));
+        let clip = placed[0];
+        let refused = Change::AddClipSound { clip }.into_edit(&mut state).err();
+        assert_eq!(refused, Some(Error::SoundUnmeasured { clip }));
+    }
+
+    #[test]
     fn a_still_take_is_placed_for_five_seconds() {
         let mut project = project();
         scene(&mut project, &[None]);

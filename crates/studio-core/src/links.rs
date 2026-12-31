@@ -1,16 +1,42 @@
 //! Clips that are linked: a picture and its sound, which stay together until
 //! they are unlinked. Each of the two names the other.
 
+use crate::asset::AssetId;
 use crate::edit::Edit;
 use crate::error::Error;
 use crate::mixing::{ClipSound, TrackSound};
 use crate::model::{NextIds, Project};
 use crate::time::Rational;
-use crate::timeline::{Clip, ClipId, Timeline, Track, TrackKind};
+use crate::timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind};
 
-/// The edit that does `change` to the Clip that is linked with `clip` too, if
-/// one is, given the kind of its Track. Refused if that one can't be changed so, with what is in the way.
-pub(crate) fn alongside(
+/// Refuses `clip` on `track` if it can't be there.
+fn ensure_fits(project: &Project, track: TrackId, clip: &Clip) -> Result<(), Error> {
+    let kind = project.timeline.track(track)?.kind;
+    clip.check_source(kind, &project.storyboard, &project.assets)?;
+    project.timeline.room_for(track, clip).map(drop)
+}
+
+/// The edit that puts `clip` on `track` as it is changed, and does `change` to
+/// the one linked with it too, if one is, given the kind of its Track. Refused
+/// if `clip` can't be changed so, or if the other can't, saying what is in the
+/// way.
+pub(crate) fn replace_both(
+    project: &Project,
+    track: TrackId,
+    clip: Clip,
+    change: impl FnOnce(&mut Clip, TrackKind) -> Result<(), Error>,
+) -> Result<Edit, Error> {
+    // What is wrong with the edit itself isn't the other's fault.
+    ensure_fits(project, track, &clip)?;
+    let linked = alongside(project, &clip, change)?;
+    let edit = Edit::ReplaceClip { track, clip };
+    Ok(match linked {
+        Some(linked) => Edit::All(vec![edit, linked]),
+        None => edit,
+    })
+}
+
+fn alongside(
     project: &Project,
     clip: &Clip,
     change: impl FnOnce(&mut Clip, TrackKind) -> Result<(), Error>,
@@ -25,8 +51,7 @@ pub(crate) fn alongside(
     let mut other = other.clone();
     // The two are never on one Track, so the one is not in the other's way.
     change(&mut other, kind)
-        .and_then(|()| other.check_source(kind, &project.storyboard, &project.assets))
-        .and_then(|()| timeline.room_for(track, &other).map(drop))
+        .and_then(|()| ensure_fits(project, track, &other))
         .map_err(|error| match error {
             // It names what is in the way.
             Error::ClipOverlap { .. } => error,
@@ -40,6 +65,10 @@ pub(crate) fn alongside(
 
 /// `time` as much later as `to` is than `from`.
 pub(crate) fn shifted(time: Rational, from: Rational, to: Rational) -> Result<Rational, Error> {
+    if time == from {
+        // However fine the two times are.
+        return Ok(to);
+    }
     to.checked_sub(from)
         .and_then(|by| time.checked_add(by))
         .ok_or_else(|| Error::InvalidArgument {
@@ -47,14 +76,23 @@ pub(crate) fn shifted(time: Rational, from: Rational, to: Rational) -> Result<Ra
         })
 }
 
+/// `picture`, linked with a new Clip of its sound.
+pub(crate) struct WithSound {
+    /// It is still to be put on its Track.
+    pub(crate) picture: Clip,
+    pub(crate) sound: ClipId,
+    /// These put the Clip with the sound on the Timeline.
+    pub(crate) edits: Vec<Edit>,
+}
+
 /// Links `picture` with a new Clip of its sound over the same time, on the
-/// first audio Track of `timeline` with room or on a new one. Returns the edits
-/// that place that Clip, which `timeline` then has too, and its id.
-pub(crate) fn place_sound(
+/// first audio Track of `timeline` with room or on a new one. `timeline` has
+/// that Clip then, so that the next one finds its own room.
+pub(crate) fn with_sound(
     next_ids: &mut NextIds,
     timeline: &mut Timeline,
-    picture: &mut Clip,
-) -> Result<(Vec<Edit>, ClipId), Error> {
+    mut picture: Clip,
+) -> Result<WithSound, Error> {
     let clip = Clip {
         id: next_ids.clip(),
         linked: Some(picture.id),
@@ -81,9 +119,48 @@ pub(crate) fn place_sound(
         }
     };
     timeline.insert_clip(track, clip.clone())?;
-    let id = clip.id;
+    let sound = clip.id;
     edits.push(Edit::InsertClip { track, clip });
-    Ok((edits, id))
+    Ok(WithSound {
+        picture,
+        sound,
+        edits,
+    })
+}
+
+impl Project {
+    /// Whether `picture`, on a video Track, has sound, which nobody may have
+    /// looked for yet.
+    pub(crate) fn has_sound(&self, picture: &ClipSource) -> HasSound {
+        match (self.sound(picture), self.picture(picture)) {
+            (Ok(Some(sound)), _) => HasSound::Yes(sound.id),
+            (Ok(None), Ok(Some(_))) => HasSound::Unmeasured,
+            _ => HasSound::No,
+        }
+    }
+
+    /// The Clip that lets `sound` be heard while `picture` shows, if one that
+    /// is linked with none does.
+    pub(crate) fn sound_beside(&self, picture: &Clip, sound: AssetId) -> Option<ClipId> {
+        let end = picture.end()?;
+        let tracks = self.timeline.tracks.iter();
+        let mut clips = tracks
+            .filter(|track| track.kind.is_audio())
+            .flat_map(|track| &track.clips);
+        let found = clips.find(|clip| {
+            clip.linked.is_none()
+                && clip.start < end
+                && clip.end().is_none_or(|end| picture.start < end)
+                && matches!(self.sound(&clip.source), Ok(Some(heard)) if heard.id == sound)
+        });
+        found.map(|clip| clip.id)
+    }
+}
+
+pub(crate) enum HasSound {
+    Yes(AssetId),
+    No,
+    Unmeasured,
 }
 
 impl Timeline {
@@ -113,7 +190,6 @@ impl Timeline {
 mod tests {
     use super::*;
     use crate::storyboard::ShotId;
-    use crate::timeline::{ClipSource, TrackId};
 
     /// A Track of each kind for each Clip and the one it is linked with.
     fn timeline(clips: &[(TrackKind, Option<u64>)]) -> Timeline {

@@ -409,6 +409,34 @@ fn a_drag_of_one_frame_moves_the_clip_one_frame() {
     assert_eq!(clip(&ui, 2).start, r(49, 24));
 }
 
+/// The one linked with it has the same edges, and comes along.
+#[test]
+fn a_linked_clip_does_not_catch_on_the_one_it_is_linked_with() {
+    let mut ui = open_project(|root, project| {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../studio-media/tests/fixtures");
+        let asset = root.import(project, fixtures.join("counter-sound.webm"));
+        let track = add_track(root, project);
+        let placed = root.send(Command::PlaceClip {
+            project,
+            track,
+            source: ClipSource::Asset { asset },
+            start: r(2, 1),
+            in_point: Rational::ZERO,
+            out_point: r(1, 1),
+            with_sound: true,
+        });
+        let sound = matches!(placed, Ok(Reply::ClipPlaced { sound: Some(_), .. }));
+        assert!(sound, "{placed:?}");
+    });
+    focus_paused_timeline(&mut ui);
+
+    let from = clip_rect(&ui, 1).center();
+    drag_by(&mut ui, from, ZOOM / 24.0);
+
+    let starts = [1, 2].map(|id| clip(&ui, id).start);
+    assert_eq!(starts, [r(49, 24); 2]);
+}
+
 #[test]
 fn a_clip_let_go_outside_the_timeline_stays_where_it_was() {
     let mut ui = two_clips();

@@ -246,7 +246,8 @@ pub enum Error {
     #[error("Clip {clip} uses Shot {shot}")]
     ShotInUse { shot: ShotId, clip: ClipId },
 
-    /// An Export can't show a Clip whose Shot has no Take yet.
+    /// The Clip's Shot has no Take yet, so an Export can't show it, nor has it
+    /// a sound to place.
     #[error("Clip {clip} has no media: its Shot has no Take")]
     ClipHasNoMedia { clip: ClipId },
 
@@ -316,6 +317,16 @@ pub enum Error {
     /// done to neither.
     #[error("Clip {clip}, which is linked with it, can't follow: {reason}")]
     LinkedClipStays { clip: ClipId, reason: String },
+
+    /// The Clip's sound was to be placed, and this Clip lets it be heard over
+    /// the same time.
+    #[error("Clip {clip} plays that sound already")]
+    SoundIsPlaced { clip: ClipId },
+
+    /// The Clip's sound was to be placed, and its video is from before M5 and
+    /// hasn't been measured since.
+    #[error("it isn't known yet whether Clip {clip} has sound: try again in a moment")]
+    SoundUnmeasured { clip: ClipId },
 
     /// The Track holds sound, and pictures were to go on it.
     #[error("Track {track} holds sound, not pictures")]
@@ -494,6 +505,8 @@ impl Error {
             Error::ClipIsLinked { .. } => 2016,
             Error::ClipIsNotLinked { .. } => 2017,
             Error::LinkedClipStays { .. } => 2018,
+            Error::SoundIsPlaced { .. } => 2019,
+            Error::SoundUnmeasured { .. } => 2020,
             Error::ExportNotRunning { .. } => 2100,
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
@@ -878,6 +891,16 @@ mod tests {
                 },
                 2018,
                 "linked_clip_stays",
+            ),
+            (
+                Error::SoundIsPlaced { clip: ClipId(1) },
+                2019,
+                "sound_is_placed",
+            ),
+            (
+                Error::SoundUnmeasured { clip: ClipId(1) },
+                2020,
+                "sound_unmeasured",
             ),
             (
                 Error::ExportNotRunning {

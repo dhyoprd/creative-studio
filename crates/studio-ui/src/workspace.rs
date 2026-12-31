@@ -735,6 +735,7 @@ impl Workspace {
             }
             Ok(Reply::TimelineSeeded {
                 placed,
+                unmeasured,
                 skipped,
                 audio_only,
                 ..
@@ -744,7 +745,7 @@ impl Workspace {
                     && project == open.projection.project_id()
                 {
                     let project = open.projection.project();
-                    self.notice = seeded(project, &placed, &skipped, &audio_only);
+                    self.notice = seeded(project, &placed, &unmeasured, &skipped, &audio_only);
                 }
             }
             Ok(Reply::Compiled { dag, reuse }) => {
@@ -1538,14 +1539,16 @@ impl eframe::App for Workspace {
 
 /// What to tell of a seed that didn't place every Shot it might have, which
 /// it skipped because they have no Take or, for `audio_only`, one without a
-/// picture. One that placed all needs no telling: its Clips are there to see.
+/// picture, and of the Clips it placed without knowing yet whether they have
+/// sound. One that placed all needs no telling: its Clips are there to see.
 fn seeded(
     project: Option<&Project>,
     placed: &[ClipId],
+    unmeasured: &[ClipId],
     skipped: &[ShotId],
     audio_only: &[ShotId],
 ) -> Option<String> {
-    if skipped.is_empty() {
+    if skipped.is_empty() && unmeasured.is_empty() {
         return placed
             .is_empty()
             .then(|| "Nothing to seed: no Shot in a Scene is waiting to be placed.".to_owned());
@@ -1561,6 +1564,14 @@ fn seeded(
         let names: Vec<_> = shots.iter().map(name).collect();
         (!names.is_empty()).then(|| format!(" Skipped, {why}: {}.", names.join(", ")))
     };
+    let unheard: Vec<_> = unmeasured
+        .iter()
+        .map(|clip| format!("Clip {clip}"))
+        .collect();
+    let unheard = (!unheard.is_empty()).then(|| {
+        let clips = unheard.join(", ");
+        format!(" Without sound, as it isn't known yet whether there is any: {clips}.")
+    });
     let lead = if placed.is_empty() {
         "Nothing was seeded"
     } else {
@@ -1569,6 +1580,7 @@ fn seeded(
     let reasons = [
         because("with no Take yet", &unmade),
         because("as audio can't be placed on the Timeline yet", &only_audio),
+        unheard,
     ];
     Some(format!(
         "{lead}.{}",
