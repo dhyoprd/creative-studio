@@ -246,7 +246,7 @@ fn a_video_node_says_what_its_endpoint_makes_of_the_camera() {
     };
     film.ui.root.apply(directed).unwrap();
     film.ui.settle();
-    let why = "what comes after the clip ends, at 2 s";
+    let why = "what comes after the video ends, at 2 s";
     (film.ui).wait_until("why none is left", |ui| says(ui, why));
     assert!(says(&film.ui, CAMERA_PATH_ENDPOINT));
 }
@@ -285,7 +285,7 @@ fn the_strip_is_as_long_as_the_longest_clip() {
         let strip = film.ui.harness.get_by_label_contains("Camera time");
         strip.accesskit_node().label().unwrap()
     };
-    let after = "After the clip's end";
+    let after = "After the video's end";
     assert_eq!(end(&mut film), "Camera time 00:00:02:00");
     assert!(!film.ui.mentions(after));
 

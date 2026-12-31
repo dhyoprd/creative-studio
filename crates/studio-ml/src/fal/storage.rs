@@ -66,8 +66,8 @@ pub(super) const VIDEO_TERMS: &str = "fal gets a copy of the video without its s
      open to anyone with the link to it";
 
 /// [`MEDIA_TERMS`] for an Endpoint that takes Control Maps for a video.
-pub(super) const MAP_TERMS: &str = "fal gets a copy of each Control Map, and is asked to delete \
-     every uploaded file after 24 hours. Until then anyone with its link can open it. By default, \
+pub(super) const MAP_TERMS: &str = "fal gets a copy of each Control Map and of the first image, and \
+     is asked to delete every uploaded file after 24 hours. Until then anyone with its link can open it. By default, \
      fal keeps the request, with the prompt and those links, for 90 days, and what it makes for \
      at least 7 days, open to anyone with the link to it";
 

@@ -132,6 +132,13 @@ pub struct Format {
 }
 
 impl Format {
+    /// Whether this is the shape of `other` too, as near as anybody sees: what
+    /// rounding costs a side makes no other shape.
+    pub fn is_about(self, other: Format) -> bool {
+        let shape = |size: Format| f64::from(size.width()) / f64::from(size.height());
+        (shape(self) / shape(other) - 1.0).abs() < 0.02
+    }
+
     /// Width and height in pixels; both must be non-zero.
     pub fn new(width: u32, height: u32) -> Result<Self, Error> {
         if width == 0 || height == 0 {

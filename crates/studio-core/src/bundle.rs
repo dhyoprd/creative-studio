@@ -217,6 +217,9 @@ const MIGRATIONS: &[&str] = &[
     // the next one.
     "ALTER TABLE project ADD COLUMN next_analysis INTEGER NOT NULL DEFAULT 1;
      ALTER TABLE job ADD COLUMN analysis TEXT;",
+    // 17: a Shot's Set under its own name, as near as SQL lets it: `set` is a
+    // word of its.
+    "ALTER TABLE shot RENAME COLUMN stage TO shot_set;",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -437,7 +440,7 @@ impl Bundle {
         let mut shots = self
             .conn
             .prepare(
-                "SELECT id, scene, name, node_graph, selected_take, stage FROM shot
+                "SELECT id, scene, name, node_graph, selected_take, shot_set FROM shot
                  ORDER BY scene, position",
             )
             .map_err(Error::storage)?;
@@ -1129,7 +1132,7 @@ impl Bundle {
             let mut shot_row = tx
                 .prepare(
                     "INSERT INTO shot (id, scene, position, name, node_graph, selected_take,
-                                       stage)
+                                       shot_set)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 )
                 .map_err(Error::storage)?;

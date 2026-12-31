@@ -80,10 +80,12 @@ Click the tab **Node Graph**. With **Add Node**, add **Prompt**, **Text to image
 
 Click **Run**. The dialog lists all it needs, once: **Send my media to** each of the two Endpoints, with what fal keeps of it. The new cost is $0.416, which is below the amount above which the project asks. Tick both and click **Run for $0.416**.
 
-When the Take is there, the **Inspector** has a line under it, **Score its Characters**. Click it. This runs on your machine and sends nothing. Then it says of Mara one of these:
+When the Take is there, the **Inspector** says under it **Looking at the faces…**. That starts by itself, as you have the face Models since step 3, runs on your machine and sends nothing. Then it says of Mara one of these:
 
 - **holds**, **unsure** or **drifted**: click it, and the **Preview Viewport** goes to the moment where she looks least like herself.
 - **not seen**: no Frame shows a face like hers.
+
+After you close the project and open it again, click **Score its Characters** under the Take to see the verdict at once: nothing is looked at a second time.
 
 In the **Characters** panel, delete Mara: it warns that Shot 1 uses her. Click **Keep “Mara”**.
 

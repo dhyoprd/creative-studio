@@ -926,6 +926,23 @@
           "minimum": 0,
           "type": "integer"
         },
+        "least_side": {
+          "description": "How wide and how high, in pixels, an image has to be at least. 0 if\nany will do.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "longest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Aspect"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The longest shape an image may have, across or down. Any without it."
+        },
         "most": {
           "description": "The most Characters it takes at once.",
           "format": "uint32",
@@ -5928,6 +5945,40 @@
           "type": "object"
         },
         {
+          "description": "It works from a camera that moves, and none is wired in.",
+          "properties": {
+            "limit": {
+              "const": "camera_needed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "limit"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Its videos have the shape of their first image, and that is another\nthan asked for.",
+          "properties": {
+            "asked": {
+              "$ref": "#/$defs/Format"
+            },
+            "given": {
+              "$ref": "#/$defs/Format"
+            },
+            "limit": {
+              "const": "first_image_shape",
+              "type": "string"
+            }
+          },
+          "required": [
+            "limit",
+            "given",
+            "asked"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Node asks for more Characters than it takes, or it takes none.",
           "properties": {
             "asked": {
@@ -5995,6 +6046,94 @@
             "name",
             "given",
             "fewest"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It would be sent an image of a Character that is smaller than it takes.",
+          "properties": {
+            "character": {
+              "$ref": "#/$defs/CharacterId"
+            },
+            "least": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "limit": {
+              "const": "character_image_size",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "size": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            }
+          },
+          "required": [
+            "limit",
+            "character",
+            "name",
+            "size",
+            "least"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It would be sent an image of a Character that is longer, across or\ndown, than it takes.",
+          "properties": {
+            "character": {
+              "$ref": "#/$defs/CharacterId"
+            },
+            "limit": {
+              "const": "character_image_shape",
+              "type": "string"
+            },
+            "longest": {
+              "$ref": "#/$defs/Aspect"
+            },
+            "name": {
+              "type": "string"
+            },
+            "size": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            }
+          },
+          "required": [
+            "limit",
+            "character",
+            "name",
+            "size",
+            "longest"
           ],
           "type": "object"
         },
@@ -6075,7 +6214,7 @@
           "type": "object"
         },
         {
-          "description": "It would make a longer clip than the Control Map steers.",
+          "description": "It would make a longer video than the Control Map steers.",
           "properties": {
             "given": {
               "$ref": "#/$defs/Rational"
@@ -6137,6 +6276,10 @@
           "$ref": "#/$defs/CameraForm",
           "description": "How it takes a camera, if it makes video. In words unless it says\notherwise."
         },
+        "camera_needed": {
+          "description": "Whether it is made for a camera that moves, and makes nothing without.",
+          "type": "boolean"
+        },
         "characters": {
           "$ref": "#/$defs/CharacterLimits",
           "description": "What it takes of Characters, if it makes pictures or video. Nothing\nunless it says otherwise."
@@ -6148,6 +6291,10 @@
         "durations": {
           "$ref": "#/$defs/Durations",
           "description": "The lengths it makes."
+        },
+        "first_image_shapes": {
+          "description": "Whether its videos have the shape of their first image, whatever shape\nis asked for. `aspects` then says nothing.",
+          "type": "boolean"
         },
         "frames": {
           "anyOf": [
@@ -9297,7 +9444,7 @@
           "type": "object"
         },
         {
-          "description": "Adds Camera Moves to a Shot's virtual camera, in the order given, as\none undo step. They are written as keys, and not kept as Moves. A Move\nchanges nothing before its span. Over it its change grows evenly, and\nit stays afterwards, so later keys are carried along. Its direction is\nthe camera's own at the start of its span, and Moves that overlap add\nup.",
+          "description": "Adds Camera Moves to a Shot's virtual camera, in the order given, as\none undo step. They are written as keys, and not kept as Moves. A Move\nleaves the keys before its span as they are. If the camera arrives\nthere from another place, it slows down for what comes next, as it does\nat any key. Over the span its change grows evenly, and\nit stays afterwards, so later keys are carried along. Its direction is\nthe camera's own at the start of its span, and Moves that overlap add\nup.",
           "properties": {
             "method": {
               "const": "apply_camera_moves",

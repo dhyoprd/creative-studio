@@ -249,7 +249,7 @@ fn after_the_end(ui: &mut Ui, area: Rect, x: f32) {
     for y in [0.2, 0.4, 0.6, 0.8].map(|share| area.top() + share * area.height()) {
         painter.vline(x, y - 3.0..=y + 3.0, line);
     }
-    let name = "After the clip's end: no Endpoint makes this part";
+    let name = "After the video's end: no Endpoint makes this part";
     let id = ui.scope_id().with("after the end");
     let response = ui.interact(after, id, Sense::hover()).on_hover_text(name);
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, name));

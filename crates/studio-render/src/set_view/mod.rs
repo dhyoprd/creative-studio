@@ -3,7 +3,7 @@
 //! shown is what Providers get. It is drawn where it is shown and when it
 //! changes: it is no session, and nobody else is sent it.
 
-mod scene;
+mod drawing;
 mod view;
 
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use crate::compositor::{CANVAS, check_size, extent};
 use crate::display::{Display, canvas_texture, display_texture};
 use crate::preview::read_pixels;
 use crate::renderer::{Gpu, RenderError};
-use scene::Scene;
+use drawing::Drawing;
 
 /// Behind everything, in linear light.
 const BACKGROUND: wgpu::Color = wgpu::Color {
@@ -61,14 +61,14 @@ impl SetView {
         }
     }
 
-    fn scene(&self, view: &View) -> Scene {
-        let mut scene = Scene::new(view);
+    fn drawing(&self, view: &View) -> Drawing {
+        let mut drawing = Drawing::new(view);
         if let Eye::Outside(_) = self.eye {
-            scene.path(&self.camera);
-            scene.keys(&self.camera, self.time, view);
-            scene.camera(&self.camera.at(self.time), self.format);
+            drawing.path(&self.camera);
+            drawing.keys(&self.camera, self.time, view);
+            drawing.camera(&self.camera.at(self.time), self.format);
         }
-        scene
+        drawing
     }
 }
 
@@ -225,10 +225,10 @@ impl SetRenderer {
         let Gpu { device, queue, .. } = &*self.gpu;
         let (width, height) = (targets.texture.width(), targets.texture.height());
         let view = shown.view(f64::from(width) / f64::from(height));
-        let scene = shown.scene(&view);
+        let drawing = shown.drawing(&view);
 
         let to_clip = view::after(&view.to_clip(), &view.to_eye());
-        let middle = scene.middle.map(|x| x as f32);
+        let middle = drawing.middle.map(|x| x as f32);
         let eye: Vec<f32> = to_clip
             .iter()
             .flatten()
@@ -245,7 +245,7 @@ impl SetRenderer {
                 resource: eye.as_entire_binding(),
             }],
         });
-        let lines: Vec<f32> = (scene.lines.iter())
+        let lines: Vec<f32> = (drawing.lines.iter())
             .flat_map(|line| {
                 let ends = line.from.into_iter().chain(line.to).map(|x| x as f32);
                 let look = [line.width, f32::from(u8::from(line.fades))];
@@ -253,7 +253,7 @@ impl SetRenderer {
             })
             .collect();
         let lines = self.buffer(&lines, wgpu::BufferUsages::VERTEX);
-        let corners: Vec<f32> = (scene.corners.iter())
+        let corners: Vec<f32> = (drawing.corners.iter())
             .flat_map(|corner| {
                 let placed = corner.at.into_iter().chain(corner.normal);
                 placed.map(|x| x as f32).chain(corner.colour)
@@ -288,10 +288,10 @@ impl SetRenderer {
             // First, as what fades is mixed with what is behind it.
             pass.set_pipeline(&self.solids);
             pass.set_vertex_buffer(0, corners.slice(..));
-            pass.draw(0..scene.corners.len() as u32, 0..1);
+            pass.draw(0..drawing.corners.len() as u32, 0..1);
             pass.set_pipeline(&self.lines);
             pass.set_vertex_buffer(0, lines.slice(..));
-            pass.draw(0..6, 0..scene.lines.len() as u32);
+            pass.draw(0..6, 0..drawing.lines.len() as u32);
         }
         let target = targets.texture.create_view(&Default::default());
         self.display

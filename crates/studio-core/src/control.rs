@@ -396,7 +396,10 @@ mod tests {
             assert!(fit(long_enough).is_ok(), "{long_enough} ms");
         }
         let short = fit(3000).unwrap_err();
-        assert_eq!(short, "the clip it makes is 4 s, and the pose map only 3 s");
+        assert_eq!(
+            short,
+            "the video it makes is 4 s, and the pose map only 3 s"
+        );
     }
 
     #[test]

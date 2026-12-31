@@ -118,6 +118,9 @@ pub(crate) struct PlaybackUi {
     /// A scrub asked for before the Timeline's playback had a stream; once
     /// it starts, the session pauses and seeks there.
     pending_scrub: Option<Rational>,
+    /// Where a session was asked to go that was over by then. The next one
+    /// starts there.
+    missed: Option<Rational>,
 }
 
 impl PlaybackUi {
@@ -134,6 +137,7 @@ impl PlaybackUi {
             pending_step: None,
             pending_scrubs: 0,
             pending_scrub: None,
+            missed: None,
         }
     }
 
@@ -196,7 +200,11 @@ impl PlaybackUi {
         });
         let desired = self.visit.map(|visit| visit.target).or(selected);
         if desired == self.target {
-            return Vec::new();
+            let (Some(time), Some(target), Some(project)) = (self.missed.take(), desired, project)
+            else {
+                return Vec::new();
+            };
+            return vec![self.start_playback(project, target, time, true)];
         }
         let mut commands: Vec<_> = self.leave().into_iter().collect();
         self.target = desired;
@@ -622,7 +630,9 @@ impl PlaybackUi {
 
     fn clear_active(&mut self) {
         self.ended = self.stream.take();
+        let missed = (self.pending_scrubs > 0).then_some(self.position);
         self.reset_controls();
+        self.missed = missed;
     }
 
     /// Forgets the pause, steps and scrubs asked of a session that is over or
@@ -632,6 +642,7 @@ impl PlaybackUi {
         self.pending_step = None;
         self.pending_scrubs = 0;
         self.pending_scrub = None;
+        self.missed = None;
     }
 }
 
@@ -740,4 +751,79 @@ fn last_frame_of(project: &Project, duration: Rational) -> Option<Rational> {
     };
     let last = i64::try_from((frames - 1) * i128::from(rate.den())).ok()?;
     Rational::new(last, rate.num()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use studio_core::Asset;
+
+    use super::*;
+    use crate::jobs::tests::project;
+
+    const ID: ProjectId = ProjectId(1);
+
+    fn image() -> Asset {
+        Asset {
+            id: AssetId(1),
+            name: "a.png".to_owned(),
+            blob: studio_core::BlobHash::of(b"a"),
+            spec: studio_core::MediaSpec::Image(studio_core::ImageSpec {
+                width: 8,
+                height: 8,
+                codec: "png".to_owned(),
+            }),
+            user_media: true,
+        }
+    }
+
+    /// The session ran to its end just before the engine was asked to pause it
+    /// at a Frame. The user still gets to see that Frame.
+    #[test]
+    fn a_place_asked_of_a_session_that_just_ended_is_gone_to_in_another() {
+        let project = Project {
+            assets: vec![image()],
+            ..project()
+        };
+        let source = DriftSource::Asset { asset: AssetId(1) };
+        let half = Rational::new(1, 2).unwrap();
+        let sync = |playback: &mut PlaybackUi| {
+            let open = Some((ID, &project));
+            playback.sync(open, Selection::default(), false, Rational::ZERO)
+        };
+        let started = |stream| Reply::PlaybackStarted {
+            stream: FrameStreamId(stream),
+        };
+        let mut playback = PlaybackUi::new();
+        playback.look(ID, &project, source, Rational::ZERO);
+        playback.replied(&started(1), &project);
+        playback.replied(
+            &Reply::PlaybackResumed {
+                stream: FrameStreamId(1),
+            },
+            &project,
+        );
+
+        let asked = playback.look(ID, &project, source, half);
+        assert!(matches!(
+            asked[..],
+            [Command::PausePlayback { .. }, Command::SeekPlayback { .. }]
+        ));
+        // Both are refused.
+        playback.not_running(FrameStreamId(1));
+        playback.not_running(FrameStreamId(1));
+
+        let again = sync(&mut playback);
+        assert!(
+            matches!(
+                again[..],
+                [Command::StartPlayback { start, paused: true, .. }] if start == half
+            ),
+            "{again:?}"
+        );
+        assert_eq!(sync(&mut playback), [], "it is asked for once");
+        playback.replied(&started(2), &project);
+        assert_eq!(playback.stream(), Some(FrameStreamId(2)));
+        playback.not_running(FrameStreamId(2));
+        assert_eq!(sync(&mut playback), [], "nobody asked that one for a place");
+    }
 }
