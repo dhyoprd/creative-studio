@@ -9,7 +9,8 @@ use std::collections::VecDeque;
 
 use studio_core::api::{Command, Event, Reply};
 use studio_core::{
-    ClipSource, FrameStreamId, PlaybackSource, Project, ProjectId, Rational, ShotId, TakeId,
+    AssetId, ClipSource, DriftSource, FrameStreamId, PlaybackSource, Project, ProjectId, Rational,
+    ShotId, TakeId,
 };
 
 use crate::selection::Selection;
@@ -29,6 +30,8 @@ enum TargetSource {
     Shot { shot: ShotId, take: TakeId },
     /// The Timeline, its top-most Track showing.
     Timeline,
+    /// An image or video on its own.
+    Asset(AssetId),
 }
 
 impl Target {
@@ -40,8 +43,27 @@ impl Target {
                 take: Some(take),
             },
             TargetSource::Timeline => PlaybackSource::Timeline,
+            TargetSource::Asset(asset) => PlaybackSource::Asset { asset },
         }
     }
+
+    /// Whether `project` still has it.
+    fn is_in(self, project: &Project) -> bool {
+        match self.source {
+            TargetSource::Shot { shot, take } => (project.storyboard.shot(shot))
+                .is_some_and(|shot| shot.takes.iter().any(|t| t.id == take)),
+            TargetSource::Timeline => true,
+            TargetSource::Asset(asset) => project.assets.iter().any(|a| a.id == asset),
+        }
+    }
+}
+
+/// Something the user looks at instead of what the selection plays, until that
+/// is something else or they select again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Visit {
+    target: Target,
+    instead_of: Option<Target>,
 }
 
 /// A start asked for whose `PlaybackStarted` reply has not arrived yet.
@@ -70,6 +92,10 @@ pub(crate) enum PlaybackKey {
 pub(crate) struct PlaybackUi {
     /// The Shot and Take, or the Timeline, the viewport wants playing.
     target: Option<Target>,
+    /// What the selection plays.
+    selected: Option<Target>,
+    /// What the user looks at instead, if anything.
+    visit: Option<Visit>,
     /// Starts asked for whose `PlaybackStarted` reply has not arrived yet,
     /// oldest first.
     pending: VecDeque<PendingStart>,
@@ -98,6 +124,8 @@ impl PlaybackUi {
     pub(crate) fn new() -> PlaybackUi {
         PlaybackUi {
             target: None,
+            selected: None,
+            visit: None,
             pending: VecDeque::new(),
             stream: None,
             ended: None,
@@ -144,7 +172,8 @@ impl PlaybackUi {
 
     /// Makes playback match the selection: starts the Timeline when a Clip
     /// is selected or the Timeline has focus and has Clips, otherwise the
-    /// selected Shot's selected Take, stopping the one it replaces, and
+    /// selected Shot's selected Take, unless the user went to look at
+    /// something else, stopping the one it replaces, and
     /// stops playback when there is nothing to play. Returns the commands
     /// for the engine.
     pub(crate) fn sync(
@@ -154,36 +183,30 @@ impl PlaybackUi {
         timeline_focused: bool,
         timeline_playhead: Rational,
     ) -> Vec<Command> {
-        let (desired, project) = match open {
+        let (selected, project) = match open {
             Some((project, data)) => (
                 desired(project, data, selection, timeline_focused),
                 Some(data),
             ),
             None => (None, None),
         };
+        self.selected = selected;
+        self.visit = self.visit.filter(|visit| {
+            visit.instead_of == selected && project.is_some_and(|p| visit.target.is_in(p))
+        });
+        let desired = self.visit.map(|visit| visit.target).or(selected);
         if desired == self.target {
             return Vec::new();
         }
-        let mut commands = Vec::new();
-        if let Some(stream) = self.stream.take()
-            && let Some(target) = self.target
-        {
-            commands.push(Command::StopPlayback {
-                project: target.project,
-                stream,
-            });
-        }
+        let mut commands: Vec<_> = self.leave().into_iter().collect();
         self.target = desired;
-        self.ended = None;
-        self.position = Rational::ZERO;
-        self.reset_controls();
         if let Some(target) = desired {
             let Some(project) = project else {
                 return commands;
             };
             let start = match target.source {
                 TargetSource::Timeline => clamp_time(project, target, timeline_playhead),
-                TargetSource::Shot { .. } => Rational::ZERO,
+                TargetSource::Shot { .. } | TargetSource::Asset(_) => Rational::ZERO,
             };
             commands.push(self.start_playback(project, target, start, false));
         }
@@ -193,19 +216,61 @@ impl PlaybackUi {
     /// Stops the running playback, as when the project closes, and forgets
     /// what this viewport held of it.
     pub(crate) fn stop(&mut self) -> Option<Command> {
-        let command = match (self.stream.take(), self.target) {
+        let command = self.leave();
+        self.visit = None;
+        self.pending.clear();
+        command
+    }
+
+    /// Forgets the target, and stops its playback if it is running.
+    fn leave(&mut self) -> Option<Command> {
+        let command = match (self.stream.take(), self.target.take()) {
             (Some(stream), Some(target)) => Some(Command::StopPlayback {
                 project: target.project,
                 stream,
             }),
             _ => None,
         };
-        self.target = None;
         self.ended = None;
         self.position = Rational::ZERO;
         self.reset_controls();
-        self.pending.clear();
         command
+    }
+
+    /// Shows the Frame of `source` at `time` or the first one after it, and
+    /// stays there. What the selection plays is back once that changes or the
+    /// user selects again.
+    pub(crate) fn look(
+        &mut self,
+        id: ProjectId,
+        project: &Project,
+        source: DriftSource,
+        time: Rational,
+    ) -> Vec<Command> {
+        let source = match source {
+            DriftSource::Take { shot, take } => TargetSource::Shot { shot, take },
+            DriftSource::Asset { asset } => TargetSource::Asset(asset),
+        };
+        let target = Target {
+            project: id,
+            source,
+        };
+        let mut commands = Vec::new();
+        if self.target != Some(target) {
+            commands.extend(self.leave());
+            self.target = Some(target);
+        }
+        self.visit = Some(Visit {
+            target,
+            instead_of: self.selected,
+        });
+        commands.extend(self.go_to(project, target, frame_from(project, time)));
+        commands
+    }
+
+    /// The user selected something, be it what was selected before.
+    pub(crate) fn end_visit(&mut self) {
+        self.visit = None;
     }
 
     /// Forgets a session that the engine no longer runs on `stream`.
@@ -227,7 +292,8 @@ impl PlaybackUi {
                 take: *take,
             },
             PlaybackSource::Timeline => TargetSource::Timeline,
-            _ => return,
+            PlaybackSource::Asset { asset } => TargetSource::Asset(*asset),
+            PlaybackSource::Shot { take: None, .. } => return,
         };
         let failed = Target { project, source };
         if let Some(at) = self
@@ -290,9 +356,7 @@ impl PlaybackUi {
                     self.stream = Some(*stream);
                     self.paused = started.paused;
                     self.pending_step = None;
-                    if matches!(started.target.source, TargetSource::Timeline)
-                        && let Some(time) = self.pending_scrub.take()
-                    {
+                    if let Some(time) = self.pending_scrub.take() {
                         let time = clamp_time(project, started.target, time);
                         self.paused = true;
                         self.position = time;
@@ -360,6 +424,11 @@ impl PlaybackUi {
         if !matches!(target.source, TargetSource::Timeline) {
             return Vec::new();
         }
+        self.go_to(project, target, time)
+    }
+
+    /// Pauses the session of `target`, the one there is, at `time`.
+    fn go_to(&mut self, project: &Project, target: Target, time: Rational) -> Vec<Command> {
         let time = clamp_time(project, target, time);
         let Some(stream) = self.stream else {
             self.position = time;
@@ -600,6 +669,18 @@ fn frame_time(project: &Project) -> Option<Rational> {
     Rational::new(i64::from(rate.den()), rate.num()).ok()
 }
 
+/// The first frame of `project` at or after `time`, or `time` itself if that is
+/// beyond counting.
+fn frame_from(project: &Project, time: Rational) -> Rational {
+    let rate = project.edit_rate;
+    let num = i128::from(time.num()) * i128::from(rate.num());
+    let den = i128::from(time.den()) * i128::from(rate.den());
+    let frames = (num + den - 1).div_euclid(den);
+    let start = i64::try_from(frames * i128::from(rate.den())).ok();
+    let start = start.and_then(|start| Rational::new(start, rate.num()).ok());
+    start.unwrap_or(time)
+}
+
 /// `pts` moved by `steps` frames, kept within the Take or Timeline.
 fn stepped(project: &Project, target: Target, pts: Rational, steps: i32) -> Option<Rational> {
     let frame = frame_time(project)?;
@@ -634,6 +715,7 @@ fn last_frame(project: &Project, target: Target) -> Option<Rational> {
             shot,
             pinned_take: Some(take),
         }),
+        TargetSource::Asset(asset) => project.whole_length(&ClipSource::Asset { asset }),
         TargetSource::Timeline => project
             .timeline
             .tracks

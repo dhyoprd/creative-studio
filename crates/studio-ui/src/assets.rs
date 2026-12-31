@@ -8,16 +8,20 @@
 
 use egui::{Align, Layout, RichText, Sense, Ui, UiBuilder, vec2};
 use studio_core::{
-    Asset, AssetId, MediaKind, MediaSpec, NodeTypeDescriptor, NodeTypeId, Project, Rational,
+    Asset, AssetId, DriftSource, MediaKind, MediaSpec, NodeTypeDescriptor, NodeTypeId, Project,
+    Rational,
 };
 
 use crate::Panel;
+use crate::drift::{self, Scores};
 
 /// What one frame of the panel asks for.
 #[derive(Debug, Default)]
 pub(crate) struct Outcome {
     /// The user asked to pick files to import.
     pub(crate) import: bool,
+    /// What the user wants after looking at the scores.
+    pub(crate) scores: drift::Outcome,
 }
 
 /// What a dragged Asset row carries.
@@ -25,7 +29,7 @@ pub(crate) struct Outcome {
 struct DraggedAsset(AssetId);
 
 /// Draws the project's Assets.
-pub(crate) fn show(ui: &mut Ui, project: &Project) -> Outcome {
+pub(crate) fn show(ui: &mut Ui, project: &Project, scores: &mut Scores) -> Outcome {
     let mut out = Outcome::default();
     ui.horizontal(|ui| {
         if ui.button("Import…").clicked() {
@@ -42,15 +46,23 @@ pub(crate) fn show(ui: &mut Ui, project: &Project) -> Outcome {
         .auto_shrink(false)
         .show(ui, |ui| {
             for asset in &project.assets {
-                row(ui, asset);
+                let source = DriftSource::Asset { asset: asset.id };
+                row(ui, asset, |ui| {
+                    if asset.kind().has_picture() {
+                        scores.menu(ui, project, source, &asset.name);
+                    }
+                });
+                let shown = scores.show(ui, project, source, &asset.name);
+                out.scores = std::mem::take(&mut out.scores).or(shown);
             }
         });
     out
 }
 
 /// One Asset: its name and kind, and what its kind has of a size, duration,
-/// frame rate, sample rate and channels. Dragging it carries the Asset.
-fn row(ui: &mut Ui, asset: &Asset) {
+/// frame rate, sample rate and channels, and `buttons` at its end. Dragging it
+/// carries the Asset.
+fn row(ui: &mut Ui, asset: &Asset, buttons: impl FnOnce(&mut Ui)) {
     let height = ui.spacing().interact_size.y + 6.0;
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), height));
     let response = ui.interact(
@@ -66,32 +78,41 @@ fn row(ui: &mut Ui, asset: &Asset) {
     let mut inner = ui.new_child(
         UiBuilder::new()
             .max_rect(rect.shrink2(vec2(6.0, 2.0)))
-            .layout(Layout::left_to_right(Align::Center)),
+            .layout(Layout::right_to_left(Align::Center)),
     );
-    // A label that can be selected takes the press that would drag the row.
-    inner.style_mut().interaction.selectable_labels = false;
-    inner.label(RichText::new(&asset.name).strong());
-    inner.weak(kind_text(asset.kind()));
-    if let Some((width, height)) = asset.spec.size() {
-        inner.label(size_text(width, height));
-    }
-    match &asset.spec {
-        MediaSpec::Video(video) => {
-            inner.label(duration_text(video.duration));
-            inner.label(frame_rate_text(video.frame_rate));
-        }
-        MediaSpec::Audio(audio) => {
-            inner.label(duration_text(audio.duration));
-            inner.label(sample_rate_text(audio.sample_rate));
-            inner.label(channels_text(audio.channels));
-        }
-        MediaSpec::Image(_) => {}
-    }
+    buttons(&mut inner);
+    inner.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        ui.shrink_clip_rect(ui.max_rect());
+        what(ui, asset);
+    });
     response.on_hover_text(if asset.kind().has_picture() {
         "Drag into the Node Graph or onto a Track"
     } else {
         "Drag into the Node Graph. Audio can't be played or placed on a Track yet"
     });
+}
+
+/// The name and kind of `asset`, and what its kind has of the rest.
+fn what(ui: &mut Ui, asset: &Asset) {
+    // A label that can be selected takes the press that would drag the row.
+    ui.style_mut().interaction.selectable_labels = false;
+    ui.label(RichText::new(&asset.name).strong());
+    ui.weak(kind_text(asset.kind()));
+    if let Some((width, height)) = asset.spec.size() {
+        ui.label(size_text(width, height));
+    }
+    match &asset.spec {
+        MediaSpec::Video(video) => {
+            ui.label(duration_text(video.duration));
+            ui.label(frame_rate_text(video.frame_rate));
+        }
+        MediaSpec::Audio(audio) => {
+            ui.label(duration_text(audio.duration));
+            ui.label(sample_rate_text(audio.sample_rate));
+            ui.label(channels_text(audio.channels));
+        }
+        MediaSpec::Image(_) => {}
+    }
 }
 
 /// The Asset let go over `area` this frame, if one was. While one is being

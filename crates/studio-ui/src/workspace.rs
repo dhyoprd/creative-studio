@@ -12,7 +12,7 @@ use egui::{Key, KeyboardShortcut, Modifiers, RichText, TextStyle};
 use egui_tiles::{Behavior, SimplificationOptions, TileId, UiResponse};
 use studio_core::api::{Command, EngineEvent, Event, Reply, Request};
 use studio_core::{
-    Capability, ClipId, EndpointId, Engine, Error, FrameStreamId, ModelState, NodeId,
+    Capability, ClipId, DriftSource, EndpointId, Engine, Error, FrameStreamId, ModelState, NodeId,
     NodeTypeDescriptor, Project, ProjectId, Rational, Revision, RoutingPolicy, RunAcceptance,
     ShotId, Timestamp,
 };
@@ -25,6 +25,7 @@ use crate::client::{Client, Incoming, Ticket};
 use crate::compiled::Compiled;
 use crate::confirmation::{self, Answer, Confirmation, StandIns};
 use crate::dialogs::Dialogs;
+use crate::drift::{self, Scores};
 use crate::fonts;
 use crate::inspector::{self, Choices, Endpoints, InspectorPanel};
 use crate::jobs::{self, JobsPanel};
@@ -106,6 +107,8 @@ struct Open {
     export: crate::export::ExportDialog,
     /// The project's own settings.
     settings: ProjectSettings,
+    /// How well Takes and Assets kept their Characters.
+    scores: Scores,
 }
 
 impl Open {
@@ -196,6 +199,8 @@ enum Intent {
     /// A playback control from the Preview Viewport's keyboard.
     Playback(PlaybackKey),
     Select(Selection),
+    /// Show a Take or Asset at a time in the Preview Viewport.
+    Look(DriftSource, Rational),
     /// Bring a panel to the front of its tabs.
     ShowPanel(Panel),
     /// Something the user tried that never needed to reach the engine.
@@ -491,6 +496,7 @@ impl Workspace {
             open.compile_asked = None;
             if let EngineEvent::ModelUpdated { .. } = event {
                 open.characters.suggestions.models_changed();
+                open.scores.models_changed();
             }
         }
     }
@@ -518,13 +524,14 @@ impl Workspace {
         }
         open.jobs.event(event);
         open.characters.suggestions.event(event);
+        open.scores.event(event);
         open.playback.event(event);
         if let Some(pts) = open.playback.timeline_position() {
             open.timeline.set_playhead(pts);
         }
     }
 
-    /// Takes in the answer to a request sent aside: the Characters panel's, or
+    /// Takes in the answer to a request sent aside: about the Characters, or
     /// else one of the user's settings.
     fn answered_aside(&mut self, ticket: Ticket, result: Result<Reply, Error>) {
         let is_theirs = self.open.as_mut().is_some_and(|open| {
@@ -533,7 +540,9 @@ impl Workspace {
                 suggestions,
                 ..
             } = &mut open.characters;
-            picture.answered(ticket, &result) || suggestions.answered(ticket, &result)
+            picture.answered(ticket, &result)
+                || suggestions.answered(ticket, &result)
+                || open.scores.answered(ticket, &result)
         });
         if !is_theirs {
             self.settings.answered(ticket, result);
@@ -541,7 +550,7 @@ impl Workspace {
     }
 
     /// Plays the picture that the Characters panel shows, and no other, and
-    /// asks about images that were added.
+    /// asks about images that were added and Takes that were made.
     fn sync_characters(&mut self) {
         let Some(open) = &mut self.open else { return };
         let (client, viewport) = (&self.client, &self.viewport);
@@ -556,6 +565,9 @@ impl Workspace {
                 &project.characters,
                 &mut |command| client.send_aside(Request::new(command)),
             );
+            (open.scores).sync(open.projection.project_id(), project, &mut |command| {
+                client.send_aside(Request::new(command))
+            });
         }
     }
 
@@ -650,6 +662,7 @@ impl Workspace {
                     playback: PlaybackUi::new(),
                     export: crate::export::ExportDialog::new(),
                     settings: ProjectSettings::new(),
+                    scores: Scores::default(),
                 });
                 // Once: from here on the engine's events say what changes.
                 self.client
@@ -987,7 +1000,11 @@ impl Workspace {
                     self.timeline_focused = false;
                 }
                 self.selection = selection;
+                if let Some(open) = &mut self.open {
+                    open.playback.end_visit();
+                }
             }
+            Intent::Look(source, time) => self.look(source, time),
             Intent::ShowPanel(panel) => self.layout.show(panel),
             Intent::Refused(reason) => self.notice = Some(reason),
         }
@@ -1098,6 +1115,19 @@ impl Workspace {
     /// Restarts the Timeline playing from its playhead when the user focuses
     /// it and its playback had stopped. It changes nothing of the project, so
     /// it expects no revision.
+    /// Shows `source` at `time` in the Preview Viewport.
+    fn look(&mut self, source: DriftSource, time: Rational) {
+        let Some(open) = &mut self.open else { return };
+        let Some(project) = open.projection.project() else {
+            return;
+        };
+        self.layout.show(Panel::PreviewViewport);
+        let id = open.projection.project_id();
+        for command in open.playback.look(id, project, source, time) {
+            self.client.send(Request::new(command));
+        }
+    }
+
     fn restart_timeline(&mut self) {
         let commands = {
             let Some(open) = &mut self.open else { return };
@@ -1689,7 +1719,8 @@ impl Behavior<Panel> for Panels<'_> {
             }
             (Panel::Assets, Some(open)) => {
                 if let Some(project) = open.projection.project() {
-                    let outcome = assets::show(ui, project);
+                    let outcome = assets::show(ui, project, &mut open.scores);
+                    self.intents.extend(looks(&outcome.scores));
                     if outcome.import {
                         self.intents.push(Intent::ImportFromDialog);
                     }
@@ -1708,7 +1739,9 @@ impl Behavior<Panel> for Panels<'_> {
                         playhead: (shot.map(|shot| open.set_viewport.playhead(shot)))
                             .unwrap_or(Rational::ZERO),
                     };
-                    let outcome = open.inspector.show(ui, project, self.selection, shown);
+                    let outcome =
+                        (open.inspector).show(ui, project, self.selection, shown, &mut open.scores);
+                    self.intents.extend(looks(&outcome.scores));
                     if outcome.characters {
                         self.intents.push(Intent::ShowPanel(Panel::Characters));
                     }
@@ -1832,6 +1865,13 @@ impl Behavior<Panel> for Panels<'_> {
             ..SimplificationOptions::default()
         }
     }
+}
+
+/// What the user wants after looking at the scores of Takes or Assets.
+fn looks(scores: &drift::Outcome) -> impl Iterator<Item = Intent> + use<> {
+    let look = scores.look.map(|(source, time)| Intent::Look(source, time));
+    let models = scores.models.then_some(Intent::OpenModels);
+    look.into_iter().chain(models)
 }
 
 impl Panels<'_> {
