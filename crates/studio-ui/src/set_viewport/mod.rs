@@ -4,6 +4,7 @@
 //! client's change is seen as everywhere else. Where it is looked at from is
 //! UI state and goes through no API.
 
+mod clip;
 mod controls;
 mod edit;
 mod gizmo;
@@ -17,6 +18,7 @@ use egui::{
 use studio_core::{CameraKey, CameraPath, Project, Rational, Shot, ShotId};
 use studio_render::{Eye, Orbit, SetView, View};
 
+pub(crate) use clip::longest_fed;
 use controls::MoveForm;
 use edit::Change;
 pub(crate) use edit::Edit;
@@ -61,14 +63,22 @@ pub(crate) struct SetViewport {
 }
 
 impl SetViewport {
+    /// Where its playhead is in `shot`, in seconds from the Shot's start.
+    pub(crate) fn playhead(&self, shot: ShotId) -> Rational {
+        let put = self.playhead.filter(|(of, _)| *of == shot);
+        put.map_or(Rational::ZERO, |(_, time)| time)
+    }
+
     /// Draws the Set of `selected`, or says that no Shot is, and returns what
-    /// the user changed of its camera. `settled` is whether the project is
+    /// the user changed of its camera. `clip` is how long the longest clip is
+    /// that the camera feeds, and `settled` is whether the project is
     /// shown with all that was asked for.
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
         project: &Project,
         selected: Option<ShotId>,
+        clip: Option<Rational>,
         settled: bool,
         screen: &mut Screen,
     ) -> Option<Edit> {
@@ -79,13 +89,12 @@ impl SetViewport {
         let draft = self.draft.take().filter(|(of, _)| *of == shot.id);
         let mut draft = draft.map(|(_, path)| path);
         let project_path = &shot.set.camera;
-        let put = self.playhead.filter(|(of, _)| *of == shot.id);
-        let mut playhead = put.map_or(Rational::ZERO, |(_, time)| time);
+        let mut playhead = self.playhead(shot.id);
         if !self.strip.is_dragged() {
             // A drag of the handles says in each frame anew how far it is.
             draft = draft.filter(|_| !settled && !self.handles.are_held());
             // Another client may have made it shorter.
-            playhead = playhead.min(strip::length(draft.as_ref().unwrap_or(project_path)));
+            playhead = playhead.min(strip::length(draft.as_ref().unwrap_or(project_path), clip));
         }
         let path = draft.clone().unwrap_or_else(|| project_path.clone());
         self.toolbar(ui, project, &path, playhead);
@@ -118,7 +127,7 @@ impl SetViewport {
             false => &view.camera,
         };
         let was_dragged = self.strip.is_dragged();
-        let strip = (self.strip).show(ui, path, playhead, project.edit_rate);
+        let strip = (self.strip).show(ui, path, clip, playhead, project.edit_rate);
         if strip.refused.is_some() {
             self.notice = strip.refused;
         } else if strip.change.is_some() || strip.playhead != playhead || change.is_some() {

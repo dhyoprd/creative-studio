@@ -1651,6 +1651,8 @@ impl Behavior<Panel> for Panels<'_> {
                         types: self.node_types,
                         compiled: compiled.and_then(|compiled| compiled.of(shot?)),
                         choices: (open.choices.as_ref()).filter(|c| Some(c.shot) == shot),
+                        playhead: (shot.map(|shot| open.set_viewport.playhead(shot)))
+                            .unwrap_or(Rational::ZERO),
                     };
                     let outcome = open.inspector.show(ui, project, self.selection, shown);
                     if outcome.project_settings {
@@ -1661,6 +1663,9 @@ impl Behavior<Panel> for Panels<'_> {
                     {
                         self.intents.push(Intent::Inspect(shot, outcome.edits));
                     }
+                    let camera = self.selection.shot().zip(outcome.camera);
+                    self.intents
+                        .extend(camera.map(|(shot, edit)| Intent::Camera(shot, edit)));
                     if !outcome.timeline.is_empty() {
                         self.intents.push(Intent::Timeline(outcome.timeline));
                     }
@@ -1704,7 +1709,14 @@ impl Behavior<Panel> for Panels<'_> {
                 if let Some(project) = open.projection.project() {
                     let shot = self.selection.shot();
                     let viewport = &mut open.set_viewport;
-                    let edit = viewport.show(ui, project, shot, self.settled, self.screen);
+                    let clip =
+                        (shot.and_then(|shot| project.storyboard.shot(shot))).and_then(|shot| {
+                            let compiled = open.compiled.as_ref();
+                            let compiled = compiled.and_then(|compiled| compiled.of(shot.id));
+                            set_viewport::longest_fed(shot, self.node_types, compiled)
+                        });
+                    let settled = self.settled;
+                    let edit = viewport.show(ui, project, shot, clip, settled, self.screen);
                     let edit = shot.zip(edit);
                     self.intents
                         .extend(edit.map(|(shot, edit)| Intent::Camera(shot, edit)));

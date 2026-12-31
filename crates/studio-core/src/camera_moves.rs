@@ -5,8 +5,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::camera::{
-    Camera, CameraKey, CameraPath, CameraProblem, MOST_KEYS, Millionths, followed, length, rounded,
-    seconds, turned, undone,
+    Camera, CameraKey, CameraPath, CameraProblem, MOST_KEYS, Millionths, about, followed, length,
+    rounded, seconds, turned, undone,
 };
 use crate::time::Rational;
 
@@ -607,13 +607,6 @@ fn looks_alike(a: &Camera, b: &Camera) -> bool {
     length(away) < 0.01
         && angle(a.unit_rotation(), b.unit_rotation()) < 0.05
         && (lens - 1.0).abs() < 1e-3
-}
-
-/// The turn by `radians` about `axis`, by the right hand.
-fn about(axis: [f64; 3], radians: f64) -> [f64; 4] {
-    let (sine, cosine) = (radians / 2.0).sin_cos();
-    let [x, y, z] = axis.map(|x| x * sine / length(axis));
-    [x, y, z, cosine]
 }
 
 /// How far the rotations `a` and `b` are apart, in degrees.

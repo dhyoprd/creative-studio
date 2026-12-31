@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::camera::{Camera, CameraKey, CameraPath, Millionths};
 use crate::camera_moves::{CameraMove, MoveDirection};
+use crate::fitting::seconds as in_seconds;
 use crate::time::Rational;
 
 /// The form in which an Endpoint takes a camera. Its adapter turns a Camera
@@ -245,7 +246,7 @@ pub enum CameraLoss {
     #[error("the opening framing, as there is no first image")]
     OpeningFraming,
     /// What the camera does after the clip ends, at `end` seconds.
-    #[error("what comes after the clip ends, at {end} s")]
+    #[error("what comes after the clip ends, at {}", in_seconds(*end))]
     AfterTheEnd { end: Rational },
 }
 
