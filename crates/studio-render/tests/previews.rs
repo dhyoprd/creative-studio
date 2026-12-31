@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use studio_core::{
     ColorMeta, ColorRange, Frame, FrameStreamId, PixelFormat, PreviewSink, Rational, YuvMatrix,
@@ -104,6 +106,32 @@ fn a_stream_has_three_display_textures_made_once_however_many_frames_it_shows() 
     assert_eq!(after, made, "the same three textures throughout");
     assert!(slots.windows(2).all(|pair| pair[0] != pair[1]));
     assert!(slots.iter().all(|&slot| slot < 3));
+}
+
+/// Otherwise whoever counts what it is told of reads one Frame twice.
+#[test]
+fn a_watcher_hears_of_a_frame_before_anybody_reads_it_back() {
+    let registry = Arc::new(TextureRegistry::new());
+    let stream = registry.open_stream();
+    let (read, reads) = mpsc::channel();
+    let reads = std::sync::Mutex::new(reads);
+    let early = Arc::new(AtomicUsize::new(0));
+    registry.watch(stream, {
+        let (registry, early) = (registry.clone(), early.clone());
+        move || {
+            let (registry, read) = (registry.clone(), read.clone());
+            std::thread::spawn(move || read.send(registry.read_back(stream).is_some()));
+            let read = reads.lock().unwrap();
+            if read.recv_timeout(Duration::from_millis(200)).is_ok() {
+                early.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    });
+
+    registry.push(stream, &flat_rgb(8, 8, [200, 0, 0]));
+
+    assert_eq!(early.load(Ordering::Relaxed), 0);
+    assert!(registry.read_back(stream).is_some());
 }
 
 #[test]

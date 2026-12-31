@@ -117,7 +117,10 @@ impl TextureRegistry {
     }
 
     /// Calls `on_frame` after each Frame of `stream` is shown, from the
-    /// thread that pushed it. Returns a handle for [`unwatch`](Self::unwatch).
+    /// thread that pushed it and before [`read_back`](Self::read_back) gives
+    /// that Frame to anybody. `on_frame` can't read it back itself: it would
+    /// wait for its own end. Returns a handle for
+    /// [`unwatch`](Self::unwatch).
     pub fn watch(&self, stream: FrameStreamId, on_frame: impl Fn() + Send + Sync + 'static) -> u64 {
         let id = self.next_watch.fetch_add(1, Ordering::Relaxed);
         lock(&self.watchers).insert(id, (stream, Arc::new(on_frame)));
@@ -278,14 +281,16 @@ impl TextureRegistry {
             display.render(gpu, picture, at, &stream.canvas, &target);
             *shown = Some(Shown { slot, pts });
             ring.presented.store(slot, Ordering::Release);
-        }
-        let watchers: Vec<Watcher> = lock(&self.watchers)
-            .values()
-            .filter(|(stream, _)| *stream == id)
-            .map(|(_, watcher)| watcher.clone())
-            .collect();
-        for watcher in watchers {
-            watcher();
+            // Before anybody can read the Frame back: whoever did, and was
+            // told of it only then, would take it for another.
+            let watchers: Vec<Watcher> = lock(&self.watchers)
+                .values()
+                .filter(|(stream, _)| *stream == id)
+                .map(|(_, watcher)| watcher.clone())
+                .collect();
+            for watcher in watchers {
+                watcher();
+            }
         }
         let repaint = lock(&self.repaint).clone();
         if let Some(repaint) = repaint {
