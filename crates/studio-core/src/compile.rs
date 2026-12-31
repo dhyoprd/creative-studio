@@ -960,6 +960,11 @@ impl<'a> Compiler<'a> {
         let mut params = self.params(node, node_type);
         let assets = self.assets(node.id, &params);
         let inputs = self.inputs(node, node_type);
+        for port in &node_type.inputs {
+            if !inputs.iter().any(|input| input.port == port.name) {
+                params.retain(|name, _| !port.params.contains(name));
+            }
+        }
         if let Some(param) = node_type.source_param() {
             if let Some(source) = assets.get(param) {
                 self.made.insert(node.id, Extent::of(&source.spec));

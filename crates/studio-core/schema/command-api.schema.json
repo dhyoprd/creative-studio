@@ -7281,7 +7281,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ParamRange"
           },
-          "description": "What each of the number and seconds `params` that has a range is\nmeasured in, and how far it goes.",
+          "description": "What each of the number, seconds and place `params` that has a range is\nmeasured in, and how far it goes.",
           "type": "object"
         },
         "reads_set": {
@@ -7407,7 +7407,8 @@
         "camera_fit",
         "characters",
         "strength",
-        "number"
+        "number",
+        "place"
       ],
       "type": "string"
     },
@@ -7602,6 +7603,50 @@
             "number"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "When what an input is given starts.",
+          "properties": {
+            "place": {
+              "$ref": "#/$defs/Place"
+            }
+          },
+          "required": [
+            "place"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Place": {
+      "description": "When a sound that a Node lays out with others starts. Speech has no known\nlength before it is made, so one can follow another.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "This many seconds from the start.",
+          "properties": {
+            "at": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "at"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "This many seconds after the end of the one before it, or from the start\nif there is none before it. With less than 0 they overlap.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "after"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7744,6 +7789,13 @@
         "optional": {
           "description": "Whether an input of this port may be left unconnected. Its Node then\nruns without it, under the key it would have if the input didn't\nexist. No output is optional.",
           "type": "boolean"
+        },
+        "params": {
+          "description": "The params that say what to do with what this input is given, in the\norder to show them. While nothing is connected to it they stand for\nnothing, and are no part of the cache key.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "ty": {
           "$ref": "#/$defs/PortType"

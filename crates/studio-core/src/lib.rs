@@ -50,6 +50,7 @@ mod models;
 mod money;
 mod node_types;
 mod owner;
+mod place;
 mod playback;
 mod playbacks;
 mod pool;
@@ -146,6 +147,7 @@ pub use node_types::{
     PortDecl, PortType,
 };
 pub use owner::{Owned, Owner};
+pub use place::Place;
 pub use playback::{
     PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink,
     PlaybackSource, PlaybackStopReason,
