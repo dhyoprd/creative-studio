@@ -1,10 +1,10 @@
 //! What a drag on the Timeline means: the Clip as letting go now would leave
 //! it, and the one command that does that. It draws nothing.
 
-use studio_core::{Clip, ClipId, ClipSource, EditRate, Project, Rational, TrackId};
+use studio_core::{Clip, ClipId, ClipSource, Project, Rational, TrackId, TrackKind};
 
 use super::Edit;
-use super::snap::{Snapping, seconds};
+use super::snap::{Grid, Snapping, seconds};
 
 /// What part of a Clip is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,10 +37,6 @@ pub(super) struct Planned {
     pub(super) edge: Option<Rational>,
 }
 
-/// How finely a drag that doesn't snap can place a Clip: to 1/48000 s, the
-/// length of a sample of sound.
-const SAMPLES_PER_SECOND: u32 = 48_000;
-
 /// Where the pointer is, and what it can snap to.
 pub(super) struct Pointer {
     /// The Timeline time under it, in seconds.
@@ -59,11 +55,9 @@ pub(super) struct Pointer {
 /// Clip being dragged and of the one linked with it, which comes along. For a
 /// pointer that doesn't snap, no more than samples of sound.
 fn snapping(project: &Project, pointer: &Pointer, dragged: Option<ClipId>) -> Snapping {
-    if !pointer.snaps
-        && let Ok(samples) = EditRate::new(SAMPLES_PER_SECOND, 1)
-    {
+    if !pointer.snaps {
         return Snapping {
-            rate: samples,
+            grid: Grid::Samples,
             targets: Vec::new(),
             reach: 0.0,
         };
@@ -79,7 +73,7 @@ fn snapping(project: &Project, pointer: &Pointer, dragged: Option<ClipId>) -> Sn
         .flat_map(|(kind, clip)| [Some(clip.start), clip.end(), project.media_end(kind, clip)])
         .flatten();
     Snapping {
-        rate: project.edit_rate,
+        grid: Grid::Frames(project.edit_rate),
         targets: std::iter::once(pointer.playhead).chain(edges).collect(),
         reach: pointer.reach,
     }
@@ -122,12 +116,14 @@ impl Drag {
             // A trim keeps the Clip's start: the head takes the in point to
             // what was showing where it is let go.
             Grip::Head => {
-                let edge = snapping.edge(at)?;
+                let edge = snapping.edge(at)?.max(self.earliest(project, held)?);
                 clip.in_point = clip.in_point.checked_add(edge.checked_sub(held)?)?;
                 Some(edge)
             }
             Grip::Tail => {
                 let edge = snapping.edge(at)?;
+                let latest = self.latest(project, held);
+                let edge = latest.map_or(edge, |latest| edge.min(latest));
                 clip.out_point = clip.out_point.checked_add(edge.checked_sub(held)?)?;
                 Some(edge)
             }
@@ -135,7 +131,7 @@ impl Drag {
         let linked = now
             .linked
             .and_then(|linked| project.timeline.clip(linked))
-            .and_then(|(track, linked)| Some((track, alongside(linked, now, &clip)?)));
+            .and_then(|(track, linked)| Some((track, linked.alongside(now, &clip).ok()?)));
         Some(Planned {
             track: onto,
             clip,
@@ -143,20 +139,36 @@ impl Drag {
             edge,
         })
     }
-}
 
-/// `linked` as the change of the Clip it is linked with, from `before` to
-/// `after`, leaves it: every time of it changes by as much.
-fn alongside(linked: &Clip, before: &Clip, after: &Clip) -> Option<Clip> {
-    let shifted = |time: Rational, before: Rational, after: Rational| {
-        time.checked_add(after.checked_sub(before)?)
-    };
-    Some(Clip {
-        start: shifted(linked.start, before.start, after.start)?,
-        in_point: shifted(linked.in_point, before.in_point, after.in_point)?,
-        out_point: shifted(linked.out_point, before.out_point, after.out_point)?,
-        ..linked.clone()
-    })
+    /// The Clip that is held and the one linked with it, which is trimmed as
+    /// well, each with the kind of its Track.
+    fn both<'a>(&self, project: &'a Project) -> impl Iterator<Item = (TrackKind, &'a Clip)> {
+        let timeline = &project.timeline;
+        let clip = |clip| {
+            let (track, clip) = timeline.clip(clip)?;
+            Some((timeline.track(track).ok()?.kind, clip))
+        };
+        let held = clip(self.clip);
+        let linked = held.and_then(|(_, held)| clip(held.linked?));
+        held.into_iter().chain(linked)
+    }
+
+    /// How far back the start edge, now at `held`, can go: to where the media
+    /// starts.
+    fn earliest(&self, project: &Project, held: Rational) -> Option<Rational> {
+        let left = self.both(project).map(|(_, clip)| clip.in_point).min()?;
+        held.checked_sub(left)
+    }
+
+    /// How far on the end edge, now at `held`, can go: to where the media ends.
+    /// `None` if nothing stops it.
+    fn latest(&self, project: &Project, held: Rational) -> Option<Rational> {
+        let left = self.both(project).filter_map(|(kind, clip)| {
+            let latest = project.latest_out_point(kind, &clip.source)?;
+            latest.checked_sub(clip.out_point)
+        });
+        held.checked_add(left.min()?)
+    }
 }
 
 impl Planned {

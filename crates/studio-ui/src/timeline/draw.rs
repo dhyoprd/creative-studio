@@ -9,9 +9,11 @@ use crate::timecode;
 
 /// How high a lane of video is, in points.
 const VIDEO_LANE: f32 = 44.0;
-/// And one of audio, which has a waveform under its Clips' names.
-const AUDIO_LANE: f32 = 60.0;
-/// The height of a line of text on a Clip.
+/// And one of audio, which has a waveform under the words on its Clips.
+const AUDIO_LANE: f32 = 72.0;
+/// The space between the edge of a Clip and the words on it.
+const PAD: f32 = 5.0;
+/// The height of a line of them.
 const LINE: f32 = 16.0;
 /// How wide the mark of a linked Clip is, and the least width of a Clip that
 /// has room for it.
@@ -97,16 +99,16 @@ pub(super) fn caption(project: &Project, track: &Track, clip: &Clip) -> Caption 
             if pinned_take.is_some() {
                 notes.push("Pinned");
             }
-            // It can only come to follow one: placing one is refused.
-            match (&found, kind) {
-                (Ok(_), _) => {}
-                (Err(_), TrackKind::Video) => notes.push("Only audio"),
-                (Err(_), TrackKind::Audio(_)) => notes.push("No sound"),
-            }
             take.map_or_else(|| "No Take".to_owned(), |take| format!("Take {take}"))
         }
         ClipSource::Asset { .. } => "Asset".to_owned(),
     };
+    // It can only come to be so: placing one is refused.
+    match (&found, kind) {
+        (Ok(_), _) => {}
+        (Err(_), TrackKind::Video) => notes.push("Only audio"),
+        (Err(_), TrackKind::Audio(_)) => notes.push("No sound"),
+    }
     Caption {
         name: source_name(project, &clip.source),
         media,
@@ -134,12 +136,10 @@ pub(super) fn label(clip: &Clip, caption: &Caption, rate: EditRate) -> String {
     label
 }
 
-/// A Clip on a Track of `kind`, in `rect`. Past where its media runs out it is
-/// left hollow: a gap, as all of it is without a Take. Returns the room for its
-/// waveform, which is that of what isn't.
+/// A Clip in `rect`. Past where its media runs out it is left hollow: a gap, as
+/// all of it is without a Take. Returns the part that isn't.
 pub(super) fn clip(
     ui: &Ui,
-    kind: TrackKind,
     rect: Rect,
     scale: Scale,
     caption: &Caption,
@@ -169,28 +169,40 @@ pub(super) fn clip(
     if runs_out < rect.right() {
         hatch(ui, rect.with_min_x(runs_out));
     }
-    let mut text = rect;
+    let mut room = rect;
     if caption.linked.is_some() && rect.width() >= LINK_ROOM {
-        text.max.x -= LINK + 4.0;
-        link(ui, pos2(text.right() + LINK / 2.0, rect.top() + 9.0));
+        room.max.x -= LINK + PAD;
+        link(ui, pos2(room.right() + LINK / 2.0, rect.top() + PAD + 4.0));
     }
-    let painter = ui.painter().with_clip_rect(text.intersect(ui.clip_rect()));
+    words(ui, room, caption);
+    body
+}
+
+/// What a Clip says of itself, in as much of `room` as that takes.
+fn words(ui: &Ui, room: Rect, caption: &Caption) {
+    let painter = ui.painter().with_clip_rect(room.intersect(ui.clip_rect()));
     let font = egui::TextStyle::Small.resolve(ui.style());
     let detail = std::iter::once(caption.media.as_str()).chain(caption.notes.iter().copied());
     let detail = detail.collect::<Vec<_>>().join(" · ");
-    let line = |at: Pos2, text: &str, colour| {
-        painter.text(at, Align2::LEFT_TOP, text, font.clone(), colour)
-    };
-    let first = rect.min + vec2(5.0, 5.0);
-    let name = line(first, &caption.name, visuals.strong_text_color());
-    let second = match kind {
-        // Its waveform goes underneath.
-        TrackKind::Audio(_) if !caption.is_empty => pos2(name.right() + 6.0, first.y),
-        _ => first + vec2(0.0, LINE),
-    };
-    line(second, &detail, visuals.text_color());
-    body.with_min_y(rect.top() + 5.0 + LINE)
-        .shrink2(vec2(0.0, 1.0))
+    let lines = [
+        (&caption.name, ui.visuals().strong_text_color()),
+        (&detail, ui.visuals().text_color()),
+    ];
+    for (line, (text, colour)) in lines.into_iter().enumerate() {
+        painter.text(
+            room.min + vec2(PAD, PAD + line as f32 * LINE),
+            Align2::LEFT_TOP,
+            text,
+            font.clone(),
+            colour,
+        );
+    }
+}
+
+/// The room for a waveform in the `body` of a Clip: under the words.
+pub(super) fn under_words(body: Rect) -> Rect {
+    let top = body.top() + PAD + 2.0 * LINE;
+    Rect::from_min_max(pos2(body.left(), top), body.max - vec2(0.0, 1.0))
 }
 
 /// Two links of a chain, in the middle of which is `centre`.

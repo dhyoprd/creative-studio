@@ -28,6 +28,8 @@ pub(crate) struct Wanted {
 pub(crate) struct Fetch {
     wanted: Wanted,
     answer: Answer,
+    /// It was asked for once more after it failed.
+    is_retried: bool,
 }
 
 #[derive(Debug)]
@@ -50,6 +52,7 @@ impl Fetch {
         Fetch {
             wanted,
             answer: Answer::Due,
+            is_retried: false,
         }
     }
 
@@ -113,6 +116,11 @@ impl Fetch {
         match &mut self.answer {
             Answer::Asked { is_ready, .. } => *is_ready = true,
             Answer::Pending => self.answer = Answer::Due,
+            // Another request for the same sound made the engine try again.
+            Answer::Failed(_) if !self.is_retried => {
+                self.is_retried = true;
+                self.answer = Answer::Due;
+            }
             Answer::Due | Answer::Told(_) | Answer::Failed(_) => {}
         }
     }
@@ -255,6 +263,23 @@ mod tests {
         fetch.event(&READY);
 
         assert!(asks(&mut fetch, 2));
+    }
+
+    /// One of several requests for a sound is told that it failed, and the next
+    /// one makes the engine try again.
+    #[test]
+    fn one_that_failed_is_asked_for_once_more_when_the_sound_is_there() {
+        let mut fetch = fetch();
+        let failed = Err(Error::AssetIsSilent { asset: ASSET });
+        for ticket in [1, 2] {
+            assert!(asks(&mut fetch, ticket));
+            fetch.answered(Ticket(ticket), &failed);
+            assert!(!asks(&mut fetch, 7));
+            fetch.event(&READY);
+        }
+
+        assert!(!asks(&mut fetch, 3));
+        assert!(fetch.failed().is_some());
     }
 
     /// The answer comes on another way than the event.

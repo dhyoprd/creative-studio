@@ -336,12 +336,29 @@ fn a_refused_trim_says_why_and_changes_nothing() {
     let mut ui = two_clips();
     let before = timeline(&ui);
 
-    // Before the start of its media.
-    let head = clip_rect(&ui, 2).left_center() + vec2(2.0, 0.0);
-    drag_by(&mut ui, head, -16.0);
+    // Over the one after it.
+    let tail = clip_rect(&ui, 1).right_center() - vec2(2.0, 0.0);
+    drag_by(&mut ui, tail, 1.75 * ZOOM);
 
     assert_eq!(timeline(&ui), before);
-    assert!(ui.mentions("Trimming the Clip failed"));
+    assert!(ui.mentions(
+        "Trimming the Clip failed: it would overlap Clip 2, “Lighthouse”, which is on Video 1 \
+         from 00:00:02:00 to 00:00:02:12."
+    ));
+}
+
+#[test]
+fn a_trim_goes_back_no_further_than_where_the_media_starts() {
+    let mut ui = two_clips();
+    let head = clip_rect(&ui, 2).left_center() + vec2(2.0, 0.0);
+    drag_by(&mut ui, head, 16.0);
+    assert_eq!(clip(&ui, 2).in_point, r(1, 6));
+
+    let head = clip_rect(&ui, 2).left_center() + vec2(2.0, 0.0);
+    drag_by(&mut ui, head, -100.0);
+
+    assert_eq!(clip(&ui, 2).in_point, Rational::ZERO);
+    assert!(!ui.mentions("failed"));
 }
 
 #[test]

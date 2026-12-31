@@ -755,9 +755,8 @@ impl Workspace {
                 unmeasured: true,
                 ..
             }) => {
-                if let Some(open) = &self.open
-                    && let Command::PlaceClip { project, .. } = request.command
-                    && project == open.projection.project_id()
+                if let Command::PlaceClip { project, .. } = request.command
+                    && open_as(&mut self.open, project).is_some()
                 {
                     self.notice = Some(format!(
                         "Placed Clip {clip} without sound, as it isn't known yet whether there \
@@ -944,11 +943,12 @@ impl Workspace {
                     .open
                     .as_ref()
                     .and_then(|open| open.projection.project());
-                let there = project.and_then(|project| timeline::whereabouts(project, *clip));
-                match there {
-                    Some(there) => format!("{what} failed: it would overlap {there}."),
-                    None => format!("{what} failed: {error}."),
-                }
+                let overlap =
+                    project.and_then(|project| timeline::overlap(project, command, *clip));
+                format!(
+                    "{what} failed: {}.",
+                    overlap.unwrap_or_else(|| error.to_string())
+                )
             }
             Error::AssetIsAudio { .. } | Error::TakeIsAudioOnly { .. }
                 if matches!(command, Command::PlaceClip { .. }) =>

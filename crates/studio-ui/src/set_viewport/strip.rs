@@ -11,7 +11,7 @@ use studio_core::{CameraPath, CameraProblem, EditRate, Rational};
 use super::edit::Change;
 use crate::legible;
 use crate::ruler::{self, RULER, Scale};
-use crate::snap::{Snapping, frame, seconds};
+use crate::snap::{Grid, Snapping, frame, seconds};
 use crate::timecode;
 
 /// The height of the row of keys, in points.
@@ -94,7 +94,7 @@ impl Strip {
         }
 
         let snapping = Snapping {
-            rate,
+            grid: Grid::Frames(rate),
             targets: path.keys().iter().map(|key| key.time).collect(),
             reach: f64::from(KEY / scale.pixels_per_second),
         };

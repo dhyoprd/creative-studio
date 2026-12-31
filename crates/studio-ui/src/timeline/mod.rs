@@ -503,21 +503,21 @@ impl TimelinePanel {
             });
         }
         response.context_menu(|ui| menu::clip(ui, project, clip, out));
-        let room = draw::clip(ui, track.kind, rect, scale, &caption, highlight);
-        if let Some(why) = self.waveform(ui, drawn, track, clip, room) {
+        let body = draw::clip(ui, rect, scale, &caption, highlight);
+        if let Some(why) = self.waveform(ui, drawn, track, clip, body) {
             response.on_hover_text(why);
         }
     }
 
-    /// The waveform of a Clip on an audio Track, in as much of `room` as is in
-    /// sight. Returns why there is none, if it can't be made.
+    /// The waveform of a Clip on an audio Track, in as much of its `body` as is
+    /// in sight. Returns why there is none, if it can't be made.
     fn waveform(
         &mut self,
         ui: &Ui,
         drawn: Drawn<'_>,
         track: &Track,
         clip: &Clip,
-        room: Rect,
+        body: Rect,
     ) -> Option<&str> {
         let Drawn { project, scale, .. } = drawn;
         if !track.kind.is_audio() {
@@ -526,9 +526,12 @@ impl TimelinePanel {
         let sound = project.media_for(track.kind, &clip.source).ok()??;
         let placed = Placed {
             asset: sound.id,
-            left: scale.x(clip.start.checked_sub(clip.in_point)?),
-            pixels_per_second: scale.pixels_per_second,
+            scale: Scale {
+                left: scale.x(clip.start.checked_sub(clip.in_point)?),
+                ..scale
+            },
         };
+        let room = draw::under_words(body);
         (self.waveforms).show(ui, room.intersect(ui.clip_rect()), placed)
     }
 
@@ -623,7 +626,7 @@ fn lane_id(ui: &Ui, track: TrackId) -> Id {
 }
 
 /// What a Track is called: its kind, numbered among those of that kind from
-/// the bottom one up.
+/// the lane where video and audio meet.
 pub(crate) fn track_name(project: &Project, track: TrackId) -> String {
     let tracks = &project.timeline.tracks;
     let Some(at) = tracks.iter().position(|t| t.id == track) else {
@@ -635,18 +638,36 @@ pub(crate) fn track_name(project: &Project, track: TrackId) -> String {
     format!("{name} {}", alike.count())
 }
 
-/// Which Clip `clip` is and where, in words.
-pub(crate) fn whereabouts(project: &Project, clip: ClipId) -> Option<String> {
-    let (track, clip) = project.timeline.clip(clip)?;
+/// Why `command` can't be: `blocking` is in the way, either of the Clip it is
+/// about or of the one linked with that.
+pub(crate) fn overlap(project: &Project, command: &Command, blocking: ClipId) -> Option<String> {
+    let timeline = &project.timeline;
+    let (track, there) = timeline.clip(blocking)?;
     let time = |time| timecode::format(time, project.edit_rate);
-    Some(format!(
-        "Clip {}, “{}”, which is on {} from {} to {}",
-        clip.id,
-        source_name(project, &clip.source),
+    let there = format!(
+        "would overlap Clip {blocking}, “{}”, which is on {} from {} to {}",
+        source_name(project, &there.source),
         track_name(project, track),
-        time(clip.start),
-        time(clip.end()?),
-    ))
+        time(there.start),
+        time(there.end()?),
+    );
+    let asked = match command {
+        Command::MoveClip { clip, .. } | Command::TrimClip { clip, .. } => timeline.clip(*clip),
+        _ => None,
+    };
+    // One is in the way only of those on Tracks of its kind.
+    let kind = |track| Some(timeline.track(track).ok()?.kind);
+    let linked = asked
+        .filter(|(of, _)| {
+            !kind(*of)
+                .zip(kind(track))
+                .is_some_and(|(a, b)| a.is_alike(b))
+        })
+        .and_then(|(_, asked)| asked.linked);
+    Some(match linked {
+        Some(linked) => format!("Clip {linked}, which is linked with it, {there}"),
+        None => format!("it {there}"),
+    })
 }
 
 /// The column naming the Tracks, which doesn't scroll sideways.

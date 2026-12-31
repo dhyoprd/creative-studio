@@ -81,10 +81,11 @@ pub fn narrated(root: &TestRoot, project: ProjectId) -> ShotId {
 }
 
 pub fn add_track(root: &TestRoot, project: ProjectId) -> TrackId {
-    match root.send(Command::AddTrack {
-        project,
-        kind: TrackKind::Video,
-    }) {
+    add_track_of(root, project, TrackKind::Video)
+}
+
+pub fn add_track_of(root: &TestRoot, project: ProjectId, kind: TrackKind) -> TrackId {
+    match root.send(Command::AddTrack { project, kind }) {
         Ok(Reply::TrackAdded { track, .. }) => track,
         other => panic!("expected TrackAdded, got {other:?}"),
     }
@@ -106,14 +107,27 @@ pub fn place(
     shot: ShotId,
     start: Rational,
 ) -> ClipId {
+    place_first(root, project, track, follow(shot), (start, r(1, 2)), false)
+}
+
+/// Places the first of `source` on `track`: when it starts there and for how
+/// long, and whether it brings its sound.
+pub fn place_first(
+    root: &TestRoot,
+    project: ProjectId,
+    track: TrackId,
+    source: ClipSource,
+    (start, length): (Rational, Rational),
+    with_sound: bool,
+) -> ClipId {
     match root.send(Command::PlaceClip {
         project,
         track,
-        source: follow(shot),
+        source,
         start,
         in_point: Rational::ZERO,
-        out_point: r(1, 2),
-        with_sound: false,
+        out_point: length,
+        with_sound,
     }) {
         Ok(Reply::ClipPlaced { clip, .. }) => clip,
         other => panic!("expected ClipPlaced, got {other:?}"),

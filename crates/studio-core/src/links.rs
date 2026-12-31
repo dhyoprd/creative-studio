@@ -63,8 +63,21 @@ fn alongside(
     Ok(Some(Edit::ReplaceClip { track, clip: other }))
 }
 
+impl Clip {
+    /// This Clip with each of its times changed by as much as the one of the
+    /// Clip it is linked with, which goes from `before` to `after`.
+    pub fn alongside(&self, before: &Clip, after: &Clip) -> Result<Clip, Error> {
+        Ok(Clip {
+            start: shifted(self.start, before.start, after.start)?,
+            in_point: shifted(self.in_point, before.in_point, after.in_point)?,
+            out_point: shifted(self.out_point, before.out_point, after.out_point)?,
+            ..self.clone()
+        })
+    }
+}
+
 /// `time` as much later as `to` is than `from`.
-pub(crate) fn shifted(time: Rational, from: Rational, to: Rational) -> Result<Rational, Error> {
+fn shifted(time: Rational, from: Rational, to: Rational) -> Result<Rational, Error> {
     if time == from {
         // However fine the two times are.
         return Ok(to);

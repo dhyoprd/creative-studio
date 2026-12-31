@@ -10,11 +10,12 @@ use studio_core::api::{Command, Event, Reply};
 use studio_core::{AssetId, Error, ProjectId, Rational, TimeRange};
 
 use crate::client::Ticket;
+use crate::ruler::Scale;
 use crate::waveform::{Fetch, Wanted, drawn};
 
 /// How many points a tile has.
 const POINTS: u32 = 512;
-/// How many tiles are kept, beyond those in sight.
+/// How many tiles are kept, or more if more are in sight.
 const KEPT: usize = 512;
 /// How many levels of detail away another tile can stand in for one that isn't
 /// there yet.
@@ -88,9 +89,8 @@ pub(crate) struct Waveforms {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Placed {
     pub(super) asset: AssetId,
-    /// The x where the sound starts, though a Clip may start later in it.
-    pub(super) left: f32,
-    pub(super) pixels_per_second: f32,
+    /// Where its times are, though a Clip may start later in it.
+    pub(super) scale: Scale,
 }
 
 impl Waveforms {
@@ -105,12 +105,10 @@ impl Waveforms {
         if !area.is_positive() {
             return None;
         }
-        let points = sound.pixels_per_second * ui.pixels_per_point();
+        let points = sound.scale.pixels_per_second * ui.pixels_per_point();
         let detail = (points.ceil().max(1.0) as u32).next_power_of_two();
-        let tile_of = |x: f32| {
-            let seconds = f64::from(x - sound.left) / f64::from(sound.pixels_per_second);
-            (seconds * f64::from(detail) / f64::from(POINTS)).max(0.0) as u32
-        };
+        let tile_of =
+            |x: f32| (sound.scale.at(x) * f64::from(detail) / f64::from(POINTS)).max(0.0) as u32;
         let tile = |index| Tile {
             asset: sound.asset,
             detail,
@@ -127,6 +125,10 @@ impl Waveforms {
                 fetch: Fetch::new(wanted),
                 seen: frame,
             });
+            // One that failed is tried again when it comes back into sight.
+            if held.fetch.failed().is_some() && held.seen + 1 < frame {
+                held.fetch = Fetch::new(wanted);
+            }
             held.seen = frame;
             let within = across(sound, tile).intersection(area.x_range());
             if held.fetch.told().is_some() {
@@ -211,7 +213,7 @@ impl Waveforms {
 fn across(sound: Placed, tile: Tile) -> Rangef {
     let x = |index: f64| {
         let seconds = index * f64::from(POINTS) / f64::from(tile.detail);
-        sound.left + (seconds * f64::from(sound.pixels_per_second)) as f32
+        sound.scale.x_of(seconds)
     };
     let index = f64::from(tile.index);
     Rangef::new(x(index), x(index + 1.0))
@@ -222,9 +224,21 @@ mod tests {
     use studio_core::Waveform;
 
     use super::*;
+    use crate::snap::seconds;
 
     const PROJECT: ProjectId = ProjectId(1);
     const SOUND: AssetId = AssetId(2);
+
+    /// The sound, from 0 on.
+    fn placed(pixels_per_second: f32) -> Placed {
+        Placed {
+            asset: SOUND,
+            scale: Scale {
+                left: 0.0,
+                pixels_per_second,
+            },
+        }
+    }
 
     /// Draws a sound that starts at 0 where `x` says, and returns the stretches
     /// that are then asked for, in seconds, with their tickets.
@@ -235,11 +249,7 @@ mod tests {
         zoom: f32,
     ) -> Vec<(f64, f64, Ticket)> {
         let area = Rect::from_min_max(pos2(x.start, 0.0), pos2(x.end, 40.0));
-        let sound = Placed {
-            asset: SOUND,
-            left: 0.0,
-            pixels_per_second: zoom,
-        };
+        let sound = placed(zoom);
         waveforms.begin();
         assert_eq!(waveforms.show(ui, area, sound), None);
         let first = waveforms.frame * 100;
@@ -249,7 +259,6 @@ mod tests {
                 panic!("asked for {command:?}");
             };
             let ticket = Ticket(first + asked.len() as u64);
-            let seconds = |time: Rational| time.num() as f64 / f64::from(time.den());
             asked.push((seconds(range.start), seconds(range.end), ticket));
             ticket
         });
@@ -348,12 +357,12 @@ mod tests {
             waveforms.answered(asked[0].2, &Err(silent));
 
             let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 40.0));
-            let sound = Placed {
-                asset: SOUND,
-                left: 0.0,
-                pixels_per_second: 128.0,
-            };
-            assert!(waveforms.show(ui, area, sound).is_some());
+            waveforms.begin();
+            assert!(waveforms.show(ui, area, placed(128.0)).is_some());
+
+            // Out of sight for a frame, and back.
+            waveforms.begin();
+            assert_eq!(seen(&mut waveforms, ui, 0.0..100.0, 128.0).len(), 1);
         });
     }
 }

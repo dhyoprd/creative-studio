@@ -2,12 +2,33 @@
 //! when it comes near, such as the playhead, a Clip's edge or a camera's key. Times under the pointer are
 //! inexact; what they snap to is exact.
 
-use studio_core::{EditRate, Rational};
+use studio_core::{EditRate, Rational, SoundFormat};
+
+/// What a drag lands on when nothing else is near.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Grid {
+    Frames(EditRate),
+    /// The samples of the project's sound, which is as good as no grid.
+    Samples,
+}
+
+impl Grid {
+    /// The time on it nearest `at` seconds.
+    fn nearest(self, at: f64) -> Option<Rational> {
+        match self {
+            Grid::Frames(rate) => frame(at, rate),
+            Grid::Samples => {
+                let rate = SoundFormat::PROJECT.sample_rate;
+                Rational::new((at * f64::from(rate)).round() as i64, rate).ok()
+            }
+        }
+    }
+}
 
 /// The frames and times a drag catches on.
 pub(crate) struct Snapping {
-    pub(crate) rate: EditRate,
-    /// One that is off the frames is still landed on exactly.
+    pub(crate) grid: Grid,
+    /// One that is off the grid is still landed on exactly.
     pub(crate) targets: Vec<Rational>,
     /// How near, in seconds, a target catches.
     pub(crate) reach: f64,
@@ -36,13 +57,13 @@ impl Snapping {
             .min_by(|a, b| a.0.total_cmp(&b.0));
         match caught {
             Some((_, target)) => Some(target),
-            None => frame(at, self.rate),
+            None => self.grid.nearest(at),
         }
     }
 
     /// Where a stretch `length` long, dragged to start at `at` seconds, lands:
     /// whichever of its ends comes nearest a target catches, or else it
-    /// starts on a frame. Never before 0.
+    /// starts on the grid. Never before 0.
     pub(crate) fn start(&self, at: f64, length: Rational) -> Option<Rational> {
         let long = seconds(length);
         let starts = self.targets.iter().flat_map(|&target| {
@@ -59,7 +80,7 @@ impl Snapping {
             .min_by(|a, b| a.0.total_cmp(&b.0));
         match caught {
             Some((_, start)) => Some(start),
-            None => Some(frame(at, self.rate)?.max(Rational::ZERO)),
+            None => Some(self.grid.nearest(at)?.max(Rational::ZERO)),
         }
     }
 }
@@ -74,7 +95,7 @@ mod tests {
 
     fn snapping(targets: &[Rational]) -> Snapping {
         Snapping {
-            rate: EditRate::new(24, 1).unwrap(),
+            grid: Grid::Frames(EditRate::new(24, 1).unwrap()),
             targets: targets.to_vec(),
             reach: 0.1,
         }
@@ -86,6 +107,16 @@ mod tests {
         assert_eq!(snapping.edge(1.01), Some(r(1, 1)));
         assert_eq!(snapping.edge(1.03), Some(r(25, 24)));
         assert_eq!(snapping.edge(-0.5), Some(r(-1, 2)));
+    }
+
+    #[test]
+    fn without_frames_an_edge_lands_on_the_nearest_sample() {
+        let snapping = Snapping {
+            grid: Grid::Samples,
+            targets: Vec::new(),
+            reach: 0.0,
+        };
+        assert_eq!(snapping.edge(1.01), Some(r(48_480, 48_000)));
     }
 
     #[test]

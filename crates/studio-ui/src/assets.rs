@@ -96,7 +96,7 @@ fn row(ui: &mut Ui, asset: &Asset, buttons: impl FnOnce(&mut Ui)) {
     response.on_hover_text(if asset.kind().has_picture() {
         "Drag into the Node Graph or onto a Track"
     } else {
-        "Drag into the Node Graph. Audio can't be placed on a Track yet"
+        "Drag into the Node Graph or onto an audio Track"
     });
 }
 

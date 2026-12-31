@@ -2,10 +2,13 @@
 //! of the toolbar for the one that is selected.
 
 use egui::Ui;
-use studio_core::{Clip, ClipSource, Project, TrackKind, TrackSound};
+use studio_core::{Clip, ClipSource, Project, Rational, TrackKind};
 
 use super::draw::source_name;
 use super::{Edit, Outcome};
+
+/// How many Clips are offered to link one with.
+const MOST_LINKABLE: usize = 8;
 
 /// All of it, for the menu of `clip`.
 pub(super) fn clip(ui: &mut Ui, project: &Project, clip: &Clip, out: &mut Outcome) {
@@ -23,14 +26,13 @@ pub(super) fn links(ui: &mut Ui, project: &Project, clip: &Clip, out: &mut Outco
         }
         return;
     }
-    let tracks = &project.timeline.tracks;
-    let is_on = |track: &&studio_core::Track| track.clips.iter().any(|on| on.id == clip.id);
-    let Some(kind) = tracks.iter().find(is_on).map(|track| track.kind) else {
+    let timeline = &project.timeline;
+    let track = (timeline.clip(clip.id)).and_then(|(track, _)| timeline.track(track).ok());
+    let Some(kind) = track.map(|track| track.kind) else {
         return;
     };
     if !kind.is_audio() {
-        let sound = TrackKind::Audio(TrackSound::default());
-        let lacks = project.media_for(sound, &clip.source).err();
+        let lacks = project.sound(&clip.source).err();
         let button = ui.add_enabled(lacks.is_none(), egui::Button::new("Add its sound"));
         if button.clicked() {
             out.edits.push(Edit::AddSound(clip.id));
@@ -39,9 +41,12 @@ pub(super) fn links(ui: &mut Ui, project: &Project, clip: &Clip, out: &mut Outco
             button.on_disabled_hover_text(crate::words::sentence(&lacks.to_string()));
         }
     }
-    let mut found = false;
-    for other in linkable(project, kind, clip) {
-        found = true;
+    let others = linkable(project, kind, clip);
+    if others.is_empty() {
+        let other = if kind.is_audio() { "picture" } else { "sound" };
+        ui.weak(format!("There is no {other} to link it with"));
+    }
+    for other in others.into_iter().take(MOST_LINKABLE) {
         let name = source_name(project, &other.source);
         let text = format!("Link with Clip {}, “{name}”", other.id);
         if ui.button(text).clicked() {
@@ -52,26 +57,32 @@ pub(super) fn links(ui: &mut Ui, project: &Project, clip: &Clip, out: &mut Outco
             out.edits.push(Edit::Link { picture, sound });
         }
     }
-    if !found {
-        let other = if kind.is_audio() { "picture" } else { "sound" };
-        ui.weak(format!("No {other} at the same time to link it with"));
-    }
 }
 
 /// The Clips that `clip`, on a Track of `kind`, can be linked with: a picture
-/// with a sound that is at some of the same time, and in no link yet.
-fn linkable<'a>(
-    project: &'a Project,
-    kind: TrackKind,
-    clip: &'a Clip,
-) -> impl Iterator<Item = &'a Clip> {
+/// with a sound that is in no link yet. The one nearest in time comes first.
+fn linkable<'a>(project: &'a Project, kind: TrackKind, clip: &Clip) -> Vec<&'a Clip> {
     let tracks = project.timeline.tracks.iter();
-    let others = tracks.filter(move |track| !track.kind.is_alike(kind));
-    others.flat_map(|track| &track.clips).filter(|other| {
-        let meet = clip.end().is_some_and(|end| other.start < end)
-            && other.end().is_some_and(|end| clip.start < end);
-        other.linked.is_none() && meet
-    })
+    let others = tracks.filter(|track| !track.kind.is_alike(kind));
+    let mut others: Vec<_> = others
+        .flat_map(|track| &track.clips)
+        .filter(|other| other.linked.is_none())
+        .collect();
+    others.sort_by_key(|other| {
+        let between = |end: Option<Rational>, start| {
+            let apart = end.and_then(|end| Rational::checked_sub(start, end));
+            apart.map_or(Rational::ZERO, |apart| apart.max(Rational::ZERO))
+        };
+        // How far apart they are, and for those that meet, how far their
+        // starts are.
+        let starts = clip
+            .start
+            .max(other.start)
+            .checked_sub(clip.start.min(other.start));
+        let apart = between(clip.end(), other.start).max(between(other.end(), clip.start));
+        (apart, starts)
+    });
+    others
 }
 
 pub(super) fn remove(ui: &mut Ui, clip: &Clip, out: &mut Outcome) {

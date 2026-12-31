@@ -10,23 +10,23 @@ use std::path::Path;
 use common::TestRoot;
 use common::sounds::{self, RATE};
 use common::timeline_ui::{
-    ZOOM, add_track, at, clip, clip_rect, drag_by, focus_paused_timeline, hatching, narrated,
-    open_project, place, r, shot_with_take, timeline,
+    ZOOM, add_track, add_track_of, at, clip, clip_rect, drag_by, focus_paused_timeline, hatching,
+    narrated, open_project, place, place_first, r, shot_with_take, timeline,
 };
 use common::ui::UiHarness;
 use egui::{Rect, Shape, vec2};
-use studio_core::api::{Command, Reply};
 use studio_core::{
-    AssetId, Clip, ClipId, ClipSource, ProjectId, Rational, SoundLayout, TrackId, TrackKind,
-    TrackSound,
+    AssetId, ClipId, ClipSource, ProjectId, Rational, SoundLayout, TrackId, TrackKind, TrackSound,
 };
-
-const SPEECH_SECONDS: usize = 4;
 
 /// Imports a sound of four seconds, named "speech.wav".
 fn speech(root: &TestRoot, project: ProjectId) -> AssetId {
-    let file = root.bundles().join("speech.wav");
-    let samples: Vec<f32> = (0..SPEECH_SECONDS * RATE as usize)
+    sound(root, project, "speech.wav", 4 * RATE)
+}
+
+fn sound(root: &TestRoot, project: ProjectId, name: &str, samples: u32) -> AssetId {
+    let file = root.bundles().join(name);
+    let samples: Vec<f32> = (0..samples)
         .map(|at| 0.5 * (at as f32 * 0.05).sin())
         .collect();
     sounds::write(&file, SoundLayout::Mono, &samples);
@@ -40,11 +40,7 @@ fn talking(root: &TestRoot, project: ProjectId) -> AssetId {
 }
 
 fn add_audio_track(root: &TestRoot, project: ProjectId) -> TrackId {
-    let kind = TrackKind::Audio(TrackSound::default());
-    match root.send(Command::AddTrack { project, kind }) {
-        Ok(Reply::TrackAdded { track, .. }) => track,
-        other => panic!("expected TrackAdded, got {other:?}"),
-    }
+    add_track_of(root, project, TrackKind::Audio(TrackSound::default()))
 }
 
 /// Places the first second of `asset` on `track`.
@@ -56,16 +52,8 @@ fn place_asset(
     start: Rational,
     with_sound: bool,
 ) {
-    let placed = root.send(Command::PlaceClip {
-        project,
-        track,
-        source: ClipSource::Asset { asset },
-        start,
-        in_point: Rational::ZERO,
-        out_point: r(1, 1),
-        with_sound,
-    });
-    assert!(placed.is_ok(), "{placed:?}");
+    let source = ClipSource::Asset { asset };
+    place_first(root, project, track, source, (start, r(1, 1)), with_sound);
 }
 
 /// A video at 2 s as Clip 1 on "Video 1", with its sound as Clip 2, linked
@@ -275,7 +263,7 @@ fn a_picture_placed_without_its_sound_is_given_it_from_its_menu() {
     });
 
     ui.secondary_click_at(clip_rect(&ui, 1).center());
-    assert!(ui.mentions("No sound at the same time to link it with"));
+    assert!(ui.mentions("There is no sound to link it with"));
     ui.click("Add its sound");
 
     assert_eq!(starts(&ui), [r(1, 1); 2]);
@@ -313,38 +301,38 @@ fn a_move_that_the_linked_clip_has_no_room_for_says_what_is_in_the_way() {
 
     assert_eq!(timeline(&ui), before);
     assert!(ui.mentions(
-        "Moving the Clip failed: it would overlap Clip 3, “speech.wav”, which is on Audio 1 \
+        "Moving the Clip failed: Clip 2, which is linked with it, would overlap Clip 3, “speech.wav”, which is on Audio 1 \
          from 00:00:02:00 to 00:00:03:00."
     ));
 }
 
-/// The start of what `drag` leaves where it is let go 50¼ frames on.
-fn start_after(mut ui: UiHarness, drag: impl FnOnce(&mut UiHarness, egui::Pos2)) -> Clip {
+/// Where Clip 1 starts after `drag`, which gets where it is held.
+fn start_after(mut ui: UiHarness, drag: impl FnOnce(&mut UiHarness, egui::Pos2)) -> Rational {
     let from = clip_rect(&ui, 1).center();
     drag(&mut ui, from);
-    clip(&ui, 1)
+    clip(&ui, 1).start
 }
 
 #[test]
 fn a_switch_or_a_held_key_keeps_a_drag_from_landing_on_frames() {
-    // 2 s and 50¼ frames.
+    // 50¼ frames' worth from 2 s.
     let free = r(393, 96);
 
     let snapped = start_after(linked_pair(), |ui, from| drag_by(ui, from, 201.0));
-    assert_eq!(snapped.start, r(49, 12));
+    assert_eq!(snapped, r(49, 12));
 
     let switched = start_after(linked_pair(), |ui, from| {
         ui.click("Snap");
         drag_by(ui, from, 201.0);
     });
-    assert_eq!(switched.start, free);
+    assert_eq!(switched, free);
 
     let held = start_after(linked_pair(), |ui, from| {
         let alt = egui::Event::ModifiersChanged(egui::Modifiers::ALT);
         ui.harness.event(alt);
         drag_by(ui, from, 201.0);
     });
-    assert_eq!(held.start, free);
+    assert_eq!(held, free);
 }
 
 #[test]
@@ -362,4 +350,22 @@ fn a_clip_without_a_take_is_hatched_and_named() {
     assert!(ui.shows_whole("No Take"));
     let hatched = [1, 2].map(|id| hatching(&ui, clip_rect(&ui, id)) > 0);
     assert_eq!(hatched, [true, false]);
+}
+
+#[test]
+fn a_sound_that_was_trimmed_is_dragged_back_to_all_of_it() {
+    // It ends between two frames.
+    let samples = RATE + RATE / 100;
+    let mut ui = open_project(|root, project| {
+        let asset = sound(root, project, "cough.wav", samples);
+        let track = add_audio_track(root, project);
+        place_asset(root, project, track, asset, r(0, 1), false);
+    });
+    focus_paused_timeline(&mut ui);
+
+    let tail = clip_rect(&ui, 1).right_center() - vec2(2.0, 0.0);
+    drag_by(&mut ui, tail, ZOOM);
+
+    assert_eq!(clip(&ui, 1).out_point, r(samples.into(), RATE));
+    assert!(!ui.mentions("failed"));
 }
