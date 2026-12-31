@@ -254,7 +254,7 @@ fn audio_let_go_over_a_track_is_refused_with_the_reason() {
     ui.drag_to("Narrated", to);
 
     assert!(timeline(&ui).tracks[0].clips.is_empty());
-    assert!(ui.mentions("holds only audio, which can't be played or placed on the Timeline yet"));
+    assert!(ui.mentions("holds only audio, which has no picture to place on the Timeline"));
 }
 
 #[test]

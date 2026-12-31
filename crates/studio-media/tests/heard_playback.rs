@@ -11,9 +11,12 @@ use std::time::{Duration, Instant};
 use studio_core::{
     BlobHash, Format, Frame, FrameStreamId, ListeningVolume, MediaWriter, PlaybackClip,
     PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink, PlaybackSound,
-    PlaybackStopReason, Rational, SilentReason, SoundFormat, SoundLevel, TimeRange,
+    PlaybackStopReason, Rational, SilentReason, SoundFormat, SoundLevel, SoundLevels, TimeRange,
 };
-use studio_media::{Decoding, ManualClock, ManualDevice, PlaybackClock, Player, Reader, Writer};
+use studio_media::{
+    Decoding, DeviceError, ManualClock, ManualDevice, PlaybackClock, Player, Reader, SoundDevice,
+    SoundFeed, SoundOutput, Writer,
+};
 use tempfile::TempDir;
 
 const RATE: u32 = 48_000;
@@ -38,7 +41,7 @@ fn samples(range: std::ops::Range<usize>) -> Vec<f32> {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Told {
-    Position(Rational, Option<[SoundLevel; 2]>),
+    Position(Rational, Option<SoundLevels>),
     Sound(PlaybackSound),
     Stopped(PlaybackStopReason),
 }
@@ -53,7 +56,7 @@ impl Teller {
 }
 
 impl PlaybackObserver for Teller {
-    fn position(&self, _: FrameStreamId, pts: Rational, levels: Option<[SoundLevel; 2]>) {
+    fn position(&self, _: FrameStreamId, pts: Rational, levels: Option<SoundLevels>) {
         self.tell(Told::Position(pts, levels));
     }
 
@@ -103,12 +106,18 @@ impl Bench {
     }
 
     fn on(device: ManualDevice) -> Bench {
+        Bench::heard_on(Arc::new(device.clone()), device)
+    }
+
+    /// One that opens `heard_on`, which plays on `device`.
+    fn heard_on(heard_on: Arc<dyn SoundDevice>, device: ManualDevice) -> Bench {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("sound.wav");
         write(&file, &samples(0..RATE as usize));
-        let (clock, screen) = (Arc::new(ManualClock::new()), Arc::new(Screen::default()));
+        // The computer has been on for a while.
+        let clock = Arc::new(ManualClock::new_at(Duration::from_secs(3600)));
+        let screen = Arc::new(Screen::default());
         let reader = Arc::new(Reader::new(Decoding::Software));
-        let heard_on = Arc::new(device.clone());
         Bench {
             player: Player::new(reader, screen.clone(), clock.clone(), Some(heard_on)),
             device,
@@ -193,6 +202,25 @@ fn next(told: &Receiver<Told>) -> Told {
     }
 }
 
+/// Whether nothing is heard for want of an output.
+fn is_silent(told: &Told) -> bool {
+    match told {
+        Told::Sound(PlaybackSound::Silent { reason }) => {
+            matches!(reason, SilentReason::NoOutput { .. })
+        }
+        _ => false,
+    }
+}
+
+fn wait_for_sound(bench: &Bench, told: &Receiver<Told>) {
+    wait("the sound", || {
+        // A real clock goes on, and with it playback looks around.
+        bench.clock.wake();
+        told.try_iter()
+            .any(|told| told == Told::Sound(PlaybackSound::Heard))
+    });
+}
+
 /// So that a wrong sample is told by its number, not by all of them.
 fn assert_heard(heard: &[f32], expected: &[f32]) {
     assert_eq!(heard.len(), expected.len());
@@ -231,9 +259,10 @@ fn a_pause_neither_repeats_nor_drops_a_sample() {
     for part in [1, 999, 2345, 7] {
         heard.extend(bench.hear(part));
         let paused = session.pause().unwrap();
-        let exact = at(heard.len() as i64 / 2);
-        let off = exact.checked_sub(paused).unwrap();
-        assert!(Rational::ZERO <= off && off < Rational::new(1, 1_000_000).unwrap());
+        let next = heard.len() / 2;
+        assert_eq!(paused, at(next as i64));
+        let shown = (next - next % 2000) as i64;
+        assert_eq!(*bench.screen.0.lock().unwrap(), Some(at(shown)));
         assert_eq!(bench.device.ask(500), 0, "nothing is heard of a pause");
         session.resume().unwrap();
     }
@@ -322,25 +351,14 @@ fn playback_goes_on_when_the_device_goes_away_and_comes_back() {
 
     bench.device.unplug();
 
-    let is_silent = |told: Told| match told {
-        Told::Sound(PlaybackSound::Silent { reason }) => {
-            matches!(reason, SilentReason::NoOutput { .. })
-        }
-        _ => false,
-    };
-    assert!(is_silent(next(&told)));
+    assert!(is_silent(&next(&told)));
     // By the other clock now, from where the sound was.
     bench.clock.advance(Duration::from_millis(42));
     bench.wait_frame(6000);
 
     bench.device.plug_in();
 
-    wait("the sound to come back", || {
-        // A real clock goes on, and with it playback looks around.
-        bench.clock.wake();
-        told.try_iter()
-            .any(|told| told == Told::Sound(PlaybackSound::Heard))
-    });
+    wait_for_sound(&bench, &told);
     // 4000 samples, and 42 ms of silence.
     assert_heard(&bench.hear(1000), &samples(6016..7016));
 }
@@ -375,12 +393,12 @@ fn sounds_that_overlap_add_up_and_what_is_over_full_scale_is_told() {
             Told::Position(_, levels) => levels,
             _ => None,
         })
-        .find(|levels| levels[0].peak > 0.0);
+        .find(|levels| levels.left.peak > 0.0);
     let levels = levels.expect("the levels of what is heard");
     let sum = sample(5999)[0] + sample(45_999)[0];
     assert!(sum < 1.0);
     let peak = sample(23_999)[0].max(sum);
-    for level in levels {
+    for level in [levels.left, levels.right] {
         assert_eq!((level.peak, level.is_over), (peak, false));
     }
 }
@@ -393,14 +411,16 @@ fn a_level_over_full_scale_says_so() {
 
     let heard = bench.hear(24_000);
 
-    assert_heard(&heard, &[1.5, -0.5].repeat(24_000));
+    // No device plays more than that, so it is the same at every volume.
+    assert_heard(&heard, &[1.0, -0.5].repeat(24_000));
     let is_loud = |told: Told| match told {
-        Told::Position(_, Some(levels)) if levels[0].peak > 0.0 => Some(levels),
+        Told::Position(_, Some(levels)) if levels.left.peak > 0.0 => Some(levels),
         _ => None,
     };
     let levels = std::iter::from_fn(|| told.recv_timeout(TIMEOUT).ok()).find_map(is_loud);
-    assert_eq!(levels, Some([SoundLevel::of(1.5), SoundLevel::of(0.5)]));
-    assert!(levels.is_some_and(|[left, right]| left.is_over && !right.is_over));
+    let (left, right) = (SoundLevel::of(1.5), SoundLevel::of(0.5));
+    assert!(left.is_over && !right.is_over);
+    assert_eq!(levels, Some(SoundLevels { left, right }));
 }
 
 #[test]
@@ -463,4 +483,76 @@ fn media_that_cannot_be_read_ends_playback() {
         panic!("expected it to fail");
     };
     assert!(!reason.is_empty());
+}
+
+/// The device's time starts at 0, and the clock's long before.
+#[test]
+fn positions_are_told_whichever_clock_goes() {
+    let bench = Bench::new();
+    let (session, told) = bench.play(bench.plan());
+    let positions = |count: usize| {
+        let mut told = std::iter::from_fn(|| told.recv_timeout(TIMEOUT).ok());
+        let position = |told: Told| match told {
+            Told::Position(pts, _) => Some(pts),
+            _ => None,
+        };
+        Vec::from_iter(told.by_ref().filter_map(position).take(count))
+    };
+
+    bench.hear(14_000);
+    assert_eq!(positions(2), [Rational::ZERO, at(14_000)]);
+
+    let mut plan = bench.plan();
+    plan.sounds.clear();
+    session.update_plan(plan).unwrap();
+    bench.clock.advance(Duration::from_millis(300));
+    bench.wait_frame(28_000);
+    assert_eq!(positions(1), [at(28_000)]);
+}
+
+/// Opens as soon as a test lets it.
+struct SlowDevice {
+    device: ManualDevice,
+    go: Mutex<Receiver<()>>,
+}
+
+impl SoundDevice for SlowDevice {
+    fn open(&self, feed: Arc<dyn SoundFeed>) -> Result<Box<dyn SoundOutput>, DeviceError> {
+        let _ = self.go.lock().unwrap().recv_timeout(TIMEOUT);
+        self.device.open(feed)
+    }
+}
+
+#[test]
+fn the_picture_waits_a_moment_for_a_device_that_opens_slowly() {
+    let device = ManualDevice::new();
+    let (go, wait) = mpsc::channel();
+    let slow = SlowDevice {
+        device: device.clone(),
+        go: Mutex::new(wait),
+    };
+    let bench = Bench::heard_on(Arc::new(slow), device);
+
+    // One that opens in time: nothing of the sound is missed.
+    let (session, told) = bench.play(bench.plan());
+    bench.clock.advance(Duration::from_millis(500));
+    assert_eq!(
+        session.pause(),
+        Ok(Rational::ZERO),
+        "nothing has played yet"
+    );
+    session.resume().unwrap();
+    go.send(()).unwrap();
+    assert_heard(&bench.hear(3000), &samples(0..3000));
+    assert_eq!(next(&told), Told::Sound(PlaybackSound::Heard));
+    drop(session);
+
+    // One that doesn't: playback goes on, and is heard from where it is.
+    let (_session, told) = bench.play(bench.plan());
+    assert!(is_silent(&next(&told)));
+    bench.clock.advance(Duration::from_millis(100));
+    bench.wait_frame(4000);
+    go.send(()).unwrap();
+    wait_for_sound(&bench, &told);
+    assert_heard(&bench.hear(1000), &samples(4800..5800));
 }

@@ -1,12 +1,13 @@
 //! A stand-in for the sound device: it plays when a test tells it to, and
 //! keeps what it played.
 
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use studio_core::SoundFormat;
 
-use super::{SoundDevice, SoundFeed, SoundOutput};
+use super::{DeviceError, SoundDevice, SoundFeed, SoundOutput};
+use crate::lock;
 
 /// How long it waits for the samples it is told to play.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -44,7 +45,8 @@ impl ManualDevice {
         }
     }
 
-    /// Plays the next `count` samples of each channel, once it has them.
+    /// Plays the next `count` samples of each channel, once it has them: up to
+    /// a fifth of a second of them all at once.
     ///
     /// # Panics
     ///
@@ -53,10 +55,14 @@ impl ManualDevice {
         let deadline = Instant::now() + PATIENCE;
         let mut left = count;
         while left > 0 {
-            left -= self.ask(left);
+            let part = left.min(self.sample_rate as usize / 5);
+            let feed = lock(&self.state).feed.clone();
+            if feed.is_some_and(|feed| feed.at_hand() >= part) {
+                left -= self.ask(part);
+            }
             assert!(Instant::now() < deadline, "{left} samples never came");
             if left > 0 {
-                std::thread::sleep(Duration::from_millis(1));
+                std::thread::sleep(Duration::from_micros(100));
             }
         }
     }
@@ -64,46 +70,42 @@ impl ManualDevice {
     /// Asks once for `count` samples of each channel, as a device does all the
     /// time, and returns how many it got.
     pub fn ask(&self, count: usize) -> usize {
-        let Some(feed) = self.state().feed.clone() else {
+        let Some(feed) = lock(&self.state).feed.clone() else {
             return 0;
         };
         let mut samples = vec![0.0; 2 * count];
         // Not under the lock: a feed may wait for the output to close.
         let got = feed.fill(&mut samples, None);
-        self.state().played.extend_from_slice(&samples[..2 * got]);
+        let mut state = lock(&self.state);
+        state.played.extend_from_slice(&samples[..2 * got]);
         got
     }
 
     /// What it has played since this was last asked, left and right in turn.
     pub fn take_played(&self) -> Vec<f32> {
-        std::mem::take(&mut self.state().played)
+        std::mem::take(&mut lock(&self.state).played)
     }
 
     /// How many times an output was opened.
     pub fn opened(&self) -> usize {
-        self.state().opened
+        lock(&self.state).opened
     }
 
     /// Whether an output is open now.
     pub fn is_open(&self) -> bool {
-        self.state().feed.is_some()
+        lock(&self.state).feed.is_some()
     }
 
     /// Takes the device away, and with it the open output.
     pub fn unplug(&self) {
-        let mut state = self.state();
+        let mut state = lock(&self.state);
         state.unplugged = true;
         state.feed = None;
     }
 
     /// Brings it back.
     pub fn plug_in(&self) {
-        self.state().unplugged = false;
-    }
-
-    fn state(&self) -> MutexGuard<'_, State> {
-        // Every update is a single store.
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.state).unplugged = false;
     }
 }
 
@@ -114,10 +116,10 @@ impl Default for ManualDevice {
 }
 
 impl SoundDevice for ManualDevice {
-    fn open(&self, feed: Arc<dyn SoundFeed>) -> Result<Box<dyn SoundOutput>, String> {
-        let mut state = self.state();
+    fn open(&self, feed: Arc<dyn SoundFeed>) -> Result<Box<dyn SoundOutput>, DeviceError> {
+        let mut state = lock(&self.state);
         if state.unplugged {
-            return Err("it is unplugged".to_owned());
+            return Err(DeviceError::Missing);
         }
         state.opened += 1;
         state.feed = Some(feed.clone());
@@ -146,15 +148,17 @@ impl SoundOutput for Output {
         self.device.sample_rate
     }
 
-    fn failure(&self) -> Option<String> {
-        let is_open = self.is_open(&self.device.state());
-        (!is_open).then(|| "it was unplugged".to_owned())
+    fn failure(&self) -> Option<DeviceError> {
+        let is_open = self.is_open(&lock(&self.device.state));
+        (!is_open).then(|| DeviceError::Failed {
+            reason: "it was unplugged".to_owned(),
+        })
     }
 }
 
 impl Drop for Output {
     fn drop(&mut self) {
-        let mut state = self.device.state();
+        let mut state = lock(&self.device.state);
         if self.is_open(&state) {
             state.feed = None;
         }

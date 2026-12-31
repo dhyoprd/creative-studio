@@ -12,7 +12,7 @@ use crate::frame_subscriptions::FrameSubscriptions;
 use crate::model::ProjectId;
 use crate::playback::{
     PlaybackError, PlaybackObserver, PlaybackRequest, PlaybackSession, PlaybackSound,
-    PlaybackStopReason, SoundLevel,
+    PlaybackStopReason, SoundLevels,
 };
 use crate::preview::FrameStreamId;
 use crate::time::Rational;
@@ -239,7 +239,7 @@ struct LiveObserver {
 }
 
 impl PlaybackObserver for LiveObserver {
-    fn position(&self, stream: FrameStreamId, pts: Rational, levels: Option<[SoundLevel; 2]>) {
+    fn position(&self, stream: FrameStreamId, pts: Rational, levels: Option<SoundLevels>) {
         self.playbacks.events.publish(&Event::PlaybackPosition {
             project: self.project,
             stream,

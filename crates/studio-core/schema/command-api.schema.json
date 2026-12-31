@@ -4938,16 +4938,15 @@
               "type": "string"
             },
             "levels": {
-              "description": "The highest level of the left and of the right channel since the\nlast of these events. Absent while nothing is heard.",
-              "items": {
-                "$ref": "#/$defs/SoundLevel"
-              },
-              "maxItems": 2,
-              "minItems": 2,
-              "type": [
-                "array",
-                "null"
-              ]
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SoundLevels"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The highest level of each channel since the last of these events.\nAbsent while nothing is heard."
             },
             "project": {
               "$ref": "#/$defs/ProjectId"
@@ -13135,6 +13134,22 @@
       "required": [
         "peak",
         "is_over"
+      ],
+      "type": "object"
+    },
+    "SoundLevels": {
+      "description": "How loud the master got.",
+      "properties": {
+        "left": {
+          "$ref": "#/$defs/SoundLevel"
+        },
+        "right": {
+          "$ref": "#/$defs/SoundLevel"
+        }
+      },
+      "required": [
+        "left",
+        "right"
       ],
       "type": "object"
     },

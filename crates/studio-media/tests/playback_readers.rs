@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use studio_core::{
     BlobHash, Format, Frame, FrameRequest, FrameStream, FrameStreamId, MediaError, MediaReader,
     MediaSpec, PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession,
-    PlaybackSink, PlaybackSound, PlaybackStopReason, PlaybackStream, Rational, SoundLevel,
+    PlaybackSink, PlaybackSound, PlaybackStopReason, PlaybackStream, Rational, SoundLevels,
 };
 use studio_media::{Decoding, ManualClock, Player, Reader};
 
@@ -135,7 +135,7 @@ impl PlaybackSink for Sink {
 struct Quiet;
 
 impl PlaybackObserver for Quiet {
-    fn position(&self, _: FrameStreamId, _: Rational, _: Option<[SoundLevel; 2]>) {}
+    fn position(&self, _: FrameStreamId, _: Rational, _: Option<SoundLevels>) {}
     fn sound(&self, _: FrameStreamId, _: PlaybackSound) {}
     fn stopped(&self, _: FrameStreamId, _: PlaybackStopReason, _: u64) {}
 }

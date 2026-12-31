@@ -16,7 +16,7 @@ use studio_app::AppConfig;
 use studio_core::{
     BlobHash, Format, Frame, FrameRequest, FrameStreamId, MediaReader, PixelFormat, PlaybackClip,
     PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSound,
-    PlaybackStopReason, PreviewSink, Rational, SessionHost, SoundLevel, TimeRange,
+    PlaybackStopReason, PreviewSink, Rational, SessionHost, SoundLevels, TimeRange,
 };
 use studio_media::{Decoding, ManualClock, ManualDevice, Reader, SoundDevice};
 use studio_render::TextureRegistry;
@@ -145,7 +145,7 @@ impl TestObserver {
 }
 
 impl PlaybackObserver for TestObserver {
-    fn position(&self, stream: FrameStreamId, pts: Rational, _: Option<[SoundLevel; 2]>) {
+    fn position(&self, stream: FrameStreamId, pts: Rational, _: Option<SoundLevels>) {
         let mut events = lock(&self.events);
         events.push(Heard::Position { stream, pts });
         self.changed.notify_all();

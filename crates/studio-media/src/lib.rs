@@ -17,9 +17,17 @@ mod still;
 mod video;
 mod writer;
 
-pub use device::{ManualDevice, SoundDevice, SoundFeed, SoundOutput, SystemDevice};
+pub use device::{DeviceError, ManualDevice, SoundDevice, SoundFeed, SoundOutput, SystemDevice};
 pub use jpeg::{JpegImage, encode_jpeg};
 pub use license::{License, LicenseKind};
 pub use playback::{ManualClock, PlaybackClock, Player, SystemClock};
 pub use reader::{Decoding, Reader};
 pub use writer::Writer;
+
+/// Locks `mutex` even if a thread panicked with it: nothing here is ever left
+/// half changed.
+pub(crate) fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}

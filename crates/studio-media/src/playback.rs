@@ -3,6 +3,7 @@
 //! [`PlaybackClock`] says they are due. While its sound is heard, that clock is
 //! how much of it the output has played.
 
+mod audible;
 mod deadlines;
 mod line;
 mod open_media;
@@ -11,29 +12,27 @@ mod sound;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use studio_core::{
     FrameStreamId, ListeningVolume, MediaReader, PlaybackError, PlaybackObserver, PlaybackPlan,
-    PlaybackSession, PlaybackSink, PlaybackSound, PlaybackStopReason, Rational, SilentReason,
-    TimeRange,
+    PlaybackSession, PlaybackSink, PlaybackStopReason, Rational, TimeRange,
 };
 
+use self::audible::Audible;
 use self::deadlines::Deadlines;
 use self::line::{Line, Loudness};
 use self::open_media::{Cut, OpenMedia};
-use self::sound::{Sound, Trouble};
 use crate::device::SoundDevice;
+use crate::lock;
 
 const NANOS_PER_SECOND: u32 = 1_000_000_000;
 const POSITION_INTERVAL: Duration = Duration::from_millis(250);
 const ACK_POLL: Duration = Duration::from_millis(5);
 /// How many seconds ahead of the playhead media is made ready.
 const LOOK_AHEAD: i64 = 1;
-/// How long after there was no output it is tried again.
-const RETRY: Duration = Duration::from_secs(1);
 /// How long after a pause the output is let go of.
 const REST: Duration = Duration::from_secs(10);
 
@@ -265,16 +264,12 @@ impl Player {
             observer,
             shared: shared.clone(),
             controls,
-            audible: Audible {
-                device: self.device.clone(),
-                loudness: self.loudness.clone(),
-                sound: None,
-                opened: Instant::now(),
-                cued: None,
-                told: None,
-                retry: None,
-                opening: None,
-            },
+            audible: Audible::new(
+                self.device.clone(),
+                self.reader.clone(),
+                self.loudness.clone(),
+            ),
+            held_at: None,
             paused: true,
             playhead,
             anchor_playhead: playhead,
@@ -493,7 +488,7 @@ impl Grid {
     /// The frame showing at source time `time` when `rel` is its offset from
     /// the window's start, with `rel > 0`.
     fn due_index(&self, rel: Rational) -> Result<u64, PlaybackError> {
-        let scaled = rat_mul(rel, self.frame_rate)?;
+        let scaled = near_mul(rel, self.frame_rate)?;
         Ok(ceil_rational(scaled)?
             .saturating_sub(1)
             .min(self.last_index))
@@ -501,13 +496,13 @@ impl Grid {
 
     /// The first grid index strictly after `time`.
     fn next_index_after(&self, time: Rational) -> Result<u64, PlaybackError> {
-        let rel = rat_sub(time, self.window.start)?;
+        let rel = near_sub(time, self.window.start)?;
         let rel = if rel < Rational::ZERO {
             Rational::ZERO
         } else {
             rel
         };
-        let scaled = rat_mul(rel, self.frame_rate)?;
+        let scaled = near_mul(rel, self.frame_rate)?;
         floor_rational(scaled)?.checked_add(1).ok_or_else(overflow)
     }
 
@@ -515,6 +510,13 @@ impl Grid {
     fn first_index_from(&self, time: Rational) -> Result<u64, PlaybackError> {
         let rel = rat_sub(time, self.window.start)?;
         ceil_rational(rat_mul(rel, self.frame_rate)?)
+    }
+
+    /// When the frame that shows at `time`, which is in the window or at its
+    /// end, starts showing.
+    fn showing(&self, time: Rational) -> Result<Rational, PlaybackError> {
+        let next = self.next_index_after(time)?;
+        self.time_of(next.saturating_sub(1).min(self.last_index))
     }
 
     /// When frame `index` starts showing, in source time.
@@ -546,9 +548,9 @@ impl Grid {
     /// Folds or clamps `time` into the playback window.
     fn normalize(&self, looping: bool, time: Rational) -> Result<Rational, PlaybackError> {
         if looping {
-            let rel = rat_sub(time, self.window.start)?;
+            let rel = near_sub(time, self.window.start)?;
             let rem = rational_mod(rel, self.length)?;
-            rat_add(self.window.start, rem)
+            near_add(self.window.start, rem)
         } else if time < self.window.start {
             Ok(self.window.start)
         } else if time > self.window.end {
@@ -557,25 +559,6 @@ impl Grid {
             Ok(time)
         }
     }
-}
-
-/// Whether a playback is heard, and what lets it be.
-struct Audible {
-    device: Option<Arc<dyn SoundDevice>>,
-    loudness: Arc<Loudness>,
-    /// The open output, while there is one.
-    sound: Option<Sound>,
-    /// When it was opened.
-    opened: Instant,
-    /// The time in the source that is heard next, if what waits to be played
-    /// starts there.
-    cued: Option<Rational>,
-    /// What the observer was told last.
-    told: Option<PlaybackSound>,
-    /// When to try again to open one.
-    retry: Option<Instant>,
-    /// One that is being opened, on a thread of its own.
-    opening: Option<Receiver<Result<Sound, String>>>,
 }
 
 struct Worker {
@@ -590,6 +573,9 @@ struct Worker {
     shared: Arc<Shared>,
     controls: Receiver<Control>,
     audible: Audible,
+    /// The time in the source that what waits to be heard starts at, if it
+    /// waits since a pause and nothing else is to be heard since.
+    held_at: Option<Rational>,
     paused: bool,
     playhead: Rational,
     anchor_playhead: Rational,
@@ -613,9 +599,9 @@ impl Worker {
                 }
             }
             if self.paused {
-                let command = match &self.audible.sound {
-                    Some(_) => self.controls.recv_timeout(REST),
-                    None => (self.controls.recv()).map_err(|_| RecvTimeoutError::Disconnected),
+                let command = match self.audible.is_closed() {
+                    false => self.controls.recv_timeout(REST),
+                    true => (self.controls.recv()).map_err(|_| RecvTimeoutError::Disconnected),
                 };
                 match command {
                     Ok(command) => {
@@ -624,7 +610,7 @@ impl Worker {
                         }
                     }
                     // Another opens as soon as playback goes on.
-                    Err(RecvTimeoutError::Timeout) => self.let_go_of_sound(),
+                    Err(RecvTimeoutError::Timeout) => self.close_output(),
                     Err(RecvTimeoutError::Disconnected) => {
                         self.finish(PlaybackStopReason::Stopped);
                         return;
@@ -632,9 +618,24 @@ impl Worker {
                 }
                 continue;
             }
-            if let Err(error) = self.look_after_sound() {
+            if let Err(error) = self.look_after_output() {
                 self.finish_failed(&error);
                 return;
+            }
+            if self.audible.is_awaited() {
+                match self.controls.recv_timeout(ACK_POLL) {
+                    Ok(command) => {
+                        if !self.handle_control(command) {
+                            return;
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => {
+                        self.finish(PlaybackStopReason::Stopped);
+                        return;
+                    }
+                }
+                continue;
             }
             self.look_ahead();
             let next_ext = match self.grid.next_event_ext(self.pass, self.next_k) {
@@ -742,7 +743,7 @@ impl Worker {
         {
             self.report_position(pts, self.now());
         }
-        self.let_go_of_sound();
+        self.close_output();
         self.observer.stopped(self.stream, reason, self.dropped);
     }
 
@@ -759,15 +760,17 @@ impl Worker {
             return Ok(self.playhead);
         }
         let playhead = self.hold()?;
-        // What the output has taken is heard a moment later than the picture
-        // was shown, so there may be another one by then.
-        if self.audible.sound.is_some() {
-            let now = self.now();
-            self.advance(now)?;
+        // What the output has taken is heard a moment after the picture was
+        // shown, so another one may be due by then.
+        if self.audible.sound().is_some() {
+            let pts = self.grid.showing(playhead)?;
+            if self.presented != Some(pts) {
+                self.present_at(pts, pts)?;
+            }
         }
         self.paused = true;
-        self.anchor(playhead)?;
-        self.audible.cued = Some(playhead);
+        self.held_at = Some(playhead);
+        self.anchor(playhead, self.now())?;
         Ok(playhead)
     }
 
@@ -780,8 +783,7 @@ impl Worker {
             self.present_at(target, target)?;
         }
         self.paused = false;
-        self.play_sound(target);
-        self.anchor(target)
+        self.go_on(target)
     }
 
     fn seek_inner(&mut self, time: Rational) -> Result<(), PlaybackError> {
@@ -791,11 +793,11 @@ impl Worker {
         let target = self.grid.normalize(self.plan.looping, time)?;
         self.hold()?;
         self.present_at(target, target)?;
-        self.audible.cued = None;
-        if !self.paused {
-            self.play_sound(target);
+        self.held_at = None;
+        match self.paused {
+            true => self.anchor(target, self.now()),
+            false => self.go_on(target),
         }
-        self.anchor(target)
     }
 
     fn update_plan_inner(&mut self, plan: PlaybackPlan) -> Result<UpdateOutcome, PlaybackError> {
@@ -803,11 +805,12 @@ impl Worker {
         let sounds_alike = plan.sounds == self.plan.sounds
             && plan.window() == self.plan.window()
             && plan.looping == self.plan.looping;
-        let current = if self.paused {
+        let now = self.now();
+        let current = if self.paused || self.audible.is_awaited() {
             self.playhead
         } else if sounds_alike {
             // An edit of the picture alone is not to be heard.
-            self.playhead_at(self.now())?
+            self.playhead_at(now)?
         } else {
             self.hold()?
         };
@@ -821,177 +824,113 @@ impl Worker {
         self.plan = plan;
         self.grid = grid;
         if !sounds_alike {
-            self.audible.cued = None;
+            self.held_at = None;
         }
         if self.paused {
             self.present_at(target, target)?;
-        } else if !sounds_alike {
-            self.play_sound(target);
         }
-        self.anchor(target)?;
+        match self.paused || sounds_alike {
+            true => self.anchor(target, now)?,
+            false => self.go_on(target)?,
+        }
         Ok(UpdateOutcome::Continue)
     }
 
-    /// Goes on from `playhead` as of now.
-    fn anchor(&mut self, playhead: Rational) -> Result<(), PlaybackError> {
+    /// Playback is at `playhead` when the clock says `now`.
+    fn anchor(&mut self, playhead: Rational, now: Duration) -> Result<(), PlaybackError> {
         self.next_k = self.grid.next_index_after(playhead)?;
         self.playhead = playhead;
         self.anchor_playhead = playhead;
-        self.anchor_clock = self.now();
+        self.anchor_clock = now;
         self.pass = 0;
         Ok(())
     }
 
-    /// Lets no more be heard, and returns the time in the source that would be
-    /// heard next.
+    /// Lets no more be heard, and returns the time in the source that comes
+    /// next.
     fn hold(&mut self) -> Result<Rational, PlaybackError> {
-        if self.paused {
+        if self.paused || self.audible.is_awaited() {
             return Ok(self.playhead);
         }
-        if let Some(sound) = &self.audible.sound {
-            sound.line().set_playing(false);
+        // By the samples themselves, which a clock's nanoseconds only come
+        // near to.
+        match self.audible.sound().and_then(|sound| sound.hold()) {
+            Some(next) => self.grid.normalize(self.plan.looping, next),
+            None => self.playhead_at(self.now()),
         }
-        self.playhead_at(self.now())
     }
 
-    /// Lets the plan be heard from `from` on, if it has sound. Opens an output
-    /// if there is none, or says why nothing is heard.
-    fn play_sound(&mut self, from: Rational) {
-        if self.plan.sounds.is_empty() {
-            self.let_go_of_sound();
-            return;
+    /// Plays on from `from`, and lets the plan be heard if it has sound. Until
+    /// an output is open for that, the picture waits.
+    fn go_on(&mut self, from: Rational) -> Result<(), PlaybackError> {
+        match self.plan.sounds.is_empty() {
+            true => self.close_output(),
+            false => self.audible.open(),
         }
-        let Some(device) = self.audible.device.clone() else {
-            self.tell_silent(SilentReason::Headless);
-            return;
-        };
-        if self.audible.sound.is_none() && self.audible.retry.is_none() {
-            let loudness = self.audible.loudness.clone();
-            match Sound::open(&*device, self.reader.clone(), loudness) {
-                Ok(sound) => self.take_sound(sound),
-                Err(reason) => self.miss_sound(reason),
-            }
-        }
-        let audible = &mut self.audible;
-        let Some(sound) = &audible.sound else {
-            return;
-        };
-        if audible.cued.take() != Some(from) {
-            sound.cue(&self.plan, from);
-        }
-        sound.line().set_playing(true);
-        self.tell(PlaybackSound::Heard);
-    }
-
-    /// Goes on without the output if it is gone, and with another once there
-    /// is one.
-    fn look_after_sound(&mut self) -> Result<(), PlaybackError> {
-        match self.audible.sound.as_ref().and_then(Sound::trouble) {
-            None => {}
-            Some(Trouble::Media(error)) => return Err(failed(error.to_string())),
-            Some(Trouble::Output(reason)) => {
-                let playhead = self.hold()?;
-                let lasted = self.audible.opened.elapsed();
-                self.let_go_of_sound();
-                // One that fails at once would only do it again.
-                if lasted < RETRY {
-                    self.miss_sound(reason);
-                }
-                self.play_sound(playhead);
-                self.anchor(playhead)?;
-            }
-        }
-        if self
-            .audible
-            .retry
-            .is_some_and(|retry| retry <= Instant::now())
+        let is_ready = self.held_at.take() == Some(from);
+        if let Some(sound) = self.audible.sound_mut()
+            && !is_ready
         {
-            self.audible.retry = None;
-            self.open_sound();
+            sound.play_from(&self.plan, from);
         }
-        let opening = self.audible.opening.as_ref();
-        match opening.and_then(|opening| opening.try_recv().ok()) {
-            None => {}
-            Some(Err(reason)) => {
-                self.audible.opening = None;
-                self.miss_sound(reason);
-            }
-            Some(Ok(sound)) => {
-                self.audible.opening = None;
-                let playhead = self.hold()?;
-                self.take_sound(sound);
-                self.play_sound(playhead);
-                self.anchor(playhead)?;
-            }
+        self.anchor(from, self.now())?;
+        // Only now, as from here on time goes by.
+        if let Some(sound) = self.audible.sound() {
+            sound.line().play();
+        }
+        if let Some(sound) = self.audible.news() {
+            self.observer.sound(self.stream, sound);
         }
         Ok(())
     }
 
-    /// Opens an output on a thread of its own, as that can take longer than a
-    /// frame shows.
-    fn open_sound(&mut self) {
-        let Some(device) = self.audible.device.clone() else {
-            return;
+    /// Goes on by the system's clock if the output is gone, and by another
+    /// output once there is one.
+    fn look_after_output(&mut self) -> Result<(), PlaybackError> {
+        let change = self.audible.change();
+        let Some(change) = change.map_err(|error| failed(error.to_string()))? else {
+            return Ok(());
         };
-        let (reader, loudness) = (self.reader.clone(), self.audible.loudness.clone());
-        let (opened, opening) = mpsc::channel();
-        let open = move || {
-            let _ = opened.send(Sound::open(&*device, reader, loudness));
-        };
-        let thread = std::thread::Builder::new().name("studio-playback-output".to_owned());
-        match thread.spawn(open) {
-            Ok(_) => self.audible.opening = Some(opening),
-            Err(error) => self.miss_sound(error.to_string()),
-        }
-    }
-
-    /// Follows `sound` from now on.
-    fn take_sound(&mut self, sound: Sound) {
-        *lock(&self.shared.line) = Some(sound.line().clone());
-        self.audible.sound = Some(sound);
-        self.audible.opened = Instant::now();
-        self.audible.cued = None;
-    }
-
-    /// Notes that there is no output, for `reason`, and to try again.
-    fn miss_sound(&mut self, reason: String) {
-        self.audible.retry = Some(Instant::now() + RETRY);
-        self.tell_silent(SilentReason::NoOutput { reason });
+        let playhead = self.hold()?;
+        self.audible.accept(change);
+        self.held_at = None;
+        self.follow_output();
+        self.go_on(playhead)
     }
 
     /// Closes the output. Time goes by the system's clock from here, so the
     /// caller anchors the playhead anew if it plays on.
-    fn let_go_of_sound(&mut self) {
-        *lock(&self.shared.line) = None;
-        self.audible.sound = None;
-        self.audible.cued = None;
-        self.audible.retry = None;
-        self.audible.opening = None;
+    fn close_output(&mut self) {
+        if !self.audible.is_closed() {
+            self.audible.close();
+            self.held_at = None;
+            self.follow_output();
+        }
     }
 
-    fn tell_silent(&mut self, reason: SilentReason) {
-        self.tell(PlaybackSound::Silent { reason });
-    }
-
-    /// Tells the observer whether it is heard, if that is news.
-    fn tell(&mut self, sound: PlaybackSound) {
-        if self.audible.told.as_ref() != Some(&sound) {
-            self.audible.told = Some(sound.clone());
-            self.observer.sound(self.stream, sound);
+    /// Goes by the clock of the output there is now, or of the system.
+    fn follow_output(&mut self) {
+        let line = self.audible.sound().map(|sound| sound.line().clone());
+        *lock(&self.shared.line) = line;
+        // Two clocks have nothing in common, so the time until the next
+        // position is told starts over.
+        let now = self.now();
+        if let Some((_, told)) = &mut self.last_position {
+            *told = now;
         }
     }
 
     /// What time it is: how much the output has played, or the system's clock
     /// if there is none.
     fn now(&self) -> Duration {
-        match &self.audible.sound {
+        match self.audible.sound() {
             Some(sound) => sound.line().now(),
             None => self.shared.clock.now(),
         }
     }
 
     fn wait_until(&self, deadline: Duration) {
-        match &self.audible.sound {
+        match self.audible.sound() {
             Some(sound) => sound.line().wait_until(deadline),
             None => self.shared.clock.wait_until(deadline),
         }
@@ -999,12 +938,12 @@ impl Worker {
 
     fn playhead_at(&self, now: Duration) -> Result<Rational, PlaybackError> {
         let elapsed = elapsed_rational(now.saturating_sub(self.anchor_clock))?;
-        let pos = rat_add(self.anchor_playhead, elapsed)?;
+        let pos = near_add(self.anchor_playhead, elapsed)?;
         self.grid.normalize(self.plan.looping, pos)
     }
 
     fn deadline_for(&self, ext: Rational) -> Result<Duration, PlaybackError> {
-        let offset = rat_sub(ext, self.anchor_playhead)?;
+        let offset = near_sub(ext, self.anchor_playhead)?;
         let duration = rational_to_duration(offset);
         Ok(self
             .anchor_clock
@@ -1021,7 +960,7 @@ impl Worker {
         let nanos = elapsed.as_nanos().saturating_add(4);
         let num = i64::try_from(nanos).unwrap_or(i64::MAX);
         let extra = Rational::new(num, NANOS_PER_SECOND).map_err(|_| overflow())?;
-        rat_add(self.anchor_playhead, extra)
+        near_add(self.anchor_playhead, extra)
     }
 
     fn advance(&mut self, now: Duration) -> Result<Advance, PlaybackError> {
@@ -1047,7 +986,7 @@ impl Worker {
                 }
                 return Ok(Advance::Ended);
             }
-            let rel = rat_sub(boundary, window.start)?;
+            let rel = near_sub(boundary, window.start)?;
             let k_due = self.grid.due_index(rel)?;
             if k_due >= self.next_k {
                 let skipped = k_due - self.next_k;
@@ -1067,10 +1006,10 @@ impl Worker {
             return Ok(Advance::Continue);
         }
 
-        let rel_ext = rat_sub(boundary, window.start)?;
+        let rel_ext = near_sub(boundary, window.start)?;
         let pass = rat_div_floor(rel_ext, self.grid.length)?;
         let pass_base = rat_mul_count(self.grid.length, pass)?;
-        let rem = rat_sub(rel_ext, pass_base)?;
+        let rem = near_sub(rel_ext, pass_base)?;
         if pass > self.pass {
             let remaining = if self.next_k <= self.grid.last_index {
                 (self.grid.last_index - self.next_k).saturating_add(1)
@@ -1263,16 +1202,10 @@ impl Worker {
 
     fn report_position(&mut self, pts: Rational, now: Duration) {
         self.last_position = Some((pts, now));
-        let sound = self.audible.sound.as_ref().filter(|_| !self.paused);
+        let sound = self.audible.sound().filter(|_| !self.paused);
         let levels = sound.map(|sound| sound.line().take_levels());
         self.observer.position(self.stream, pts, levels);
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn failed(reason: impl Into<String>) -> PlaybackError {
@@ -1286,16 +1219,34 @@ fn overflow() -> PlaybackError {
 }
 
 fn rat_add(a: Rational, b: Rational) -> Result<Rational, PlaybackError> {
+    a.checked_add(b).ok_or_else(overflow)
+}
+
+fn rat_sub(a: Rational, b: Rational) -> Result<Rational, PlaybackError> {
+    a.checked_sub(b).ok_or_else(overflow)
+}
+
+fn rat_mul(a: Rational, b: Rational) -> Result<Rational, PlaybackError> {
+    a.checked_mul(b).ok_or_else(overflow)
+}
+
+/// The sum of a time that a clock told and another one, less up to a billionth
+/// where it doesn't fit exactly. A clock's nanoseconds and the length of a
+/// sound at 44,100 Hz, for one, have no common denominator that does. The times
+/// of a plan and of its frames are always exact.
+fn near_add(a: Rational, b: Rational) -> Result<Rational, PlaybackError> {
     let nearly = || nearly(parts(a).0 * parts(b).1 + parts(b).0 * parts(a).1, a, b);
     a.checked_add(b).or_else(nearly).ok_or_else(overflow)
 }
 
-fn rat_sub(a: Rational, b: Rational) -> Result<Rational, PlaybackError> {
+/// The difference, as [`near_add`] is the sum.
+fn near_sub(a: Rational, b: Rational) -> Result<Rational, PlaybackError> {
     let nearly = || nearly(parts(a).0 * parts(b).1 - parts(b).0 * parts(a).1, a, b);
     a.checked_sub(b).or_else(nearly).ok_or_else(overflow)
 }
 
-fn rat_mul(a: Rational, b: Rational) -> Result<Rational, PlaybackError> {
+/// The product, as [`near_add`] is the sum.
+fn near_mul(a: Rational, b: Rational) -> Result<Rational, PlaybackError> {
     let nearly = || nearly(parts(a).0 * parts(b).0, a, b);
     a.checked_mul(b).or_else(nearly).ok_or_else(overflow)
 }
@@ -1304,9 +1255,8 @@ fn parts(value: Rational) -> (i128, i128) {
     (i128::from(value.num()), i128::from(value.den()))
 }
 
-/// `num` over the product of the denominators of `a` and `b`, less up to a
-/// billionth. A clock's nanoseconds and the length of a sound at 44,100 Hz, for
-/// one, have no common denominator that fits, and a clock tells no more.
+/// `num` over the product of the denominators of `a` and `b`, in whole
+/// billionths.
 fn nearly(num: i128, a: Rational, b: Rational) -> Option<Rational> {
     let billionths = num.checked_mul(i128::from(NANOS_PER_SECOND))?;
     let billionths = billionths.div_euclid(parts(a).1 * parts(b).1);
@@ -1357,7 +1307,7 @@ fn rational_mod(value: Rational, modulus: Rational) -> Result<Rational, Playback
     }
     let quotient = i64::try_from(quotient).map_err(|_| overflow())?;
     let multiple = rat_mul(modulus, Rational::whole(quotient))?;
-    rat_sub(value, multiple)
+    near_sub(value, multiple)
 }
 
 fn elapsed_rational(duration: Duration) -> Result<Rational, PlaybackError> {

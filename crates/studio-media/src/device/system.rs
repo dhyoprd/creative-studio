@@ -7,22 +7,28 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, Device, ErrorKind, OutputCallbackInfo, Stream, StreamConfig};
 use studio_core::SoundFormat;
 
-use super::{SoundDevice, SoundFeed, SoundOutput};
+use super::{DeviceError, SoundDevice, SoundFeed, SoundOutput};
+use crate::lock;
 
 /// An output that asks for nothing this long has stopped.
 const STALLED: Duration = Duration::from_secs(3);
 
-/// The system's default output. `cpal` keeps an open one on it when it changes
-/// on Windows and macOS, and so does the sound server on Linux.
+/// The system's default output. When that changes, macOS and the sound server
+/// on Linux move what is open to the new one. On Windows what is open fails.
 pub struct SystemDevice;
 
 impl SoundDevice for SystemDevice {
-    fn open(&self, feed: Arc<dyn SoundFeed>) -> Result<Box<dyn SoundOutput>, String> {
+    fn open(&self, feed: Arc<dyn SoundFeed>) -> Result<Box<dyn SoundOutput>, DeviceError> {
         let device = cpal::default_host().default_output_device();
-        let device = device.ok_or("the system has no sound output")?;
-        let own_rate = device.default_output_config();
-        let own_rate = own_rate.map_err(|error| error.to_string())?.sample_rate();
-        // Most take the project's rate, or the system converts it for them.
+        let device = device.ok_or(DeviceError::Missing)?;
+        let own_rate = device.default_output_config().map_err(refused)?;
+        let own_rate = own_rate.sample_rate();
+        // On macOS another rate would change the device's own, for every other
+        // application too.
+        if cfg!(target_os = "macos") {
+            return Ok(Box::new(open(&device, own_rate, feed).map_err(refused)?));
+        }
+        // The others convert the project's rate, unless something is in the way.
         let project = open(&device, SoundFormat::PROJECT.sample_rate, feed.clone());
         let output = match project {
             Err(error) if error.kind() == ErrorKind::UnsupportedConfig => {
@@ -30,8 +36,16 @@ impl SoundDevice for SystemDevice {
             }
             opened => opened,
         };
-        let output = output.map_err(|error| error.to_string())?;
-        Ok(Box::new(output))
+        Ok(Box::new(output.map_err(refused)?))
+    }
+}
+
+fn refused(error: cpal::Error) -> DeviceError {
+    match error.kind() {
+        ErrorKind::DeviceNotAvailable | ErrorKind::HostUnavailable => DeviceError::Missing,
+        _ => DeviceError::Refused {
+            reason: error.to_string(),
+        },
     }
 }
 
@@ -43,7 +57,7 @@ struct Output {
 }
 
 struct State {
-    failure: Option<String>,
+    failure: Option<DeviceError>,
     /// When it last asked for more.
     asked: Instant,
 }
@@ -77,8 +91,10 @@ fn open(
             tracing::debug!(%error, "the sound output says");
         }
         _ => {
-            tracing::warn!(%error, "the sound output failed");
-            lock(&failed).failure = Some(error.to_string());
+            // As when it is unplugged, or another one is chosen.
+            tracing::info!(%error, "the sound output is gone");
+            let reason = error.to_string();
+            lock(&failed).failure = Some(DeviceError::Failed { reason });
         }
     };
     let stream = device.build_output_stream(config, play, fail, None)?;
@@ -95,15 +111,10 @@ impl SoundOutput for Output {
         self.sample_rate
     }
 
-    fn failure(&self) -> Option<String> {
+    fn failure(&self) -> Option<DeviceError> {
         let state = lock(&self.state);
         let has_stalled = state.asked.elapsed() > STALLED;
-        let stalled = || has_stalled.then(|| "the sound output has stopped".to_owned());
-        state.failure.clone().or_else(stalled)
+        let stalled = has_stalled.then_some(DeviceError::Stopped);
+        state.failure.clone().or(stalled)
     }
-}
-
-fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
-    // Every update is a single store.
-    state.lock().unwrap_or_else(|e| e.into_inner())
 }

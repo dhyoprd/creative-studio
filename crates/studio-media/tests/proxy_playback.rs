@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use studio_core::{
     BlobHash, Format, Frame, FrameRequest, FrameStreamId, MediaReader, PixelFormat, PlaybackClip,
     PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink, PlaybackSound,
-    PlaybackStopReason, Rational, SoundLevel,
+    PlaybackStopReason, Rational, SoundLevels,
 };
 use studio_media::{Decoding, ManualClock, PlaybackClock, Player, Reader};
 
@@ -171,7 +171,7 @@ impl TestObserver {
 }
 
 impl PlaybackObserver for TestObserver {
-    fn position(&self, _: FrameStreamId, _: Rational, _: Option<[SoundLevel; 2]>) {}
+    fn position(&self, _: FrameStreamId, _: Rational, _: Option<SoundLevels>) {}
 
     fn sound(&self, _: FrameStreamId, _: PlaybackSound) {}
 

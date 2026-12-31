@@ -6,17 +6,24 @@ use std::sync::Arc;
 
 use studio_core::{MediaError, MediaReader, PlaybackClip, Rational, SampleStream, SoundFormat};
 
-const RATE: u32 = SoundFormat::PROJECT.sample_rate;
-const CHANNELS: usize = SoundFormat::PROJECT.layout.channels();
+/// The samples of a second in each channel, and how many channels there are.
+pub(crate) const RATE: u32 = SoundFormat::PROJECT.sample_rate;
+pub(crate) const CHANNELS: usize = SoundFormat::PROJECT.layout.channels();
 /// How many streams stay open that the last samples weren't made of, so that a
 /// loop or a seek back opens nothing.
 const KEPT: usize = 2;
 
 /// The first sample that starts at or after `time`, in the project's rate.
 pub(crate) fn first_sample(time: Rational) -> u64 {
+    first_sample_of(time, 1)
+}
+
+/// The first sample that starts at or after `times` times `time`.
+pub(crate) fn first_sample_of(time: Rational, times: u64) -> u64 {
     let den = i128::from(time.den());
-    let samples = i128::from(time.num()) * i128::from(RATE);
-    u64::try_from((samples + den - 1).div_euclid(den)).unwrap_or(0)
+    let samples = i128::from(time.num().max(0)) * i128::from(RATE);
+    let samples = samples.saturating_mul(i128::from(times));
+    u64::try_from(samples.saturating_add(den - 1) / den).unwrap_or(u64::MAX)
 }
 
 /// Mixes the sounds of a plan, and keeps those open that it is at.

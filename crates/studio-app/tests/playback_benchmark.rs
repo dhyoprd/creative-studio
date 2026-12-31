@@ -16,7 +16,7 @@ use studio_app::AppConfig;
 use studio_core::{
     BlobHash, ColorMeta, ColorRange, Format, Frame, FrameStreamId, MediaWriter, PixelFormat,
     PlaybackClip, PlaybackObserver, PlaybackPlan, PlaybackSound, PlaybackStopReason, Rational,
-    SoundLevel, VideoCodec, VideoEncoding, YuvMatrix,
+    SoundLevels, VideoCodec, VideoEncoding, YuvMatrix,
 };
 use studio_media::{SystemClock, Writer};
 use studio_render::TextureRegistry;
@@ -69,7 +69,7 @@ fn source(dir: &Path, name: &str, (width, height): (u32, u32)) -> PathBuf {
 struct Ended(Mutex<Sender<(PlaybackStopReason, u64)>>);
 
 impl PlaybackObserver for Ended {
-    fn position(&self, _: FrameStreamId, _: Rational, _: Option<[SoundLevel; 2]>) {}
+    fn position(&self, _: FrameStreamId, _: Rational, _: Option<SoundLevels>) {}
 
     fn sound(&self, _: FrameStreamId, _: PlaybackSound) {}
 

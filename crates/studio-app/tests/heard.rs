@@ -18,7 +18,7 @@ use studio_core::api::{Command, Event, Reply, Request};
 use studio_core::{
     AssetId, Error, FrameStreamId, ListeningVolume, MediaSpec, ParamValue, PlaybackSound,
     PlaybackSource, PlaybackStopReason, ProjectId, Rational, ShotId, SilentReason, SoundLayout,
-    TakeId,
+    SoundLevels, TakeId,
 };
 use studio_media::ManualDevice;
 
@@ -202,6 +202,40 @@ fn a_still_shows_for_as_long_as_there_is_sound() {
     assert_heard(&heard, &sound_of(&fixture("tone.wav"), 12_000));
 }
 
+/// Its last frame stays, as the sound isn't over.
+#[test]
+fn a_video_holds_its_last_frame_while_its_sound_goes_on() {
+    let bench = Bench::new();
+    let speech = bench.root.bundles().join("speech.wav");
+    write(&speech, SoundLayout::Mono, &[0.25; 96_000]);
+    let media = [&fixture("counter-sound.webm"), &speech].map(|file| bench.import(file));
+    let [picture, _] = bench.lengths(media[0]);
+    let (shot, _) = bench.take_of(&media);
+    let stream = started(bench.root.send(Command::StartPlayback {
+        project: bench.project,
+        source: PlaybackSource::Shot { shot, take: None },
+        start: Rational::ZERO,
+        range: None,
+        looping: false,
+        paused: true,
+    }));
+
+    let shown_at = |time| {
+        let project = bench.project;
+        let seek = Command::SeekPlayback {
+            project,
+            stream,
+            time,
+        };
+        bench.root.send(seek).unwrap();
+        bench.root.previews.read_back(stream).unwrap().data
+    };
+    let last = shown_at(picture.checked_sub(Rational::new(1, 24).unwrap()).unwrap());
+
+    assert!(last.iter().any(|&value| value != 0 && value != 255));
+    assert!(shown_at(Rational::new(3, 2).unwrap()) == last);
+}
+
 #[test]
 fn what_has_no_sound_opens_no_device() {
     let bench = Bench::new();
@@ -240,20 +274,14 @@ fn the_listening_volume_changes_what_is_heard_and_neither_levels_nor_the_project
     assert_eq!(set, Ok(Reply::ListeningVolumeSet { volume }));
     let events = bench.root.engine.subscribe();
     let heard = bench.hear(PlaybackSource::Asset { asset }, Rational::whole(1));
-    // The cube of a half.
-    assert_heard(&heard, &[0.1875, 0.0625].repeat(48_000));
+    // The cube of a half, of what is left of the sound at full scale.
+    assert_heard(&heard, &[0.125, 0.0625].repeat(48_000));
     let levels = events.try_iter().filter_map(|event| match event {
         Event::PlaybackPosition { levels, .. } => levels,
         _ => None,
     });
-    let [left, right] = levels
-        .reduce(|loudest, next| {
-            if next[0].peak > loudest[0].peak {
-                next
-            } else {
-                loudest
-            }
-        })
+    let SoundLevels { left, right } = levels
+        .max_by(|a, b| a.left.peak.total_cmp(&b.left.peak))
         .expect("the levels of what is heard");
     assert_eq!((left.peak, left.is_over), (1.5, true));
     assert_eq!((right.peak, right.is_over), (0.5, false));

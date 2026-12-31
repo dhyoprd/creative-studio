@@ -44,15 +44,15 @@ pub enum PlaybackSource {
 
 /// What is seen and what is heard of a source that isn't the Timeline. There is
 /// at least one of the two.
-struct Single<'a> {
+struct SeenAndHeard<'a> {
     picture: Option<&'a Asset>,
     sound: Option<&'a Asset>,
 }
 
-impl<'a> Single<'a> {
-    fn of_asset(project: &'a Project, asset: AssetId) -> Result<Single<'a>, Error> {
+impl<'a> SeenAndHeard<'a> {
+    fn of_asset(project: &'a Project, asset: AssetId) -> Result<SeenAndHeard<'a>, Error> {
         let asset = project.asset(asset)?;
-        Ok(Single {
+        Ok(SeenAndHeard {
             picture: Some(asset).filter(|asset| asset.kind().has_picture()),
             sound: Some(asset).filter(|asset| asset.spec.sound().is_some()),
         })
@@ -63,7 +63,7 @@ impl<'a> Single<'a> {
         project: &'a Project,
         owner: Owner,
         take: Option<TakeId>,
-    ) -> Result<Single<'a>, Error> {
+    ) -> Result<SeenAndHeard<'a>, Error> {
         let invalid = |reason: String| Error::InvalidArgument { reason };
         let owned = project.owned(owner)?;
         let take = take
@@ -80,20 +80,24 @@ impl<'a> Single<'a> {
                 "{owner} Take {take} has no output to play"
             )));
         }
-        Ok(Single { picture, sound })
+        Ok(SeenAndHeard { picture, sound })
     }
 
-    /// How long its picture and its sound last. It plays for as long as the
-    /// longer of the two, and a still shows for as long as there is sound.
-    fn lengths(&self, project: &Project) -> (Rational, Rational) {
+    /// How long it plays: for as long as the longer of the two. A still has no
+    /// length of its own where there is sound.
+    fn length(&self, project: &Project) -> Rational {
+        let sound = self.sound_length();
+        let is_still = |asset: &Asset| asset.kind() == MediaKind::Image;
+        match self.picture {
+            None => sound,
+            Some(picture) if is_still(picture) && sound > Rational::ZERO => sound,
+            Some(picture) => project.media_length(Some(picture)).max(sound),
+        }
+    }
+
+    fn sound_length(&self) -> Rational {
         let sound = self.sound.and_then(|asset| asset.spec.sound());
-        let sound = sound.map_or(Rational::ZERO, |sound| sound.duration);
-        let picture = match self.picture.map(|asset| asset.kind()) {
-            None => Rational::ZERO,
-            Some(MediaKind::Image) if sound > Rational::ZERO => sound,
-            Some(_) => project.media_length(self.picture),
-        };
-        (picture, sound)
+        sound.map_or(Rational::ZERO, |sound| sound.duration)
     }
 }
 
@@ -182,23 +186,21 @@ impl PlaybackPlan {
             });
             Vec::from_iter(clip)
         };
-        let single = |single: Single<'_>| {
-            let (seen, heard) = single.lengths(project);
-            (
-                whole(single.picture, seen),
-                whole(single.sound, heard),
-                seen.max(heard),
-            )
+        let single = |media: SeenAndHeard<'_>| {
+            let end = media.length(project);
+            // A video holds its last frame while its sound goes on.
+            let picture = whole(media.picture, end);
+            (picture, whole(media.sound, media.sound_length()), end)
         };
 
         let (clips, sounds, source_end) = match &request.source {
             &PlaybackSource::Shot { shot, take } => {
-                single(Single::of_take(project, shot.into(), take)?)
+                single(SeenAndHeard::of_take(project, shot.into(), take)?)
             }
             &PlaybackSource::Cue { cue, take } => {
-                single(Single::of_take(project, Owner::Cue(cue), take)?)
+                single(SeenAndHeard::of_take(project, Owner::Cue(cue), take)?)
             }
-            &PlaybackSource::Asset { asset } => single(Single::of_asset(project, asset)?),
+            &PlaybackSource::Asset { asset } => single(SeenAndHeard::of_asset(project, asset)?),
             PlaybackSource::Timeline => {
                 if project.timeline.clips().next().is_none() {
                     return Err(invalid("the Timeline has nothing to play".to_owned()));
@@ -344,6 +346,13 @@ impl SoundLevel {
     }
 }
 
+/// How loud the master got.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SoundLevels {
+    pub left: SoundLevel,
+    pub right: SoundLevel,
+}
+
 /// How loud playback is listened to, from 0, which is silent, to 100, which
 /// changes nothing. It is no part of any project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -398,9 +407,9 @@ pub enum PlaybackError {
 /// What a playback session tells the engine as it shows frames and stops.
 pub trait PlaybackObserver: Send + Sync {
     /// The playback is now showing `pts`, in seconds. `levels` are the highest
-    /// of the left and right channel since this was last told, or `None` while
-    /// nothing is heard. The listening volume doesn't change them.
-    fn position(&self, stream: FrameStreamId, pts: Rational, levels: Option<[SoundLevel; 2]>);
+    /// of each channel since this was last told, or `None` while nothing is
+    /// heard. The listening volume doesn't change them.
+    fn position(&self, stream: FrameStreamId, pts: Rational, levels: Option<SoundLevels>);
 
     /// The playback has sound, and from now on it is heard or it isn't.
     fn sound(&self, stream: FrameStreamId, sound: PlaybackSound);

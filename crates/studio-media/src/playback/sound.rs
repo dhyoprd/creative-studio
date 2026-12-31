@@ -4,23 +4,22 @@
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use studio_core::{MediaError, MediaReader, PlaybackPlan, Rational, SoundFormat, TimeRange};
+use studio_core::{MediaError, MediaReader, PlaybackClip, PlaybackPlan, Rational, TimeRange};
 
 use super::line::{Line, Loudness};
-use super::lock;
-use crate::device::{SoundDevice, SoundOutput};
+use super::near_add;
+use crate::device::{DeviceError, SoundDevice, SoundOutput};
 use crate::libav::Resampler;
-use crate::mixer::{Mixer, first_sample};
+use crate::lock;
+use crate::mixer::{CHANNELS, Mixer, RATE, first_sample, first_sample_of};
 
-const RATE: u32 = SoundFormat::PROJECT.sample_rate;
-const CHANNELS: usize = SoundFormat::PROJECT.layout.channels();
 /// The samples of each channel that are mixed at a time.
 const BLOCK: usize = 1024;
 
 /// Why there is no more sound.
 pub(super) enum Trouble {
     /// The output is gone, for this reason.
-    Output(String),
+    Output(DeviceError),
     /// The media can't be read.
     Media(MediaError),
 }
@@ -29,46 +28,54 @@ pub(super) struct Sound {
     /// Dropped first, so that nothing asks the line for more.
     output: Option<Box<dyn SoundOutput>>,
     line: Arc<Line>,
-    score: Arc<Mutex<Score>>,
+    sample_rate: u32,
+    orders: Arc<Mutex<Orders>>,
     mixing: Option<JoinHandle<()>>,
+    /// Where in the source the passage that is played starts, and how many
+    /// samples the output had taken before it.
+    start: Option<(Rational, u64)>,
 }
 
 /// What the mixing thread is told, and what it tells.
 #[derive(Default)]
-struct Score {
-    /// What to play, and the line's cue for it, until the thread takes it.
+struct Orders {
+    /// What to play, and the line's number for it, until the thread takes it.
     next: Option<(u64, Passage)>,
     failure: Option<MediaError>,
 }
 
 impl Sound {
-    /// Opens an output on `device`. It is silent until something is cued and
-    /// played.
+    /// Opens an output on `device`. It is silent until it is given something to
+    /// play.
     pub(super) fn open(
         device: &dyn SoundDevice,
         reader: Arc<dyn MediaReader>,
         loudness: Arc<Loudness>,
-    ) -> Result<Sound, String> {
+    ) -> Result<Sound, DeviceError> {
         let line = Arc::new(Line::new(loudness));
         let output = device.open(line.clone())?;
         let sample_rate = output.sample_rate();
         line.set_sample_rate(sample_rate);
-        let score = Arc::new(Mutex::new(Score::default()));
+        let orders = Arc::new(Mutex::new(Orders::default()));
         let mixing = Mixing {
             mixer: Mixer::new(reader),
             line: line.clone(),
-            score: score.clone(),
+            orders: orders.clone(),
             sample_rate,
         };
         let mixing = std::thread::Builder::new()
             .name("studio-playback-sound".to_owned())
             .spawn(move || mixing.run())
-            .map_err(|error| format!("cannot start mixing: {error}"))?;
+            .map_err(|error| DeviceError::Refused {
+                reason: format!("cannot start mixing: {error}"),
+            })?;
         Ok(Sound {
             output: Some(output),
             line,
-            score,
+            sample_rate,
+            orders,
             mixing: Some(mixing),
+            start: None,
         })
     }
 
@@ -77,17 +84,28 @@ impl Sound {
         &self.line
     }
 
-    /// Makes `plan` from `from` on what is played next. Nothing that waited is
-    /// heard any more.
-    pub(super) fn cue(&self, plan: &PlaybackPlan, from: Rational) {
+    /// Gets `plan` ready to be heard from `from` on, once the line plays. It is
+    /// held now. Nothing that waited is heard any more.
+    pub(super) fn play_from(&mut self, plan: &PlaybackPlan, from: Rational) {
+        self.start = Some((from, self.line.hold()));
         let passage = Passage::new(plan, from);
-        let mut score = lock(&self.score);
-        score.next = Some((self.line.cue(), passage));
+        let mut orders = lock(&self.orders);
+        orders.next = Some((self.line.start_passage(), passage));
+    }
+
+    /// Holds the line, and returns the time that is heard next. It goes on past
+    /// the end of a loop.
+    pub(super) fn hold(&self) -> Option<Rational> {
+        let taken = self.line.hold();
+        let (from, before) = self.start?;
+        let since = i64::try_from(taken - before).ok()?;
+        let since = Rational::new(since, self.sample_rate).ok()?;
+        near_add(from, since).ok()
     }
 
     /// Why it plays no longer, once it doesn't.
     pub(super) fn trouble(&self) -> Option<Trouble> {
-        if let Some(error) = lock(&self.score).failure.take() {
+        if let Some(error) = lock(&self.orders).failure.take() {
             return Some(Trouble::Media(error));
         }
         let failure = self.output.as_ref().and_then(|output| output.failure());
@@ -109,35 +127,35 @@ impl Drop for Sound {
 struct Mixing {
     mixer: Mixer,
     line: Arc<Line>,
-    score: Arc<Mutex<Score>>,
+    orders: Arc<Mutex<Orders>>,
     sample_rate: u32,
 }
 
 impl Mixing {
     fn run(mut self) {
         if let Err(error) = self.mix() {
-            lock(&self.score).failure = Some(error);
+            lock(&self.orders).failure = Some(error);
         }
     }
 
-    /// Mixes what is cued until the line closes.
+    /// Mixes what it is told to until the line closes.
     fn mix(&mut self) -> Result<(), MediaError> {
         // A quarter of a second ahead.
         let ahead = self.sample_rate as usize / 4;
         let mut block = vec![0.0; BLOCK * CHANNELS];
         let mut resampled = Vec::new();
-        let (mut cue, mut current) = (0, None);
-        // Until the first cue there is nothing to mix.
+        let (mut number, mut current) = (0, None);
+        // Before the first passage there is nothing to mix.
         while self
             .line
-            .wait_for_room(cue, if cue == 0 { 0 } else { ahead })
+            .wait_for_room(number, if number == 0 { 0 } else { ahead })
         {
-            if let Some((next, passage)) = lock(&self.score).next.take() {
+            if let Some((next, passage)) = lock(&self.orders).next.take() {
                 let resampler = match self.sample_rate {
                     RATE => None,
                     other => Some(Resampler::new(CHANNELS, RATE, other)?),
                 };
-                (cue, current) = (next, Some((passage, resampler)));
+                (number, current) = (next, Some((passage, resampler)));
             }
             let Some((passage, resampler)) = &mut current else {
                 continue;
@@ -151,7 +169,7 @@ impl Mixing {
                     &resampled
                 }
             };
-            self.line.put(cue, samples);
+            self.line.put(number, samples);
         }
         Ok(())
     }
@@ -160,7 +178,7 @@ impl Mixing {
 /// The samples of a plan in the order they are heard: up to the end of its
 /// window and silence from then on, or over and over.
 struct Passage {
-    sounds: Vec<studio_core::PlaybackClip>,
+    sounds: Vec<PlaybackClip>,
     window: TimeRange,
     looping: bool,
     /// How many times it has started over.
@@ -186,10 +204,7 @@ impl Passage {
     /// don't drift apart.
     fn start_of(&self, pass: u64) -> u64 {
         let length = self.window.end.checked_sub(self.window.start);
-        let length = length.unwrap_or(Rational::ZERO);
-        let den = i128::from(length.den());
-        let samples = i128::from(length.num()) * i128::from(RATE) * i128::from(pass);
-        u64::try_from((samples + den - 1).div_euclid(den)).unwrap_or(u64::MAX)
+        length.map_or(u64::MAX, |length| first_sample_of(length, pass))
     }
 
     fn mix(&mut self, mixer: &mut Mixer, mut out: &mut [f32]) -> Result<(), MediaError> {

@@ -6,12 +6,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use studio_core::{ListeningVolume, SoundLevel};
+use studio_core::{ListeningVolume, SoundLevel, SoundLevels};
 
-use super::{PlaybackClock, lock};
+use super::{NANOS_PER_SECOND, PlaybackClock};
 use crate::device::SoundFeed;
+use crate::lock;
+use crate::mixer::CHANNELS;
 
-const CHANNELS: usize = 2;
 /// The longest that a wait goes on before whoever waits looks around.
 const LONGEST_WAIT: Duration = Duration::from_millis(20);
 const SHORTEST_WAIT: Duration = Duration::from_millis(1);
@@ -40,12 +41,14 @@ pub(super) struct Line {
 }
 
 struct State {
+    /// What the output takes in a second. It is told once the output is open,
+    /// before which it takes nothing.
     sample_rate: u32,
     /// What is to be played next, left and right in turn.
     waiting: VecDeque<f32>,
-    /// Goes up with each new thing to play, so that none of the old one is put
-    /// after it.
-    cue: u64,
+    /// Which passage is played. Goes up with each new one, so that none of the
+    /// old one is put after it.
+    passage: u64,
     /// Whether the output gets anything.
     is_playing: bool,
     is_closed: bool,
@@ -74,7 +77,7 @@ impl Line {
             state: Mutex::new(State {
                 sample_rate: 1,
                 waiting: VecDeque::new(),
-                cue: 0,
+                passage: 0,
                 is_playing: false,
                 is_closed: false,
                 taken: 0,
@@ -92,39 +95,46 @@ impl Line {
         self.state().sample_rate = sample_rate;
     }
 
-    /// Holds back what comes next, or lets it go on.
-    pub(super) fn set_playing(&self, is_playing: bool) {
-        let mut state = self.state();
-        state.is_playing = is_playing;
-        if !is_playing {
-            // All that was taken counts as heard, so that it isn't heard again.
-            state.heard = None;
-        }
+    /// Lets the output have what waits.
+    pub(super) fn play(&self) {
+        self.state().is_playing = true;
     }
 
-    /// Throws away what waits to be played. What is put in from now on is for
-    /// the new cue.
-    pub(super) fn cue(&self) -> u64 {
+    /// Lets the output have no more, and returns how many samples of each
+    /// channel it has taken in all. Those count as heard from here on, and
+    /// until it plays again no time goes by.
+    pub(super) fn hold(&self) -> u64 {
+        let mut state = self.state();
+        state.is_playing = false;
+        state.heard = None;
+        state.taken
+    }
+
+    /// Throws away what waits to be played, and starts another passage. Returns
+    /// which one that is.
+    pub(super) fn start_passage(&self) -> u64 {
         let mut state = self.state();
         state.waiting.clear();
-        state.cue += 1;
+        state.passage += 1;
         self.moved.notify_all();
-        state.cue
+        state.passage
     }
 
-    /// Puts `samples` after those that wait, if they are for the latest cue.
-    pub(super) fn put(&self, cue: u64, samples: &[f32]) {
+    /// Puts `samples` after those that wait, if they are of the latest
+    /// `passage`.
+    pub(super) fn put(&self, passage: u64, samples: &[f32]) {
         let mut state = self.state();
-        if state.cue == cue {
+        if state.passage == passage {
             state.waiting.extend(samples);
         }
     }
 
     /// Returns once fewer than `most` samples of each channel wait, or there is
-    /// another cue than `cue`. `false` once the line is closed.
-    pub(super) fn wait_for_room(&self, cue: u64, most: usize) -> bool {
+    /// another passage than `passage`. `false` once the line is closed.
+    pub(super) fn wait_for_room(&self, passage: u64, most: usize) -> bool {
         let is_full = |state: &mut State| {
-            !state.is_closed && state.cue == cue && state.waiting.len() >= most * CHANNELS
+            let is_latest = state.passage == passage;
+            !state.is_closed && is_latest && state.waiting.len() >= most * CHANNELS
         };
         let state = self.moved.wait_while(self.state(), is_full);
         !state.unwrap_or_else(|e| e.into_inner()).is_closed
@@ -138,8 +148,9 @@ impl Line {
 
     /// The highest level of each channel since this was last asked, before the
     /// listening volume.
-    pub(super) fn take_levels(&self) -> [SoundLevel; CHANNELS] {
-        std::mem::take(&mut self.state().peaks).map(SoundLevel::of)
+    pub(super) fn take_levels(&self) -> SoundLevels {
+        let [left, right] = std::mem::take(&mut self.state().peaks).map(SoundLevel::of);
+        SoundLevels { left, right }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -149,7 +160,8 @@ impl Line {
 
 impl State {
     fn time_of(&self, sample: u64) -> Duration {
-        let nanos = u128::from(sample) * 1_000_000_000 / u128::from(self.sample_rate);
+        let nanos =
+            u128::from(sample) * u128::from(NANOS_PER_SECOND) / u128::from(self.sample_rate);
         Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
     }
 
@@ -186,7 +198,8 @@ impl SoundFeed for Line {
         for (index, (out, sample)) in samples.iter_mut().zip(taken).enumerate() {
             let peak = &mut peaks[index % CHANNELS];
             *peak = peak.max(sample.abs());
-            *out = sample * gain;
+            // Cut off here, so that it sounds the same at any volume.
+            *out = sample.clamp(-1.0, 1.0) * gain;
         }
         if count > 0 {
             let (first, count) = (state.taken, count as u64);
@@ -196,6 +209,10 @@ impl SoundFeed for Line {
         drop(state);
         self.moved.notify_all();
         count
+    }
+
+    fn at_hand(&self) -> usize {
+        self.state().waiting.len() / CHANNELS
     }
 }
 

@@ -29,7 +29,7 @@ use crate::money::Usd;
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId};
 use crate::owner::Owner;
 use crate::playback::{
-    ListeningVolume, PlaybackSound, PlaybackSource, PlaybackStopReason, SoundLevel,
+    ListeningVolume, PlaybackSound, PlaybackSource, PlaybackStopReason, SoundLevels,
 };
 use crate::preview::FrameStreamId;
 use crate::pricing::Estimate;
@@ -1148,10 +1148,10 @@ pub enum Event {
         project: ProjectId,
         stream: FrameStreamId,
         pts: Rational,
-        /// The highest level of the left and of the right channel since the
-        /// last of these events. Absent while nothing is heard.
+        /// The highest level of each channel since the last of these events.
+        /// Absent while nothing is heard.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        levels: Option<[SoundLevel; 2]>,
+        levels: Option<SoundLevels>,
     },
     /// The playback on `stream` has sound, and from now on it is heard or it
     /// isn't.
