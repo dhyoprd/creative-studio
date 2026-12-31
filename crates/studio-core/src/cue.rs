@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::graph::NodeGraph;
-use crate::storyboard::{ShotId, Storyboard, check_name, insertion, out_of_range};
+use crate::ordered::{self, check_name, insertion};
+use crate::storyboard::{ShotId, Storyboard};
 use crate::take::{Take, TakeId};
 
 /// A Cue's id within its project. Like Shot ids, never reused.
@@ -80,11 +81,7 @@ pub(crate) fn rename(cues: &mut [Cue], id: CueId, name: String) -> Result<String
 /// Moves a Cue to `index` among the others, returning where it was.
 pub(crate) fn reorder(cues: &mut Vec<Cue>, id: CueId, index: usize) -> Result<usize, Error> {
     let from = position(cues, id)?;
-    if index >= cues.len() {
-        return Err(out_of_range("Cue", index, cues.len() - 1));
-    }
-    let moved = cues.remove(from);
-    cues.insert(index, moved);
+    ordered::reorder(cues, from, index, "Cue")?;
     Ok(from)
 }
 

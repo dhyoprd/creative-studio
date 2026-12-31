@@ -324,11 +324,10 @@ impl Change {
             Change::RenameScene { scene, name } => (Edit::RenameScene { scene, name }, None),
             Change::ReorderScene { scene, index } => (Edit::ReorderScene { scene, index }, None),
             Change::DeleteScene { scene } => {
-                let scenes = &state.project.storyboard.scenes;
-                let found = scenes.iter().find(|found| found.id == scene);
+                let found = state.project.storyboard.scene(scene);
                 let shots = found.map_or(&[][..], |scene| &scene.shots);
                 let shots = Vec::from_iter(shots.iter().map(|shot| shot.id));
-                let mut edits = without_anchors(&state.project, &shots);
+                let mut edits = edits_unanchoring(&state.project, &shots);
                 edits.push(Edit::RemoveScene { scene });
                 (Edit::All(edits), None)
             }
@@ -340,7 +339,7 @@ impl Change {
             Change::RenameShot { shot, name } => (Edit::RenameShot { shot, name }, None),
             Change::MoveShot { shot, to } => (Edit::MoveShot { shot, to }, None),
             Change::DeleteShot { shot } => {
-                let mut edits = without_anchors(&state.project, &[shot]);
+                let mut edits = edits_unanchoring(&state.project, &[shot]);
                 edits.push(Edit::RemoveShot { shot });
                 (Edit::All(edits), None)
             }
@@ -868,8 +867,8 @@ impl Change {
     }
 }
 
-/// What takes `shots`, which are to go, out of every Cue anchored to them.
-fn without_anchors(project: &Project, shots: &[ShotId]) -> Vec<Edit> {
+/// The edits that take `shots`, which are to go, out of every Cue anchored to them.
+fn edits_unanchoring(project: &Project, shots: &[ShotId]) -> Vec<Edit> {
     let anchored = |cue: &&Cue| cue.anchored_shots.iter().any(|shot| shots.contains(shot));
     let cues = project.cues.iter().filter(anchored);
     let edits = cues.map(|cue| {
@@ -1149,7 +1148,7 @@ impl Edit {
                 Edit::RemoveScene { scene: id }
             }
             Edit::RemoveScene { scene } => {
-                if let Some(target) = storyboard.scenes.iter().find(|s| s.id == scene) {
+                if let Some(target) = storyboard.scene(scene) {
                     for shot in &target.shots {
                         timeline.ensure_unused(shot.id)?;
                     }

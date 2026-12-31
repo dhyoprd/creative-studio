@@ -9,7 +9,6 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 use common::fal::{DEPTH_ENDPOINT, depth_of, fal, footage, picture, uploaded_to};
 use common::film::Film;
@@ -23,8 +22,8 @@ use studio_app::AppConfig;
 use studio_core::api::{Command, Reply, Request, RunOutcome};
 use studio_core::{
     Capability, ColorMeta, ColorRange, CompileError, EndpointId, Error, Frame, JobFailure,
-    JobHandle, JobRecord, JobState, LimitUnmet, MediaError, MediaKind, MediaSink, MediaSpec,
-    MediaWriter, ParamValue, PixelFormat, PortRef, ProviderError, Rational, Reach, RejectionReason,
+    JobHandle, JobState, LimitUnmet, MediaError, MediaKind, MediaSink, MediaSpec, MediaWriter,
+    ParamValue, PixelFormat, PortRef, ProviderError, Rational, Reach, RejectionReason,
     RoutingPolicy, RoutingPreset, RunAcceptance, RunNeed, Usd, VideoCodec, VideoEncoding,
     YuvMatrix,
 };
@@ -185,18 +184,6 @@ impl MediaWriter for Disk {
     }
 }
 
-/// The only Job, once it is as `wanted`.
-fn job_once(film: &mut Film<'_>, wanted: impl Fn(&JobRecord) -> bool) -> JobRecord {
-    let since = Instant::now();
-    loop {
-        if let Some(job) = film.jobs().into_iter().find(&wanted) {
-            return job;
-        }
-        assert!(since.elapsed() < Duration::from_secs(60), "it never is");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 fn has_the_map(film: &mut Film<'_>) {
     assert_eq!(film.takes(), 1);
     let [job] = &film.jobs()[..] else {
@@ -236,7 +223,7 @@ fn a_map_there_is_no_room_for_is_fetched_later(by_the_next_engine: bool) {
     };
 
     film.start(Some(accepted)).unwrap();
-    let job = job_once(&mut film, |job| job.error.is_some());
+    let job = film.job_once(|job| job.error.is_some());
 
     assert_eq!(job.state, JobState::Submitted, "{job:?}");
     let why = job.error.unwrap().reason;
@@ -252,13 +239,8 @@ fn a_map_there_is_no_room_for_is_fetched_later(by_the_next_engine: bool) {
             .unwrap();
         studio.request(Request::new(set("fal", KEY))).unwrap();
         studio.watch(project);
-        let mut film = Film {
-            studio: &mut studio,
-            project,
-            shot,
-            owner: shot.into(),
-        };
-        job_once(&mut film, |job| job.state == JobState::Succeeded);
+        let mut film = Film::of(&mut studio, project, shot);
+        film.job_once(|job| job.state == JobState::Succeeded);
         assert_eq!(film.takes(), 0, "its Run went with the engine");
         assert_eq!(film.run(), RunOutcome::Succeeded);
         has_the_map(&mut film);

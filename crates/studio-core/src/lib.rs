@@ -52,6 +52,7 @@ mod model;
 mod models;
 mod money;
 mod node_types;
+mod ordered;
 mod owner;
 mod place;
 mod playback;

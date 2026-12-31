@@ -835,12 +835,7 @@ pub fn reopen<'a>(studio: &'a mut dyn Studio, bundle: &Path, project: ProjectId)
     };
     assert_eq!(opened, project);
     studio.watch(project);
-    Film {
-        studio,
-        project,
-        shot: ShotId(0),
-        owner: ShotId(0).into(),
-    }
+    Film::of(studio, project, ShotId(0))
 }
 
 fn resumed_and_unknown(

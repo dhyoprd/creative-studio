@@ -2,6 +2,7 @@
 //! the Command/Event API, in process or over JSON-RPC.
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use studio_core::api::{Command, Event, Mutation, Reply, Request, RunOutcome, Snapshot};
 use studio_core::{
@@ -40,23 +41,20 @@ impl<'a> Film<'a> {
             panic!("expected Opened, got {created:?}");
         };
         studio.watch(project);
-        let mut film = Film {
+        let mut film = Film::of(studio, project, ShotId(0));
+        film.shot = film.create_shot("Lighthouse");
+        film.owner = film.shot.into();
+        film
+    }
+
+    /// `shot` of a project that is open.
+    pub fn of(studio: &'a mut dyn Studio, project: ProjectId, shot: ShotId) -> Film<'a> {
+        Film {
             studio,
             project,
-            shot: ShotId(0),
-            owner: ShotId(0).into(),
-        };
-        let created = film.send(Command::CreateShot {
-            project,
-            name: "Lighthouse".to_owned(),
-            scene: None,
-            index: None,
-        });
-        let Reply::ShotCreated { shot, .. } = created else {
-            panic!("expected ShotCreated, got {created:?}");
-        };
-        (film.shot, film.owner) = (shot, shot.into());
-        film
+            shot,
+            owner: shot.into(),
+        }
     }
 
     /// The project at `path`, as another [`Film`] left it with its `shot`.
@@ -67,11 +65,20 @@ impl<'a> Film<'a> {
             panic!("expected Opened, got {opened:?}");
         };
         studio.watch(project);
-        Film {
-            studio,
-            project,
-            shot,
-            owner: shot.into(),
+        Film::of(studio, project, shot)
+    }
+
+    /// Another Shot, unplaced.
+    pub fn create_shot(&mut self, name: &str) -> ShotId {
+        let created = self.send(Command::CreateShot {
+            project: self.project,
+            name: name.to_owned(),
+            scene: None,
+            index: None,
+        });
+        match created {
+            Reply::ShotCreated { shot, .. } => shot,
+            other => panic!("expected ShotCreated, got {other:?}"),
         }
     }
 
@@ -225,6 +232,20 @@ impl<'a> Film<'a> {
         match self.send(Command::ListJobs { project }) {
             Reply::Jobs { jobs, .. } => jobs,
             other => panic!("expected Jobs, got {other:?}"),
+        }
+    }
+
+    /// The first Job that is as `wanted`, once one is.
+    pub fn job_once(&mut self, wanted: impl Fn(&JobRecord) -> bool) -> JobRecord {
+        let since = Instant::now();
+        loop {
+            let jobs = self.jobs();
+            if let Some(job) = jobs.iter().find(|job| wanted(job)) {
+                return job.clone();
+            }
+            let waited = since.elapsed();
+            assert!(waited < Duration::from_secs(60), "none is: {jobs:#?}");
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 

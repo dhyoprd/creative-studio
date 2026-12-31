@@ -287,6 +287,15 @@ fn owner_columns(owner: Owner) -> Result<[Option<i64>; 2], Error> {
     Ok([shot, cue])
 }
 
+/// Whose a row is by those two columns, if anyone's, or what is wrong with it.
+fn stored_owner(shot: Option<u64>, cue: Option<u64>) -> Result<Option<Owner>, &'static str> {
+    match (shot, cue) {
+        (shot, None) => Ok(shot.map(|shot| Owner::Shot(ShotId(shot)))),
+        (None, cue) => Ok(cue.map(|cue| Owner::Cue(CueId(cue)))),
+        (Some(_), Some(_)) => Err("is of both a Shot and a Cue"),
+    }
+}
+
 /// An open bundle. It holds SQLite's exclusive lock until dropped, so no
 /// other engine process can write the project meanwhile.
 pub(crate) struct Bundle {
@@ -724,19 +733,19 @@ impl Bundle {
             .query_map([], |row| {
                 Ok((
                     TakeId(unsigned(row, 0)?),
-                    optional_unsigned(row, 1)?.map(|shot| Owner::Shot(ShotId(shot))),
+                    optional_unsigned(row, 1)?,
                     Revision(unsigned(row, 2)?),
                     row.get::<_, String>(3)?,
                     row.get::<_, String>(4)?,
-                    optional_unsigned(row, 5)?.map(|cue| Owner::Cue(CueId(cue))),
+                    optional_unsigned(row, 5)?,
                 ))
             })
             .map_err(Error::storage)?;
         for row in rows {
             let (id, shot, compiled_at, fallbacks, characters, cue) =
                 row.map_err(|error| self.reading("damaged Take rows", error))?;
-            let owner = shot
-                .or(cue)
+            let owner = stored_owner(shot, cue)
+                .map_err(|why| self.damaged(format!("Take {id} {why}")))?
                 .ok_or_else(|| self.damaged(format!("Take {id} is of no Shot or Cue")))?;
             let fallbacks = serde_json::from_str(&fallbacks).map_err(|error| {
                 self.damaged(format!("the fallbacks of Take {id} are damaged: {error}"))
@@ -1178,14 +1187,8 @@ impl Bundle {
         let mut fallbacks: Fallbacks = self.job_json(row, 17)?;
         Ok(JobRecord {
             id,
-            owner: match (optional(1)?, optional(19)?) {
-                (shot, None) => shot.map(|shot| Owner::Shot(ShotId(shot))),
-                (None, cue) => cue.map(|cue| Owner::Cue(CueId(cue))),
-                (Some(_), Some(_)) => {
-                    let both = "is of both a Shot and a Cue";
-                    return Err(self.damaged(format!("Job {id} {both}")));
-                }
-            },
+            owner: stored_owner(optional(1)?, optional(19)?)
+                .map_err(|why| self.damaged(format!("Job {id} {why}")))?,
             node: optional(2)?.map(NodeId),
             analysis: self.optional_job_json(row, 18)?,
             key: CacheKey(key),
@@ -1560,7 +1563,7 @@ fn validate_name(name: &str) -> Result<(), Error> {
 }
 
 /// Whether SQLite is to enforce the schema's `REFERENCES`.
-fn enforce_foreign_keys(conn: &Connection, enforced: bool) -> Result<(), Error> {
+fn set_foreign_keys(conn: &Connection, enforced: bool) -> Result<(), Error> {
     conn.pragma_update(None, "foreign_keys", enforced)
         .map_err(Error::storage)
 }
@@ -1588,11 +1591,16 @@ fn opening(error: rusqlite::Error, path: &Path) -> Error {
     }
 }
 
+/// Whether any row refers to one that isn't there.
+fn dangles(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.prepare("PRAGMA foreign_key_check")?.exists([])
+}
+
 /// Applies every migration past the bundle's schema version, each in its own
 /// transaction, and refuses a bundle from a newer engine without touching it.
 /// `REFERENCES` are enforced from then on, but not before: a table that others
-/// refer to can only be made anew without that
-/// (<https://www.sqlite.org/lang_altertable.html#otheralter>).
+/// refer to can only be made anew without that, so each migration is checked
+/// whole instead (<https://www.sqlite.org/lang_altertable.html#otheralter>).
 fn migrate(conn: &mut Connection, migrations: &[&str], path: &Path) -> Result<(), Error> {
     let version: u32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -1605,15 +1613,21 @@ fn migrate(conn: &mut Connection, migrations: &[&str], path: &Path) -> Result<()
             engine_version,
         });
     }
-    enforce_foreign_keys(conn, false)?;
+    set_foreign_keys(conn, false)?;
     for (step, sql) in (version..).zip(&migrations[version as usize..]) {
         let tx = conn.transaction().map_err(Error::storage)?;
         tx.execute_batch(sql).map_err(Error::storage)?;
+        if dangles(&tx).map_err(Error::storage)? {
+            return Err(Error::NotAProject {
+                path: path.to_owned(),
+                reason: "some of its rows refer to others that are missing".to_owned(),
+            });
+        }
         tx.pragma_update(None, "user_version", step + 1)
             .map_err(Error::storage)?;
         tx.commit().map_err(Error::storage)?;
     }
-    enforce_foreign_keys(conn, true)
+    set_foreign_keys(conn, true)
 }
 
 #[cfg(test)]
@@ -1651,6 +1665,28 @@ mod tests {
             })
             .unwrap();
         assert_eq!((body.as_str(), pinned), ("kept", 0));
+    }
+
+    #[test]
+    fn a_migration_that_leaves_a_row_dangling_is_undone_and_references_hold_after_one() {
+        const TWO: &str = "CREATE TABLE book (id INTEGER PRIMARY KEY);
+                           CREATE TABLE page (book INTEGER NOT NULL REFERENCES book);
+                           INSERT INTO book VALUES (1);
+                           INSERT INTO page VALUES (1);";
+        let path = Path::new("test.studio");
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn, &[TWO], path).unwrap();
+        let page_of_no_book = conn.execute("INSERT INTO page VALUES (2)", []);
+        assert!(page_of_no_book.is_err());
+
+        let refused = migrate(&mut conn, &[TWO, "DELETE FROM book;"], path);
+
+        assert!(matches!(refused, Err(Error::NotAProject { .. })));
+        assert_eq!(version(&conn), 1);
+        let books: i64 = conn
+            .query_row("SELECT count(*) FROM book", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(books, 1);
     }
 
     #[test]
@@ -1785,10 +1821,6 @@ mod tests {
         drop(conn);
 
         let (mut bundle, state, revision) = Bundle::open(&path).unwrap();
-        let cues = "INSERT INTO take (id, cue, position, compiled_at, fallbacks, characters)
-                    VALUES (10, 1, 0, 1, '[]', '[]')";
-        let nobodys = bundle.conn.execute(cues, []);
-        assert!(nobodys.is_err(), "there is no such Cue");
         bundle.save(&state, revision).unwrap();
         drop(bundle);
 

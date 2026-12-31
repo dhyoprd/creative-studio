@@ -203,10 +203,11 @@ impl Project {
 
     /// Every Take, with whose it is.
     pub(crate) fn takes(&self) -> impl Iterator<Item = (Owner, &Take)> {
-        self.owners().flat_map(|owner| {
-            let takes = self.owned(owner).map_or(&[][..], |owned| owned.takes);
-            takes.iter().map(move |take| (owner, take))
-        })
+        let shots = self.storyboard.shots();
+        let shots = shots.map(|shot| (Owner::Shot(shot.id), &shot.takes));
+        let cues = self.cues.iter().map(|cue| (Owner::Cue(cue.id), &cue.takes));
+        let all = shots.chain(cues);
+        all.flat_map(|(owner, takes)| takes.iter().map(move |take| (owner, take)))
     }
 }
 

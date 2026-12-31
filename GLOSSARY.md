@@ -88,7 +88,7 @@ When a sound that a Mix Node lays out starts: a time from the start, or a gap af
 _Avoid_: offset, delay (when meaning where a sound goes)
 
 **Cue**:
-A unit of audio-only generation placed on the Timeline rather than in the Storyboard, such as narration or a music bed spanning several Shots; it owns exactly one Node Graph.
+A unit of audio-only generation placed on the Timeline rather than in the Storyboard, such as narration or a music bed spanning several Shots; it owns exactly one Node Graph, and may be anchored to the Shots it goes with.
 _Avoid_: audio Shot, soundtrack
 
 **Cue Brief**:

@@ -132,7 +132,8 @@ pub enum Command {
         scene: SceneId,
         index: u32,
     },
-    /// Deletes a Scene together with its Shots.
+    /// Deletes a Scene together with its Shots. A Cue that is anchored to one
+    /// of them no longer is.
     DeleteScene {
         project: ProjectId,
         scene: SceneId,
@@ -178,6 +179,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<u32>,
     },
+    /// Renames a Cue; a name must not be blank.
     RenameCue {
         project: ProjectId,
         cue: CueId,

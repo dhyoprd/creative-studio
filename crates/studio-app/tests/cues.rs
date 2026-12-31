@@ -6,11 +6,12 @@
 mod common;
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::TestRoot;
 use common::film::Film;
 use common::headless::Headless;
+use common::sounds::fixture;
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Reply, RunOutcome, Snapshot};
 use studio_core::{
@@ -50,19 +51,6 @@ fn create_cue(film: &mut Film<'_>, name: &str, index: Option<u32>) -> CueId {
     }
 }
 
-fn create_shot(film: &mut Film<'_>, name: &str) -> ShotId {
-    let created = film.send(Command::CreateShot {
-        project: film.project,
-        name: name.to_owned(),
-        scene: None,
-        index: None,
-    });
-    match created {
-        Reply::ShotCreated { shot, .. } => shot,
-        other => panic!("expected ShotCreated, got {other:?}"),
-    }
-}
-
 /// The project's only Cue.
 fn the_cue(film: &mut Film<'_>) -> Cue {
     let mut cues = film.snapshot().project.cues;
@@ -95,7 +83,13 @@ fn cues_are_kept_in_order(studio: &mut dyn Studio, bundles: &Path) {
     let project = film.project;
     assert_eq!(names(&mut film), [""; 0], "a new project has none");
 
-    let music = create_cue(&mut film, "Music", None);
+    let create = Command::CreateCue {
+        project,
+        name: "Music".to_owned(),
+        index: None,
+    };
+    in_one_step(&mut film, create);
+    let music = the_cue(&mut film).id;
     let narration = create_cue(&mut film, "Narration", Some(0));
     assert_eq!(names(&mut film), ["Narration", "Music"]);
     let name = "Opening narration".to_owned();
@@ -160,7 +154,7 @@ fn a_cue_is_anchored_to_shots_until_they_go(studio: &mut dyn Studio, bundles: &P
     let Reply::SceneCreated { scene, .. } = scene else {
         panic!("expected SceneCreated, got {scene:?}");
     };
-    let (lighthouse, quay) = (film.shot, create_shot(&mut film, "Quay"));
+    let (lighthouse, quay) = (film.shot, film.create_shot("Quay"));
     film.send(Command::MoveShot {
         project,
         shot: quay,
@@ -289,6 +283,17 @@ fn a_cue_is_compiled_and_run_as_a_shot_is(studio: &mut dyn Studio, bundles: &Pat
     });
     let why = film.start(None).unwrap_err();
     assert!(matches!(why, Error::OverBudget { .. }), "{why:?}");
+
+    // All of it goes with the Cue, and comes back with it.
+    in_one_step(&mut film, Command::DeleteCue { project, cue });
+    film.send(Command::Undo { project });
+    let kept = film.snapshot().project;
+    assert_eq!((kept.cues[0].id, kept.cues[0].takes.len()), (cue, 2));
+    let shot = film.shot;
+    film.send(Command::CloseProject { project });
+    let bundle = bundles.join("Lighthouse.studio");
+    let mut film = Film::reopened(film.studio, &bundle, shot);
+    assert_eq!(film.snapshot().project, kept);
 }
 
 fn what_a_cue_cannot_have_is_named(studio: &mut dyn Studio, bundles: &Path) {
@@ -313,6 +318,36 @@ fn what_a_cue_cannot_have_is_named(studio: &mut dyn Studio, bundles: &Path) {
         CompileError::SetInCue { node: set },
     ];
     assert_eq!(why, Error::GraphInvalid { owner, errors });
+}
+
+/// An Output Node that gives back what it is fed is known by that.
+fn a_cue_delivers_an_asset_only_if_it_is_audio(studio: &mut dyn Studio, bundles: &Path) {
+    let mut film = film(studio, bundles);
+    let project = film.project;
+    for (file, node_types, is_audio) in [
+        ("tone.wav", &["asset_source"][..], true),
+        ("quadrants.png", &["asset_source"], false),
+        ("counter-sound.webm", &["asset_source"], false),
+        ("quadrants.png", &["asset_source", "edges"], false),
+    ] {
+        let owner = Owner::Cue(create_cue(&mut film, file, None));
+        film.owner = owner;
+        let asset = film.import(&fixture(file));
+        let mut output = film.add("asset_source", [("asset", ParamValue::Asset(asset))]);
+        if node_types.len() > 1 {
+            let edges = film.add("edges", []);
+            film.connect((output, "media"), (edges, "media"));
+            output = edges;
+        }
+        film.set_output(output);
+        if is_audio {
+            compile(&mut film);
+            continue;
+        }
+        let errors = vec![CompileError::PictureInCue { node: output }];
+        let why = film.refusal(Command::Compile { project, owner });
+        assert_eq!(why, Error::GraphInvalid { owner, errors }, "{file}");
+    }
 }
 
 #[test]
@@ -355,6 +390,16 @@ fn what_a_cue_cannot_have_is_named_over_json_rpc() {
     over_json_rpc(what_a_cue_cannot_have_is_named);
 }
 
+#[test]
+fn a_cue_delivers_an_asset_only_if_it_is_audio_in_process() {
+    in_process(a_cue_delivers_an_asset_only_if_it_is_audio);
+}
+
+#[test]
+fn a_cue_delivers_an_asset_only_if_it_is_audio_over_json_rpc() {
+    over_json_rpc(a_cue_delivers_an_asset_only_if_it_is_audio);
+}
+
 /// Starts a Run of a Cue whose Job stays queued. The Cue is anchored to the
 /// Shot.
 fn queue_a_job(studio: &mut dyn Studio, bundles: &Path) {
@@ -369,21 +414,7 @@ fn queue_a_job(studio: &mut dyn Studio, bundles: &Path) {
     film.owner = Owner::Cue(cue);
     half_a_second(&mut film);
     film.start(None).unwrap();
-    job_in(&mut film, JobState::Submitted);
-}
-
-/// Waits until the only Job is in `state`.
-fn job_in(film: &mut Film<'_>, state: JobState) {
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let jobs = film.jobs();
-        assert!(jobs.len() <= 1, "{jobs:#?}");
-        if jobs.iter().any(|job| job.state == state) {
-            return;
-        }
-        assert!(Instant::now() < deadline, "never {state:?}: {jobs:#?}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    film.job_once(|job| job.state == JobState::Submitted);
 }
 
 fn the_job_is_picked_up_and_its_take_is_the_cues(studio: &mut dyn Studio, bundles: &Path) {
@@ -395,7 +426,7 @@ fn the_job_is_picked_up_and_its_take_is_the_cues(studio: &mut dyn Studio, bundle
         ("Rain", &[film.shot][..])
     );
     film.owner = Owner::Cue(cue.id);
-    job_in(&mut film, JobState::Succeeded);
+    film.job_once(|job| job.state == JobState::Succeeded);
 
     assert_eq!(film.run(), RunOutcome::Succeeded);
 

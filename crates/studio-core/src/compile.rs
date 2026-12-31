@@ -969,7 +969,10 @@ impl<'a> Compiler<'a> {
                 .push(CompileError::OutputNodeNotMedia { node: node.id });
         }
         if self.owner.cue().is_some() {
-            let has_picture = |port: &PortDecl| kind(port.ty).is_some_and(MediaKind::has_picture);
+            let has_picture = |port: &PortDecl| {
+                let made = self.output_type(&PortRef::new(node.id, &port.name));
+                made.and_then(kind).is_some_and(MediaKind::has_picture)
+            };
             if node.output && node_type.outputs.iter().any(has_picture) {
                 self.errors
                     .push(CompileError::PictureInCue { node: node.id });
@@ -1112,9 +1115,13 @@ impl<'a> Compiler<'a> {
     }
 
     fn is_video(&self, output: &PortRef) -> bool {
+        self.output_type(output) == Some(PortType::Video)
+    }
+
+    /// [`NodeGraph::output_type`] among the types and Assets there are.
+    fn output_type(&self, output: &PortRef) -> Option<PortType> {
         let types = |id: &NodeTypeId| self.node_types.get(id);
-        let ty = (self.graph).output_type(output, types, &self.project.assets);
-        ty == Some(PortType::Video)
+        (self.graph).output_type(output, types, &self.project.assets)
     }
 
     /// The type's defaults, overlaid with the params set on the Node, but none

@@ -200,12 +200,16 @@ impl Clip {
             }
             ClipSource::Asset { asset } => {
                 let target = project.asset(asset)?;
-                // Placed this way it would neither follow its Shot's or Cue's
-                // selected Take nor stop that being deleted.
+                // Placed this way it would neither follow its Shot's selected
+                // Take nor stop the Shot being deleted. No Clip is of a Cue.
                 let holds = |take: &Take| take.outputs.iter().any(|made| made.asset == asset);
                 if let Some((owner, _)) = project.takes().find(|(_, take)| holds(take)) {
+                    let instead = match owner {
+                        Owner::Shot(_) => format!("place {owner} instead"),
+                        Owner::Cue(_) => format!("it is of {owner}"),
+                    };
                     return Err(Error::InvalidArgument {
-                        reason: format!("Asset {asset} is a Take's media: place {owner} instead"),
+                        reason: format!("Asset {asset} is a Take's media: {instead}"),
                     });
                 }
                 if let Some(end) = limit(kind, &target.spec)

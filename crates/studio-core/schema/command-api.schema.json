@@ -10272,7 +10272,7 @@
           "type": "object"
         },
         {
-          "description": "Deletes a Scene together with its Shots.",
+          "description": "Deletes a Scene together with its Shots. A Cue that is anchored to one\nof them no longer is.",
           "properties": {
             "method": {
               "const": "delete_scene",
@@ -10494,6 +10494,7 @@
           "type": "object"
         },
         {
+          "description": "Renames a Cue; a name must not be blank.",
           "properties": {
             "method": {
               "const": "rename_cue",

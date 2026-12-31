@@ -575,7 +575,11 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
     if analyses(request) {
         return analyse(request, workspace);
     }
-    if let Ok(tone) = Tone::new(request) {
+    if request.capability() == Capability::TextToSoundEffect {
+        let tone = match Tone::new(request) {
+            Ok(tone) => tone,
+            Err(error) => return JobStatus::Failed(JobFailure::other(error.to_string())),
+        };
         workspace.phases.enter(JobPhase::Saving);
         let file = file.with_extension("wav");
         return match tone.write(&file, &*workspace.media_writer) {
