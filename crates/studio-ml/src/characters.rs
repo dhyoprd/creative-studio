@@ -2,6 +2,7 @@
 //! Endpoint which of its reference images show whom.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
 use studio_core::{CharacterImages, JobRequest};
 
@@ -13,19 +14,39 @@ pub(crate) fn introduced<'a>(
     request: &JobRequest,
     token: impl Fn(usize) -> String,
 ) -> Cow<'a, str> {
+    introduced_by(prompt, request, |_, images| images.map(&token).collect())
+}
+
+/// [`introduced`] for an Endpoint that calls all images of a Character by one
+/// name: `token`, of the Character's index.
+pub(crate) fn introduced_whole<'a>(
+    prompt: &'a str,
+    request: &JobRequest,
+    token: impl Fn(usize) -> String,
+) -> Cow<'a, str> {
+    introduced_by(prompt, request, |character, _| vec![token(character)])
+}
+
+/// [`introduced`], with `tokens` as what the Endpoint calls the Character at
+/// an index, whose images are those at a range of all of them.
+fn introduced_by<'a>(
+    prompt: &'a str,
+    request: &JobRequest,
+    tokens: impl Fn(usize, Range<usize>) -> Vec<String>,
+) -> Cow<'a, str> {
     let characters = request.characters();
     if characters.is_empty() {
         return Cow::Borrowed(prompt);
     }
     let mut next = 0;
-    let mut introduce = |character: &CharacterImages| {
+    let mut introduce = |(index, character): (usize, &CharacterImages)| {
         let images = next..next + character.images.len();
         next = images.end;
-        let tokens: Vec<String> = images.map(&token).collect();
+        let tokens = tokens(index, images);
         let shows = if tokens.len() == 1 { "shows" } else { "show" };
         format!("{} {shows} {}.", in_a_row(&tokens), character.name)
     };
-    let line: Vec<String> = characters.iter().map(&mut introduce).collect();
+    let line: Vec<String> = characters.iter().enumerate().map(&mut introduce).collect();
     let line = line.join(" ");
     Cow::Owned(match prompt.is_empty() {
         true => line,
@@ -83,6 +104,12 @@ mod tests {
              Image 5 and Image 6 show Cy.\n Ana greets Bo the dog.\nCy waves."
         );
         assert_eq!(introduced(prompt, &showing(&[]), token), prompt);
+        let whole = introduced_whole(prompt, &request, |index| format!("@Element{}", index + 1));
+        assert_eq!(
+            whole,
+            "@Element1 shows Ana. @Element2 shows Bo the dog. @Element3 shows Cy.\n Ana greets \
+             Bo the dog.\nCy waves."
+        );
         let alone = introduced("", &showing(&[("Ana", 1)]), token);
         assert_eq!(alone, "Image 1 shows Ana.");
     }

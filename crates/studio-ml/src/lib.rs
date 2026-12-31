@@ -12,8 +12,6 @@ use crate::local::{Devices, LocalProvider};
 use crate::weights::Store;
 
 mod camera;
-// No other adapter takes Characters yet.
-#[cfg(feature = "test-provider")]
 mod characters;
 mod elevenlabs;
 mod fal;

@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use studio_core::{
-    ColorMeta, ColorRange, EditRate, Format, Frame, JobRequest, KeyReader, MediaWriter,
-    PixelFormat, Provider, ProviderId, ProviderKey, Rational, Resolution, SecretError, VideoCodec,
-    VideoEncoding, YuvMatrix,
+    CharacterImages, ColorMeta, ColorRange, EditRate, Format, Frame, JobRequest, KeyReader,
+    MediaWriter, PixelFormat, Provider, ProviderId, ProviderKey, Rational, Resolution, SecretError,
+    VideoCodec, VideoEncoding, YuvMatrix,
 };
 use studio_media::Writer;
 use studio_ml::ProvidersConfig;
@@ -29,6 +29,14 @@ pub const ANIMATION_ENDPOINT: &str = "fal-ai/veo3.1/lite/image-to-video";
 pub const BETTER_ANIMATION_ENDPOINT: &str = "alibaba/wan-3.0/image-to-video";
 /// Its Endpoint for the depth maps of videos.
 pub const DEPTH_ENDPOINT: &str = "fal-ai/depth-anything-video";
+/// Its text-to-image Endpoint for Characters.
+pub const CHARACTERS_ENDPOINT: &str = "fal-ai/bytedance/seedream/v4.5/edit";
+/// Its Endpoint that makes video of Characters, from an image or from none.
+pub const ELEMENTS_ENDPOINT: &str = "kling/v4/reference-to-video";
+/// [`ELEMENTS_ENDPOINT`]'s, for less.
+pub const CHEAPER_ELEMENTS_ENDPOINT: &str = "kling/v4/flash/reference-to-video";
+/// Its Endpoint that makes video of Characters from text alone.
+pub const REFERENCES_ENDPOINT: &str = "alibaba/wan-3.0/reference-to-video";
 /// The prompt of `fal/still_made`, `fal/video_made` and
 /// `fal/picture_animated`.
 pub const PROMPT: &str = "A lighthouse at dusk";
@@ -335,6 +343,110 @@ pub fn animations() -> Vec<Recording> {
     let picture = std::fs::read(picture()).unwrap();
     recordings[1].exchanges.push(file_at(&url, &picture));
     recordings
+}
+
+/// A server that takes `pictures`, uploaded one after another, each once, and
+/// has them from then on. With where it has them.
+pub fn uploads(pictures: &[Vec<u8>]) -> (Recording, Vec<String>) {
+    let mut uploads = Recording::load("fal/picture_animated");
+    let link = uploaded_to(&uploads);
+    uploads.exchanges.truncate(2);
+    let recorded = serde_json::to_string(&uploads).unwrap();
+    uploads.exchanges.clear();
+    let mut links = Vec::new();
+    for (at, picture) in pictures.iter().enumerate() {
+        let own = link.replace("scrubbed", &format!("picture{at}"));
+        let mut upload: Recording = serde_json::from_str(&recorded.replace(&link, &own)).unwrap();
+        upload.exchanges[1].request.body = Body::of(picture);
+        uploads.exchanges.append(&mut upload.exchanges);
+        uploads.exchanges.push(file_at(&own, picture));
+        links.push(own);
+    }
+    (uploads, links)
+}
+
+/// Has every submission in `recordings` be one to `endpoint`, for a Model that
+/// nothing is recorded of. `input` is what it should be sent for a prompt and
+/// a seed. What is recorded twice for one input, as for a Model that takes no
+/// seed, is only there once.
+pub fn submit_to(
+    recordings: &mut [Recording],
+    endpoint: &str,
+    input: impl Fn(&str, u64) -> serde_json::Value,
+) {
+    const QUEUE: &str = "https://queue.fal.run/";
+    let app = |endpoint: &str| {
+        let mut parts = endpoint.split('/');
+        [parts.next().unwrap(), parts.next().unwrap()].join("/")
+    };
+    let mut inputs = Vec::new();
+    for recording in recordings {
+        let is_submission = |exchange: &&Exchange| {
+            exchange.request.method == "POST" && exchange.request.url.starts_with(QUEUE)
+        };
+        let submission = recording.exchanges.iter().find(is_submission);
+        let recorded = submission.unwrap().request.url.replace(QUEUE, "");
+        let requests = |endpoint| format!("{QUEUE}{}/requests", app(endpoint));
+        let json = serde_json::to_string(recording).unwrap();
+        *recording =
+            serde_json::from_str(&json.replace(&requests(&recorded), &requests(endpoint))).unwrap();
+        recording.exchanges.retain_mut(|Exchange { request, .. }| {
+            if let Some(Body::Json(asked)) = &mut request.body
+                && request.url.starts_with(QUEUE)
+            {
+                request.url = format!("{QUEUE}{endpoint}");
+                let seed = asked["seed"].as_u64().unwrap_or_default();
+                *asked = input(asked["prompt"].as_str().unwrap(), seed);
+                let is_new = !inputs.contains(asked);
+                inputs.push(asked.clone());
+                return is_new;
+            }
+            true
+        });
+    }
+}
+
+/// `count` pictures of one grey each, in files in `dir`.
+pub fn pictures(dir: &Path, count: u8) -> Vec<PathBuf> {
+    let (width, height) = (400, 300);
+    let picture = |at: u8| {
+        let file = dir.join(format!("picture{at}.png"));
+        let grey = Frame {
+            pts: Rational::ZERO,
+            width,
+            height,
+            format: PixelFormat::Rgb8,
+            color: ColorMeta {
+                matrix: YuvMatrix::Bt709,
+                range: ColorRange::Full,
+            },
+            data: vec![40 + 20 * at; PixelFormat::Rgb8.frame_len(width, height)],
+        };
+        Writer::new().write_still(&file, &grey).unwrap();
+        file
+    };
+    (0..count).map(picture).collect()
+}
+
+/// The bytes of each of `files`.
+pub fn read_all(files: &[PathBuf]) -> Vec<Vec<u8>> {
+    let read = |file: &PathBuf| std::fs::read(file).unwrap();
+    files.iter().map(read).collect()
+}
+
+/// `request`, showing each of these Characters by the pictures in its files.
+pub fn showing(mut request: JobRequest, shown: &[(&str, &[PathBuf])]) -> JobRequest {
+    let shown = shown.iter().map(|(name, files)| CharacterImages {
+        name: (*name).to_owned(),
+        images: files.iter().map(|file| media(file)).collect(),
+    });
+    match &mut request {
+        JobRequest::TextToVideo { characters, .. }
+        | JobRequest::TextToImage { characters, .. }
+        | JobRequest::ImageToVideo { characters, .. } => *characters = shown.collect(),
+        other => panic!("{other:?} shows nobody"),
+    }
+    request
 }
 
 /// `fal/still_made`, and `fal/picture_animated` as it would have been with

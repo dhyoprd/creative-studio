@@ -320,7 +320,9 @@ fn what_a_node_may_be_pinned_to_is_listed(studio: &mut dyn Studio, bundles: &Pat
     );
     assert_eq!(of_test.ruled_out, []);
     // fal has no key here, which no pin wins over.
-    let of_fal = endpoints.iter().find(|c| c.endpoint.provider.0 == "fal");
+    let of_fal = endpoints
+        .iter()
+        .find(|c| c.endpoint.id.0 == "fal-ai/z-image/turbo");
     let provider = ProviderId("fal".to_owned());
     assert_eq!(
         of_fal.unwrap().ruled_out,
