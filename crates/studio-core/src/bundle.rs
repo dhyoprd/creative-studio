@@ -243,6 +243,8 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE clip ADD COLUMN fade_out_den INTEGER NOT NULL DEFAULT 1;
      ALTER TABLE clip ADD COLUMN crossfade_num INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE clip ADD COLUMN crossfade_den INTEGER NOT NULL DEFAULT 1;",
+    // 22: the Clip that each is linked with, which none was.
+    "ALTER TABLE clip ADD COLUMN linked INTEGER;",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -726,7 +728,7 @@ impl Bundle {
                 "SELECT id, track, shot, pinned_take, asset,
                         start_num, start_den, in_num, in_den, out_num, out_den, output, gain,
                         fade_in_num, fade_in_den, fade_out_num, fade_out_den,
-                        crossfade_num, crossfade_den
+                        crossfade_num, crossfade_den, linked
                  FROM clip ORDER BY id",
             )
             .map_err(Error::storage)?;
@@ -754,11 +756,12 @@ impl Bundle {
                     time(15)?,
                     time(17)?,
                 ];
-                Ok((id, track, source, times, row.get::<_, i32>(12)?))
+                let linked = optional_unsigned(row, 19)?.map(ClipId);
+                Ok((id, track, source, times, row.get::<_, i32>(12)?, linked))
             })
             .map_err(Error::storage)?;
         for row in rows {
-            let (id, track, source, times, gain) =
+            let (id, track, source, times, gain, linked) =
                 row.map_err(|error| self.reading("damaged Clip rows", error))?;
             let damaged = |error: Error| self.damaged(format!("Clip {id} is damaged: {error}"));
             let [start, in_point, out_point, fade_in, fade_out, crossfade] =
@@ -769,6 +772,7 @@ impl Bundle {
                 start: start.map_err(damaged)?,
                 in_point: in_point.map_err(damaged)?,
                 out_point: out_point.map_err(damaged)?,
+                linked,
                 sound: ClipSound {
                     gain: Gain::new(gain).map_err(damaged)?,
                     fade_in: fade_in.map_err(damaged)?,
@@ -781,6 +785,7 @@ impl Bundle {
             (clip.check_source(kind, storyboard, assets)).map_err(damaged)?;
             timeline.insert_clip(track, clip).map_err(damaged)?;
         }
+        (timeline.check_links()).map_err(|error| self.damaged(error.to_string()))?;
         Ok(timeline)
     }
 
@@ -1322,9 +1327,9 @@ fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<
                                start_num, start_den, in_num, in_den, out_num, out_den,
                                output, gain,
                                fade_in_num, fade_in_den, fade_out_num, fade_out_den,
-                               crossfade_num, crossfade_den)
+                               crossfade_num, crossfade_den, linked)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                     ?14, ?15, ?16, ?17, ?18, ?19)",
+                     ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         )
         .map_err(Error::storage)?;
     for (position, track) in timeline.tracks.iter().enumerate() {
@@ -1373,6 +1378,7 @@ fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<
                     clip.sound.fade_out.den(),
                     clip.sound.crossfade.num(),
                     clip.sound.crossfade.den(),
+                    clip.linked.map(|linked| stored(linked.0)).transpose()?,
                 ])
                 .map_err(Error::storage)?;
         }
@@ -1679,6 +1685,7 @@ mod tests {
                 in_point,
                 out_point,
                 sound: ClipSound::default(),
+                linked: None,
             }],
         };
         let expected = [

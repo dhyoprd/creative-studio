@@ -122,6 +122,7 @@ impl Bench {
             start: Rational::ZERO,
             in_point: Rational::ZERO,
             out_point: r(1, 1),
+            with_sound: false,
         })?;
         match placed {
             Reply::ClipPlaced { clip, .. } => Ok(clip),
@@ -469,6 +470,7 @@ fn audio_and_what_it_is_refused_cross_the_wire() {
         start: Rational::ZERO,
         in_point: Rational::ZERO,
         out_point: r(1, 4),
+        with_sound: false,
     });
     let played = send(Command::StartPlayback {
         project,

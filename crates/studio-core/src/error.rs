@@ -304,6 +304,19 @@ pub enum Error {
     #[error("no Clip ends where Clip {clip} starts, to crossfade it with")]
     NothingToCrossfade { clip: ClipId },
 
+    /// The Clip is linked with another, and was to be linked or given a sound.
+    #[error("Clip {clip} is linked already")]
+    ClipIsLinked { clip: ClipId },
+
+    /// The Clip is linked with none.
+    #[error("Clip {clip} isn't linked")]
+    ClipIsNotLinked { clip: ClipId },
+
+    /// What was asked of a Clip can't be done to the one linked with it, so it is
+    /// done to neither.
+    #[error("Clip {clip}, which is linked with it, can't follow: {reason}")]
+    LinkedClipStays { clip: ClipId, reason: String },
+
     /// The Track holds sound, and pictures were to go on it.
     #[error("Track {track} holds sound, not pictures")]
     TrackIsAudio { track: TrackId },
@@ -478,6 +491,9 @@ impl Error {
             Error::OutputIsSilent { .. } => 2013,
             Error::FadesTooLong { .. } => 2014,
             Error::NothingToCrossfade { .. } => 2015,
+            Error::ClipIsLinked { .. } => 2016,
+            Error::ClipIsNotLinked { .. } => 2017,
+            Error::LinkedClipStays { .. } => 2018,
             Error::ExportNotRunning { .. } => 2100,
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
@@ -844,6 +860,24 @@ mod tests {
                 Error::NothingToCrossfade { clip: ClipId(1) },
                 2015,
                 "nothing_to_crossfade",
+            ),
+            (
+                Error::ClipIsLinked { clip: ClipId(1) },
+                2016,
+                "clip_is_linked",
+            ),
+            (
+                Error::ClipIsNotLinked { clip: ClipId(1) },
+                2017,
+                "clip_is_not_linked",
+            ),
+            (
+                Error::LinkedClipStays {
+                    clip: ClipId(1),
+                    reason: "it would start before 0".to_owned(),
+                },
+                2018,
+                "linked_clip_stays",
             ),
             (
                 Error::ExportNotRunning {

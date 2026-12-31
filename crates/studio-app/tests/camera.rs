@@ -312,6 +312,7 @@ fn placing_moving_and_trimming_a_clip_never_changes_a_camera() {
             start: time(0, 1),
             in_point: time(0, 1),
             out_point: time(1, 1),
+            with_sound: false,
         },
     );
     let Ok(Reply::ClipPlaced { clip, .. }) = placed else {

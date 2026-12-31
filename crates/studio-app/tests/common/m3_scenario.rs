@@ -940,6 +940,7 @@ fn a_sound(film: &mut Film<'_>, vendor: &Loopback) {
             start: Rational::ZERO,
             in_point: Rational::ZERO,
             out_point: half,
+            with_sound: false,
         }))
     };
     let of_asset = place(ClipSource::Asset { asset });

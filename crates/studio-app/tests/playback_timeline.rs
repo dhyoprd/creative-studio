@@ -164,6 +164,7 @@ fn place(
         start,
         in_point: Rational::ZERO,
         out_point,
+        with_sound: false,
     }) {
         Ok(Reply::ClipPlaced { clip, .. }) => clip,
         other => panic!("expected ClipPlaced, got {other:?}"),

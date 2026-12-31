@@ -41,6 +41,7 @@ mod job_slots;
 mod job_watch;
 mod jobs;
 mod ledger;
+mod links;
 mod live_jobs;
 mod machine;
 mod map_frames;

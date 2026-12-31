@@ -1115,6 +1115,17 @@
           "$ref": "#/$defs/Rational",
           "description": "Where in the source it starts, in seconds."
         },
+        "linked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClipId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Clip it stays with: on a video Track that with its sound, and on an\naudio Track that with its picture. What is done to where, what and which\nTake the one plays is done to the other."
+        },
         "out_point": {
           "$ref": "#/$defs/Rational",
           "description": "Where in the source it stops, in seconds: the first time left out."
@@ -4233,6 +4244,61 @@
           "type": "object"
         },
         {
+          "description": "The Clip is linked with another, and was to be linked or given a sound.",
+          "properties": {
+            "clip": {
+              "$ref": "#/$defs/ClipId"
+            },
+            "error": {
+              "const": "clip_is_linked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "clip"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Clip is linked with none.",
+          "properties": {
+            "clip": {
+              "$ref": "#/$defs/ClipId"
+            },
+            "error": {
+              "const": "clip_is_not_linked",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "clip"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What was asked of a Clip can't be done to the one linked with it, so it is\ndone to neither.",
+          "properties": {
+            "clip": {
+              "$ref": "#/$defs/ClipId"
+            },
+            "error": {
+              "const": "linked_clip_stays",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "clip",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Track holds sound, and pictures were to go on it.",
           "properties": {
             "error": {
@@ -7242,6 +7308,9 @@
             "import_media",
             "add_track",
             "place_clip",
+            "add_clip_sound",
+            "link_clips",
+            "unlink_clip",
             "move_clip",
             "trim_clip",
             "remove_clip",
@@ -8976,7 +9045,7 @@
           "type": "object"
         },
         {
-          "description": "`place_clip` was applied; the project is now at `revision`.",
+          "description": "`place_clip` or `add_clip_sound` was applied; the project is now at\n`revision`.",
           "properties": {
             "clip": {
               "$ref": "#/$defs/ClipId"
@@ -8987,6 +9056,17 @@
             },
             "revision": {
               "$ref": "#/$defs/Revision"
+            },
+            "sound": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ClipId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The Clip with its sound, if `place_clip` placed that too."
             }
           },
           "required": [
@@ -9007,7 +9087,7 @@
               "type": "array"
             },
             "placed": {
-              "description": "The Clips it placed, in Storyboard order.",
+              "description": "The Clips it placed on the video Track, in Storyboard order.",
               "items": {
                 "$ref": "#/$defs/ClipId"
               },
@@ -9024,6 +9104,13 @@
               "description": "The Shots it would have placed but couldn't, in Storyboard order:\nthey have no Take, or are in `audio_only`.",
               "items": {
                 "$ref": "#/$defs/ShotId"
+              },
+              "type": "array"
+            },
+            "sounds": {
+              "description": "The Clips with the sound of those that have any, in the same order.",
+              "items": {
+                "$ref": "#/$defs/ClipId"
               },
               "type": "array"
             }
@@ -11146,7 +11233,7 @@
           "type": "object"
         },
         {
-          "description": "Places a Shot or an imported Asset on a Track as a Clip, showing it\nfrom `in_point` to `out_point` from `start` on the Timeline. On an audio\nTrack its sound is placed instead of its picture. Clips on one Track\ncan't overlap. What has no picture is refused on a video Track, and\nwhat has no sound on an audio Track.",
+          "description": "Places a Shot or an imported Asset on a Track as a Clip, showing it\nfrom `in_point` to `out_point` from `start` on the Timeline. On an audio\nTrack its sound is placed instead of its picture. Clips on one Track\ncan't overlap. What has no picture is refused on a video Track, and\nwhat has no sound on an audio Track.\n\n`with_sound` asks for the sound of a picture too. If it has any, that\ngoes over the same time on the first audio Track with room, or on a new\none, and the two Clips are linked.",
           "properties": {
             "method": {
               "const": "place_clip",
@@ -11171,6 +11258,9 @@
                 },
                 "track": {
                   "$ref": "#/$defs/TrackId"
+                },
+                "with_sound": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -11180,6 +11270,97 @@
                 "start",
                 "in_point",
                 "out_point"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Places the sound of a Clip on a video Track, as `place_clip` does when\nasked for it. Refused if the Clip is linked already.",
+          "properties": {
+            "method": {
+              "const": "add_clip_sound",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "clip": {
+                  "$ref": "#/$defs/ClipId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "clip"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Links a Clip on a video Track with one on an audio Track, neither of\nwhich is linked. Whichever of them is then moved, trimmed, pinned or\nremoved, the same is done to the other, or to neither if that one can't\nbe. A Clip goes to another Track alone, and only Clips of the same Shot\nare pinned together.",
+          "properties": {
+            "method": {
+              "const": "link_clips",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "picture": {
+                  "$ref": "#/$defs/ClipId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "sound": {
+                  "$ref": "#/$defs/ClipId"
+                }
+              },
+              "required": [
+                "project",
+                "picture",
+                "sound"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Unlinks a Clip and the one it is linked with.",
+          "properties": {
+            "method": {
+              "const": "unlink_clip",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "clip": {
+                  "$ref": "#/$defs/ClipId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "clip"
               ],
               "type": "object"
             }
@@ -11503,7 +11684,7 @@
           "type": "object"
         },
         {
-          "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on a video Track, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds, and one that holds only\naudio is skipped for now. `track` can't be an audio Track. It is one mutation and\none undo step; with nothing to place it changes nothing, and the\nrevision stays.",
+          "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on a video Track, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds, and one that holds only\naudio is skipped for now. The sound of each goes along as with\n`place_clip`, linked. `track` can't be an audio Track. It is one mutation\nand one undo step; with nothing to place it changes nothing, and the\nrevision stays.",
           "properties": {
             "method": {
               "const": "seed_timeline",

@@ -101,6 +101,11 @@ pub struct Clip {
     pub in_point: Rational,
     /// Where in the source it stops, in seconds: the first time left out.
     pub out_point: Rational,
+    /// The Clip it stays with: on a video Track that with its sound, and on an
+    /// audio Track that with its picture. What is done to where, what and which
+    /// Take the one plays is done to the other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked: Option<ClipId>,
     /// How it sounds, on an audio Track.
     #[serde(default, skip_serializing_if = "ClipSound::is_default")]
     pub sound: ClipSound,
@@ -337,7 +342,7 @@ impl Timeline {
     /// Where `track` is, if `clip`'s times are sound, it names an Output Node
     /// only for its sound, and no other Clip on the Track plays during
     /// them. Clips that only touch don't overlap.
-    fn room_for(&self, track: TrackId, clip: &Clip) -> Result<usize, Error> {
+    pub(crate) fn room_for(&self, track: TrackId, clip: &Clip) -> Result<usize, Error> {
         let end = clip.check_times()?;
         let index = self.track_index(track)?;
         if let ClipSource::Shot {
@@ -699,6 +704,7 @@ pub(crate) mod tests {
             in_point,
             out_point: out,
             sound: ClipSound::default(),
+            linked: None,
         }
     }
 

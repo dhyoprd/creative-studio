@@ -147,6 +147,7 @@ fn a_sound_becomes_a_take_that_the_timeline_refuses(
             start: Rational::ZERO,
             in_point: Rational::ZERO,
             out_point: Rational::new(1, 2).unwrap(),
+            with_sound: false,
         }))
     };
     let of_the_shot = ClipSource::Shot {

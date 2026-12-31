@@ -231,6 +231,7 @@ mod tests {
                 crossfade: tenths(crossfade),
                 ..ClipSound::default()
             },
+            linked: None,
         }
     }
 

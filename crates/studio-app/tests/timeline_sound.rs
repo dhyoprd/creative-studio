@@ -5,154 +5,16 @@
 
 mod common;
 
-use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use common::TestRoot;
 use common::headless::Headless;
-use common::shot::{until_finished, yielded};
-use common::sounds::{RATE, fixture, read, write};
+use common::heard_timeline::{Bench, PATIENCE, STEREO, asset, at, audio, ended, runs};
+use common::sounds::{fixture, read, write};
 use studio_core::api::{Command, Event, Reply, Request};
 use studio_core::{
-    AssetId, Clip, ClipId, ClipSound, ClipSoundChange, ClipSource, Error, FrameStreamId, Gain,
-    NodeId, Pan, ParamValue, PlaybackSource, PlaybackStopReason, ProjectId, Rational, ShotId,
-    SoundLayout, TakeId, Timeline, Track, TrackId, TrackKind, TrackSound,
+    Clip, ClipId, ClipSound, ClipSoundChange, ClipSource, Error, Gain, Pan, ParamValue, Rational,
+    SoundLayout, Timeline, Track, TrackId, TrackKind,
 };
-use studio_media::ManualDevice;
-
-const PATIENCE: Duration = Duration::from_secs(30);
-
-const fn audio(layout: SoundLayout) -> TrackKind {
-    TrackKind::Audio(TrackSound::plain(layout))
-}
-
-const STEREO: TrackKind = audio(SoundLayout::Stereo);
-
-/// The time `count` samples from the start.
-fn at(count: i64) -> Rational {
-    Rational::new(count, RATE).unwrap()
-}
-
-struct Bench {
-    root: TestRoot,
-    device: ManualDevice,
-    project: ProjectId,
-}
-
-impl Bench {
-    fn new() -> Bench {
-        let device = ManualDevice::new();
-        let root = TestRoot::heard_on(&device);
-        let (project, ..) = root.create("Pilot", "");
-        Bench {
-            root,
-            device,
-            project,
-        }
-    }
-
-    /// Imports a sound of `count` samples that are all `level`.
-    fn steady(&self, name: &str, level: f32, count: usize) -> AssetId {
-        let file = self.root.bundles().join(name);
-        write(&file, SoundLayout::Mono, &vec![level; count]);
-        self.root.import(self.project, file)
-    }
-
-    fn import(&self, name: &str) -> AssetId {
-        self.root.import(self.project, fixture(name))
-    }
-
-    /// A new Take of `shot`, or of a new Shot, with an Output Node for each of
-    /// `media`, and those Nodes.
-    fn take_of(&self, media: &[AssetId]) -> (ShotId, TakeId, Vec<NodeId>) {
-        let project = self.project;
-        let shot = self.root.create_shot(project, None, "Narrated").unwrap();
-        let nodes = Vec::from_iter(media.iter().map(|&asset| {
-            let params = [("asset", ParamValue::Asset(asset))];
-            let source = self.root.add_node(project, shot, "asset_source", params);
-            self.root.set_output(project, shot, source);
-            source
-        }));
-        (shot, self.run(shot), nodes)
-    }
-
-    fn run(&self, shot: ShotId) -> TakeId {
-        let events = self.root.engine.subscribe();
-        let run = self.root.run(self.project, shot, None).unwrap();
-        yielded(&until_finished(&events, run))
-    }
-
-    fn add_track(&self, kind: TrackKind) -> TrackId {
-        let project = self.project;
-        match self.root.send(Command::AddTrack { project, kind }) {
-            Ok(Reply::TrackAdded { track, .. }) => track,
-            other => panic!("expected TrackAdded, got {other:?}"),
-        }
-    }
-
-    /// Places `source` at `start`, from one time of its media to another.
-    fn place(
-        &self,
-        track: TrackId,
-        source: ClipSource,
-        start: Rational,
-        (in_point, out_point): (Rational, Rational),
-    ) -> Result<ClipId, Error> {
-        let placed = self.root.send(Command::PlaceClip {
-            project: self.project,
-            track,
-            source,
-            start,
-            in_point,
-            out_point,
-        })?;
-        match placed {
-            Reply::ClipPlaced { clip, .. } => Ok(clip),
-            other => panic!("expected ClipPlaced, got {other:?}"),
-        }
-    }
-
-    fn timeline(&self) -> Timeline {
-        self.root.snapshot(self.project).project.timeline
-    }
-
-    fn play(&self) -> (FrameStreamId, Receiver<Event>) {
-        let events = self.root.engine.subscribe();
-        let play = Command::StartPlayback {
-            project: self.project,
-            source: PlaybackSource::Timeline,
-            start: Rational::ZERO,
-            range: None,
-            looping: false,
-            paused: false,
-        };
-        match self.root.send(play) {
-            Ok(Reply::PlaybackStarted { stream }) => (stream, events),
-            other => panic!("expected PlaybackStarted, got {other:?}"),
-        }
-    }
-
-    /// The next `count` samples of the left channel, which is what the right
-    /// one plays too.
-    fn hear(&self, count: usize) -> Vec<f32> {
-        self.device.play(count);
-        let heard = self.device.take_played();
-        let sides = heard.chunks_exact(2).inspect(|pair| {
-            assert_eq!(pair[0], pair[1]);
-        });
-        sides.map(|pair| pair[0]).collect()
-    }
-}
-
-/// `heard` as its levels, and how many samples each lasts.
-fn runs(heard: &[f32]) -> Vec<(f32, usize)> {
-    let alike = heard.chunk_by(|a, b| a == b);
-    alike.map(|run| (run[0], run.len())).collect()
-}
-
-fn asset(asset: AssetId) -> ClipSource {
-    ClipSource::Asset { asset }
-}
 
 #[test]
 fn sounds_go_on_audio_tracks_and_are_edited_like_pictures_to_the_sample() {
@@ -182,6 +44,7 @@ fn sounds_go_on_audio_tracks_and_are_edited_like_pictures_to_the_sample() {
             in_point,
             out_point,
             sound: ClipSound::default(),
+            linked: None,
         };
         Some((track, clip))
     };
@@ -347,16 +210,6 @@ fn the_sound_of_a_shot_follows_its_selected_take_or_a_pinned_one_or_an_output_no
         [(0.125, 100), (0.25, 100), (0.5, 100)]
     );
     ended(&events);
-}
-
-fn ended(events: &Receiver<Event>) {
-    loop {
-        let event = events.recv_timeout(PATIENCE).expect("an event");
-        if let Event::PlaybackStopped { reason, .. } = event {
-            assert_eq!(reason, PlaybackStopReason::Ended);
-            return;
-        }
-    }
 }
 
 #[test]
@@ -727,61 +580,6 @@ fn part(index: usize, from: usize, to: usize) -> f64 {
 /// falls is as loud as this for the rest of it.
 fn risen(part: f64) -> f64 {
     (part * std::f64::consts::FRAC_PI_2).sin()
-}
-
-impl Bench {
-    /// What is given of a gain, a fade in, a fade out and a crossfade, in
-    /// samples.
-    fn fade(&self, clip: ClipId, lengths: [Option<i64>; 3]) -> Result<(), Error> {
-        let [fade_in, fade_out, crossfade] = lengths.map(|length| length.map(at));
-        self.root.apply(Command::SetClipSound {
-            project: self.project,
-            clip,
-            change: ClipSoundChange {
-                gain: None,
-                fade_in,
-                fade_out,
-                crossfade,
-            },
-        })?;
-        Ok(())
-    }
-
-    fn move_to(&self, clip: ClipId, start: i64) {
-        let moved = Command::MoveClip {
-            project: self.project,
-            clip,
-            track: None,
-            start: at(start),
-        };
-        self.root.apply(moved).unwrap();
-    }
-
-    /// All `count` samples of the Timeline, played to its end.
-    fn hear_all(&self, count: usize) -> Vec<f32> {
-        let (_, events) = self.play();
-        let heard = self.hear(count);
-        ended(&events);
-        heard
-    }
-
-    /// The samples of the Timeline from the `from`th on, up to `count`.
-    fn hear_from(&self, from: usize, count: usize) -> Vec<f32> {
-        let (stream, events) = self.play();
-        let seek = Command::SeekPlayback {
-            project: self.project,
-            stream,
-            time: at(from as i64),
-        };
-        self.root.send(seek).unwrap();
-        let heard = self.hear(count - from);
-        ended(&events);
-        heard
-    }
-
-    fn sound_of(&self, clip: ClipId) -> ClipSound {
-        self.timeline().clip(clip).unwrap().1.sound
-    }
 }
 
 #[test]

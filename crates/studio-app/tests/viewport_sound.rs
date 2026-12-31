@@ -209,6 +209,7 @@ fn turning_to_the_timeline_ends_what_was_played_instead() {
             start: Rational::ZERO,
             in_point: Rational::ZERO,
             out_point: Rational::whole(4),
+            with_sound: false,
         };
         root.send(clip).unwrap();
     });

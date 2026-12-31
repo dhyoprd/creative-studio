@@ -221,6 +221,7 @@ mod tests {
                 in_point: Rational::ZERO,
                 out_point: r(1, 1),
                 sound: ClipSound::default(),
+                linked: None,
             }],
         });
 
@@ -275,6 +276,7 @@ mod tests {
             in_point: r(0, 1),
             out_point: r(1, 1),
             sound: ClipSound::default(),
+            linked: None,
         };
         let track = |id, clips| Track {
             id: TrackId(id),

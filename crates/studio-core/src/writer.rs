@@ -724,15 +724,21 @@ impl Writer {
             Some(Report::Node(node)) => Reply::NodeAdded { revision, node },
             Some(Report::Asset(asset)) => Reply::AssetImported { revision, asset },
             Some(Report::Track(track)) => Reply::TrackAdded { revision, track },
-            Some(Report::Clip(clip)) => Reply::ClipPlaced { revision, clip },
+            Some(Report::Clip { clip, sound }) => Reply::ClipPlaced {
+                revision,
+                clip,
+                sound,
+            },
             Some(Report::Take(_)) => Reply::Applied { revision },
             Some(Report::Seeded {
                 placed,
+                sounds,
                 skipped,
                 audio_only,
             }) => Reply::TimelineSeeded {
                 revision,
                 placed,
+                sounds,
                 skipped,
                 audio_only,
             },
