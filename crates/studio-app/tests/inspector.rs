@@ -10,7 +10,8 @@ use egui::{Key, Pos2};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::Command;
 use studio_core::{
-    AssetId, EndpointId, Node, NodeId, NodePin, ParamValue, ProjectId, Rational, ShotId, Storyboard,
+    AssetId, EndpointId, Node, NodeId, NodePin, ParamValue, ProjectId, Rational, Share, ShotId,
+    Storyboard, Strength,
 };
 
 /// Opens a project in the workspace after `setup` has built it through the
@@ -271,4 +272,40 @@ fn an_asset_param_is_picked_from_the_projects_assets() {
         node(&ui, source).params.get("asset"),
         Some(&ParamValue::Asset(asset))
     );
+}
+
+#[test]
+fn a_connected_control_maps_strength_is_edited_and_shown_as_it_is_sent() {
+    let root = TestRoot::with_config(|config| config.providers.test_provider.steered = true);
+    let mut ui = UiHarness::restored_in(root, None);
+    let mut still = NodeId(0);
+    open_project(&mut ui, |root, project| {
+        let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+        let prompt = root.add_node(project, shot, "prompt", []);
+        still = root.add_node(project, shot, "text_to_image", []);
+        root.connect(project, shot, (prompt, "text"), (still, "prompt"));
+        let picture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lighthouse.png");
+        let asset = ParamValue::Asset(root.import(project, picture));
+        let map = root.add_node(project, shot, "asset_source", [("asset", asset)]);
+        root.connect(project, shot, (map, "media"), (still, "depth"));
+    });
+    select_the_shot(&mut ui);
+    select_node(&mut ui, "Text to image #2");
+
+    ui.wait_until("the recommended strength", |ui| ui.has("Sent as 0.8 now"));
+    assert!(!ui.has("Param pose_strength"), "nothing is connected there");
+    set_param(&mut ui, "Param depth_strength", "2");
+    assert!(ui.has("depth_strength: “2” is not a strength: write auto, or 0 to 1."));
+    assert!(node(&ui, still).params.is_empty());
+
+    select_node(&mut ui, "Text to image #2");
+    set_param(&mut ui, "Param depth_strength", "0.25");
+    let quarter = Strength::Share(Share::new(0.25).unwrap());
+    assert_eq!(
+        node(&ui, still).params["depth_strength"],
+        ParamValue::Strength(quarter)
+    );
+    select_node(&mut ui, "Text to image #2");
+    ui.wait_until("the strength asked for", |ui| ui.has("Sent as 0.5 now"));
 }

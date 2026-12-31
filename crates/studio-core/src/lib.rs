@@ -13,6 +13,8 @@ mod character;
 mod character_lock;
 mod compile;
 mod consents;
+mod control;
+mod control_map;
 mod crop;
 mod date;
 mod edit;
@@ -82,6 +84,10 @@ pub use character_lock::{
 pub use compile::{
     CAMERA_FIT_PARAM, CHARACTERS_PARAM, CacheKey, CompileError, CompileWarning, DURATION_PARAM,
     DagInput, DagNode, EDIT_RATE_PARAM, ExecutionDag, FRAME_SIZE_PARAM, RESOLUTION_PARAM, compile,
+};
+pub use control::{
+    ControlKind, ControlLimits, ControlMap, ControlWish, FittedControl, Share, Strength,
+    StrengthRange,
 };
 pub use date::Date;
 pub use engine::Engine;

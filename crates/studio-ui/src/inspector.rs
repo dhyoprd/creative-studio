@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 use egui::{RichText, Role, Ui, WidgetInfo};
 use studio_core::api::Command;
 use studio_core::{
-    Asset, AssetId, CameraFit, Capability, CharacterId, DURATION_PARAM, EditRate,
-    EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM, Format, ModelId, Node, NodeId,
-    NodeTypeDescriptor, ParamKind, ParamValue, Project, ProjectId, RESOLUTION_PARAM, Rational,
-    Resolution, ResolutionChoice, Shot, ShotId, TakeId,
+    Asset, AssetId, CameraFit, Capability, CharacterId, ControlKind, DURATION_PARAM, EditRate,
+    EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM, Format, Millionths, ModelId, Node, NodeGraph,
+    NodeId, NodeTypeDescriptor, ParamKind, ParamValue, Project, ProjectId, RESOLUTION_PARAM,
+    Rational, Resolution, ResolutionChoice, Share, Shot, ShotId, Strength, TakeId,
 };
 
 use crate::compiled::Compiled;
@@ -184,7 +184,7 @@ impl InspectorPanel {
             Some(shot) => {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if let Some(node) = selected {
-                        self.node(ui, project, node, shown, &mut out);
+                        self.node(ui, project, &shot.graph, node, shown, &mut out);
                         ui.separator();
                     }
                     takes(ui, shot, &mut out);
@@ -208,6 +208,7 @@ impl InspectorPanel {
         &mut self,
         ui: &mut Ui,
         project: &Project,
+        graph: &NodeGraph,
         node: &Node,
         shown: Shown<'_>,
         out: &mut Outcome,
@@ -228,9 +229,16 @@ impl InspectorPanel {
             return;
         };
         for (name, default) in &declared.params {
+            let control = ControlKind::of_strength_param(name);
+            if control.is_some_and(|kind| !is_fed(graph, node.id, kind.input())) {
+                continue;
+            }
             self.param(ui, project, node, (name.as_str(), default), choices, out);
             if name == RESOLUTION_PARAM {
                 made_at(ui, node.id, shown.compiled);
+            }
+            if control.is_some() {
+                steers_at(ui, node.id, name, shown.compiled);
             }
             let value = node.params.get(name).unwrap_or(default);
             if declared.capability == Some(Capability::TextToSoundEffect)
@@ -343,6 +351,25 @@ fn made_at(ui: &mut Ui, node: NodeId, compiled: Option<&Compiled>) {
     }
 }
 
+/// Whether something is connected to the input `port` of `node`.
+fn is_fed(graph: &NodeGraph, node: NodeId, port: &str) -> bool {
+    let mut connections = graph.connections.iter();
+    connections.any(|c| c.to.node == node && c.to.port == port)
+}
+
+/// How strongly the Endpoint chosen is asked to follow a Control Map, by the
+/// param `name` as compile resolved it.
+fn steers_at(ui: &mut Ui, node: NodeId, name: &str, compiled: Option<&Compiled>) {
+    let Some(routed) = compiled.and_then(|compiled| compiled.node(node)) else {
+        return;
+    };
+    let said = match routed.params.get(name) {
+        Some(strength) => format!("Sent as {} now", format_param(strength)),
+        None => "The Endpoint has no setting for it".to_owned(),
+    };
+    aside(ui, said);
+}
+
 /// The menu of how much of the camera a Node insists on, returning the one
 /// picked.
 fn camera_fit_menu(
@@ -423,7 +450,16 @@ pub(crate) fn format_param(value: &ParamValue) -> String {
             let ids: Vec<String> = characters.iter().map(ToString::to_string).collect();
             ids.join(", ")
         }
+        ParamValue::Strength(strength) => strength.to_string(),
+        ParamValue::Number(number) => number.value().to_string(),
     }
+}
+
+fn strength(text: &str) -> Option<Strength> {
+    if text.eq_ignore_ascii_case("auto") {
+        return Some(Strength::Auto);
+    }
+    Share::new(text.parse().ok()?).map(Strength::Share)
 }
 
 /// What the user wrote in a param's box, as a value of `kind`, or why not.
@@ -477,6 +513,13 @@ pub(crate) fn parse_param(kind: ParamKind, written: &str) -> Result<ParamValue, 
             ids.map(ParamValue::Characters)
                 .map_err(|_| format!("“{text}” names no Characters: write their ids like 1, 2."))
         }
+        ParamKind::Strength => strength(text)
+            .map(ParamValue::Strength)
+            .ok_or_else(|| format!("“{text}” is not a strength: write auto, or 0 to 1.")),
+        ParamKind::Number => (text.parse().ok())
+            .and_then(Millionths::new)
+            .map(ParamValue::Number)
+            .ok_or_else(|| format!("“{text}” is not a number: write it like 0.4.")),
     }
 }
 

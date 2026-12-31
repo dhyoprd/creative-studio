@@ -14,6 +14,7 @@ use crate::camera::{CameraPath, Set};
 use crate::camera_fit::{CameraFit, CameraForm, CameraLoss, CameraWish};
 use crate::character::{Character, CharacterId, Crop};
 use crate::character_lock::{self, DagCharacter, DagReference};
+use crate::control::{ControlKind, ControlWish, Strength};
 use crate::date::Date;
 use crate::error::Error;
 use crate::exec::MediaRef;
@@ -239,9 +240,9 @@ impl DagNode {
         node_type: Option<&NodeTypeDescriptor>,
         upstream: &BTreeMap<NodeId, CacheKey>,
     ) -> CacheKey {
-        /// What the key hashes, in a stable serde form.
         /// An image of a Character, and the part of it that is sent.
         type Shown<'a> = (&'a BlobHash, Option<&'a Crop>);
+        /// What the key hashes, in a stable serde form.
         #[derive(Serialize)]
         struct Keyed<'a> {
             node_type: &'a NodeTypeId,
@@ -1064,8 +1065,10 @@ impl<'a> Compiler<'a> {
         inputs: &[DagInput],
         characters: &[DagCharacter],
     ) -> Wishes {
-        let media: Vec<(PortType, Extent)> = inputs
-            .iter()
+        let is_a_map = |input: &&DagInput| ControlKind::of_input(&input.port).is_some();
+        let (maps, others): (Vec<_>, Vec<_>) = inputs.iter().partition(is_a_map);
+        let media: Vec<(PortType, Extent)> = others
+            .into_iter()
             .filter_map(|input| {
                 let types = |id: &NodeTypeId| self.node_types.get(id);
                 let port = (self.graph).output_type(&input.from, types, &self.project.assets)?;
@@ -1074,6 +1077,21 @@ impl<'a> Compiler<'a> {
                 port.is_media().then_some((port, made))
             })
             .collect();
+        let controls = maps.into_iter().filter_map(|input| {
+            let kind = ControlKind::of_input(&input.port)?;
+            let strength = match params.get(kind.strength_param()) {
+                Some(ParamValue::Strength(strength)) => *strength,
+                _ => Strength::Auto,
+            };
+            Some(ControlWish {
+                kind,
+                media: match capability {
+                    Capability::TextToImage => MediaKind::Image,
+                    _ => MediaKind::Video,
+                },
+                strength,
+            })
+        });
         let picture = media.iter().find(|(port, _)| *port != PortType::Audio);
         let timed = media.iter().filter(|(port, _)| *port != PortType::Image);
         // Unknown as soon as one of them is.
@@ -1110,6 +1128,7 @@ impl<'a> Compiler<'a> {
             camera,
             characters: characters.iter().map(DagCharacter::wish).collect(),
             first_image: capability == Capability::ImageToVideo,
+            controls: controls.collect(),
         }
     }
 
@@ -1268,8 +1287,9 @@ impl<'a> Compiler<'a> {
     }
 }
 
-/// Replaces the size, resolution and length that `params` ask for with those
-/// `fitted` to an Endpoint.
+/// Replaces the size, resolution, length and strengths that `params` ask for
+/// with those `fitted` to an Endpoint. The strength of a Control Map that
+/// isn't there, or can't be set, is left out.
 pub(crate) fn resolve_fitted(fitted: &Fitted, params: &mut BTreeMap<String, ParamValue>) {
     params.remove(RESOLUTION_PARAM);
     let resolution = fitted.resolution.map(ResolutionChoice::Named);
@@ -1284,6 +1304,11 @@ pub(crate) fn resolve_fitted(fitted: &Fitted, params: &mut BTreeMap<String, Para
     for (name, value) in resolved {
         params.extend(value.map(|value| (name.to_owned(), value)));
     }
+    params.retain(|name, _| ControlKind::of_strength_param(name).is_none());
+    params.extend(fitted.controls.iter().filter_map(|control| {
+        let name = control.kind.strength_param().to_owned();
+        Some((name, ParamValue::Number(control.strength?)))
+    }));
 }
 
 /// The size and shape a Node that asks for `capability` wants its picture
@@ -1521,6 +1546,7 @@ fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::camera::Millionths;
     use crate::character::CharacterReference;
     use crate::character_lock::CharacterLimits;
     use crate::date::Date;
@@ -3242,6 +3268,72 @@ mod tests {
             unmet: LimitUnmet::Characters { asked: 1, most: 0 },
         };
         assert_eq!(errors(cast(&project)), [refused]);
+    }
+
+    /// A still that can follow a depth map, whose strength is `strength`, and
+    /// does if it `is_steered`, compiled for an Endpoint that offers 0 to 1.
+    fn steered_still(strength: Strength, is_steered: bool) -> Result<DagNode, Error> {
+        let mut registry = registry();
+        let mut still = registry
+            .get(&NodeTypeId::new("text_to_image"))
+            .unwrap()
+            .clone();
+        still.id = NodeTypeId::new("steered_still");
+        let map = PortDecl::optional("depth", PortType::Image);
+        still.inputs.push(map);
+        let name = ControlKind::Depth.strength_param().to_owned();
+        still.added_params.insert(name.clone());
+        let auto = ParamValue::Strength(Strength::Auto);
+        still.params.insert(name.clone(), auto);
+        let executor = std::sync::Arc::new(crate::run::tests::NoOp);
+        registry.register(still, executor).unwrap();
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        let source = graph.add("text_to_image");
+        let still = graph.add("steered_still");
+        graph.connect(prompt, "text", source, "prompt");
+        graph.connect(prompt, "text", still, "prompt");
+        if is_steered {
+            graph.connect(source, "image", still, "depth");
+        }
+        graph.set(still, &name, ParamValue::Strength(strength));
+        let mut maps = endpoint("maps", &[Capability::TextToImage]);
+        maps.limits.controls = crate::control::ControlLimits {
+            images: vec![ControlKind::Depth],
+            most: 1,
+            strength: Some(crate::control::StrengthRange {
+                min: Millionths::ZERO,
+                max: Millionths::ONE,
+                auto: Millionths::new(0.5).unwrap(),
+            }),
+            ..Default::default()
+        };
+        // It takes no input but the map, which isn't what it works from.
+        maps.limits.inputs = vec![MediaKind::Video];
+        let compiled = compile(
+            &project(graph),
+            SHOT,
+            Revision(1),
+            &registry,
+            &[maps],
+            &circumstances(),
+        )?;
+        Ok(compiled.nodes.into_iter().find(|n| n.id == still).unwrap())
+    }
+
+    #[test]
+    fn a_strength_is_in_the_key_as_what_is_sent_and_only_with_its_map() {
+        let share = |share| Strength::Share(crate::control::Share::new(share).unwrap());
+        let key = |strength, is_steered| steered_still(strength, is_steered).unwrap().key;
+
+        let auto = key(Strength::Auto, true);
+        assert_eq!(key(share(0.5), true), auto, "what it recommends");
+        assert_ne!(key(share(0.6), true), auto);
+        let alone = key(Strength::Auto, false);
+        assert_ne!(alone, auto);
+        assert_eq!(key(share(0.6), false), alone, "there is nothing to follow");
+        let unsteered = steered_still(share(0.6), false).unwrap();
+        assert!(!unsteered.params.contains_key("depth_strength"));
     }
 
     #[test]

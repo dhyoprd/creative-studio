@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use studio_core::{
-    AssetId, CAMERA_FIT_PARAM, CHARACTERS_PARAM, CameraFit, CameraPath, Capability, CostClass,
-    DURATION_PARAM, EDIT_RATE_PARAM, EditRate, ExecCtx, ExecError, Executor, FRAME_SIZE_PARAM,
-    Format, FrameRequest, JobNode, JobRequest, MediaKind, MediaRef, NodeRegistry,
+    AssetId, CAMERA_FIT_PARAM, CHARACTERS_PARAM, CameraFit, CameraPath, Capability, ControlKind,
+    CostClass, DURATION_PARAM, EDIT_RATE_PARAM, EditRate, ExecCtx, ExecError, Executor,
+    FRAME_SIZE_PARAM, Format, FrameRequest, JobNode, JobRequest, MediaKind, MediaRef, NodeRegistry,
     NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PixelFormat, PortDecl, PortType,
-    RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Value, Values,
+    RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Strength, Value, Values,
 };
 
 /// A text source Node: its `text` param on its `text` output.
@@ -25,7 +25,9 @@ pub const ASSET_SOURCE: &str = "asset_source";
 pub const TEXT_TO_VIDEO: &str = "text_to_video";
 /// A generic Job Node for `Capability::TextToImage`: a still from its
 /// `prompt` input, on its `image` output, at the `resolution` asked for and
-/// the frame size compile resolves, of the project's `characters` it names.
+/// the frame size compile resolves, of the project's `characters` it names
+/// and in the layout of the Control Maps on its `depth`, `pose` and `edges`
+/// inputs.
 pub const TEXT_TO_IMAGE: &str = "text_to_image";
 /// A generic Job Node for `Capability::ImageToVideo`: video that starts on
 /// its `first_image` input and goes on as its `prompt` input says, with the
@@ -139,10 +141,13 @@ fn text_to_image() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
         id: NodeTypeId::new(TEXT_TO_IMAGE),
         version: NodeVersion::Native(1),
-        inputs: vec![PortDecl::new("prompt", PortType::Text)],
+        inputs: steered_by(
+            PortType::Image,
+            vec![PortDecl::new("prompt", PortType::Text)],
+        ),
         outputs: vec![PortDecl::new("image", PortType::Image)],
-        params: BTreeMap::from([default_resolution(), no_characters()]),
-        added_params: BTreeSet::from([CHARACTERS_PARAM.to_owned()]),
+        params: with_strengths([default_resolution(), no_characters()]),
+        added_params: added([CHARACTERS_PARAM]),
         reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToImage),
@@ -230,6 +235,34 @@ fn no_characters() -> (String, ParamValue) {
     (CHARACTERS_PARAM.to_owned(), none)
 }
 
+/// `inputs`, and after them those for Control Maps, which are of type `map`.
+fn steered_by(map: PortType, inputs: Vec<PortDecl>) -> Vec<PortDecl> {
+    let maps = ControlKind::ALL.map(|kind| PortDecl::optional(kind.input(), map));
+    inputs.into_iter().chain(maps).collect()
+}
+
+/// `params`, and the strength of each Control Map.
+fn with_strengths<const N: usize>(
+    params: [(String, ParamValue); N],
+) -> BTreeMap<String, ParamValue> {
+    let auto = |kind: ControlKind| {
+        let strength = ParamValue::Strength(Strength::Auto);
+        (kind.strength_param().to_owned(), strength)
+    };
+    params
+        .into_iter()
+        .chain(ControlKind::ALL.map(auto))
+        .collect()
+}
+
+/// The params that a generation Node gained since M3: `names`, and the
+/// strength of each Control Map.
+fn added<const N: usize>(names: [&str; N]) -> BTreeSet<String> {
+    let strengths = ControlKind::ALL.map(ControlKind::strength_param);
+    let names = names.into_iter().chain(strengths);
+    names.map(str::to_owned).collect()
+}
+
 fn test_tint() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
         id: NodeTypeId::new(TEST_TINT),
@@ -300,6 +333,7 @@ impl Executor for TestTint {
 fn text_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
     let node = Generation { ctx, inputs };
     Ok(JobRequest::TextToVideo {
+        controls: Vec::new(),
         prompt: node.prompt()?,
         duration: node.duration()?,
         frame_size: node.frame_size()?,
@@ -320,6 +354,7 @@ fn text_to_image_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReques
         frame_size: node.frame_size()?,
         resolution: node.resolution(),
         characters: node.ctx.characters()?,
+        controls: ctx.controls(inputs)?,
         seed: ctx.node.seed,
     })
 }
@@ -329,6 +364,7 @@ fn text_to_image_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReques
 fn image_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
     let node = Generation { ctx, inputs };
     Ok(JobRequest::ImageToVideo {
+        controls: Vec::new(),
         first_image: node.media("first_image", &[MediaKind::Image])?,
         prompt: node.prompt()?,
         duration: node.duration()?,

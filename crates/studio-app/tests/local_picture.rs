@@ -29,6 +29,7 @@ use studio_ml::weights::{Store, StoreConfig, catalog};
 
 fn picture_of(prompt: &str, (width, height): (u32, u32), seed: u64) -> JobRequest {
     JobRequest::TextToImage {
+        controls: Vec::new(),
         characters: Vec::new(),
         prompt: prompt.to_owned(),
         frame_size: Format::new(width, height).unwrap(),

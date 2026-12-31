@@ -7,8 +7,9 @@
 //! camera is.
 
 use studio_core::{
-    BlobHash, Camera, CameraPath, ColorMeta, ColorRange, EditRate, Frame, JobRequest,
-    MoveDirection, PixelFormat, ProviderError, Rational, VideoCodec, VideoEncoding, YuvMatrix,
+    BlobHash, Camera, CameraPath, ColorMeta, ColorRange, ControlKind, EditRate, Frame, JobRequest,
+    Millionths, MoveDirection, PixelFormat, ProviderError, Rational, VideoCodec, VideoEncoding,
+    YuvMatrix,
 };
 
 /// The stamp's grid: 16 columns by 8 rows of cells, each one bit.
@@ -45,8 +46,9 @@ const INPUT_CHROMA: (u8, u8) = (160, 96);
 const CAMERA_CHROMA: i32 = 24;
 
 /// Which images a frame was made from: for a first image alone the start of
-/// its blob's hash, and with Characters the start of a hash over the first
-/// image, if any, and the name and images of each, in order.
+/// its blob's hash, and with Characters or Control Maps the start of a hash
+/// over the first image, if any, the name and images of each Character, and
+/// the kind, strength and image or video of each map, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InputStamp(u64);
 
@@ -60,7 +62,17 @@ impl InputStamp {
     /// The stamp of frames that start on `first_image`, if there is one, and
     /// were shown `characters`: the name of each, and its images.
     pub fn shown(first_image: Option<&BlobHash>, characters: &[(&str, &[BlobHash])]) -> InputStamp {
-        InputStamp::of(&BlobHash::of(&written(&(first_image, characters))))
+        InputStamp::given(first_image, characters, &[])
+    }
+
+    /// The stamp of frames that also follow `maps`: the kind of each, how
+    /// strongly, and the map.
+    pub fn given(
+        first_image: Option<&BlobHash>,
+        characters: &[(&str, &[BlobHash])],
+        maps: &[(ControlKind, Option<Millionths>, BlobHash)],
+    ) -> InputStamp {
+        InputStamp::of(&BlobHash::of(&written(&(first_image, characters, maps))))
     }
 
     /// The stamp of what `request` works from, if that is any image.
@@ -69,7 +81,7 @@ impl InputStamp {
             JobRequest::ImageToVideo { first_image, .. } => Some(&first_image.blob),
             _ => None,
         };
-        if request.characters().is_empty() {
+        if request.characters().is_empty() && request.controls().is_empty() {
             return first_image.map(InputStamp::of);
         }
         let images = request.characters().iter().map(|character| {
@@ -81,7 +93,11 @@ impl InputStamp {
             .iter()
             .map(|(name, blobs)| (*name, &blobs[..]))
             .collect();
-        Some(InputStamp::shown(first_image, &characters))
+        let maps = request.controls().iter();
+        let maps: Vec<_> = maps
+            .map(|map| (map.kind, map.strength, map.media.blob))
+            .collect();
+        Some(InputStamp::given(first_image, &characters, &maps))
     }
 
     /// The 64 bits it is drawn from.
@@ -552,10 +568,13 @@ fn content_hash(request: &JobRequest) -> u64 {
     let mut hash = FOLD_START;
     let mut eat = |bytes: &[u8]| hash = fold(hash, bytes);
     // Only what a request has is hashed: a still no time, and a request
-    // without a resolution, a camera or Characters as before there were any, which
-    // `MODEL_HASH` keeps.
+    // without a resolution, a camera, Characters or Control Maps as before there
+    // were any, which `MODEL_HASH` keeps.
     if !request.characters().is_empty() {
         eat(&written(&request.characters()));
+    }
+    if !request.controls().is_empty() {
+        eat(&written(&request.controls()));
     }
     let (prompt, time, size, resolution, seed, camera) = match request {
         JobRequest::TextToVideo {
@@ -640,12 +659,15 @@ fn mix(mut z: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use studio_core::{CharacterImages, Format, ImageSpec, MediaRef, MediaSpec, Resolution};
+    use studio_core::{
+        CharacterImages, ControlMap, Format, ImageSpec, MediaRef, MediaSpec, Resolution,
+    };
 
     use super::*;
 
     fn request() -> JobRequest {
         JobRequest::TextToVideo {
+            controls: Vec::new(),
             characters: Vec::new(),
             prompt: "A lighthouse at dusk".into(),
             duration: Rational::new(1, 2).unwrap(),
@@ -687,6 +709,7 @@ mod tests {
             unreachable!("it asks for a video")
         };
         let generated = Frames::new(&JobRequest::TextToVideo {
+            controls: Vec::new(),
             characters: Vec::new(),
             prompt,
             duration: Rational::new(1, 10).unwrap(),
@@ -721,6 +744,7 @@ mod tests {
         };
         let variants = [
             JobRequest::TextToVideo {
+                controls: Vec::new(),
                 characters: Vec::new(),
                 prompt: "A lighthouse at dawn".into(),
                 duration,
@@ -731,6 +755,7 @@ mod tests {
                 seed,
             },
             JobRequest::TextToVideo {
+                controls: Vec::new(),
                 characters: Vec::new(),
                 prompt: prompt.clone(),
                 duration: Rational::new(13, 24).unwrap(),
@@ -741,6 +766,7 @@ mod tests {
                 seed,
             },
             JobRequest::TextToVideo {
+                controls: Vec::new(),
                 characters: Vec::new(),
                 prompt: prompt.clone(),
                 duration,
@@ -751,6 +777,7 @@ mod tests {
                 seed,
             },
             JobRequest::TextToVideo {
+                controls: Vec::new(),
                 characters: Vec::new(),
                 prompt: prompt.clone(),
                 duration,
@@ -761,6 +788,7 @@ mod tests {
                 seed,
             },
             JobRequest::TextToVideo {
+                controls: Vec::new(),
                 characters: Vec::new(),
                 prompt: prompt.clone(),
                 duration,
@@ -771,6 +799,7 @@ mod tests {
                 seed: seed + 1,
             },
             JobRequest::TextToVideo {
+                controls: Vec::new(),
                 characters: Vec::new(),
                 prompt: prompt.clone(),
                 duration,
@@ -853,6 +882,7 @@ mod tests {
             unreachable!("it asks for a video")
         };
         let tiny = JobRequest::TextToVideo {
+            controls: Vec::new(),
             characters: Vec::new(),
             prompt: prompt.clone(),
             duration,
@@ -863,6 +893,7 @@ mod tests {
             seed,
         };
         let instant = JobRequest::TextToVideo {
+            controls: Vec::new(),
             characters: Vec::new(),
             prompt,
             duration: Rational::ZERO,
@@ -882,6 +913,7 @@ mod tests {
     }
     fn still_request(prompt: &str) -> JobRequest {
         JobRequest::TextToImage {
+            controls: Vec::new(),
             characters: Vec::new(),
             prompt: prompt.into(),
             frame_size: Format::new(128, 96).unwrap(),
@@ -893,6 +925,7 @@ mod tests {
     /// A request to animate the image whose bytes are `image`.
     fn animate(image: &[u8]) -> JobRequest {
         JobRequest::ImageToVideo {
+            controls: Vec::new(),
             characters: Vec::new(),
             first_image: MediaRef {
                 blob: BlobHash::of(image),
@@ -964,6 +997,44 @@ mod tests {
             let first = read_camera_stamp(&steered[0]);
             assert_ne!(first, read_camera_stamp(&steered[1]), "it moves");
         }
+    }
+
+    #[test]
+    fn a_still_says_which_maps_it_follows_and_how_strongly() {
+        let maps = |strength: Option<f64>| {
+            let strength = strength.map(|strength| Millionths::new(strength).unwrap());
+            [ControlKind::Depth, ControlKind::Edges].map(|kind| ControlMap {
+                kind,
+                strength,
+                media: MediaRef {
+                    blob: BlobHash::of(kind.input().as_bytes()),
+                    spec: MediaSpec::Image(ImageSpec {
+                        width: 128,
+                        height: 96,
+                        codec: "png".to_owned(),
+                    }),
+                },
+            })
+        };
+        let plain = frames(&still_request("A quay"));
+        let mut stamps = Vec::new();
+        for strength in [None, Some(0.5), Some(1.0)] {
+            let mut request = still_request("A quay");
+            let JobRequest::TextToImage { controls, .. } = &mut request else {
+                panic!("expected a still");
+            };
+            *controls = maps(strength).into();
+            let steered = frames(&request);
+
+            let given = maps(strength).map(|map| (map.kind, map.strength, map.media.blob));
+            let stamp = InputStamp::given(None, &[], &given);
+            assert_eq!(read_input_stamp(&steered[0]), Some(stamp));
+            assert_eq!(read_stamp(&steered[0]), read_stamp(&plain[0]));
+            assert_ne!(steered[0].data, plain[0].data);
+            stamps.push(stamp);
+        }
+        stamps.dedup();
+        assert_eq!(stamps.len(), 3);
     }
 
     #[test]

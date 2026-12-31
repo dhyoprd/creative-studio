@@ -392,6 +392,7 @@ fn clip() -> NodeRegistry {
     let executor = JobNode::new(
         |ctx: &ExecCtx<'_>, _: &Values| {
             Ok(JobRequest::TextToVideo {
+                controls: Vec::new(),
                 characters: Vec::new(),
                 prompt: "A lighthouse".to_owned(),
                 duration: Rational::whole(1),

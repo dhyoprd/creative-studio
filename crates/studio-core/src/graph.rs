@@ -9,8 +9,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
+use crate::camera::Millionths;
 use crate::camera_fit::CameraFit;
 use crate::character::CharacterId;
+use crate::control::Strength;
 use crate::error::Error;
 use crate::fitting::ResolutionChoice;
 use crate::model::{EditRate, Format};
@@ -197,6 +199,11 @@ pub enum ParamValue {
     /// Some of the project's Characters, in order, which compile resolves to
     /// their names and references. One that is named again counts once.
     Characters(Vec<CharacterId>),
+    /// How strongly a Control Map is to steer. Compile resolves it to a
+    /// [`ParamValue::Number`].
+    Strength(Strength),
+    /// A number in whatever unit its param is in.
+    Number(Millionths),
 }
 
 /// The type of a [`ParamValue`].
@@ -213,6 +220,8 @@ pub enum ParamKind {
     Asset,
     CameraFit,
     Characters,
+    Strength,
+    Number,
 }
 
 impl ParamValue {
@@ -229,6 +238,8 @@ impl ParamValue {
             ParamValue::Asset(_) => ParamKind::Asset,
             ParamValue::CameraFit(_) => ParamKind::CameraFit,
             ParamValue::Characters(_) => ParamKind::Characters,
+            ParamValue::Strength(_) => ParamKind::Strength,
+            ParamValue::Number(_) => ParamKind::Number,
         }
     }
 }
@@ -246,6 +257,8 @@ impl fmt::Display for ParamKind {
             ParamKind::Asset => "asset",
             ParamKind::CameraFit => "camera fit",
             ParamKind::Characters => "characters",
+            ParamKind::Strength => "strength",
+            ParamKind::Number => "number",
         })
     }
 }

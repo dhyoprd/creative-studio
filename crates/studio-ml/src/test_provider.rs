@@ -37,12 +37,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use studio_core::{
-    Aspect, BlobHash, CameraForm, CancelOutcome, CancelSignal, Capability, CharacterLimits, Date,
-    Durations, EndpointDescriptor, FailureKind, FrameRequest, JobFailure, JobHandle, JobId,
-    JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, Limits, MediaError,
-    MediaKind, MediaReader, MediaRef, ModelId, MoveDirection, OutputRights, PixelFormat, Price,
-    PriceUnit, Provider, ProviderError, ProviderFuture, ProviderId, Rational, Resolution,
-    ResolutionPrice, UsageTerms, Usd, Value,
+    Aspect, BlobHash, CameraForm, CancelOutcome, CancelSignal, Capability, CharacterLimits,
+    ControlKind, ControlLimits, Date, Durations, EndpointDescriptor, FailureKind, FrameRequest,
+    JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase, JobRequest, JobStatus,
+    JobWorkspace, Limits, MediaError, MediaKind, MediaReader, MediaRef, Millionths, ModelId,
+    MoveDirection, OutputRights, PixelFormat, Price, PriceUnit, Provider, ProviderError,
+    ProviderFuture, ProviderId, Rational, Resolution, ResolutionPrice, StrengthRange, UsageTerms,
+    Usd, Value,
 };
 
 pub use frames::{
@@ -95,6 +96,14 @@ pub const CHARACTERS_ENDPOINT: &str = "test/characters";
 /// from two sides, for `Capability::TextToImage` and
 /// `Capability::TextToVideo`.
 pub const CHARACTER_VIEWS_ENDPOINT: &str = "test/character-views";
+/// An Endpoint that takes up to two Control Maps of any kind, at a strength
+/// from 0 to 2, for `Capability::TextToImage`.
+pub const CONTROL_MAPS_ENDPOINT: &str = "test/control-maps";
+/// An Endpoint that makes nothing without a Control Map, takes one of depth or
+/// edges, and has no setting for its strength, for the same Capability.
+pub const LAYOUT_ENDPOINT: &str = "test/layout";
+/// What [`CONTROL_MAPS_ENDPOINT`] recommends as a strength.
+pub const CONTROL_STRENGTH: Millionths = Millionths::from_millionths(800_000).expect("in range");
 /// The procedural Model behind the others.
 pub const MODEL: &str = "test-procedural";
 /// The Model's fixed hash. Bump it whenever the frames for the same request change.
@@ -638,7 +647,7 @@ fn metered() -> [EndpointDescriptor; 3] {
 }
 
 /// The Endpoints that take more than a prompt and a first image.
-fn steered() -> [EndpointDescriptor; 4] {
+fn steered() -> [EndpointDescriptor; 6] {
     let follows = |id, camera| EndpointDescriptor {
         capabilities: vec![Capability::TextToVideo, Capability::ImageToVideo],
         limits: Limits {
@@ -687,6 +696,36 @@ fn steered() -> [EndpointDescriptor; 4] {
             // Of two that take a Character, the one that takes more is chosen.
             quality: QUALITY - 0.1,
             ..endpoint(CHARACTER_VIEWS_ENDPOINT, Capability::TextToImage)
+        },
+        EndpointDescriptor {
+            limits: Limits {
+                controls: ControlLimits {
+                    images: ControlKind::ALL.into(),
+                    most: 2,
+                    strength: Some(StrengthRange {
+                        min: Millionths::ZERO,
+                        max: Millionths::from_millionths(2_000_000).expect("in range"),
+                        auto: CONTROL_STRENGTH,
+                    }),
+                    ..ControlLimits::default()
+                },
+                ..Limits::default()
+            },
+            ..endpoint(CONTROL_MAPS_ENDPOINT, Capability::TextToImage)
+        },
+        EndpointDescriptor {
+            limits: Limits {
+                controls: ControlLimits {
+                    images: vec![ControlKind::Depth, ControlKind::Edges],
+                    most: 1,
+                    needed: true,
+                    ..ControlLimits::default()
+                },
+                ..Limits::default()
+            },
+            // Second to the one above for a map that both take.
+            quality: QUALITY - 0.1,
+            ..endpoint(LAYOUT_ENDPOINT, Capability::TextToImage)
         },
     ]
 }
