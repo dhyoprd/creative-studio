@@ -428,7 +428,8 @@ pub enum Command {
     /// Changes how a Clip on an audio Track sounds, in what is given, which is
     /// at least one value. Lengths are in seconds, and 0 is none. A fade needs
     /// room in its Clip beside the others, and a crossfade also another Clip that
-    /// touches this one before it, and room in that.
+    /// touches this one before it, and room in that. A crossfade takes the place
+    /// of the fades at its cut, in both Clips.
     SetClipSound {
         project: ProjectId,
         clip: ClipId,

@@ -39,6 +39,11 @@ pub(crate) fn seconds(time: Rational) -> f64 {
     time.num() as f64 / f64::from(time.den())
 }
 
+/// How long a frame is, in seconds.
+pub(crate) fn frame_length(rate: EditRate) -> f64 {
+    f64::from(rate.den()) / f64::from(rate.num())
+}
+
 /// The frame boundary nearest `at` seconds.
 pub(crate) fn frame(at: f64, rate: EditRate) -> Option<Rational> {
     let frames = (at * f64::from(rate.num()) / f64::from(rate.den())).round();

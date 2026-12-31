@@ -3,12 +3,13 @@
 
 use egui::{Id, RichText, Role, Ui, WidgetInfo};
 use studio_core::{
-    Clip, ClipId, ClipSoundChange, ClipSource, EditRate, Project, Rational, Shot, SoundLayout,
-    TakeId, Track, TrackKind,
+    Clip, ClipId, ClipSoundChange, ClipSource, Project, Rational, Shot, SoundLayout, TakeId, Track,
+    TrackKind,
 };
 
 use super::{InspectorPanel, Outcome};
 use crate::drafts::Entry;
+use crate::timeline::TrackSoundChange;
 use crate::{decibels, timecode, timeline};
 
 impl InspectorPanel {
@@ -67,7 +68,10 @@ impl InspectorPanel {
         let mut length = |name: &str, label: &str, now: Rational| {
             let shown = timecode::length(now, rate);
             self.typed(ui, id, (name, label), &shown, out, |text| {
-                parse_length(text, rate)
+                timecode::parse_length(text, rate).ok_or_else(|| {
+                    let text = text.trim();
+                    format!("“{text}” is not a length: write it like 00:00:01:12, or 1.5 s.")
+                })
             })
         };
         change.fade_in = length("Fade in", "Clip fade in", sound.fade_in);
@@ -110,13 +114,11 @@ impl InspectorPanel {
         let pan = self.typed(ui, id, names, &shown, out, decibels::parse_pan);
         let mut muted = sound.muted;
         let muted = (ui.checkbox(&mut muted, "Muted").changed()).then_some(muted);
-        if gain.is_some() || pan.is_some() || muted.is_some() {
-            out.timeline.push(timeline::Edit::TrackSound {
-                track: track.id,
-                gain,
-                pan,
-                muted,
-            });
+        let change = TrackSoundChange { gain, pan, muted };
+        if change != TrackSoundChange::default() {
+            let track = track.id;
+            out.timeline
+                .push(timeline::Edit::TrackSound { track, change });
         }
     }
 
@@ -153,32 +155,17 @@ impl InspectorPanel {
         current: Rational,
         out: &mut Outcome,
     ) -> Option<Rational> {
-        ui.label(name);
-        let id = ui.make_persistent_id(("clip", clip, name));
-        let shown = timecode::format(current, project.edit_rate);
+        let id = ui.make_persistent_id(("clip", clip));
+        let rate = project.edit_rate;
         let label = format!("Clip {}", name.to_lowercase());
-        let typed = self.drafts.text_box(ui, id, &label, &shown, Entry::Value)?;
-        let parsed = timecode::parse(&typed, project.edit_rate);
-        if parsed.is_none() {
-            out.refused = Some(format!(
-                "{name}: “{}” is not a timecode: write it like 00:00:02:12.",
-                typed.trim()
-            ));
-        }
-        parsed
-    }
-}
-
-/// What the user wrote for the length of a fade, as a timecode or in seconds.
-fn parse_length(written: &str, rate: EditRate) -> Result<Rational, String> {
-    let seconds = written.trim().trim_end_matches(['s', 'S']).trim_end();
-    timecode::parse(written, rate)
-        .or_else(|| super::rational(seconds))
-        .filter(|&length| length >= Rational::ZERO)
-        .ok_or_else(|| {
-            let written = written.trim();
-            format!("“{written}” is not a length: write it like 00:00:01:12, or 1.5 s.")
+        let shown = timecode::format(current, rate);
+        self.typed(ui, id, (name, &label), &shown, out, |typed| {
+            timecode::parse(typed, rate).ok_or_else(|| {
+                let typed = typed.trim();
+                format!("“{typed}” is not a timecode: write it like 00:00:02:12.")
+            })
         })
+    }
 }
 
 /// The menu that pins a Clip to one of its Shot's Takes, or lets it follow

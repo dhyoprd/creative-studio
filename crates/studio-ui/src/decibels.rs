@@ -4,14 +4,13 @@ use studio_core::{Gain, Pan};
 
 /// `gain` as in `-3.5 dB`.
 pub(crate) fn gain(gain: Gain) -> String {
-    format!("{} dB", f64::from(i32::from(gain)) / 100.0)
+    format!("{} dB", gain.decibels())
 }
 
 /// The gain nearest `decibels`, within what a gain can be.
 pub(crate) fn nearest(decibels: f64) -> Gain {
-    let hundredths = (decibels * 100.0).round() as i32;
-    let limits = (i32::from(Gain::LOWEST), i32::from(Gain::HIGHEST));
-    Gain::new(hundredths.clamp(limits.0, limits.1)).unwrap_or_default()
+    let within = decibels.clamp(Gain::LOWEST.decibels(), Gain::HIGHEST.decibels());
+    Gain::new((within * 100.0).round() as i32).unwrap_or_default()
 }
 
 /// What the user wrote for a gain, or why it isn't one.

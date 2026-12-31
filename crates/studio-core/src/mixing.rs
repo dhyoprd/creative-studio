@@ -36,6 +36,10 @@ impl Gain {
         }
     }
 
+    pub fn decibels(self) -> f64 {
+        f64::from(self.0) / 100.0
+    }
+
     /// What samples are multiplied by.
     pub fn factor(self) -> f32 {
         10_f64.powf(f64::from(self.0) / 2000.0) as f32

@@ -1855,7 +1855,11 @@ impl Behavior<Panel> for Panels<'_> {
             }
             (Panel::Timeline, Some(open)) => {
                 if let Some(project) = open.projection.project() {
+                    if open.playback.timeline_stream().is_none() {
+                        open.timeline.meter.rest();
+                    }
                     let outcome = open.timeline.show(ui, project, self.selection);
+                    self.intents.extend(outcome.refused.map(Intent::Refused));
                     if outcome.export {
                         open.export.open();
                     }

@@ -11,7 +11,7 @@ use studio_core::{CameraPath, CameraProblem, EditRate, Rational};
 use super::edit::Change;
 use crate::legible;
 use crate::ruler::{self, RULER, Scale};
-use crate::snap::{Grid, Snapping, frame, seconds};
+use crate::snap::{Grid, Snapping, frame, frame_length, seconds};
 use crate::timecode;
 
 /// The height of the row of keys, in points.
@@ -310,8 +310,7 @@ fn keep_arrows(ui: &Ui, response: &Response) {
 
 /// The Frame `frames` after the one nearest `at`.
 fn frames_on(at: Rational, frames: f64, rate: EditRate) -> Option<Rational> {
-    let step = f64::from(rate.den()) / f64::from(rate.num());
-    frame(seconds(at) + frames * step, rate)
+    frame(seconds(at) + frames * frame_length(rate), rate)
 }
 
 /// Where the pointer puts the playhead, if it does.

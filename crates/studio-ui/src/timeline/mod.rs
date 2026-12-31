@@ -27,7 +27,7 @@ use self::dials::Dials;
 use self::draw::{HANDLE, Highlight, REACH, lane_height};
 use self::gesture::{Drag, Grip, Pointer};
 use self::meter::Meter;
-use self::mix::{Landing, Mix, Mixed};
+use self::mix::{FadedClip, Landing, MixHandles};
 use self::waveforms::{Placed, Waveforms};
 use crate::ruler::{self, RULER, Scale};
 use crate::selection::Selection;
@@ -78,10 +78,16 @@ pub(crate) enum Edit {
     /// Changes how an audio Track sounds, in what is given.
     TrackSound {
         track: TrackId,
-        gain: Option<Gain>,
-        pan: Option<Pan>,
-        muted: Option<bool>,
+        change: TrackSoundChange,
     },
+}
+
+/// What to change of how a Track sounds. What isn't given stays.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TrackSoundChange {
+    pub(crate) gain: Option<Gain>,
+    pub(crate) pan: Option<Pan>,
+    pub(crate) muted: Option<bool>,
 }
 
 impl Edit {
@@ -141,17 +147,12 @@ impl Edit {
                 clip,
                 change,
             },
-            Edit::TrackSound {
-                track,
-                gain,
-                pan,
-                muted,
-            } => Command::SetTrackSound {
+            Edit::TrackSound { track, change } => Command::SetTrackSound {
                 project,
                 track,
-                gain,
-                pan,
-                muted,
+                gain: change.gain,
+                pan: change.pan,
+                muted: change.muted,
             },
         }
     }
@@ -168,6 +169,8 @@ pub(crate) struct Outcome {
     pub(crate) focused: bool,
     /// The user asked for the Export dialog.
     pub(crate) export: bool,
+    /// Why something the user typed was refused before it was ever sent.
+    pub(crate) refused: Option<String>,
 }
 
 /// How far zoomed, in points per second, and how fast.
@@ -201,7 +204,7 @@ pub(crate) struct TimelinePanel {
     drag: Option<Drag>,
     /// What the sounds on it look like.
     pub(crate) waveforms: Waveforms,
-    mix: Mix,
+    mix: MixHandles,
     /// The gains and pans beside the lanes.
     dials: Dials,
     pub(crate) meter: Meter,
@@ -219,7 +222,7 @@ impl Default for TimelinePanel {
             snaps: true,
             drag: None,
             waveforms: Waveforms::default(),
-            mix: Mix::default(),
+            mix: MixHandles::default(),
             dials: Dials::default(),
             meter: Meter::default(),
         }
@@ -501,16 +504,20 @@ impl TimelinePanel {
             scale,
             snaps: self.snaps_now(ui),
         };
+        // As it would be, while a handle of it is held.
+        let (shown, edit) = self.mix.follow(ui, project, track, on);
+        out.edits.extend(edit);
+        let shown = shown.as_ref().unwrap_or(track);
         for (index, clip) in track.clips.iter().enumerate() {
             let room = draw::under_words(draw::clip_box(scale, clip, lane.area));
-            if !ui.is_rect_visible(room) && !self.mix.holds(clip.id) {
+            // A crossfade goes on into the Clip beside it.
+            if !ui.is_rect_visible(room.expand2(vec2(room.width(), 0.0))) {
                 continue;
             }
-            if let Some(mixed) = Mixed::of(project, track, index) {
+            if let Some(faded) = FadedClip::of(project, shown, index) {
                 let id = lane_id(ui, lane.track).with(("mix", clip.id));
                 let is_selected = selection == Selection::Clip(clip.id);
-                let edit = (self.mix).show(ui, id, mixed, room, on, is_selected);
-                out.edits.extend(edit);
+                self.mix.show(ui, id, faded, room, on, is_selected, out);
             }
         }
     }
@@ -571,10 +578,7 @@ impl TimelinePanel {
         response.widget_info(|| {
             WidgetInfo::selected(egui::Role::Button, true, selected, label.clone())
         });
-        if response.clicked() || response.secondary_clicked() || response.drag_started() {
-            out.select = Some(Selection::Clip(clip.id));
-            out.focused = true;
-        }
+        picked(&response, project, clip, out);
         if response.drag_started_by(egui::PointerButton::Primary)
             && let Some(press) = ui.input(|i| i.pointer.press_origin())
         {
@@ -590,7 +594,6 @@ impl TimelinePanel {
                 Grip::Head | Grip::Tail => CursorIcon::ResizeHorizontal,
             });
         }
-        response.context_menu(|ui| menu::clip(ui, project, clip, out));
         let body = draw::clip(ui, rect, scale, &caption, highlight);
         if let Some(why) = self.waveform(ui, drawn, track, clip, body) {
             response.on_hover_text(why);
@@ -708,6 +711,16 @@ fn rows(project: &Project, area: Rect) -> impl Iterator<Item = (&Track, Lane)> {
 fn height(project: &Project) -> f32 {
     let tracks = project.timeline.tracks.iter();
     RULER + tracks.map(|track| lane_height(track.kind)).sum::<f32>()
+}
+
+/// Selects `clip` once `response`, which is of it or of a handle on it, is
+/// clicked or dragged, and opens its menu on a click with the other button.
+fn picked(response: &Response, project: &Project, clip: &Clip, out: &mut Outcome) {
+    if response.clicked() || response.secondary_clicked() || response.drag_started() {
+        out.select = Some(Selection::Clip(clip.id));
+        out.focused = true;
+    }
+    response.context_menu(|ui| menu::clip(ui, project, clip, out));
 }
 
 fn lane_id(ui: &Ui, track: TrackId) -> Id {

@@ -639,7 +639,7 @@ fn resolution(text: &str) -> Option<ResolutionChoice> {
 }
 
 /// `2`, `5/2` or `2.5` as an exact number.
-fn rational(text: &str) -> Option<Rational> {
+pub(crate) fn rational(text: &str) -> Option<Rational> {
     if let Some((num, den)) = text.split_once('/') {
         return Rational::new(num.trim().parse().ok()?, den.trim().parse().ok()?).ok();
     }

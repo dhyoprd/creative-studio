@@ -4,6 +4,8 @@
 
 use studio_core::{EditRate, Rational};
 
+use crate::{inspector, snap};
+
 /// The timecode of the frame showing at `time`.
 pub(crate) fn format(time: Rational, rate: EditRate) -> String {
     let frames = (i128::from(time.num()) * i128::from(rate.num()))
@@ -63,8 +65,17 @@ pub(crate) fn length(time: Rational, rate: EditRate) -> String {
     let shown = format(time, rate);
     match parse(&shown, rate) == Some(time) {
         true => shown,
-        false => format!("{:.4} s", time.num() as f64 / f64::from(time.den())),
+        false => format!("{:.4} s", snap::seconds(time)),
     }
+}
+
+/// What the user wrote for a length, as a timecode or in seconds. `None` if it
+/// isn't one.
+pub(crate) fn parse_length(written: &str, rate: EditRate) -> Option<Rational> {
+    let seconds = written.trim().trim_end_matches(['s', 'S']).trim_end();
+    parse(written, rate)
+        .or_else(|| inspector::rational(seconds))
+        .filter(|&length| length >= Rational::ZERO)
 }
 
 /// The whole frames a second of timecode counts.
@@ -85,6 +96,23 @@ mod tests {
 
     fn fps(num: u32, den: u32) -> EditRate {
         EditRate::new(num, den).unwrap()
+    }
+
+    #[test]
+    fn a_length_is_a_timecode_or_in_seconds_if_it_is_no_whole_number_of_frames() {
+        for (time, rate, written) in [
+            (r(1, 4), fps(24, 1), "00:00:00:06"),
+            (r(1, 5), fps(24, 1), "0.2000 s"),
+            (r(1001, 30000), fps(30000, 1001), "00:00:00:01"),
+        ] {
+            assert_eq!(length(time, rate), written);
+            assert_eq!(parse_length(written, rate), Some(time));
+        }
+        assert_eq!(parse_length(" 1.5 ", fps(24, 1)), Some(r(3, 2)));
+        assert_eq!(parse_length("1/3 s", fps(24, 1)), Some(r(1, 3)));
+        for wrong in ["", "s", "-1 s", "long"] {
+            assert_eq!(parse_length(wrong, fps(24, 1)), None, "{wrong}");
+        }
     }
 
     #[test]

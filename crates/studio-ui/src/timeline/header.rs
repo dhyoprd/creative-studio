@@ -2,10 +2,10 @@
 //! is called, and how an audio Track sounds.
 
 use egui::{Align, Button, DragValue, Layout, Role, Sense, Ui, UiBuilder, WidgetInfo, vec2};
-use studio_core::{Gain, Pan, Project, SoundLayout, Track, TrackId, TrackKind, TrackSound};
+use studio_core::{Gain, Pan, Project, SoundLayout, Track, TrackKind, TrackSound};
 
 use super::dials::Dials;
-use super::{Edit, Outcome, height, rows, track_name};
+use super::{Edit, Outcome, TrackSoundChange, height, rows, track_name};
 use crate::decibels;
 use crate::selection::Selection;
 
@@ -60,6 +60,7 @@ fn controls(
     out: &mut Outcome,
 ) {
     let id = track.id;
+    let mut change = TrackSoundChange::default();
     ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
     ui.horizontal(|ui| {
         let shown = match sound.layout {
@@ -78,50 +79,54 @@ fn controls(
         let label = format!("Mute {name}");
         mute.widget_info(|| WidgetInfo::selected(Role::Button, true, sound.muted, &label));
         if mute.clicked() {
-            let muted = Some(!sound.muted);
-            out.edits.push(track_edit(id, None, None, muted));
+            change.muted = Some(!sound.muted);
         }
     });
     ui.horizontal(|ui| {
-        let gain = f64::from(i32::from(sound.gain)) / 100.0;
-        let gain = dials.show(ui, &format!("Gain of {name}"), gain, |gain| {
-            let limits = [Gain::LOWEST, Gain::HIGHEST].map(|gain| f64::from(i32::from(gain)));
-            DragValue::new(gain)
-                .range(limits[0] / 100.0..=limits[1] / 100.0)
-                .speed(0.1)
-                .max_decimals(2)
-                .custom_formatter(|gain, _| decibels::gain(decibels::nearest(gain)))
-                .custom_parser(|text| {
-                    let gain = decibels::parse_gain(text).ok()?;
-                    Some(f64::from(i32::from(gain)) / 100.0)
-                })
-        });
-        if let Some(gain) = gain {
-            let gain = Some(decibels::nearest(gain));
-            out.edits.push(track_edit(id, gain, None, None));
-        }
+        let gain = sound.gain.decibels();
+        let gain = dials.show(
+            ui,
+            &format!("Gain of {name}"),
+            gain,
+            |gain| {
+                DragValue::new(gain)
+                    .range(Gain::LOWEST.decibels()..=Gain::HIGHEST.decibels())
+                    .speed(0.1)
+                    .max_decimals(2)
+                    .custom_formatter(|gain, _| decibels::gain(decibels::nearest(gain)))
+            },
+            |text| decibels::parse_gain(text).map(Gain::decibels),
+        );
+        change.gain = read(gain, out).map(decibels::nearest);
         let percent = |pan: Pan| f64::from(i32::from(pan));
-        let of = |percent: f64| Pan::new(percent.round() as i32).unwrap_or_default();
-        let name = format!("Pan of {name}");
-        let pan = dials.show(ui, &name, percent(sound.pan), |pan| {
-            DragValue::new(pan)
-                .range(percent(Pan::LEFT)..=percent(Pan::RIGHT))
-                .speed(1.0)
-                .max_decimals(0)
-                .custom_formatter(move |pan, _| decibels::pan(of(pan)))
-                .custom_parser(move |text| decibels::parse_pan(text).ok().map(percent))
-        });
-        if let Some(pan) = pan {
-            out.edits.push(track_edit(id, None, Some(of(pan)), None));
-        }
+        let nearest = |percent: f64| Pan::new(percent.round() as i32).unwrap_or_default();
+        let pan = dials.show(
+            ui,
+            &format!("Pan of {name}"),
+            percent(sound.pan),
+            |pan| {
+                DragValue::new(pan)
+                    .range(percent(Pan::LEFT)..=percent(Pan::RIGHT))
+                    .speed(1.0)
+                    .max_decimals(0)
+                    .custom_formatter(move |pan, _| decibels::pan(nearest(pan)))
+            },
+            |text| decibels::parse_pan(text).map(percent),
+        );
+        change.pan = read(pan, out).map(nearest);
     });
+    if change != TrackSoundChange::default() {
+        out.edits.push(Edit::TrackSound { track: id, change });
+    }
 }
 
-fn track_edit(track: TrackId, gain: Option<Gain>, pan: Option<Pan>, muted: Option<bool>) -> Edit {
-    Edit::TrackSound {
-        track,
-        gain,
-        pan,
-        muted,
+/// What was asked for, if it could be read. Why not goes to `out`.
+fn read(asked: Option<Result<f64, String>>, out: &mut Outcome) -> Option<f64> {
+    match asked? {
+        Ok(asked) => Some(asked),
+        Err(why) => {
+            out.refused = Some(why);
+            None
+        }
     }
 }

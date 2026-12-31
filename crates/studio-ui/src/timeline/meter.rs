@@ -48,10 +48,15 @@ impl Meter {
             Event::PlaybackPaused { stream, .. } | Event::PlaybackStopped { stream, .. }
                 if timeline == Some(*stream) =>
             {
-                self.heard(None);
+                self.rest();
             }
             _ => {}
         }
+    }
+
+    /// Nothing plays any more.
+    pub(crate) fn rest(&mut self) {
+        self.levels = None;
     }
 
     /// Takes in the levels since the last time.
@@ -72,16 +77,16 @@ impl Meter {
             ui.painter()
                 .rect_filled(bar, 1.0, ui.visuals().extreme_bg_color);
             let reach = channels.map_or(0.0, |channels| reach(channels[row]));
-            let level = bar.with_max_x(bar.left() + reach * bar.width());
+            let filled = bar.with_max_x(bar.left() + reach * bar.width());
             ui.painter()
-                .rect_filled(level, 1.0, ui.visuals().widgets.inactive.fg_stroke.color);
+                .rect_filled(filled, 1.0, ui.visuals().widgets.inactive.fg_stroke.color);
         }
-        let said = match channels {
-            Some([left, right]) => format!("Level: left {}, right {}", said(left), said(right)),
+        let name = match channels {
+            Some([left, right]) => format!("Level: left {}, right {}", level(left), level(right)),
             None => "Level: nothing is heard".to_owned(),
         };
-        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &said));
-        response.on_hover_text(&said);
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &name));
+        response.on_hover_text(&name);
         if let Some(sides) = self.was_over.name() {
             let colour = legible::warning(ui.visuals());
             let text = egui::RichText::new(format!("Over: {sides}")).color(colour);
@@ -102,7 +107,8 @@ fn reach(level: SoundLevel) -> f32 {
     decibels::of_peak(level.peak).map_or(0.0, |level| (1.0 + level / FLOOR).clamp(0.0, 1.0))
 }
 
-fn said(level: SoundLevel) -> String {
+/// `level` in words.
+fn level(level: SoundLevel) -> String {
     match decibels::of_peak(level.peak) {
         Some(level) => format!("{level:.1} dB"),
         None => "silent".to_owned(),

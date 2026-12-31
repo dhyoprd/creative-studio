@@ -1,20 +1,20 @@
 //! The mix on the Clips of audio Tracks: the line of a Clip's gain, with its
 //! fades and crossfades at the ends of it, and the handles that change them. A
-//! drag asks for its change once, when it ends.
+//! drag asks for its change once, when it ends, and so does a held arrow key.
 
 use egui::{
-    CursorIcon, EventFilter, Id, Key, Modifiers, Pos2, Rect, Response, Sense, Shape, Stroke,
-    StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    CursorIcon, EventFilter, Id, Key, Modifiers, PointerButton, Pos2, Rect, Response, Sense, Shape,
+    Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 use studio_core::{
     Clip, ClipId, ClipSoundChange, FadeShape, FadesInEffect, Gain, Project, Rational, SoundFormat,
     Track,
 };
 
-use super::Edit;
 use super::draw::HANDLE;
-use super::snap::{Grid, seconds};
+use super::{Edit, Outcome, picked};
 use crate::ruler::Scale;
+use crate::snap::{Grid, frame_length, seconds};
 use crate::{decibels, timecode};
 
 /// How many decibels a point of a drag is. Finer than the line is drawn, so
@@ -27,15 +27,23 @@ const STEP: f64 = 0.5;
 /// How wide and high a handle is, and how far from the gain line it is held.
 const GRIP: f32 = 9.0;
 const LINE_REACH: f32 = 3.0;
+/// The least that a fade's handle has to move for a drag to count, in points.
+const LEAST_MOVE: f64 = 0.5;
 /// The least width of a Clip that has handles.
 const LEAST_WIDTH: f32 = 40.0;
 /// How many lines a crossfade's curve is drawn with.
 const CURVE: u32 = 12;
 
-/// What of the mix is held.
+/// What of the mix a handle changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Part {
+enum Part {
     Gain,
+    Edge(Edge),
+}
+
+/// A fade, whose handle is where it is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Edge {
     FadeIn,
     FadeOut,
     /// The crossfade with the Clip before.
@@ -47,25 +55,45 @@ impl Part {
     fn name(self, clip: ClipId) -> String {
         match self {
             Part::Gain => format!("Gain of Clip {clip}"),
-            Part::FadeIn => format!("Fade in of Clip {clip}"),
-            Part::FadeOut => format!("Fade out of Clip {clip}"),
-            Part::Crossfade => format!("Crossfade into Clip {clip}"),
+            Part::Edge(Edge::FadeIn) => format!("Fade in of Clip {clip}"),
+            Part::Edge(Edge::FadeOut) => format!("Fade out of Clip {clip}"),
+            Part::Edge(Edge::Crossfade) => format!("Crossfade into Clip {clip}"),
+        }
+    }
+
+    /// The arrow keys that make it less and more.
+    fn keys(self) -> [Key; 2] {
+        match self {
+            Part::Gain => [Key::ArrowDown, Key::ArrowUp],
+            Part::Edge(_) => [Key::ArrowLeft, Key::ArrowRight],
         }
     }
 }
 
 /// A drag under way.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Hold {
+struct Hold {
     clip: ClipId,
     part: Part,
-    /// Where it was taken hold of.
-    from: Pos2,
+    /// Where it was taken hold of: the time, which stays when the panel scrolls,
+    /// and the height.
+    time: f64,
+    y: f32,
+}
+
+/// What the arrow keys came to so far, while one is down.
+#[derive(Debug, Clone, Copy)]
+struct Steps {
+    clip: ClipId,
+    /// The handle that has the keyboard.
+    handle: Id,
+    keys: [Key; 2],
+    change: ClipSoundChange,
 }
 
 /// A Clip on an audio Track, and what counts of its fades.
 #[derive(Clone, Copy)]
-pub(super) struct Mixed<'a> {
+pub(super) struct FadedClip<'a> {
     project: &'a Project,
     track: &'a Track,
     index: usize,
@@ -73,9 +101,14 @@ pub(super) struct Mixed<'a> {
     fades: FadesInEffect,
 }
 
-impl<'a> Mixed<'a> {
-    pub(super) fn of(project: &'a Project, track: &'a Track, index: usize) -> Option<Mixed<'a>> {
-        Some(Mixed {
+impl<'a> FadedClip<'a> {
+    /// The `index`th of `track`, which may be one that isn't in `project` yet.
+    pub(super) fn of(
+        project: &'a Project,
+        track: &'a Track,
+        index: usize,
+    ) -> Option<FadedClip<'a>> {
+        Some(FadedClip {
             project,
             track,
             index,
@@ -90,8 +123,8 @@ impl<'a> Mixed<'a> {
     }
 
     /// The Clip that ends where this one starts, if one does.
-    fn before(&self) -> Option<Mixed<'a>> {
-        let before = Mixed::of(self.project, self.track, self.index.checked_sub(1)?)?;
+    fn before(&self) -> Option<FadedClip<'a>> {
+        let before = FadedClip::of(self.project, self.track, self.index.checked_sub(1)?)?;
         (before.clip.end() == Some(self.clip.start)).then_some(before)
     }
 
@@ -102,104 +135,94 @@ impl<'a> Mixed<'a> {
     }
 
     /// Where on the Timeline the handle of a fade is.
-    fn edge(&self, part: Part) -> Option<Rational> {
+    fn at(&self, edge: Edge) -> Option<Rational> {
         let clip = self.clip;
-        match part {
-            Part::Gain => None,
-            Part::FadeIn => clip.start.checked_add(time(self.fades.fade_in)?),
-            Part::FadeOut => self.end()?.checked_sub(time(self.fades.fade_out)?),
-            Part::Crossfade => clip.start.checked_add(time(self.fades.reach_before)?),
+        match edge {
+            Edge::FadeIn => clip.start.checked_add(time_of(self.fades.fade_in)?),
+            Edge::FadeOut => self.end()?.checked_sub(time_of(self.fades.fade_out)?),
+            Edge::Crossfade => clip.start.checked_add(time_of(self.fades.reach_before)?),
         }
     }
 
-    /// The parts that have a handle: where there is a crossfade there is no
-    /// other fade, and a crossfade needs a Clip that touches.
+    /// The parts that have a handle, the topmost last: where there is a
+    /// crossfade there is no other fade, and a crossfade needs a Clip that
+    /// touches.
     fn parts(&self) -> impl Iterator<Item = Part> {
-        [
-            (Part::Gain, true),
-            (Part::FadeIn, self.fades.reach_before == 0),
-            (Part::FadeOut, self.fades.reach_after == 0),
-            (Part::Crossfade, self.before().is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(part, is_there)| is_there.then_some(part))
+        let fade_in = (Edge::FadeIn, self.fades.reach_before == 0);
+        let fade_out = (Edge::FadeOut, self.fades.reach_after == 0);
+        // Where the two meet, the one with the more way to go is on top.
+        let [below, above] = match self.fades.fade_in > self.length() / 2 {
+            true => [fade_out, fade_in],
+            false => [fade_in, fade_out],
+        };
+        let crossfade = (Edge::Crossfade, self.before().is_some());
+        let edges = [below, above, crossfade].into_iter();
+        let edges = edges.filter_map(|(edge, has_handle)| has_handle.then_some(edge));
+        std::iter::once(Part::Gain).chain(edges.map(Part::Edge))
     }
 
-    /// The change that puts the handle of a fade at `edge`, as near as there is
+    /// The change that puts the handle of a fade at `to`, as near as there is
     /// room for.
-    fn with_edge(&self, part: Part, edge: Rational) -> Option<ClipSoundChange> {
+    fn moved(&self, edge: Edge, to: Rational) -> Option<ClipSoundChange> {
         let FadesInEffect {
             reach_before,
             reach_after,
             fade_in,
             fade_out,
         } = self.fades;
-        let left = |taken: [u64; 2]| time(self.length().saturating_sub(taken.iter().sum()));
+        let left = |taken: [u64; 2]| time_of(self.length().saturating_sub(taken.iter().sum()));
         let within = |length: Rational, room: Rational| length.clamp(Rational::ZERO, room);
+        // A fade that was shortened since it was set stays as it is seen.
+        let as_seen = |set: Rational, counts: u64| match samples(set) == counts {
+            true => None,
+            false => time_of(counts),
+        };
         let mut change = ClipSoundChange::default();
-        match part {
-            Part::Gain => return None,
-            Part::FadeIn => {
-                let length = edge.checked_sub(self.clip.start)?;
+        match edge {
+            Edge::FadeIn => {
+                let length = to.checked_sub(self.clip.start)?;
                 change.fade_in = Some(within(length, left([fade_out, reach_after])?));
+                change.fade_out = as_seen(self.clip.sound.fade_out, fade_out);
             }
-            Part::FadeOut => {
-                let length = self.end()?.checked_sub(edge)?;
+            Edge::FadeOut => {
+                let length = self.end()?.checked_sub(to)?;
                 change.fade_out = Some(within(length, left([fade_in, reach_before])?));
+                change.fade_in = as_seen(self.clip.sound.fade_in, fade_in);
             }
-            Part::Crossfade => {
+            Edge::Crossfade => {
                 let before = self.before()?;
-                let there = before.fades.reach_before + before.fades.fade_in;
-                let there = time(before.length().saturating_sub(there))?;
-                let room = left([fade_out, reach_after])?.min(there);
-                let reach = within(edge.checked_sub(self.clip.start)?, room);
+                let taken = before.fades.reach_before + before.fades.fade_in;
+                let in_before = time_of(before.length().saturating_sub(taken))?;
+                let room = left([fade_out, reach_after])?.min(in_before);
+                let reach = within(to.checked_sub(self.clip.start)?, room);
                 change.crossfade = Some(reach.checked_add(reach)?);
-                // The two can't be at once.
-                let fades_in = reach > Rational::ZERO && self.clip.sound.fade_in > Rational::ZERO;
-                change.fade_in = fades_in.then_some(Rational::ZERO);
+                change.fade_out = as_seen(self.clip.sound.fade_out, fade_out);
             }
         }
         Some(change)
     }
 
-    /// What `change` makes of the part, in words.
-    fn said(&self, part: Part, change: &ClipSoundChange) -> String {
-        let of = |length: Option<Rational>| {
-            timecode::length(length.unwrap_or_default(), self.project.edit_rate)
-        };
+    /// What the part is, in words.
+    fn words(&self, part: Part) -> String {
+        let sound = &self.clip.sound;
+        let length = |length| timecode::length(length, self.project.edit_rate);
         match part {
-            Part::Gain => decibels::gain(change.gain.unwrap_or(self.clip.sound.gain)),
-            Part::FadeIn => format!("Fade in {}", of(change.fade_in)),
-            Part::FadeOut => format!("Fade out {}", of(change.fade_out)),
-            Part::Crossfade => format!("Crossfade {}", of(change.crossfade)),
+            Part::Gain => decibels::gain(sound.gain),
+            Part::Edge(Edge::FadeIn) => format!("Fade in {}", length(sound.fade_in)),
+            Part::Edge(Edge::FadeOut) => format!("Fade out {}", length(sound.fade_out)),
+            Part::Edge(Edge::Crossfade) => format!("Crossfade {}", length(sound.crossfade)),
         }
     }
 
     /// The value of the part as a number, for a screen reader.
     fn value(&self, part: Part) -> f64 {
-        let length = |samples| time(samples).map_or(0.0, seconds);
+        let length = |samples| time_of(samples).map_or(0.0, seconds);
         match part {
-            Part::Gain => of(self.clip.sound.gain),
-            Part::FadeIn => length(self.fades.fade_in),
-            Part::FadeOut => length(self.fades.fade_out),
-            Part::Crossfade => length(2 * self.fades.reach_before),
+            Part::Gain => self.clip.sound.gain.decibels(),
+            Part::Edge(Edge::FadeIn) => length(self.fades.fade_in),
+            Part::Edge(Edge::FadeOut) => length(self.fades.fade_out),
+            Part::Edge(Edge::Crossfade) => length(2 * self.fades.reach_before),
         }
-    }
-
-    /// Whether `change` changes anything.
-    fn is_new(&self, change: &ClipSoundChange) -> bool {
-        let sound = &self.clip.sound;
-        change.gain.is_some_and(|gain| gain != sound.gain)
-            || change.fade_in.is_some_and(|fade| fade != sound.fade_in)
-            || change.fade_out.is_some_and(|fade| fade != sound.fade_out)
-            || change.crossfade.is_some_and(|fade| fade != sound.crossfade)
-    }
-
-    fn edit(&self, change: ClipSoundChange) -> Option<Edit> {
-        self.is_new(&change).then_some(Edit::ClipSound {
-            clip: self.clip.id,
-            change,
-        })
     }
 }
 
@@ -212,178 +235,236 @@ pub(super) struct Landing {
 }
 
 impl Hold {
-    /// What letting go at `pointer` would change, where `mixed` is the Clip
-    /// that is held.
-    fn change(&self, mixed: &Mixed<'_>, pointer: Pos2, on: Landing) -> Option<ClipSoundChange> {
-        let by = pointer - self.from;
-        if self.part == Part::Gain {
-            let gain = of(mixed.clip.sound.gain) - f64::from(by.y) * DECIBELS_PER_POINT;
-            let gain = match on.snaps && gain.abs() < NEAR_NONE {
-                true => 0.0,
+    /// What letting go at `pointer` would change, where `faded` is the Clip that
+    /// is held.
+    fn change(&self, faded: &FadedClip<'_>, pointer: Pos2, on: Landing) -> Option<ClipSoundChange> {
+        match self.part {
+            Part::Gain => {
+                let by = f64::from(self.y - pointer.y) * DECIBELS_PER_POINT;
+                if by == 0.0 {
+                    return None;
+                }
                 // A tenth of a decibel is as fine as anyone hears.
-                false => (gain * 10.0).round() / 10.0,
-            };
-            return Some(ClipSoundChange {
-                gain: Some(decibels::nearest(gain)),
-                ..ClipSoundChange::default()
-            });
+                let gain = faded.clip.sound.gain.decibels() + (by * 10.0).round() / 10.0;
+                let is_near_none = on.snaps && gain.abs() < NEAR_NONE;
+                Some(to_gain(if is_near_none { 0.0 } else { gain }))
+            }
+            Part::Edge(edge) => {
+                let by = on.scale.at(pointer.x) - self.time;
+                if by.abs() * f64::from(on.scale.pixels_per_second) < LEAST_MOVE {
+                    return None;
+                }
+                let grid = match on.snaps {
+                    true => Grid::Frames(faded.project.edit_rate),
+                    false => Grid::Samples,
+                };
+                faded.moved(edge, grid.nearest(seconds(faded.at(edge)?) + by)?)
+            }
         }
-        let grid = match on.snaps {
-            true => Grid::Frames(mixed.project.edit_rate),
-            false => Grid::Samples,
-        };
-        let edge = mixed.edge(self.part)?;
-        if by.x == 0.0 {
-            return Some(ClipSoundChange::default());
-        }
-        let edge = seconds(edge) + f64::from(by.x / on.scale.pixels_per_second);
-        mixed.with_edge(self.part, grid.nearest(edge)?)
     }
 }
 
-/// The mix handles of the Timeline's Clips, and the drag of one of them.
+/// The mix handles of the Timeline's Clips, and what is being done to one.
 #[derive(Debug, Default)]
-pub(super) struct Mix {
+pub(super) struct MixHandles {
     held: Option<Hold>,
+    steps: Option<Steps>,
 }
 
-impl Mix {
-    /// Whether a handle of `clip` is held.
-    pub(super) fn holds(&self, clip: ClipId) -> bool {
-        self.held.is_some_and(|held| held.clip == clip)
+impl MixHandles {
+    /// Follows what is being done to a handle on `track`. Returns the Track as
+    /// it would be if that ended now, and the change once it did end.
+    pub(super) fn follow(
+        &mut self,
+        ui: &Ui,
+        project: &Project,
+        track: &Track,
+        on: Landing,
+    ) -> (Option<Track>, Option<Edit>) {
+        let done = self.dragged(ui, project, track, on);
+        let Some((clip, change, has_ended)) = done.or_else(|| self.stepping(ui, track)) else {
+            return (None, None);
+        };
+        let planned = track.with_clip_sound(clip, change);
+        let is_new = has_ended && planned != *track;
+        let edit = is_new.then_some(Edit::ClipSound { clip, change });
+        (Some(planned), edit)
     }
 
-    /// Draws the mix of a Clip on an audio Track in `room`, and lets its handles
-    /// be used. `is_selected` ones take the keyboard too, so that it isn't led
-    /// past those of every Clip. Returns the change that was made.
+    /// The Clip on `track` whose handle is dragged, what that comes to, and
+    /// whether it was let go of just now.
+    fn dragged(
+        &mut self,
+        ui: &Ui,
+        project: &Project,
+        track: &Track,
+        on: Landing,
+    ) -> Option<(ClipId, ClipSoundChange, bool)> {
+        let held = self.held?;
+        let index = track.clips.iter().position(|clip| clip.id == held.clip)?;
+        let (escaped, down, released, pointer) = ui.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::Escape),
+                i.pointer.primary_down(),
+                i.pointer.primary_released(),
+                i.pointer.latest_pos(),
+            )
+        });
+        if escaped || !down {
+            self.held = None;
+        }
+        if escaped || !(down || released) {
+            return None;
+        }
+        let faded = FadedClip::of(project, track, index)?;
+        let change = held.change(&faded, pointer?, on)?;
+        Some((held.clip, change, released))
+    }
+
+    /// The same for the one that the arrow keys change, until they are let go of
+    /// or lead elsewhere.
+    fn stepping(&mut self, ui: &Ui, track: &Track) -> Option<(ClipId, ClipSoundChange, bool)> {
+        let steps = self.steps?;
+        track.clips.iter().find(|clip| clip.id == steps.clip)?;
+        let has_ended = !ui.memory(|memory| memory.has_focus(steps.handle))
+            || !ui.input(|i| steps.keys.iter().any(|&key| i.key_down(key)));
+        if has_ended {
+            self.steps = None;
+        }
+        Some((steps.clip, steps.change, has_ended))
+    }
+
+    /// Draws the mix of a Clip in `room`, and lets its handles be used. The
+    /// keyboard is led only to those of the Clip that `is_selected`, so that it
+    /// needn't go through those of all.
+    #[expect(clippy::too_many_arguments, reason = "one call, which names them all")]
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
         id: Id,
-        mixed: Mixed<'_>,
+        faded: FadedClip<'_>,
         room: Rect,
         on: Landing,
         is_selected: bool,
-    ) -> Option<Edit> {
-        let mut edit = None;
-        let held = self.held.filter(|held| held.clip == mixed.clip.id);
-        let pointer = ui.input(|i| i.pointer.latest_pos());
-        let planned = held
-            .zip(pointer)
-            .and_then(|(held, pointer)| held.change(&mixed, pointer, on));
-        if held.is_some() {
-            let (escaped, down, released) = ui.input_mut(|i| {
-                (
-                    i.consume_key(Modifiers::NONE, Key::Escape),
-                    i.pointer.primary_down(),
-                    i.pointer.primary_released(),
-                )
-            });
-            if escaped || !down {
-                self.held = None;
-            }
-            if released && !escaped {
-                edit = planned.and_then(|change| mixed.edit(change));
-            }
+        out: &mut Outcome,
+    ) {
+        line(ui, &faded, room, on.scale);
+        let clip = faded.clip.id;
+        let holds = |held: Option<Hold>| held.is_some_and(|held| held.clip == clip);
+        if room.width() < LEAST_WIDTH && !holds(self.held) {
+            return;
         }
-        // As it would be, while a handle of it is held.
-        let shown = self.held.and(planned).map(|change| {
-            let mut track = mixed.track.clone();
-            if let Some(clip) = track.clips.get_mut(mixed.index) {
-                clip.sound = change.of(clip.sound);
-            }
-            track
-        });
-        let shown = shown.as_ref().unwrap_or(mixed.track);
-        let Some(shown) = Mixed::of(mixed.project, shown, mixed.index) else {
-            return edit;
-        };
-        line(ui, &shown, room, on.scale);
-        if room.width() < LEAST_WIDTH && self.held.is_none() {
-            return edit;
-        }
-        for part in mixed.parts() {
-            let Some(grip) = grip(&shown, part, room, on.scale) else {
+        let mut sense = Sense::CLICK | Sense::DRAG;
+        sense.set(Sense::FOCUSABLE, is_selected);
+        for part in faded.parts() {
+            let Some(grip) = grip(&faded, part, room, on.scale) else {
                 continue;
             };
-            let sense = match is_selected {
-                true => Sense::click_and_drag(),
-                false => Sense::DRAG,
-            };
             let response = ui.interact(grip, id.with(part), sense);
-            let (value, name) = (shown.value(part), part.name(mixed.clip.id));
+            let (value, name) = (faded.value(part), part.name(clip));
             response.widget_info(|| WidgetInfo::slider(true, value, &name));
-            if response.drag_started_by(egui::PointerButton::Primary)
+            picked(&response, faded.project, faded.clip, out);
+            if response.drag_started_by(PointerButton::Primary)
                 && let Some(from) = ui.input(|i| i.pointer.press_origin())
             {
                 self.held = Some(Hold {
-                    clip: mixed.clip.id,
+                    clip,
                     part,
-                    from,
+                    time: on.scale.at(from.x),
+                    y: from.y,
                 });
             }
-            let is_held = self
-                .held
-                .is_some_and(|held| held.part == part && held.clip == mixed.clip.id);
+            let is_held = holds(self.held.filter(|held| held.part == part));
             handle(ui, &response, part, grip, is_held);
-            if is_held && let Some(change) = &planned {
-                response.show_tooltip_text(mixed.said(part, change));
+            if is_held {
+                response.show_tooltip_text(faded.words(part));
             }
-            edit = edit.or_else(|| mixed.edit(stepped(ui, &response, &mixed, part)?));
+            self.step(ui, &response, &faded, part);
         }
-        edit
+    }
+
+    /// Takes in what the arrow keys make of a part, while its handle has the
+    /// keyboard.
+    fn step(&mut self, ui: &Ui, response: &Response, faded: &FadedClip<'_>, part: Part) {
+        let Some(change) = stepped(ui, response, faded, part) else {
+            return;
+        };
+        let handle = response.id;
+        let so_far = self.steps.filter(|steps| steps.handle == handle);
+        let so_far = so_far.map(|steps| steps.change).unwrap_or_default();
+        self.steps = Some(Steps {
+            clip: faded.clip.id,
+            handle,
+            keys: part.keys(),
+            change: ClipSoundChange {
+                gain: change.gain.or(so_far.gain),
+                fade_in: change.fade_in.or(so_far.fade_in),
+                fade_out: change.fade_out.or(so_far.fade_out),
+                crossfade: change.crossfade.or(so_far.crossfade),
+            },
+        });
+        ui.ctx().request_repaint();
     }
 }
 
-/// What the arrow keys make of a part, while its handle has the keyboard.
-fn stepped(ui: &Ui, response: &Response, mixed: &Mixed<'_>, part: Part) -> Option<ClipSoundChange> {
+/// What the arrow keys that were pressed just now make of a part.
+fn stepped(
+    ui: &Ui,
+    response: &Response,
+    faded: &FadedClip<'_>,
+    part: Part,
+) -> Option<ClipSoundChange> {
     if !response.has_focus() {
         return None;
     }
-    let is_gain = part == Part::Gain;
     let arrows = EventFilter {
-        vertical_arrows: is_gain,
-        horizontal_arrows: !is_gain,
+        vertical_arrows: part == Part::Gain,
+        horizontal_arrows: part != Part::Gain,
         ..EventFilter::default()
     };
     ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, arrows));
-    let keys = match is_gain {
-        true => [Key::ArrowDown, Key::ArrowUp],
-        false => [Key::ArrowLeft, Key::ArrowRight],
-    };
-    let by = ui.input_mut(|i| {
-        let [less, more] = keys.map(|key| i.count_and_consume_key(Modifiers::NONE, key) as f64);
-        more - less
+    let [less, more] = ui.input_mut(|i| {
+        part.keys()
+            .map(|key| i.count_and_consume_key(Modifiers::NONE, key) as f64)
     });
+    let by = more - less;
     if by == 0.0 {
         return None;
     }
-    if is_gain {
-        return Some(ClipSoundChange {
-            gain: Some(decibels::nearest(of(mixed.clip.sound.gain) + by * STEP)),
-            ..ClipSoundChange::default()
-        });
+    match part {
+        Part::Gain => Some(to_gain(faded.clip.sound.gain.decibels() + by * STEP)),
+        Part::Edge(edge) => {
+            let rate = faded.project.edit_rate;
+            let to = seconds(faded.at(edge)?) + by * frame_length(rate);
+            faded.moved(edge, Grid::Frames(rate).nearest(to)?)
+        }
     }
-    let rate = mixed.project.edit_rate;
-    let frame = f64::from(rate.den()) / f64::from(rate.num());
-    let edge = seconds(mixed.edge(part)?) + by * frame;
-    mixed.with_edge(part, Grid::Frames(rate).nearest(edge)?)
+}
+
+fn to_gain(decibels: f64) -> ClipSoundChange {
+    ClipSoundChange {
+        gain: Some(decibels::nearest(decibels)),
+        ..ClipSoundChange::default()
+    }
 }
 
 /// Where the handle of `part` is.
-fn grip(mixed: &Mixed<'_>, part: Part, room: Rect, scale: Scale) -> Option<Rect> {
-    if part == Part::Gain {
-        let y = height(mixed.clip.sound.gain, room);
-        let line = Rect::from_x_y_ranges(room.x_range(), y - LINE_REACH..=y + LINE_REACH);
-        // The edges are for trimming.
-        return Some(line.shrink2(vec2(HANDLE, 0.0)));
-    }
-    let x = scale.x(mixed.edge(part)?);
+fn grip(faded: &FadedClip<'_>, part: Part, room: Rect, scale: Scale) -> Option<Rect> {
+    let edge = match part {
+        Part::Gain => {
+            let y = height(faded.clip.sound.gain, room);
+            let line = Rect::from_x_y_ranges(room.x_range(), y - LINE_REACH..=y + LINE_REACH);
+            // The edges are for trimming.
+            return Some(line.shrink2(vec2(HANDLE, 0.0)));
+        }
+        Part::Edge(edge) => edge,
+    };
+    let x = scale.x(faded.at(edge)?);
     let half = GRIP / 2.0;
-    let centre = match part {
+    let centre = match edge {
         // It sits on the cut, over the edges of both Clips.
-        Part::Crossfade => pos2(x, room.bottom() - half),
-        _ => {
+        Edge::Crossfade => pos2(x, room.bottom() - half),
+        Edge::FadeIn | Edge::FadeOut => {
             let (from, to) = (room.left() + HANDLE + half, room.right() - HANDLE - half);
             pos2(x.max(from).min(to.max(from)), room.top() + half)
         }
@@ -398,7 +479,7 @@ fn handle(ui: &Ui, response: &Response, part: Part, grip: Rect, is_held: bool) {
     if is_near {
         ui.ctx().set_cursor_icon(match part {
             Part::Gain => CursorIcon::ResizeVertical,
-            _ => CursorIcon::ResizeHorizontal,
+            Part::Edge(_) => CursorIcon::ResizeHorizontal,
         });
     }
     let visuals = ui.visuals();
@@ -413,7 +494,7 @@ fn handle(ui: &Ui, response: &Response, part: Part, grip: Rect, is_held: bool) {
             painter.rect_stroke(grip, 1.0, stroke, StrokeKind::Outside);
         }
         Part::Gain => {}
-        Part::FadeIn | Part::FadeOut => {
+        Part::Edge(Edge::FadeIn | Edge::FadeOut) => {
             painter.rect(
                 square,
                 1.0,
@@ -422,7 +503,7 @@ fn handle(ui: &Ui, response: &Response, part: Part, grip: Rect, is_held: bool) {
                 StrokeKind::Inside,
             );
         }
-        Part::Crossfade => {
+        Part::Edge(Edge::Crossfade) => {
             let corners = vec![
                 square.center_top(),
                 square.right_center(),
@@ -440,18 +521,19 @@ fn handle(ui: &Ui, response: &Response, part: Part, grip: Rect, is_held: bool) {
 
 /// The level of the Clip over its time: its gain, and down to the bottom where
 /// it fades. A crossfade goes on into the Clip before and after.
-fn line(ui: &Ui, mixed: &Mixed<'_>, room: Rect, scale: Scale) -> Option<()> {
+fn line(ui: &Ui, faded: &FadedClip<'_>, room: Rect, scale: Scale) -> Option<()> {
     let FadesInEffect {
         reach_before,
         reach_after,
         ..
-    } = mixed.fades;
-    let clip = mixed.clip;
+    } = faded.fades;
+    let clip = faded.clip;
     let top = height(clip.sound.gain, room);
     let at = |x: f32, level: f64| pos2(x, room.bottom() - (room.bottom() - top) * level as f32);
-    let (start, end) = (scale.x(clip.start), scale.x(mixed.end()?));
-    let wide =
-        |samples: u64| Some((seconds(time(samples)?) * f64::from(scale.pixels_per_second)) as f32);
+    let (start, end) = (scale.x(clip.start), scale.x(faded.end()?));
+    let wide = |samples: u64| {
+        Some((seconds(time_of(samples)?) * f64::from(scale.pixels_per_second)) as f32)
+    };
     // From silence to all of it, over so much of the width.
     let rise = |from: f32, to: f32, shape: FadeShape| {
         let steps = if shape == FadeShape::Even { 1 } else { CURVE };
@@ -461,11 +543,11 @@ fn line(ui: &Ui, mixed: &Mixed<'_>, room: Rect, scale: Scale) -> Option<()> {
         })
     };
     let rising = match wide(reach_before)? {
-        0.0 => rise(start, start + wide(mixed.fades.fade_in)?, FadeShape::Even),
+        0.0 => rise(start, start + wide(faded.fades.fade_in)?, FadeShape::Even),
         reach => rise(start - reach, start + reach, FadeShape::EvenPower),
     };
     let falling = match wide(reach_after)? {
-        0.0 => rise(end, end - wide(mixed.fades.fade_out)?, FadeShape::Even),
+        0.0 => rise(end, end - wide(faded.fades.fade_out)?, FadeShape::Even),
         reach => rise(end + reach, end - reach, FadeShape::EvenPower),
     };
     let stroke = Stroke::new(1.5, ui.visuals().strong_text_color());
@@ -477,25 +559,15 @@ fn line(ui: &Ui, mixed: &Mixed<'_>, room: Rect, scale: Scale) -> Option<()> {
 /// Where in `room` the line of `gain` is: the highest one at the top, and the
 /// lowest at the bottom.
 fn height(gain: Gain, room: Rect) -> f32 {
-    let (lowest, highest) = (of(Gain::LOWEST), of(Gain::HIGHEST));
-    let part = (of(gain) - lowest) / (highest - lowest);
+    let (lowest, highest) = (Gain::LOWEST.decibels(), Gain::HIGHEST.decibels());
+    let part = (gain.decibels() - lowest) / (highest - lowest);
     room.bottom() - room.height() * part as f32
-}
-
-/// `gain` in decibels.
-fn of(gain: Gain) -> f64 {
-    f64::from(i32::from(gain)) / 100.0
 }
 
 fn samples(time: Rational) -> u64 {
     SoundFormat::PROJECT.first_sample(time)
 }
 
-/// How long `samples` samples are.
-fn time(samples: u64) -> Option<Rational> {
-    Rational::new(
-        i64::try_from(samples).ok()?,
-        SoundFormat::PROJECT.sample_rate,
-    )
-    .ok()
+fn time_of(samples: u64) -> Option<Rational> {
+    SoundFormat::PROJECT.time_of(samples)
 }

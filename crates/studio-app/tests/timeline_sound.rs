@@ -732,6 +732,35 @@ fn a_crossfade_plays_what_both_hold_beyond_the_cut_while_they_touch() {
     assert_eq!(bench.hear_all(2000), heard);
 }
 
+#[test]
+fn a_crossfade_takes_the_place_of_the_fades_at_its_cut_in_one_step() {
+    let bench = Bench::new();
+    let (root, project) = (&bench.root, bench.project);
+    let steady = bench.steady("steady.wav", 0.5, 4000);
+    let track = bench.add_track(STEREO);
+    let span = (at(1000), at(2000));
+    let first = bench.place(track, asset(steady), at(0), span).unwrap();
+    let second = bench.place(track, asset(steady), at(1000), span).unwrap();
+    bench.fade(first, [Some(100), Some(200), None]).unwrap();
+    bench.fade(second, [Some(300), Some(400), None]).unwrap();
+    let before = root.snapshot(project).project.timeline;
+
+    // Not one that there is no room for.
+    let too_long = Err(Error::FadesTooLong { clip: first });
+    assert_eq!(bench.fade(second, [None, None, Some(1802)]), too_long);
+    assert_eq!(root.snapshot(project).project.timeline, before);
+    bench.fade(second, [None, None, Some(600)]).unwrap();
+
+    let fades = |clip| {
+        let sound = bench.sound_of(clip);
+        [sound.fade_in, sound.fade_out, sound.crossfade]
+    };
+    assert_eq!(fades(first), [100, 0, 0].map(at));
+    assert_eq!(fades(second), [0, 400, 600].map(at));
+    root.undo(project).unwrap();
+    assert_eq!(root.snapshot(project).project.timeline, before);
+}
+
 /// Its Take holds nothing from its in point on any more, but does before that.
 #[test]
 fn a_clip_whose_take_is_over_is_still_heard_before_the_cut() {
