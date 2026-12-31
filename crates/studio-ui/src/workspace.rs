@@ -37,6 +37,7 @@ use crate::projection::Projection;
 use crate::recent::RecentProjects;
 use crate::runs::Runs;
 use crate::selection::Selection;
+use crate::set_viewport::{Screen, SetViewport};
 use crate::settings::Settings;
 use crate::storyboard::{Edit, StoryboardPanel};
 use crate::timeline::{self, TimelinePanel};
@@ -93,6 +94,8 @@ struct Open {
     /// What had the keyboard when a Run was asked for, and gets it back if
     /// the user declines.
     run_from: Option<egui::Id>,
+    /// How the selected Shot's Set is looked at.
+    set_viewport: SetViewport,
     /// Every Job of the project, and what they cost.
     jobs: JobsPanel,
     /// Playback of the selected Shot's Take in the Preview Viewport.
@@ -208,6 +211,8 @@ pub struct Workspace {
     /// Whether the Timeline has focus, which plays it in the viewport.
     timeline_focused: bool,
     viewport: Viewport,
+    /// What the Set Viewport's picture is drawn on.
+    screen: Screen,
     /// The last thing that went wrong, until the user dismisses it.
     notice: Option<String>,
     new_project: Option<NewProject>,
@@ -249,6 +254,7 @@ impl Workspace {
             selection: Selection::Nothing,
             timeline_focused: false,
             viewport: Viewport::new(previews, cc.wgpu_render_state.clone(), &cc.egui_ctx),
+            screen: Screen::new(cc.wgpu_render_state.clone()),
             notice: None,
             new_project: None,
             settings: Settings::new(),
@@ -588,6 +594,7 @@ impl Workspace {
                     runs: Runs::default(),
                     confirmation: None,
                     run_from: None,
+                    set_viewport: SetViewport::default(),
                     jobs: JobsPanel::default(),
                     playback: PlaybackUi::new(),
                     export: crate::export::ExportDialog::new(),
@@ -1370,6 +1377,7 @@ impl eframe::App for Workspace {
                 recent: &self.recent,
                 node_types: &self.node_types,
                 viewport: &mut self.viewport,
+                screen: &mut self.screen,
                 settled,
                 intents: &mut intents,
             };
@@ -1577,6 +1585,7 @@ struct Panels<'a> {
     recent: &'a RecentProjects,
     node_types: &'a [NodeTypeDescriptor],
     viewport: &'a mut Viewport,
+    screen: &'a mut Screen,
     /// Nothing is in flight, and what is shown is as new as what is known.
     settled: bool,
     intents: &'a mut Vec<Intent>,
@@ -1684,6 +1693,14 @@ impl Behavior<Panel> for Panels<'_> {
                     self.intents.extend(outcome.select.map(Intent::Select));
                     self.intents
                         .extend(outcome.list.then_some(Intent::ListJobs));
+                } else {
+                    ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
+                }
+            }
+            (Panel::SetViewport, Some(open)) => {
+                if let Some(project) = open.projection.project() {
+                    let shot = self.selection.shot();
+                    open.set_viewport.show(ui, project, shot, self.screen);
                 } else {
                     ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
                 }

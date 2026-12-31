@@ -13,10 +13,11 @@ pub enum Panel {
     Assets,
     Inspector,
     Jobs,
+    SetViewport,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 7] = [
+    pub const ALL: [Panel; 8] = [
         Panel::Storyboard,
         Panel::NodeGraph,
         Panel::PreviewViewport,
@@ -24,6 +25,7 @@ impl Panel {
         Panel::Assets,
         Panel::Inspector,
         Panel::Jobs,
+        Panel::SetViewport,
     ];
 
     /// What its header reads.
@@ -36,6 +38,7 @@ impl Panel {
             Panel::Assets => "Assets",
             Panel::Inspector => "Inspector",
             Panel::Jobs => "Jobs",
+            Panel::SetViewport => "Set Viewport",
         }
     }
 
@@ -44,6 +47,7 @@ impl Panel {
     pub(crate) fn beside(self) -> Option<Panel> {
         match self {
             Panel::Jobs => Some(Panel::Assets),
+            Panel::SetViewport => Some(Panel::NodeGraph),
             Panel::Storyboard
             | Panel::NodeGraph
             | Panel::PreviewViewport
@@ -63,6 +67,7 @@ impl Panel {
             Panel::Assets => "No Assets yet",
             Panel::Inspector => "Nothing selected",
             Panel::Jobs => "No Jobs yet",
+            Panel::SetViewport => "No Shot selected",
         }
     }
 }

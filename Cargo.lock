@@ -5178,6 +5178,8 @@ name = "studio-render"
 version = "0.0.0"
 dependencies = [
  "pollster",
+ "serde",
+ "serde_json",
  "studio-core",
  "thiserror 2.0.21",
  "wgpu",

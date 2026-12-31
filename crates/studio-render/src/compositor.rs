@@ -322,6 +322,11 @@ pub(crate) fn extent(width: u32, height: u32) -> wgpu::Extent3d {
 }
 
 pub(crate) fn check_size(gpu: &Gpu, width: u32, height: u32) -> Result<(), RenderError> {
+    if width == 0 || height == 0 {
+        return Err(RenderError::Unsupported {
+            reason: "a picture without pixels can't be drawn".to_owned(),
+        });
+    }
     let max = gpu.device.limits().max_texture_dimension_2d;
     if width > max || height > max {
         return Err(RenderError::Unsupported {

@@ -1,26 +1,25 @@
-//! Where a dragged time lands: on the Edit Rate's frames, or on the playhead
-//! or a Clip's edge when it comes near one. Times under the pointer are
+//! Where a dragged time lands: on the Edit Rate's frames, or on something else
+//! when it comes near, such as the playhead, a Clip's edge or a camera's key. Times under the pointer are
 //! inexact; what they snap to is exact.
 
 use studio_core::{EditRate, Rational};
 
 /// The frames and times a drag catches on.
-pub(super) struct Snapping {
-    pub(super) rate: EditRate,
-    /// The playhead and Clip edges. One that is off the frames is still
-    /// landed on exactly.
-    pub(super) targets: Vec<Rational>,
+pub(crate) struct Snapping {
+    pub(crate) rate: EditRate,
+    /// One that is off the frames is still landed on exactly.
+    pub(crate) targets: Vec<Rational>,
     /// How near, in seconds, a target catches.
-    pub(super) reach: f64,
+    pub(crate) reach: f64,
 }
 
 /// `time` in seconds, near enough to draw it or compare a pointer with it.
-pub(super) fn seconds(time: Rational) -> f64 {
+pub(crate) fn seconds(time: Rational) -> f64 {
     time.num() as f64 / f64::from(time.den())
 }
 
 /// The frame boundary nearest `at` seconds.
-pub(super) fn frame(at: f64, rate: EditRate) -> Option<Rational> {
+pub(crate) fn frame(at: f64, rate: EditRate) -> Option<Rational> {
     let frames = (at * f64::from(rate.num()) / f64::from(rate.den())).round();
     let num = (frames as i64).checked_mul(i64::from(rate.den()))?;
     Rational::new(num, rate.num()).ok()
@@ -28,7 +27,7 @@ pub(super) fn frame(at: f64, rate: EditRate) -> Option<Rational> {
 
 impl Snapping {
     /// Where an edge dragged to `at` seconds lands.
-    pub(super) fn edge(&self, at: f64) -> Option<Rational> {
+    pub(crate) fn edge(&self, at: f64) -> Option<Rational> {
         let caught = self
             .targets
             .iter()
@@ -44,7 +43,7 @@ impl Snapping {
     /// Where a stretch `length` long, dragged to start at `at` seconds, lands:
     /// whichever of its ends comes nearest a target catches, or else it
     /// starts on a frame. Never before 0.
-    pub(super) fn start(&self, at: f64, length: Rational) -> Option<Rational> {
+    pub(crate) fn start(&self, at: f64, length: Rational) -> Option<Rational> {
         let long = seconds(length);
         let starts = self.targets.iter().flat_map(|&target| {
             let by_start = ((seconds(target) - at).abs(), Some(target));

@@ -384,7 +384,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// `texture`'s pixels, tightly packed, once the GPU has drawn them.
-fn read_pixels(gpu: &Gpu, texture: &wgpu::Texture) -> Option<Vec<u8>> {
+pub(crate) fn read_pixels(gpu: &Gpu, texture: &wgpu::Texture) -> Option<Vec<u8>> {
     let (width, height) = (texture.width(), texture.height());
     let row = 4 * width;
     let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
