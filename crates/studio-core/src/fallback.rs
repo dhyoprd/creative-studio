@@ -613,6 +613,14 @@ impl<'a> Tries<'a> {
     }
 }
 
+/// Whether two videos are as large and as long, and have as many Frames as
+/// far as both say. An Endpoint that has a rate of its own doesn't.
+fn is_alike(one: Extent, other: Extent) -> bool {
+    let frames = one.frames.zip(other.frames);
+    (one.frame_size, one.duration) == (other.frame_size, other.duration)
+        && frames.is_none_or(|(one, other)| one == other)
+}
+
 /// Why `endpoint`, which no filter rules out, still can't stand in for the
 /// Endpoint chosen for `ask`, which wants one of `model`.
 fn unfit(
@@ -639,7 +647,7 @@ fn unfit(
         return Some(WhyMissed::LessThanAsked { asked, made });
     }
     ask.feeds
-        .filter(|_| quote.made != ask.made)
+        .filter(|_| !is_alike(quote.made, ask.made))
         .map(|node| WhyMissed::OtherExtent { node })
 }
 

@@ -19,7 +19,7 @@ use crate::compile::CompileWarning;
 use crate::control::{self, ControlKind, ControlLimits, ControlWish, FittedControl};
 use crate::error::Error;
 use crate::media::MediaKind;
-use crate::model::{Format, Resolution};
+use crate::model::{EditRate, Format, Resolution};
 use crate::pricing::Extent;
 use crate::time::Rational;
 
@@ -36,6 +36,10 @@ pub struct Limits {
     /// The lengths it makes.
     #[serde(default, skip_serializing_if = "Durations::is_any")]
     pub durations: Durations,
+    /// How many Frames it makes, if it makes video at whatever rate it is
+    /// asked for. `durations` then counts for nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames: Option<FrameCounts>,
     /// The kinds of media it works from. Empty for any its Capability takes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<MediaKind>,
@@ -57,6 +61,30 @@ pub struct Limits {
     /// The parts of a request that it takes one of each pair of, but not both.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refuses: Vec<[RequestPart; 2]>,
+}
+
+/// How many Frames an Endpoint makes a video of: `min`, and every `step`
+/// after it up to `max`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FrameCounts {
+    pub min: u32,
+    pub max: u32,
+    pub step: u32,
+}
+
+impl FrameCounts {
+    /// The lengths those are at `rate`.
+    fn at(self, rate: EditRate) -> Durations {
+        let seconds = |frames: u32| {
+            let frames = Rational::whole(i64::from(frames));
+            let each = Rational::new(i64::from(rate.den()), rate.num()).ok();
+            each.and_then(|each| frames.checked_mul(each))
+        };
+        match (seconds(self.min), seconds(self.max), seconds(self.step)) {
+            (Some(min), Some(max), step) => Durations::Between { min, max, step },
+            _ => Durations::Any,
+        }
+    }
 }
 
 /// The lengths of video or audio an Endpoint makes, in seconds.
@@ -281,6 +309,8 @@ pub struct Wishes {
     /// Whether the Model decides how many seconds to make. `duration` is then
     /// `None`, and the Job counts as the Endpoint's longest.
     pub any_duration: bool,
+    /// The project's Edit Rate, for a Node that makes video.
+    pub rate: Option<EditRate>,
     /// The kind of each piece of media it works from, where that is known.
     pub inputs: Vec<MediaKind>,
     /// How large and long that media is, for what `frame_size` and
@@ -312,7 +342,10 @@ impl Wishes {
             frame_size: fitted.frame_size.or(self.source.frame_size),
             duration: fitted.duration.or(self.source.duration),
             // One of a length of its own has a rate of its own too.
-            frames: self.source.frames.filter(|_| fitted.duration.is_none()),
+            frames: match fitted.duration {
+                Some(_) => fitted.frames,
+                None => self.source.frames,
+            },
         }
     }
 }
@@ -326,6 +359,8 @@ pub struct Fitted {
     pub resolution: Option<Resolution>,
     /// The seconds it makes, if the wishes named a duration.
     pub duration: Option<Rational>,
+    /// How many Frames that is, if the Endpoint makes them at the rate asked.
+    pub frames: Option<u64>,
     /// The form it takes the camera in, if one is wired in that moves.
     pub camera: Option<CameraForm>,
     /// How many images of each Character it is sent, in the order of the
@@ -407,7 +442,8 @@ impl Limits {
     ///   with a warning. Nothing is cropped: the Take is letterboxed.
     /// - **Resolution:** as [`ResolutionChoice`] says.
     /// - **Duration:** the shortest offered that is long enough, with a
-    ///   warning if it is longer than asked. The Take is never trimmed.
+    ///   warning if it is longer than asked. The Take is never trimmed. If the
+    ///   Endpoint counts Frames, it is that of a count it makes.
     /// - **Camera:** in the form these limits name, with a warning for each
     ///   thing that is lost. If the wishes insist on an exact one, no motion
     ///   and no lens change may be.
@@ -455,10 +491,13 @@ impl Limits {
             }
             None => None,
         };
+        let counted = self.frames.zip(wishes.rate);
+        let counted = counted.map(|(frames, rate)| (frames.at(rate), rate));
         let duration = match wishes.duration {
             Some(asked) => {
-                let made = self
-                    .durations
+                let made = counted
+                    .as_ref()
+                    .map_or(&self.durations, |(durations, _)| durations)
                     .shortest_covering(asked)
                     .map_err(|longest| LimitUnmet::Duration { asked, longest })?;
                 if made > asked {
@@ -468,6 +507,11 @@ impl Limits {
             }
             None => None,
         };
+        let frames = duration.zip(counted).and_then(|(duration, (_, rate))| {
+            let rate = Rational::new(i64::from(rate.num()), rate.den()).ok()?;
+            let frames = duration.checked_mul(rate)?;
+            u64::try_from(frames.num().div_euclid(i64::from(frames.den()))).ok()
+        });
         let controls = self.controls.fit(&wishes.controls, duration)?;
         let camera = match (&wishes.camera, duration) {
             (Some(camera), Some(duration)) => {
@@ -487,6 +531,7 @@ impl Limits {
             frame_size,
             resolution,
             duration,
+            frames,
             camera,
             references,
             controls,
@@ -647,6 +692,7 @@ mod tests {
         assert_eq!(
             fitted,
             Fitted {
+                frames: None,
                 controls: Vec::new(),
                 camera: None,
                 references: Vec::new(),
@@ -996,5 +1042,45 @@ mod tests {
             together.to_string(),
             "it doesn't take a first image together with Characters"
         );
+    }
+
+    /// As LTX: 9 Frames and every 8 more, at any rate.
+    #[test]
+    fn an_endpoint_that_counts_frames_makes_them_at_the_rate_asked() {
+        let limits = Limits {
+            frames: Some(FrameCounts {
+                min: 9,
+                max: 481,
+                step: 8,
+            }),
+            ..Limits::default()
+        };
+        let fit = |seconds: i64, (num, den)| {
+            let wishes = Wishes {
+                duration: Some(Rational::whole(seconds)),
+                rate: EditRate::new(num, den).ok(),
+                frame_size: Format::new(1280, 720).ok(),
+                ..Wishes::default()
+            };
+            let fitted = limits.fit(&wishes)?;
+            Ok((wishes.made(&fitted), fitted))
+        };
+        // 120 Frames, 150, and 119.88.
+        for (rate, frames) in [((24, 1), 121_u32), ((30, 1), 153), ((24_000, 1001), 121)] {
+            let (made, fitted) = fit(5, rate).unwrap();
+
+            let length = Rational::new(i64::from(frames) * i64::from(rate.1), rate.0).unwrap();
+            assert_eq!(fitted.duration, Some(length), "{rate:?}");
+            assert_eq!(made.frames, Some(u64::from(frames)));
+            let (asked, made) = (Rational::whole(5), length);
+            let warning = CompileWarning::LongerDuration { asked, made };
+            assert_eq!(fitted.warnings, [warning]);
+        }
+        let longest = Rational::new(481, 24).unwrap();
+        let asked = Rational::whole(21);
+        let unmet = LimitUnmet::Duration { asked, longest };
+        assert_eq!(fit(21, (24, 1)), Err(unmet));
+        assert!(fit(8, (60, 1)).is_ok_and(|(made, _)| made.frames == Some(481)));
+        assert!(fit(9, (60, 1)).is_err(), "the same Frames are over sooner");
     }
 }

@@ -1,0 +1,124 @@
+//! The copy of a Control Map that fal is given to steer a video by: as many
+//! Frames as the clip has, at the clip's rate. No page of fal's says what is
+//! made of a map at another rate, so none is left for it to make anything of.
+//!
+//! The copy loses a little, as [`super::depth`]'s does.
+
+use std::fmt;
+use std::path::Path;
+
+use studio_core::{
+    CancelSignal, Frame, FrameRequest, JobInput, JobRequest, JobWorkspace, MediaSpec, PixelFormat,
+    ProviderError, Rational,
+};
+
+use super::depth::{Services, apart, encoding, largest, not_copied, unreadable, written_in};
+use super::storage::Upload;
+
+/// The Frames of a clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Steady {
+    pub frames: u32,
+    /// How many a second.
+    pub rate: Rational,
+}
+
+/// What tells this copy of a map from others.
+impl fmt::Display for Steady {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, " in {} Frames, {} a second", self.frames, self.rate)
+    }
+}
+
+impl Steady {
+    /// Those of the clip that `request` asks for, if it is of whole Frames.
+    pub fn of(request: &JobRequest) -> Result<Steady, ProviderError> {
+        let (JobRequest::TextToVideo { duration, rate, .. }
+        | JobRequest::ImageToVideo { duration, rate, .. }) = request
+        else {
+            return Err(unsupported("it makes no video of this".to_owned()));
+        };
+        let per_second = Rational::new(i64::from(rate.num()), rate.den()).ok();
+        let steady = per_second.and_then(|per_second| {
+            let frames = duration.checked_mul(per_second)?;
+            Some(Steady {
+                frames: u32::try_from(frames.num())
+                    .ok()
+                    .filter(|_| frames.den() == 1)?,
+                rate: per_second,
+            })
+        });
+        steady.ok_or_else(|| {
+            unsupported(format!(
+                "a clip of {duration} seconds has no whole number of Frames"
+            ))
+        })
+    }
+
+    /// The copy of the video `input` that shows at each Frame of the clip what
+    /// it shows then. Its last Frame is held if it ends sooner.
+    pub async fn copy(
+        self,
+        input: &JobInput,
+        workspace: &JobWorkspace,
+    ) -> Result<Upload, ProviderError> {
+        let MediaSpec::Video(video) = &input.media.spec else {
+            return Err(unsupported("it is steered by a video".to_owned()));
+        };
+        let limit = largest(video.width, video.height);
+        let (from, dir) = (input.file.clone(), workspace.dir.clone());
+        let services = Services::of(workspace);
+        apart(move |stop| written_in(&dir, |made| self.write(&services, &from, limit, made, stop)))
+            .await
+    }
+
+    /// When the Frame at `index` starts.
+    fn start(self, index: u32) -> Option<Rational> {
+        Rational::whole(i64::from(index)).checked_mul(self.rate.recip()?)
+    }
+
+    fn write(
+        self,
+        services: &Services,
+        from: &Path,
+        limit: (u32, u32),
+        to: &Path,
+        stop: &CancelSignal,
+    ) -> Result<(), ProviderError> {
+        // Containers round a Frame's time by up to half of this.
+        let slack = Rational::new(1, 1000).expect("a thousandth");
+        let request = FrameRequest {
+            format: PixelFormat::Nv12,
+            max_size: Some(limit),
+        };
+        let mut given = services.reader.open(from, request).map_err(unreadable)?;
+        let mut next = given.next_frame().map_err(unreadable)?;
+        let first = next.take();
+        let mut shown: Frame =
+            first.ok_or_else(|| unsupported("its Control Map has no Frames".to_owned()))?;
+        let sink = services.writer.create(to, &encoding(&shown, self.rate));
+        let mut sink = sink.map_err(|error| not_copied(&error.to_string()))?;
+        next = given.next_frame().map_err(unreadable)?;
+        for index in 0..self.frames {
+            if stop.is_cancelled() {
+                return Err(ProviderError::Cancelled);
+            }
+            let start = self.start(index);
+            let start = start.ok_or_else(|| not_copied("it is too long"))?;
+            let now = start.checked_add(slack).unwrap_or(start);
+            while let Some(frame) = next.take_if(|frame| frame.pts <= now) {
+                shown = frame;
+                next = given.next_frame().map_err(unreadable)?;
+            }
+            shown.pts = start;
+            let written = sink.write_frame(&shown);
+            written.map_err(|error| not_copied(&error.to_string()))?;
+        }
+        sink.finish()
+            .map_err(|error| not_copied(&error.to_string()))
+    }
+}
+
+fn unsupported(reason: String) -> ProviderError {
+    ProviderError::Unsupported { reason }
+}

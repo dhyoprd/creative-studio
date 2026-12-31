@@ -6,12 +6,14 @@ use std::ops::RangeInclusive;
 
 use serde_json::{Value, json};
 use studio_core::{
-    Aspect, CameraForm, Capability, CharacterLimits, Date, Durations, EndpointDescriptor,
-    EndpointId, Format, JobRequest, Limits, MediaKind, MediaSpec, ModelId, OutputRights, Price,
-    PriceUnit, ProviderError, Rational, Resolution, ResolutionPrice, UsageTerms, Usd,
+    Aspect, CameraForm, Capability, CharacterLimits, ControlKind, ControlLimits, Date, Durations,
+    EndpointDescriptor, EndpointId, Format, FrameCounts, JobRequest, Limits, MediaKind, MediaSpec,
+    Millionths, ModelId, MoveDirection, OutputRights, Price, PriceUnit, ProviderError, Rational,
+    Resolution, ResolutionPrice, StrengthRange, UsageTerms, Usd,
 };
 
-use super::storage::{MEDIA_TERMS, VIDEO_TERMS};
+use super::steady::Steady;
+use super::storage::{MAP_TERMS, MEDIA_TERMS, VIDEO_TERMS};
 use crate::{FAL, camera, characters};
 
 /// One Model on fal.
@@ -64,12 +66,13 @@ pub(super) enum Takes {
         /// The largest one, in bytes, if fal says.
         largest: Option<u64>,
     },
-    /// All the pictures of a request.
-    Pictures {
+    /// All the media of a request: pictures as they are, and of a video, which
+    /// can only be a Control Map, a copy as [`super::steady`] makes it.
+    Several {
         /// Writes the links to them, in the order of [`JobRequest::inputs`],
         /// into its input.
         place: fn(&JobRequest, Vec<String>, &mut Value),
-        /// The largest one, in bytes, if fal says.
+        /// The largest picture, in bytes, if fal says.
         largest: Option<u64>,
     },
     /// A video to make the depth map of, as [`super::depth`] does.
@@ -143,7 +146,7 @@ pub(super) const MODELS: &[Model] = &[
     Model {
         endpoint: seedream_edit,
         input: seedream_edit_input,
-        takes: Takes::Pictures {
+        takes: Takes::Several {
             place: |_, links, input| input["image_urls"] = links.into(),
             largest: None,
         },
@@ -153,7 +156,7 @@ pub(super) const MODELS: &[Model] = &[
     Model {
         endpoint: kling,
         input: kling_input,
-        takes: Takes::Pictures {
+        takes: Takes::Several {
             place: place_elements,
             largest: Some(KLING_LARGEST),
         },
@@ -163,7 +166,7 @@ pub(super) const MODELS: &[Model] = &[
     Model {
         endpoint: kling_flash,
         input: kling_flash_input,
-        takes: Takes::Pictures {
+        takes: Takes::Several {
             place: place_elements,
             largest: Some(KLING_LARGEST),
         },
@@ -173,7 +176,7 @@ pub(super) const MODELS: &[Model] = &[
     Model {
         endpoint: wan_from_references,
         input: wan_from_references_input,
-        takes: Takes::Pictures {
+        takes: Takes::Several {
             place: |_, links, input| input["reference_image_urls"] = links.into(),
             largest: None,
         },
@@ -189,6 +192,32 @@ pub(super) const MODELS: &[Model] = &[
         },
         bills_by_price: false,
         listed: listed(50_000_000, "seconds"),
+    },
+    Model {
+        endpoint: z_image_controlled,
+        input: z_image_controlled_input,
+        takes: Takes::Picture {
+            field: "image_url",
+            largest: None,
+        },
+        bills_by_price: true,
+        listed: listed(6_500_000, "megapixels"),
+    },
+    Model {
+        endpoint: ltx,
+        input: ltx_input,
+        takes: Takes::Several {
+            place: |request, links, input| {
+                let mut links = links.into_iter();
+                if let JobRequest::ImageToVideo { .. } = request {
+                    input["image_url"] = links.next().into();
+                }
+                input["video_url"] = links.next().into();
+            },
+            largest: None,
+        },
+        bills_by_price: true,
+        listed: listed(1_205_000, "megapixels"),
     },
     Model {
         endpoint: video_depth,
@@ -295,6 +324,81 @@ fn z_image_turbo_input(request: &JobRequest) -> Result<Value, ProviderError> {
         "output_format": "png",
         "enable_prompt_expansion": false,
     }))
+}
+
+/// Z-Image Turbo with a ControlNet, steered by the map it is given.
+///
+/// - Price: <https://fal.ai/models/fal-ai/z-image/turbo/controlnet> lists
+///   "$0.0065" for a megapixel.
+/// - Limits: its `/api` page has one image and one `control_scale` for it, 0
+///   to 1, of which 0.75 is the default. Its `preprocess` can make a map of
+///   edges, depth or pose out of a picture, which says what the ControlNet
+///   knows, and "none" takes the map as it is.
+/// - Use: fal's registry has it as "commercial".
+/// - The rest is as with [`z_image_turbo`].
+///
+/// Read 2026-12-31.
+fn z_image_controlled() -> EndpointDescriptor {
+    let free = z_image_turbo();
+    EndpointDescriptor {
+        id: EndpointId("fal-ai/z-image/turbo/controlnet".to_owned()),
+        model_hash: "2026-12-31".to_owned(),
+        // A vertical still of 1080 by 1920.
+        est_cost_usd: 0.013_478,
+        price: Some(Price::new(
+            Usd::from_nanos(6_500_000),
+            PriceUnit::Megapixel,
+            CHECKED_M4,
+        )),
+        limits: Limits {
+            controls: ControlLimits {
+                images: ControlKind::ALL.into(),
+                strength: Some(all_or_nothing(750_000)),
+                ..ONE_MAP
+            },
+            ..Limits::default()
+        },
+        media_terms: Some(MEDIA_TERMS.to_owned()),
+        ..free
+    }
+}
+
+const ONE_MAP: ControlLimits = ControlLimits {
+    images: Vec::new(),
+    videos: Vec::new(),
+    most: 1,
+    needed: true,
+    strength: None,
+};
+
+/// Strengths from 0 to 1, of which so many millionths are recommended.
+const fn all_or_nothing(auto: i64) -> StrengthRange {
+    StrengthRange {
+        min: Millionths::ZERO,
+        max: Millionths::ONE,
+        auto: Millionths::from_millionths(auto).expect("no more than one"),
+    }
+}
+
+/// It works out no map itself: the one it is given is one.
+fn z_image_controlled_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let mut input = z_image_turbo_input(request)?;
+    input["control_scale"] = steered_by(request)?.into();
+    input["preprocess"] = "none".into();
+    Ok(input)
+}
+
+/// How strongly the one Control Map of `request` is to steer.
+fn steered_by(request: &JobRequest) -> Result<f64, ProviderError> {
+    let [map] = request.controls() else {
+        return Err(ProviderError::Unsupported {
+            reason: "it is steered by one Control Map".to_owned(),
+        });
+    };
+    let strength = map.strength.ok_or_else(|| ProviderError::Unsupported {
+        reason: "it wasn't told how strongly to be steered".to_owned(),
+    })?;
+    Ok(strength.value())
 }
 
 /// Seedream 4.5 by ByteDance.
@@ -1026,6 +1130,140 @@ fn is_about_of((width, height): (u32, u32), size: Format) -> bool {
     (shape(width, height) / shape(size.width(), size.height()) - 1.0).abs() < 0.02
 }
 
+/// LTX 2.3 by Lightricks, distilled, making a video that follows another: a
+/// Control Map, with a first image or without one.
+///
+/// - Price: <https://fal.ai/models/fal-ai/ltx-2.3-22b/distilled/reference-video-to-video>
+///   says "$0.001205 per megapixel of generated video data (width × height ×
+///   frames), rounded up", and that 121 Frames of 1280 by 720 cost $0.1344.
+///   So it isn't the megapixels that are rounded.
+/// - Limits: its `/api` page has 9 to 481 Frames, at 1 to 60 a second. LTX
+///   itself makes 1 and a multiple of 8, as both of those are, so only such
+///   counts are offered. The page doesn't say how large a video may be. The
+///   ones offered are the usual sizes.
+/// - Control Maps: one, whose `preprocessor` can be "depth", "canny", "pose"
+///   or "none", for the "union" adapter that knows all three. The
+///   `video_strength` is 0 to 1, of which 1 is the default.
+/// - Camera: one of the moves of `camera_lora`, [`ltx_move`].
+/// - Use: fal's registry has it as "commercial".
+///
+/// Read 2026-12-31.
+fn ltx() -> EndpointDescriptor {
+    EndpointDescriptor {
+        // LTX 2.3 is rated 836 from an image, not distilled.
+        quality: 0.28,
+        // Its page's example.
+        est_cost_usd: 0.1344,
+        price: Some(Price::new(
+            Usd::from_nanos(1_205_000),
+            PriceUnit::FrameMegapixel,
+            CHECKED_M4,
+        )),
+        limits: Limits {
+            resolutions: [480, 720, 1080].map(resolution).into(),
+            frames: Some(LTX_FRAMES),
+            inputs: vec![MediaKind::Image],
+            camera: CameraForm::Moves {
+                named: LTX_MOVES.map(|(direction, _)| direction).into(),
+                several: false,
+            },
+            controls: ControlLimits {
+                videos: ControlKind::ALL.into(),
+                strength: Some(all_or_nothing(1_000_000)),
+                ..ONE_MAP
+            },
+            ..Limits::default()
+        },
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Commercial),
+        media_terms: Some(MAP_TERMS.to_owned()),
+        takes_seed: true,
+        ..EndpointDescriptor::new(
+            "fal-ai/ltx-2.3-22b/distilled/reference-video-to-video",
+            FAL,
+            "ltx-2.3-22b-distilled",
+            "2026-12-31",
+            &[Capability::ImageToVideo, Capability::TextToVideo],
+        )
+    }
+}
+
+const LTX_FRAMES: FrameCounts = FrameCounts {
+    min: 9,
+    max: 481,
+    step: 8,
+};
+
+/// The moves of its `camera_lora`. It turns the camera in none of them, and
+/// calls every way along the ground a dolly.
+const LTX_MOVES: [(MoveDirection, &str); 6] = [
+    (MoveDirection::DollyIn, "dolly_in"),
+    (MoveDirection::DollyOut, "dolly_out"),
+    (MoveDirection::TruckLeft, "dolly_left"),
+    (MoveDirection::TruckRight, "dolly_right"),
+    (MoveDirection::PedestalUp, "jib_up"),
+    (MoveDirection::PedestalDown, "jib_down"),
+];
+
+/// Its name for the Camera Move that `request` has it make, or for none.
+fn ltx_move(request: &JobRequest) -> &'static str {
+    let told = camera::of(request).and_then(|(path, duration)| {
+        let form = ltx().limits.camera;
+        form.told(path, duration).first().copied()
+    });
+    let named = told.and_then(|told| {
+        let mut moves = LTX_MOVES.iter();
+        moves.find(|(direction, _)| *direction == told.direction)
+    });
+    named.map_or("none", |(_, name)| name)
+}
+
+/// Everything it would work out for itself is said: the size, length and rate
+/// it would take from the map, the sound, and a longer prompt.
+fn ltx_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let (JobRequest::TextToVideo {
+        prompt,
+        frame_size,
+        seed,
+        ..
+    }
+    | JobRequest::ImageToVideo {
+        prompt,
+        frame_size,
+        seed,
+        ..
+    }) = request
+    else {
+        return Err(not_offered(request));
+    };
+    let strength = steered_by(request)?;
+    let Steady { frames, rate } = Steady::of(request)?;
+    let FrameCounts { min, max, step } = LTX_FRAMES;
+    let unsupported = |reason| Err(ProviderError::Unsupported { reason });
+    if !(min..=max).step_by(step as usize).any(|n| n == frames) {
+        return unsupported(format!("it makes no video of {frames} Frames"));
+    }
+    let rate = rate.num() as f64 / f64::from(rate.den());
+    if !(1.0..=60.0).contains(&rate) {
+        return unsupported(format!("it makes no video of {rate} Frames a second"));
+    }
+    Ok(json!({
+        "prompt": prompt,
+        "video_size": { "width": frame_size.width(), "height": frame_size.height() },
+        "match_video_length": false,
+        "num_frames": frames,
+        "match_input_fps": false,
+        "fps": rate,
+        "generate_audio": false,
+        "camera_lora": ltx_move(request),
+        "enable_prompt_expansion": false,
+        "video_strength": strength,
+        "preprocessor": "none",
+        "ic_lora_type": "union",
+        "seed": seed % (1 << 31),
+    }))
+}
+
 /// Video Depth Anything Small, which maps the depth of a video.
 ///
 /// - Price: <https://fal.ai/models/fal-ai/depth-anything-video> says "Your
@@ -1222,7 +1460,10 @@ fn not_offered(request: &JobRequest) -> ProviderError {
 
 #[cfg(test)]
 mod tests {
-    use studio_core::{BlobHash, CharacterImages, EditRate, ImageSpec, MediaRef, MediaSpec};
+    use studio_core::{
+        BlobHash, CameraMove, CameraPath, CharacterImages, ControlMap, EditRate, ImageSpec,
+        MediaRef, MediaSpec,
+    };
 
     use super::*;
 
@@ -1253,8 +1494,10 @@ mod tests {
             assert!(!endpoint.local, "{id}");
             let (inputs, frames) = match model.takes {
                 Takes::Words => (vec![], None),
+                // A Control Map is no input of the kind that counts here.
+                Takes::Picture { .. } if endpoint.limits.controls.needed => (vec![], None),
                 Takes::Picture { .. } => (vec![MediaKind::Image], None),
-                Takes::Pictures { .. } => {
+                Takes::Several { .. } => {
                     assert!(endpoint.media_terms.is_some(), "{id}");
                     let animates = endpoint.offers(Capability::ImageToVideo);
                     let first = animates.then_some(MediaKind::Image);
@@ -1290,8 +1533,9 @@ mod tests {
                 duration: Some(Rational::whole(4)),
                 ..Default::default()
             };
-            let offering =
-                (endpoints.iter()).filter(|e| e.offers(capability) && !e.limits.characters.needed);
+            let offering = (endpoints.iter())
+                .filter(|e| e.offers(capability))
+                .filter(|e| !e.limits.characters.needed && !e.limits.controls.needed);
             let price = |e: &EndpointDescriptor| {
                 let price = e.price.as_ref().unwrap();
                 price.estimate(&made, Resolution::new(resolution)).usd
@@ -1360,6 +1604,116 @@ mod tests {
             camera,
             seed,
         }
+    }
+
+    /// `request`, steered by a map of `kind` that is `spec`.
+    fn steered(
+        mut request: JobRequest,
+        kind: ControlKind,
+        spec: MediaSpec,
+        strength: f64,
+    ) -> JobRequest {
+        let map = ControlMap {
+            kind,
+            media: MediaRef {
+                blob: BlobHash::of(b"map"),
+                spec,
+            },
+            strength: Millionths::new(strength),
+        };
+        match &mut request {
+            JobRequest::TextToImage { controls, .. }
+            | JobRequest::TextToVideo { controls, .. }
+            | JobRequest::ImageToVideo { controls, .. } => *controls = vec![map],
+            other => unreachable!("{other:?}"),
+        }
+        request
+    }
+
+    fn a_picture() -> MediaSpec {
+        MediaSpec::Image(ImageSpec {
+            width: 1280,
+            height: 720,
+            codec: "png".to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_still_is_steered_as_strongly_as_asked_and_by_the_map_as_it_is() {
+        for kind in ControlKind::ALL {
+            let request = steered(still(1280, 720), kind, a_picture(), 0.5);
+            let input = json!({
+                "prompt": "A lighthouse at dusk",
+                "image_size": { "width": 1280, "height": 720 },
+                "seed": 7,
+                "num_images": 1,
+                "output_format": "png",
+                "enable_prompt_expansion": false,
+                "control_scale": 0.5,
+                "preprocess": "none",
+            });
+            assert_eq!(z_image_controlled_input(&request), Ok(input), "{kind}");
+        }
+        assert!(z_image_controlled_input(&still(1280, 720)).is_err());
+    }
+
+    /// `length` seconds at 24 a second, steered by a depth map.
+    fn restyled(length: Rational) -> JobRequest {
+        let film = video(length, (1280, 720), 720);
+        steered(film, ControlKind::Depth, a_picture(), 1.0)
+    }
+
+    #[test]
+    fn ltx_makes_as_many_frames_as_it_says_and_no_others() {
+        let frames = |count| Rational::new(count, 24).unwrap();
+        for count in [9, 97, 481] {
+            let input = ltx_input(&restyled(frames(count))).unwrap();
+            assert_eq!(input["num_frames"], count);
+            assert_eq!(input["fps"], 24.0);
+            assert_eq!(input["video_strength"], 1.0);
+        }
+        for count in [1, 96, 489] {
+            assert!(ltx_input(&restyled(frames(count))).is_err(), "{count}");
+        }
+        assert!(ltx_input(&restyled(Rational::new(97, 25).unwrap())).is_err());
+        let free = video(frames(97), (1280, 720), 720);
+        assert!(ltx_input(&free).is_err(), "it has nothing to follow");
+    }
+
+    #[test]
+    fn ltx_is_told_the_first_move_it_has_a_name_for() {
+        use MoveDirection as Go;
+        let told = |directions: &[Go]| {
+            let moves = directions.iter().map(|&direction| CameraMove {
+                direction,
+                amount: Millionths::new(1.5).unwrap(),
+                start: Rational::ZERO,
+                end: Rational::whole(2),
+            });
+            let moves: Vec<_> = moves.collect();
+            let mut request = restyled(Rational::new(97, 24).unwrap());
+            if let JobRequest::TextToVideo { camera, .. } = &mut request {
+                *camera = Some(CameraPath::default().with_moves(&moves).unwrap());
+            }
+            let input = ltx_input(&request).unwrap();
+            assert_eq!(input["prompt"], "A lighthouse at dusk");
+            input["camera_lora"].as_str().unwrap().to_owned()
+        };
+        for (direction, name) in [
+            (Go::DollyIn, "dolly_in"),
+            (Go::DollyOut, "dolly_out"),
+            (Go::TruckLeft, "dolly_left"),
+            (Go::TruckRight, "dolly_right"),
+            (Go::PedestalUp, "jib_up"),
+            (Go::PedestalDown, "jib_down"),
+        ] {
+            assert_eq!(told(&[direction]), name);
+        }
+        for unnamed in [Go::PanLeft, Go::TiltUp, Go::RollClockwise, Go::ZoomIn] {
+            assert_eq!(told(&[unnamed]), "none", "{unnamed:?}");
+        }
+        assert_eq!(told(&[Go::PanLeft, Go::DollyIn]), "dolly_in");
+        assert_eq!(told(&[]), "none", "a camera that never moves");
     }
 
     /// What #209 asks for: Characters in stills and in videos of either

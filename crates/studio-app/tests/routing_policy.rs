@@ -31,11 +31,14 @@ fn needs_a_gpu(rejection: &Rejection) -> bool {
     Z_IMAGE_TURBO.contains(&&*rejection.endpoint.0)
 }
 
-/// Whether it says that its Endpoint is for Characters, which no Node here
-/// has.
-fn needs_a_character(rejection: &Rejection) -> bool {
-    let unmet = LimitUnmet::CharacterNeeded;
-    rejection.reason == RejectionReason::LimitUnmet { unmet }
+/// Whether it says that its Endpoint is for Characters or Control Maps, which
+/// no Node here has.
+fn needs_more(rejection: &Rejection) -> bool {
+    let more = [LimitUnmet::CharacterNeeded, LimitUnmet::ControlNeeded];
+    let mut more = more
+        .map(|unmet| RejectionReason::LimitUnmet { unmet })
+        .into_iter();
+    more.any(|reason| reason == rejection.reason)
 }
 
 /// A project's policy is replaced whole, travels in the snapshot, is undone
@@ -80,15 +83,14 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
                 rejected: Some(rejected),
                 weights,
             }) => {
-                assert_eq!(endpoints.len(), 7, "a rejected one is listed too");
+                assert_eq!(endpoints.len(), 8, "a rejected one is listed too");
                 // Three need a GPU, which a test's engine has none of.
                 let weights: Vec<_> = weights.iter().map(|w| &*w.endpoint.0).collect();
                 assert_eq!(weights, Z_IMAGE_TURBO, "the others run on no weights");
                 let (gpu, others): (Vec<_>, Vec<_>) = rejected.into_iter().partition(needs_a_gpu);
                 assert_eq!(gpu.len(), 3, "{gpu:?}");
-                let (ours, others): (Vec<_>, Vec<_>) =
-                    others.into_iter().partition(needs_a_character);
-                assert!(ours.len() <= 1, "{ours:?}");
+                let (ours, others): (Vec<_>, Vec<_>) = others.into_iter().partition(needs_more);
+                assert!(ours.len() <= 2, "{ours:?}");
                 others
             }
             other => panic!("expected Endpoints of a project, got {other:?}"),
@@ -183,6 +185,7 @@ fn a_policy_is_set_undone_and_explains_itself(studio: &mut dyn Studio, bundles: 
         in_the_cloud(common::fal::CHARACTERS_ENDPOINT),
         in_the_cloud(FAL_BETTER_STILLS),
         in_the_cloud(FAL_STILLS),
+        in_the_cloud(common::fal::CONTROLLED_ENDPOINT),
         over_cap,
     ];
     assert_eq!(
@@ -316,7 +319,7 @@ fn stills_and_animations_are_routed_by_the_policy_too() {
             let endpoint = node.endpoint.as_ref().unwrap().id.0.clone();
             let mut rejected = node.rejected.clone();
             // A test's engine has none.
-            rejected.retain(|r| !needs_a_gpu(r) && !needs_a_character(r));
+            rejected.retain(|r| !needs_a_gpu(r) && !needs_more(r));
             (endpoint, rejected)
         })
     };

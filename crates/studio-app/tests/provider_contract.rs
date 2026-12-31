@@ -18,7 +18,7 @@ use common::local::{Local, depth_fixture, ml_fixture, rembrandts_landmarks};
 use common::secrecy::KEY;
 use serde_json::json;
 use studio_core::{
-    BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, ControlMap, EditRate,
+    BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, ControlKind, ControlMap, EditRate,
     EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind, Format, JobHandle, JobId,
     JobOutput, JobPhase, JobRequest, JobStatus, MediaReader, MediaRef, MediaSpec, Millionths,
     MoveDirection, PixelFormat, Provider, ProviderError, Rational, Resolution, Value,
@@ -1099,6 +1099,84 @@ fn fal_animating_undirected() -> Subject {
     subject
 }
 
+/// Z-Image with a ControlNet, by a map of poses.
+fn fal_drawing_by_a_map() -> Subject {
+    let dir = tempfile::tempdir().unwrap();
+    let maps = fal::pictures(dir.path(), 1);
+    let (uploads, links) = fal::uploads(&fal::read_all(&maps));
+    let mut recordings = fal::recordings(STILLS).to_vec();
+    fal::submit_to(&mut recordings, fal::CONTROLLED_ENDPOINT, |prompt, seed| {
+        json!({
+            "prompt": prompt,
+            "image_size": { "width": fal::SIDE, "height": fal::SIDE },
+            "seed": seed,
+            "num_images": 1,
+            "output_format": "png",
+            "enable_prompt_expansion": false,
+            "control_scale": 0.6,
+            "preprocess": "none",
+            "image_url": links[0],
+        })
+    });
+    recordings.push(uploads);
+    let hosts = Loopback::replay(recordings);
+    let subject = fal_stills_by(fal::CONTROLLED_ENDPOINT, hosts, |prompt, seed| {
+        fal::steered(still(prompt, seed), ControlKind::Pose, &maps[0], 0.6)
+    });
+    Subject {
+        files: maps,
+        kept: Some(dir),
+        ..subject
+    }
+}
+
+/// LTX, by the map of a video and a first image, or `from_text` without one.
+fn fal_restyling(from_text: bool) -> Subject {
+    let (first, map) = (fal::picture(), fal::footage());
+    let (uploads, links) = fal::uploads(&[std::fs::read(&first).unwrap()]);
+    let (upload, map_at) = fal::upload_of_a_video();
+    let mut recordings = fal::recordings(["fal/picture_animated", "fal/animations_more"]);
+    recordings[0].exchanges.drain(..2);
+    fal::submit_to(&mut recordings, fal::RESTYLE_ENDPOINT, |prompt, seed| {
+        let mut input = json!({
+            "prompt": prompt,
+            "video_size": { "width": 1280, "height": 720 },
+            "match_video_length": false,
+            "num_frames": 89,
+            "match_input_fps": false,
+            "fps": 24.0,
+            "generate_audio": false,
+            "camera_lora": "none",
+            "enable_prompt_expansion": false,
+            "video_strength": 0.8,
+            "preprocessor": "none",
+            "ic_lora_type": "union",
+            "seed": seed,
+            "video_url": map_at,
+        });
+        if !from_text {
+            input["image_url"] = links[0].as_str().into();
+        }
+        input
+    });
+    recordings.extend([uploads, upload]);
+    let request = |prompt: &str, seed| {
+        let mut request = animation(&first, prompt, seed);
+        if let JobRequest::ImageToVideo { duration, .. } = &mut request {
+            *duration = Rational::new(89, 24).unwrap();
+        }
+        if from_text {
+            request = from_text_alone(request);
+        }
+        fal::steered(request, ControlKind::Depth, &map, 0.8)
+    };
+    let hosts = Loopback::replay(recordings);
+    let mut subject = fal_videos(fal::RESTYLE_ENDPOINT, hosts, |prompt| request(prompt, 0));
+    subject.others.push(request(fal::PROMPT, 1));
+    subject.files = vec![first.clone(), map.clone()];
+    subject
+}
+
 /// fal by its Endpoint for the depth maps of videos. Its Jobs differ in
 /// nothing but the video.
 fn fal_mapping() -> Subject {
@@ -1617,6 +1695,12 @@ input_suite!(
 );
 contract_suite!(fal_animating_undirected, fal_animating_undirected());
 input_suite!(fal_given_a_picture_to_go_into, fal_animating_undirected());
+contract_suite!(fal_drawing_by_a_map, fal_drawing_by_a_map());
+input_suite!(fal_given_a_map, fal_drawing_by_a_map());
+contract_suite!(fal_restyling_from_an_image, fal_restyling(false));
+input_suite!(fal_given_an_image_and_a_moving_map, fal_restyling(false));
+contract_suite!(fal_restyling_from_text, fal_restyling(true));
+input_suite!(fal_given_a_moving_map, fal_restyling(true));
 contract_suite!(fal_mapping_a_video, fal_mapping());
 input_suite!(fal_given_a_video, fal_mapping());
 contract_suite!(elevenlabs_making_sounds, elevenlabs_sounds());

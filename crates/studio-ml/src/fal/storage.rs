@@ -65,6 +65,12 @@ pub(super) const VIDEO_TERMS: &str = "fal gets a copy of the video without its s
      fal keeps the request, with that link, for 90 days, and the depth map for at least 7 days, \
      open to anyone with the link to it";
 
+/// [`MEDIA_TERMS`] for an Endpoint that takes Control Maps for a video.
+pub(super) const MAP_TERMS: &str = "fal gets a copy of each Control Map, and is asked to delete \
+     every uploaded file after 24 hours. Until then anyone with its link can open it. By default, \
+     fal keeps the request, with the prompt and those links, for 90 days, and what it makes for \
+     at least 7 days, open to anyone with the link to it";
+
 /// A Job may wait in fal's queue before its Model reads the file, so a link
 /// that ends sooner than this isn't used any more.
 const UPLOAD_MARGIN: u64 = 6 * HOUR;
@@ -137,15 +143,18 @@ impl Storage {
     }
 
     /// A link that leads to `media`, or to the copy of it that `file` makes.
-    /// That is waited for only if there is no link yet.
+    /// That is waited for only if there is no link yet. If copies of several
+    /// kinds are made of such media, `how` tells them apart, and is otherwise
+    /// empty.
     pub async fn link(
         &self,
         client: &Client<'_>,
         media: &MediaRef,
+        how: &str,
         file: impl Future<Output = Result<Upload, ProviderError>>,
         workspace: &JobWorkspace,
     ) -> Result<String, ProviderError> {
-        let media = MediaId::new(&client.key, &media.blob);
+        let media = MediaId::copied(&client.key, &media.blob, how);
         let gate = self.gate(&media);
         let _alone = gate.lock().await;
         if let Some(url) = self.links.find(&media, unix_now()).await {

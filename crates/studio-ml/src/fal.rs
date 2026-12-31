@@ -1,6 +1,7 @@
 //! fal, a cloud Provider (ADR-0004). [`queue`] speaks its queue API,
 //! [`models`] has what it offers, and [`storage`] gets the user's media
-//! there. What is special to depth maps is in [`depth`].
+//! there. What is special to depth maps is in [`depth`], and to Control Maps
+//! for a video in [`steady`].
 //!
 //! What a Job has made is fal's to keep, so this holds nothing about any Job:
 //! every poll and cancel goes by the handle alone, in this engine or the next.
@@ -12,6 +13,7 @@ mod depth;
 mod links;
 mod models;
 mod queue;
+mod steady;
 mod storage;
 mod terms;
 
@@ -25,7 +27,7 @@ use serde_json::Value;
 use studio_core::{
     BlobHash, CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobInput,
     JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, MediaRef,
-    PhaseSink, Price, Provider, ProviderError, ProviderFuture, ProviderId, ProviderKey,
+    MediaSpec, PhaseSink, Price, Provider, ProviderError, ProviderFuture, ProviderId, ProviderKey,
 };
 use tokio::time::timeout;
 
@@ -38,6 +40,7 @@ use depth::{NoMap, Source};
 use links::{Links, MediaId};
 use models::Takes;
 use queue::{Ended, Outcome, Queue, Queued, Standing};
+use steady::Steady;
 use storage::{Storage, Upload};
 pub(crate) use terms::Terms;
 
@@ -146,7 +149,9 @@ impl Fal {
         let mut links = Vec::new();
         for media in request.inputs() {
             let given = given(workspace, media)?;
-            if let Takes::Pictures { largest, .. } = model.takes {
+            if let Takes::Several { largest, .. } = model.takes
+                && let MediaSpec::Image(_) = media.spec
+            {
                 // So that none is sent if another can't be.
                 Upload::picture(given, largest.unwrap_or(u64::MAX)).await?;
             }
@@ -162,20 +167,32 @@ impl Fal {
                 Takes::Picture { field, largest } => {
                     let picture = Upload::picture(given, largest.unwrap_or(u64::MAX)).await?;
                     let picture = std::future::ready(Ok(picture));
-                    let link = self.storage.link(&client, media, picture, workspace);
+                    let link = self.storage.link(&client, media, "", picture, workspace);
                     (field, unless_cancelled(workspace, link).await?)
                 }
-                Takes::Pictures { largest, .. } => {
-                    let picture = Upload::picture(given, largest.unwrap_or(u64::MAX));
-                    let link = self.storage.link(&client, media, picture, workspace);
-                    links.push(unless_cancelled(workspace, link).await?);
+                Takes::Several { largest, .. } => {
+                    let link = match &media.spec {
+                        MediaSpec::Video(_) => {
+                            let steady = Steady::of(request)?;
+                            let copy = steady.copy(given, workspace);
+                            let how = steady.to_string();
+                            let link = self.storage.link(&client, media, &how, copy, workspace);
+                            unless_cancelled(workspace, link).await?
+                        }
+                        _ => {
+                            let picture = Upload::picture(given, largest.unwrap_or(u64::MAX));
+                            let link = self.storage.link(&client, media, "", picture, workspace);
+                            unless_cancelled(workspace, link).await?
+                        }
+                    };
+                    links.push(link);
                     continue;
                 }
                 Takes::VideoToMap { field, frames } => {
                     let video = Source::of(given, frames, workspace);
                     let video = unless_cancelled(workspace, video).await?;
                     let copy = video.copy(given, workspace);
-                    let link = self.storage.link(&client, media, copy, workspace);
+                    let link = self.storage.link(&client, media, "", copy, workspace);
                     let link = unless_cancelled(workspace, link).await?;
                     source = Some(video);
                     (field, link)
@@ -183,7 +200,7 @@ impl Fal {
             };
             input[field] = link.into();
         }
-        if let Takes::Pictures { place, .. } = model.takes {
+        if let Takes::Several { place, .. } = model.takes {
             place(request, links, &mut input);
         }
         if workspace.cancel.is_cancelled() {

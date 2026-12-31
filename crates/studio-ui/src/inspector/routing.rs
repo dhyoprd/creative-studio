@@ -288,34 +288,19 @@ fn pin(ui: &mut Ui, node: &Node, choices: Option<&Choices>, out: &mut Outcome) {
     }
 }
 
-/// The Models and then the Endpoints to pin to.
+/// The Models and then the Endpoints to pin to, and last what no pin is
+/// possible to.
 fn pins(ui: &mut Ui, node: &Node, choices: &Choices, out: &mut Outcome) {
-    if !choices.models.is_empty() {
+    // Models that can't take the Job come last of all, or they would hide the
+    // Endpoints that can.
+    let (able, unable): (Vec<_>, Vec<_>) =
+        (choices.models.iter()).partition(|choice| choice.endpoint.is_some());
+    if !able.is_empty() {
         ui.separator();
         aside(ui, "The best Endpoint of a Model");
     }
-    for ModelChoice { model, endpoint } in &choices.models {
-        let chosen = matches!(&node.pin, Some(NodePin::Model { model: of }) if of == model);
-        let text = format!("Best of {}", model.0);
-        let name = format!("Pin the Model {}", model.0);
-        if pin_item(ui, endpoint.is_some(), chosen, &text, name) {
-            out.edits.push(Edit::PinModel {
-                node: node.id,
-                model: model.clone(),
-                allow_other_models: node.allow_other_models,
-            });
-        }
-        note(ui, |ui| match endpoint {
-            Some(endpoint) => {
-                aside(ui, format!("now {endpoint}"));
-            }
-            None => {
-                aside(
-                    ui,
-                    "Can't be pinned: none of its Endpoints can take this Job.",
-                );
-            }
-        });
+    for choice in able {
+        pin_model(ui, node, choice, out);
     }
     if !choices.endpoints.is_empty() {
         ui.separator();
@@ -350,6 +335,39 @@ fn pins(ui: &mut Ui, node: &Node, choices: &Choices, out: &mut Outcome) {
             }
         });
     }
+    if !unable.is_empty() {
+        ui.separator();
+        aside(ui, "Models with no Endpoint for this Job");
+    }
+    for choice in unable {
+        pin_model(ui, node, choice, out);
+    }
+}
+
+/// The best Endpoint of a Model, to pin to.
+fn pin_model(ui: &mut Ui, node: &Node, choice: &ModelChoice, out: &mut Outcome) {
+    let ModelChoice { model, endpoint } = choice;
+    let chosen = matches!(&node.pin, Some(NodePin::Model { model: of }) if of == model);
+    let text = format!("Best of {}", model.0);
+    let name = format!("Pin the Model {}", model.0);
+    if pin_item(ui, endpoint.is_some(), chosen, &text, name) {
+        out.edits.push(Edit::PinModel {
+            node: node.id,
+            model: model.clone(),
+            allow_other_models: node.allow_other_models,
+        });
+    }
+    note(ui, |ui| match endpoint {
+        Some(endpoint) => {
+            aside(ui, format!("now {endpoint}"));
+        }
+        None => {
+            aside(
+                ui,
+                "Can't be pinned: none of its Endpoints can take this Job.",
+            );
+        }
+    });
 }
 
 /// One thing to pin to. Says whether it was picked, and wasn't pinned to yet.

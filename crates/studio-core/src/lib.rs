@@ -109,7 +109,9 @@ pub use export::{
 };
 pub use faces::{Face, FaceEmbedding, FaceLandmarks, Faces, FacesInFrame, SamePerson, Similarity};
 pub use fallback::{ChangedParam, FailedTry, Fallback, MissedFallback, TakeFallback, WhyMissed};
-pub use fitting::{Aspect, Durations, Fitted, LimitUnmet, Limits, ResolutionChoice, Wishes};
+pub use fitting::{
+    Aspect, Durations, Fitted, FrameCounts, LimitUnmet, Limits, ResolutionChoice, Wishes,
+};
 pub use frames::{
     DEFAULT_JPEG_QUALITY, EncodedFrame, FRAME_FORMAT_VERSION, FRAME_HEADER_LEN, FrameError,
     FrameOptions, FramePublisher, FrameRecvError, FrameSubscription, FrameSubscriptionHost,

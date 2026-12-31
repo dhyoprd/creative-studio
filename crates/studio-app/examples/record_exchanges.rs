@@ -43,11 +43,11 @@ use std::time::{Duration, Instant};
 use studio_app::AppConfig;
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
-    BlobHash, CameraMove, CameraPath, CancelOutcome, CancelSignal, CharacterImages, EditRate,
-    EndpointDescriptor, Extent, Format, Frame, FrameStreamId, JobHandle, JobInput, JobPhase,
-    JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, KeyStatus, MediaReader, MediaRef,
-    Millionths, MoveDirection, PhaseSink, PreviewSink, Provider, ProviderId, ProviderKey, Rational,
-    Resolution, SecretError, Usd,
+    BlobHash, CameraMove, CameraPath, CancelOutcome, CancelSignal, CharacterImages, ControlKind,
+    ControlMap, EditRate, EndpointDescriptor, Extent, Format, Frame, FrameStreamId, JobHandle,
+    JobInput, JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, KeyStatus,
+    MediaReader, MediaRef, Millionths, MoveDirection, PhaseSink, PreviewSink, Provider, ProviderId,
+    ProviderKey, Rational, Resolution, SecretError, Usd,
 };
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::ProvidersConfig;
@@ -149,6 +149,12 @@ enum What {
     /// The camera [`dollying_in`] for 3.75 seconds at 480p from [`PICTURE`],
     /// on H3 Max.
     Dolly,
+    /// A still of [`SIDE`] along both sides, by the edges in [`PICTURE`]'s
+    /// greys.
+    Traced,
+    /// 25 Frames at 480p by the greys of [`FOOTAGE`], as if they were depth,
+    /// from [`PICTURE`], on LTX.
+    Restyled,
 }
 
 impl What {
@@ -168,6 +174,8 @@ impl What {
             What::KlingFlash => "kling/v4/flash/reference-to-video",
             What::WanCharacter => "alibaba/wan-3.0/reference-to-video",
             What::Dolly => "minimax/h3-max/camera-controls",
+            What::Traced => "fal-ai/z-image/turbo/controlnet",
+            What::Restyled => "fal-ai/ltx-2.3-22b/distilled/reference-video-to-video",
         }
     }
 
@@ -182,11 +190,12 @@ impl What {
     /// How long what it makes is, in seconds.
     fn duration(self) -> Rational {
         match self {
-            What::Still | What::Seedream | What::Portrait => Rational::ZERO,
+            What::Still | What::Seedream | What::Portrait | What::Traced => Rational::ZERO,
             What::Video | What::Depth => Rational::whole(1),
             What::Wan | What::WanAnimation | What::WanCharacter => Rational::whole(2),
             What::Kling | What::KlingFlash => Rational::whole(3),
             What::Dolly => Rational::new(15, 4).expect("90 Frames"),
+            What::Restyled => Rational::new(25, 24).expect("25 Frames"),
             What::Animation | What::Veo => Rational::whole(4),
             What::Sound => Rational::new(1, 2).expect("half a second"),
         }
@@ -200,7 +209,9 @@ impl What {
             | What::WanAnimation
             | What::Portrait
             | What::WanCharacter
-            | What::Dolly => &[PICTURE],
+            | What::Dolly
+            | What::Traced => &[PICTURE],
+            What::Restyled => &[PICTURE, FOOTAGE],
             // Kling wants two views of whom it shows.
             What::KlingFlash => &[PICTURE; 2],
             What::Kling => &[PICTURE; 3],
@@ -221,7 +232,7 @@ impl What {
     /// The size of its Frames, and its Resolution if one is asked for.
     fn size(self) -> (Format, Option<Resolution>) {
         let (width, height, resolution) = match self {
-            What::Still => (SIDE, SIDE, None),
+            What::Still | What::Traced => (SIDE, SIDE, None),
             What::Seedream | What::Portrait => (1920, 1920, Resolution::new(1920)),
             What::Animation | What::Veo | What::Kling | What::KlingFlash => {
                 (1280, 720, Resolution::new(720))
@@ -229,6 +240,7 @@ impl What {
             What::Video | What::Wan | What::WanAnimation | What::WanCharacter | What::Dolly => {
                 (853, 480, Resolution::new(480))
             }
+            What::Restyled => (864, 480, Resolution::new(480)),
             What::Depth | What::Sound => (1, 1, None),
         };
         (Format::new(width, height).expect("a size"), resolution)
@@ -248,7 +260,35 @@ impl What {
             [] => Vec::new(),
             _ => vec![shown],
         };
+        let steered = |kind| {
+            let map = inputs.last().map(|map| ControlMap {
+                kind,
+                media: map.media.clone(),
+                strength: Some(Millionths::ONE),
+            });
+            map.into_iter().collect()
+        };
         match self {
+            What::Traced => JobRequest::TextToImage {
+                controls: steered(ControlKind::Edges),
+                characters,
+                prompt,
+                frame_size,
+                resolution,
+                seed,
+            },
+            What::Restyled => JobRequest::ImageToVideo {
+                controls: steered(ControlKind::Depth),
+                characters,
+                first_image: inputs[0].media.clone(),
+                prompt,
+                duration,
+                frame_size,
+                resolution,
+                rate,
+                camera: None,
+                seed,
+            },
             What::Still | What::Seedream | What::Portrait => JobRequest::TextToImage {
                 controls: Vec::new(),
                 characters,
@@ -301,13 +341,17 @@ impl What {
         let key = ProviderKey::parse("none").expect("a key");
         let (_, endpoint) = serving(self, key, &ProvidersConfig::default());
         let price = endpoint.price.expect("a price");
+        let (duration, (size, _)) = (self.duration(), self.size());
         let made = Extent {
-            frame_size: None,
-            duration: Some(self.duration()),
-            ..Extent::default()
+            // Only this one is billed by it, and not as a started one.
+            frame_size: (self == What::Restyled).then_some(size),
+            duration: Some(duration),
+            frames: (self == What::Restyled).then_some(25),
         };
         match self {
-            What::Still | What::Seedream | What::Portrait | What::Sound => price.amount,
+            What::Still | What::Seedream | What::Portrait | What::Traced | What::Sound => {
+                price.amount
+            }
             _ => price.estimate(&made, self.size().1).usd,
         }
     }
@@ -455,6 +499,18 @@ const REST: &[Made] = &[
     Made {
         what: What::Dolly,
         recording: "h3_by_a_camera",
+        prompt: "A lighthouse at dusk",
+        cancel: Cancel::Late,
+    },
+    Made {
+        what: What::Traced,
+        recording: "z_image_by_edges",
+        prompt: "A lighthouse at dusk",
+        cancel: Cancel::Late,
+    },
+    Made {
+        what: What::Restyled,
+        recording: "ltx_by_depth",
         prompt: "A lighthouse at dusk",
         cancel: Cancel::Late,
     },
@@ -688,6 +744,11 @@ fn what_it_costs(made: &[Made], maker: &Maker) -> String {
             What::Dolly,
             "video of 3.75 seconds at 480p by a camera, from a picture",
         ),
+        (What::Traced, "still of 256 by 256 by a Control Map"),
+        (
+            What::Restyled,
+            "video of 25 Frames at 480p by a Control Map, from a picture",
+        ),
     ] {
         let count = made.iter().filter(|made| made.what == what).count() as u64;
         if count == 0 || what.maker().provider != maker.provider {
@@ -736,7 +797,7 @@ fn record_made(
     recording.exchanges.dedup();
     match wanted.what {
         What::Sound => leave_out_the_sound(&mut recording),
-        What::Depth => leave_out_the_copy(&mut recording),
+        What::Depth | What::Restyled => leave_out_the_copy(&mut recording),
         _ => {}
     }
     recording
@@ -998,7 +1059,12 @@ mod tests {
              alibaba/wan-3.0/reference-to-video, for $0.10 each at most\n\
              making 1 video of 3.75 seconds at 480p by a camera, from a picture with \
              minimax/h3-max/camera-controls, for $0.1875 each at most\n\
-             that is $1.4405 in all on fal"
+             making 1 still of 256 by 256 by a Control Map with fal-ai/z-image/turbo/controlnet, \
+             for $0.0065 each at most\n\
+             making 1 video of 25 Frames at 480p by a Control Map, from a picture with \
+             fal-ai/ltx-2.3-22b/distilled/reference-video-to-video, for $0.01249344 each at \
+             most\n\
+             that is $1.45949344 in all on fal"
         );
     }
 
@@ -1081,6 +1147,42 @@ mod tests {
             }),
             // `tests/fal_camera.rs` has the poses.
             ("fal/picture_animated", What::Animation, Value::Null),
+            (
+                "fal/still_made",
+                What::Still,
+                json!({
+                    "prompt": "A lighthouse at dusk",
+                    "image_size": { "width": 256, "height": 256 },
+                    "seed": 0,
+                    "num_images": 1,
+                    "output_format": "png",
+                    "enable_prompt_expansion": false,
+                    "control_scale": 1.0,
+                    "preprocess": "none",
+                    "image_url": UPLOADED,
+                }),
+            ),
+            (
+                "fal/video_mapped",
+                What::Depth,
+                json!({
+                    "prompt": "A lighthouse at dusk",
+                    "video_size": { "width": 864, "height": 480 },
+                    "match_video_length": false,
+                    "num_frames": 25,
+                    "match_input_fps": false,
+                    "fps": 24.0,
+                    "generate_audio": false,
+                    "camera_lora": "none",
+                    "enable_prompt_expansion": false,
+                    "video_strength": 1.0,
+                    "preprocessor": "none",
+                    "ic_lora_type": "union",
+                    "seed": 0,
+                    "image_url": UPLOADED,
+                    "video_url": UPLOADED.replace("png", "webm"),
+                }),
+            ),
         ]) {
             // Any of them may upload the picture first, and look whether it
             // is still there before giving it again.
@@ -1124,8 +1226,9 @@ mod tests {
         };
         let recording = serde_json::to_string(&Recording::load(name)).unwrap();
         let recording = recording
-            .replace(theirs.endpoint(), ours.endpoint())
-            .replace(&requests(theirs), &requests(ours));
+            // First, as the whole of an Endpoint may be the start of this.
+            .replace(&requests(theirs), &requests(ours))
+            .replace(theirs.endpoint(), ours.endpoint());
         let mut recording: Recording = serde_json::from_str(&recording).unwrap();
         let submission = recording
             .exchanges
