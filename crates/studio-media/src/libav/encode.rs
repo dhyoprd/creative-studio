@@ -8,12 +8,14 @@ use std::ptr;
 use ffmpeg_sys_next as sys;
 use libc::c_int;
 use studio_core::{
-    ColorRange, MediaError, PixelFormat, Rational, VideoCodec, VideoEncoding, YuvMatrix,
+    ColorRange, MediaError, PixelFormat, Rational, SoundFormat, VideoCodec, VideoEncoding,
+    YuvMatrix,
 };
 
 use super::demux::c_path;
 use super::error_text;
 use super::scale::sws_matrix;
+use super::sound::{SoundCodec, SoundStream};
 
 fn encode_error(what: &str, code: c_int) -> MediaError {
     MediaError::Encode {
@@ -113,7 +115,8 @@ fn is_rgb(format: sys::AVPixelFormat) -> bool {
     )
 }
 
-/// An output file being encoded: one video stream, written frame by frame.
+/// An output file being encoded: one video stream, written frame by frame, and
+/// maybe the sound that goes with it.
 pub(crate) struct Encoder {
     file: PathBuf,
     format: *mut sys::AVFormatContext,
@@ -128,6 +131,7 @@ pub(crate) struct Encoder {
     /// How long the frames show that are still in the encoder, by when they
     /// start. Not every encoder passes it on.
     lengths: HashMap<i64, i64>,
+    sound: Option<SoundStream>,
     /// This encoder created the file, so dropping it unfinished removes it.
     created: bool,
     /// The file is complete; dropping must not remove it.
@@ -146,15 +150,17 @@ impl Encoder {
         file: &Path,
         encoding: &VideoEncoding,
         tick: Rational,
+        sound: Option<(SoundCodec, SoundFormat)>,
     ) -> Result<Encoder, MediaError> {
         // As many threads as libav thinks best.
-        Encoder::with_threads(file, encoding, tick, 0)
+        Encoder::with_threads(file, encoding, tick, sound, 0)
     }
 
     fn with_threads(
         file: &Path,
         encoding: &VideoEncoding,
         tick: Rational,
+        sound: Option<(SoundCodec, SoundFormat)>,
         threads: c_int,
     ) -> Result<Encoder, MediaError> {
         let invalid = |reason: String| MediaError::InvalidRequest { reason };
@@ -204,6 +210,7 @@ impl Encoder {
             width,
             height,
             lengths: HashMap::new(),
+            sound: None,
             created: false,
             finished: false,
         };
@@ -296,6 +303,17 @@ impl Encoder {
             }
             (*encoder.stream).time_base = (*encoder.codec).time_base;
             (*encoder.stream).avg_frame_rate = (*encoder.codec).framerate;
+        }
+
+        if let Some((codec, made_as)) = sound {
+            let channels = made_as.layout.channels() as u32;
+            // SAFETY: `format` is ours, and its header isn't written yet.
+            let added = unsafe { SoundStream::add(format, codec, made_as.sample_rate, channels)? };
+            encoder.sound = Some(added);
+            // Some encoders keep more than ten seconds of frames back, after
+            // which the muxer would write the sound without them.
+            // SAFETY: `format` is ours.
+            unsafe { (*format).max_interleave_delta = 0 };
         }
 
         // SAFETY: plain allocation, then a buffer for the encoder's size and
@@ -430,9 +448,25 @@ impl Encoder {
         self.send(self.frame)
     }
 
+    /// Encodes interleaved samples, a whole number for each channel. Refused if
+    /// the file was created without sound.
+    pub(crate) fn push_sound(&mut self, samples: &[f32]) -> Result<(), MediaError> {
+        let without = || MediaError::InvalidRequest {
+            reason: "the file was started without sound".to_owned(),
+        };
+        let sound = self.sound.as_mut().ok_or_else(without)?;
+        sound.check(samples)?;
+        // SAFETY: the stream was added to `format`, whose header is written.
+        unsafe { sound.push(self.format, samples) }
+    }
+
     /// Flushes the encoder, writes the trailer and closes the file.
     pub(crate) fn finish(mut self) -> Result<(), MediaError> {
         self.send(ptr::null_mut())?;
+        if let Some(sound) = &mut self.sound {
+            // SAFETY: as in `push_sound`.
+            unsafe { sound.finish(self.format)? };
+        }
         // SAFETY: the header was written in `create`; `pb` is open.
         unsafe {
             let trailer = sys::av_write_trailer(self.format);
@@ -540,7 +574,8 @@ mod tests {
             let bytes = |threads| {
                 let file = dir.path().join(format!("{threads}.mkv"));
                 let tick = Rational::new(1, 24).unwrap();
-                let mut encoder = Encoder::with_threads(&file, &encoding, tick, threads).unwrap();
+                let mut encoder =
+                    Encoder::with_threads(&file, &encoding, tick, None, threads).unwrap();
                 for index in 0..3 {
                     let samples = 0..PixelFormat::Nv12.frame_len(width, height);
                     let data: Vec<u8> = samples

@@ -21,8 +21,6 @@ pub(crate) enum SoundCodec {
     #[cfg_attr(not(test), expect(dead_code))]
     /// What every Provider reads. Samples over full scale are cut off there.
     Pcm16,
-    // Used by Exports with sound (#258).
-    #[cfg_attr(not(test), expect(dead_code))]
     /// Opus at this many bits a second, for Exports (ADR-0014). It takes
     /// 48 kHz.
     Opus { bit_rate: u32 },
@@ -166,6 +164,17 @@ impl SoundStream {
             }
         }
         Ok(sound)
+    }
+
+    /// Refuses samples that aren't a whole number for each channel.
+    pub(crate) fn check(&self, samples: &[f32]) -> Result<(), MediaError> {
+        let (count, channels) = (samples.len(), self.channels);
+        match count.is_multiple_of(channels) {
+            true => Ok(()),
+            false => Err(MediaError::InvalidRequest {
+                reason: format!("{count} samples for {channels} channels"),
+            }),
+        }
     }
 
     /// Encodes interleaved samples, a whole number for each channel.
@@ -400,9 +409,11 @@ impl SoundFile {
         Ok(output)
     }
 
-    /// Writes interleaved samples, a whole number for each channel.
+    /// Writes interleaved samples. Refused if they aren't a whole number for
+    /// each channel.
     pub(crate) fn push(&mut self, samples: &[f32]) -> Result<(), MediaError> {
         let sound = self.sound.as_mut().expect("set up in `create`");
+        sound.check(samples)?;
         // SAFETY: `format` is the stream's own, and `create` wrote its header.
         unsafe { sound.push(self.format, samples) }
     }

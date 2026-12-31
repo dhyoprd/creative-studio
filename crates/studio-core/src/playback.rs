@@ -261,19 +261,15 @@ impl PlaybackPlan {
                     return Err(invalid("the Timeline has nothing to play".to_owned()));
                 }
                 let mut pictures = Vec::new();
-                let mut sounds = Vec::new();
                 let mut source_end = Rational::ZERO;
                 for track in &project.timeline.tracks {
                     let (clips, end) = planned_clips(project, blobs, track)?;
                     source_end = source_end.max(end);
-                    match track.kind {
-                        TrackKind::Video => {
-                            pictures.extend(clips.into_iter().map(|heard| heard.clip));
-                        }
-                        TrackKind::Audio(sound) => sounds.extend(planned(sound, clips)),
+                    if !track.kind.is_audio() {
+                        pictures.extend(clips.into_iter().map(|heard| heard.clip));
                     }
                 }
-                (pictures, sounds, source_end)
+                (pictures, heard_tracks(project, blobs)?, source_end)
             }
         };
         if source_end <= Rational::ZERO {
@@ -322,6 +318,21 @@ impl PlaybackPlan {
             source_end,
         })
     }
+}
+
+/// What is heard of the Timeline of `project`, played or Exported: one for each
+/// audio Track that has something to be heard.
+pub(crate) fn heard_tracks(
+    project: &Project,
+    blobs: &BlobStore,
+) -> Result<Vec<PlaybackTrack>, Error> {
+    let mut heard = Vec::new();
+    for track in &project.timeline.tracks {
+        if let TrackKind::Audio(sound) = track.kind {
+            heard.extend(planned(sound, planned_clips(project, blobs, track)?.0));
+        }
+    }
+    Ok(heard)
 }
 
 /// The Clips of `track` that have media, each up to where that runs out and

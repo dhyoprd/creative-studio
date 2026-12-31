@@ -40,7 +40,10 @@ impl RangeError {
 /// How an Export ended, as the dialog tells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Outcome {
-    Succeeded,
+    /// Whether its sound goes over full scale somewhere.
+    Succeeded {
+        over_full_scale: bool,
+    },
     Failed(String),
     Cancelled,
 }
@@ -48,7 +51,15 @@ enum Outcome {
 impl Outcome {
     fn message(&self) -> String {
         match self {
-            Self::Succeeded => "Export succeeded".to_owned(),
+            Self::Succeeded {
+                over_full_scale: false,
+            } => "Export succeeded".to_owned(),
+            Self::Succeeded {
+                over_full_scale: true,
+            } => "Export succeeded. Its sound goes over full \
+                                                  scale and may distort: turn down a Clip or a \
+                                                  Track to avoid that."
+                .to_owned(),
             Self::Failed(reason) => format!("Export failed: {reason}"),
             Self::Cancelled => "Export cancelled".to_owned(),
         }
@@ -494,7 +505,7 @@ fn default_out(data: &Project) -> String {
 
 fn map_outcome(outcome: &ExportOutcome) -> Outcome {
     match outcome {
-        ExportOutcome::Succeeded => Outcome::Succeeded,
+        &ExportOutcome::Succeeded { over_full_scale } => Outcome::Succeeded { over_full_scale },
         ExportOutcome::Failed { reason } => Outcome::Failed(reason.clone()),
         ExportOutcome::Cancelled => Outcome::Cancelled,
     }
@@ -593,6 +604,10 @@ mod tests {
             progress,
         }
     }
+
+    const DONE: ExportOutcome = ExportOutcome::Succeeded {
+        over_full_scale: false,
+    };
 
     fn finished_event(export: u64, outcome: ExportOutcome) -> Event {
         Event::ExportFinished {
@@ -847,18 +862,23 @@ mod tests {
     #[test]
     fn finished_before_started_is_applied_on_started_and_late_events_are_ignored() {
         let mut dialog = starting();
-        dialog.event(&finished_event(5, ExportOutcome::Succeeded));
+        dialog.event(&finished_event(5, DONE));
         assert_eq!(dialog.status_text().as_deref(), Some("Starting export…"));
         match &dialog.phase {
             Phase::Starting { pre } => {
                 let reply = pre.get(&ExportId(5)).expect("export 5's finish");
-                assert_eq!(reply.outcome, Some(ExportOutcome::Succeeded));
+                assert_eq!(reply.outcome, Some(DONE));
             }
             other => panic!("unexpected phase: {other:?}"),
         }
         dialog.started(ExportId(5));
         assert_eq!(dialog.status_text().as_deref(), Some("Export succeeded"));
-        assert!(matches!(&dialog.phase, Phase::Finished(Outcome::Succeeded)));
+        assert!(matches!(
+            &dialog.phase,
+            Phase::Finished(Outcome::Succeeded {
+                over_full_scale: false
+            })
+        ));
 
         // Late replies and events cannot change a finished Export.
         dialog.started(ExportId(5));
@@ -869,11 +889,16 @@ mod tests {
         };
         dialog.cancel_refused(ExportId(5), &error);
         assert_eq!(dialog.status_text().as_deref(), Some("Export succeeded"));
-        assert!(matches!(&dialog.phase, Phase::Finished(Outcome::Succeeded)));
+        assert!(matches!(
+            &dialog.phase,
+            Phase::Finished(Outcome::Succeeded {
+                over_full_scale: false
+            })
+        ));
 
         let mut dialog = starting();
         dialog.event(&export_event(9, 0.5));
-        dialog.event(&finished_event(10, ExportOutcome::Succeeded));
+        dialog.event(&finished_event(10, DONE));
         assert!(matches!(&dialog.phase, Phase::Starting { .. }));
         dialog.event(&finished_event(9, ExportOutcome::Cancelled));
         assert_eq!(dialog.status_text().as_deref(), Some("Starting export…"));
@@ -882,7 +907,7 @@ mod tests {
 
         // Finishing another Export before started does not finish the started one.
         let mut dialog = starting();
-        dialog.event(&finished_event(10, ExportOutcome::Succeeded));
+        dialog.event(&finished_event(10, DONE));
         dialog.event(&export_event(7, 0.4));
         dialog.started(ExportId(7));
         assert_eq!(dialog.status_text().as_deref(), Some("Exporting… 40%"));

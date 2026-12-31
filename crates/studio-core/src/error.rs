@@ -323,8 +323,8 @@ pub enum Error {
     #[error("Clip {clip} plays that sound already")]
     SoundIsPlaced { clip: ClipId },
 
-    /// The Clip's sound was to be placed, and its video is from before M5 and
-    /// hasn't been measured since.
+    /// The Clip's sound was to be placed or Exported, and its video is from
+    /// before M5 and hasn't been measured since.
     #[error("it isn't known yet whether Clip {clip} has sound: try again in a moment")]
     SoundUnmeasured { clip: ClipId },
 

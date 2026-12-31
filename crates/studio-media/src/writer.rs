@@ -1,12 +1,13 @@
 //! `studio-media`'s [`MediaWriter`]: video through libav, FFV1 in Matroska
 //! for lossless intermediates and AV1 or VP9 in WebM for Export (ADR-0013,
-//! ADR-0015), lossless stills as PNG, and sound alone as 32-bit float WAV.
+//! ADR-0015), with Opus where there is sound, lossless stills as PNG, and sound
+//! alone as 32-bit float WAV.
 
 use std::path::Path;
 
 use studio_core::{
     Frame, MediaError, MediaSink, MediaWriter, PixelFormat, Rational, SampleSink, SoundFormat,
-    VideoEncoding,
+    VideoCodec, VideoEncoding,
 };
 
 use crate::libav::{self, Encoder, SoundCodec, SoundFile};
@@ -32,6 +33,9 @@ impl Default for Writer {
 /// The unit of the times Matroska and WebM keep.
 const TICKS_PER_SECOND: u32 = 1000;
 
+/// Of the sound beside a picture, in bits a second.
+const SOUND_BIT_RATE: u32 = 192_000;
+
 /// Refuses an encoding that no codec here can write.
 fn check(encoding: &VideoEncoding) -> Result<Rational, MediaError> {
     if encoding.width == 0 || encoding.height == 0 {
@@ -56,6 +60,25 @@ fn check(encoding: &VideoEncoding) -> Result<Rational, MediaError> {
         })
 }
 
+/// Refuses sound that can't go into the file with `encoding`, or says how it is
+/// written.
+fn sound_codec(encoding: &VideoEncoding, sound: SoundFormat) -> Result<SoundCodec, MediaError> {
+    if encoding.codec == VideoCodec::Ffv1 {
+        return Err(MediaError::Unsupported {
+            reason: "sound goes into WebM alone, not beside FFV1".to_owned(),
+        });
+    }
+    if sound.sample_rate != SoundFormat::PROJECT.sample_rate {
+        return Err(invalid(format!(
+            "Opus is written at 48 kHz, not at {} Hz",
+            sound.sample_rate
+        )));
+    }
+    Ok(SoundCodec::Opus {
+        bit_rate: SOUND_BIT_RATE,
+    })
+}
+
 fn invalid(reason: String) -> MediaError {
     MediaError::InvalidRequest { reason }
 }
@@ -66,13 +89,16 @@ impl MediaWriter for Writer {
         file: &Path,
         encoding: &VideoEncoding,
     ) -> Result<Box<dyn MediaSink>, MediaError> {
-        let frame_time = check(encoding)?;
-        Ok(Box::new(Sink {
-            encoding: *encoding,
-            frame_time,
-            written: 0,
-            encoder: Encoder::create(file, encoding, frame_time)?,
-        }))
+        create(file, encoding, None)
+    }
+
+    fn create_with_sound(
+        &self,
+        file: &Path,
+        encoding: &VideoEncoding,
+        sound: SoundFormat,
+    ) -> Result<Box<dyn MediaSink>, MediaError> {
+        create(file, encoding, Some(sound))
     }
 
     fn create_timed(
@@ -87,7 +113,7 @@ impl MediaWriter for Writer {
             encoding: *encoding,
             end,
             last: None,
-            encoder: Encoder::create(file, encoding, tick)?,
+            encoder: Encoder::create(file, encoding, tick, None)?,
         }))
     }
 
@@ -102,11 +128,25 @@ impl MediaWriter for Writer {
     ) -> Result<Box<dyn SampleSink>, MediaError> {
         let channels = format.layout.channels();
         let codec = SoundCodec::PcmFloat;
-        Ok(Box::new(SoundSink {
-            channels,
-            file: SoundFile::create(file, codec, format.sample_rate, channels as u32)?,
-        }))
+        let file = SoundFile::create(file, codec, format.sample_rate, channels as u32)?;
+        Ok(Box::new(SoundSink(file)))
     }
+}
+
+fn create(
+    file: &Path,
+    encoding: &VideoEncoding,
+    sound: Option<SoundFormat>,
+) -> Result<Box<dyn MediaSink>, MediaError> {
+    let frame_time = check(encoding)?;
+    let codec = |format| Ok((sound_codec(encoding, format)?, format));
+    let written_as = sound.map(codec).transpose()?;
+    Ok(Box::new(Sink {
+        encoding: *encoding,
+        frame_time,
+        written: 0,
+        encoder: Encoder::create(file, encoding, frame_time, written_as)?,
+    }))
 }
 
 /// Refuses a frame that isn't one of `encoding`, whenever it starts.
@@ -156,6 +196,10 @@ impl MediaSink for Sink {
         self.encoder.push(self.written, 1, &frame.data)?;
         self.written += 1;
         Ok(())
+    }
+
+    fn write_sound(&mut self, samples: &[f32]) -> Result<(), MediaError> {
+        self.encoder.push_sound(samples)
     }
 
     fn finish(self: Box<Self>) -> Result<(), MediaError> {
@@ -226,22 +270,15 @@ impl MediaSink for TimedSink {
 }
 
 /// A sound file being written.
-struct SoundSink {
-    channels: usize,
-    file: SoundFile,
-}
+struct SoundSink(SoundFile);
 
 impl SampleSink for SoundSink {
     fn write(&mut self, samples: &[f32]) -> Result<(), MediaError> {
-        if !samples.len().is_multiple_of(self.channels) {
-            let (count, channels) = (samples.len(), self.channels);
-            return Err(invalid(format!("{count} samples for {channels} channels")));
-        }
-        self.file.push(samples)
+        self.0.push(samples)
     }
 
     fn finish(self: Box<Self>) -> Result<(), MediaError> {
-        self.file.finish()
+        self.0.finish()
     }
 }
 

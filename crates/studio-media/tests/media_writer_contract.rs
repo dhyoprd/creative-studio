@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use studio_core::{
     ColorMeta, ColorRange, Frame, FrameRequest, ImageSpec, MediaError, MediaReader, MediaSpec,
     MediaWriter, PixelFormat, Rational, SoundFormat, SoundLayout, VideoCodec, VideoEncoding,
-    YuvMatrix,
+    VideoSound, YuvMatrix,
 };
 use studio_media::{Decoding, Reader, Writer};
 
@@ -808,4 +808,58 @@ fn sound_nobody_can_play_is_refused() {
         matches!(halved, Err(MediaError::InvalidRequest { .. })),
         "{halved:?}"
     );
+}
+
+/// What the sink refuses of a video's sound, and what the writer does.
+#[test]
+fn sound_beside_a_picture_goes_into_webm_at_48_khz() {
+    let writer = Writer::new();
+    let vp9 = encoding(VideoCodec::Vp9, PixelFormat::Nv12);
+    let (_dir, file) = temp("sound.webm");
+    let format = |sample_rate, layout| SoundFormat {
+        sample_rate,
+        layout,
+    };
+    let refused = |encoding, sample_rate| {
+        let sound = format(sample_rate, SoundLayout::Mono);
+        writer.create_with_sound(&file, encoding, sound).err()
+    };
+    let lossless = encoding(VideoCodec::Ffv1, PixelFormat::Nv12);
+    assert!(matches!(
+        refused(&lossless, 48_000),
+        Some(MediaError::Unsupported { .. })
+    ));
+    assert!(matches!(
+        refused(&vp9, 44_100),
+        Some(MediaError::InvalidRequest { .. })
+    ));
+    assert!(!file.exists());
+
+    let mut without = writer.create(&file, &vp9).unwrap();
+    let refused = without.write_sound(&[0.0; 2]);
+    assert!(matches!(refused, Err(MediaError::InvalidRequest { .. })));
+    drop(without);
+    let stereo = format(48_000, SoundLayout::Stereo);
+    let mut sink = writer.create_with_sound(&file, &vp9, stereo).unwrap();
+    let refused = sink.write_sound(&[0.0; 3]);
+    assert!(matches!(refused, Err(MediaError::InvalidRequest { .. })));
+
+    // However the two take turns: here all of the sound comes first.
+    let tone = (0..2 * 20_000).map(|index| 0.5 * ((index / 2) as f32 * 0.05).sin());
+    sink.write_sound(&Vec::from_iter(tone)).unwrap();
+    for index in 0..FRAMES {
+        sink.write_frame(&smooth(index)).unwrap();
+    }
+    sink.finish().unwrap();
+
+    let reader = Reader::new(Decoding::Software);
+    let MediaSpec::Video(video) = reader.probe(&file).unwrap() else {
+        panic!("expected a video");
+    };
+    assert_eq!((video.frames, video.duration), (FRAMES, start(FRAMES)));
+    let Some(VideoSound::Heard(sound)) = reader.measure_sound(&file, &|| false).unwrap() else {
+        panic!("expected sound");
+    };
+    assert_eq!((sound.codec.as_str(), sound.channels), ("opus", 2));
+    assert_eq!(sound.duration, Rational::new(20_000, 48_000).unwrap());
 }
