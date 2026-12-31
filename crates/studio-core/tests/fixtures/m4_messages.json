@@ -1,0 +1,42 @@
+{
+  "requests": [
+    {"method": "add_node", "params": {"project": 1, "shot": 2, "node_type": "prompt", "params": {"text": {"text": "A lighthouse"}}}},
+    {"expect_revision": 7, "method": "remove_node", "params": {"project": 1, "shot": 2, "node": 3}},
+    {"method": "connect", "params": {"project": 1, "shot": 2, "from": {"node": 3, "port": "text"}, "to": {"node": 4, "port": "prompt"}}},
+    {"method": "disconnect", "params": {"project": 1, "shot": 2, "from": {"node": 3, "port": "text"}, "to": {"node": 4, "port": "prompt"}}},
+    {"method": "set_param", "params": {"project": 1, "shot": 2, "node": 3, "name": "text"}},
+    {"method": "set_output_node", "params": {"project": 1, "shot": 2, "node": 3, "output": true}},
+    {"method": "pin_endpoint", "params": {"project": 1, "shot": 2, "node": 3, "endpoint": "fal/some-model"}},
+    {"method": "pin_endpoint", "params": {"project": 1, "shot": 2, "node": 3}},
+    {"method": "set_node_routing", "params": {"project": 1, "shot": 2, "node": 3, "model": "some-model", "allow_other_models": true}},
+    {"method": "reroll", "params": {"project": 1, "shot": 2, "node": 3}},
+    {"method": "set_node_editor", "params": {"project": 1, "shot": 2, "nodes": []}},
+    {"method": "select_take", "params": {"project": 1, "shot": 2, "take": 5}},
+    {"method": "compile", "params": {"project": 1, "shot": 2}},
+    {"method": "list_takes", "params": {"project": 1, "shot": 2}},
+    {"method": "list_node_endpoints", "params": {"project": 1, "shot": 2, "node": 3}},
+    {"method": "run", "params": {"project": 1, "shot": 2}},
+    {"method": "run", "params": {"project": 1, "shot": 2, "targets": [3], "acceptance": {}}},
+    {"method": "start_playback", "params": {"project": 1, "source": {"type": "shot", "shot": 2}, "start": {"num": 0, "den": 1}, "loop": false, "paused": false}},
+    {"method": "start_playback", "params": {"project": 1, "source": {"type": "shot", "shot": 2, "take": 5}, "start": {"num": 0, "den": 1}, "loop": false, "paused": false}},
+    {"method": "rename_shot", "params": {"project": 1, "shot": 2, "name": "Lamp"}},
+    {"method": "read_camera_moves", "params": {"project": 1, "shot": 2}}
+  ],
+  "events": [
+    {"event": "take_selected", "project": 1, "shot": 2, "take": 5},
+    {"event": "take_selected", "project": 1, "shot": 2},
+    {"event": "run_started", "project": 1, "run": 6, "shot": 2, "est_cost_usd": 0.5}
+  ],
+  "dags": [
+    {"shot": 2, "revision": 7, "nodes": [], "cost": {"usd": "0.00"}, "est_cost_usd": 0.0}
+  ],
+  "jobs": [
+    {"id": 1, "shot": 2, "node": 3, "key": "0000000000000000000000000000000000000000000000000000000000000000", "endpoint": "a", "ran_on": "a", "state": "submitting", "est_cost": {"usd": "0.50"}, "created_at": 9},
+    {"id": 2, "key": "0000000000000000000000000000000000000000000000000000000000000000", "endpoint": "a", "ran_on": "a", "state": "submitting", "est_cost": {"usd": "0.50"}, "created_at": 9}
+  ],
+  "errors": [
+    {"error": "graph_invalid", "shot": 2, "errors": []},
+    {"error": "take_not_found", "shot": 2, "take": 5},
+    {"error": "take_is_audio_only", "shot": 2, "take": 5}
+  ]
+}
