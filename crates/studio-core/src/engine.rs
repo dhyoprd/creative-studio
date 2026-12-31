@@ -637,6 +637,15 @@ impl Engine {
                 stream,
                 time,
             } => self.seek_playback(project, expect, stream, time),
+            Command::SetPlaybackLoop {
+                project,
+                stream,
+                looping,
+            } => {
+                expects_no_revision(expect, "set_playback_loop")?;
+                (self.inner.playbacks).set_looping(project, stream, looping)?;
+                Ok(Reply::PlaybackLoopSet { stream, looping })
+            }
             Command::StopPlayback { project, stream } => {
                 self.stop_playback(project, expect, stream)
             }

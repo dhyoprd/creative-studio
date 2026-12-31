@@ -24,6 +24,7 @@ use crate::drafts::{Drafts, Entry};
 use crate::drift::{self, Scores};
 use crate::legible::aside;
 use crate::node_graph::type_title;
+use crate::rows::action;
 use crate::selection::Selection;
 use crate::{Panel, set_viewport, timeline};
 
@@ -125,6 +126,8 @@ pub(crate) struct Outcome {
     pub(crate) project_settings: bool,
     /// The user wants to see to the project's Characters.
     pub(crate) characters: bool,
+    /// The Take to play.
+    pub(crate) play: Option<TakeId>,
     /// What they want after looking at the scores of the Takes.
     pub(crate) scores: drift::Outcome,
     /// Why something the user typed was refused before it was ever sent.
@@ -155,6 +158,9 @@ fn takes(ui: &mut Ui, project: &Project, shot: &Shot, scores: &mut Scores, out: 
                 if select.clicked() {
                     out.edits.push(Edit::SelectTake(take.id));
                 }
+            }
+            if action(ui, "Play", &format!("Play {name}")).clicked() {
+                out.play = Some(take.id);
             }
             scores.menu(ui, project, source, &name);
         });

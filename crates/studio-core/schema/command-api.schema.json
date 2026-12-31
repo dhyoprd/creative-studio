@@ -9283,6 +9283,27 @@
           "type": "object"
         },
         {
+          "description": "The playback starts over at its end, or stops there.",
+          "properties": {
+            "loop": {
+              "type": "boolean"
+            },
+            "reply": {
+              "const": "playback_loop_set",
+              "type": "string"
+            },
+            "stream": {
+              "$ref": "#/$defs/FrameStreamId"
+            }
+          },
+          "required": [
+            "reply",
+            "stream",
+            "loop"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The playback stopped.",
           "properties": {
             "reply": {
@@ -11864,6 +11885,39 @@
                 "project",
                 "stream",
                 "time"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Has playback on `stream` start over at its end from now on, or stop\nthere. What is heard goes on without a gap.",
+          "properties": {
+            "method": {
+              "const": "set_playback_loop",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "loop": {
+                  "type": "boolean"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "stream": {
+                  "$ref": "#/$defs/FrameStreamId"
+                }
+              },
+              "required": [
+                "project",
+                "stream",
+                "loop"
               ],
               "type": "object"
             }

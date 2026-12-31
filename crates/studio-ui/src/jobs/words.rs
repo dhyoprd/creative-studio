@@ -4,14 +4,15 @@ use std::time::Duration;
 
 use egui::{Color32, Visuals};
 use studio_core::{
-    AnalysisSubject, CharacterId, DriftSource, Estimate, Fallback, JobFailure, JobRecord, JobState,
-    Owner, Project, Spend, Timestamp, Usd,
+    AnalysisSubject, CharacterId, Estimate, Fallback, JobFailure, JobRecord, JobState, Owner,
+    Project, Spend, Timestamp, Usd,
 };
 
 use super::ledger::Line;
 use crate::compiled::{dollars, estimated};
 use crate::legible;
 use crate::outside::excerpt;
+use crate::words::media_name;
 
 const MINUTE: u64 = 60_000;
 const HOUR: u64 = 60 * MINUTE;
@@ -93,20 +94,8 @@ fn subject(subject: &AnalysisSubject, project: &Project) -> String {
         }
         AnalysisSubject::Drift { source, characters } => {
             let characters: Vec<String> = characters.iter().map(name).collect();
-            let media = match source {
-                DriftSource::Take { shot, take } => match project.storyboard.shot(*shot) {
-                    Some(shot) => format!("Take {take} of “{}”", shot.name),
-                    None => "a Take of a Shot that was deleted".to_owned(),
-                },
-                DriftSource::Asset { asset } => {
-                    let mut assets = project.assets.iter();
-                    match assets.find(|other| other.id == *asset) {
-                        Some(asset) => format!("“{}”", asset.name),
-                        None => format!("Asset {asset}"),
-                    }
-                }
-            };
-            format!("{} in {media}", characters.join(" and "))
+            let characters = characters.join(" and ");
+            format!("{characters} in {}", media_name(project, *source))
         }
     }
 }

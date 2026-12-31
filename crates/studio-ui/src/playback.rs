@@ -5,12 +5,12 @@
 //! this only asks for it and follows what the engine says. Playback never
 //! changes the project or its revision.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use studio_core::api::{Command, Event, Reply};
 use studio_core::{
-    AssetId, ClipSource, DriftSource, FrameStreamId, PlaybackSource, Project, ProjectId, Rational,
-    ShotId, TakeId,
+    Asset, AssetId, DriftSource, FrameStreamId, PlaybackSound, PlaybackSource, Project, ProjectId,
+    Rational, SeenAndHeard, ShotId, SilentReason, TakeId,
 };
 
 use crate::selection::Selection;
@@ -71,6 +71,7 @@ struct Visit {
 struct PendingStart {
     target: Target,
     paused: bool,
+    looping: bool,
 }
 
 /// What a playback key in the viewport asks for.
@@ -121,6 +122,11 @@ pub(crate) struct PlaybackUi {
     /// Where a session was asked to go that was over by then. The next one
     /// starts there.
     missed: Option<Rational>,
+    /// Whether what plays starts over at its end.
+    looping: bool,
+    /// Whether the sound of a session is heard, as the engine said last. It may
+    /// say so before it names the stream of a new session.
+    sounds: BTreeMap<FrameStreamId, PlaybackSound>,
 }
 
 impl PlaybackUi {
@@ -138,6 +144,8 @@ impl PlaybackUi {
             pending_scrubs: 0,
             pending_scrub: None,
             missed: None,
+            looping: false,
+            sounds: BTreeMap::new(),
         }
     }
 
@@ -155,10 +163,73 @@ impl PlaybackUi {
         }
     }
 
+    /// The stream of what plays or last played.
+    fn last_stream(&self) -> Option<FrameStreamId> {
+        self.stream.or(self.ended)
+    }
+
     /// Whether the viewport has a playback target to control, running or
     /// stopped.
     pub(crate) fn has_target(&self) -> bool {
         self.target.is_some()
+    }
+
+    /// Whether it plays now, or will once the engine has started it.
+    pub(crate) fn is_playing(&self) -> bool {
+        (self.stream.is_some() || !self.pending.is_empty()) && !self.paused
+    }
+
+    pub(crate) fn is_looping(&self) -> bool {
+        self.looping
+    }
+
+    /// Where playback last said it was, or where it was asked to go.
+    pub(crate) fn position(&self) -> Rational {
+        self.position
+    }
+
+    /// How long what the viewport plays lasts, in `project`.
+    pub(crate) fn length(&self, project: &Project) -> Option<Rational> {
+        self.target.map(|target| length(project, target))
+    }
+
+    /// The Take or Asset that the viewport plays, unless that is the Timeline.
+    pub(crate) fn media(&self) -> Option<DriftSource> {
+        match self.target?.source {
+            TargetSource::Shot { shot, take } => Some(DriftSource::Take { shot, take }),
+            TargetSource::Asset(asset) => Some(DriftSource::Asset { asset }),
+            TargetSource::Timeline => None,
+        }
+    }
+
+    /// The Asset that is heard, if what the viewport plays has no picture.
+    pub(crate) fn heard_alone<'a>(&self, project: &'a Project) -> Option<&'a Asset> {
+        let source = self.target?.playback_source();
+        let played = SeenAndHeard::of(project, &source).ok()??;
+        played.sound.filter(|_| played.picture.is_none())
+    }
+
+    /// Why nothing is heard of what plays, or last played, although it has
+    /// sound.
+    pub(crate) fn silence(&self) -> Option<&SilentReason> {
+        match self.sounds.get(&self.last_stream()?)? {
+            PlaybackSound::Silent { reason } => Some(reason),
+            PlaybackSound::Heard => None,
+        }
+    }
+
+    /// Has what plays start over at its end from now on, or stop there.
+    pub(crate) fn set_looping(&mut self, looping: bool) -> Option<Command> {
+        self.looping = looping;
+        self.loop_command(looping)
+    }
+
+    fn loop_command(&self, looping: bool) -> Option<Command> {
+        Some(Command::SetPlaybackLoop {
+            project: self.target?.project,
+            stream: self.stream?,
+            looping,
+        })
     }
 
     /// Where the Timeline playback is, if the running session plays the
@@ -239,7 +310,7 @@ impl PlaybackUi {
             }),
             _ => None,
         };
-        self.ended = None;
+        self.forget_ended();
         self.position = Rational::ZERO;
         self.reset_controls();
         command
@@ -255,14 +326,43 @@ impl PlaybackUi {
         source: DriftSource,
         time: Rational,
     ) -> Vec<Command> {
+        let (target, mut commands) = self.visit(id, source);
+        commands.extend(self.go_to(project, target, frame_from(project, time)));
+        commands
+    }
+
+    /// Plays `source` from its start, for as long as [`Self::look`] shows one.
+    pub(crate) fn play(
+        &mut self,
+        id: ProjectId,
+        project: &Project,
+        source: DriftSource,
+    ) -> Vec<Command> {
+        let (target, mut commands) = self.visit(id, source);
+        let Some(stream) = self.stream else {
+            if !self.pending.iter().any(|pending| pending.target == target) {
+                commands.push(self.start_playback(project, target, Rational::ZERO, false));
+            }
+            return commands;
+        };
+        commands.extend(self.seek(project, Rational::ZERO));
+        if self.paused {
+            commands.push(Command::ResumePlayback {
+                project: id,
+                stream,
+            });
+        }
+        commands
+    }
+
+    /// Has the viewport play `source` instead of what the selection plays, and
+    /// returns what stops the one before.
+    fn visit(&mut self, project: ProjectId, source: DriftSource) -> (Target, Vec<Command>) {
         let source = match source {
             DriftSource::Take { shot, take } => TargetSource::Shot { shot, take },
             DriftSource::Asset { asset } => TargetSource::Asset(asset),
         };
-        let target = Target {
-            project: id,
-            source,
-        };
+        let target = Target { project, source };
         let mut commands = Vec::new();
         if self.target != Some(target) {
             commands.extend(self.leave());
@@ -272,8 +372,27 @@ impl PlaybackUi {
             target,
             instead_of: self.selected,
         });
-        commands.extend(self.go_to(project, target, frame_from(project, time)));
-        commands
+        (target, commands)
+    }
+
+    /// Goes to `time` and plays on from there, or stays there if it is paused
+    /// or over.
+    pub(crate) fn seek(&mut self, project: &Project, time: Rational) -> Vec<Command> {
+        let Some(target) = self.target else {
+            return Vec::new();
+        };
+        let Some(stream) = self.stream else {
+            return self.go_to(project, target, time);
+        };
+        let time = clamp_time(project, target, time);
+        self.position = time;
+        self.pending_step = None;
+        self.pending_scrubs = self.pending_scrubs.saturating_add(1);
+        vec![Command::SeekPlayback {
+            project: target.project,
+            stream,
+            time,
+        }]
     }
 
     /// The user selected something, be it what was selected before.
@@ -341,8 +460,18 @@ impl PlaybackUi {
                     self.position = *pts;
                 }
             }
-            Event::PlaybackStopped { stream, .. } if self.stream == Some(*stream) => {
-                self.clear_active();
+            Event::PlaybackSound { stream, sound, .. } => {
+                self.sounds.insert(*stream, sound.clone());
+            }
+            Event::PlaybackStopped { stream, .. } => {
+                if self.stream == Some(*stream) {
+                    self.clear_active();
+                }
+                // What the viewport shows the end of still says why it was
+                // silent.
+                let ended = self.ended;
+                self.sounds
+                    .retain(|of, _| of != stream || ended == Some(*of));
             }
             _ => {}
         }
@@ -364,6 +493,9 @@ impl PlaybackUi {
                     self.stream = Some(*stream);
                     self.paused = started.paused;
                     self.pending_step = None;
+                    if started.looping != self.looping {
+                        commands.extend(self.loop_command(self.looping));
+                    }
                     if let Some(time) = self.pending_scrub.take() {
                         let time = clamp_time(project, started.target, time);
                         self.paused = true;
@@ -421,18 +553,22 @@ impl PlaybackUi {
         commands
     }
 
-    /// Scrubs a Timeline session to `time`, pausing it first when it is
-    /// playing so the paused seek shows the exact frame. A scrub before the
-    /// Timeline's session has a stream either waits for the pending start or
+    /// Scrubs to `time`, pausing the session first when it is playing so the
+    /// paused seek shows the exact frame, and nothing is heard of it. A scrub
+    /// before the session has a stream either waits for the pending start or
     /// starts a paused one there.
     pub(crate) fn scrub(&mut self, project: &Project, time: Rational) -> Vec<Command> {
-        let Some(target) = self.target else {
-            return Vec::new();
-        };
-        if !matches!(target.source, TargetSource::Timeline) {
-            return Vec::new();
+        let target = self.target;
+        target.map_or_else(Vec::new, |target| self.go_to(project, target, time))
+    }
+
+    /// Scrubs the Timeline, if that is what the viewport plays.
+    pub(crate) fn scrub_timeline(&mut self, project: &Project, time: Rational) -> Vec<Command> {
+        let is_timeline = |target: &Target| matches!(target.source, TargetSource::Timeline);
+        match self.target.as_ref().is_some_and(is_timeline) {
+            true => self.scrub(project, time),
+            false => Vec::new(),
         }
-        self.go_to(project, target, time)
     }
 
     /// Pauses the session of `target`, the one there is, at `time`.
@@ -617,18 +753,30 @@ impl PlaybackUi {
         self.position = start;
         self.reset_controls();
         self.paused = paused;
-        self.pending.push_back(PendingStart { target, paused });
+        let looping = self.looping;
+        self.pending.push_back(PendingStart {
+            target,
+            paused,
+            looping,
+        });
         Command::StartPlayback {
             project: target.project,
             source: target.playback_source(),
             start,
             range: None,
-            looping: false,
+            looping,
             paused,
         }
     }
 
+    fn forget_ended(&mut self) {
+        if let Some(ended) = self.ended.take() {
+            self.sounds.remove(&ended);
+        }
+    }
+
     fn clear_active(&mut self) {
+        self.forget_ended();
         self.ended = self.stream.take();
         let missed = (self.pending_scrubs > 0).then_some(self.position);
         self.reset_controls();
@@ -721,22 +869,21 @@ fn clamp_time(project: &Project, target: Target, time: Rational) -> Rational {
 /// The last frame of the Take, or of the Timeline, which ends with its last
 /// stored Clip: one frame before the first frame at or past its whole length.
 fn last_frame(project: &Project, target: Target) -> Option<Rational> {
-    let duration = match target.source {
-        TargetSource::Shot { shot, take } => project.whole_length(&ClipSource::Shot {
-            shot,
-            pinned_take: Some(take),
-        }),
-        TargetSource::Asset(asset) => project.whole_length(&ClipSource::Asset { asset }),
-        TargetSource::Timeline => project
-            .timeline
-            .tracks
-            .iter()
+    last_frame_of(project, length(project, target))
+}
+
+/// How long `target` plays: the Timeline to the end of its last Clip.
+fn length(project: &Project, target: Target) -> Rational {
+    match SeenAndHeard::of(project, &target.playback_source()) {
+        Ok(Some(played)) => played.length(project),
+        Ok(None) => (project.timeline.tracks.iter())
             .flat_map(|track| &track.clips)
             .filter_map(|clip| clip.end())
             .max()
             .unwrap_or(Rational::ZERO),
-    };
-    last_frame_of(project, duration)
+        // There is nothing to play.
+        Err(_) => Rational::ZERO,
+    }
 }
 
 /// The last frame of a duration at the project's Edit Rate.
@@ -755,8 +902,6 @@ fn last_frame_of(project: &Project, duration: Rational) -> Option<Rational> {
 
 #[cfg(test)]
 mod tests {
-    use studio_core::Asset;
-
     use super::*;
     use crate::jobs::tests::project;
 
