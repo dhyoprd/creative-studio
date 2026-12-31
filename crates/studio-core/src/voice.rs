@@ -258,6 +258,11 @@ impl Project {
         characters: &[CharacterId],
     ) -> Result<(), Error> {
         let id = voice.id;
+        if self.voice(id).is_ok() {
+            return Err(Error::Internal {
+                message: format!("Voice {id} already exists"),
+            });
+        }
         voice.name = usable_name(&self.voices, Some(id), &voice.name)?;
         ordered::put_back(&mut self.voices, voice, index);
         for character in &mut self.characters {
