@@ -396,6 +396,7 @@ pub(crate) mod tests {
     /// A project at 24 fps with nothing in it.
     pub(crate) fn project() -> Project {
         Project {
+            characters: Vec::new(),
             name: "Pilot".into(),
             script: String::new(),
             edit_rate: EditRate::new(24, 1).unwrap(),

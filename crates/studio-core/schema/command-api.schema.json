@@ -734,6 +734,180 @@
       ],
       "type": "object"
     },
+    "Character": {
+      "description": "Someone or something that stays recognisably the same across Shots. It\nneeds no face: a robot or a dog can be one.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/CharacterId"
+        },
+        "name": {
+          "description": "What prompts call it. No other Character of the project has it.",
+          "type": "string"
+        },
+        "references": {
+          "description": "The images that show it. The first is the main view, and an Endpoint\nthat takes fewer gets the first ones.",
+          "items": {
+            "$ref": "#/$defs/CharacterReference"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "references"
+      ],
+      "type": "object"
+    },
+    "CharacterId": {
+      "description": "A Character's id within its project. Like Scene and Shot ids, never\nreused.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "CharacterProblem": {
+      "description": "Why a Character can't be as asked.",
+      "oneOf": [
+        {
+          "properties": {
+            "problem": {
+              "const": "blank_name",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Prompts refer to Characters by name.",
+          "properties": {
+            "character": {
+              "$ref": "#/$defs/CharacterId"
+            },
+            "name": {
+              "type": "string"
+            },
+            "problem": {
+              "const": "name_taken",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "name",
+            "character"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "problem": {
+              "const": "unknown_asset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "asset"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "problem": {
+              "const": "not_an_image",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "asset"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "problem": {
+              "const": "empty_crop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "asset"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Some of the crop lies outside its image, which has this size.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "crop": {
+              "$ref": "#/$defs/Crop"
+            },
+            "height": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "problem": {
+              "const": "crop_outside",
+              "type": "string"
+            },
+            "width": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "problem",
+            "asset",
+            "crop",
+            "width",
+            "height"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CharacterReference": {
+      "description": "One image that shows a Character.",
+      "properties": {
+        "asset": {
+          "$ref": "#/$defs/AssetId",
+          "description": "An image, imported or generated."
+        },
+        "crop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Crop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The part of it that shows the Character. Without one it is all of it."
+        }
+      },
+      "required": [
+        "asset"
+      ],
+      "type": "object"
+    },
     "Clip": {
       "description": "A placement of media on a Track. It shows its source from `in_point` to\n`out_point`, from `start` on the Timeline for as long as that lasts.",
       "properties": {
@@ -1771,6 +1945,38 @@
         }
       ]
     },
+    "Crop": {
+      "description": "A part of an image, in its own pixels from its top left corner.",
+      "properties": {
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "y": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
     "DagInput": {
       "description": "One input of a [`DagNode`] and the upstream output feeding it.",
       "properties": {
@@ -2566,6 +2772,40 @@
             },
             "problem": {
               "$ref": "#/$defs/CameraProblem"
+            }
+          },
+          "required": [
+            "error",
+            "problem"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The project has no Character with this id.",
+          "properties": {
+            "character": {
+              "$ref": "#/$defs/CharacterId"
+            },
+            "error": {
+              "const": "character_not_found",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "character"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No Character can be as asked.",
+          "properties": {
+            "error": {
+              "const": "character_refused",
+              "type": "string"
+            },
+            "problem": {
+              "$ref": "#/$defs/CharacterProblem"
             }
           },
           "required": [
@@ -5190,6 +5430,10 @@
             "delete_shot",
             "set_camera",
             "apply_camera_moves",
+            "create_character",
+            "rename_character",
+            "delete_character",
+            "set_character_references",
             "add_node",
             "remove_node",
             "connect",
@@ -6017,6 +6261,14 @@
           },
           "type": "array"
         },
+        "characters": {
+          "default": [],
+          "description": "The project's cast, in the order it was made.",
+          "items": {
+            "$ref": "#/$defs/Character"
+          },
+          "type": "array"
+        },
         "edit_rate": {
           "$ref": "#/$defs/EditRate"
         },
@@ -6544,6 +6796,27 @@
             "reply",
             "revision",
             "shot"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`create_character` was applied; the project is now at `revision`.",
+          "properties": {
+            "character": {
+              "$ref": "#/$defs/CharacterId"
+            },
+            "reply": {
+              "const": "character_created",
+              "type": "string"
+            },
+            "revision": {
+              "$ref": "#/$defs/Revision"
+            }
+          },
+          "required": [
+            "reply",
+            "revision",
+            "character"
           ],
           "type": "object"
         },
@@ -7754,6 +8027,133 @@
                 "project",
                 "shot",
                 "moves"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Creates a Character without references, after the others. No other\nCharacter may have its name, and spaces around it are dropped.",
+          "properties": {
+            "method": {
+              "const": "create_character",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Renames a Character. A name must not be blank, nor another\nCharacter's.",
+          "properties": {
+            "method": {
+              "const": "rename_character",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "character": {
+                  "$ref": "#/$defs/CharacterId"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "character",
+                "name"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Deletes a Character, even one that Nodes use. Those then don't\ncompile.",
+          "properties": {
+            "method": {
+              "const": "delete_character",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "character": {
+                  "$ref": "#/$defs/CharacterId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "character"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Replaces a Character's references as a whole, in the order given. The\nfirst is the main view. Each must be an image Asset, and a crop must\nbe some of it.",
+          "properties": {
+            "method": {
+              "const": "set_character_references",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "character": {
+                  "$ref": "#/$defs/CharacterId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "references": {
+                  "items": {
+                    "$ref": "#/$defs/CharacterReference"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "project",
+                "character",
+                "references"
               ],
               "type": "object"
             }

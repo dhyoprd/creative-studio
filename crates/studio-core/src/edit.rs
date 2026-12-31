@@ -8,6 +8,7 @@ use crate::api::Mutation;
 use crate::asset::{Asset, AssetId, Ingested};
 use crate::camera::CameraPath;
 use crate::camera_moves::CameraMove;
+use crate::character::{self, Character, CharacterId, CharacterReference};
 use crate::error::Error;
 use crate::fallback::TakeFallback;
 use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
@@ -63,6 +64,20 @@ pub(crate) enum Change {
     ApplyCameraMoves {
         shot: ShotId,
         moves: Vec<CameraMove>,
+    },
+    CreateCharacter {
+        name: String,
+    },
+    RenameCharacter {
+        character: CharacterId,
+        name: String,
+    },
+    DeleteCharacter {
+        character: CharacterId,
+    },
+    SetCharacterReferences {
+        character: CharacterId,
+        references: Vec<CharacterReference>,
     },
     AddNode {
         shot: ShotId,
@@ -169,6 +184,7 @@ pub(crate) enum Change {
 pub(crate) enum Report {
     Scene(SceneId),
     Shot(ShotId),
+    Character(CharacterId),
     Node(NodeId),
     Asset(AssetId),
     Take(TakeId),
@@ -199,6 +215,10 @@ impl Change {
             Change::DeleteShot { .. } => Mutation::DeleteShot,
             Change::SetCamera { .. } => Mutation::SetCamera,
             Change::ApplyCameraMoves { .. } => Mutation::ApplyCameraMoves,
+            Change::CreateCharacter { .. } => Mutation::CreateCharacter,
+            Change::RenameCharacter { .. } => Mutation::RenameCharacter,
+            Change::DeleteCharacter { .. } => Mutation::DeleteCharacter,
+            Change::SetCharacterReferences { .. } => Mutation::SetCharacterReferences,
             Change::AddNode { .. } => Mutation::AddNode,
             Change::RemoveNode { .. } => Mutation::RemoveNode,
             Change::Connect { .. } => Mutation::Connect,
@@ -248,6 +268,33 @@ impl Change {
                 let set = &state.project.storyboard.shot_mut(shot)?.set;
                 let camera = set.camera.with_moves(&moves)?;
                 (Edit::SetCamera { shot, camera }, None)
+            }
+            Change::CreateCharacter { name } => {
+                let id = state.next_ids.character();
+                let character = Character {
+                    id,
+                    name,
+                    references: Vec::new(),
+                };
+                let edit = Edit::InsertCharacter {
+                    character,
+                    index: None,
+                };
+                (edit, Some(Report::Character(id)))
+            }
+            Change::RenameCharacter { character, name } => {
+                (Edit::RenameCharacter { character, name }, None)
+            }
+            Change::DeleteCharacter { character } => (Edit::RemoveCharacter { character }, None),
+            Change::SetCharacterReferences {
+                character,
+                references,
+            } => {
+                let edit = Edit::SetCharacterReferences {
+                    character,
+                    references,
+                };
+                (edit, None)
             }
             Change::AddNode {
                 shot,
@@ -598,6 +645,21 @@ pub(crate) enum Edit {
         shot: ShotId,
         camera: CameraPath,
     },
+    InsertCharacter {
+        character: Character,
+        index: Option<usize>,
+    },
+    RemoveCharacter {
+        character: CharacterId,
+    },
+    RenameCharacter {
+        character: CharacterId,
+        name: String,
+    },
+    SetCharacterReferences {
+        character: CharacterId,
+        references: Vec<CharacterReference>,
+    },
     InsertNode {
         shot: ShotId,
         node: Node,
@@ -769,6 +831,34 @@ impl Edit {
             Edit::SetCamera { shot, camera } => Edit::SetCamera {
                 shot,
                 camera: storyboard.set_camera(shot, camera)?,
+            },
+            Edit::InsertCharacter { character, index } => {
+                let id = character.id;
+                character::insert(&mut project.characters, character, index)?;
+                Edit::RemoveCharacter { character: id }
+            }
+            Edit::RemoveCharacter { character } => {
+                let (character, index) = character::remove(&mut project.characters, character)?;
+                Edit::InsertCharacter {
+                    character,
+                    index: Some(index),
+                }
+            }
+            Edit::RenameCharacter { character, name } => Edit::RenameCharacter {
+                character,
+                name: character::rename(&mut project.characters, character, &name)?,
+            },
+            Edit::SetCharacterReferences {
+                character,
+                references,
+            } => Edit::SetCharacterReferences {
+                character,
+                references: character::set_references(
+                    &mut project.characters,
+                    character,
+                    references,
+                    &project.assets,
+                )?,
             },
             Edit::InsertNode {
                 shot,

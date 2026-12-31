@@ -3,10 +3,11 @@
 
 use std::path::Path;
 
-use studio_core::api::{Command, Event, Reply, Request, RunOutcome};
+use studio_core::api::{Command, Event, Mutation, Reply, Request, RunOutcome, Snapshot};
 use studio_core::{
-    AssetId, BlobHash, EditRate, EndpointId, Error, Format, JobPhase, JobRecord, MediaKind,
-    MediaSpec, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId, RunAcceptance, RunId, ShotId,
+    AssetId, BlobHash, Character, CharacterId, EditRate, EndpointId, Error, Format, JobPhase,
+    JobRecord, MediaKind, MediaSpec, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId,
+    RunAcceptance, RunId, ShotId,
 };
 
 use super::studio::Studio;
@@ -56,6 +57,39 @@ impl<'a> Film<'a> {
 
     pub fn send(&mut self, command: Command) -> Reply {
         self.studio.request(Request::new(command)).unwrap()
+    }
+
+    /// Sends a command that must be refused, and returns why it was.
+    pub fn refusal(&mut self, command: Command) -> Error {
+        self.studio.request(Request::new(command)).unwrap_err()
+    }
+
+    pub fn snapshot(&mut self) -> Snapshot {
+        let project = self.project;
+        match self.send(Command::Snapshot { project }) {
+            Reply::Snapshot { snapshot } => snapshot,
+            other => panic!("expected Snapshot, got {other:?}"),
+        }
+    }
+
+    pub fn characters(&mut self) -> Vec<Character> {
+        self.snapshot().project.characters
+    }
+
+    pub fn create_character(&mut self, name: &str) -> CharacterId {
+        let (project, name) = (self.project, name.to_owned());
+        match self.send(Command::CreateCharacter { project, name }) {
+            Reply::CharacterCreated { character, .. } => character,
+            other => panic!("expected CharacterCreated, got {other:?}"),
+        }
+    }
+
+    /// Waits for the next change of this kind, whatever else happens.
+    pub fn await_change(&mut self, wanted: Mutation) {
+        while !matches!(
+            self.studio.next_event(),
+            Event::Changed { what, .. } if what == wanted
+        ) {}
     }
 
     pub fn import(&mut self, file: &Path) -> AssetId {
@@ -165,16 +199,8 @@ impl<'a> Film<'a> {
 
     /// What every Asset is, and its content.
     pub fn assets(&mut self) -> Vec<(MediaSpec, BlobHash)> {
-        let project = self.project;
-        match self.send(Command::Snapshot { project }) {
-            Reply::Snapshot { snapshot } => {
-                let assets = snapshot.project.assets.iter();
-                assets
-                    .map(|asset| (asset.spec.clone(), asset.blob))
-                    .collect()
-            }
-            other => panic!("expected Snapshot, got {other:?}"),
-        }
+        let assets = self.snapshot().project.assets.into_iter();
+        assets.map(|asset| (asset.spec, asset.blob)).collect()
     }
 
     /// The kind and content of every Asset.

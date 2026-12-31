@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
+use crate::character::{Character, CharacterId};
 use crate::error::Error;
 use crate::routing::RoutingPolicy;
 use crate::storyboard::{SceneId, ShotId, Storyboard};
@@ -213,6 +214,9 @@ pub struct Project {
     pub edit_rate: EditRate,
     pub primary_format: Format,
     pub storyboard: Storyboard,
+    /// The project's cast, in the order it was made.
+    #[serde(default)]
+    pub characters: Vec<Character>,
     /// The imported media, by id.
     pub assets: Vec<Asset>,
     pub timeline: Timeline,
@@ -247,6 +251,7 @@ pub(crate) struct NextIds {
     pub(crate) take: TakeId,
     pub(crate) track: TrackId,
     pub(crate) clip: ClipId,
+    pub(crate) character: CharacterId,
 }
 
 impl NextIds {
@@ -258,6 +263,7 @@ impl NextIds {
         take: TakeId(1),
         track: TrackId(1),
         clip: ClipId(1),
+        character: CharacterId(1),
     };
 
     /// Hands out the next Scene id.
@@ -302,6 +308,13 @@ impl NextIds {
         id
     }
 
+    /// Hands out the next Character id.
+    pub(crate) fn character(&mut self) -> CharacterId {
+        let id = self.character;
+        self.character = CharacterId(id.0 + 1);
+        id
+    }
+
     /// These ids, raised where needed past every id `project` uses.
     pub(crate) fn past(self, project: &Project) -> NextIds {
         let past = |next: u64, used: u64| next.max(used + 1);
@@ -329,6 +342,11 @@ impl NextIds {
             .map(|t| t.id.0)
             .fold(self.track.0, past);
         let clip = timeline.clips().map(|c| c.id.0).fold(self.clip.0, past);
+        let character = project
+            .characters
+            .iter()
+            .map(|c| c.id.0)
+            .fold(self.character.0, past);
         NextIds {
             scene: SceneId(scene),
             shot: ShotId(shot),
@@ -336,6 +354,7 @@ impl NextIds {
             take: TakeId(take),
             track: TrackId(track),
             clip: ClipId(clip),
+            character: CharacterId(character),
         }
     }
 }
@@ -381,6 +400,11 @@ mod tests {
             Shot::new(ShotId(2), "b".into()),
         ];
         let project = Project {
+            characters: vec![Character {
+                id: CharacterId(3),
+                name: "Ana".into(),
+                references: Vec::new(),
+            }],
             name: "Pilot".into(),
             script: String::new(),
             edit_rate: EditRate::new(24, 1).unwrap(),
@@ -422,6 +446,7 @@ mod tests {
             take: TakeId(3),
             track: TrackId(9),
             clip: ClipId(2),
+            character: CharacterId(5),
         };
 
         assert_eq!(
@@ -433,6 +458,7 @@ mod tests {
                 take: TakeId(1),
                 track: TrackId(5),
                 clip: ClipId(7),
+                character: CharacterId(4),
             }
         );
         assert_eq!(

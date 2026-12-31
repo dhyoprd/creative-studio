@@ -971,6 +971,7 @@ mod tests {
             Confirmation::for_stand_ins(SHOT, None, stand_ins)
         };
         let project = Project {
+            characters: Vec::new(),
             name: "A film".to_owned(),
             script: String::new(),
             edit_rate: EditRate::new(24, 1).unwrap(),

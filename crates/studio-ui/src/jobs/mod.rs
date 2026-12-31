@@ -488,6 +488,7 @@ pub(crate) mod tests {
 
     pub(crate) fn project() -> Project {
         Project {
+            characters: Vec::new(),
             name: "Pilot".to_owned(),
             script: String::new(),
             edit_rate: EditRate::new(24, 1).unwrap(),

@@ -107,6 +107,7 @@ mod tests {
         Snapshot {
             revision: Revision(revision),
             project: Project {
+                characters: Vec::new(),
                 name: "Lighthouse".to_owned(),
                 script: String::new(),
                 edit_rate: EditRate::new(24, 1).unwrap(),

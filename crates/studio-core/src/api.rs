@@ -13,6 +13,7 @@ use crate::acceptance::RunAcceptance;
 use crate::asset::AssetId;
 use crate::camera::{CameraKey, CameraSample, CameraTimes};
 use crate::camera_moves::{CameraMove, CameraReading};
+use crate::character::{CharacterId, CharacterReference};
 use crate::compile::ExecutionDag;
 use crate::error::Error;
 use crate::export::{ExportCodec, ExportId, ExportRecord};
@@ -180,6 +181,33 @@ pub enum Command {
         project: ProjectId,
         shot: ShotId,
         moves: Vec<CameraMove>,
+    },
+    /// Creates a Character without references, after the others. No other
+    /// Character may have its name, and spaces around it are dropped.
+    CreateCharacter {
+        project: ProjectId,
+        name: String,
+    },
+    /// Renames a Character. A name must not be blank, nor another
+    /// Character's.
+    RenameCharacter {
+        project: ProjectId,
+        character: CharacterId,
+        name: String,
+    },
+    /// Deletes a Character, even one that Nodes use. Those then don't
+    /// compile.
+    DeleteCharacter {
+        project: ProjectId,
+        character: CharacterId,
+    },
+    /// Replaces a Character's references as a whole, in the order given. The
+    /// first is the main view. Each must be an image Asset, and a crop must
+    /// be some of it.
+    SetCharacterReferences {
+        project: ProjectId,
+        character: CharacterId,
+        references: Vec<CharacterReference>,
     },
     /// Adds a Node of `node_type` to a Shot's Node Graph, with `params` set.
     /// Whether the type exists, and the params fit it, is for `compile` to say.
@@ -679,6 +707,11 @@ pub enum Reply {
         revision: Revision,
         shot: ShotId,
     },
+    /// `create_character` was applied; the project is now at `revision`.
+    CharacterCreated {
+        revision: Revision,
+        character: CharacterId,
+    },
     /// `add_track` was applied; the project is now at `revision`.
     TrackAdded {
         revision: Revision,
@@ -1132,6 +1165,10 @@ pub enum Mutation {
     DeleteShot,
     SetCamera,
     ApplyCameraMoves,
+    CreateCharacter,
+    RenameCharacter,
+    DeleteCharacter,
+    SetCharacterReferences,
     // Node Graph mutations, each on one Shot's Node Graph.
     AddNode,
     RemoveNode,
