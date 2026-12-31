@@ -1,7 +1,7 @@
 //! What a drag on the Timeline means: the Clip as letting go now would leave
 //! it, and the one command that does that. It draws nothing.
 
-use studio_core::{Clip, ClipId, ClipSource, Project, Rational, TrackId};
+use studio_core::{Clip, ClipId, ClipSource, EditRate, Project, Rational, TrackId};
 
 use super::Edit;
 use super::snap::{Snapping, seconds};
@@ -31,9 +31,15 @@ pub(super) struct Drag {
 pub(super) struct Planned {
     pub(super) track: TrackId,
     pub(super) clip: Clip,
+    /// The Clip linked with it, which comes along, and its Track.
+    pub(super) linked: Option<(TrackId, Clip)>,
     /// Where the held edge is, for a trim.
     pub(super) edge: Option<Rational>,
 }
+
+/// How finely a drag that doesn't snap can place a Clip: to 1/48000 s, the
+/// length of a sample of sound.
+const SAMPLES_PER_SECOND: u32 = 48_000;
 
 /// Where the pointer is, and what it can snap to.
 pub(super) struct Pointer {
@@ -45,11 +51,23 @@ pub(super) struct Pointer {
     pub(super) playhead: Rational,
     /// How near, in seconds, the playhead and Clip edges catch.
     pub(super) reach: f64,
+    /// Whether it snaps at all, to frames or to what is near.
+    pub(super) snaps: bool,
 }
 
 /// The frames, the playhead and every Clip's edges, but for those of the
-/// Clip being dragged and of the one linked with it, which comes along.
+/// Clip being dragged and of the one linked with it, which comes along. For a
+/// pointer that doesn't snap, no more than samples of sound.
 fn snapping(project: &Project, pointer: &Pointer, dragged: Option<ClipId>) -> Snapping {
+    if !pointer.snaps
+        && let Ok(samples) = EditRate::new(SAMPLES_PER_SECOND, 1)
+    {
+        return Snapping {
+            rate: samples,
+            targets: Vec::new(),
+            reach: 0.0,
+        };
+    }
     let edges = project
         .timeline
         .tracks
@@ -69,8 +87,8 @@ fn snapping(project: &Project, pointer: &Pointer, dragged: Option<ClipId>) -> Sn
 
 impl Drag {
     pub(super) fn plan(&self, project: &Project, pointer: Pointer) -> Option<Planned> {
-        let (track, clip) = project.timeline.clip(self.clip)?;
-        let mut clip = clip.clone();
+        let (track, now) = project.timeline.clip(self.clip)?;
+        let mut clip = now.clone();
         let end = clip.end()?;
         // Where the held part was.
         let held = match self.grip {
@@ -92,7 +110,7 @@ impl Drag {
         let mut snapping = snapping(project, &pointer, Some(self.clip));
         // On its way to another Track, a Clip catches on the time it had. On
         // its own it doesn't, or a move of a frame or two would fall back.
-        if onto != track {
+        if onto != track && pointer.snaps {
             snapping.targets.push(held);
         }
         let at = seconds(held) + (pointer.at - self.grabbed);
@@ -114,12 +132,31 @@ impl Drag {
                 Some(edge)
             }
         };
+        let linked = now
+            .linked
+            .and_then(|linked| project.timeline.clip(linked))
+            .and_then(|(track, linked)| Some((track, alongside(linked, now, &clip)?)));
         Some(Planned {
             track: onto,
             clip,
+            linked,
             edge,
         })
     }
+}
+
+/// `linked` as the change of the Clip it is linked with, from `before` to
+/// `after`, leaves it: every time of it changes by as much.
+fn alongside(linked: &Clip, before: &Clip, after: &Clip) -> Option<Clip> {
+    let shifted = |time: Rational, before: Rational, after: Rational| {
+        time.checked_add(after.checked_sub(before)?)
+    };
+    Some(Clip {
+        start: shifted(linked.start, before.start, after.start)?,
+        in_point: shifted(linked.in_point, before.in_point, after.in_point)?,
+        out_point: shifted(linked.out_point, before.out_point, after.out_point)?,
+        ..linked.clone()
+    })
 }
 
 impl Planned {

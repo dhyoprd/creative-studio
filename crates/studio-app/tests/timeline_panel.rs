@@ -6,128 +6,17 @@
 mod common;
 
 use std::path::Path;
-use std::time::{Duration, Instant};
 
-use common::TestRoot;
-use common::shot::{Shot, until_finished, yielded};
+use common::shot::yielded;
+use common::timeline_ui::{
+    ZOOM, add_track, at, clip, clip_rect, drag_by, focus_paused_timeline, follow, hatching,
+    narrated, open_project, place, r, shot_with_take, timeline,
+};
 use common::ui::UiHarness;
-use egui::{Pos2, pos2, vec2};
+use egui::{pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::{Command, Event, Reply};
-use studio_core::{
-    Clip, ClipId, ClipSource, ParamValue, ProjectId, Rational, ShotId, TakeId, Timeline, TrackId,
-    TrackKind,
-};
-
-/// The zoom the panel opens at, in points per second: 4 a frame at 24 fps.
-const ZOOM: f32 = 96.0;
-
-fn r(num: i64, den: u32) -> Rational {
-    Rational::new(num, den).unwrap()
-}
-
-/// Opens a project in the Edit layout after `setup` has built it through the
-/// engine, as a project the user made earlier.
-fn open_project<'a>(setup: impl FnOnce(&TestRoot, ProjectId)) -> UiHarness<'a> {
-    let mut ui = UiHarness::open();
-    let (project, bundle, _) = ui.root.create("Pilot", "");
-    setup(&ui.root, project);
-    ui.root.apply_session(Command::CloseProject { project });
-    ui.dialogs.answer(&bundle);
-    ui.menu("File", "Open Project…");
-    ui.click("Edit");
-    ui
-}
-
-/// A Shot named `name` in a Scene, with a selected half-second Take.
-fn shot_with_take<'a>(root: &'a TestRoot, project: ProjectId, name: &str) -> Shot<'a> {
-    let shot = Shot::in_project(root, project);
-    let (_, events) = shot.run_to_end();
-    yielded(&events);
-    let scene = root
-        .storyboard(project)
-        .scenes
-        .first()
-        .map(|scene| scene.id)
-        .unwrap_or_else(|| root.create_scene(project, "Cold open").unwrap());
-    for command in [
-        Command::MoveShot {
-            project,
-            shot: shot.shot,
-            scene: Some(scene),
-            index: None,
-        },
-        Command::RenameShot {
-            project,
-            shot: shot.shot,
-            name: name.to_owned(),
-        },
-    ] {
-        root.apply(command).unwrap();
-    }
-    shot
-}
-
-fn add_track(root: &TestRoot, project: ProjectId) -> TrackId {
-    match root.send(Command::AddTrack {
-        project,
-        kind: TrackKind::Video,
-    }) {
-        Ok(Reply::TrackAdded { track, .. }) => track,
-        other => panic!("expected TrackAdded, got {other:?}"),
-    }
-}
-
-/// Places all of a half-second Take of `shot` on `track` at `start`.
-fn place(
-    root: &TestRoot,
-    project: ProjectId,
-    track: TrackId,
-    shot: ShotId,
-    start: Rational,
-) -> ClipId {
-    match root.send(Command::PlaceClip {
-        project,
-        track,
-        source: follow(shot),
-        start,
-        in_point: Rational::ZERO,
-        out_point: r(1, 2),
-        with_sound: false,
-    }) {
-        Ok(Reply::ClipPlaced { clip, .. }) => clip,
-        other => panic!("expected ClipPlaced, got {other:?}"),
-    }
-}
-
-fn follow(shot: ShotId) -> ClipSource {
-    ClipSource::Shot {
-        shot,
-        pinned_take: None,
-        output: None,
-    }
-}
-
-/// Focuses the Timeline and leaves its playback paused at 0, so selecting a
-/// Clip does not start playback that moves the playhead while a test drags.
-fn focus_paused_timeline(ui: &mut UiHarness) {
-    let ruler = ui.rect("Timeline ruler");
-    ui.click_at(pos2(ruler.left() + ZOOM, ruler.center().y));
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while ui.harness.state().playback_stream().is_none() {
-        ui.settle();
-        assert!(
-            Instant::now() < deadline,
-            "the Timeline playback never started"
-        );
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    ui.harness.key_press(egui::Key::Space);
-    ui.settle();
-    ui.harness.key_press(egui::Key::Home);
-    ui.settle();
-    assert!(ui.has("Playhead 00:00:00:00"));
-}
+use studio_core::{ClipId, ClipSource, ParamValue, Rational, ShotId, TakeId, Timeline};
 
 /// A project whose one Track holds Clip 1 from 0 and Clip 2 from 2 s, each
 /// half a second long, as it is when just opened: nothing plays yet.
@@ -145,35 +34,6 @@ fn two_clips<'a>() -> UiHarness<'a> {
     let mut ui = open_two_clips();
     focus_paused_timeline(&mut ui);
     ui
-}
-
-fn timeline(ui: &UiHarness) -> Timeline {
-    ui.engine_project().1.project.timeline
-}
-
-/// Clip `id` as the engine holds it.
-fn clip(ui: &UiHarness, id: u64) -> Clip {
-    let timeline = timeline(ui);
-    let (_, clip) = timeline.clip(ClipId(id)).expect("the Clip");
-    clip.clone()
-}
-
-/// The box of Clip `id` on screen.
-fn clip_rect(ui: &UiHarness, id: u64) -> egui::Rect {
-    ui.harness
-        .get_by_label_contains(&format!("Clip {id}:"))
-        .rect()
-}
-
-/// Where Timeline time `seconds` is in the lane of the Track named `track`.
-fn at(ui: &UiHarness, track: &str, seconds: f32) -> Pos2 {
-    let lane = ui.rect(&format!("Lane of {track}"));
-    pos2(lane.left() + seconds * ZOOM, lane.center().y)
-}
-
-/// Drags what is at `from` sideways by `points`.
-fn drag_by(ui: &mut UiHarness, from: Pos2, points: f32) {
-    ui.drag_between(from, from + vec2(points, 0.0));
 }
 
 #[test]
@@ -211,22 +71,6 @@ fn seeding_makes_a_first_cut_says_what_it_skipped_and_undoes_in_one_step() {
     assert!(ui.has("No Clips yet"));
 }
 
-/// A Shot of the first Scene named "Narrated", whose Take is only audio.
-fn narrated(root: &TestRoot, project: ProjectId) -> ShotId {
-    let tone = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../studio-media/tests/fixtures")
-        .join("tone.wav");
-    let asset = ParamValue::Asset(root.import(project, tone));
-    let scene = root.storyboard(project).scenes[0].id;
-    let shot = root.create_shot(project, Some(scene), "Narrated").unwrap();
-    let source = root.add_node(project, shot, "asset_source", [("asset", asset)]);
-    root.set_output(project, shot, source);
-    let events = root.engine.subscribe();
-    let run = root.run(project, shot, None).unwrap();
-    yielded(&until_finished(&events, run));
-    shot
-}
-
 #[test]
 fn seeding_says_which_shots_it_skipped_for_being_only_audio() {
     let mut ui = open_project(|root, project| {
@@ -240,7 +84,9 @@ fn seeding_says_which_shots_it_skipped_for_being_only_audio() {
 
     assert_eq!(timeline(&ui).tracks[0].clips.len(), 1);
     assert!(ui.mentions("Skipped, with no Take yet: “Unmade”."));
-    assert!(ui.mentions("Skipped, as audio can't be placed on the Timeline yet: “Narrated”."));
+    assert!(
+        ui.mentions("Skipped, as they are only audio, which goes on an audio Track: “Narrated”.")
+    );
 }
 
 #[test]
@@ -256,7 +102,8 @@ fn audio_let_go_over_a_track_is_refused_with_the_reason() {
     ui.drag_to("Narrated", to);
 
     assert!(timeline(&ui).tracks[0].clips.is_empty());
-    assert!(ui.mentions("holds only audio, which has no picture to place on the Timeline"));
+    assert!(ui.mentions("holds only audio"));
+    assert!(ui.mentions("Its sound goes on an audio Track."));
 }
 
 #[test]
@@ -680,6 +527,7 @@ fn a_clip_longer_than_its_take_shows_where_the_gap_begins() {
     });
 
     assert!(ui.mentions("Clip 1: Lighthouse, Take 2, gap from 00:00:00:06"));
+    assert!(hatching(&ui, clip_rect(&ui, 1)) > 0);
     assert_eq!(clip(&ui, 1).out_point, r(1, 2), "its points stand");
 
     ui.click_at(clip_rect(&ui, 1).center());
@@ -687,6 +535,7 @@ fn a_clip_longer_than_its_take_shows_where_the_gap_begins() {
     ui.click("Pin to Take 1");
 
     assert!(!ui.mentions("gap from"));
+    assert_eq!(hatching(&ui, clip_rect(&ui, 1)), 0);
 }
 
 #[test]

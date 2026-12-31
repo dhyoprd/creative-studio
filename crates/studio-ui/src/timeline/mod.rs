@@ -6,6 +6,8 @@
 
 mod draw;
 mod gesture;
+mod menu;
+mod waveforms;
 
 pub(crate) use draw::source_name;
 
@@ -13,11 +15,13 @@ use egui::containers::scroll_area::{DragScroll, ScrollSource};
 use egui::{CursorIcon, Id, Rect, Response, Sense, Ui, WidgetInfo, pos2, vec2};
 use studio_core::api::Command;
 use studio_core::{
-    Clip, ClipId, ClipSource, Project, ProjectId, Rational, TakeId, Track, TrackId, TrackKind,
+    Clip, ClipId, ClipSource, Project, ProjectId, Rational, SoundLayout, TakeId, Track, TrackId,
+    TrackKind, TrackSound,
 };
 
-use self::draw::{HANDLE, HEADER, LANE, REACH};
+use self::draw::{HANDLE, HEADER, Highlight, REACH, lane_height};
 use self::gesture::{Drag, Grip, Pointer};
+use self::waveforms::{Placed, Waveforms};
 use crate::ruler::{self, RULER, Scale};
 use crate::selection::Selection;
 use crate::{Panel, assets, snap, storyboard, timecode};
@@ -26,8 +30,9 @@ use crate::{Panel, assets, snap, storyboard, timecode};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Edit {
     Seed,
-    AddTrack,
-    /// Places all of a source on a Track.
+    AddTrack(TrackKind),
+    /// Places all of a source on a Track, and that of a picture with its sound
+    /// if it has any.
     Place {
         track: TrackId,
         source: ClipSource,
@@ -50,6 +55,14 @@ pub(crate) enum Edit {
         clip: ClipId,
         take: Option<TakeId>,
     },
+    /// Places the sound of a Clip's picture, linked with it.
+    AddSound(ClipId),
+    Link {
+        picture: ClipId,
+        sound: ClipId,
+    },
+    /// Unlinks the Clip and the one it is linked with.
+    Unlink(ClipId),
 }
 
 impl Edit {
@@ -60,10 +73,7 @@ impl Edit {
                 project,
                 track: None,
             },
-            Edit::AddTrack => Command::AddTrack {
-                project,
-                kind: TrackKind::Video,
-            },
+            Edit::AddTrack(kind) => Command::AddTrack { project, kind },
             Edit::Place {
                 track,
                 source,
@@ -76,7 +86,7 @@ impl Edit {
                 start,
                 in_point: Rational::ZERO,
                 out_point,
-                with_sound: false,
+                with_sound: true,
             },
             Edit::Move { clip, track, start } => Command::MoveClip {
                 project,
@@ -100,6 +110,13 @@ impl Edit {
                 clip,
                 take,
             },
+            Edit::AddSound(clip) => Command::AddClipSound { project, clip },
+            Edit::Link { picture, sound } => Command::LinkClips {
+                project,
+                picture,
+                sound,
+            },
+            Edit::Unlink(clip) => Command::UnlinkClip { project, clip },
         }
     }
 }
@@ -124,6 +141,9 @@ const ZOOM_STEP: f32 = 1.5;
 /// Room left after the last Clip to move or drop into, in seconds.
 const SPARE_SECONDS: f32 = 10.0;
 
+/// Held during a drag, it doesn't snap, whatever the switch says.
+const FREE: egui::Modifiers = egui::Modifiers::ALT;
+
 /// The panel's own state: how it is looked at and what is under way, never
 /// project data.
 #[derive(Debug)]
@@ -140,7 +160,11 @@ pub(crate) struct TimelinePanel {
     width: f32,
     /// Where to scroll to on the next frame, after a zoom.
     scroll_to: Option<f32>,
+    /// Whether what is dragged lands on frames, and on what is near.
+    snaps: bool,
     drag: Option<Drag>,
+    /// What the sounds on it look like.
+    pub(crate) waveforms: Waveforms,
 }
 
 impl Default for TimelinePanel {
@@ -152,7 +176,9 @@ impl Default for TimelinePanel {
             offset: 0.0,
             width: 0.0,
             scroll_to: None,
+            snaps: true,
             drag: None,
+            waveforms: Waveforms::default(),
         }
     }
 }
@@ -188,6 +214,7 @@ impl TimelinePanel {
     pub(crate) fn show(&mut self, ui: &mut Ui, project: &Project, selection: Selection) -> Outcome {
         let mut out = Outcome::default();
         let panel = ui.max_rect();
+        self.waveforms.begin();
         // A drag ends on the frame its button is released.
         self.pressed_at = ui
             .input(|i| i.pointer.any_down() || i.pointer.any_released())
@@ -217,13 +244,22 @@ impl TimelinePanel {
     }
 
     fn toolbar(&mut self, ui: &mut Ui, project: &Project, selection: Selection, out: &mut Outcome) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Seed Timeline").clicked() {
                 out.edits.push(Edit::Seed);
             }
             if ui.button("Add Track").clicked() {
-                out.edits.push(Edit::AddTrack);
+                out.edits.push(Edit::AddTrack(TrackKind::Video));
             }
+            ui.menu_button("Add audio Track", |ui| {
+                for (name, layout) in [("Stereo", SoundLayout::Stereo), ("Mono", SoundLayout::Mono)]
+                {
+                    if ui.button(name).clicked() {
+                        let kind = TrackKind::Audio(TrackSound::plain(layout));
+                        out.edits.push(Edit::AddTrack(kind));
+                    }
+                }
+            });
             if ui.button("Export…").clicked() {
                 out.export = true;
             }
@@ -234,12 +270,18 @@ impl TimelinePanel {
             if ui.button("Zoom in").clicked() {
                 self.zoom(ZOOM_STEP, self.playhead_in_view());
             }
+            let free = ui.ctx().format_modifiers(FREE);
+            ui.checkbox(&mut self.snaps, "Snap").on_hover_text(format!(
+                "What you drag lands on frames, the playhead and the edges of Clips. \
+                 Hold {free} to place it freely."
+            ));
             ui.separator();
             if let Some(clip) = selection.clip_in(project) {
-                pin_button(ui, project, clip, out);
-                if ui.button("Remove Clip").clicked() {
-                    out.edits.push(Edit::Remove(clip.id));
-                }
+                menu::pin(ui, project, clip, out);
+                menu::remove(ui, clip, out);
+                // The same as a click with the other button opens, for those
+                // who use the keyboard.
+                ui.menu_button("Links", |ui| menu::links(ui, project, clip, out));
                 ui.separator();
             }
             let at = timecode::format(self.playhead, project.edit_rate);
@@ -299,10 +341,7 @@ impl TimelinePanel {
             scroll = scroll.horizontal_scroll_offset(offset);
         }
         let shown = scroll.show(ui, |ui| {
-            let size = vec2(
-                needed.max(ui.available_width()),
-                RULER + LANE * tracks.len() as f32,
-            );
+            let size = vec2(needed.max(ui.available_width()), height(project));
             let (area, _) = ui.allocate_exact_size(size, Sense::hover());
             let scale = Scale {
                 left: area.left(),
@@ -314,30 +353,16 @@ impl TimelinePanel {
                 scale,
             };
             self.ruler(ui, drawn, area, out);
-            // The later Track shows on top, so it is drawn on top.
-            let lanes: Vec<Lane> = tracks
-                .iter()
-                .rev()
-                .enumerate()
-                .map(|(row, track)| {
-                    let top = area.top() + RULER + LANE * row as f32;
-                    Lane {
-                        track: track.id,
-                        area: Rect::from_min_size(pos2(area.left(), top), vec2(area.width(), LANE)),
-                    }
-                })
-                .collect();
-            for lane in &lanes {
-                self.lane(ui, drawn, *lane, out);
+            let lanes: Vec<_> = rows(project, area).collect();
+            for &(_, lane) in &lanes {
+                self.lane(ui, drawn, lane, out);
             }
-            for lane in &lanes {
-                let Some(track) = tracks.iter().find(|t| t.id == lane.track) else {
-                    continue;
-                };
+            for &(track, lane) in &lanes {
                 for clip in &track.clips {
-                    self.clip(ui, drawn, track, clip, *lane, out);
+                    self.clip(ui, drawn, track, clip, lane, out);
                 }
             }
+            let lanes: Vec<_> = lanes.into_iter().map(|(_, lane)| lane).collect();
             self.dragging(ui, drawn, &lanes, panel, out);
             ruler::playhead(ui, scale.x(self.playhead), area.top(), area.bottom());
         });
@@ -401,23 +426,24 @@ impl TimelinePanel {
         if let Some(source) = dropped
             && let Some(at) = ui.input(|i| i.pointer.latest_pos())
         {
-            let pointer = self.pointer(scale, at.x, Some(lane.track));
+            let pointer = self.pointer(ui, scale, at.x, Some(lane.track));
             out.edits
                 .extend(gesture::place(project, lane.track, source, pointer));
         }
     }
 
-    fn pointer(&self, scale: Scale, x: f32, lane: Option<TrackId>) -> Pointer {
+    fn pointer(&self, ui: &Ui, scale: Scale, x: f32, lane: Option<TrackId>) -> Pointer {
         Pointer {
             at: scale.at(x),
             lane,
             playhead: self.pressed_at.unwrap_or(self.playhead),
             reach: f64::from(REACH / scale.pixels_per_second),
+            snaps: self.snaps && !ui.input(|i| i.modifiers.contains(FREE)),
         }
     }
 
-    /// One Clip: a click selects it, and dragging it or an edge of it starts
-    /// a gesture.
+    /// One Clip: a click selects it, with the other button opens its menu, and
+    /// dragging it or an edge of it starts a gesture.
     fn clip(
         &mut self,
         ui: &mut Ui,
@@ -432,7 +458,7 @@ impl TimelinePanel {
             selection,
             scale,
         } = drawn;
-        let rect = draw::clip_box(scale, clip, lane.area.top());
+        let rect = draw::clip_box(scale, clip, lane.area);
         // Narrow Clips keep a middle to be moved by.
         let handle = HANDLE.min(rect.width() / 3.0);
         let grip_at = |x: f32| {
@@ -448,11 +474,16 @@ impl TimelinePanel {
         let response = ui.interact(rect, id, Sense::click_and_drag());
         let caption = draw::caption(project, track, clip);
         let label = draw::label(clip, &caption, project.edit_rate);
-        let selected = selection == Selection::Clip(clip.id);
+        let highlight = match selection {
+            Selection::Clip(selected) if selected == clip.id => Highlight::Selected,
+            Selection::Clip(selected) if clip.linked == Some(selected) => Highlight::Linked,
+            _ => Highlight::None,
+        };
+        let selected = highlight == Highlight::Selected;
         response.widget_info(|| {
             WidgetInfo::selected(egui::Role::Button, true, selected, label.clone())
         });
-        if response.clicked() || response.drag_started() {
+        if response.clicked() || response.secondary_clicked() || response.drag_started() {
             out.select = Some(Selection::Clip(clip.id));
             out.focused = true;
         }
@@ -471,7 +502,34 @@ impl TimelinePanel {
                 Grip::Head | Grip::Tail => CursorIcon::ResizeHorizontal,
             });
         }
-        draw::clip(ui, rect, scale, &caption, selected);
+        response.context_menu(|ui| menu::clip(ui, project, clip, out));
+        let room = draw::clip(ui, track.kind, rect, scale, &caption, highlight);
+        if let Some(why) = self.waveform(ui, drawn, track, clip, room) {
+            response.on_hover_text(why);
+        }
+    }
+
+    /// The waveform of a Clip on an audio Track, in as much of `room` as is in
+    /// sight. Returns why there is none, if it can't be made.
+    fn waveform(
+        &mut self,
+        ui: &Ui,
+        drawn: Drawn<'_>,
+        track: &Track,
+        clip: &Clip,
+        room: Rect,
+    ) -> Option<&str> {
+        let Drawn { project, scale, .. } = drawn;
+        if !track.kind.is_audio() {
+            return None;
+        }
+        let sound = project.media_for(track.kind, &clip.source).ok()??;
+        let placed = Placed {
+            asset: sound.id,
+            left: scale.x(clip.start.checked_sub(clip.in_point)?),
+            pixels_per_second: scale.pixels_per_second,
+        };
+        (self.waveforms).show(ui, room.intersect(ui.clip_rect()), placed)
     }
 
     /// Follows the drag under way: draws where it would leave the Clip, and
@@ -508,18 +566,56 @@ impl TimelinePanel {
             .iter()
             .find(|lane| lane.area.y_range().contains(at.y))
             .map(|lane| lane.track);
-        let planned = drag.plan(project, self.pointer(scale, at.x, lane));
+        let planned = drag.plan(project, self.pointer(ui, scale, at.x, lane));
         if released {
             self.drag = None;
             out.edits
                 .extend(planned.and_then(|planned| planned.edit(drag.grip, project)));
-        } else if let Some(planned) = planned
-            && let Some(lane) = lanes.iter().find(|lane| lane.track == planned.track)
-        {
-            let rect = draw::clip_box(scale, &planned.clip, lane.area.top());
-            draw::ghost(ui, rect, planned.edge.map(|edge| scale.x(edge)));
+        } else if let Some(planned) = planned {
+            let edge = planned.edge.map(|edge| scale.x(edge));
+            let ghost = |track: TrackId, clip: &Clip, edge| {
+                if let Some(lane) = lanes.iter().find(|lane| lane.track == track) {
+                    draw::ghost(ui, draw::clip_box(scale, clip, lane.area), edge);
+                }
+            };
+            ghost(planned.track, &planned.clip, edge);
+            if let Some((track, linked)) = &planned.linked {
+                ghost(*track, linked, None);
+            }
         }
     }
+}
+
+/// The Tracks from the top lane down. The later video Track shows on top, so
+/// it is drawn on top; the audio Tracks are under them, the first one nearest.
+fn lanes_down(project: &Project) -> impl Iterator<Item = &Track> {
+    let tracks = &project.timeline.tracks;
+    let (video, audio) = (
+        tracks.iter().rev().filter(|track| !track.kind.is_audio()),
+        tracks.iter().filter(|track| track.kind.is_audio()),
+    );
+    video.chain(audio)
+}
+
+/// Every Track with its lane, under the ruler across `area`.
+fn rows(project: &Project, area: Rect) -> impl Iterator<Item = (&Track, Lane)> {
+    let mut top = area.top() + RULER;
+    lanes_down(project).map(move |track| {
+        let size = vec2(area.width(), lane_height(track.kind));
+        let area = Rect::from_min_size(pos2(area.left(), top), size);
+        top = area.bottom();
+        let lane = Lane {
+            track: track.id,
+            area,
+        };
+        (track, lane)
+    })
+}
+
+/// How high the ruler and the lanes are together.
+fn height(project: &Project) -> f32 {
+    let tracks = project.timeline.tracks.iter();
+    RULER + tracks.map(|track| lane_height(track.kind)).sum::<f32>()
 }
 
 fn lane_id(ui: &Ui, track: TrackId) -> Id {
@@ -528,7 +624,7 @@ fn lane_id(ui: &Ui, track: TrackId) -> Id {
 
 /// What a Track is called: its kind, numbered among those of that kind from
 /// the bottom one up.
-fn track_name(project: &Project, track: TrackId) -> String {
+pub(crate) fn track_name(project: &Project, track: TrackId) -> String {
     let tracks = &project.timeline.tracks;
     let Some(at) = tracks.iter().position(|t| t.id == track) else {
         return format!("Track {track}");
@@ -539,39 +635,30 @@ fn track_name(project: &Project, track: TrackId) -> String {
     format!("{name} {}", alike.count())
 }
 
-/// The column naming the Tracks, which doesn't scroll sideways.
-fn names(ui: &mut Ui, project: &Project) {
-    let tracks = &project.timeline.tracks;
-    let size = vec2(HEADER, RULER + LANE * tracks.len() as f32);
-    let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-    for (row, track) in tracks.iter().rev().enumerate() {
-        let top = area.top() + RULER + LANE * row as f32;
-        let cell = Rect::from_min_size(pos2(area.left(), top), vec2(HEADER, LANE));
-        ui.put(cell, egui::Label::new(track_name(project, track.id)));
-    }
+/// Which Clip `clip` is and where, in words.
+pub(crate) fn whereabouts(project: &Project, clip: ClipId) -> Option<String> {
+    let (track, clip) = project.timeline.clip(clip)?;
+    let time = |time| timecode::format(time, project.edit_rate);
+    Some(format!(
+        "Clip {}, “{}”, which is on {} from {} to {}",
+        clip.id,
+        source_name(project, &clip.source),
+        track_name(project, track),
+        time(clip.start),
+        time(clip.end()?),
+    ))
 }
 
-/// Pins a Shot's Clip to the Take it shows now, or lets a pinned one follow.
-fn pin_button(ui: &mut Ui, project: &Project, clip: &Clip, out: &mut Outcome) {
-    let ClipSource::Shot {
-        shot, pinned_take, ..
-    } = clip.source
-    else {
-        return;
-    };
-    let pin = |take| Edit::Pin {
-        clip: clip.id,
-        take,
-    };
-    if pinned_take.is_some() {
-        if ui.button("Unpin Clip").clicked() {
-            out.edits.push(pin(None));
+/// The column naming the Tracks, which doesn't scroll sideways.
+fn names(ui: &mut Ui, project: &Project) {
+    let (area, _) = ui.allocate_exact_size(vec2(HEADER, height(project)), Sense::hover());
+    for (track, lane) in rows(project, area) {
+        let mut name = track_name(project, track.id);
+        if let TrackKind::Audio(sound) = track.kind
+            && sound.layout == SoundLayout::Mono
+        {
+            name.push_str("\nMono");
         }
-    } else {
-        let showing = project.storyboard.shot(shot).and_then(|s| s.selected_take);
-        let button = ui.add_enabled(showing.is_some(), egui::Button::new("Pin Clip"));
-        if button.clicked() {
-            out.edits.push(pin(showing));
-        }
+        ui.put(lane.area, egui::Label::new(name));
     }
 }
