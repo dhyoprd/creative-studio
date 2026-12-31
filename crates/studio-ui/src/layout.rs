@@ -104,6 +104,11 @@ impl Layout {
         self.is_whole().then_some(self)
     }
 
+    /// Brings `panel` to the front of its tabs.
+    pub(crate) fn show(&mut self, panel: Panel) {
+        (self.tree).make_active(|_, tile| matches!(tile, Tile::Pane(pane) if *pane == panel));
+    }
+
     /// Adds `panel` as a tab behind `beside`, which leaves everything else
     /// where the user put it.
     fn take_in(&mut self, panel: Panel, beside: Panel) -> Option<()> {

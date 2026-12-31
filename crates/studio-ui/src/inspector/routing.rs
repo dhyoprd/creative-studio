@@ -171,6 +171,8 @@ fn chosen(
             CompileWarning::PinAgainstScore { .. } => ui.label(sentence(&each.to_string())),
             // Said where the camera is.
             CompileWarning::CameraLoss { .. } => continue,
+            // Said where the Characters are.
+            CompileWarning::ReferencesLeftOut { .. } => continue,
             _ => warning(ui, each),
         };
     }
