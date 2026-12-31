@@ -51,6 +51,15 @@ impl Millionths {
         is_in_range.then_some(Millionths(millionths as i64))
     }
 
+    /// This many whole ones, or as near to that as is in range.
+    pub const fn whole(ones: i32) -> Millionths {
+        match Self::from_millionths(ones as i64 * Self::ONE.0) {
+            Some(whole) => whole,
+            None if ones < 0 => Millionths(-Self::MAX.0),
+            None => Self::MAX,
+        }
+    }
+
     /// `None` if that many are out of range.
     pub const fn from_millionths(millionths: i64) -> Option<Millionths> {
         if millionths.unsigned_abs() <= Self::MAX.0.unsigned_abs() {

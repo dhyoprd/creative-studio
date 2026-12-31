@@ -364,6 +364,8 @@ fn a_param_with_a_range_says_its_unit_and_limits_and_refuses_what_is_outside() {
         let shot = root.create_shot(project, None, "Lighthouse").unwrap();
         gain = root.add_node(project, shot, "gain", []);
         trim = root.add_node(project, shot, "trim_pad_offset", []);
+        root.add_node(project, shot, "loudness_normalize", []);
+        root.add_node(project, shot, "silence_trim", []);
     });
     select_the_shot(&mut ui);
     select_node(&mut ui, "Gain #1");
@@ -386,4 +388,9 @@ fn a_param_with_a_range_says_its_unit_and_limits_and_refuses_what_is_outside() {
     assert!(!ui.has("0 s: the end of the sound"));
     let until = ParamValue::Rational(Rational::new(5, 2).unwrap());
     assert_eq!(node(&ui, trim).params.get("out_point"), Some(&until));
+
+    select_node(&mut ui, "Loudness normalize #3");
+    assert!(ui.has("-60 to 0 LUFS"));
+    select_node(&mut ui, "Silence trim #4");
+    assert!(ui.has("-100 to 0 dB"));
 }

@@ -375,6 +375,8 @@ contract_suite! {
     gain_node => sound("gain");
     fade_node => sound("fade");
     trim_pad_offset_node => sound("trim_pad_offset");
+    loudness_normalize_node => sound("loudness_normalize");
+    silence_trim_node => sound("silence_trim");
     mix_node => given(clicks(), "mix", "audio_2");
     text_to_video_node => text_to_video();
 }

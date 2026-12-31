@@ -177,6 +177,8 @@ pub enum CostClass {
 #[serde(rename_all = "snake_case")]
 pub enum ParamUnit {
     Decibels,
+    /// Loudness by EBU R128.
+    Lufs,
     Seconds,
 }
 
@@ -184,6 +186,7 @@ impl fmt::Display for ParamUnit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             ParamUnit::Decibels => "dB",
+            ParamUnit::Lufs => "LUFS",
             ParamUnit::Seconds => "s",
         })
     }
@@ -203,14 +206,10 @@ pub struct ParamRange {
 impl ParamRange {
     /// From `min` to `max` whole `unit`s.
     pub fn whole(unit: ParamUnit, min: i32, max: i32) -> ParamRange {
-        let whole = |value: i32| {
-            let millionths = i64::from(value) * Millionths::ONE.millionths();
-            Millionths::from_millionths(millionths).unwrap_or(Millionths::MAX)
-        };
         ParamRange {
             unit,
-            min: whole(min),
-            max: whole(max),
+            min: Millionths::whole(min),
+            max: Millionths::whole(max),
             zero: None,
         }
     }
