@@ -433,7 +433,7 @@ fn where_no_build_fits_the_cloud_is_used_if_the_policy_and_the_user_let_it() {
     let [CompileError::NoEligibleEndpoint { rejected, .. }] = &errors[..] else {
         panic!("expected every Endpoint to be ruled out, got {errors:?}");
     };
-    assert_eq!(rejected.len(), 6);
+    assert_eq!(rejected.len(), 7);
     let fal = rejected.iter().find(|r| r.endpoint == id(FAL)).unwrap();
     assert!(matches!(fal.reason, RejectionReason::OutOfReach { .. }));
 }
