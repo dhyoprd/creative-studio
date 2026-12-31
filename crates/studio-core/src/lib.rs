@@ -7,6 +7,7 @@ mod blobs;
 mod bundle;
 mod cache;
 mod camera;
+mod camera_fit;
 mod camera_moves;
 mod compile;
 mod consents;
@@ -69,6 +70,7 @@ pub use camera::{
     Camera, CameraKey, CameraPath, CameraProblem, CameraSample, CameraTimes, Framing, Millionths,
     Sensor, Set,
 };
+pub use camera_fit::CameraForm;
 pub use camera_moves::{CameraMove, CameraReading, MoveDirection, Unexpressed};
 pub use compile::{
     CacheKey, CompileError, CompileWarning, DURATION_PARAM, DagInput, DagNode, EDIT_RATE_PARAM,

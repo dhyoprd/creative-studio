@@ -820,6 +820,7 @@ mod tests {
             frame_size: Format::new(size.0, size.1).unwrap(),
             resolution: Resolution::new(short_side),
             rate: EditRate::new(24, 1).unwrap(),
+            camera: None,
             seed: 7,
         }
     }
@@ -832,6 +833,7 @@ mod tests {
             frame_size,
             resolution,
             rate,
+            camera,
             seed,
         } = video
         else {
@@ -851,6 +853,7 @@ mod tests {
             frame_size,
             resolution,
             rate,
+            camera,
             seed,
         }
     }
@@ -1034,6 +1037,7 @@ mod tests {
             frame_size: Format::new(1080, 1920).unwrap(),
             resolution: None,
             rate: EditRate::new(24, 1).unwrap(),
+            camera: None,
             seed: 7,
         };
 

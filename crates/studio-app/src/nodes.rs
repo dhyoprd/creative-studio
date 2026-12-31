@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use studio_core::{
-    AssetId, Capability, CostClass, DURATION_PARAM, EDIT_RATE_PARAM, EditRate, ExecCtx, ExecError,
-    Executor, FRAME_SIZE_PARAM, Format, FrameRequest, JobNode, JobRequest, MediaKind, MediaRef,
-    NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PixelFormat, PortDecl,
-    PortType, RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Value, Values,
+    AssetId, CameraPath, Capability, CostClass, DURATION_PARAM, EDIT_RATE_PARAM, EditRate, ExecCtx,
+    ExecError, Executor, FRAME_SIZE_PARAM, Format, FrameRequest, JobNode, JobRequest, MediaKind,
+    MediaRef, NodeRegistry, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PixelFormat,
+    PortDecl, PortType, RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Value, Values,
 };
 
 /// A text source Node: its `text` param on its `text` output.
@@ -18,7 +18,8 @@ pub const PROMPT: &str = "prompt";
 pub const ASSET_SOURCE: &str = "asset_source";
 /// A generic Job Node for `Capability::TextToVideo`: video from its
 /// `prompt` input, at least `duration` seconds long, at the `resolution`
-/// asked for and the frame size and Edit Rate compile resolves.
+/// asked for and the frame size and Edit Rate compile resolves. The camera
+/// moves as its `camera` input says, if that is connected.
 pub const TEXT_TO_VIDEO: &str = "text_to_video";
 /// A generic Job Node for `Capability::TextToImage`: a still from its
 /// `prompt` input, on its `image` output, at the `resolution` asked for and
@@ -26,7 +27,7 @@ pub const TEXT_TO_VIDEO: &str = "text_to_video";
 pub const TEXT_TO_IMAGE: &str = "text_to_image";
 /// A generic Job Node for `Capability::ImageToVideo`: video that starts on
 /// its `first_image` input and goes on as its `prompt` input says, with the
-/// params of Text to video.
+/// `camera` input and the params of Text to video.
 pub const IMAGE_TO_VIDEO: &str = "image_to_video";
 
 /// A generic Job Node for `Capability::DepthEstimation`: the depth Control
@@ -71,6 +72,7 @@ pub fn node_types() -> NodeRegistry {
         (pose(), Arc::new(JobNode::new(pose_request, &["poses"]))),
     ];
     types.extend(studio_audio::node_types());
+    types.extend(studio_3d::node_types());
     if studio_ml::HAS_TEST_PROVIDER {
         types.push((test_tint(), Arc::new(TestTint)));
     }
@@ -90,6 +92,7 @@ fn prompt() -> NodeTypeDescriptor {
         outputs: vec![PortDecl::new("text", PortType::Text)],
         params: BTreeMap::from([("text".to_owned(), ParamValue::Text(String::new()))]),
         added_params: BTreeSet::new(),
+        reads_set: false,
         cost: CostClass::Cheap,
         capability: None,
     }
@@ -105,6 +108,7 @@ fn asset_source() -> NodeTypeDescriptor {
         // Compile reports a Node whose Asset is still unset.
         params: BTreeMap::from([("asset".to_owned(), ParamValue::Asset(AssetId::UNSET))]),
         added_params: BTreeSet::new(),
+        reads_set: false,
         cost: CostClass::Cheap,
         capability: None,
     }
@@ -114,10 +118,11 @@ fn text_to_video() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
         id: NodeTypeId::new(TEXT_TO_VIDEO),
         version: NodeVersion::Native(1),
-        inputs: vec![PortDecl::new("prompt", PortType::Text)],
+        inputs: vec![PortDecl::new("prompt", PortType::Text), camera()],
         outputs: vec![PortDecl::new("video", PortType::Video)],
         params: BTreeMap::from([default_duration(), default_resolution()]),
         added_params: BTreeSet::new(),
+        reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToVideo),
     }
@@ -131,6 +136,7 @@ fn text_to_image() -> NodeTypeDescriptor {
         outputs: vec![PortDecl::new("image", PortType::Image)],
         params: BTreeMap::from([default_resolution()]),
         added_params: BTreeSet::new(),
+        reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToImage),
     }
@@ -143,10 +149,12 @@ fn image_to_video() -> NodeTypeDescriptor {
         inputs: vec![
             PortDecl::new("first_image", PortType::Image),
             PortDecl::new("prompt", PortType::Text),
+            camera(),
         ],
         outputs: vec![PortDecl::new("video", PortType::Video)],
         params: BTreeMap::from([default_duration(), default_resolution()]),
         added_params: BTreeSet::new(),
+        reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::ImageToVideo),
     }
@@ -161,6 +169,7 @@ fn depth_map() -> NodeTypeDescriptor {
         outputs: vec![PortDecl::new("depth", PortType::Frames)],
         params: BTreeMap::new(),
         added_params: BTreeSet::new(),
+        reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::DepthEstimation),
     }
@@ -174,9 +183,15 @@ fn pose() -> NodeTypeDescriptor {
         outputs: vec![PortDecl::new("poses", PortType::PoseTrack)],
         params: BTreeMap::new(),
         added_params: BTreeSet::new(),
+        reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::PoseEstimation),
     }
+}
+
+/// The `camera` input of a Node that generates video.
+fn camera() -> PortDecl {
+    PortDecl::optional("camera", PortType::Camera)
 }
 
 /// The `duration` param of a Node that generates video, with its default.
@@ -199,6 +214,7 @@ fn test_tint() -> NodeTypeDescriptor {
         outputs: vec![PortDecl::new("video", PortType::Video)],
         params: BTreeMap::new(),
         added_params: BTreeSet::new(),
+        reads_set: false,
         cost: CostClass::Cheap,
         capability: None,
     }
@@ -265,6 +281,7 @@ fn text_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReques
         frame_size: node.frame_size()?,
         resolution: node.resolution(),
         rate: node.rate()?,
+        camera: node.camera(),
         seed: ctx.node.seed,
     })
 }
@@ -292,6 +309,7 @@ fn image_to_video_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobReque
         frame_size: node.frame_size()?,
         resolution: node.resolution(),
         rate: node.rate()?,
+        camera: node.camera(),
         seed: ctx.node.seed,
     })
 }
@@ -337,6 +355,12 @@ impl Generation<'_> {
             };
             self.missing(&format!("{kinds} on its {port} input"))
         })
+    }
+
+    /// The Camera Path on the `camera` input, if that is connected.
+    fn camera(&self) -> Option<CameraPath> {
+        let camera = self.inputs.get("camera").and_then(Value::as_camera);
+        camera.cloned()
     }
 
     fn duration(&self) -> Result<Rational, ExecError> {

@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::blobs::BlobHash;
+use crate::camera::{CameraPath, Set};
 use crate::compile::DagNode;
 use crate::faces::{FaceEmbedding, Faces};
 use crate::fallback::{Attempt, Fallback};
@@ -53,6 +54,7 @@ pub enum Value {
     /// never writes it to disk.
     FaceEmbedding(FaceEmbedding),
     PoseTrack(PoseTrack),
+    Camera(CameraPath),
 }
 
 impl Value {
@@ -72,12 +74,21 @@ impl Value {
         }
     }
 
+    /// The Camera Path, if this is one.
+    pub fn as_camera(&self) -> Option<&CameraPath> {
+        match self {
+            Value::Camera(camera) => Some(camera),
+            _ => None,
+        }
+    }
+
     /// Whether this is what a port of type `ty` carries.
     pub(crate) fn fits(&self, ty: PortType) -> bool {
         let media = match self {
             Value::Text(_) => return ty == PortType::Text,
             Value::Media(media) => media,
             Value::PoseTrack(_) => return ty == PortType::PoseTrack,
+            Value::Camera(_) => return ty == PortType::Camera,
             Value::Faces(_) | Value::FaceEmbedding(_) => return false,
         };
         ty.accepts(match media.spec.kind() {
@@ -198,6 +209,11 @@ impl ExecCtx<'_> {
     /// The media of the Asset param `name`, by reference.
     pub fn asset(&self, name: &str) -> Option<&MediaRef> {
         self.node.assets.get(name)
+    }
+
+    /// The Set of the Node's Shot, as of compile, if its type reads it.
+    pub fn set(&self) -> Option<&Set> {
+        self.node.set.as_ref()
     }
 
     /// Whether the executor should stop because nobody wants its result any
@@ -336,17 +352,20 @@ mod tests {
                 PortType::Audio,
                 PortType::Frames,
                 PortType::PoseTrack,
+                PortType::Camera,
             ];
             let fits = ports.map(|port| value.fits(port));
             fits.map(u8::from)
         };
 
         let text = Value::Text("made".to_owned());
-        assert_eq!(fitted(text), [1, 0, 0, 0, 0, 0]);
-        assert_eq!(fitted(media(still)), [0, 1, 0, 0, 1, 0]);
-        assert_eq!(fitted(media(video)), [0, 0, 1, 0, 1, 0]);
-        assert_eq!(fitted(media(audio)), [0, 0, 0, 1, 0, 0]);
+        assert_eq!(fitted(text), [1, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(fitted(media(still)), [0, 1, 0, 0, 1, 0, 0]);
+        assert_eq!(fitted(media(video)), [0, 0, 1, 0, 1, 0, 0]);
+        assert_eq!(fitted(media(audio)), [0, 0, 0, 1, 0, 0, 0]);
         let poses = Value::PoseTrack(PoseTrack::new(vec![]).unwrap());
-        assert_eq!(fitted(poses), [0, 0, 0, 0, 0, 1]);
+        assert_eq!(fitted(poses), [0, 0, 0, 0, 0, 1, 0]);
+        let camera = Value::Camera(CameraPath::default());
+        assert_eq!(fitted(camera), [0, 0, 0, 0, 0, 0, 1]);
     }
 }

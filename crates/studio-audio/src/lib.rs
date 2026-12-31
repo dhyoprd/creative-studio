@@ -31,6 +31,7 @@ fn sound_effect() -> NodeTypeDescriptor {
         outputs: vec![PortDecl::new("audio", PortType::Audio)],
         params: BTreeMap::from([(DURATION_PARAM.to_owned(), any_length)]),
         added_params: BTreeSet::new(),
+        reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToSoundEffect),
     }

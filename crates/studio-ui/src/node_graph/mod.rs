@@ -329,6 +329,7 @@ pub(crate) fn port_color(ty: PortType) -> Color32 {
         PortType::Audio => Color32::from_rgb(0xB1, 0x7B, 0xE0),
         PortType::Frames => Color32::from_rgb(0x3F, 0xC1, 0xC0),
         PortType::PoseTrack => Color32::from_rgb(0xE8, 0x6A, 0x8D),
+        PortType::Camera => Color32::from_rgb(0xC6, 0xD1, 0x4E),
     }
 }
 
@@ -350,6 +351,7 @@ mod tests {
             PortType::Audio,
             PortType::Frames,
             PortType::PoseTrack,
+            PortType::Camera,
         ];
 
         let colours: std::collections::BTreeSet<_> =

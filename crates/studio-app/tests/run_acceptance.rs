@@ -653,6 +653,7 @@ fn with_touch_up_and_describe() -> NodeRegistry {
             outputs: vec![output],
             params: BTreeMap::new(),
             added_params: BTreeSet::new(),
+            reads_set: false,
             cost: CostClass::Cheap,
             capability: None,
         };

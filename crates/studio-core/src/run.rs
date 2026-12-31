@@ -557,6 +557,7 @@ fn unfilled_port<'a>(descriptor: &'a NodeTypeDescriptor, outputs: &Values) -> Op
         .find(|port| !match outputs.get(&port.name) {
             Some(Value::Text(_)) => port.ty == PortType::Text,
             Some(Value::PoseTrack(_)) => port.ty == PortType::PoseTrack,
+            Some(Value::Camera(_)) => port.ty == PortType::Camera,
             Some(Value::Media(_)) => port.ty.is_media(),
             Some(Value::Faces(_) | Value::FaceEmbedding(_)) | None => false,
         })

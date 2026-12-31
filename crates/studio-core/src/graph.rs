@@ -452,7 +452,7 @@ impl NodeGraph {
     /// grid, row by row, that holds no Node.
     pub(crate) fn free_position(&self) -> EditorPosition {
         const COLUMNS: usize = 4;
-        const CELL: (i32, i32) = (280, 180);
+        const CELL: (i32, i32) = (320, 180);
         let cell = |n: usize| EditorPosition {
             x: CELL.0 * (n % COLUMNS) as i32,
             y: CELL.1 * (n / COLUMNS) as i32,

@@ -618,6 +618,7 @@ fn holding(port: u16, refresh: bool) -> TestRoot {
             outputs: vec![PortDecl::new("image", PortType::Image)],
             params: BTreeMap::new(),
             added_params: BTreeSet::new(),
+            reads_set: false,
             cost: CostClass::Cheap,
             capability: None,
         };

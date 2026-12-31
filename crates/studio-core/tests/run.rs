@@ -199,6 +199,7 @@ fn descriptor(id: &str, output: PortType, capability: Option<Capability>) -> Nod
         )],
         params: BTreeMap::new(),
         added_params: BTreeSet::new(),
+        reads_set: false,
         cost: if capability.is_some() {
             CostClass::Expensive
         } else {
@@ -215,6 +216,7 @@ fn text_to_video(prompt: &str, seed: u64) -> JobRequest {
         frame_size: Format::new(2, 2).unwrap(),
         resolution: None,
         rate: EditRate::new(24, 1).unwrap(),
+        camera: None,
         seed,
     }
 }

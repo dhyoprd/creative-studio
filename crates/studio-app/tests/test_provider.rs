@@ -28,6 +28,7 @@ fn request(width: u32, height: u32, seed: u64) -> JobRequest {
         frame_size: Format::new(width, height).unwrap(),
         resolution: None,
         rate: EditRate::new(24, 1).unwrap(),
+        camera: None,
         seed,
     }
 }
@@ -40,6 +41,7 @@ fn scripted(marker: &str) -> JobRequest {
         frame_size: Format::new(128, 96).unwrap(),
         resolution: None,
         rate: EditRate::new(24, 1).unwrap(),
+        camera: None,
         seed: 7,
     }
 }
@@ -62,6 +64,7 @@ fn animate(file: &Path, width: u32, height: u32) -> JobRequest {
         frame_size: Format::new(width, height).unwrap(),
         resolution: None,
         rate: EditRate::new(24, 1).unwrap(),
+        camera: None,
         seed: 7,
     }
 }

@@ -92,6 +92,9 @@ pub struct TestProviderConfig {
     pub metered: bool,
     /// Whether it also serves an Endpoint of another Model.
     pub other_model: bool,
+    /// Whether it also serves its steered Endpoints: those that take more
+    /// than a prompt and a first image.
+    pub steered: bool,
     /// Whether its Endpoints say that they aren't on this machine, as a cloud
     /// Provider's do. Nothing leaves it all the same.
     pub cloud: bool,

@@ -218,6 +218,7 @@ fn clip() -> NodeRegistry {
         outputs: vec![PortDecl::new("video", PortType::Video)],
         params: Default::default(),
         added_params: Default::default(),
+        reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToVideo),
     };
@@ -229,6 +230,7 @@ fn clip() -> NodeRegistry {
                 frame_size: Format::new(2, 2).unwrap(),
                 resolution: None,
                 rate: EditRate::new(24, 1).unwrap(),
+                camera: None,
                 seed: ctx.node.seed,
             })
         },

@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 use common::TestRoot;
 use studio_core::api::{Command, Reply};
 use studio_core::{
-    BlobHash, ColorMeta, ColorRange, DagNode, ExecError, ExecutionDag, Frame, MediaReader,
-    MediaRef, NodeHarness, NodeId, NodeTypeId, ParamValue, PixelFormat, PortRef, PreviewSink,
-    ProjectId, Rational, Value, Values, YuvMatrix,
+    BlobHash, CameraMove, ColorMeta, ColorRange, DagNode, ExecError, ExecutionDag, Frame,
+    MediaReader, MediaRef, Millionths, MoveDirection, NodeHarness, NodeId, NodeTypeId, ParamValue,
+    PixelFormat, PortRef, PreviewSink, ProjectId, Rational, Value, Values, YuvMatrix,
 };
 use studio_media::{Decoding, Reader};
 use tempfile::TempDir;
@@ -278,8 +278,44 @@ fn text_to_video() -> Subject {
     )
 }
 
+/// The Set source of a Shot whose camera moves, compiled in two projects.
+fn set_source() -> Subject {
+    let root = Arc::new(TestRoot::new());
+    let compiled = |name: &str| {
+        let (project, _, _) = root.create(name, "");
+        let shot = root.create_shot(project, None, "Lighthouse").unwrap();
+        let dolly = CameraMove {
+            direction: MoveDirection::DollyIn,
+            amount: Millionths::new(2.0).unwrap(),
+            start: Rational::ZERO,
+            end: Rational::whole(3),
+        };
+        root.apply(Command::ApplyCameraMoves {
+            project,
+            shot,
+            moves: vec![dolly],
+        })
+        .unwrap();
+        root.add_node(project, shot, "set_source", []);
+        let Reply::Compiled { dag, .. } = root.send(Command::Compile { project, shot }).unwrap()
+        else {
+            panic!("expected Compiled");
+        };
+        dag.nodes.into_iter().next().unwrap()
+    };
+    let (node, twin) = (compiled("Pilot"), compiled("Sequel"));
+    Subject {
+        root: root.clone(),
+        node,
+        inputs: Values::new(),
+        blobs: Vec::new(),
+        twin,
+    }
+}
+
 contract_suite! {
     prompt_node => prompt();
+    set_source_node => set_source();
     asset_source_node => asset_source();
     test_tint_node => test_tint();
     text_to_video_node => text_to_video();

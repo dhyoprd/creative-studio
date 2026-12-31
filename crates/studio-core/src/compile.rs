@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
 use crate::blobs::BlobHash;
+use crate::camera::Set;
 use crate::date::Date;
 use crate::error::Error;
 use crate::exec::MediaRef;
@@ -27,7 +28,7 @@ use crate::routing::{
     Circumstances, EndpointChoice, ModelChoice, Rejection, RejectionReason, Routed, Router,
     RoutingError,
 };
-use crate::storyboard::ShotId;
+use crate::storyboard::{Shot, ShotId};
 use crate::time::Rational;
 use crate::weights::size_in_words;
 
@@ -169,6 +170,9 @@ pub struct DagNode {
     /// The media of each Asset param, by param name, as of compile.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub assets: BTreeMap<String, MediaRef>,
+    /// The Shot's Set as of compile, for a Node whose type reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<Set>,
     /// The Node's seed.
     pub seed: u64,
     /// The Endpoint Routing chose, for a Node that asks for a Capability.
@@ -230,6 +234,8 @@ impl DagNode {
             /// means other bytes in another project.
             #[serde(skip_serializing_if = "Vec::is_empty")]
             assets: Vec<(&'a str, &'a BlobHash)>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            set: Option<&'a Set>,
         }
         let is_unused = |name: &String, value: &ParamValue| {
             node_type.is_some_and(|node_type| {
@@ -267,6 +273,7 @@ impl DagNode {
                 .iter()
                 .map(|(name, media)| (name.as_str(), &media.blob))
                 .collect(),
+            set: self.set.as_ref(),
         };
         let bytes = serde_json::to_vec(&keyed).expect("the keyed fields always serialise");
         CacheKey(BlobHash::of(&bytes))
@@ -661,17 +668,15 @@ pub(crate) fn compile_asking(
     endpoints: &[EndpointDescriptor],
     circumstances: &Circumstances,
 ) -> Result<(ExecutionDag, Asks), Error> {
-    let graph = &project
-        .storyboard
-        .shot(shot)
-        .ok_or(Error::ShotNotFound { shot })?
-        .graph;
+    let found = project.storyboard.shot(shot);
+    let found = found.ok_or(Error::ShotNotFound { shot })?;
+    let graph = &found.graph;
     let (order, cycles) = match topological_order(graph) {
         Ok(order) => (order, Vec::new()),
         // In any order: it won't compile, but what else is wrong is said too.
         Err(cycles) => (graph.nodes.iter().map(|node| node.id).collect(), cycles),
     };
-    let mut compiler = Compiler::new(project, graph, node_types, endpoints, circumstances);
+    let mut compiler = Compiler::new(project, found, node_types, endpoints, circumstances);
     let mut nodes: Vec<DagNode> = order
         .into_iter()
         .filter_map(|id| compiler.node(graph.node(id)?))
@@ -719,17 +724,15 @@ pub(crate) fn choices(
     endpoints: &[EndpointDescriptor],
     circumstances: &Circumstances,
 ) -> Result<(Vec<EndpointChoice>, Vec<ModelChoice>), Error> {
-    let graph = &project
-        .storyboard
-        .shot(shot)
-        .ok_or(Error::ShotNotFound { shot })?
-        .graph;
+    let found = project.storyboard.shot(shot);
+    let found = found.ok_or(Error::ShotNotFound { shot })?;
+    let graph = &found.graph;
     let asking = graph.node(node).ok_or(Error::NodeNotFound { node })?;
     let node_type = node_types.get(&asking.node_type);
     let Some((node_type, capability)) = node_type.and_then(|t| Some((t, t.capability?))) else {
         return Ok(Default::default());
     };
-    let mut compiler = Compiler::new(project, graph, node_types, endpoints, circumstances);
+    let mut compiler = Compiler::new(project, found, node_types, endpoints, circumstances);
     // What feeds the Node decides how large and long its inputs are.
     let before = topological_order(graph).unwrap_or_default().into_iter();
     for id in before.take_while(|id| *id != node) {
@@ -746,6 +749,8 @@ pub(crate) fn choices(
 struct Compiler<'a> {
     project: &'a Project,
     graph: &'a NodeGraph,
+    /// The Shot's, for the Nodes that read it.
+    set: &'a Set,
     node_types: &'a NodeRegistry,
     router: Router<'a>,
     /// How large and long what each Node so far makes is, where that is
@@ -763,14 +768,15 @@ struct Compiler<'a> {
 impl<'a> Compiler<'a> {
     fn new(
         project: &'a Project,
-        graph: &'a NodeGraph,
+        shot: &'a Shot,
         node_types: &'a NodeRegistry,
         endpoints: &'a [EndpointDescriptor],
         circumstances: &'a Circumstances,
     ) -> Compiler<'a> {
         Compiler {
             project,
-            graph,
+            graph: &shot.graph,
+            set: &shot.set,
             node_types,
             router: Router {
                 policy: &project.routing_policy,
@@ -845,6 +851,7 @@ impl<'a> Compiler<'a> {
             version: node_type.version,
             params,
             assets,
+            set: node_type.reads_set.then(|| self.set.clone()),
             seed: node.seed,
             endpoint,
             cost,
@@ -1134,7 +1141,7 @@ fn kind(port: PortType) -> Option<MediaKind> {
         PortType::Image => Some(MediaKind::Image),
         PortType::Video => Some(MediaKind::Video),
         PortType::Audio => Some(MediaKind::Audio),
-        PortType::Text | PortType::Frames | PortType::PoseTrack => None,
+        PortType::Text | PortType::Frames | PortType::PoseTrack | PortType::Camera => None,
     }
 }
 
@@ -1395,6 +1402,7 @@ mod tests {
                 .map(|(n, v)| ((*n).to_owned(), v.clone()))
                 .collect(),
             added_params: BTreeSet::new(),
+            reads_set: false,
             cost: if capability.is_some() {
                 CostClass::Expensive
             } else {
@@ -1710,6 +1718,7 @@ mod tests {
                 ParamValue::Rational(Rational::whole(4)),
             )]),
             assets: BTreeMap::new(),
+            set: None,
             seed: 7,
             endpoint: Some(endpoint("test/text-to-video", &[T2V])),
             cost: None,
@@ -1846,7 +1855,7 @@ mod tests {
     #[test]
     fn every_key_input_changes_the_key() {
         type Edit = fn(&mut DagNode, &mut BTreeMap<NodeId, CacheKey>);
-        let edits: [(&str, Edit); 12] = [
+        let edits: [(&str, Edit); 13] = [
             ("Node type", |n, _| n.node_type = NodeTypeId::new("other")),
             ("Node type version", |n, _| {
                 n.version = NodeVersion::Native(2)
@@ -1861,6 +1870,7 @@ mod tests {
                 n.params.insert("loop".to_owned(), ParamValue::Bool(true));
             }),
             ("seed", |n, _| n.seed = 8),
+            ("a Set", |n, _| n.set = Some(Set::default())),
             ("Endpoint", |n, _| {
                 n.endpoint.as_mut().unwrap().id = EndpointId("other".to_owned())
             }),
@@ -2769,6 +2779,86 @@ mod tests {
                 to_type: PortType::Frames,
             }]
         );
+    }
+
+    /// `SHOT` with its camera dollying `ahead` metres, whose Set source feeds
+    /// the `camera` input of a Text to video Node, compiled.
+    fn directed(ahead: f64, is_wired: bool) -> ExecutionDag {
+        let mut registry = registry_with_steered();
+        let mut directed = registry
+            .get(&NodeTypeId::new("text_to_video"))
+            .unwrap()
+            .clone();
+        directed.id = NodeTypeId::new("directed");
+        let camera = PortDecl::optional("camera", PortType::Camera);
+        directed.inputs.push(camera);
+        let set_source = NodeTypeDescriptor {
+            reads_set: true,
+            ..node_type(
+                "set_source",
+                &[],
+                &[("camera", PortType::Camera)],
+                &[],
+                None,
+            )
+        };
+        for descriptor in [directed, set_source] {
+            registry
+                .register(descriptor, std::sync::Arc::new(crate::run::tests::NoOp))
+                .unwrap();
+        }
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        let set = graph.add("set_source");
+        let video = graph.add("directed");
+        graph.connect(prompt, "text", video, "prompt");
+        if is_wired {
+            graph.connect(set, "camera", video, "camera");
+        }
+        let mut project = project(graph);
+        let shot = project.storyboard.shot_mut(SHOT).unwrap();
+        let dolly = crate::camera_moves::CameraMove {
+            direction: crate::camera_moves::MoveDirection::DollyIn,
+            amount: crate::camera::Millionths::new(ahead).unwrap(),
+            start: Rational::ZERO,
+            end: Rational::whole(2),
+        };
+        shot.set.camera = shot.set.camera.with_moves(&[dolly]).unwrap();
+        compile(
+            &project,
+            SHOT,
+            Revision(1),
+            &registry,
+            &[endpoint("text-to-video", &[T2V])],
+            &circumstances(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_set_is_in_the_dag_and_in_the_keys_of_what_it_feeds_alone() {
+        let keys = |dag: &ExecutionDag| dag.nodes.iter().map(|n| n.key).collect::<Vec<_>>();
+        let (near, far) = (directed(1.0, true), directed(2.0, true));
+        let (unwired, unwired_far) = (directed(1.0, false), directed(2.0, false));
+
+        let sets: Vec<_> = near.nodes.iter().map(|n| n.set.as_ref()).collect();
+        assert!(matches!(sets[..], [None, Some(set), None] if !set.camera.is_still()));
+        let same: Vec<_> = (keys(&near).iter().zip(keys(&far)))
+            .map(|(near, far)| *near == far)
+            .collect();
+        assert_eq!(same, [true, false, false], "the prompt, the Set, the video");
+        assert_eq!(keys(&unwired)[2], keys(&unwired_far)[2]);
+    }
+
+    #[test]
+    fn a_camera_is_not_media() {
+        assert!(!PortType::Camera.is_media());
+        for ty in [PortType::Text, PortType::Frames, PortType::PoseTrack] {
+            assert!(
+                !ty.accepts(PortType::Camera) && !PortType::Camera.accepts(ty),
+                "{ty}"
+            );
+        }
     }
 
     #[test]

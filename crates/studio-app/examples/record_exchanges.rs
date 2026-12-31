@@ -212,6 +212,7 @@ impl What {
                 frame_size,
                 resolution,
                 rate,
+                camera: None,
                 seed,
             },
             What::Animation | What::WanAnimation => JobRequest::ImageToVideo {
@@ -221,6 +222,7 @@ impl What {
                 frame_size,
                 resolution,
                 rate,
+                camera: None,
                 seed,
             },
             What::Depth => JobRequest::DepthEstimation {

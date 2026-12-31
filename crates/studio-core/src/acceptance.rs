@@ -475,6 +475,7 @@ mod tests {
             version: NodeVersion::Native(1),
             params: Default::default(),
             assets: Default::default(),
+            set: None,
             seed: 0,
             endpoint: Some(EndpointDescriptor::new(endpoint, "fal", "any", "1", &[])),
             cost: Some(cost),

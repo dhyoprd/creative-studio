@@ -62,12 +62,17 @@ pub enum PortType {
     /// A Pose Track. It flows by value and is not media, so no Output Node
     /// can deliver it.
     PoseTrack,
+    /// A Camera Path. It too flows by value and is not media.
+    Camera,
 }
 
 impl PortType {
     /// Whether a value of this type is media.
     pub fn is_media(self) -> bool {
-        !matches!(self, PortType::Text | PortType::PoseTrack)
+        !matches!(
+            self,
+            PortType::Text | PortType::PoseTrack | PortType::Camera
+        )
     }
 
     /// Whether an output of type `from` may feed an input of this type.
@@ -88,6 +93,7 @@ impl fmt::Display for PortType {
             PortType::Audio => "audio",
             PortType::Frames => "frames",
             PortType::PoseTrack => "pose track",
+            PortType::Camera => "camera",
         })
     }
 }
@@ -150,6 +156,11 @@ pub struct NodeTypeDescriptor {
     /// key, so that what those graphs made is still found.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub added_params: BTreeSet<String>,
+    /// Whether a Node of this type works from the Set of the Shot whose Node
+    /// Graph it is in. Compile gives it that Set as of then, and it is part
+    /// of the cache key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_set: bool,
     /// Where a Node of this type's outputs are cached.
     pub cost: CostClass,
     /// The Capability a Node of this type asks for. Set, Routing pins an
