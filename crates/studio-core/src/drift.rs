@@ -171,6 +171,7 @@ fn picture(project: &Project, source: DriftSource) -> Result<Option<MediaRef>, E
             let clip = ClipSource::Shot {
                 shot,
                 pinned_take: Some(take),
+                output: None,
             };
             (
                 clip,

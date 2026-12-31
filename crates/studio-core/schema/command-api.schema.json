@@ -1106,7 +1106,7 @@
       "type": "object"
     },
     "Clip": {
-      "description": "A placement of media on a Track. It shows its source from `in_point` to\n`out_point`, from `start` on the Timeline for as long as that lasts.",
+      "description": "A placement of media on a Track. It shows its source, or on an audio Track\nlets it be heard, from `in_point` to `out_point`, from `start` on the\nTimeline for as long as that lasts.",
       "properties": {
         "id": {
           "$ref": "#/$defs/ClipId"
@@ -1117,7 +1117,7 @@
         },
         "out_point": {
           "$ref": "#/$defs/Rational",
-          "description": "Where in the source it stops, in seconds: the first time not shown."
+          "description": "Where in the source it stops, in seconds: the first time left out."
         },
         "source": {
           "$ref": "#/$defs/ClipSource"
@@ -1148,6 +1148,17 @@
         {
           "description": "A Shot's Take: the pinned one, or else whichever the Shot selects.",
           "properties": {
+            "output": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "On an audio Track, the Output Node whose audio is heard. Without one\nit is the sound of the Take: its first audio, or else that of its\nvideo."
+            },
             "pinned_take": {
               "anyOf": [
                 {
@@ -1173,7 +1184,7 @@
           "type": "object"
         },
         {
-          "description": "An imported video or image Asset.",
+          "description": "An imported Asset: a video or an image, or on an audio Track audio or a\nvideo with sound.",
           "properties": {
             "asset": {
               "$ref": "#/$defs/AssetId"
@@ -4059,6 +4070,81 @@
           "required": [
             "error",
             "take"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Take has no sound, where one is needed: on an audio Track, for one.",
+          "oneOf": [
+            {
+              "properties": {
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "shot"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                }
+              },
+              "required": [
+                "cue"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "error": {
+              "const": "take_is_silent",
+              "type": "string"
+            },
+            "take": {
+              "$ref": "#/$defs/TakeId"
+            }
+          },
+          "required": [
+            "error",
+            "take"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Track holds sound, and pictures were to go on it.",
+          "properties": {
+            "error": {
+              "const": "track_is_audio",
+              "type": "string"
+            },
+            "track": {
+              "$ref": "#/$defs/TrackId"
+            }
+          },
+          "required": [
+            "error",
+            "track"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Track holds pictures, and sound was to go on it.",
+          "properties": {
+            "error": {
+              "const": "track_is_video",
+              "type": "string"
+            },
+            "track": {
+              "$ref": "#/$defs/TrackId"
+            }
+          },
+          "required": [
+            "error",
+            "track"
           ],
           "type": "object"
         },
@@ -10881,17 +10967,43 @@
               "type": "string"
             },
             "params": {
-              "properties": {
-                "kind": {
-                  "$ref": "#/$defs/TrackKind"
+              "description": "The kind of media a Track holds.",
+              "oneOf": [
+                {
+                  "description": "Pictures: video, and stills held for their Clip's duration.",
+                  "properties": {
+                    "kind": {
+                      "const": "video",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "type": "object"
                 },
+                {
+                  "$ref": "#/$defs/TrackSound",
+                  "description": "Sound: that of audio, and of videos.",
+                  "properties": {
+                    "kind": {
+                      "const": "audio",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "properties": {
                 "project": {
                   "$ref": "#/$defs/ProjectId"
                 }
               },
               "required": [
-                "project",
-                "kind"
+                "project"
               ],
               "type": "object"
             }
@@ -10903,7 +11015,7 @@
           "type": "object"
         },
         {
-          "description": "Places a Shot or an imported Asset on a Track as a Clip, showing it\nfrom `in_point` to `out_point` from `start` on the Timeline. Clips on\none Track can't overlap. An audio Asset, or a Take that holds only\naudio, is refused for now.",
+          "description": "Places a Shot or an imported Asset on a Track as a Clip, showing it\nfrom `in_point` to `out_point` from `start` on the Timeline. On an audio\nTrack its sound is placed instead of its picture. Clips on one Track\ncan't overlap. What has no picture is refused on a video Track, and\nwhat has no sound on an audio Track.",
           "properties": {
             "method": {
               "const": "place_clip",
@@ -10948,7 +11060,7 @@
           "type": "object"
         },
         {
-          "description": "Moves a Clip to `start`, on `track` or, without one, on its own.",
+          "description": "Moves a Clip to `start`, on `track` or, without one, on its own. It\ncan't move to a Track of the other kind.",
           "properties": {
             "method": {
               "const": "move_clip",
@@ -11057,7 +11169,7 @@
           "type": "object"
         },
         {
-          "description": "Pins a Shot's Clip to one of the Shot's Takes, or without a `take`\nlets it follow the selected Take again. A Take that holds only audio\nis refused for now.",
+          "description": "Pins a Shot's Clip to one of the Shot's Takes, or without a `take`\nlets it follow the selected Take again. A Take that has nothing of the\nkind of the Clip's Track is refused.",
           "properties": {
             "method": {
               "const": "pin_clip",
@@ -11096,7 +11208,7 @@
           "type": "object"
         },
         {
-          "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on the Timeline, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds, and one that holds only\naudio is skipped for now. It is one mutation and\none undo step; with nothing to place it changes nothing, and the\nrevision stays.",
+          "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on the Timeline, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds, and one that holds only\naudio is skipped for now. `track` can't be an audio Track. It is one mutation and\none undo step; with nothing to place it changes nothing, and the\nrevision stays.",
           "properties": {
             "method": {
               "const": "seed_timeline",
@@ -13172,6 +13284,22 @@
       ],
       "type": "object"
     },
+    "SoundLayout": {
+      "description": "How many channels a consumer wants its samples in.",
+      "oneOf": [
+        {
+          "enum": [
+            "mono"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "stereo",
+          "description": "Left, then right.",
+          "type": "string"
+        }
+      ]
+    },
     "SoundLevel": {
       "description": "How loud one channel got.",
       "properties": {
@@ -13425,7 +13553,7 @@
       "description": "The editable arrangement of Clips on Tracks over time that becomes the\nfinal output.",
       "properties": {
         "tracks": {
-          "description": "Bottom to top: where Clips overlap, the later Track's shows.",
+          "description": "Bottom to top: where picture Clips overlap, the later Track's shows. All\naudio Tracks are heard at once, so their order changes nothing.",
           "items": {
             "$ref": "#/$defs/Track"
           },
@@ -13445,6 +13573,35 @@
     },
     "Track": {
       "description": "One lane of the Timeline.",
+      "oneOf": [
+        {
+          "description": "Pictures: video, and stills held for their Clip's duration.",
+          "properties": {
+            "kind": {
+              "const": "video",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/TrackSound",
+          "description": "Sound: that of audio, and of videos.",
+          "properties": {
+            "kind": {
+              "const": "audio",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ],
       "properties": {
         "clips": {
           "description": "In the order they start; no two overlap.",
@@ -13455,14 +13612,10 @@
         },
         "id": {
           "$ref": "#/$defs/TrackId"
-        },
-        "kind": {
-          "$ref": "#/$defs/TrackKind"
         }
       },
       "required": [
         "id",
-        "kind",
         "clips"
       ],
       "type": "object"
@@ -13473,15 +13626,16 @@
       "minimum": 0,
       "type": "integer"
     },
-    "TrackKind": {
-      "description": "The kind of media a Track holds. Audio joins with its milestone.",
-      "oneOf": [
-        {
-          "const": "video",
-          "description": "Pictures: video, and stills held for their Clip's duration.",
-          "type": "string"
+    "TrackSound": {
+      "description": "How an audio Track sounds.",
+      "properties": {
+        "layout": {
+          "$ref": "#/$defs/SoundLayout",
+          "default": "stereo",
+          "description": "A mono Track makes one channel of all its Clips, which is heard on both\nsides alike."
         }
-      ]
+      },
+      "type": "object"
     },
     "UnavailableTier": {
       "description": "A tier this machine can't run Models on.",

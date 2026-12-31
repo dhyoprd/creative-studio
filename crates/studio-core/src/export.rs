@@ -108,7 +108,7 @@ pub struct PlannedClip {
     pub file: PathBuf,
     /// When it starts on the Timeline, and when it stops showing: where the
     /// Clip ends, or sooner where its media runs out
-    /// ([`Project::shown_end`]). In seconds.
+    /// ([`Project::media_end`]). In seconds.
     pub start: Rational,
     pub end: Rational,
     /// Where in its media it starts, in seconds.
@@ -160,8 +160,10 @@ impl ExportPlan {
         let frames_before = |time| frames_before(time, frame_rate).ok_or_else(too_long);
 
         let mut placed = Vec::new();
-        for clip in project.timeline.clips() {
-            placed.push((clip, clip.end().ok_or_else(too_long)?));
+        for track in &project.timeline.tracks {
+            for clip in &track.clips {
+                placed.push((track, clip, clip.end().ok_or_else(too_long)?));
+            }
         }
         // The Timeline frames to Export, the last one excluded.
         let (first_frame, past_last) = match settings.range {
@@ -174,7 +176,7 @@ impl ExportPlan {
                 (frames_before(start)?, frames_before(end)?)
             }
             None => {
-                let end = placed.iter().map(|&(_, end)| end).max();
+                let end = placed.iter().map(|&(_, _, end)| end).max();
                 let end = end.ok_or_else(|| invalid("the Timeline has no Clips to Export"))?;
                 (0, frames_before(end)?)
             }
@@ -184,7 +186,11 @@ impl ExportPlan {
         }
 
         let mut clips = Vec::new();
-        for (clip, end) in placed {
+        for (track, clip, end) in placed {
+            // An Export has no sound yet.
+            if track.kind.is_audio() {
+                continue;
+            }
             if frames_before(end)?.min(past_last) <= frames_before(clip.start)?.max(first_frame) {
                 continue;
             }
@@ -195,7 +201,7 @@ impl ExportPlan {
                 file: blobs.path(&media.blob),
                 start: clip.start,
                 // Black, or the Track below, once its media runs out.
-                end: project.shown_end(clip).ok_or_else(too_long)?,
+                end: project.media_end(track.kind, clip).ok_or_else(too_long)?,
                 in_point: clip.in_point,
             });
         }

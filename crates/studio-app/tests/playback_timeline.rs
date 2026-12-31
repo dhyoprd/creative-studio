@@ -159,6 +159,7 @@ fn place(
         source: ClipSource::Shot {
             shot,
             pinned_take: None,
+            output: None,
         },
         start,
         in_point: Rational::ZERO,

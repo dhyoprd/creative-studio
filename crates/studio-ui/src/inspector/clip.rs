@@ -13,7 +13,9 @@ impl InspectorPanel {
     /// shows and, for a Shot's, the Take it is pinned to.
     pub(super) fn clip(&mut self, ui: &mut Ui, project: &Project, clip: &Clip, out: &mut Outcome) {
         let shot = match clip.source {
-            ClipSource::Shot { shot, pinned_take } => project
+            ClipSource::Shot {
+                shot, pinned_take, ..
+            } => project
                 .storyboard
                 .shot(shot)
                 .map(|shot| (shot, pinned_take)),

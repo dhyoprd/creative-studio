@@ -35,6 +35,7 @@ fn follow(shot: ShotId) -> ClipSource {
     ClipSource::Shot {
         shot,
         pinned_take: None,
+        output: None,
     }
 }
 
@@ -265,6 +266,7 @@ fn placing_audio_as_a_picture_is_refused_and_changes_nothing() {
     let pinned = |take| ClipSource::Shot {
         shot,
         pinned_take: Some(take),
+        output: None,
     };
     for (refused, why) in [
         (

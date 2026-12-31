@@ -242,10 +242,12 @@ impl FrameRequest {
 }
 
 /// How many channels a consumer wants its samples in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum SoundLayout {
     Mono,
     /// Left, then right.
+    #[default]
     Stereo,
 }
 

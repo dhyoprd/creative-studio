@@ -44,6 +44,9 @@ impl Project {
             ),
             None => tracks.iter().find(|t| t.kind == TrackKind::Video),
         };
+        if let Some(track) = track.filter(|track| track.kind.is_audio()) {
+            return Err(Error::TrackIsAudio { track: track.id });
+        }
         let too_long = || Error::InvalidArgument {
             reason: "the Timeline is too long to seed in exact time".to_owned(),
         };
@@ -59,10 +62,7 @@ impl Project {
         };
         let shots = self.storyboard.scenes.iter().flat_map(|scene| &scene.shots);
         for shot in shots.filter(|shot| !self.timeline.places(shot.id)) {
-            let source = ClipSource::Shot {
-                shot: shot.id,
-                pinned_take: None,
-            };
+            let source = ClipSource::following(shot.id);
             let picture = self.picture(&source);
             if !matches!(picture, Ok(Some(_))) {
                 seeding.skipped.push(shot.id);
@@ -71,7 +71,7 @@ impl Project {
                 }
                 continue;
             }
-            let out_point = self.whole_length(&source);
+            let out_point = self.whole_length(TrackKind::Video, &source);
             seeding.clips.push(SeededClip {
                 shot: shot.id,
                 start: next,
@@ -135,6 +135,7 @@ mod tests {
                 ClipSource::Shot {
                     shot,
                     pinned_take: None,
+                    output: None,
                 } => (shot.0, clip.start, clip.out_point),
                 _ => panic!("a seeded Clip follows a Shot"),
             })
@@ -244,6 +245,7 @@ mod tests {
             source: ClipSource::Shot {
                 shot: ShotId(shot),
                 pinned_take: None,
+                output: None,
             },
             start,
             in_point: r(0, 1),

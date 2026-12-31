@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use studio_core::{
-    BlobHash, Format, Frame, FrameStreamId, ListeningVolume, MediaWriter, PlaybackClip,
-    PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink, PlaybackSound,
-    PlaybackStopReason, Rational, SilentReason, SoundFormat, SoundLevel, SoundLevels, TimeRange,
+    BlobHash, Format, Frame, FrameStreamId, ListeningVolume, MediaWriter, PlannedTrack,
+    PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink,
+    PlaybackSound, PlaybackStopReason, Rational, SilentReason, SoundFormat, SoundLayout,
+    SoundLevel, SoundLevels, TimeRange,
 };
 use studio_media::{
     Decoding, DeviceError, ManualClock, ManualDevice, PlaybackClock, Player, Reader, SoundDevice,
@@ -145,7 +146,7 @@ impl Bench {
             frame_rate: Rational::whole(24),
             format: Format::new(64, 48).unwrap(),
             clips: Vec::new(),
-            sounds: vec![self.clip(Rational::ZERO, end, Rational::ZERO)],
+            sounds: vec![track(self.clip(Rational::ZERO, end, Rational::ZERO))],
             start: Rational::ZERO,
             range: None,
             looping: false,
@@ -173,6 +174,14 @@ impl Bench {
         wait("the frame", || {
             *self.screen.0.lock().unwrap() == Some(at(index))
         });
+    }
+}
+
+/// A stereo Track of one Clip.
+fn track(clip: PlaybackClip) -> PlannedTrack {
+    PlannedTrack {
+        layout: SoundLayout::Stereo,
+        clips: vec![clip],
     }
 }
 
@@ -369,7 +378,7 @@ fn sounds_that_overlap_add_up_and_what_is_over_full_scale_is_told() {
     let mut plan = bench.plan();
     // The second is 40,000 samples ahead of the first.
     let second = bench.clip(at(3000), at(6000), at(43_000));
-    plan.sounds.push(second);
+    plan.sounds.push(track(second));
     let (_session, told) = bench.play(plan);
 
     bench.player.set_volume(ListeningVolume::new(50).unwrap());
@@ -438,7 +447,11 @@ fn a_new_plan_is_heard_from_the_next_sample_on() {
 
     // It starts 5000 samples into the media now.
     let mut plan = bench.plan();
-    plan.sounds = vec![bench.clip(Rational::ZERO, Rational::whole(1), at(5000))];
+    plan.sounds = vec![track(bench.clip(
+        Rational::ZERO,
+        Rational::whole(1),
+        at(5000),
+    ))];
     session.update_plan(plan).unwrap();
     assert_heard(&bench.hear(1000), &samples(7000..8000));
 

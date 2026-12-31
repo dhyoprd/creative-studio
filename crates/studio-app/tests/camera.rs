@@ -307,6 +307,7 @@ fn placing_moving_and_trimming_a_clip_never_changes_a_camera() {
             source: ClipSource::Shot {
                 shot,
                 pinned_take: None,
+                output: None,
             },
             start: time(0, 1),
             in_point: time(0, 1),

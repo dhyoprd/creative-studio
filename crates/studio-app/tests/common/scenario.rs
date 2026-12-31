@@ -598,6 +598,7 @@ impl<'a> Walk<'a> {
             source: ClipSource::Shot {
                 shot: self.shot,
                 pinned_take: None,
+                output: None,
             },
             start: Rational::ZERO,
             in_point: Rational::ZERO,
@@ -636,7 +637,8 @@ impl<'a> Walk<'a> {
             placed.source,
             ClipSource::Shot {
                 shot,
-                pinned_take: None
+                pinned_take: None,
+                output: None
             },
             "the Clip is still not pinned to a Take"
         );

@@ -2,7 +2,7 @@
 //! and a Clip with what it says of itself. It decides nothing.
 
 use egui::{Align2, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
-use studio_core::{Clip, ClipSource, EditRate, Project, Rational};
+use studio_core::{Clip, ClipSource, EditRate, Project, Rational, TrackKind};
 
 use crate::ruler::Scale;
 use crate::timecode;
@@ -30,8 +30,8 @@ pub(super) fn clip_box(scale: Scale, clip: &Clip, top: f32) -> Rect {
 pub(super) struct Caption {
     /// The name of its Shot or Asset.
     pub(super) name: String,
-    /// Which Take it shows, whether it is pinned, and whether that Take is
-    /// only audio, which shows nothing.
+    /// Which Take it shows, whether it is pinned, and whether that Take has
+    /// nothing for the Track: it is only audio, or has no sound.
     pub(super) detail: String,
     /// Where it stops showing, if that is short of its end.
     pub(super) short_at: Option<Rational>,
@@ -52,9 +52,12 @@ pub(crate) fn source_name(project: &Project, source: &ClipSource) -> String {
     }
 }
 
-pub(super) fn caption(project: &Project, clip: &Clip) -> Caption {
+/// What `clip` on a Track of `kind` says of itself.
+pub(super) fn caption(project: &Project, kind: TrackKind, clip: &Clip) -> Caption {
     let detail = match clip.source {
-        ClipSource::Shot { shot, pinned_take } => {
+        ClipSource::Shot {
+            shot, pinned_take, ..
+        } => {
             let selected = project.storyboard.shot(shot).and_then(|s| s.selected_take);
             let take = pinned_take.or(selected);
             let take = take.map_or_else(|| "No Take".to_owned(), |take| format!("Take {take}"));
@@ -64,19 +67,21 @@ pub(super) fn caption(project: &Project, clip: &Clip) -> Caption {
                 ""
             };
             // It can only come to follow one: placing one is refused.
-            let audio = if project.picture(&clip.source).is_err() {
-                " · Only audio"
-            } else {
-                ""
+            let lacks = match (project.media_for(kind, &clip.source), kind) {
+                (Ok(_), _) => "",
+                (Err(_), TrackKind::Video) => " · Only audio",
+                (Err(_), TrackKind::Audio(_)) => " · No sound",
             };
-            format!("{take}{pinned}{audio}")
+            format!("{take}{pinned}{lacks}")
         }
         ClipSource::Asset { .. } => "Asset".to_owned(),
     };
     Caption {
         name: source_name(project, &clip.source),
         detail,
-        short_at: project.shown_end(clip).filter(|&at| Some(at) != clip.end()),
+        short_at: project
+            .media_end(kind, clip)
+            .filter(|&at| Some(at) != clip.end()),
     }
 }
 
@@ -90,6 +95,7 @@ pub(super) fn label(clip: &Clip, caption: &Caption, rate: EditRate) -> String {
             .detail
             .replace(" · Pinned", ", pinned")
             .replace(" · Only audio", ", only audio")
+            .replace(" · No sound", ", no sound")
     );
     if let Some(at) = caption.short_at {
         label.push_str(&format!(", gap from {}", timecode::format(at, rate)));

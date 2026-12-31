@@ -339,12 +339,14 @@ pub enum Command {
     /// Adds an empty Track to the Timeline, above the others.
     AddTrack {
         project: ProjectId,
+        #[serde(flatten)]
         kind: TrackKind,
     },
     /// Places a Shot or an imported Asset on a Track as a Clip, showing it
-    /// from `in_point` to `out_point` from `start` on the Timeline. Clips on
-    /// one Track can't overlap. An audio Asset, or a Take that holds only
-    /// audio, is refused for now.
+    /// from `in_point` to `out_point` from `start` on the Timeline. On an audio
+    /// Track its sound is placed instead of its picture. Clips on one Track
+    /// can't overlap. What has no picture is refused on a video Track, and
+    /// what has no sound on an audio Track.
     PlaceClip {
         project: ProjectId,
         track: TrackId,
@@ -353,7 +355,8 @@ pub enum Command {
         in_point: Rational,
         out_point: Rational,
     },
-    /// Moves a Clip to `start`, on `track` or, without one, on its own.
+    /// Moves a Clip to `start`, on `track` or, without one, on its own. It
+    /// can't move to a Track of the other kind.
     MoveClip {
         project: ProjectId,
         clip: ClipId,
@@ -375,8 +378,8 @@ pub enum Command {
         clip: ClipId,
     },
     /// Pins a Shot's Clip to one of the Shot's Takes, or without a `take`
-    /// lets it follow the selected Take again. A Take that holds only audio
-    /// is refused for now.
+    /// lets it follow the selected Take again. A Take that has nothing of the
+    /// kind of the Clip's Track is refused.
     PinClip {
         project: ProjectId,
         clip: ClipId,
@@ -388,7 +391,7 @@ pub enum Command {
     /// Storyboard order, end to end after the last Clip of `track`, or
     /// without one of the first video Track, which is added if there is
     /// none. A still Take is placed for five seconds, and one that holds only
-    /// audio is skipped for now. It is one mutation and
+    /// audio is skipped for now. `track` can't be an audio Track. It is one mutation and
     /// one undo step; with nothing to place it changes nothing, and the
     /// revision stays.
     SeedTimeline {

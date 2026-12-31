@@ -11,13 +11,14 @@ use crate::asset::{Asset, AssetId};
 use crate::blobs::{BlobHash, BlobStore};
 use crate::cue::CueId;
 use crate::error::Error;
-use crate::media::{Frame, MediaKind};
+use crate::media::{Frame, MediaKind, SoundLayout};
 use crate::model::{Format, Project};
 use crate::owner::Owner;
 use crate::preview::FrameStreamId;
 use crate::storyboard::ShotId;
 use crate::take::TakeId;
 use crate::time::{Rational, TimeRange};
+use crate::timeline::TrackKind;
 
 /// What a client asked to play: a Shot's or a Cue's Take, an imported Asset
 /// or the Timeline.
@@ -92,6 +93,7 @@ impl<'a> SeenAndHeard<'a> {
             picture => picture?,
         };
         let sound = project.take_sound(found);
+        let sound = sound.filter(|asset| asset.spec.sound().is_some());
         if picture.is_none() && sound.is_none() {
             return Err(invalid(format!(
                 "{owner} Take {take} has no output to play"
@@ -108,7 +110,7 @@ impl<'a> SeenAndHeard<'a> {
         match self.picture {
             None => sound,
             Some(picture) if is_still(picture) && sound > Rational::ZERO => sound,
-            Some(picture) => project.media_length(Some(picture)).max(sound),
+            Some(picture) => project.picture_length(picture).max(sound),
         }
     }
 
@@ -133,6 +135,17 @@ pub struct PlaybackClip {
     pub in_point: Rational,
 }
 
+/// What is heard of a Track, or of a source on its own: its Clips, all at once
+/// where they overlap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedTrack {
+    /// How many channels its Clips are read in. A single one is heard on both
+    /// sides alike.
+    pub layout: SoundLayout,
+    /// Each is heard for as long as it lasts, or until its media runs out.
+    pub clips: Vec<PlaybackClip>,
+}
+
 /// Everything a playback session needs to show a source and let it be heard:
 /// its frame rate, Format, and the media to play.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,9 +157,8 @@ pub struct PlaybackPlan {
     /// The Clips to show, bottom-most first; one hidden under a higher Clip
     /// is among them.
     pub clips: Vec<PlaybackClip>,
-    /// What is heard, each for as long as its Clip lasts and all of them at
-    /// once where they overlap.
-    pub sounds: Vec<PlaybackClip>,
+    /// What is heard, all Tracks at once. Each has something to be heard.
+    pub sounds: Vec<PlannedTrack>,
     /// Where in the source's time playback starts, in seconds.
     pub start: Rational,
     /// The part of the source to play, or all of it if `None`.
@@ -209,39 +221,50 @@ impl PlaybackPlan {
                 let end = media.length(project);
                 // A video holds its last frame while its sound goes on.
                 let picture = whole(media.picture, end);
-                (picture, whole(media.sound, media.sound_length()), end)
+                let sound = whole(media.sound, media.sound_length());
+                let sounds = planned(SoundLayout::Stereo, sound);
+                (picture, Vec::from_iter(sounds), end)
             }
             None => {
                 if project.timeline.clips().next().is_none() {
                     return Err(invalid("the Timeline has nothing to play".to_owned()));
                 }
-                let mut clips = Vec::new();
+                let mut pictures = Vec::new();
+                let mut sounds = Vec::new();
                 let mut source_end = Rational::ZERO;
-                for clip in project.timeline.clips() {
-                    let clip_end = clip.end().ok_or_else(|| {
-                        invalid(format!("Clip {} end doesn't fit in exact time", clip.id))
-                    })?;
-                    if clip_end > source_end {
-                        source_end = clip_end;
+                for track in &project.timeline.tracks {
+                    let mut clips = Vec::new();
+                    for clip in &track.clips {
+                        let inexact =
+                            || invalid(format!("Clip {} end doesn't fit in exact time", clip.id));
+                        let end = clip.end().ok_or_else(inexact)?;
+                        source_end = source_end.max(end);
+                        let Some(asset) = project.source_media(track.kind, &clip.source) else {
+                            continue;
+                        };
+                        // Sound is silent by itself where it runs out.
+                        let end = match track.kind {
+                            TrackKind::Video => project.media_end(track.kind, clip),
+                            TrackKind::Audio(_) => Some(end),
+                        };
+                        let end = end.ok_or_else(inexact)?;
+                        if end <= clip.start {
+                            continue;
+                        }
+                        clips.push(PlaybackClip {
+                            blob: asset.blob,
+                            file: blobs.path(&asset.blob),
+                            start: clip.start,
+                            end,
+                            in_point: clip.in_point,
+                        });
                     }
-                    let Some(asset) = project.source_media(&clip.source) else {
-                        continue;
-                    };
-                    let shown_end = project.shown_end(clip).ok_or_else(|| {
-                        invalid(format!("Clip {} end doesn't fit in exact time", clip.id))
-                    })?;
-                    if shown_end <= clip.start {
-                        continue;
+                    match track.kind {
+                        TrackKind::Video => pictures.extend(clips),
+                        TrackKind::Audio(sound) => sounds.extend(planned(sound.layout, clips)),
                     }
-                    clips.push(PlaybackClip {
-                        blob: asset.blob,
-                        file: blobs.path(&asset.blob),
-                        start: clip.start,
-                        end: shown_end,
-                        in_point: clip.in_point,
-                    });
                 }
-                (clips, Vec::new(), source_end)
+                (pictures, sounds, source_end)
             }
         };
         if source_end <= Rational::ZERO {
@@ -290,6 +313,11 @@ impl PlaybackPlan {
             source_end,
         })
     }
+}
+
+/// A Track of `clips`, unless there are none.
+fn planned(layout: SoundLayout, clips: Vec<PlaybackClip>) -> Option<PlannedTrack> {
+    (!clips.is_empty()).then_some(PlannedTrack { layout, clips })
 }
 
 /// The engine's request to play something, as the writer plans it.
