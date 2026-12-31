@@ -6,11 +6,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::acceptance::{RunNeed, in_words};
+use crate::analysis::AnalysisId;
 use crate::api::ProtocolVersion;
 use crate::asset::AssetId;
 use crate::camera::CameraProblem;
 use crate::character::{CharacterId, CharacterProblem};
-use crate::compile::CompileError;
+use crate::compile::{CompileError, reasons};
 use crate::export::ExportId;
 use crate::graph::{NodeId, PortRef};
 use crate::ledger::{JobRecordId, JobState, Spend};
@@ -18,7 +19,8 @@ use crate::model::{ProjectId, Revision};
 use crate::money::Usd;
 use crate::preview::FrameStreamId;
 use crate::pricing::Estimate;
-use crate::providers::{EndpointId, ProviderId};
+use crate::providers::{Capability, EndpointId, ProviderId};
+use crate::routing::Rejection;
 use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::TakeId;
@@ -322,6 +324,18 @@ pub enum Error {
         failure: WeightFailure,
     },
 
+    /// No Endpoint on this machine can do what an analysis needs, and it may
+    /// go nowhere else. `rejected` says why of each that offers it.
+    #[error("{}", no_local_endpoint(*capability, rejected))]
+    NoLocalEndpoint {
+        capability: Capability,
+        rejected: Vec<Rejection>,
+    },
+
+    /// The analysis is over, or there never was one with this id.
+    #[error("analysis {analysis} is not running")]
+    AnalysisNotRunning { analysis: AnalysisId },
+
     /// Reading or writing the bundle, or a file of the user's settings, failed.
     #[error("storage error: {message}")]
     Storage { message: String },
@@ -342,6 +356,14 @@ pub(crate) fn over_budget(budget: Usd, spent: &Spend, new_cost: Estimate) -> Str
         words(new_cost),
         words(spent.total())
     )
+}
+
+fn no_local_endpoint(capability: Capability, rejected: &[Rejection]) -> String {
+    let short = format!("nothing on this machine can do {capability}, which goes nowhere else");
+    match rejected {
+        [] => format!("{short}: no Endpoint here offers it"),
+        rejected => format!("{short}: {}", reasons(rejected)),
+    }
 }
 
 impl Error {
@@ -406,6 +428,8 @@ impl Error {
             Error::ModelBusy { .. } => 2504,
             Error::ModelDownloadNotRunning { .. } => 2505,
             Error::WeightsFailed { .. } => 2506,
+            Error::NoLocalEndpoint { .. } => 2600,
+            Error::AnalysisNotRunning { .. } => 2601,
         }
     }
 

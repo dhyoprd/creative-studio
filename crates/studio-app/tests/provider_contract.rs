@@ -793,6 +793,7 @@ fn test_provider(forgetful: bool, request: fn(&str, u64) -> JobRequest) -> Subje
             metered: false,
             other_model: false,
             steered: true,
+            faces: true,
             cloud: false,
         }))
     };

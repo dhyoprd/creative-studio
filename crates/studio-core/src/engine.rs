@@ -1,6 +1,6 @@
 //! The studio engine's in-process entry to the Command/Event API (ADR-0002).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::SystemTime;
 
 use crate::acceptance::{RunAcceptance, Terms};
+use crate::analysis::{self, AnalysisId, Experts, Inquiry, NothingRepeated};
 use crate::api::{Command, EngineEvent, Event, OpenProject, Reply, Request};
 use crate::bundle::Bundle;
 use crate::camera::CameraPath;
-use crate::compile::ExecutionDag;
+use crate::compile::{DagNode, ExecutionDag};
 use crate::consents::Consents;
 use crate::date::Date;
 use crate::edit::Change;
@@ -19,6 +20,7 @@ use crate::error::Error;
 use crate::events::EventBus;
 use crate::export::{ExportId, ExportSettings, LiveExports};
 use crate::fallback::{Asks, Host, Standby};
+use crate::fitting::Wishes;
 use crate::frame_subscriptions::FrameSubscriptions;
 use crate::frames::{FrameOptions, FrameSubscription};
 use crate::graph::{Connection, NodeId};
@@ -30,12 +32,14 @@ use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
 use crate::playbacks::Playbacks;
 use crate::preview::FrameStreamId;
 use crate::price_watch::PriceWatch;
+use crate::pricing::Estimate;
 use crate::provider_keys::ProviderKeys;
 use crate::providers::EndpointId;
+use crate::references::References;
 use crate::reuse::Reuse;
 use crate::routing::weights_for;
-use crate::routing::{Circumstances, Reach, RoutingPolicy};
-use crate::run::{RunId, Runner, reuse};
+use crate::routing::{Circumstances, Reach, Router, RoutingError, RoutingPolicy};
+use crate::run::{RunId, Runner, node_cache, reuse};
 use crate::services::Services;
 use crate::storyboard::{ShotId, Slot, Storyboard};
 use crate::time::Rational;
@@ -638,6 +642,19 @@ impl Engine {
                 self.inner.frames.unsubscribe_local(stream);
                 Ok(Reply::FramesUnsubscribed { stream })
             }
+            Command::AnalyzeReferences {
+                project,
+                character,
+                acceptance,
+            } => {
+                let ask = |project: &Project| -> Result<Box<dyn Inquiry>, Error> {
+                    Ok(Box::new(References::of(project, character)?))
+                };
+                self.analyze(project, expect, ask, acceptance.unwrap_or_default())
+            }
+            Command::CancelAnalysis { project, analysis } => {
+                self.cancel_analysis(project, expect, analysis)
+            }
             Command::ListProviders => {
                 expects_no_revision(expect, "list_providers")?;
                 let providers = self.inner.provider_keys.list();
@@ -780,6 +797,81 @@ impl Engine {
         // Only now: a Run that never started was no use of the consent.
         self.inner.consents.add_media(&new_consents);
         Ok(Reply::RunStarted { run })
+    }
+
+    /// Starts the analysis that `ask` wants of the project as it stands,
+    /// unless it needs more than its `acceptance` covers. It asks only
+    /// Endpoints on this machine.
+    fn analyze(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        ask: impl FnOnce(&Project) -> Result<Box<dyn Inquiry>, Error>,
+        acceptance: RunAcceptance,
+    ) -> Result<Reply, Error> {
+        let writer = self.writer(project)?;
+        let current = writer.project(expect)?;
+        let inquiry = ask(&current)?;
+        let services = &self.inner.services;
+        let (endpoints, circumstances) =
+            (services.providers.endpoints(), self.inner.circumstances());
+        let policy = analysis::policy(&current.routing_policy);
+        let router = Router {
+            policy: &policy,
+            endpoints: &endpoints,
+            circumstances: &circumstances,
+        };
+        let experts = inquiry.capabilities().iter().map(|&capability| {
+            let routed = router.route(capability, None, false, &Wishes::default());
+            let routed = routed.map_err(|error| Error::NoLocalEndpoint {
+                capability,
+                rejected: match error {
+                    RoutingError::NoEligibleEndpoint(rejected) => rejected,
+                    _ => Vec::new(),
+                },
+            })?;
+            Ok((capability, routed.endpoint))
+        });
+        let experts = experts.collect::<Result<Experts, Error>>()?;
+        let cache = node_cache(services, &writer);
+        let jobs = match analysis::is_known(&*inquiry, &experts, &cache) {
+            true => Vec::new(),
+            false => analysis::nodes(&experts),
+        };
+        let terms = Terms::new(
+            policy.confirm_threshold,
+            acceptance,
+            BTreeSet::new(),
+            services.weights.clone(),
+        );
+        let jobs: Vec<&DagNode> = jobs.iter().collect();
+        let clearance = terms.admit_jobs(&jobs, Estimate::default(), &NothingRepeated)?;
+        let runner = self.inner.runner().map_err(|error| Error::Internal {
+            message: format!("cannot start the analysis: {error}"),
+        })?;
+        // Before it starts, as its Jobs download only what the store knows was
+        // agreed to.
+        for manifest in clearance.agreed_weights() {
+            self.inner.models.agree_to(manifest)?;
+        }
+        let events = self.inner.events.clone();
+        let analysis = runner.analyze(project, (inquiry, experts), clearance, &writer, events)?;
+        Ok(Reply::AnalysisStarted { analysis })
+    }
+
+    /// Cancels an analysis in progress.
+    fn cancel_analysis(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        analysis: AnalysisId,
+    ) -> Result<Reply, Error> {
+        expects_no_revision(expect, "cancel_analysis")?;
+        let runner = lock(&self.inner.runner).clone();
+        runner
+            .ok_or(Error::AnalysisNotRunning { analysis })?
+            .cancel_analysis(project, analysis)?;
+        Ok(Reply::AnalysisCancelRequested { analysis })
     }
 
     /// Plans an Export on the project's writer and starts rendering it.

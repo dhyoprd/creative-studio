@@ -51,7 +51,7 @@ impl MediaRef {
 pub enum Value {
     Text(String),
     Media(MediaRef),
-    /// The faces in an image or a video. No port carries them yet.
+    /// The faces in an image or a video.
     Faces(Faces),
     /// What tells one face from others. No port carries it, and the cache
     /// never writes it to disk.
@@ -92,7 +92,8 @@ impl Value {
             Value::Media(media) => media,
             Value::PoseTrack(_) => return ty == PortType::PoseTrack,
             Value::Camera(_) => return ty == PortType::Camera,
-            Value::Faces(_) | Value::FaceEmbedding(_) => return false,
+            Value::Faces(_) => return ty == PortType::Faces,
+            Value::FaceEmbedding(_) => return false,
         };
         ty.accepts(match media.spec.kind() {
             MediaKind::Video => PortType::Video,

@@ -16,13 +16,15 @@ use egui::{
     TextStyle, Ui, UiBuilder, WidgetInfo, vec2,
 };
 use studio_core::api::{Command, Event};
-use studio_core::{JobRecord, JobRecordId, JobState, Project, ProjectId, Spend, Timestamp, Usd};
+use studio_core::{
+    AnalysisId, JobRecord, JobRecordId, JobState, Project, ProjectId, Spend, Timestamp, Usd,
+};
 
 use crate::Panel;
 use crate::legible;
 use crate::outside::{BRIEF, FULL};
 use crate::selection::Selection;
-use ledger::{Ledger, Listing};
+use ledger::{Ledger, Line, Listing};
 use rows::Rows;
 
 /// What the user asks the engine to do with a Job.
@@ -30,6 +32,14 @@ use rows::Rows;
 pub(crate) enum Ask {
     Cancel(JobRecordId),
     Dismiss(JobRecordId),
+    CancelAnalysis(AnalysisId),
+}
+
+/// What an [`Ask`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum About {
+    Job(JobRecordId),
+    Analysis(AnalysisId),
 }
 
 impl Ask {
@@ -38,12 +48,26 @@ impl Ask {
         match self {
             Ask::Cancel(job) => Command::CancelJob { project, job },
             Ask::Dismiss(job) => Command::DismissJob { project, job },
+            Ask::CancelAnalysis(analysis) => Command::CancelAnalysis { project, analysis },
         }
     }
 
-    fn job(self) -> JobRecordId {
+    /// What `command` asks for, and of which project, if it is one of these.
+    pub(crate) fn of(command: &Command) -> Option<(ProjectId, Ask)> {
+        match *command {
+            Command::CancelJob { project, job } => Some((project, Ask::Cancel(job))),
+            Command::DismissJob { project, job } => Some((project, Ask::Dismiss(job))),
+            Command::CancelAnalysis { project, analysis } => {
+                Some((project, Ask::CancelAnalysis(analysis)))
+            }
+            _ => None,
+        }
+    }
+
+    fn about(self) -> About {
         match self {
-            Ask::Cancel(job) | Ask::Dismiss(job) => job,
+            Ask::Cancel(job) | Ask::Dismiss(job) => About::Job(job),
+            Ask::CancelAnalysis(analysis) => About::Analysis(analysis),
         }
     }
 }
@@ -74,16 +98,14 @@ pub(crate) struct JobsPanel {
     rows: Rows,
     selected: Option<JobRecordId>,
     confirming: Option<Confirming>,
-    /// The Jobs the engine was asked about and has not answered for.
-    asked: BTreeSet<JobRecordId>,
+    /// What the engine was asked about and has not answered for.
+    asked: BTreeSet<About>,
 }
 
 impl JobsPanel {
     /// Takes in an event of the open project.
     pub(crate) fn event(&mut self, event: &Event) {
-        if let Event::JobUpdated { job, .. } = event {
-            self.ledger.updated(job);
-        }
+        self.ledger.event(event);
     }
 
     /// The engine listed every Job.
@@ -106,15 +128,22 @@ impl JobsPanel {
     }
 
     /// `ask` is on its way to the engine. Says whether it should be: a second
-    /// one for the same Job, before the first is answered, should not.
+    /// one about the same thing, before the first is answered, should not.
     pub(crate) fn asking(&mut self, ask: Ask) -> bool {
-        self.asked.insert(ask.job())
+        self.asked.insert(ask.about())
     }
 
-    /// The engine answered what it was asked about `job`. What came of it is
-    /// in the ledger, whose event came first.
-    pub(crate) fn answered(&mut self, job: JobRecordId) {
-        self.asked.remove(&job);
+    /// The engine answered `ask`. What came of it is in the ledger, whose
+    /// event came first.
+    pub(crate) fn answered(&mut self, ask: Ask) {
+        self.asked.remove(&ask.about());
+    }
+
+    /// Whether the engine was asked about `line` and has not answered.
+    fn is_asked(&self, line: &Line) -> bool {
+        let analysis = line.job.analysis.as_ref();
+        self.asked.contains(&About::Job(line.job.id))
+            || analysis.is_some_and(|of| self.asked.contains(&About::Analysis(of.id)))
     }
 
     /// Draws the panel for `project`, whose Jobs these are, as of `now`.
@@ -161,7 +190,7 @@ impl JobsPanel {
         ui.spacing_mut().item_spacing.y = 2.0;
         let bar = ui.spacing().scroll.allocated_width();
         let width = ui.available_width() - bar;
-        let newest_first = self.ledger.jobs().iter().rev().map(|job| job.id);
+        let newest_first = self.ledger.lines().iter().rev().copied();
         let stack = self.rows.stack(newest_first, width);
         let mut area = egui::ScrollArea::vertical()
             .id_salt("jobs")
@@ -170,17 +199,18 @@ impl JobsPanel {
             area = area.vertical_scroll_offset(offset);
         }
         let mut stale = Duration::MAX;
-        let count = self.ledger.jobs().len();
+        let count = self.ledger.lines().len();
         let shown = area.show_viewport(ui, |ui, view| {
             ui.set_height(stack.height());
             let origin = ui.max_rect().min;
             for at in stack.within(view.min.y, view.max.y) {
                 let (top, bottom) = stack.span(at);
                 let rect = Rect::from_min_size(origin + vec2(0.0, top), vec2(width, bottom - top));
-                let job = self.ledger.jobs()[count - 1 - at].clone();
-                let (height, changes) = self.row(ui, rect, &job, project, now, out);
+                let line = self.ledger.line(self.ledger.lines()[count - 1 - at]);
+                let Some(line) = line else { continue };
+                let (height, changes) = self.row(ui, rect, &line, project, now, out);
                 stale = stale.min(changes);
-                if self.rows.measured(job.id, height) {
+                if self.rows.measured(line.id, height) {
                     // The rows below it have to move.
                     ui.ctx().request_repaint();
                 }
@@ -193,32 +223,31 @@ impl JobsPanel {
         ui.ctx().request_repaint_after(stale);
     }
 
-    /// Draws `job` at `rect`. Returns how high it came out, and when its time
+    /// Draws `line` at `rect`. Returns how high it came out, and when its time
     /// will read otherwise.
     fn row(
         &mut self,
         ui: &mut Ui,
         rect: Rect,
-        job: &JobRecord,
+        line: &Line,
         project: &Project,
         now: Timestamp,
         out: &mut Outcome,
     ) -> (f32, Duration) {
-        let selected = self.selected == Some(job.id);
-        let asked = self.asked.contains(&job.id);
+        let job = &line.job;
+        let selected = self.selected == Some(line.id);
+        let asked = self.is_asked(line);
         let state = words::state(job, asked);
+        let name = words::name(line);
         let shot = words::shot(job, project);
         let cost = words::cost(job);
-        let (time, changes) = words::ago(job.created_at, now);
+        let (time, changes) = words::ago(line.created_at, now);
 
         // Before what it holds, whose buttons then take their clicks first.
-        let row = ui.interact(rect, row_id(job.id), Sense::click());
+        let row = ui.interact(rect, row_id(line.id), Sense::click());
         row.widget_info(|| {
             let ran_on = &job.ran_on;
-            let label = format!(
-                "Job {}: {state}, {shot}, {ran_on}, {time}, {cost}",
-                job.id.0
-            );
+            let label = format!("{name}: {state}, {shot}, {ran_on}, {time}, {cost}");
             WidgetInfo::selected(Role::ListItem, true, selected, label)
         });
         let visuals = ui.visuals();
@@ -232,8 +261,8 @@ impl JobsPanel {
         };
         let card = rect.shrink2(vec2(0.0, 1.0));
         ui.painter().rect_filled(card, 3.0, fill);
-        let line = ui.visuals().widgets.noninteractive.bg_stroke;
-        ui.painter().hline(rect.x_range(), rect.bottom(), line);
+        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+        ui.painter().hline(rect.x_range(), rect.bottom(), stroke);
         if row.has_focus() {
             let stroke = ui.visuals().widgets.active.fg_stroke;
             let inside = egui::StrokeKind::Inside;
@@ -241,7 +270,7 @@ impl JobsPanel {
         }
 
         let inner = UiBuilder::new()
-            .id_salt(job.id)
+            .id_salt(line.id)
             .max_rect(rect.shrink2(vec2(6.0, 5.0)));
         let mut inner = ui.new_child(inner);
         let ui = &mut inner;
@@ -272,17 +301,21 @@ impl JobsPanel {
         );
         ui.add(Label::new(job.ran_on.to_string()).truncate());
         ui.label(RichText::new(&cost).text_style(TextStyle::Monospace));
-        self.remarks(ui, job, project, selected);
-        self.actions(ui, job, out);
+        if let Some(progress) = line.progress {
+            ui.add(egui::ProgressBar::new(progress).desired_height(4.0));
+        }
+        self.remarks(ui, line, project, selected);
+        self.actions(ui, line, out);
 
-        self.keys(&row, job.id);
+        self.keys(&row, line.id);
         (inner.min_rect().height() + 10.0, changes)
     }
 
-    /// What there is to say of `job` beneath its facts: all of it if it is
+    /// What there is to say of `line` beneath its facts: all of it if it is
     /// selected.
-    fn remarks(&self, ui: &mut Ui, job: &JobRecord, project: &Project, selected: bool) {
-        let asked = self.asked.contains(&job.id);
+    fn remarks(&self, ui: &mut Ui, line: &Line, project: &Project, selected: bool) {
+        let job = &line.job;
+        let asked = self.is_asked(line);
         let most = if selected { FULL } else { BRIEF };
         if let Some(about) = words::about(job, asked) {
             ui.label(about);
@@ -308,22 +341,32 @@ impl JobsPanel {
                 let id = crate::outside::excerpt(&job.0, BRIEF);
                 format!(" Its Provider knows it as {id}.")
             });
-            let facts = format!("Job {}. {node}{known}", job.id.0);
+            let analysis = (job.analysis.as_ref()).map_or_else(String::new, |analysis| {
+                format!("Analysis {}. ", analysis.id)
+            });
+            let facts = format!("{analysis}Job {}. {node}{known}", job.id.0);
             ui.add(Label::new(RichText::new(facts).small()).selectable(true));
         }
     }
 
-    /// The buttons of `job`, if there is anything to do about it.
-    fn actions(&mut self, ui: &mut Ui, job: &JobRecord, out: &mut Outcome) {
+    /// The buttons of `line`, if there is anything to do about it.
+    fn actions(&mut self, ui: &mut Ui, line: &Line, out: &mut Outcome) {
+        let job = &line.job;
         let id = job.id;
-        let asked = self.asked.contains(&id);
+        let asked = self.is_asked(line);
         if job.state.is_going() && job.cancel_requested_at.is_none() && !asked {
-            let label = format!("Cancel Job {}", id.0);
-            let button =
-                action(ui, "Cancel", &label).on_hover_text("Its Provider may bill it all the same");
+            let label = format!("Cancel {}", words::name(line));
+            let mut button = action(ui, "Cancel", &label);
+            if job.est_cost.usd != Usd::ZERO {
+                button = button.on_hover_text("Its Provider may bill it all the same");
+            }
             if button.clicked() {
-                out.ask = Some(Ask::Cancel(id));
-                hand_back(&button, id);
+                // Its next Job would follow if only this one were cancelled.
+                out.ask = Some(match &job.analysis {
+                    Some(analysis) if line.progress.is_some() => Ask::CancelAnalysis(analysis.id),
+                    _ => Ask::Cancel(id),
+                });
+                hand_back(&button, line.id);
             }
         }
         if job.state != JobState::Unknown || job.dismissed || asked {
@@ -351,10 +394,10 @@ impl JobsPanel {
             let escaped = ui.input(|input| input.key_pressed(Key::Escape));
             if dismiss.clicked() {
                 out.ask = Some(Ask::Dismiss(id));
-                hand_back(&dismiss, id);
+                hand_back(&dismiss, line.id);
             }
             if keep.clicked() {
-                hand_back(&keep, id);
+                hand_back(&keep, line.id);
             }
             dismiss.clicked() || keep.clicked() || escaped
         });
@@ -382,8 +425,8 @@ impl JobsPanel {
             ..EventFilter::default()
         };
         ctx.memory_mut(|memory| memory.set_focus_lock_filter(row.id, vertical));
-        let jobs = self.ledger.jobs();
-        let Ok(at) = jobs.binary_search_by_key(&job, |job| job.id) else {
+        let lines = self.ledger.lines();
+        let Ok(at) = lines.binary_search(&job) else {
             return;
         };
         let mut to = at;
@@ -392,15 +435,15 @@ impl JobsPanel {
             if pressed(Key::ArrowDown) {
                 to = at.saturating_sub(1);
             } else if pressed(Key::ArrowUp) {
-                to = (at + 1).min(jobs.len() - 1);
+                to = (at + 1).min(lines.len() - 1);
             } else if pressed(Key::Home) {
-                to = jobs.len() - 1;
+                to = lines.len() - 1;
             } else if pressed(Key::End) {
                 to = 0;
             }
         });
         if to != at {
-            let to = jobs[to].id;
+            let to = lines[to];
             self.selected = Some(to);
             self.rows.reveal(to);
             ctx.memory_mut(|memory| memory.request_focus(row_id(to)));
@@ -454,6 +497,7 @@ pub(crate) mod tests {
     /// A Job in `state` that its Provider took, of $0.10.
     pub(super) fn job(id: u64, state: JobState) -> JobRecord {
         JobRecord {
+            analysis: None,
             id: JobRecordId(id),
             shot: Some(ShotId(1)),
             node: Some(NodeId(1)),
@@ -482,7 +526,7 @@ pub(crate) mod tests {
         assert!(!panel.asking(cancel));
         assert!(panel.asking(Ask::Cancel(JobRecordId(2))));
 
-        panel.answered(JobRecordId(1));
+        panel.answered(cancel);
         assert!(panel.asking(cancel));
     }
 
@@ -700,7 +744,7 @@ pub(crate) mod tests {
         let mut asked = job(1, JobState::Submitted);
         asked.cancel_requested_at = Some(Timestamp(3));
         window.job(&asked);
-        window.panel.answered(JobRecordId(1));
+        window.panel.answered(Ask::Cancel(JobRecordId(1)));
         let texts = window.frame(Vec::new());
         assert!(at(&texts, "Cancelling").is_some());
         assert!(at(&texts, "Cancel").is_none());

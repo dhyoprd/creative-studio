@@ -182,6 +182,9 @@ impl Runs {
             | Event::TakeSelected { .. }
             // The Jobs panel takes these in.
             | Event::JobUpdated { .. }
+            | Event::AnalysisStarted { .. }
+            | Event::AnalysisProgress { .. }
+            | Event::AnalysisFinished { .. }
             // The Preview Viewport takes these in.
             | Event::Preview { .. }
             | Event::ExportProgress { .. }

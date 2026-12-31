@@ -9,13 +9,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::TestRoot;
+use common::faces::{portrait, still};
 use common::shot::Shot;
 use common::ui::UiHarness;
 use egui_kittest::kittest::Queryable;
 use studio_core::api::{Command, Event, Reply};
 use studio_core::{
-    EditRate, Estimate, FailureKind, Format, JobRecord, JobState, NodeId, RoutingPolicy,
-    RoutingPreset, ShotId, Spend, Usd,
+    AnalysisOutcome, CharacterReference, EditRate, Estimate, FailureKind, Format, JobRecord,
+    JobState, NodeId, RoutingPolicy, RoutingPreset, ShotId, Spend, Usd,
 };
 use studio_ml::test_provider::{
     ENDPOINT, LOSE_ANSWER_MARKER, METERED_TEXT_TO_VIDEO_ENDPOINT, charge_marker, fail_marker,
@@ -400,4 +401,64 @@ fn a_project_without_jobs_says_so_and_what_its_budget_is() {
     assert!(ui.has("No Jobs yet"));
     assert!(ui.has("Spent $0.00 of a budget of $0.00"));
     assert!(ui.mentions("nothing that costs money will start"));
+}
+
+/// Otherwise one look at a video of faces would bury every other Job.
+#[test]
+fn an_analysis_is_one_line_however_many_jobs_it_takes_and_is_cancelled_there() {
+    let root = TestRoot::with_config(|config| {
+        config.providers.test_provider.faces = true;
+        // Long enough that a slow machine sees the second Job before the last
+        // has ended.
+        config.providers.test_provider.latency = Duration::from_secs(4);
+    });
+    let film = film(&root, |_| {});
+    let files = [0, 1, 2].map(|person| {
+        let faces = [portrait(person)];
+        still(root.bundles(), &format!("face-{person}"), &faces)
+    });
+    let ui = &mut open_jobs(root, &film.bundle);
+    let project = ui.engine_project().0;
+    let references = files.map(|file| CharacterReference {
+        asset: ui.root.import(project, file),
+        crop: None,
+    });
+    let created = ui.root.send(Command::CreateCharacter {
+        project,
+        name: "Mara".to_owned(),
+    });
+    let Ok(Reply::CharacterCreated { character, .. }) = created else {
+        panic!("expected CharacterCreated, got {created:?}");
+    };
+    let set = ui.root.send(Command::SetCharacterReferences {
+        project,
+        character,
+        references: references.to_vec(),
+    });
+    set.unwrap();
+    let events = ui.root.engine.subscribe();
+    let started = ui.root.send(Command::AnalyzeReferences {
+        project,
+        character,
+        acceptance: None,
+    });
+    assert!(matches!(started, Ok(Reply::AnalysisStarted { .. })));
+    let line = "analysis 1: In progress, The references of “Mara”";
+    ui.wait_until("its line", |ui| ui.mentions(line));
+    ui.wait_until("its second Job", |ui| jobs(ui).0.len() > 1);
+    // That one waits for its turn first.
+    ui.wait_until("its line again", |ui| ui.mentions(line));
+    assert!(!ui.mentions("Job 1:") && !ui.mentions("Job 2:"));
+
+    ui.click("Cancel analysis 1");
+
+    let waiting = Duration::from_secs(30);
+    let outcome = loop {
+        if let Event::AnalysisFinished { outcome, .. } = events.recv_timeout(waiting).unwrap() {
+            break outcome;
+        }
+    };
+    assert_eq!(outcome, AnalysisOutcome::Cancelled);
+    ui.wait_until("its end", |ui| ui.mentions("analysis 1: Cancelled"));
+    assert!(jobs(ui).0.len() < 3, "it asked for nothing more");
 }

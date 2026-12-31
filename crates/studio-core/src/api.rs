@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::acceptance::RunAcceptance;
+use crate::analysis::{AnalysisId, AnalysisOutcome, AnalysisSubject};
 use crate::asset::AssetId;
 use crate::camera::{CameraKey, CameraSample, CameraTimes};
 use crate::camera_moves::{CameraMove, CameraReading};
@@ -598,6 +599,25 @@ pub enum Command {
         stream: FrameStreamId,
     },
 
+    // Analysis commands: the engine looks at media on this machine and says
+    // what it found. They change no project data and bump no revision.
+    /// Looks for faces in the references of a Character, and starts at once.
+    /// What it finds comes with `analysis_finished`. Only Endpoints on this
+    /// machine are asked, whatever the project's Routing Policy says. If a
+    /// Model has yet to be downloaded, this is refused with
+    /// `acceptance_required`, as a Run is.
+    AnalyzeReferences {
+        project: ProjectId,
+        character: CharacterId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acceptance: Option<RunAcceptance>,
+    },
+    /// Cancels an analysis in progress. It finishes as cancelled.
+    CancelAnalysis {
+        project: ProjectId,
+        analysis: AnalysisId,
+    },
+
     // Provider Key commands: keys are per user, so these target no project
     // and bump no revision. Each change is a `provider_updated` engine event.
     /// Lists every Provider, whether its Provider Key is set and from where,
@@ -863,6 +883,14 @@ pub enum Reply {
     FramesUnsubscribed {
         stream: FrameStreamId,
     },
+    /// The analysis is under way. Its events follow.
+    AnalysisStarted {
+        analysis: AnalysisId,
+    },
+    /// The analysis will stop. An `analysis_finished` event follows.
+    AnalysisCancelRequested {
+        analysis: AnalysisId,
+    },
     /// Every Provider: those that take a key, then the others.
     Providers {
         providers: Vec<ProviderStatus>,
@@ -1015,6 +1043,28 @@ pub enum Event {
         export: ExportId,
         outcome: ExportOutcome,
     },
+    /// An analysis of `subject` started.
+    AnalysisStarted {
+        project: ProjectId,
+        analysis: AnalysisId,
+        #[serde(flatten)]
+        subject: AnalysisSubject,
+    },
+    /// An analysis is `progress` of the way through, from 0 to 1. `phase` is
+    /// what the Job it waits for is doing, if its Provider has said so.
+    AnalysisProgress {
+        project: ProjectId,
+        analysis: AnalysisId,
+        progress: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        phase: Option<JobPhase>,
+    },
+    /// An analysis is over.
+    AnalysisFinished {
+        project: ProjectId,
+        analysis: AnalysisId,
+        outcome: AnalysisOutcome,
+    },
     /// A playback started on `stream`. Its position and stop events follow.
     PlaybackStarted {
         project: ProjectId,
@@ -1057,6 +1107,9 @@ impl Event {
             | Event::RunFinished { project, .. }
             | Event::ExportProgress { project, .. }
             | Event::ExportFinished { project, .. }
+            | Event::AnalysisStarted { project, .. }
+            | Event::AnalysisProgress { project, .. }
+            | Event::AnalysisFinished { project, .. }
             | Event::PlaybackStarted { project, .. }
             | Event::PlaybackPosition { project, .. }
             | Event::PlaybackPaused { project, .. }

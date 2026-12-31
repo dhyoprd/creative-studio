@@ -1,5 +1,73 @@
 {
   "$defs": {
+    "AnalysisId": {
+      "description": "An analysis's id, unique in its project.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "AnalysisOutcome": {
+      "description": "How an analysis ended.",
+      "oneOf": [
+        {
+          "description": "It found something out, if only that there is nothing to find.",
+          "properties": {
+            "findings": {
+              "$ref": "#/$defs/Findings"
+            },
+            "outcome": {
+              "const": "succeeded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome",
+            "findings"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It could not be finished, for `reason`. `failure` is what went wrong\nwith its Job, if that is why and a kind fits.",
+          "properties": {
+            "failure": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FailureKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "outcome": {
+              "const": "failed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It was cancelled, or its project was closed.",
+          "properties": {
+            "outcome": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Aspect": {
       "description": "A picture's shape: its width to its height in lowest terms, such as 9:16.\nOn the wire it is written that way.",
       "pattern": "^[0-9]+:[0-9]+$",
@@ -3824,6 +3892,47 @@
           "type": "object"
         },
         {
+          "description": "No Endpoint on this machine can do what an analysis needs, and it may\ngo nowhere else. `rejected` says why of each that offers it.",
+          "properties": {
+            "capability": {
+              "$ref": "#/$defs/Capability"
+            },
+            "error": {
+              "const": "no_local_endpoint",
+              "type": "string"
+            },
+            "rejected": {
+              "items": {
+                "$ref": "#/$defs/Rejection"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "error",
+            "capability",
+            "rejected"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The analysis is over, or there never was one with this id.",
+          "properties": {
+            "analysis": {
+              "$ref": "#/$defs/AnalysisId"
+            },
+            "error": {
+              "const": "analysis_not_running",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "analysis"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Reading or writing the bundle, or a file of the user's settings, failed.",
           "properties": {
             "error": {
@@ -4242,6 +4351,107 @@
           "type": "object"
         },
         {
+          "description": "An analysis of `subject` started.",
+          "oneOf": [
+            {
+              "description": "The references of a Character.",
+              "properties": {
+                "character": {
+                  "$ref": "#/$defs/CharacterId"
+                },
+                "of": {
+                  "const": "references",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "of",
+                "character"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "analysis": {
+              "$ref": "#/$defs/AnalysisId"
+            },
+            "event": {
+              "const": "analysis_started",
+              "type": "string"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "analysis"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An analysis is `progress` of the way through, from 0 to 1. `phase` is\nwhat the Job it waits for is doing, if its Provider has said so.",
+          "properties": {
+            "analysis": {
+              "$ref": "#/$defs/AnalysisId"
+            },
+            "event": {
+              "const": "analysis_progress",
+              "type": "string"
+            },
+            "phase": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/JobPhase"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "progress": {
+              "format": "float",
+              "type": "number"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "analysis",
+            "progress"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An analysis is over.",
+          "properties": {
+            "analysis": {
+              "$ref": "#/$defs/AnalysisId"
+            },
+            "event": {
+              "const": "analysis_finished",
+              "type": "string"
+            },
+            "outcome": {
+              "$ref": "#/$defs/AnalysisOutcome"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "analysis",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A playback started on `stream`. Its position and stop events follow.",
           "properties": {
             "event": {
@@ -4626,6 +4836,35 @@
       ],
       "type": "object"
     },
+    "Findings": {
+      "description": "What an analysis found. It identifies nobody.",
+      "oneOf": [
+        {
+          "description": "Of each of the references that `character` had when the analysis\nstarted, in their order.",
+          "properties": {
+            "character": {
+              "$ref": "#/$defs/CharacterId"
+            },
+            "of": {
+              "const": "references",
+              "type": "string"
+            },
+            "references": {
+              "items": {
+                "$ref": "#/$defs/ReferenceFindings"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "of",
+            "character",
+            "references"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Format": {
       "description": "A frame size the Timeline is delivered in, such as 1080×1920 for vertical\n9:16. M1 has one, the primary Format, fixed at project creation.",
       "properties": {
@@ -4702,6 +4941,37 @@
         "width",
         "height",
         "codec"
+      ],
+      "type": "object"
+    },
+    "JobAnalysis": {
+      "description": "The analysis that a Job is part of.",
+      "oneOf": [
+        {
+          "description": "The references of a Character.",
+          "properties": {
+            "character": {
+              "$ref": "#/$defs/CharacterId"
+            },
+            "of": {
+              "const": "references",
+              "type": "string"
+            }
+          },
+          "required": [
+            "of",
+            "character"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/AnalysisId"
+        }
+      },
+      "required": [
+        "id"
       ],
       "type": "object"
     },
@@ -4805,6 +5075,17 @@
             }
           ],
           "description": "What the Provider reported it cost, in US dollars. Without it the\nestimate stands."
+        },
+        "analysis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JobAnalysis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The analysis it is part of, if it is of one."
         },
         "cancel_requested_at": {
           "anyOf": [
@@ -6753,6 +7034,11 @@
           "const": "camera",
           "description": "A Camera Path. It too flows by value and is not media.",
           "type": "string"
+        },
+        {
+          "const": "faces",
+          "description": "Where faces are. No Node type has a port of it: it is what a Job of an\nanalysis gives.",
+          "type": "string"
         }
       ]
     },
@@ -6995,6 +7281,67 @@
           "const": "offline",
           "description": "As `local_only`, and without a connection: nothing may be fetched\nfirst either.",
           "type": "string"
+        }
+      ]
+    },
+    "ReferenceFindings": {
+      "description": "What an analysis found of one reference of a Character.",
+      "properties": {
+        "note": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReferenceNote"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What its user should know of it. `None` if there is nothing."
+        },
+        "reference": {
+          "$ref": "#/$defs/CharacterReference",
+          "description": "The reference as it was."
+        }
+      },
+      "required": [
+        "reference"
+      ],
+      "type": "object"
+    },
+    "ReferenceNote": {
+      "description": "Something to know of a reference before it is sent anywhere. None of it is\nwrong: a robot has no face.",
+      "oneOf": [
+        {
+          "description": "No face was found in it.",
+          "properties": {
+            "note": {
+              "const": "no_face",
+              "type": "string"
+            }
+          },
+          "required": [
+            "note"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It shows this many, so nobody can tell from it who is meant.",
+          "properties": {
+            "faces": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "note": {
+              "const": "several_faces",
+              "type": "string"
+            }
+          },
+          "required": [
+            "note",
+            "faces"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7999,6 +8346,40 @@
           "required": [
             "reply",
             "stream"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The analysis is under way. Its events follow.",
+          "properties": {
+            "analysis": {
+              "$ref": "#/$defs/AnalysisId"
+            },
+            "reply": {
+              "const": "analysis_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "analysis"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The analysis will stop. An `analysis_finished` event follows.",
+          "properties": {
+            "analysis": {
+              "$ref": "#/$defs/AnalysisId"
+            },
+            "reply": {
+              "const": "analysis_cancel_requested",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "analysis"
           ],
           "type": "object"
         },
@@ -10227,6 +10608,74 @@
               },
               "required": [
                 "stream"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Looks for faces in the references of a Character, and starts at once.\nWhat it finds comes with `analysis_finished`. Only Endpoints on this\nmachine are asked, whatever the project's Routing Policy says. If a\nModel has yet to be downloaded, this is refused with\n`acceptance_required`, as a Run is.",
+          "properties": {
+            "method": {
+              "const": "analyze_references",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "acceptance": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/RunAcceptance"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "character": {
+                  "$ref": "#/$defs/CharacterId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "character"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Cancels an analysis in progress. It finishes as cancelled.",
+          "properties": {
+            "method": {
+              "const": "cancel_analysis",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "analysis": {
+                  "$ref": "#/$defs/AnalysisId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "analysis"
               ],
               "type": "object"
             }

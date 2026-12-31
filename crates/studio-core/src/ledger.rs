@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::analysis::JobAnalysis;
 use crate::compile::CacheKey;
 use crate::error::Error;
 use crate::fallback::{Fallback, Fallbacks};
@@ -122,6 +123,9 @@ pub struct JobRecord {
     /// The Node it was submitted for. A Job outside any Run has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeId>,
+    /// The analysis it is part of, if it is of one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<JobAnalysis>,
     /// What its outputs are cached under.
     pub key: CacheKey,
     /// The Endpoint Routing chose at compile.
@@ -294,6 +298,7 @@ impl Spend {
 pub(crate) struct NewJob {
     pub(crate) shot: Option<ShotId>,
     pub(crate) node: Option<NodeId>,
+    pub(crate) analysis: Option<JobAnalysis>,
     pub(crate) key: CacheKey,
     /// The Endpoint the Job goes to.
     pub(crate) endpoint: EndpointDescriptor,
@@ -446,6 +451,7 @@ mod tests {
 
     fn record(state: JobState) -> JobRecord {
         JobRecord {
+            analysis: None,
             id: JobRecordId(1),
             shot: Some(ShotId(1)),
             node: Some(NodeId(2)),

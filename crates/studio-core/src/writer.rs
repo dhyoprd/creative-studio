@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
 use crate::acceptance::UnknownJobs;
+use crate::analysis::AnalysisId;
 use crate::api::{Event, Mutation, Reply, Snapshot};
 use crate::asset;
 use crate::blobs::BlobStore;
@@ -23,7 +24,7 @@ use crate::fallback::Asks;
 use crate::graph::NodeId;
 use crate::ledger::{JobChange, JobRecord, JobRecordId, JobState, NewJob, Spend, Timestamp};
 use crate::media::MediaReader;
-use crate::model::{ProjectId, Revision, State};
+use crate::model::{Project, ProjectId, Revision, State};
 use crate::node_types::NodeRegistry;
 use crate::playback::{PlaybackPlan, PlaybackRequest};
 use crate::providers::{Capability, ProviderRegistry};
@@ -102,6 +103,8 @@ enum Work {
         node: NodeId,
         key: CacheKey,
     },
+    /// Hands out the id of a new analysis.
+    BeginAnalysis,
     /// Plans a client's Export of the Timeline as of the current revision.
     PlanExport(ExportSettings),
     /// Adds a finished Export to the history.
@@ -128,6 +131,7 @@ enum Done {
     Compiled(Box<Compiled>),
     UnknownJobs(Vec<JobRecordId>),
     Spend(Spend),
+    Analysis(AnalysisId),
     /// An Export, ready to render.
     Export(Box<Export>),
     Recorded,
@@ -268,10 +272,23 @@ impl WriterClient {
         }
     }
 
+    /// The project as it stands.
+    pub(crate) fn project(&self, expect_revision: Option<Revision>) -> Result<Project, Error> {
+        match self.request(expect_revision, ProjectOp::Snapshot)? {
+            Reply::Snapshot { snapshot } => Ok(snapshot.project),
+            _ => Err(unexpected()),
+        }
+    }
+
     /// The project's Routing Policy as it stands.
     pub(crate) fn routing_policy(&self) -> Result<RoutingPolicy, Error> {
-        match self.request(None, ProjectOp::Snapshot)? {
-            Reply::Snapshot { snapshot } => Ok(snapshot.project.routing_policy),
+        Ok(self.project(None)?.routing_policy)
+    }
+
+    /// An id for a new analysis, never to be handed out again.
+    pub(crate) fn begin_analysis(&self) -> Result<AnalysisId, Error> {
+        match self.send(None, Work::BeginAnalysis)? {
+            Done::Analysis(id) => Ok(id),
             _ => Err(unexpected()),
         }
     }
@@ -461,6 +478,7 @@ impl Writer {
                 let jobs = self.bundle.unknown_jobs(shot, node, &key)?;
                 Ok(Done::UnknownJobs(jobs))
             }
+            Work::BeginAnalysis => self.bundle.allocate_analysis().map(Done::Analysis),
             Work::PlanExport(settings) => {
                 self.plan_export(settings).map(Box::new).map(Done::Export)
             }
@@ -872,6 +890,7 @@ mod tests {
     /// The `number`th of Jobs that are each estimated to cost ten cents.
     fn a_job(number: usize) -> NewJob {
         NewJob {
+            analysis: None,
             shot: None,
             node: None,
             key: CacheKey(BlobHash::of(&number.to_le_bytes())),

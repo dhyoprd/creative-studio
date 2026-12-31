@@ -64,6 +64,9 @@ pub enum PortType {
     PoseTrack,
     /// A Camera Path. It too flows by value and is not media.
     Camera,
+    /// Where faces are. No Node type has a port of it: it is what a Job of an
+    /// analysis gives.
+    Faces,
 }
 
 impl PortType {
@@ -71,7 +74,7 @@ impl PortType {
     pub fn is_media(self) -> bool {
         !matches!(
             self,
-            PortType::Text | PortType::PoseTrack | PortType::Camera
+            PortType::Text | PortType::PoseTrack | PortType::Camera | PortType::Faces
         )
     }
 
@@ -94,6 +97,7 @@ impl fmt::Display for PortType {
             PortType::Frames => "frames",
             PortType::PoseTrack => "pose track",
             PortType::Camera => "camera",
+            PortType::Faces => "faces",
         })
     }
 }

@@ -18,6 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::acceptance::{Clearance, Refusal};
+use crate::analysis::{Analyses, Analysis, AnalysisId, Experts, Inquiry, JobAnalysis};
 use crate::api::{Event, NodeOutcome, RunOutcome};
 use crate::blobs::BlobStore;
 use crate::cache::{NodeCache, Tier};
@@ -121,6 +122,7 @@ pub(crate) struct Runner {
     jobs: Arc<JobLayer>,
     in_flight: InFlight,
     live: LiveRuns,
+    analyses: Arc<Analyses>,
     services: Services,
     next_run: AtomicU64,
 }
@@ -147,6 +149,7 @@ impl Runner {
             jobs: Arc::new(JobLayer::new(services, slots, weights)?),
             in_flight: InFlight::default(),
             live: LiveRuns::default(),
+            analyses: Arc::default(),
             services: services.clone(),
             next_run: AtomicU64::new(1),
         })
@@ -224,6 +227,49 @@ impl Runner {
         Ok(run)
     }
 
+    /// Starts an analysis of the project of `writer` that answers `inquiry`,
+    /// asking `experts`, and submits only what its `clearance` covers.
+    pub(crate) fn analyze(
+        &self,
+        project: ProjectId,
+        (inquiry, experts): (Box<dyn Inquiry>, Experts),
+        clearance: Clearance,
+        writer: &WriterClient,
+        events: EventBus,
+    ) -> Result<AnalysisId, Error> {
+        let id = writer.begin_analysis()?;
+        let of = JobAnalysis {
+            id,
+            subject: inquiry.subject(),
+        };
+        let analysis = Analysis {
+            id,
+            inquiry,
+            experts,
+            clearance,
+            project: JobProject {
+                analysis: Some(of),
+                ..self.job_project(project, None, writer)
+            },
+            jobs: self.jobs.clone(),
+            events,
+        };
+        let started = self.analyses.start(analysis);
+        started.map_err(|error| Error::Internal {
+            message: format!("cannot start the analysis: {error}"),
+        })?;
+        Ok(id)
+    }
+
+    /// Cancels `analysis`, one of `project`.
+    pub(crate) fn cancel_analysis(
+        &self,
+        project: ProjectId,
+        analysis: AnalysisId,
+    ) -> Result<(), Error> {
+        self.analyses.cancel(project, analysis)
+    }
+
     /// Cancels `run`, a Run of `project`: it finishes as cancelled, and its
     /// Jobs are cancelled at their Providers unless another Run needs them.
     pub(crate) fn cancel(&self, project: ProjectId, run: RunId) -> Result<(), Error> {
@@ -255,6 +301,7 @@ impl Runner {
     /// still be running, to record what the Jobs come to meanwhile.
     pub(crate) fn close_project(&self, project: ProjectId, writer: &WriterClient) {
         self.live.close_project(project);
+        self.analyses.close_project(project);
         self.jobs
             .leave(project, writer, |key| self.in_flight.is_wanted(key));
     }
@@ -277,14 +324,15 @@ impl Runner {
         JobProject {
             id: project,
             shot,
+            analysis: None,
             writer: writer.clone(),
             cache: Arc::new(node_cache(&self.services, writer)),
         }
     }
 }
 
-/// The cache as the Runs of `writer`'s project see it.
-fn node_cache(services: &Services, writer: &WriterClient) -> NodeCache {
+/// The cache as the Runs and analyses of `writer`'s project see it.
+pub(crate) fn node_cache(services: &Services, writer: &WriterClient) -> NodeCache {
     NodeCache::new(
         writer.memory().clone(),
         services.cache_dir.clone(),
