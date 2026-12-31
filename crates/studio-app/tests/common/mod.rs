@@ -11,6 +11,7 @@ pub mod headless;
 pub mod jobs;
 pub mod local;
 pub mod m3_scenario;
+pub mod m4_scenario;
 pub mod scenario;
 pub mod secrecy;
 pub mod shot;

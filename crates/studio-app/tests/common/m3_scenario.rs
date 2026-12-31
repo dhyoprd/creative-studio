@@ -70,9 +70,19 @@ pub trait Stage {
 
     /// Stops the engine, wherever its Jobs are, and starts another on the same
     /// folders. That one also has the test Provider's metered Endpoints, and
-    /// may download weights for a Job. With `z_image` it also makes stills by
-    /// itself, on fixture weights.
-    fn restart(&mut self, z_image: bool);
+    /// may download weights for a Job.
+    fn restart(&mut self, setup: Setup);
+}
+
+/// What an engine has besides.
+#[derive(Debug, Clone, Copy)]
+pub struct Setup {
+    /// The port of the server that it takes for every host.
+    pub vendor: u16,
+    /// Whether it makes stills by itself, on fixture weights.
+    pub z_image: bool,
+    /// Whether the test Provider finds made-up faces and compares them.
+    pub faces: bool,
 }
 
 /// Stands in for fal, for ElevenLabs and for the host of the weights.
@@ -112,11 +122,16 @@ pub fn vendor() -> Loopback {
 pub fn run(stage: &mut dyn Stage, vendor: &Loopback) -> String {
     let heard = Heard::default();
     assert_eq!(vendor.requests().len(), 0, "M1 and M2 need nobody");
-    stage.restart(false);
+    let setup = Setup {
+        vendor: vendor.port(),
+        z_image: false,
+        faces: false,
+    };
+    stage.restart(setup);
     // M1's project is in the folder above, by the same name.
-    let bundles = stage.bundles().join("m3");
+    let bundle = bundle(stage);
+    let bundles = bundle.parent().unwrap().to_owned();
     std::fs::create_dir_all(&bundles).unwrap();
-    let bundle = bundles.join("Lighthouse.studio");
 
     let mut studio = heard.by(stage.client());
     let mut film = Film::new(&mut studio, &bundles, 24, FORMAT);
@@ -129,7 +144,10 @@ pub fn run(stage: &mut dyn Stage, vendor: &Loopback) -> String {
     let queued = budget(&mut film, vendor);
     let sent = stop_with_two_jobs_out(&mut film, vendor, queued);
     drop(studio);
-    stage.restart(true);
+    stage.restart(Setup {
+        z_image: true,
+        ..setup
+    });
 
     let mut studio = heard.by(stage.client());
     let mut film = reopen(&mut studio, &bundle, project);
@@ -153,7 +171,12 @@ pub fn run(stage: &mut dyn Stage, vendor: &Loopback) -> String {
         "weights.example",
     ];
     assert_eq!(hosts, known.map(str::to_owned).into());
-    heard.0.take()
+    heard.take()
+}
+
+/// Where the project is that this leaves behind.
+pub fn bundle(stage: &dyn Stage) -> PathBuf {
+    stage.bundles().join("m3").join("Lighthouse.studio")
 }
 
 fn step(name: &str) {
@@ -162,18 +185,22 @@ fn step(name: &str) {
 
 /// Everything clients were told, as text.
 #[derive(Clone, Default)]
-struct Heard(Rc<RefCell<String>>);
+pub struct Heard(Rc<RefCell<String>>);
 
 /// A client that writes down what it is told.
-struct Listening {
+pub struct Listening {
     studio: Box<dyn Studio>,
     heard: Heard,
 }
 
 impl Heard {
-    fn by(&self, studio: Box<dyn Studio>) -> Listening {
+    pub fn by(&self, studio: Box<dyn Studio>) -> Listening {
         let heard = self.clone();
         Listening { studio, heard }
+    }
+
+    pub fn take(&self) -> String {
+        self.0.take()
     }
 
     fn note(&self, what: &impl std::fmt::Debug) {
@@ -232,7 +259,7 @@ struct Graph {
     video: NodeId,
 }
 
-fn usd(amount: &str) -> Usd {
+pub fn usd(amount: &str) -> Usd {
     amount.parse().unwrap()
 }
 
@@ -240,13 +267,13 @@ fn exactly(amount: &str) -> Estimate {
     Estimate::exactly(usd(amount))
 }
 
-fn id(endpoint: &str) -> EndpointId {
+pub fn id(endpoint: &str) -> EndpointId {
     EndpointId(endpoint.to_owned())
 }
 
 /// Prefers what costs the least. fal's still is the cheapest, and the test
 /// Provider's video.
-fn economy() -> RoutingPolicy {
+pub fn economy() -> RoutingPolicy {
     RoutingPolicy {
         preset: RoutingPreset::Economy,
         ..RoutingPolicy::default()
@@ -254,22 +281,22 @@ fn economy() -> RoutingPolicy {
 }
 
 /// [`economy`] on fal alone. The test Provider would do without a key.
-fn on_fal() -> RoutingPolicy {
+pub fn on_fal() -> RoutingPolicy {
     RoutingPolicy {
         allowed_providers: Some(BTreeSet::from([ProviderId(studio_ml::FAL.to_owned())])),
         ..economy()
     }
 }
 
-fn text(prompt: &str) -> (&'static str, ParamValue) {
+pub fn text(prompt: &str) -> (&'static str, ParamValue) {
     ("text", ParamValue::Text(prompt.to_owned()))
 }
 
-fn seconds(seconds: i64) -> (&'static str, ParamValue) {
+pub fn seconds(seconds: i64) -> (&'static str, ParamValue) {
     ("duration", ParamValue::Rational(Rational::whole(seconds)))
 }
 
-fn at_720p() -> (&'static str, ParamValue) {
+pub fn at_720p() -> (&'static str, ParamValue) {
     at_resolution(720)
 }
 
@@ -279,13 +306,13 @@ fn at_resolution(short_side: u32) -> (&'static str, ParamValue) {
     ("resolution", ParamValue::Resolution(named))
 }
 
-fn set_policy(film: &mut Film<'_>, policy: RoutingPolicy) {
+pub fn set_policy(film: &mut Film<'_>, policy: RoutingPolicy) {
     let project = film.project;
     film.send(Command::SetRoutingPolicy { project, policy });
 }
 
 /// Goes on with a new Shot of the project.
-fn new_shot(film: &mut Film<'_>, name: &str) {
+pub fn new_shot(film: &mut Film<'_>, name: &str) {
     let created = film.send(Command::CreateShot {
         project: film.project,
         name: name.to_owned(),
@@ -314,7 +341,7 @@ fn shot_of_a_still(film: &mut Film<'_>, prompt: &str) -> (ShotId, NodeId) {
     (film.shot, still)
 }
 
-fn compile(film: &mut Film<'_>) -> Result<(ExecutionDag, Reuse), Vec<CompileError>> {
+pub fn compile(film: &mut Film<'_>) -> Result<(ExecutionDag, Reuse), Vec<CompileError>> {
     let (project, shot) = (film.project, film.shot);
     let compile = Request::new(Command::Compile { project, shot });
     match film.studio.request(compile) {
@@ -325,12 +352,12 @@ fn compile(film: &mut Film<'_>) -> Result<(ExecutionDag, Reuse), Vec<CompileErro
 }
 
 /// `node` as it compiles now.
-fn compiled(film: &mut Film<'_>, node: NodeId) -> DagNode {
+pub fn compiled(film: &mut Film<'_>, node: NodeId) -> DagNode {
     let (dag, _) = compile(film).unwrap_or_else(|errors| panic!("{errors:?}"));
     dag.nodes.into_iter().find(|n| n.id == node).unwrap()
 }
 
-fn endpoint_of(node: &DagNode) -> &str {
+pub fn endpoint_of(node: &DagNode) -> &str {
     &node.endpoint.as_ref().expect("it is routed").id.0
 }
 
@@ -344,11 +371,11 @@ fn until(film: &mut Film<'_>, last: impl Fn(&Event) -> bool) -> Vec<Event> {
 }
 
 /// Every event until a Run is over.
-fn finish(film: &mut Film<'_>) -> Vec<Event> {
+pub fn finish(film: &mut Film<'_>) -> Vec<Event> {
     until(film, |event| matches!(event, Event::RunFinished { .. }))
 }
 
-fn takes(film: &mut Film<'_>) -> Vec<Take> {
+pub fn takes(film: &mut Film<'_>) -> Vec<Take> {
     let (project, shot) = (film.project, film.shot);
     match film.send(Command::ListTakes { project, shot }) {
         Reply::Takes { takes, .. } => takes,
@@ -378,7 +405,7 @@ fn jobs(film: &mut Film<'_>) -> Vec<JobRecord> {
 
 /// Runs the Shot once more: the same Take comes, everything is a hit, and
 /// the vendor hears nothing.
-fn run_again_for_free(film: &mut Film<'_>, vendor: &Loopback) {
+pub fn run_again_for_free(film: &mut Film<'_>, vendor: &Loopback) {
     let (before, asked) = (takes(film), vendor.requests().len());
     let (_, reuse) = compile(film).unwrap();
     assert_eq!(reuse.new_cost, Estimate::default());
@@ -396,7 +423,7 @@ fn run_again_for_free(film: &mut Film<'_>, vendor: &Loopback) {
 }
 
 /// The requests with `method` to a URL with `part` in it.
-fn received(vendor: &Loopback, method: &str, part: &str) -> Vec<Received> {
+pub fn received(vendor: &Loopback, method: &str, part: &str) -> Vec<Received> {
     let wanted = |r: &Received| r.method == method && r.url.as_str().contains(part);
     vendor.requests().into_iter().filter(wanted).collect()
 }
@@ -786,7 +813,7 @@ fn stop_with_two_jobs_out(
 }
 
 /// The project as an engine that has just started opens it.
-fn reopen<'a>(studio: &'a mut dyn Studio, bundle: &Path, project: ProjectId) -> Film<'a> {
+pub fn reopen<'a>(studio: &'a mut dyn Studio, bundle: &Path, project: ProjectId) -> Film<'a> {
     // A headless engine still has it. One in this process keeps keys in its
     // memory only, where the desktop has the system's credential store.
     studio
