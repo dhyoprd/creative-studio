@@ -8,6 +8,9 @@ mod demux;
 mod encode;
 mod mjpeg;
 mod scale;
+// Used by the DSP Nodes (#248) and by Exports with sound (#258).
+#[cfg(test)]
+mod sound;
 
 use std::ffi::{CStr, c_char};
 use std::path::Path;
@@ -88,8 +91,8 @@ unsafe fn owned(text: *const c_char) -> String {
         .into_owned()
 }
 
-/// Smoke test: the FFmpeg this crate links loads, and holds every component M1
-/// needs (ADR-0013, issue #41). It lives here, not in `tests/`, because the
+/// Smoke test: the FFmpeg this crate links loads, and holds every component the
+/// engine needs (ADR-0013, issue #41). It lives here, not in `tests/`, because the
 /// probes it uses are not part of the crate's API.
 #[cfg(test)]
 mod smoke {
@@ -190,7 +193,15 @@ mod smoke {
             "opus",
             "vorbis",
             "flac",
+            "ac3",
+            "eac3",
+            "alac",
+            "pcm_u8",
             "pcm_s16le",
+            "pcm_s24le",
+            "pcm_f32le",
+            "pcm_s16be",
+            "pcm_f32be",
         ] {
             assert!(has_decoder(name), "missing decoder {name}");
         }
@@ -210,6 +221,7 @@ mod smoke {
             "jpeg_pipe",
             "gif",
             "wav",
+            "aiff",
             "mp3",
             "flac",
             "ogg",
@@ -229,7 +241,17 @@ mod smoke {
     }
 
     #[test]
-    fn builds_only_what_m1_needs() {
+    fn encodes_opus_and_pcm_into_wav() {
+        for name in ["libopus", "pcm_s16le", "pcm_f32le"] {
+            assert!(has_encoder(name), "missing encoder {name}");
+        }
+        assert!(has_muxer("wav"), "missing muxer wav");
+    }
+
+    #[test]
+    fn builds_only_what_the_engine_needs() {
+        // ADR-0014: AAC comes with M9, from the operating system.
+        assert!(!has_encoder("aac"));
         assert!(!has_encoder("libx264"));
         assert!(!has_muxer("mp4"));
         assert!(!has_decoder("no-such-decoder"));
