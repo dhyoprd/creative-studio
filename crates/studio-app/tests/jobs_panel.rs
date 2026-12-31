@@ -408,7 +408,9 @@ fn a_project_without_jobs_says_so_and_what_its_budget_is() {
 fn an_analysis_is_one_line_however_many_jobs_it_takes_and_is_cancelled_there() {
     let root = TestRoot::with_config(|config| {
         config.providers.test_provider.faces = true;
-        config.providers.test_provider.latency = Duration::from_millis(500);
+        // Long enough that a slow machine sees the second Job before the last
+        // has ended.
+        config.providers.test_provider.latency = Duration::from_secs(4);
     });
     let film = film(&root, |_| {});
     let files = [0, 1, 2].map(|person| {
