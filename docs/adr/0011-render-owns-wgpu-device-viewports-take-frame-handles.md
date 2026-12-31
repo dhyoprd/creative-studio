@@ -12,5 +12,6 @@ eframe normally creates its own `wgpu` device. We have `studio-render` create th
 
 - `studio-render` renders internally in linear `Rgba16Float` and tonemaps into `Rgba8Unorm` display textures, which egui's native-texture path expects. v1 is SDR only. HDR/EDR display would need a separate native surface and is deferred.
 - Each viewport has a ring of three display textures, rendered on `studio-render`'s own submit and signalled with `request_repaint`. `studio-ui` registers each ring texture with egui once and swaps `TextureId`s, never rebinding per frame.
+- The Set Viewport is the exception. What it shows is no frame of anything: it is drawn from the project's own data, for one client, whenever that client moves its view. So `studio-ui` asks `studio-render` to draw it, and a remote client draws its own from the same `Snapshot`. It has one texture and not three, as it is drawn on the same queue just before egui reads it.
 - Latents are visualised by a `studio-render` compute pass that writes RGBA (false-colour or approximate decode). They never become Frames.
 - Timeline playback is a real-time session, not a Run. `studio-media` decodes Frames onto the Tensor Bus and `studio-render`'s compositor consumes them, wired together in `studio-app`. Playback never produces Takes or Assets.

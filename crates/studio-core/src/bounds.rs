@@ -1,7 +1,5 @@
 //! Boxes around faces, in pixels of the picture that shows them.
 
-use serde::{Deserialize, Serialize};
-
 use crate::character::Crop;
 use crate::faces::Face;
 
@@ -14,8 +12,9 @@ const LEAST: f32 = 300.0;
 /// How far a crop's middle is below its face's, in sizes of the face.
 const LOWER: f32 = 0.15;
 
-/// A rectangle, in pixels of an image.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// A rectangle, in pixels of an image. It is worked out from a [`Face`] when
+/// it is needed, and never kept: its numbers are not exact.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Bounds {
     pub(crate) left: f32,
     pub(crate) top: f32,

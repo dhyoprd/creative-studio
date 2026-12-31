@@ -175,7 +175,9 @@ pub enum Command {
     },
     /// Adds Camera Moves to a Shot's virtual camera, in the order given, as
     /// one undo step. They are written as keys, and not kept as Moves. A Move
-    /// changes nothing before its span. Over it its change grows evenly, and
+    /// leaves the keys before its span as they are. If the camera arrives
+    /// there from another place, it slows down for what comes next, as it does
+    /// at any key. Over the span its change grows evenly, and
     /// it stays afterwards, so later keys are carried along. Its direction is
     /// the camera's own at the start of its span, and Moves that overlap add
     /// up.

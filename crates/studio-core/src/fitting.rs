@@ -50,6 +50,13 @@ pub struct Limits {
     /// otherwise.
     #[serde(default, skip_serializing_if = "CameraForm::is_words")]
     pub camera: CameraForm,
+    /// Whether it is made for a camera that moves, and makes nothing without.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub camera_needed: bool,
+    /// Whether its videos have the shape of their first image, whatever shape
+    /// is asked for. `aspects` then says nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_image_shapes: bool,
     /// What it takes of Characters, if it makes pictures or video. Nothing
     /// unless it says otherwise.
     #[serde(default, skip_serializing_if = "CharacterLimits::is_nothing")]
@@ -397,6 +404,13 @@ pub enum LimitUnmet {
     /// It would lose some of the camera, and the Node takes only an exact one.
     #[error("it would lose this of the camera: {}", all_lost(losses))]
     Camera { losses: Vec<CameraLoss> },
+    /// It works from a camera that moves, and none is wired in.
+    #[error("it makes nothing without a camera that moves")]
+    CameraNeeded,
+    /// Its videos have the shape of their first image, and that is another
+    /// than asked for.
+    #[error("its videos have the shape of their first image, and {} is not that of {}", pixels(*given), pixels(*asked))]
+    FirstImageShape { given: Format, asked: Format },
     /// The Node asks for more Characters than it takes, or it takes none.
     #[error("{}", too_many_characters(*asked, *most))]
     Characters { asked: u32, most: u32 },
@@ -411,6 +425,23 @@ pub enum LimitUnmet {
         given: u32,
         fewest: u32,
     },
+    /// It would be sent an image of a Character that is smaller than it takes.
+    #[error("it takes images of {least}x{least} pixels at least, and one of {name} is {}x{}", size.0, size.1)]
+    CharacterImageSize {
+        character: CharacterId,
+        name: String,
+        size: (u32, u32),
+        least: u32,
+    },
+    /// It would be sent an image of a Character that is longer, across or
+    /// down, than it takes.
+    #[error("it takes images of {longest} at the longest, and one of {name} is {}x{}", size.0, size.1)]
+    CharacterImageShape {
+        character: CharacterId,
+        name: String,
+        size: (u32, u32),
+        longest: Aspect,
+    },
     /// It takes no Control Map of this kind, or not as an image or a video.
     #[error("{}", control::takes_no(*kind, *media))]
     Control { kind: ControlKind, media: MediaKind },
@@ -423,8 +454,8 @@ pub enum LimitUnmet {
     /// It has no setting for how strongly a Control Map steers.
     #[error("it has no strength to set, and the Node sets that of its {kind}")]
     ControlStrength { kind: ControlKind },
-    /// It would make a longer clip than the Control Map steers.
-    #[error("the clip it makes is {}, and the {kind} map only {}", seconds(*made), seconds(*given))]
+    /// It would make a longer video than the Control Map steers.
+    #[error("the video it makes is {}, and the {kind} map only {}", seconds(*made), seconds(*given))]
     ControlLength {
         kind: ControlKind,
         given: Rational,
@@ -466,6 +497,19 @@ impl Limits {
         let both = |[a, b]: &&[RequestPart; 2]| wishes.has(*a) && wishes.has(*b);
         if let Some(&parts) = self.refuses.iter().find(both) {
             return Err(LimitUnmet::Together { parts });
+        }
+        let moves = |camera: &CameraWish| !camera.path.is_still();
+        if self.camera_needed && !wishes.camera.as_ref().is_some_and(moves) {
+            return Err(LimitUnmet::CameraNeeded);
+        }
+        // One that isn't made yet may be of an unknown size.
+        if let (true, Some(given), Some(asked)) = (
+            self.first_image_shapes && wishes.first_image,
+            wishes.source.frame_size,
+            wishes.frame_size,
+        ) && !given.is_about(asked)
+        {
+            return Err(LimitUnmet::FirstImageShape { given, asked });
         }
         let resolution = self.resolution(wishes.resolution, wishes.frame_size)?;
         let frame_size = match wishes.frame_size {
@@ -587,6 +631,10 @@ impl Limits {
     }
 }
 
+fn pixels(size: Format) -> String {
+    format!("{}x{}", size.width(), size.height())
+}
+
 pub(crate) fn short_side(size: Format) -> u32 {
     size.width().min(size.height())
 }
@@ -623,6 +671,8 @@ fn list(items: &[impl fmt::Display]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::camera::{CameraPath, Millionths};
+    use crate::camera_moves::{CameraMove, MoveDirection};
 
     const VERTICAL: (u32, u32) = (1080, 1920);
 
@@ -1007,6 +1057,64 @@ mod tests {
     }
 
     #[test]
+    fn an_endpoint_for_moving_cameras_takes_nothing_without_one() {
+        let limits = Limits {
+            camera_needed: true,
+            ..Limits::default()
+        };
+        let dolly = CameraMove {
+            direction: MoveDirection::DollyIn,
+            amount: Millionths::ONE,
+            start: Rational::ZERO,
+            end: whole(1),
+        };
+        let moving = CameraPath::default().with_moves(&[dolly]).unwrap();
+        let wishes = |path| Wishes {
+            duration: Some(whole(1)),
+            camera: Option::map(path, |path| CameraWish {
+                path,
+                fit: CameraFit::Any,
+                opens_on_an_image: true,
+            }),
+            ..Wishes::default()
+        };
+
+        assert!(limits.fit(&wishes(Some(moving))).is_ok());
+        for without in [None, Some(CameraPath::default())] {
+            let refused = limits.fit(&wishes(without));
+            assert_eq!(refused, Err(LimitUnmet::CameraNeeded));
+        }
+    }
+
+    #[test]
+    fn a_first_image_of_another_shape_rules_an_endpoint_that_keeps_it_out() {
+        let limits = Limits {
+            first_image_shapes: true,
+            ..Limits::default()
+        };
+        let asked = size(1080, 1920);
+        let given = |frame_size| Wishes {
+            frame_size: Some(asked),
+            first_image: true,
+            source: Extent {
+                frame_size,
+                ..Extent::default()
+            },
+            ..Wishes::default()
+        };
+
+        for fine in [None, Some(size(720, 1280)), Some(size(481, 853))] {
+            assert!(limits.fit(&given(fine)).is_ok(), "{fine:?}");
+        }
+        let refused = limits.fit(&given(Some(size(3000, 2000)))).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "its videos have the shape of their first image, and 3000x2000 is not that of \
+             1080x1920"
+        );
+    }
+
+    #[test]
     fn parts_that_do_not_go_together_rule_an_endpoint_out_only_together() {
         let parts = [RequestPart::FirstImage, RequestPart::Characters];
         let limits = Limits {
@@ -1015,6 +1123,8 @@ mod tests {
                 images_each: 1,
                 images: 1,
                 fewest_each: 1,
+                least_side: 0,
+                longest: None,
                 needed: false,
             },
             refuses: vec![parts],
@@ -1024,6 +1134,7 @@ mod tests {
             character: CharacterId(1),
             name: "Ana".to_owned(),
             images: Some(1),
+            sizes: vec![(400, 300)],
         };
         let fit = |first_image, characters: &[CharacterWish]| {
             let wishes = Wishes {

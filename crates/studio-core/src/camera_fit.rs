@@ -236,7 +236,7 @@ pub enum CameraLoss {
     #[error("the {direction}, which it has no name for")]
     UnnamedMove { direction: MoveDirection },
     /// A Move after the only one it takes in a clip.
-    #[error("the {direction}, as it takes one Move in a clip")]
+    #[error("the {direction}, as it takes one Move in a video")]
     FurtherMove { direction: MoveDirection },
     /// How far, how fast and when exactly the camera moves.
     #[error("exact amounts and timing")]
@@ -246,7 +246,7 @@ pub enum CameraLoss {
     #[error("the opening framing, as there is no first image")]
     OpeningFraming,
     /// What the camera does after the clip ends, at `end` seconds.
-    #[error("what comes after the clip ends, at {}", in_seconds(*end))]
+    #[error("what comes after the video ends, at {}", in_seconds(*end))]
     AfterTheEnd { end: Rational },
 }
 

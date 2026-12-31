@@ -31,10 +31,14 @@ fn needs_a_gpu(rejection: &Rejection) -> bool {
     Z_IMAGE_TURBO.contains(&&*rejection.endpoint.0)
 }
 
-/// Whether it says that its Endpoint is for Characters or Control Maps, which
-/// no Node here has.
+/// Whether it says that its Endpoint is for Characters, Control Maps or a
+/// camera that moves, none of which a Node here has.
 fn needs_more(rejection: &Rejection) -> bool {
-    let more = [LimitUnmet::CharacterNeeded, LimitUnmet::ControlNeeded];
+    let more = [
+        LimitUnmet::CharacterNeeded,
+        LimitUnmet::ControlNeeded,
+        LimitUnmet::CameraNeeded,
+    ];
     let mut more = more
         .map(|unmet| RejectionReason::LimitUnmet { unmet })
         .into_iter();
@@ -372,8 +376,8 @@ fn stills_and_animations_are_routed_by_the_policy_too() {
         ..quality.clone()
     });
     // 192 by 341 pixels at $2.00 a million, 1080 by 1920 for a second at $1.50
-    // a million, and on fal two seconds at $0.20, four at $0.05 and 39 Frames of 24
-    // a second at $0.16, the least there is of each.
+    // a million, and on fal two seconds at $0.20 and four at $0.05, the least there
+    // is of each.
     assert_eq!(
         capped,
         [
@@ -386,7 +390,6 @@ fn stills_and_animations_are_routed_by_the_policy_too() {
                 vec![
                     over("alibaba/wan-3.0/image-to-video", "0.40"),
                     over(FAL_ANIMATIONS, "0.20"),
-                    over(common::fal::CAMERA_ENDPOINT, "0.26"),
                     over(metered[1], "3.1104"),
                 ]
             ),

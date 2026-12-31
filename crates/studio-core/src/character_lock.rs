@@ -13,7 +13,7 @@ use crate::character::{CharacterId, CharacterReference, Crop};
 use crate::compile::{CompileWarning, ExecutionDag};
 use crate::exec::MediaRef;
 use crate::fallback::Fallbacks;
-use crate::fitting::LimitUnmet;
+use crate::fitting::{Aspect, LimitUnmet};
 use crate::graph::NodeId;
 
 /// What an Endpoint takes of Characters. The default is nothing.
@@ -28,9 +28,20 @@ pub struct CharacterLimits {
     /// The fewest images it needs of each: 2 if it wants to see a Character
     /// from more than one side.
     pub fewest_each: u32,
+    /// How wide and how high, in pixels, an image has to be at least. 0 if
+    /// any will do.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub least_side: u32,
+    /// The longest shape an image may have, across or down. Any without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longest: Option<Aspect>,
     /// Whether it makes nothing without a Character.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needed: bool,
+}
+
+fn is_zero(pixels: &u32) -> bool {
+    *pixels == 0
 }
 
 /// A part of a request that not every other goes with.
@@ -63,6 +74,8 @@ pub struct CharacterWish {
     /// How many images there are of it. `None` if that isn't known, because
     /// something is wrong with it.
     pub images: Option<u32>,
+    /// How wide and high each of them is, in order, cut as it is sent.
+    pub sizes: Vec<(u32, u32)>,
 }
 
 impl CharacterLimits {
@@ -113,7 +126,41 @@ impl CharacterLimits {
                 break;
             }
         }
+        for (wish, &sent) in wished.iter().zip(&sent) {
+            for &size in wish.sizes.iter().take(sent as usize) {
+                self.check_image(wish, size)?;
+            }
+        }
         Ok(sent)
+    }
+
+    /// Why an image this wide and high of the Character of `wish` can't be
+    /// sent, if it can't.
+    fn check_image(&self, wish: &CharacterWish, size: (u32, u32)) -> Result<(), LimitUnmet> {
+        let (character, name) = (wish.character, wish.name.clone());
+        let (short, long) = (size.0.min(size.1), size.0.max(size.1));
+        if short < self.least_side {
+            return Err(LimitUnmet::CharacterImageSize {
+                character,
+                name,
+                size,
+                least: self.least_side,
+            });
+        }
+        let is_longer = |longest: &Aspect| {
+            let (across, down) = (longest.width(), longest.height());
+            let (most, least) = (across.max(down), across.min(down));
+            u64::from(long) * u64::from(least) > u64::from(short) * u64::from(most)
+        };
+        if let Some(longest) = self.longest.filter(is_longer) {
+            return Err(LimitUnmet::CharacterImageShape {
+                character,
+                name,
+                size,
+                longest,
+            });
+        }
+        Ok(())
     }
 }
 
@@ -173,10 +220,16 @@ impl DagCharacter {
     pub(crate) fn wish(&self) -> CharacterWish {
         // One that compiles has some.
         let images = count(self.sent.len() + self.left_out.len());
+        let all = self.sent.iter().chain(&self.left_out);
+        let sizes = all.filter_map(|image| match image.crop {
+            Some(crop) => Some((crop.width, crop.height)),
+            None => image.media.spec.size(),
+        });
         CharacterWish {
             character: self.character,
             name: self.name.clone(),
             images: (images > 0).then_some(images),
+            sizes: sizes.collect(),
         }
     }
 
@@ -249,6 +302,7 @@ mod tests {
             character: CharacterId(index as u64 + 1),
             name: format!("C{}", index + 1),
             images: Some(images),
+            sizes: vec![(400, 300); images as usize],
         };
         images.iter().enumerate().map(wish).collect()
     }
@@ -258,6 +312,8 @@ mod tests {
         images_each: 3,
         images: 4,
         fewest_each: 1,
+        least_side: 0,
+        longest: None,
         needed: false,
     };
 
@@ -274,6 +330,37 @@ mod tests {
         ] {
             assert_eq!(TWO_BY_THREE.fit(&wished(images)).unwrap(), sent);
         }
+    }
+
+    /// Only what is sent counts: the third is left out.
+    #[test]
+    fn an_image_that_is_too_small_is_refused_if_it_would_be_sent() {
+        let limits = |least_side| CharacterLimits {
+            images_each: 2,
+            least_side,
+            ..TWO_BY_THREE
+        };
+        let mut wished = wished(&[3]);
+        wished[0].sizes = vec![(400, 300), (301, 900), (10, 10)];
+
+        assert_eq!(limits(300).fit(&wished).unwrap(), [2]);
+        let refused = limits(302).fit(&wished).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "it takes images of 302x302 pixels at least, and one of C1 is 400x300"
+        );
+        let longest = Aspect::new(5, 2);
+        let limits = CharacterLimits {
+            longest,
+            ..limits(300)
+        };
+        let refused = limits.fit(&wished).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "it takes images of 5:2 at the longest, and one of C1 is 301x900"
+        );
+        wished[0].sizes[1] = (300, 750);
+        assert_eq!(limits.fit(&wished).unwrap(), [2]);
     }
 
     #[test]

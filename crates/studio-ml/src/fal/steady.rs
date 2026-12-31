@@ -50,7 +50,7 @@ impl Steady {
         });
         steady.ok_or_else(|| {
             unsupported(format!(
-                "a clip of {duration} seconds has no whole number of Frames"
+                "a video of {duration} seconds has no whole number of Frames"
             ))
         })
     }

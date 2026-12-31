@@ -534,7 +534,7 @@ pub enum CompileError {
     },
     /// A video on one of a Node's Control Map inputs ends before the video it
     /// is to steer does.
-    #[error("the {kind} map of Node {node} is {}, and the clip it is to steer is {}", seconds(*given), seconds(*asked))]
+    #[error("the {kind} map of Node {node} is {}, and the video it is to steer is {}", seconds(*given), seconds(*asked))]
     ControlTooShort {
         node: NodeId,
         kind: ControlKind,
@@ -916,9 +916,13 @@ impl<'a> Compiler<'a> {
         let mut makes_user_media = inputs.iter().any(|input| derived(&input));
         let (mut endpoint, mut cost, mut camera) = (None, None, None);
         let (mut warnings, mut rejected) = (Vec::new(), Vec::new());
-        if let Some(capability) = node_type.capability
-            && let mut wishes = self.wishes(capability, &params, &inputs, &characters)
-            && let () = self.check_lengths(node.id, &mut wishes)
+        let mut wished = None;
+        if let Some(capability) = node_type.capability {
+            let mut wishes = self.wishes(capability, &params, &inputs, &characters);
+            self.check_lengths(node.id, &mut wishes);
+            wished = Some((capability, wishes));
+        }
+        if let Some((capability, wishes)) = wished
             && let Some(routed) = self.route(node, capability, &wishes)
         {
             character_lock::send(&mut characters, &routed.quote.fitted.references);
@@ -3199,6 +3203,8 @@ mod tests {
             images_each: 2,
             images: 4,
             fewest_each: 1,
+            least_side: 0,
+            longest: None,
             needed: false,
         };
         compile(

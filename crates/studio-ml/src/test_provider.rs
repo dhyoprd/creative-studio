@@ -724,6 +724,8 @@ fn steered() -> [EndpointDescriptor; 6] {
                     images_each: 3,
                     images: 4,
                     fewest_each: 1,
+                    least_side: 0,
+                    longest: None,
                     needed: false,
                 },
                 ..Limits::default()
@@ -738,6 +740,8 @@ fn steered() -> [EndpointDescriptor; 6] {
                     images_each: 2,
                     images: 2,
                     fewest_each: 2,
+                    least_side: 0,
+                    longest: None,
                     needed: true,
                 },
                 ..Limits::default()

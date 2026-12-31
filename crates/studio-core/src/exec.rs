@@ -258,7 +258,7 @@ impl ExecCtx<'_> {
                     let given = video.duration;
                     if is_short(given, *clip) {
                         return Err(ExecError::failed(format!(
-                            "the {kind} map is {}, and the clip it is to steer is {}",
+                            "the {kind} map is {}, and the video it is to steer is {}",
                             seconds(given),
                             seconds(*clip)
                         )));

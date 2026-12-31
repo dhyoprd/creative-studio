@@ -507,7 +507,7 @@ fn a_map_may_not_end_before_its_clip(studio: &mut dyn Studio, bundles: &Path) {
     let RunOutcome::Failed { reason, .. } = film.finish().0 else {
         panic!("it followed half a map");
     };
-    let why = "the pose map is 1/2 s, and the clip it is to steer is 1 s";
+    let why = "the pose map is 1/2 s, and the video it is to steer is 1 s";
     assert!(reason.contains(why), "{reason}");
     assert_eq!(film.jobs(), [], "nothing was submitted");
 

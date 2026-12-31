@@ -191,7 +191,7 @@ impl MoveForm {
 }
 
 fn one_frame(rate: EditRate) -> Rational {
-    frame(f64::from(rate.den()) / f64::from(rate.num()), rate).unwrap_or(Rational::whole(1))
+    Rational::new(i64::from(rate.den()), rate.num()).unwrap_or(Rational::whole(1))
 }
 
 /// A field for `value`, in seconds, which lands on Frames.

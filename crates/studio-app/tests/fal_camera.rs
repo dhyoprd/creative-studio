@@ -344,3 +344,52 @@ fn a_moving_camera_is_routed_to_the_endpoint_that_follows_it() {
     assert_eq!(node.endpoint.as_ref().unwrap().id.0, CAMERA_ENDPOINT);
     assert_eq!(lost(&node), [CameraLoss::LensChange]);
 }
+
+/// It is made for cameras that move, and its videos have the shape of their
+/// first image. Both are known before anything is run or sent.
+#[test]
+fn what_that_endpoint_cannot_do_is_known_at_compile() {
+    let vendor = Loopback::replay([]);
+    let root = TestRoot::with_config(|config| config.providers.loopback_port = Some(vendor.port()));
+    let mut studio = InProcess::new(&root.engine);
+    studio
+        .request(Request::new(set(studio_ml::FAL, KEY)))
+        .unwrap();
+    // Of the video Endpoints, only this one says nothing of 4:5.
+    let film = &mut Film::new(&mut studio, root.bundles(), 24, (1080, 1350));
+    let (project, shot) = (film.project, film.shot);
+    let words = ParamValue::Text(PROMPT.to_owned());
+    let prompt = film.add("prompt", [("text", words)]);
+    let photo = film.import(&picture());
+    let photo = film.add("asset_source", [("asset", ParamValue::Asset(photo))]);
+    let video = film.add("image_to_video", []);
+    let set = film.add("set_source", []);
+    film.connect((prompt, "text"), (video, "prompt"));
+    film.connect((photo, "media"), (video, "first_image"));
+    film.set_output(video);
+    let why_not = |node: &DagNode| {
+        let mut rejected = node.rejected.iter();
+        let found = rejected.find(|rejected| rejected.endpoint.0 == CAMERA_ENDPOINT);
+        found.expect("it is ruled out").reason.to_string()
+    };
+
+    let without = compiled(film, video);
+    film.connect((set, "camera"), (video, "camera"));
+    film.send(Command::ApplyCameraMoves {
+        project,
+        shot,
+        moves: vec![go(MoveDirection::DollyIn, 1.0, 0)],
+    });
+    let node = compiled(film, video);
+
+    assert_eq!(
+        why_not(&without),
+        "it makes nothing without a camera that moves"
+    );
+    assert_eq!(node.camera, Some(CameraForm::Words));
+    let why = why_not(&node);
+    assert!(
+        why.starts_with("its videos have the shape of their first image"),
+        "{why}"
+    );
+}

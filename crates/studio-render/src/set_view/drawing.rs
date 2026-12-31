@@ -44,7 +44,7 @@ pub(super) struct Corner {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Scene {
+pub(super) struct Drawing {
     pub lines: Vec<Line>,
     /// Three for each triangle.
     pub corners: Vec<Corner>,
@@ -52,18 +52,18 @@ pub(super) struct Scene {
     pub middle: [f64; 3],
 }
 
-impl Scene {
+impl Drawing {
     /// The ground about what is under `view`, and a person who stands where
     /// the world begins and faces along z.
-    pub fn new(view: &View) -> Scene {
+    pub fn new(view: &View) -> Drawing {
         let middle = [view.at[0].round(), 0.0, view.at[2].round()];
-        let mut scene = Scene {
+        let mut drawing = Drawing {
             middle,
-            ..Scene::default()
+            ..Drawing::default()
         };
-        scene.ground();
-        scene.person();
-        scene
+        drawing.ground();
+        drawing.person();
+        drawing
     }
 
     fn line(&mut self, from: [f64; 3], to: [f64; 3], colour: Colour, width: f32) {
@@ -274,14 +274,14 @@ mod tests {
     use super::*;
     use crate::set_view::view::Orbit;
 
-    fn scene() -> Scene {
-        Scene::new(&View::outside(&Orbit::default(), 1.0))
+    fn drawing() -> Drawing {
+        Drawing::new(&View::outside(&Orbit::default(), 1.0))
     }
 
     #[test]
     fn the_person_stands_on_the_ground_and_is_1_75_metres_high() {
-        let scene = scene();
-        let heights = scene.corners.iter().map(|corner| corner.at[1]);
+        let drawing = drawing();
+        let heights = drawing.corners.iter().map(|corner| corner.at[1]);
         let highest = heights.clone().fold(f64::MIN, f64::max);
         let lowest = heights.fold(f64::MAX, f64::min);
         assert!((highest - 1.75).abs() < 0.01, "{highest}");
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn the_ground_has_a_line_at_every_metre() {
-        let mut across: Vec<_> = (scene().lines.iter())
+        let mut across: Vec<_> = (drawing().lines.iter())
             .filter(|line| line.from[0] == line.to[0])
             .map(|line| line.from[0])
             .collect();
@@ -312,12 +312,12 @@ mod tests {
         };
         let path = CameraPath::new(vec![key(0, 0.0, 4.0), key(1, 3.0, 3.0), key(4, 3.0, -2.0)]);
         let path = path.unwrap();
-        let mut scene = scene();
-        let before = scene.lines.len();
+        let mut drawing = drawing();
+        let before = drawing.lines.len();
 
-        scene.path(&path);
+        drawing.path(&path);
 
-        let drawn = &scene.lines[before..];
+        let drawn = &drawing.lines[before..];
         assert_eq!(drawn.len(), 2 * PIECES_OF_A_SPAN);
         let half = path.at(Rational::new(1, 2).unwrap());
         assert_eq!(drawn[PIECES_OF_A_SPAN / 2].from, position(&half));
@@ -326,9 +326,9 @@ mod tests {
 
     #[test]
     fn a_camera_that_stands_still_has_no_path() {
-        let mut scene = scene();
-        let before = scene.lines.len();
-        scene.path(&CameraPath::default());
-        assert_eq!(scene.lines.len(), before);
+        let mut drawing = drawing();
+        let before = drawing.lines.len();
+        drawing.path(&CameraPath::default());
+        assert_eq!(drawing.lines.len(), before);
     }
 }

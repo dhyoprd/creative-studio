@@ -353,7 +353,7 @@ fn z_image_controlled() -> EndpointDescriptor {
         limits: Limits {
             controls: ControlLimits {
                 images: ControlKind::ALL.into(),
-                strength: Some(all_or_nothing(750_000)),
+                strength: Some(none_to_all(750_000)),
                 ..ONE_MAP
             },
             ..Limits::default()
@@ -372,7 +372,7 @@ const ONE_MAP: ControlLimits = ControlLimits {
 };
 
 /// Strengths from 0 to 1, of which so many millionths are recommended.
-const fn all_or_nothing(auto: i64) -> StrengthRange {
+const fn none_to_all(auto: i64) -> StrengthRange {
     StrengthRange {
         min: Millionths::ZERO,
         max: Millionths::ONE,
@@ -497,6 +497,8 @@ const ANY_TEN: CharacterLimits = CharacterLimits {
     images_each: 10,
     images: 10,
     fewest_each: 1,
+    least_side: 0,
+    longest: None,
     needed: true,
 };
 
@@ -920,6 +922,10 @@ const ELEMENTS: CharacterLimits = CharacterLimits {
     images_each: 4,
     images: 28,
     fewest_each: 2,
+    // "Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect
+    // ratio: 2.50".
+    least_side: 300,
+    longest: Aspect::new(5, 2),
     needed: true,
 };
 
@@ -1011,7 +1017,8 @@ fn h3_camera() -> EndpointDescriptor {
     EndpointDescriptor {
         // No board rates it with the adapter. Without, it is rated 1114, but
         // this one is for a scene that is "frozen", as the prompt it has of
-        // its own says. So for a Node without a camera it is a middling one.
+        // its own says. So it is a middling one, and only for a camera that
+        // moves.
         quality: 0.50,
         // Five seconds at 768p, as in the page's example.
         est_cost_usd: 0.40,
@@ -1032,6 +1039,8 @@ fn h3_camera() -> EndpointDescriptor {
             },
             inputs: vec![MediaKind::Image],
             camera: CameraForm::Path { lens: false },
+            camera_needed: true,
+            first_image_shapes: true,
             ..Limits::default()
         },
         output_rights: Some(OutputRights::Commercial),
@@ -1091,7 +1100,9 @@ fn h3_camera_input(request: &JobRequest) -> Result<Value, ProviderError> {
             "it takes a prompt of up to {H3_LONGEST_PROMPT} characters"
         ));
     }
-    if !(first_image.spec.size()).is_some_and(|image| is_about_of(image, *frame_size)) {
+    let image =
+        (first_image.spec.size()).and_then(|(width, height)| Format::new(width, height).ok());
+    if !image.is_some_and(|image| image.is_about(*frame_size)) {
         return unsupported(format!(
             "its videos have the shape of their first image, which isn't that of {}x{}",
             frame_size.width(),
@@ -1121,13 +1132,6 @@ fn h3_camera_input(request: &JobRequest) -> Result<Value, ProviderError> {
         input["camera_poses_scale"] = (1.0 / focused).into();
     }
     Ok(input)
-}
-
-/// Whether a picture of these sides has the shape of `size`, but for how its
-/// sides were rounded.
-fn is_about_of((width, height): (u32, u32), size: Format) -> bool {
-    let shape = |width, height| f64::from(width) / f64::from(height);
-    (shape(width, height) / shape(size.width(), size.height()) - 1.0).abs() < 0.02
 }
 
 /// LTX 2.3 by Lightricks, distilled, making a video that follows another: a
@@ -1169,7 +1173,7 @@ fn ltx() -> EndpointDescriptor {
             },
             controls: ControlLimits {
                 videos: ControlKind::ALL.into(),
-                strength: Some(all_or_nothing(1_000_000)),
+                strength: Some(none_to_all(1_000_000)),
                 ..ONE_MAP
             },
             ..Limits::default()

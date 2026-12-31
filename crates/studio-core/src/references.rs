@@ -15,6 +15,7 @@ use crate::analysis::{AnalysisSubject, Experts, Findings, Inquiry, Lab, Referenc
 use crate::blobs::BlobHash;
 use crate::bounds::Bounds;
 use crate::character::{CharacterId, CharacterReference, Crop};
+use crate::control::Share;
 use crate::error::Error;
 use crate::exec::{ExecError, MediaRef};
 use crate::faces::{Face, FaceEmbedding, SamePerson, Similarity};
@@ -147,21 +148,22 @@ struct Measured {
     alike: Vec<Vec<Similarity>>,
 }
 
-/// What was measured of one face.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// What was measured of one face, each rounded once, as anything remembered
+/// is (ADR-0006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Portrait {
-    bounds: Bounds,
+    face: Face,
     /// How much detail it has room for, how squarely it looks into the camera
-    /// and how sharp it is: each from 0 to 1.
-    size: f32,
-    front: f32,
-    sharp: f32,
+    /// and how sharp it is.
+    size: Share,
+    front: Share,
+    sharp: Share,
 }
 
 impl Portrait {
     /// How good a reference it makes by itself.
-    fn quality(&self) -> f32 {
-        self.size * self.front * self.sharp
+    fn quality(&self) -> f64 {
+        self.size.value() * self.front.value() * self.sharp.value()
     }
 }
 
@@ -194,7 +196,7 @@ impl Inquiry for References {
 
     fn about(&self) -> String {
         let shown: Vec<_> = self.shown.iter().map(Shown::key).collect();
-        json(&("references", 2, shown))
+        json(&("references", 3, shown))
     }
 
     fn answer(&self, lab: &Lab<'_>) -> Result<String, ExecError> {
@@ -265,7 +267,7 @@ struct Judged {
     note: Option<ReferenceNote>,
     /// Which of its faces is the Character's, as far as anybody can tell.
     face: Option<usize>,
-    quality: f32,
+    quality: f64,
 }
 
 impl Judged {
@@ -352,12 +354,12 @@ impl Measured {
 /// The part of `shown` around the face at `at` among its `faces`, with no more
 /// of the others than can be helped.
 fn around(shown: &Shown, faces: &[Portrait], at: usize) -> Crop {
-    let face = faces[at].bounds;
+    let face = shown.bounds(&faces[at].face);
     let part = shown.part();
     let mut crop = face.with_room().within(part).large_enough(part);
     for (_, other) in faces.iter().enumerate().filter(|(other, _)| *other != at) {
         // Cut off on the side where the most room is between them.
-        let other = other_side(&face, &other.bounds);
+        let other = other_side(&face, &shown.bounds(&other.face));
         match other {
             Side::Right(from) => crop.right = crop.right.min(from),
             Side::Left(to) => crop.left = crop.left.max(to),
@@ -404,13 +406,19 @@ fn portraits(lab: &Lab<'_>, shown: &Shown, faces: &[Face]) -> Result<Vec<Portrai
     let measure = |face: &Face| {
         let bounds = shown.bounds(face);
         Portrait {
-            bounds,
-            size: (bounds.size() / LARGE).clamp(0.0, 1.0),
-            front: front(shown, face),
-            sharp: sharpness(&picture, &bounds),
+            face: *face,
+            size: share(bounds.size() / LARGE),
+            front: share(front(shown, face)),
+            sharp: share(sharpness(&picture, &bounds)),
         }
     };
     Ok(faces.iter().map(measure).collect())
+}
+
+/// The nearest to `measured` that is from none to all.
+fn share(measured: f32) -> Share {
+    let within = f64::from(measured).clamp(0.0, 1.0);
+    Share::new(within).expect("from none to all")
 }
 
 /// How squarely `face` looks into the camera, from 0 to 1: by how near its
@@ -498,6 +506,8 @@ fn variance(values: impl Iterator<Item = f32>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::faces::FaceLandmarks;
+    use crate::positions::{Confidence, Point};
 
     const SAME: SamePerson = SamePerson {
         likely: Similarity::from_millionths(363_000).unwrap(),
@@ -505,16 +515,23 @@ mod tests {
     };
 
     fn portrait(quality: f32) -> Portrait {
+        let anywhere = Point::new(0.5, 0.5).unwrap();
         Portrait {
-            bounds: Bounds {
-                left: 0.0,
-                top: 0.0,
-                right: 10.0,
-                bottom: 10.0,
+            face: Face {
+                top_left: anywhere,
+                bottom_right: anywhere,
+                landmarks: FaceLandmarks {
+                    right_eye: anywhere,
+                    left_eye: anywhere,
+                    nose: anywhere,
+                    right_mouth: anywhere,
+                    left_mouth: anywhere,
+                },
+                confidence: Confidence::new(1.0).unwrap(),
             },
-            size: quality,
-            front: 1.0,
-            sharp: 1.0,
+            size: share(quality),
+            front: share(1.0),
+            sharp: share(1.0),
         }
     }
 
