@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::api::Mutation;
 use crate::asset::{Asset, AssetId, Ingested};
+use crate::camera::CameraPath;
 use crate::error::Error;
 use crate::fallback::TakeFallback;
 use crate::graph::{Connection, Detached, Node, NodeEditor, NodeId, NodePin, ParamValue};
@@ -53,6 +54,10 @@ pub(crate) enum Change {
     },
     DeleteShot {
         shot: ShotId,
+    },
+    SetCamera {
+        shot: ShotId,
+        camera: CameraPath,
     },
     AddNode {
         shot: ShotId,
@@ -187,6 +192,7 @@ impl Change {
             Change::RenameShot { .. } => Mutation::RenameShot,
             Change::MoveShot { .. } => Mutation::MoveShot,
             Change::DeleteShot { .. } => Mutation::DeleteShot,
+            Change::SetCamera { .. } => Mutation::SetCamera,
             Change::AddNode { .. } => Mutation::AddNode,
             Change::RemoveNode { .. } => Mutation::RemoveNode,
             Change::Connect { .. } => Mutation::Connect,
@@ -231,6 +237,7 @@ impl Change {
             Change::RenameShot { shot, name } => (Edit::RenameShot { shot, name }, None),
             Change::MoveShot { shot, to } => (Edit::MoveShot { shot, to }, None),
             Change::DeleteShot { shot } => (Edit::RemoveShot { shot }, None),
+            Change::SetCamera { shot, camera } => (Edit::SetCamera { shot, camera }, None),
             Change::AddNode {
                 shot,
                 node_type,
@@ -576,6 +583,10 @@ pub(crate) enum Edit {
         shot: ShotId,
         to: Slot,
     },
+    SetCamera {
+        shot: ShotId,
+        camera: CameraPath,
+    },
     InsertNode {
         shot: ShotId,
         node: Node,
@@ -743,6 +754,10 @@ impl Edit {
             Edit::MoveShot { shot, to } => Edit::MoveShot {
                 shot,
                 to: storyboard.move_shot(shot, to)?,
+            },
+            Edit::SetCamera { shot, camera } => Edit::SetCamera {
+                shot,
+                camera: storyboard.set_camera(shot, camera)?,
             },
             Edit::InsertNode {
                 shot,

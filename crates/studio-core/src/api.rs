@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::acceptance::RunAcceptance;
 use crate::asset::AssetId;
+use crate::camera::{CameraKey, CameraSample, CameraTimes};
 use crate::compile::ExecutionDag;
 use crate::error::Error;
 use crate::export::{ExportCodec, ExportId, ExportRecord};
@@ -157,6 +158,16 @@ pub enum Command {
     DeleteShot {
         project: ProjectId,
         shot: ShotId,
+    },
+    /// Replaces a Shot's virtual camera as a whole with the Camera Path
+    /// through `keys`, given in any order, or without them with that of a
+    /// Shot nobody has directed. To copy another Shot's, give its keys. The
+    /// rotations are normalised.
+    SetCamera {
+        project: ProjectId,
+        shot: ShotId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keys: Option<Vec<CameraKey>>,
     },
     /// Adds a Node of `node_type` to a Shot's Node Graph, with `params` set.
     /// Whether the type exists, and the params fit it, is for `compile` to say.
@@ -347,6 +358,14 @@ pub enum Command {
     Compile {
         project: ProjectId,
         shot: ShotId,
+    },
+    /// A Shot's virtual camera at the moments `times` names, as the preview
+    /// and every Provider get it. Before its first key and after its last, it
+    /// is as it is there.
+    SampleCamera {
+        project: ProjectId,
+        shot: ShotId,
+        times: CameraTimes,
     },
     /// The Shot's Takes, oldest first, and which one is selected.
     ListTakes {
@@ -711,6 +730,10 @@ pub enum Reply {
         endpoints: Vec<EndpointChoice>,
         /// Their Models, by id, each with the Endpoint a pin to it means now.
         models: Vec<ModelChoice>,
+    },
+    /// A Shot's virtual camera at each moment asked for, in that order.
+    CameraSamples {
+        samples: Vec<CameraSample>,
     },
     /// A Shot's Takes, oldest first.
     Takes {
@@ -1085,6 +1108,7 @@ pub enum Mutation {
     RenameShot,
     MoveShot,
     DeleteShot,
+    SetCamera,
     // Node Graph mutations, each on one Shot's Node Graph.
     AddNode,
     RemoveNode,

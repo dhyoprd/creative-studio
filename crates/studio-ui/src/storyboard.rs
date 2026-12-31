@@ -656,7 +656,7 @@ mod tests {
     use super::*;
     use crate::jobs::tests::project;
     use crate::legible::tests::assert_legible_everywhere;
-    use studio_core::NodeGraph;
+    use studio_core::{NodeGraph, Set};
 
     #[test]
     fn every_text_is_legible() {
@@ -664,6 +664,7 @@ mod tests {
             id: ShotId(id),
             name: format!("Shot {id}"),
             graph: NodeGraph::default(),
+            set: Set::default(),
             takes: Vec::new(),
             selected_take: None,
         };

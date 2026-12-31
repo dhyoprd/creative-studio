@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::acceptance::{RunNeed, in_words};
 use crate::api::ProtocolVersion;
 use crate::asset::AssetId;
+use crate::camera::CameraProblem;
 use crate::compile::CompileError;
 use crate::export::ExportId;
 use crate::graph::{NodeId, PortRef};
@@ -101,6 +102,10 @@ pub enum Error {
     /// The project's Storyboard has no Shot with this id.
     #[error("Shot {shot} does not exist")]
     ShotNotFound { shot: ShotId },
+
+    /// No virtual camera can be as asked.
+    #[error("the camera can't be that: {problem}")]
+    CameraRefused { problem: CameraProblem },
 
     /// The Shot's Node Graph has no Node with this id.
     #[error("Node {node} does not exist")]
@@ -351,6 +356,7 @@ impl Error {
             Error::Storage { .. } => 1300,
             Error::SceneNotFound { .. } => 1400,
             Error::ShotNotFound { .. } => 1401,
+            Error::CameraRefused { .. } => 1402,
             Error::NodeNotFound { .. } => 1500,
             Error::ConnectionNotFound { .. } => 1501,
             Error::InputAlreadyConnected { .. } => 1502,
@@ -396,6 +402,12 @@ impl Error {
         Error::Storage {
             message: error.to_string(),
         }
+    }
+}
+
+impl From<CameraProblem> for Error {
+    fn from(problem: CameraProblem) -> Error {
+        Error::CameraRefused { problem }
     }
 }
 
@@ -500,6 +512,13 @@ mod tests {
                 Error::ShotNotFound { shot: ShotId(1) },
                 1401,
                 "shot_not_found",
+            ),
+            (
+                Error::CameraRefused {
+                    problem: CameraProblem::NoKeys,
+                },
+                1402,
+                "camera_refused",
             ),
             (
                 Error::NodeNotFound { node: NodeId(1) },

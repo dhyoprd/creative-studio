@@ -7,6 +7,7 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::camera::{CameraPath, Set};
 use crate::error::Error;
 use crate::graph::NodeGraph;
 use crate::take::{Take, TakeId};
@@ -63,6 +64,9 @@ pub struct Shot {
     pub id: ShotId,
     pub name: String,
     pub graph: NodeGraph,
+    /// The 3D space it is staged in, with its virtual camera.
+    #[serde(default)]
+    pub set: Set,
     /// Every Take the Shot's Runs yielded, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub takes: Vec<Take>,
@@ -89,6 +93,7 @@ impl Shot {
             id,
             name,
             graph: NodeGraph::default(),
+            set: Set::default(),
             takes: Vec::new(),
             selected_take: None,
         }
@@ -163,6 +168,18 @@ impl Storyboard {
         Ok(std::mem::replace(
             &mut self.shots_mut(scene)?[index].name,
             name,
+        ))
+    }
+
+    /// Gives a Shot's virtual camera another path, returning its old one.
+    pub(crate) fn set_camera(
+        &mut self,
+        shot: ShotId,
+        camera: CameraPath,
+    ) -> Result<CameraPath, Error> {
+        Ok(std::mem::replace(
+            &mut self.shot_mut(shot)?.set.camera,
+            camera,
         ))
     }
 

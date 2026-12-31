@@ -1505,6 +1505,8 @@ fn action_name(command: &Command) -> &'static str {
         Command::RenameShot { .. } => "Renaming the Shot",
         Command::MoveShot { .. } => "Moving the Shot",
         Command::DeleteShot { .. } => "Deleting the Shot",
+        Command::SetCamera { .. } => "Setting the camera",
+        Command::SampleCamera { .. } => "Reading the camera",
         Command::AddNode { .. } => "Adding the Node",
         Command::RemoveNode { .. } => "Deleting the Node",
         Command::Connect { .. } => "Connecting the ports",

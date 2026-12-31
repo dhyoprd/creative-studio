@@ -83,6 +83,309 @@
       "$ref": "#/$defs/BlobHash",
       "description": "A Node output's content address (ADR-0006): a BLAKE3 hash over the\nNode's type and version, params, seed, routed Endpoint and its model\nhash, and the keys of the outputs that feed it. Equal keys mean equal\ninputs, so an output already made under a key can be reused."
     },
+    "Camera": {
+      "description": "The whole of a virtual camera at one moment.",
+      "properties": {
+        "f_stop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Millionths"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`None` for a lens that keeps everything sharp."
+        },
+        "focal_length": {
+          "$ref": "#/$defs/Millionths",
+          "description": "In millimetres."
+        },
+        "focus_distance": {
+          "$ref": "#/$defs/Millionths",
+          "description": "How far away it is focused, in metres."
+        },
+        "position": {
+          "description": "Where it is, as x, y and z in metres.",
+          "items": {
+            "$ref": "#/$defs/Millionths"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "rotation": {
+          "description": "How it is turned: the unit quaternion x, y, z, w that takes a camera\nlooking down −Z with Y up to this one. A Camera Path keeps it\nnormalised, and of its two forms the one with a positive `w`.",
+          "items": {
+            "$ref": "#/$defs/Millionths"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "sensor": {
+          "$ref": "#/$defs/Sensor"
+        }
+      },
+      "required": [
+        "position",
+        "rotation",
+        "focal_length",
+        "sensor",
+        "focus_distance"
+      ],
+      "type": "object"
+    },
+    "CameraKey": {
+      "description": "One moment of a Camera Path, and the camera there.",
+      "properties": {
+        "camera": {
+          "$ref": "#/$defs/Camera"
+        },
+        "time": {
+          "$ref": "#/$defs/Rational",
+          "description": "In seconds from the start of the Shot."
+        }
+      },
+      "required": [
+        "time",
+        "camera"
+      ],
+      "type": "object"
+    },
+    "CameraPath": {
+      "description": "The keyframed motion and lens of a Set's virtual camera, in Shot-local\ntime. It has at least one key, in order of time, and each is sound.",
+      "properties": {
+        "keys": {
+          "items": {
+            "$ref": "#/$defs/CameraKey"
+          },
+          "maxItems": 10000,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "keys"
+      ],
+      "type": "object"
+    },
+    "CameraProblem": {
+      "description": "Why a camera, or a change of one, is refused.",
+      "oneOf": [
+        {
+          "properties": {
+            "problem": {
+              "const": "no_keys",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "most": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "problem": {
+              "const": "too_many_keys",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem",
+            "most"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "problem": {
+              "const": "same_time",
+              "type": "string"
+            },
+            "time": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "problem",
+            "time"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "problem": {
+              "const": "before_start",
+              "type": "string"
+            },
+            "time": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "problem",
+            "time"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "All four of a rotation's numbers are 0.",
+          "properties": {
+            "problem": {
+              "const": "no_rotation",
+              "type": "string"
+            },
+            "time": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "problem",
+            "time"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "problem": {
+              "const": "lens_not_positive",
+              "type": "string"
+            },
+            "time": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "problem",
+            "time"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "problem": {
+              "const": "sensor_not_positive",
+              "type": "string"
+            },
+            "time": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "problem",
+            "time"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "problem": {
+              "const": "focus_not_positive",
+              "type": "string"
+            },
+            "time": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "problem",
+            "time"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "problem": {
+              "const": "f_stop_not_positive",
+              "type": "string"
+            },
+            "time": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "problem",
+            "time"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CameraSample": {
+      "description": "A Shot's camera at one moment.",
+      "properties": {
+        "camera": {
+          "$ref": "#/$defs/Camera"
+        },
+        "framing": {
+          "$ref": "#/$defs/Framing",
+          "description": "For the project's primary Format."
+        },
+        "time": {
+          "$ref": "#/$defs/Rational",
+          "description": "In seconds from the start of the Shot."
+        }
+      },
+      "required": [
+        "time",
+        "camera",
+        "framing"
+      ],
+      "type": "object"
+    },
+    "CameraTimes": {
+      "description": "Which moments of a Shot's camera are asked for.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`rate` times a second from the start of `span`, up to its end but not\nat it, as Frames are.",
+          "properties": {
+            "rate": {
+              "properties": {
+                "rate": {
+                  "$ref": "#/$defs/EditRate"
+                },
+                "span": {
+                  "$ref": "#/$defs/TimeRange"
+                }
+              },
+              "required": [
+                "rate",
+                "span"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "rate"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each of these, in seconds from the start of the Shot.",
+          "properties": {
+            "at": {
+              "items": {
+                "$ref": "#/$defs/Rational"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "at"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Capability": {
       "description": "A kind of generation or analysis a Node asks for, independent of which\nModel fulfils it. Adding one is an additive change to core (ADR-0019).",
       "oneOf": [
@@ -1937,6 +2240,23 @@
           "type": "object"
         },
         {
+          "description": "No virtual camera can be as asked.",
+          "properties": {
+            "error": {
+              "const": "camera_refused",
+              "type": "string"
+            },
+            "problem": {
+              "$ref": "#/$defs/CameraProblem"
+            }
+          },
+          "required": [
+            "error",
+            "problem"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Shot's Node Graph has no Node with this id.",
           "properties": {
             "error": {
@@ -3448,6 +3768,33 @@
       "minimum": 0,
       "type": "integer"
     },
+    "Framing": {
+      "description": "Which part of the sensor makes the picture, and how much of the world is\nin it.",
+      "properties": {
+        "height": {
+          "$ref": "#/$defs/Millionths"
+        },
+        "horizontal_view": {
+          "$ref": "#/$defs/Millionths",
+          "description": "How much of the world is in the picture from its left to its right\nedge, in degrees."
+        },
+        "vertical_view": {
+          "$ref": "#/$defs/Millionths",
+          "description": "The same from its top to its bottom edge."
+        },
+        "width": {
+          "$ref": "#/$defs/Millionths",
+          "description": "How large the part is, in millimetres. It is in the sensor's middle."
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "horizontal_view",
+        "vertical_view"
+      ],
+      "type": "object"
+    },
     "ImageSpec": {
       "description": "A still image: one frame, shown at every time.",
       "properties": {
@@ -4235,6 +4582,11 @@
         }
       ]
     },
+    "Millionths": {
+      "description": "A number in whole millionths of its unit, such as 1,600,000 for 1.6 m. It\nis exact: it is compared, hashed, stored and sent as what it is.",
+      "format": "int64",
+      "type": "integer"
+    },
     "MissedFallback": {
       "description": "An Endpoint that a Node's failed Job could have gone to.",
       "properties": {
@@ -4431,6 +4783,7 @@
             "rename_shot",
             "move_shot",
             "delete_shot",
+            "set_camera",
             "add_node",
             "remove_node",
             "connect",
@@ -6015,6 +6368,26 @@
           "type": "object"
         },
         {
+          "description": "A Shot's virtual camera at each moment asked for, in that order.",
+          "properties": {
+            "reply": {
+              "const": "camera_samples",
+              "type": "string"
+            },
+            "samples": {
+              "items": {
+                "$ref": "#/$defs/CameraSample"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "reply",
+            "samples"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A Shot's Takes, oldest first.",
           "properties": {
             "reply": {
@@ -6872,6 +7245,44 @@
           "type": "object"
         },
         {
+          "description": "Replaces a Shot's virtual camera as a whole with the Camera Path\nthrough `keys`, given in any order, or without them with that of a\nShot nobody has directed. To copy another Shot's, give its keys. The\nrotations are normalised.",
+          "properties": {
+            "method": {
+              "const": "set_camera",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "keys": {
+                  "items": {
+                    "$ref": "#/$defs/CameraKey"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Adds a Node of `node_type` to a Shot's Node Graph, with `params` set.\nWhether the type exists, and the params fit it, is for `compile` to say.",
           "properties": {
             "method": {
@@ -7673,6 +8084,39 @@
               "required": [
                 "project",
                 "shot"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Shot's virtual camera at the moments `times` names, as the preview\nand every Provider get it. Before its first key and after its last, it\nis as it is there.",
+          "properties": {
+            "method": {
+              "const": "sample_camera",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                },
+                "times": {
+                  "$ref": "#/$defs/CameraTimes"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "times"
               ],
               "type": "object"
             }
@@ -9031,6 +9475,60 @@
       "minimum": 0,
       "type": "integer"
     },
+    "Sensor": {
+      "description": "How large a camera's sensor is, in millimetres.",
+      "properties": {
+        "height": {
+          "$ref": "#/$defs/Millionths"
+        },
+        "width": {
+          "$ref": "#/$defs/Millionths"
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "Set": {
+      "description": "The 3D spatial content one Shot is staged in. So far that is only its\nvirtual camera.",
+      "properties": {
+        "camera": {
+          "$ref": "#/$defs/CameraPath",
+          "default": {
+            "keys": [
+              {
+                "camera": {
+                  "focal_length": 35000000,
+                  "focus_distance": 4000000,
+                  "position": [
+                    0,
+                    1600000,
+                    3666061
+                  ],
+                  "rotation": [
+                    -204310,
+                    0,
+                    0,
+                    978906
+                  ],
+                  "sensor": {
+                    "height": 24000000,
+                    "width": 36000000
+                  }
+                },
+                "time": {
+                  "den": 1,
+                  "num": 0
+                }
+              }
+            ]
+          }
+        }
+      },
+      "type": "object"
+    },
     "Shot": {
       "description": "One continuous virtual-camera take, owning exactly one Node Graph.",
       "properties": {
@@ -9053,6 +9551,41 @@
             }
           ],
           "description": "The Take Clips of this Shot follow, if it has any."
+        },
+        "set": {
+          "$ref": "#/$defs/Set",
+          "default": {
+            "camera": {
+              "keys": [
+                {
+                  "camera": {
+                    "focal_length": 35000000,
+                    "focus_distance": 4000000,
+                    "position": [
+                      0,
+                      1600000,
+                      3666061
+                    ],
+                    "rotation": [
+                      -204310,
+                      0,
+                      0,
+                      978906
+                    ],
+                    "sensor": {
+                      "height": 24000000,
+                      "width": 36000000
+                    }
+                  },
+                  "time": {
+                    "den": 1,
+                    "num": 0
+                  }
+                }
+              ]
+            }
+          },
+          "description": "The 3D space it is staged in, with its virtual camera."
         },
         "takes": {
           "description": "Every Take the Shot's Runs yielded, oldest first.",
