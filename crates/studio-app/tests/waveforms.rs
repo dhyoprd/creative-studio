@@ -9,14 +9,16 @@ use common::film::Film;
 use common::sounds::{self, RATE, fixture, in_process, over_json_rpc};
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Event, Reply};
-use studio_core::{AssetId, Error, Rational, SoundLayout, Waveform};
+use studio_core::{AssetId, Error, Rational, SoundLayout, TimeRange, Waveform};
 
 fn asked(film: &Film<'_>, asset: AssetId, seconds: i64, points: u32) -> Command {
     Command::GetWaveform {
         project: film.project,
         asset,
-        from: Rational::ZERO,
-        to: Rational::whole(seconds),
+        range: TimeRange {
+            start: Rational::ZERO,
+            end: Rational::whole(seconds),
+        },
         points,
     }
 }
@@ -158,16 +160,18 @@ fn what_has_no_waveform_says_why_over_json_rpc() {
     over_json_rpc(what_has_no_waveform_says_why);
 }
 
-/// The file was whole when it was imported.
+/// What is in the way is told once, and is no reason not to try again.
 #[test]
-fn a_sound_that_can_no_longer_be_read_says_why() {
+fn a_file_that_is_gone_for_a_while_is_looked_at_again() {
     let root = TestRoot::new();
     let studio = &mut InProcess::new(&root.engine);
     let film = &mut Film::new(studio, root.bundles(), 24, (128, 96));
     let song = film.import(&fixture("tone.opus"));
     let blob = film.snapshot().project.assets[0].blob;
     let bundle = root.bundles().join("Lighthouse.studio");
-    std::fs::remove_file(common::blob(&bundle, &blob.to_hex())).unwrap();
+    let blob = common::blob(&bundle, &blob.to_hex());
+    let bytes = std::fs::read(&blob).unwrap();
+    std::fs::remove_file(&blob).unwrap();
 
     let command = asked(film, song, 1, 10);
     let Reply::WaveformPending { .. } = film.send(command.clone()) else {
@@ -176,8 +180,13 @@ fn a_sound_that_can_no_longer_be_read_says_why() {
     await_waveform(film, song);
 
     let refused = film.refusal(command);
-    let Error::SoundUnreadable { asset, .. } = refused else {
-        panic!("expected SoundUnreadable, got {refused:?}");
+    let Error::Storage { message } = refused else {
+        panic!("expected Storage, got {refused:?}");
     };
-    assert_eq!(asset, song);
+    assert!(message.contains("cannot read the sound"), "{message}");
+
+    std::fs::write(&blob, bytes).unwrap();
+    let (heard, was_known) = waveform(film, song, 1, 10);
+    assert!(!was_known);
+    assert_ne!(heard.channels[0][0], [0.0; 2]);
 }

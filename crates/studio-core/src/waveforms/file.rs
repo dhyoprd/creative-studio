@@ -2,10 +2,10 @@
 //! few samples, at a few levels of detail, so that any stretch of a sound of
 //! any length is read with a few thousand of them.
 //!
-//! The file is a header, the magic bytes and how many channels and samples
-//! there are, then the levels from the finest to the coarsest. A level is its
-//! buckets in order, each a pair of floats for each channel. All of it is
-//! little-endian.
+//! The file is a header, then the levels from the finest to the coarsest. The
+//! header is the magic bytes, how many channels and samples there are, and how
+//! many samples a bucket of the finest level is of. A level is its buckets in
+//! order, each a pair of floats for each channel. All of it is little-endian.
 
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
@@ -15,17 +15,20 @@ use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 use crate::media::SoundFormat;
-use crate::time::Rational;
+use crate::time::{Rational, TimeRange};
 
 const MAGIC: &[u8; 8] = b"studwav1";
-const HEADER: u64 = 8 + 8 + 8;
-/// The rate they are of, whatever the sound's own.
+const HEADER: u64 = 8 * 4;
+/// Every sound is read at this rate, so that a bucket is as long in any.
 pub(super) const RATE: u32 = SoundFormat::PROJECT.sample_rate;
-/// How many samples a bucket of each level is of. The finest is under three
-/// thousandths of a second.
-const LEVELS: [u64; 4] = [128, 128 * 8, 128 * 64, 128 * 512];
 /// How many buckets of one level make up one of the next.
-const PER_NEXT: usize = 8;
+const PER_NEXT: u64 = 8;
+/// The finest level has no more buckets than this, if its sound is as long as
+/// it is said to be. So one of up to twenty seconds is kept by the sample, and
+/// of one of three minutes every sixth of a thousandth of a second.
+const MOST_BUCKETS: u64 = 1 << 20;
+/// The coarsest level has buckets of at least this many samples.
+const COARSEST: u64 = 1 << 15;
 /// A point is made of at least this many buckets, if a level is that fine.
 const PER_POINT: u64 = 4;
 
@@ -39,9 +42,50 @@ fn widen(of: &mut Extremes, by: Extremes) {
     *of = [of[0].min(by[0]), of[1].max(by[1])];
 }
 
-/// How many buckets of `level` cover this many samples.
-fn buckets(level: usize, samples: u64) -> u64 {
-    samples.div_ceil(LEVELS[level])
+/// How many samples a bucket of each level is of, if one of the `finest` is of
+/// so many.
+fn levels(finest: u64) -> Vec<u64> {
+    let mut levels = vec![finest];
+    let mut size = finest;
+    while size < COARSEST {
+        size *= PER_NEXT;
+        levels.push(size);
+    }
+    levels
+}
+
+/// How many samples a bucket of the finest level is of, for a sound this long.
+fn finest(samples: u64) -> u64 {
+    let mut finest = 1;
+    while samples.div_ceil(finest) > MOST_BUCKETS && finest < COARSEST {
+        finest *= PER_NEXT;
+    }
+    finest
+}
+
+/// The bucket that a level is at while it is written.
+#[derive(Clone)]
+struct Unfinished {
+    /// Of each channel.
+    extremes: Vec<Extremes>,
+    /// How many samples, or buckets of the level before, are in it.
+    made_of: u64,
+}
+
+impl Unfinished {
+    fn new(channels: usize) -> Unfinished {
+        Unfinished {
+            extremes: vec![NOTHING; channels],
+            made_of: 0,
+        }
+    }
+
+    fn add(&mut self, extremes: impl IntoIterator<Item = Extremes>) {
+        for (own, by) in self.extremes.iter_mut().zip(extremes) {
+            widen(own, by);
+        }
+        self.made_of += 1;
+    }
 }
 
 /// Writes one from a sound as it is read. The file appears whole or not at
@@ -51,40 +95,41 @@ pub(super) struct WaveformWriter {
     file: BufWriter<NamedTempFile>,
     channels: usize,
     samples: u64,
-    /// The bucket that each level is at, for each channel, and how many it is
-    /// made of so far: samples in the finest, and buckets of the level before
-    /// in the others.
-    open: Vec<(Vec<Extremes>, usize)>,
+    /// How many samples a bucket of the finest level is of.
+    finest: u64,
+    /// What each level is at.
+    unfinished: Vec<Unfinished>,
     /// The levels after the finest, which go into the file after it.
     coarser: Vec<Vec<Extremes>>,
 }
 
 impl WaveformWriter {
-    pub(super) fn new(path: &Path, channels: usize) -> io::Result<WaveformWriter> {
+    /// For a sound of about this many samples.
+    pub(super) fn new(path: &Path, channels: usize, samples: u64) -> io::Result<WaveformWriter> {
         let dir = path.parent().unwrap_or(Path::new(""));
         std::fs::create_dir_all(dir)?;
         let mut file = BufWriter::new(NamedTempFile::new_in(dir)?);
         file.write_all(&[0; HEADER as usize])?;
+        let finest = finest(samples);
+        let levels = levels(finest).len();
         Ok(WaveformWriter {
             path: path.to_owned(),
             file,
             channels,
             samples: 0,
-            open: vec![(vec![NOTHING; channels], 0); LEVELS.len()],
-            coarser: vec![Vec::new(); LEVELS.len() - 1],
+            finest,
+            unfinished: vec![Unfinished::new(channels); levels],
+            coarser: vec![Vec::new(); levels - 1],
         })
     }
 
     /// Takes the next samples, interleaved.
     pub(super) fn add(&mut self, samples: &[f32]) -> io::Result<()> {
         for sample in samples.chunks_exact(self.channels) {
-            let (bucket, count) = &mut self.open[0];
-            for (extremes, &value) in bucket.iter_mut().zip(sample) {
-                widen(extremes, [value; 2]);
-            }
-            *count += 1;
+            let bucket = &mut self.unfinished[0];
+            bucket.add(sample.iter().map(|&value| [drawable(value); 2]));
             self.samples += 1;
-            if *count as u64 == LEVELS[0] {
+            if bucket.made_of == self.finest {
                 self.end_bucket(0)?;
             }
         }
@@ -94,18 +139,15 @@ impl WaveformWriter {
     /// Ends the bucket that `level` is at, and with it those of the coarser
     /// levels that are full by that.
     fn end_bucket(&mut self, level: usize) -> io::Result<()> {
-        let nothing = vec![NOTHING; self.channels];
-        let bucket = mem::replace(&mut self.open[level], (nothing, 0)).0;
+        let next = Unfinished::new(self.channels);
+        let ended = mem::replace(&mut self.unfinished[level], next).extremes;
         match level.checked_sub(1) {
-            None => write_extremes(&mut self.file, &bucket)?,
-            Some(coarser) => self.coarser[coarser].extend_from_slice(&bucket),
+            None => write_extremes(&mut self.file, &ended)?,
+            Some(coarser) => self.coarser[coarser].extend_from_slice(&ended),
         }
-        if let Some((next, count)) = self.open.get_mut(level + 1) {
-            for (extremes, &by) in next.iter_mut().zip(&bucket) {
-                widen(extremes, by);
-            }
-            *count += 1;
-            if *count == PER_NEXT {
+        if let Some(coarser) = self.unfinished.get_mut(level + 1) {
+            coarser.add(ended);
+            if coarser.made_of == PER_NEXT {
                 self.end_bucket(level + 1)?;
             }
         }
@@ -113,8 +155,8 @@ impl WaveformWriter {
     }
 
     pub(super) fn finish(mut self) -> io::Result<()> {
-        for level in 0..LEVELS.len() {
-            if self.open[level].1 > 0 {
+        for level in 0..self.unfinished.len() {
+            if self.unfinished[level].made_of > 0 {
                 self.end_bucket(level)?;
             }
         }
@@ -123,12 +165,21 @@ impl WaveformWriter {
         }
         self.file.seek(SeekFrom::Start(0))?;
         self.file.write_all(MAGIC)?;
-        self.file.write_all(&(self.channels as u64).to_le_bytes())?;
-        self.file.write_all(&self.samples.to_le_bytes())?;
+        for number in [self.channels as u64, self.samples, self.finest] {
+            self.file.write_all(&number.to_le_bytes())?;
+        }
         let file = self.file.into_inner().map_err(|error| error.into_error())?;
         file.as_file().sync_all()?;
         file.persist(&self.path).map_err(|error| error.error)?;
         Ok(())
+    }
+}
+
+/// A damaged file may hold what is no number, or is endless.
+fn drawable(value: f32) -> f32 {
+    match value.is_nan() {
+        true => 0.0,
+        false => value.clamp(f32::MIN, f32::MAX),
     }
 }
 
@@ -144,7 +195,18 @@ fn write_extremes(file: &mut impl Write, extremes: &[Extremes]) -> io::Result<()
 pub(super) struct WaveformFile {
     file: File,
     channels: usize,
-    samples: u64,
+    levels: Vec<Level>,
+}
+
+/// Where a level of detail is in the file.
+#[derive(Debug, Clone, Copy)]
+struct Level {
+    /// How many samples a bucket of it is of.
+    size: u64,
+    /// How many buckets it has.
+    count: u64,
+    /// Where it starts, in bytes.
+    start: u64,
 }
 
 impl WaveformFile {
@@ -155,63 +217,62 @@ impl WaveformFile {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let size = file.metadata()?.len();
-        if size < HEADER {
+        let file_size = file.metadata()?.len();
+        if file_size < HEADER {
             return Ok(None);
         }
-        let mut header = [[0; 8]; 3];
+        let mut header = [[0; 8]; 4];
         file.read_exact(header.as_flattened_mut())?;
-        let [magic, channels, samples] = header;
-        let (channels, samples) = (u64::from_le_bytes(channels), u64::from_le_bytes(samples));
-        if magic != *MAGIC || !(1..=2).contains(&channels) {
+        let [magic, numbers @ ..] = header;
+        let [channels, samples, finest] = numbers.map(u64::from_le_bytes);
+        let is_known = magic == *MAGIC && (1..=2).contains(&channels);
+        if !is_known || !(1..=COARSEST).contains(&finest) {
             return Ok(None);
         }
-        let opened = WaveformFile {
+        let mut opened = WaveformFile {
             file,
             channels: channels as usize,
-            samples,
+            levels: Vec::new(),
         };
+        let mut start = HEADER;
+        for size in levels(finest) {
+            let count = samples.div_ceil(size);
+            opened.levels.push(Level { size, count, start });
+            let bytes = count.checked_mul(opened.bucket_size());
+            let Some(end) = bytes.and_then(|bytes| bytes.checked_add(start)) else {
+                return Ok(None);
+            };
+            start = end;
+        }
         // After the last level.
-        let whole = opened.start_of(LEVELS.len());
-        Ok((whole == Some(size)).then_some(opened))
-    }
-
-    /// Where `level` starts in the file, if that is anywhere.
-    fn start_of(&self, level: usize) -> Option<u64> {
-        let before: u64 = (0..level).map(|level| buckets(level, self.samples)).sum();
-        let bytes = before.checked_mul(self.bucket_size())?;
-        bytes.checked_add(HEADER)
+        Ok((start == file_size).then_some(opened))
     }
 
     fn bucket_size(&self) -> u64 {
         (self.channels * size_of::<Extremes>()) as u64
     }
 
-    /// The extremes of each channel in each of `points` parts of the stretch
-    /// from `from` to `to` seconds, which is later. What is heard at some time
-    /// is in the point of that time, or if the points are closer together than
-    /// the finest level goes, in one no further than that.
-    pub(super) fn read(
-        &mut self,
-        from: Rational,
-        to: Rational,
-        points: u32,
-    ) -> io::Result<Vec<Vec<Extremes>>> {
-        let edges = Edges::new(from, to, points);
-        let level = (0..LEVELS.len())
-            .rev()
-            .find(|&level| edges.width_is_at_least(PER_POINT * LEVELS[level]))
-            .unwrap_or(0);
-        let (size, count) = (LEVELS[level], buckets(level, self.samples));
-        // Every bucket is in one point, that which its start is in, except
-        // that the last point also has the one that the end is in.
+    /// The extremes of each channel in each of `points` parts of `range`,
+    /// which is of some time. What is heard at some time is in the point of
+    /// that time or in the one after it, or if the points are closer together
+    /// than the finest level goes, in one no further off than that.
+    pub(super) fn read(&mut self, range: TimeRange, points: u32) -> io::Result<Vec<Vec<Extremes>>> {
+        let edges = Edges::new(range, points);
+        let fine_enough = |level: &&Level| edges.width_is_at_least(PER_POINT * level.size);
+        let level = self.levels.iter().rev().find(fine_enough);
+        let level = *level.unwrap_or(&self.levels[0]);
+        // Every bucket is in one point. One that an edge is in belongs to the
+        // point after that edge, except at the end of the last point.
         let of_point = |point: u32| {
-            let start = edges.sample(point) / size;
+            let start = edges.sample(point) / level.size;
             let end = match point + 1 == points {
-                true => edges.sample_after(point + 1).div_ceil(size),
-                false => edges.sample(point + 1) / size,
+                true => edges.sample_after(point + 1).div_ceil(level.size),
+                false => edges.sample(point + 1) / level.size,
             };
-            (start.min(count), end.max(start + 1).min(count))
+            (
+                start.min(level.count),
+                end.max(start.saturating_add(1)).min(level.count),
+            )
         };
         let first = of_point(0).0;
         let last = of_point(points - 1).1;
@@ -233,8 +294,8 @@ impl WaveformFile {
 
     /// The buckets of `level` from `first` up to `last`, each channel's in
     /// turn.
-    fn buckets(&mut self, level: usize, first: u64, last: u64) -> io::Result<Vec<Extremes>> {
-        let start = self.start_of(level).unwrap_or(HEADER) + first * self.bucket_size();
+    fn buckets(&mut self, level: Level, first: u64, last: u64) -> io::Result<Vec<Extremes>> {
+        let start = level.start + first * self.bucket_size();
         let mut bytes = vec![0; ((last - first) * self.bucket_size()) as usize];
         self.file.seek(SeekFrom::Start(start))?;
         self.file.read_exact(&mut bytes)?;
@@ -254,14 +315,14 @@ struct Edges {
 }
 
 impl Edges {
-    fn new(from: Rational, to: Rational, points: u32) -> Edges {
+    fn new(TimeRange { start, end }: TimeRange, points: u32) -> Edges {
         let over = |time: Rational, other: Rational| {
             i128::from(time.num()) * i128::from(other.den()) * i128::from(RATE)
         };
         Edges {
-            from: over(from, to),
-            to: over(to, from),
-            den: i128::from(from.den()) * i128::from(to.den()),
+            from: over(start, end),
+            to: over(end, start),
+            den: i128::from(start.den()) * i128::from(end.den()),
             points,
         }
     }
@@ -294,14 +355,20 @@ impl Edges {
 mod tests {
     use super::*;
 
-    fn time(sample: u64) -> Rational {
-        Rational::new(sample as i64, RATE).unwrap()
+    /// From one sample up to another.
+    fn range(start: u64, end: u64) -> TimeRange {
+        let time = |sample: u64| Rational::new(sample as i64, RATE).unwrap();
+        TimeRange {
+            start: time(start),
+            end: time(end),
+        }
     }
 
     /// The waveform of `samples`, written in blocks out of step with it.
     fn waveform(dir: &Path, channels: usize, samples: &[f32]) -> WaveformFile {
         let path = dir.join("ab").join("a.wave");
-        let mut writer = WaveformWriter::new(&path, channels).unwrap();
+        let writer = WaveformWriter::new(&path, channels, (samples.len() / channels) as u64);
+        let mut writer = writer.unwrap();
         for block in samples.chunks(1000 * channels) {
             writer.add(block).unwrap();
         }
@@ -311,13 +378,13 @@ mod tests {
 
     /// Where a file that is silent but for one sample shows it.
     fn seen(file: &mut WaveformFile, from: u64, to: u64, points: u32) -> Vec<usize> {
-        let read = file.read(time(from), time(to), points).unwrap();
+        let read = file.read(range(from, to), points).unwrap();
         let [channel] = &read[..] else {
             panic!("expected one channel");
         };
         assert_eq!(channel.len(), points as usize);
         let is_seen = |(at, extremes): (usize, &Extremes)| {
-            (*extremes != SILENCE).then(|| assert_eq!(*extremes, [0.0, 0.9]))?;
+            (*extremes != SILENCE).then(|| assert_eq!(extremes[1], 0.9))?;
             Some(at)
         };
         channel.iter().enumerate().filter_map(is_seen).collect()
@@ -355,6 +422,9 @@ mod tests {
         assert_eq!(seen(&mut file, 0, 99_000, 10), [0; 0]);
         // A quarter of a point further on, as near as it can be told.
         assert_eq!(seen(&mut file, 110_000, 480_000, 10), [0; 0]);
+        // By the sample, if a point is no more than one.
+        assert_eq!(seen(&mut file, 99_990, 100_010, 20), [10]);
+        assert_eq!(seen(&mut file, 100_001, 100_010, 9), [0; 0]);
         // It is the last thing in one that ends right after it.
         assert_eq!(seen(&mut file, 60_001, 100_001, 5), [4]);
     }
@@ -368,8 +438,7 @@ mod tests {
 
         let seen = seen(&mut file, 0, 300, 3000);
 
-        // The last level goes to 44 samples, of ten points each.
-        assert_eq!(seen, (2560..3000).collect::<Vec<_>>());
+        assert_eq!(seen, (2990..3000).collect::<Vec<_>>());
     }
 
     #[test]
@@ -377,13 +446,34 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut file = waveform(dir.path(), 2, &[0.5, -1.5].repeat(65_536));
 
-        let read = file.read(time(0), time(131_072), 4).unwrap();
+        let read = file.read(range(0, 131_072), 4).unwrap();
 
         let left = [[0.5, 0.5], [0.5, 0.5], SILENCE, SILENCE];
         let right = [[-1.5, -1.5], [-1.5, -1.5], SILENCE, SILENCE];
         assert_eq!(read, [left, right]);
-        let past = file.read(time(500_000), time(600_000), 2).unwrap();
+        let past = file.read(range(500_000, 600_000), 2).unwrap();
         assert_eq!(past, [[SILENCE; 2]; 2]);
+    }
+
+    #[test]
+    fn what_is_no_number_is_silent_and_what_is_endless_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let samples = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        let mut file = waveform(dir.path(), 1, &samples);
+
+        let read = file.read(range(0, 3), 3).unwrap();
+
+        assert_eq!(read, [[SILENCE, [f32::MAX; 2], [f32::MIN; 2]]]);
+    }
+
+    /// An hour takes no more than a few minutes do.
+    #[test]
+    fn a_long_sound_is_kept_in_less_detail() {
+        let second = u64::from(RATE);
+        for (seconds, expected) in [(20, 1), (170, 8), (1300, 64), (3600, 512)] {
+            assert_eq!(finest(seconds * second), expected, "{seconds} s");
+            assert!(*levels(expected).last().unwrap() >= COARSEST);
+        }
     }
 
     #[test]
@@ -403,6 +493,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut file = waveform(dir.path(), 1, &[]);
 
-        assert_eq!(file.read(time(0), time(9), 2).unwrap(), [[SILENCE; 2]]);
+        assert_eq!(file.read(range(0, 9), 2).unwrap(), [[SILENCE; 2]]);
     }
 }

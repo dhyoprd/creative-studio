@@ -619,17 +619,16 @@ pub enum Command {
         stream: FrameStreamId,
     },
 
-    /// Asks what the sound of an audio or video Asset looks like from `from` to
-    /// `to` seconds, in so many `points`, at most 10,000. The reply is a
-    /// `waveform`, or `waveform_pending` if nobody has looked at that sound
-    /// yet: then a `waveform_ready` event follows. It is remembered by the
-    /// sound, for every project. An `asset_is_silent` or a
-    /// `sound_unreadable` error says why there is none.
+    /// Asks what the sound of an audio or video Asset looks like over `range`,
+    /// in so many `points`, at most 10,000. The reply is a `waveform`, or
+    /// `waveform_pending` if nobody has looked at that sound yet: then a
+    /// `waveform_ready` event comes, which on a connection may be ahead of the
+    /// reply. It is remembered by the sound, for every project. An
+    /// `asset_is_silent` or a `sound_unreadable` error says why there is none.
     GetWaveform {
         project: ProjectId,
         asset: AssetId,
-        from: Rational,
-        to: Rational,
+        range: TimeRange,
         points: u32,
     },
 

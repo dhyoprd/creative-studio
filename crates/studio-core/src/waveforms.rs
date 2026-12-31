@@ -3,7 +3,7 @@
 //! blob, in the background, and kept in the per-user cache, which can be
 //! deleted at any time.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -19,10 +19,10 @@ use crate::blobs::{BlobHash, BlobStore};
 use crate::error::Error;
 use crate::events::EventBus;
 use crate::media::{
-    MediaError, MediaReader, MediaSpec, SoundFormat, SoundLayout, VideoSound, VideoSpec,
+    AudioSpec, MediaError, MediaReader, MediaSpec, SoundFormat, SoundLayout, VideoSound,
 };
 use crate::model::ProjectId;
-use crate::time::Rational;
+use crate::time::{Rational, TimeRange};
 
 mod file;
 
@@ -31,7 +31,7 @@ use file::{WaveformFile, WaveformWriter};
 /// The samples of each channel that are read at a time.
 const BLOCK: usize = 8192;
 /// The most points a reply has.
-pub(crate) const MOST_POINTS: u32 = 10_000;
+const MOST_POINTS: u32 = 10_000;
 
 /// How a sound looks over some stretch of time.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -46,18 +46,18 @@ pub struct Waveform {
 /// The part of a sound that is asked about.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Stretch {
-    from: Rational,
-    to: Rational,
+    range: TimeRange,
     points: u32,
 }
 
 impl Stretch {
-    /// From `from` to `to` seconds, in so many `points`.
-    pub(crate) fn new(from: Rational, to: Rational, points: u32) -> Result<Stretch, Error> {
+    /// What is in `range`, in so many `points`.
+    pub(crate) fn new(range: TimeRange, points: u32) -> Result<Stretch, Error> {
         let refused = |reason: String| Err(Error::InvalidArgument { reason });
-        if from < Rational::ZERO || to <= from {
+        let TimeRange { start, end } = range;
+        if start < Rational::ZERO || end <= start {
             return refused(format!(
-                "a waveform goes from 0 or later to later than that, not from {from} to {to}"
+                "a waveform goes from 0 or later to later than that, not from {start} to {end}"
             ));
         }
         if !(1..=MOST_POINTS).contains(&points) {
@@ -65,11 +65,11 @@ impl Stretch {
                 "a waveform has from 1 to {MOST_POINTS} points, not {points}"
             ));
         }
-        Ok(Stretch { from, to, points })
+        Ok(Stretch { range, points })
     }
 }
 
-/// Why a sound has no waveform.
+/// Why a sound has no waveform, whichever project it is in.
 #[derive(Debug, Clone, PartialEq)]
 enum Missing {
     /// There is no sound.
@@ -79,11 +79,40 @@ enum Missing {
 }
 
 impl Missing {
-    fn of(self, asset: AssetId) -> Error {
+    fn into_error(self, asset: AssetId) -> Error {
         match self {
             Missing::Silent => Error::AssetIsSilent { asset },
             Missing::Unreadable(reason) => Error::SoundUnreadable { asset, reason },
         }
+    }
+}
+
+/// How making a waveform ended.
+enum Made {
+    Kept,
+    Missing(Missing),
+    /// Something was in the way that has nothing to do with the sound, such as
+    /// a full disk.
+    Failed(String),
+    /// Its project closed.
+    Cancelled,
+}
+
+impl From<MediaError> for Made {
+    fn from(error: MediaError) -> Made {
+        match error {
+            MediaError::NoSound => Made::Missing(Missing::Silent),
+            MediaError::Unsupported { reason } | MediaError::Decode { reason } => {
+                Made::Missing(Missing::Unreadable(reason))
+            }
+            error => Made::Failed(format!("cannot read the sound: {error}")),
+        }
+    }
+}
+
+impl From<io::Error> for Made {
+    fn from(error: io::Error) -> Made {
+        Made::Failed(format!("cannot keep the waveform: {error}"))
     }
 }
 
@@ -109,8 +138,21 @@ struct Work {
     current: Option<Current>,
     /// Whether a thread is at it.
     is_at_work: bool,
-    /// Those that can't be made, which nobody tries again in this session.
-    failed: HashMap<BlobHash, Missing>,
+    /// Those that there are none of, which nobody tries again.
+    missing: HashMap<BlobHash, Missing>,
+    /// What was in the way of those that failed. Whoever asks next is told,
+    /// and one who asks after that starts it again.
+    failed: HashMap<(ProjectId, AssetId), String>,
+    /// The projects that are closed, for which nothing starts any more. No
+    /// other project gets their ids.
+    closed: BTreeSet<ProjectId>,
+}
+
+impl Work {
+    fn current_of(&self, project: ProjectId) -> Option<&Current> {
+        let current = self.current.as_ref();
+        current.filter(|current| current.wanted.project == project)
+    }
 }
 
 /// A waveform that a client asked for.
@@ -121,7 +163,8 @@ struct Wanted {
     blob: BlobHash,
     /// The blob in the project's bundle.
     file: PathBuf,
-    layout: SoundLayout,
+    /// Its sound, as far as anybody has measured it.
+    sound: Option<AudioSpec>,
 }
 
 struct Current {
@@ -150,7 +193,7 @@ impl Waveforms {
     /// The waveform of `asset`, whose blob is in `blobs`, over a `stretch`.
     /// `None` if nobody knows it yet: then it is being worked out, and
     /// [`Event::WaveformReady`] follows once this can answer.
-    pub(crate) fn of(
+    pub(crate) fn look_up(
         &self,
         project: ProjectId,
         asset: &Asset,
@@ -158,31 +201,39 @@ impl Waveforms {
         stretch: Stretch,
     ) -> Result<Option<Waveform>, Error> {
         if let Some(missing) = known_missing(&asset.spec) {
-            return Err(missing.of(asset.id));
+            return Err(missing.into_error(asset.id));
         }
-        // Before the file, so that one made in between is found.
-        let failed = self.shared.work().failed.get(&asset.blob).cloned();
-        if let Some(missing) = failed {
-            return Err(missing.of(asset.id));
-        }
-        match WaveformFile::open(&self.shared.path(&asset.blob)) {
-            Ok(Some(mut file)) => match file.read(stretch.from, stretch.to, stretch.points) {
-                Ok(channels) => return Ok(Some(Waveform { channels })),
-                Err(error) => tracing::warn!(%error, "cannot read a waveform; making it again"),
-            },
+        let failed = {
+            let mut work = self.shared.work();
+            if let Some(missing) = work.missing.get(&asset.blob) {
+                return Err(missing.clone().into_error(asset.id));
+            }
+            work.failed.remove(&(project, asset.id))
+        };
+        // After what failed, so that one made in between is found.
+        let path = self.shared.path(&asset.blob);
+        let read = WaveformFile::open(&path).and_then(|file| {
+            let read = |mut file: WaveformFile| file.read(stretch.range, stretch.points);
+            file.map(read).transpose()
+        });
+        match read {
+            Ok(Some(channels)) => return Ok(Some(Waveform { channels })),
             Ok(None) => {}
-            Err(error) => tracing::warn!(%error, "cannot open a waveform; making it again"),
+            Err(error) => {
+                tracing::warn!(%error, "cannot read a waveform; making it again");
+                // Or it would be taken for a good one.
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        if let Some(message) = failed {
+            return Err(Error::Storage { message });
         }
         self.want(Wanted {
             project,
             asset: asset.id,
             blob: asset.blob,
             file: blobs.path(&asset.blob),
-            layout: match asset.spec.sound() {
-                Some(sound) if sound.channels == 1 => SoundLayout::Mono,
-                // One that nobody has measured yet may be anything.
-                _ => SoundLayout::Stereo,
-            },
+            sound: asset.spec.sound().cloned(),
         })?;
         Ok(None)
     }
@@ -192,6 +243,10 @@ impl Waveforms {
         let is_current = work.current.as_ref().is_some_and(|c| c.wanted == wanted);
         if is_current || work.waiting.contains(&wanted) {
             return Ok(());
+        }
+        if work.closed.contains(&wanted.project) {
+            let project = wanted.project;
+            return Err(Error::ProjectNotOpen { project });
         }
         work.waiting.push_back(wanted);
         if work.is_at_work {
@@ -216,36 +271,39 @@ impl Waveforms {
     }
 
     /// Forgets what `project` waits for, and returns once none of its files is
-    /// read any more.
+    /// read any more, nor ever will be.
     pub(crate) fn close_project(&self, project: ProjectId) {
         let mut work = self.shared.work();
+        work.closed.insert(project);
         work.waiting.retain(|wanted| wanted.project != project);
-        let is_its = |work: &mut Work| {
-            let current = work.current.as_ref();
-            current.is_some_and(|current| current.wanted.project == project)
-        };
-        if let Some(current) = work.current.as_ref()
-            && current.wanted.project == project
-        {
+        work.failed.retain(|(of, _), _| *of != project);
+        if let Some(current) = work.current_of(project) {
             current.cancelled.store(true, Ordering::Relaxed);
         }
-        let done = self.shared.moved_on.wait_while(work, is_its);
+        let is_reading = |work: &mut Work| work.current_of(project).is_some();
+        let done = self.shared.moved_on.wait_while(work, is_reading);
         drop(done.unwrap_or_else(|e| e.into_inner()));
     }
 }
 
 /// Why media that is known to have no sound that can be read has none.
 fn known_missing(spec: &MediaSpec) -> Option<Missing> {
-    match spec {
-        MediaSpec::Image(_) => Some(Missing::Silent),
-        MediaSpec::Video(VideoSpec {
-            sound: Some(VideoSound::Silent { note }),
-            ..
-        }) => Some(match note {
-            Some(note) => Missing::Unreadable(note.clone()),
-            None => Missing::Silent,
-        }),
-        MediaSpec::Audio(_) | MediaSpec::Video(_) => None,
+    if let Some(note) = spec.unreadable_sound() {
+        return Some(Missing::Unreadable(note.to_owned()));
+    }
+    let may_be_heard = spec.sound().is_some() || spec.is_sound_unmeasured();
+    (!may_be_heard).then_some(Missing::Silent)
+}
+
+/// The thread that works them out, as long as it runs.
+struct AtWork<'a>(&'a Shared);
+
+impl Drop for AtWork<'_> {
+    fn drop(&mut self) {
+        // Otherwise it said so itself, and another may be at it by now.
+        if std::thread::panicking() {
+            self.0.work().is_at_work = false;
+        }
     }
 }
 
@@ -262,6 +320,7 @@ impl Shared {
 
     /// Makes one after another until nobody wants any.
     fn work_it_out(&self) {
+        let _at_work = AtWork(self);
         loop {
             let cancelled = Arc::new(AtomicBool::new(false));
             let wanted = {
@@ -276,65 +335,79 @@ impl Shared {
                 });
                 wanted
             };
-            let make = || self.make(&wanted, &cancelled);
+            let make = || self.make(&wanted, &cancelled).unwrap_or_else(|made| made);
             let made = panic::catch_unwind(AssertUnwindSafe(make));
             let made = made.unwrap_or_else(|_| {
-                let why = "reading it failed unexpectedly".to_owned();
-                Err(Some(Missing::Unreadable(why)))
+                Made::Failed("reading the sound failed unexpectedly".to_owned())
             });
-            let is_over = !matches!(made, Err(None));
+            let is_over = !matches!(made, Made::Cancelled);
+            let Wanted { project, asset, .. } = wanted;
             let mut work = self.work();
             work.current = None;
-            if let Err(Some(missing)) = made {
-                work.failed.insert(wanted.blob, missing);
+            match made {
+                Made::Kept | Made::Cancelled => {}
+                Made::Missing(missing) => {
+                    work.missing.insert(wanted.blob, missing);
+                }
+                Made::Failed(why) => {
+                    work.failed.insert((project, asset), why);
+                }
             }
             drop(work);
             self.moved_on.notify_all();
             if is_over {
-                self.events.publish(&Event::WaveformReady {
-                    project: wanted.project,
-                    asset: wanted.asset,
-                });
+                self.events
+                    .publish(&Event::WaveformReady { project, asset });
             }
         }
     }
 
-    /// Makes the waveform that is `wanted`, unless another project's asked for
-    /// it before. An error says why there is none, or without a reason that it
-    /// was `cancelled`.
-    fn make(&self, wanted: &Wanted, cancelled: &AtomicBool) -> Result<(), Option<Missing>> {
+    /// Makes the waveform that is `wanted`, unless there is one by now because
+    /// another project's sound is the same. Stops between blocks once
+    /// `cancelled`. An error is only how it ended early.
+    fn make(&self, wanted: &Wanted, cancelled: &AtomicBool) -> Result<Made, Made> {
         let path = self.path(&wanted.blob);
-        if matches!(WaveformFile::open(&path), Ok(Some(_))) {
-            return Ok(());
+        if WaveformFile::open(&path)?.is_some() {
+            return Ok(Made::Kept);
         }
-        let unreadable = |error: MediaError| match error {
-            MediaError::NoSound => Some(Missing::Silent),
-            error => Some(Missing::Unreadable(error.to_string())),
-        };
-        let unwritable = |error: io::Error| {
-            let why = format!("its waveform can't be kept: {error}");
-            Some(Missing::Unreadable(why))
+        let is_cancelled = || cancelled.load(Ordering::Relaxed);
+        let spec = match wanted.sound.clone() {
+            Some(sound) => sound,
+            None => match self.reader.measure_sound(&wanted.file, &is_cancelled)? {
+                Some(VideoSound::Heard(sound)) => sound,
+                Some(VideoSound::Silent { note }) => {
+                    let missing = note.map_or(Missing::Silent, Missing::Unreadable);
+                    return Ok(Made::Missing(missing));
+                }
+                None => return Ok(Made::Cancelled),
+            },
         };
         let format = SoundFormat {
             sample_rate: file::RATE,
-            layout: wanted.layout,
+            layout: match spec.channels {
+                1 => SoundLayout::Mono,
+                _ => SoundLayout::Stereo,
+            },
         };
-        let sound = self.reader.open_sound(&wanted.file, format);
-        let mut sound = sound.map_err(unreadable)?;
+        let mut sound = self.reader.open_sound(&wanted.file, format)?;
         let channels = format.layout.channels();
-        let mut writer = WaveformWriter::new(&path, channels).map_err(unwritable)?;
+        let length = spec.duration;
+        let samples = (length.num().max(0) as u64).saturating_mul(file::RATE.into());
+        let samples = samples / u64::from(length.den());
+        let mut writer = WaveformWriter::new(&path, channels, samples)?;
         let mut block = vec![0.0; BLOCK * channels];
         loop {
-            if cancelled.load(Ordering::Relaxed) {
-                return Err(None);
+            if is_cancelled() {
+                return Ok(Made::Cancelled);
             }
-            let count = sound.read(&mut block).map_err(unreadable)?;
+            let count = sound.read(&mut block)?;
             if count == 0 {
                 break;
             }
-            writer.add(&block[..count * channels]).map_err(unwritable)?;
+            writer.add(&block[..count * channels])?;
         }
-        writer.finish().map_err(unwritable)
+        writer.finish()?;
+        Ok(Made::Kept)
     }
 }
 
@@ -344,6 +417,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::media::VideoSpec;
     use crate::media::{AudioSpec, FrameRequest, FrameStream, SampleStream};
 
     /// Reads sounds that give a block for each word on a channel, so that a
@@ -390,6 +464,13 @@ mod tests {
         }
     }
 
+    fn second() -> TimeRange {
+        TimeRange {
+            start: Rational::ZERO,
+            end: Rational::whole(1),
+        }
+    }
+
     fn asset(id: u64) -> Asset {
         Asset {
             id: AssetId(id),
@@ -418,9 +499,9 @@ mod tests {
         let events = EventBus::default();
         let heard = events.subscribe();
         let waveforms = Waveforms::new(&dir.path().join("cache"), Arc::new(reader), events);
-        let stretch = Stretch::new(Rational::ZERO, Rational::whole(1), 1).unwrap();
+        let stretch = Stretch::new(second(), 1).unwrap();
         let ask = |project, id, blobs: &BlobStore| {
-            let answer = waveforms.of(ProjectId(project), &asset(id), blobs, stretch);
+            let answer = waveforms.look_up(ProjectId(project), &asset(id), blobs, stretch);
             answer.unwrap()
         };
 
@@ -449,18 +530,19 @@ mod tests {
         });
         drop(paces);
 
-        let Ok(Event::WaveformReady { project, asset }) = heard.recv() else {
-            panic!("expected WaveformReady");
+        let ready = Event::WaveformReady {
+            project: ProjectId(2),
+            asset: AssetId(1),
         };
-        assert_eq!(
-            (project, asset),
-            (ProjectId(2), AssetId(1)),
-            "none for the closed one"
-        );
+        assert_eq!(heard.recv(), Ok(ready), "none for the closed one");
         let known = ask(2, 1, &yours).unwrap();
         assert_eq!(known.channels, [[[0.5, 0.5]]]);
         assert!(heard.try_recv().is_err());
         assert!(hears_opened.try_recv().is_err(), "each is read once");
+        // One who asks a moment too late is refused.
+        let late = waveforms.look_up(ProjectId(1), &asset(2), &mine, stretch);
+        let project = ProjectId(1);
+        assert_eq!(late, Err(Error::ProjectNotOpen { project }));
     }
 
     #[test]

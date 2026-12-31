@@ -661,11 +661,10 @@ impl Engine {
             Command::GetWaveform {
                 project,
                 asset,
-                from,
-                to,
+                range,
                 points,
             } => {
-                let stretch = Stretch::new(from, to, points)?;
+                let stretch = Stretch::new(range, points)?;
                 self.waveform(project, expect, asset, stretch)
             }
             Command::AnalyzeReferences {
@@ -906,16 +905,13 @@ impl Engine {
     ) -> Result<Reply, Error> {
         let writer = self.writer(project)?;
         let current = writer.project(expect)?;
-        let mut assets = current.assets.iter();
-        let found = assets.find(|found| found.id == asset);
-        let found = found.ok_or(Error::AssetNotFound { asset })?;
+        let sound = current.asset(asset)?;
         let waveforms = &self.inner.waveforms;
-        Ok(
-            match waveforms.of(project, found, writer.blobs(), stretch)? {
-                Some(waveform) => Reply::Waveform { asset, waveform },
-                None => Reply::WaveformPending { asset },
-            },
-        )
+        let found = waveforms.look_up(project, sound, writer.blobs(), stretch)?;
+        Ok(match found {
+            Some(waveform) => Reply::Waveform { asset, waveform },
+            None => Reply::WaveformPending { asset },
+        })
     }
 
     /// Cancels an analysis in progress.

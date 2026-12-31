@@ -230,6 +230,14 @@ pub struct Project {
     pub routing_policy: RoutingPolicy,
 }
 
+impl Project {
+    pub fn asset(&self, asset: AssetId) -> Result<&Asset, Error> {
+        let mut assets = self.assets.iter();
+        let found = assets.find(|found| found.id == asset);
+        found.ok_or(Error::AssetNotFound { asset })
+    }
+}
+
 /// Everything a project's writer keeps and its bundle stores: the project
 /// clients see, plus the bookkeeping they don't.
 #[derive(Debug, Clone)]

@@ -65,10 +65,7 @@ pub(crate) fn shown(project: &Project, character: CharacterId) -> Result<Vec<Sho
     let found = characters.find(|other| other.id == character);
     let found = found.ok_or(Error::CharacterNotFound { character })?;
     let shown = found.references.iter().map(|&reference| {
-        let asset = reference.asset;
-        let mut assets = project.assets.iter();
-        let image = assets.find(|other| other.id == asset);
-        let image = image.ok_or(Error::AssetNotFound { asset })?;
+        let image = project.asset(reference.asset)?;
         Ok(Shown {
             reference,
             image: MediaRef {
