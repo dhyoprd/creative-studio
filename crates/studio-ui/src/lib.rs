@@ -7,6 +7,7 @@ mod compiled;
 mod confirmation;
 mod dialogs;
 mod drafts;
+mod drift;
 mod export;
 pub mod fonts;
 mod inspector;

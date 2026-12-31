@@ -9,7 +9,7 @@ use studio_core::api::{Command, Event, Reply};
 use studio_core::{
     AnalysisId, AnalysisOutcome, AnalysisSubject, Asset, AssetId, Character, CharacterId,
     CharacterReference, Crop, Error, Findings, ProjectId, ReferenceFindings, ReferenceNote,
-    RunNeed, WeightManifest, size_in_words,
+    WeightManifest,
 };
 
 use crate::client::Ticket;
@@ -139,16 +139,12 @@ impl Suggestions {
         };
         let Err(error) = result else { return true };
         looked.stage = Stage::Nothing;
-        match error {
-            Error::AcceptanceRequired { needs, .. } if needs.iter().any(is_download) => {
-                let manifests = needs.iter().filter_map(|need| match need {
-                    RunNeed::Download { manifest, .. } => Some(manifest.clone()),
-                    _ => None,
-                });
-                self.missing = manifests.collect();
+        match weights::missing_for(error) {
+            Some(missing) => {
+                self.missing = missing;
                 looked.is_due = true;
             }
-            error => looked.stage = Stage::Failed(sentence(&error.to_string())),
+            None => looked.stage = Stage::Failed(sentence(&error.to_string())),
         }
         true
     }
@@ -338,10 +334,6 @@ impl Stage {
     }
 }
 
-fn is_download(need: &RunNeed) -> bool {
-    matches!(need, RunNeed::Download { .. })
-}
-
 /// The `suggested` references, each with the crop it has among the `found`.
 fn draft(found: &[ReferenceFindings], suggested: &[CharacterReference]) -> Vec<Suggested> {
     let mut left: Vec<_> = found.iter().map(|found| found.reference).collect();
@@ -361,13 +353,7 @@ fn draft(found: &[ReferenceFindings], suggested: &[CharacterReference]) -> Vec<S
 /// Says which weights are needed first and under which licences, and returns
 /// whether the user wants to see to them.
 fn missing(ui: &mut Ui, manifests: &[WeightManifest], name: &str) -> bool {
-    // A file that two Models share is downloaded once.
-    let files: BTreeMap<_, _> = manifests
-        .iter()
-        .flat_map(|manifest| &manifest.files)
-        .map(|file| (file.sha256, file.size))
-        .collect();
-    let size = size_in_words(files.values().sum());
+    let size = weights::download_size(manifests);
     ui.label(format!(
         "To suggest which image to send first and how to crop each, the face Models are \
          needed, a download of {size}."
@@ -451,6 +437,8 @@ pub(super) fn in_words(note: &ReferenceNote) -> String {
 
 #[cfg(test)]
 mod tests {
+    use studio_core::RunNeed;
+
     use super::*;
 
     const PROJECT: ProjectId = ProjectId(1);

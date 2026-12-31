@@ -13,14 +13,15 @@ use egui::{RichText, Role, Ui, WidgetInfo};
 use studio_core::api::Command;
 use studio_core::{
     Asset, AssetId, CAMERA_FIT_PARAM, CameraFit, Capability, CharacterId, ControlKind,
-    DURATION_PARAM, EditRate, EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM, Format, Millionths,
-    ModelId, Node, NodeGraph, NodeId, NodeTypeDescriptor, ParamKind, ParamValue, Project,
-    ProjectId, RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice, Share, Shot, ShotId,
-    Strength, TakeId,
+    DURATION_PARAM, DriftSource, EditRate, EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM,
+    Format, Millionths, ModelId, Node, NodeGraph, NodeId, NodeTypeDescriptor, ParamKind,
+    ParamValue, Project, ProjectId, RESOLUTION_PARAM, Rational, Resolution, ResolutionChoice,
+    Share, Shot, ShotId, Strength, TakeId,
 };
 
 use crate::compiled::Compiled;
 use crate::drafts::{Drafts, Entry};
+use crate::drift::{self, Scores};
 use crate::legible::aside;
 use crate::node_graph::type_title;
 use crate::selection::Selection;
@@ -123,20 +124,27 @@ pub(crate) struct Outcome {
     pub(crate) project_settings: bool,
     /// The user wants to see to the project's Characters.
     pub(crate) characters: bool,
+    /// What they want after looking at the scores of the Takes.
+    pub(crate) scores: drift::Outcome,
     /// Why something the user typed was refused before it was ever sent.
     pub(crate) refused: Option<String>,
 }
 
 /// The Shot's Takes, newest first, with the selected one marked and a button
-/// to select each of the others.
-fn takes(ui: &mut Ui, shot: &Shot, out: &mut Outcome) {
+/// to select each of the others, and how well each kept its Characters.
+fn takes(ui: &mut Ui, project: &Project, shot: &Shot, scores: &mut Scores, out: &mut Outcome) {
     ui.label(RichText::new("Takes").strong());
     if shot.takes.is_empty() {
         ui.weak("No Takes yet: Run the Shot to make one");
     }
     for take in shot.takes.iter().rev() {
+        let source = DriftSource::Take {
+            shot: shot.id,
+            take: take.id,
+        };
+        let name = format!("Take {}", take.id);
         ui.horizontal(|ui| {
-            ui.label(format!("Take {}", take.id));
+            ui.label(&name);
             if shot.selected_take == Some(take.id) {
                 ui.label(RichText::new("Selected").strong());
             } else {
@@ -147,7 +155,10 @@ fn takes(ui: &mut Ui, shot: &Shot, out: &mut Outcome) {
                     out.edits.push(Edit::SelectTake(take.id));
                 }
             }
+            scores.menu(ui, project, source, &name);
         });
+        let shown = scores.show(ui, project, source, &name);
+        out.scores = std::mem::take(&mut out.scores).or(shown);
     }
 }
 
@@ -180,6 +191,7 @@ impl InspectorPanel {
         project: &Project,
         selection: Selection,
         shown: Shown<'_>,
+        scores: &mut Scores,
     ) -> Outcome {
         let mut out = Outcome::default();
         let clip = selection.clip_in(project);
@@ -196,7 +208,7 @@ impl InspectorPanel {
                         self.node(ui, project, shot, node, shown, &mut out);
                         ui.separator();
                     }
-                    takes(ui, shot, &mut out);
+                    takes(ui, project, shot, scores, &mut out);
                 });
             }
             None => match clip {
