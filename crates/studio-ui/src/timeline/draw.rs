@@ -2,7 +2,7 @@
 //! and a Clip with what it says of itself. It decides nothing.
 
 use egui::{Align2, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
-use studio_core::{Clip, ClipSource, EditRate, Project, Rational, TrackKind};
+use studio_core::{Clip, ClipSource, EditRate, Project, Rational, Track, TrackKind};
 
 use crate::ruler::Scale;
 use crate::timecode;
@@ -33,7 +33,7 @@ pub(super) struct Caption {
     /// Which Take it shows, whether it is pinned, and whether that Take has
     /// nothing for the Track: it is only audio, or has no sound.
     pub(super) detail: String,
-    /// Where it stops showing, if that is short of its end.
+    /// Where its media runs out, if that is short of its end.
     pub(super) short_at: Option<Rational>,
 }
 
@@ -52,8 +52,9 @@ pub(crate) fn source_name(project: &Project, source: &ClipSource) -> String {
     }
 }
 
-/// What `clip` on a Track of `kind` says of itself.
-pub(super) fn caption(project: &Project, kind: TrackKind, clip: &Clip) -> Caption {
+/// What `clip` on `track` says of itself.
+pub(super) fn caption(project: &Project, track: &Track, clip: &Clip) -> Caption {
+    let kind = track.kind;
     let detail = match clip.source {
         ClipSource::Shot {
             shot, pinned_take, ..

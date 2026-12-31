@@ -4115,6 +4115,51 @@
           "type": "object"
         },
         {
+          "description": "The Node made no audio for the Take, where that was asked for.",
+          "oneOf": [
+            {
+              "properties": {
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "shot"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "cue": {
+                  "$ref": "#/$defs/CueId"
+                }
+              },
+              "required": [
+                "cue"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "error": {
+              "const": "output_is_silent",
+              "type": "string"
+            },
+            "node": {
+              "$ref": "#/$defs/NodeId"
+            },
+            "take": {
+              "$ref": "#/$defs/TakeId"
+            }
+          },
+          "required": [
+            "error",
+            "take",
+            "node"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Track holds sound, and pictures were to go on it.",
           "properties": {
             "error": {
@@ -11208,7 +11253,7 @@
           "type": "object"
         },
         {
-          "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on the Timeline, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds, and one that holds only\naudio is skipped for now. `track` can't be an audio Track. It is one mutation and\none undo step; with nothing to place it changes nothing, and the\nrevision stays.",
+          "description": "Makes a first cut: places a Clip covering the whole selected Take of\nevery Shot in a Scene that has one and no Clip on a video Track, in\nStoryboard order, end to end after the last Clip of `track`, or\nwithout one of the first video Track, which is added if there is\nnone. A still Take is placed for five seconds, and one that holds only\naudio is skipped for now. `track` can't be an audio Track. It is one mutation and\none undo step; with nothing to place it changes nothing, and the\nrevision stays.",
           "properties": {
             "method": {
               "const": "seed_timeline",

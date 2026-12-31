@@ -13,7 +13,7 @@ use egui::containers::scroll_area::{DragScroll, ScrollSource};
 use egui::{CursorIcon, Id, Rect, Response, Sense, Ui, WidgetInfo, pos2, vec2};
 use studio_core::api::Command;
 use studio_core::{
-    Clip, ClipId, ClipSource, Project, ProjectId, Rational, TakeId, TrackId, TrackKind,
+    Clip, ClipId, ClipSource, Project, ProjectId, Rational, TakeId, Track, TrackId, TrackKind,
 };
 
 use self::draw::{HANDLE, HEADER, LANE, REACH};
@@ -334,7 +334,7 @@ impl TimelinePanel {
                     continue;
                 };
                 for clip in &track.clips {
-                    self.clip(ui, drawn, (track.kind, clip), *lane, out);
+                    self.clip(ui, drawn, track, clip, *lane, out);
                 }
             }
             self.dragging(ui, drawn, &lanes, panel, out);
@@ -421,7 +421,8 @@ impl TimelinePanel {
         &mut self,
         ui: &mut Ui,
         drawn: Drawn<'_>,
-        (kind, clip): (TrackKind, &Clip),
+        track: &Track,
+        clip: &Clip,
         lane: Lane,
         out: &mut Outcome,
     ) {
@@ -444,7 +445,7 @@ impl TimelinePanel {
         };
         let id = lane_id(ui, lane.track).with(clip.id);
         let response = ui.interact(rect, id, Sense::click_and_drag());
-        let caption = draw::caption(project, kind, clip);
+        let caption = draw::caption(project, track, clip);
         let label = draw::label(clip, &caption, project.edit_rate);
         let selected = selection == Selection::Clip(clip.id);
         response.widget_info(|| {
@@ -531,11 +532,9 @@ fn track_name(project: &Project, track: TrackId) -> String {
     let Some(at) = tracks.iter().position(|t| t.id == track) else {
         return format!("Track {track}");
     };
-    let is_audio = tracks[at].kind.is_audio();
-    let alike = tracks[..=at]
-        .iter()
-        .filter(|t| t.kind.is_audio() == is_audio);
-    let name = if is_audio { "Audio" } else { "Video" };
+    let kind = tracks[at].kind;
+    let alike = tracks[..=at].iter().filter(|t| t.kind.is_alike(kind));
+    let name = if kind.is_audio() { "Audio" } else { "Video" };
     format!("{name} {}", alike.count())
 }
 

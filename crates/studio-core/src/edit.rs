@@ -451,11 +451,12 @@ impl Change {
                 let clip = Clip { start, ..clip };
                 let track = track.unwrap_or(on);
                 let timeline = &state.project.timeline;
-                let from = timeline.track(on)?.kind.is_audio();
-                match (from, timeline.track(track)?.kind.is_audio()) {
-                    (false, true) => return Err(Error::TrackIsAudio { track }),
-                    (true, false) => return Err(Error::TrackIsVideo { track }),
-                    _ => {}
+                let onto = timeline.track(track)?.kind;
+                if !onto.is_alike(timeline.track(on)?.kind) {
+                    return Err(match onto {
+                        TrackKind::Audio(_) => Error::TrackIsAudio { track },
+                        TrackKind::Video => Error::TrackIsVideo { track },
+                    });
                 }
                 (Edit::ReplaceClip { track, clip }, None)
             }

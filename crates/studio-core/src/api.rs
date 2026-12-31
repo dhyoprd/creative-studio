@@ -387,7 +387,7 @@ pub enum Command {
         take: Option<TakeId>,
     },
     /// Makes a first cut: places a Clip covering the whole selected Take of
-    /// every Shot in a Scene that has one and no Clip on the Timeline, in
+    /// every Shot in a Scene that has one and no Clip on a video Track, in
     /// Storyboard order, end to end after the last Clip of `track`, or
     /// without one of the first video Track, which is added if there is
     /// none. A still Take is placed for five seconds, and one that holds only

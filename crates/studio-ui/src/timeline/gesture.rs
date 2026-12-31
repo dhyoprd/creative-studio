@@ -76,11 +76,15 @@ impl Drag {
             Grip::Tail => end,
         };
         let onto = match self.grip {
-            // It stays on a Track of its kind.
-            Grip::Body => pointer
-                .lane
-                .filter(|&lane| holds_sound(project, lane) == holds_sound(project, track))
-                .unwrap_or(track),
+            Grip::Body => {
+                // It stays on a Track of its kind.
+                let kind = |track| project.timeline.track(track).ok().map(|of| of.kind);
+                let own = kind(track)?;
+                let onto = pointer
+                    .lane
+                    .filter(|&lane| kind(lane).is_some_and(|k| k.is_alike(own)));
+                onto.unwrap_or(track)
+            }
             Grip::Head | Grip::Tail => track,
         };
         let mut snapping = snapping(project, &pointer, Some(self.clip));
@@ -114,11 +118,6 @@ impl Drag {
             edge,
         })
     }
-}
-
-fn holds_sound(project: &Project, track: TrackId) -> bool {
-    let mut tracks = project.timeline.tracks.iter();
-    tracks.any(|of| of.id == track && of.kind.is_audio())
 }
 
 impl Planned {
@@ -155,8 +154,7 @@ pub(super) fn place(
     source: ClipSource,
     pointer: Pointer,
 ) -> Option<Edit> {
-    let mut tracks = project.timeline.tracks.iter();
-    let kind = tracks.find(|of| of.id == track)?.kind;
+    let kind = project.timeline.track(track).ok()?.kind;
     let out_point = project.whole_length(kind, &source);
     let start = snapping(project, &pointer, None).start(pointer.at, out_point)?;
     Some(Edit::Place {

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use studio_core::{
-    MediaError, MediaReader, PlannedTrack, PlaybackClip, Rational, SampleStream, SoundFormat,
+    MediaError, MediaReader, PlaybackClip, PlaybackTrack, Rational, SampleStream, SoundFormat,
     SoundLayout,
 };
 
@@ -65,7 +65,7 @@ impl Mixer {
     /// the sum of the Clips that play then, however loud it gets.
     pub(crate) fn mix(
         &mut self,
-        tracks: &[PlannedTrack],
+        tracks: &[PlaybackTrack],
         from: u64,
         out: &mut [f32],
     ) -> Result<(), MediaError> {
@@ -77,10 +77,9 @@ impl Mixer {
                     .chunks_exact_mut(CHANNELS)
                     .zip(self.track.chunks_exact(track.layout.channels()))
                 {
-                    let [left, right] = match *sample {
-                        [both] => [both, both],
-                        [left, right, ..] => [left, right],
-                        [] => [0.0, 0.0],
+                    let [left, right] = match track.layout {
+                        SoundLayout::Mono => [sample[0]; 2],
+                        SoundLayout::Stereo => [sample[0], sample[1]],
                     };
                     heard[0] += left;
                     heard[1] += right;
@@ -95,7 +94,7 @@ impl Mixer {
     /// samples, in its layout. Returns whether any plays then.
     fn mix_track(
         &mut self,
-        track: &PlannedTrack,
+        track: &PlaybackTrack,
         from: u64,
         count: usize,
     ) -> Result<bool, MediaError> {
@@ -177,12 +176,13 @@ impl Mixer {
 }
 
 /// Which sample of its media `clip` plays at the `sample`th of all. The two
-/// are the same way apart throughout, so none is played twice or left out.
+/// are the same way apart throughout, so none is played twice or left out. A
+/// Clip that starts between two samples is heard from the next one on, so
+/// that one plays its first.
 fn media_sample(clip: &PlaybackClip, sample: u64) -> Option<u64> {
     let ahead = clip.in_point.checked_sub(clip.start)?;
     let (num, den) = (i128::from(ahead.num()), i128::from(ahead.den()));
-    // The nearest whole number of samples.
-    let ahead = (2 * num * i128::from(RATE) + den).div_euclid(2 * den);
+    let ahead = (num * i128::from(RATE)).div_euclid(den);
     u64::try_from(i128::from(sample) + ahead).ok()
 }
 
@@ -251,7 +251,7 @@ mod tests {
         }
 
         /// The first `count` samples of `tracks`, mixed `block` at a time.
-        fn mixed(&self, tracks: &[PlannedTrack], count: usize, block: usize) -> Vec<[f32; 2]> {
+        fn mixed(&self, tracks: &[PlaybackTrack], count: usize, block: usize) -> Vec<[f32; 2]> {
             let mut mixer = Mixer::new(self.reader.clone());
             let mut out = vec![9.0; count * 2];
             let mut from = 0;
@@ -279,8 +279,8 @@ mod tests {
         }
     }
 
-    fn track<const N: usize>(layout: SoundLayout, clips: [PlaybackClip; N]) -> PlannedTrack {
-        PlannedTrack {
+    fn track<const N: usize>(layout: SoundLayout, clips: [PlaybackClip; N]) -> PlaybackTrack {
+        PlaybackTrack {
             layout,
             clips: clips.into(),
         }
@@ -327,14 +327,17 @@ mod tests {
     #[test]
     fn a_clip_between_two_samples_is_heard_from_the_next_one() {
         let bench = Bench::new();
-        let steady = bench.file("steady.wav", SoundLayout::Mono, &[0.5; 8]);
-        // From 2 1/3 to 5 1/2.
-        let tracks = [track(STEREO, [clip(&steady, at(7, 3), at(11, 2), 0)])];
+        let rising = bench.file("rising.wav", SoundLayout::Mono, &[0.125, 0.25, 0.5]);
+        // From 2 1/5 or 2 4/5, and for as long as the file.
+        for start in [11, 14] {
+            let whole = clip(&rising, at(start, 5), at(start + 15, 5), 0);
+            let tracks = [track(STEREO, [whole])];
 
-        let heard = bench.mixed(&tracks, 8, 8);
+            let heard = bench.mixed(&tracks, 8, 8);
+            let heard = Vec::from_iter(heard.iter().map(|pair| pair[0]));
 
-        let (on, off) = ([0.5; 2], [0.0; 2]);
-        assert_eq!(heard, [off, off, off, on, on, on, off, off]);
+            assert_eq!(heard, [0.0, 0.0, 0.0, 0.125, 0.25, 0.5, 0.0, 0.0]);
+        }
     }
 
     #[test]

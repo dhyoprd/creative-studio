@@ -31,7 +31,7 @@ pub(crate) struct SeededClip {
 impl Project {
     /// What seeding `onto`, or without it the first video Track, does: every
     /// Shot in a Scene that has a selected Take with a picture and no Clip
-    /// anywhere on the Timeline, end to end after the Track's last Clip, in
+    /// on any video Track, end to end after the Track's last Clip, in
     /// Storyboard order.
     pub(crate) fn seeding(&self, onto: Option<TrackId>) -> Result<Seeding, Error> {
         let tracks = &self.timeline.tracks;
@@ -61,7 +61,7 @@ impl Project {
             audio_only: Vec::new(),
         };
         let shots = self.storyboard.scenes.iter().flat_map(|scene| &scene.shots);
-        for shot in shots.filter(|shot| !self.timeline.places(shot.id)) {
+        for shot in shots.filter(|shot| !self.timeline.shows(shot.id)) {
             let source = ClipSource::following(shot.id);
             let picture = self.picture(&source);
             if !matches!(picture, Ok(Some(_))) {
@@ -90,7 +90,7 @@ mod tests {
     use crate::model::State;
     use crate::storyboard::{Scene, SceneId, Shot};
     use crate::timeline::tests::{audio, project, r, still, take, take_of, video};
-    use crate::timeline::{Clip, ClipId, Track};
+    use crate::timeline::{Clip, ClipId, Track, TrackSound};
 
     /// Adds a Scene of Shots, one for each entry of `takes`: with a selected
     /// Take that long, or with none.
@@ -204,6 +204,28 @@ mod tests {
             .map(|clip| (clip.shot, clip.out_point))
             .collect();
         assert_eq!(placed, [(ShotId(3), r(2, 1))], "as long as its picture");
+    }
+
+    #[test]
+    fn a_shot_whose_sound_alone_is_placed_still_gets_its_picture() {
+        let mut project = project();
+        let shots = scene(&mut project, &[Some(r(1, 1))]);
+        project.timeline.tracks.push(Track {
+            id: TrackId(9),
+            kind: TrackKind::Audio(TrackSound::default()),
+            clips: vec![Clip {
+                id: ClipId(9),
+                source: ClipSource::following(shots[0]),
+                start: Rational::ZERO,
+                in_point: Rational::ZERO,
+                out_point: r(1, 1),
+            }],
+        });
+
+        let seeding = project.seeding(None).unwrap();
+
+        assert_eq!(seeding.track, None, "the audio Track isn't for it");
+        assert_eq!(seeding.clips.len(), 1);
     }
 
     #[test]

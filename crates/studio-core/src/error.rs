@@ -286,6 +286,15 @@ pub enum Error {
         take: TakeId,
     },
 
+    /// The Node made no audio for the Take, where that was asked for.
+    #[error("Node {node} of {owner} made no audio for Take {take}")]
+    OutputIsSilent {
+        #[serde(flatten)]
+        owner: Owner,
+        take: TakeId,
+        node: NodeId,
+    },
+
     /// The Track holds sound, and pictures were to go on it.
     #[error("Track {track} holds sound, not pictures")]
     TrackIsAudio { track: TrackId },
@@ -457,6 +466,7 @@ impl Error {
             Error::TakeIsSilent { .. } => 2010,
             Error::TrackIsAudio { .. } => 2011,
             Error::TrackIsVideo { .. } => 2012,
+            Error::OutputIsSilent { .. } => 2013,
             Error::ExportNotRunning { .. } => 2100,
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
@@ -804,6 +814,15 @@ mod tests {
                 Error::TrackIsVideo { track: TrackId(1) },
                 2012,
                 "track_is_video",
+            ),
+            (
+                Error::OutputIsSilent {
+                    owner: ShotId(1).into(),
+                    take: TakeId(2),
+                    node: NodeId(3),
+                },
+                2013,
+                "output_is_silent",
             ),
             (
                 Error::ExportNotRunning {

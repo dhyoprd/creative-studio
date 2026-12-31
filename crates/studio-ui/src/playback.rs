@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 use studio_core::api::{Command, Event, Reply};
 use studio_core::{
-    Asset, Clip, FrameStreamId, PlaybackSound, PlaybackSource, Project, ProjectId, Rational,
-    SeenAndHeard, SilentReason, Track,
+    Asset, FrameStreamId, PlaybackSound, PlaybackSource, Project, ProjectId, Rational,
+    SeenAndHeard, SilentReason,
 };
 
 use crate::selection::Selection;
@@ -207,13 +207,7 @@ impl PlaybackUi {
     /// The sound of what the viewport plays, if it has any.
     pub(crate) fn sound<'a>(&self, project: &'a Project) -> Option<Sound<'a>> {
         let Some(played) = SeenAndHeard::of(project, &self.source()?).ok()? else {
-            let mut tracks = project.timeline.tracks.iter();
-            let has_sound = |track: &Track| {
-                let is_heard =
-                    |clip: &Clip| project.source_media(track.kind, &clip.source).is_some();
-                track.kind.is_audio() && track.clips.iter().any(is_heard)
-            };
-            return tracks.any(has_sound).then_some(Sound::Heard);
+            return project.is_timeline_heard().then_some(Sound::Heard);
         };
         if played.sound.is_some() {
             return Some(Sound::Heard);

@@ -256,9 +256,14 @@ fn a_track_takes_only_what_is_of_its_kind() {
         pinned_take: None,
         output,
     };
-    for source in [of(shot, None), of(shot, Some(nodes[0]))] {
-        assert_eq!(later(sounds, source), refused(take_is_silent.clone()));
-    }
+    assert_eq!(later(sounds, of(shot, None)), refused(take_is_silent));
+    let output_is_silent = Error::OutputIsSilent {
+        owner: shot.into(),
+        take,
+        node: nodes[0],
+    };
+    let named = later(sounds, of(shot, Some(nodes[0])));
+    assert_eq!(named, refused(output_is_silent));
     // An Output Node is named for its sound.
     let named = later(pictures, of(both, Some(nodes[0])));
     assert!(matches!(named, Err(Error::InvalidArgument { .. })));

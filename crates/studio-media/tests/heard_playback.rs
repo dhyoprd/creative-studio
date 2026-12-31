@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use studio_core::{
-    BlobHash, Format, Frame, FrameStreamId, ListeningVolume, MediaWriter, PlannedTrack,
-    PlaybackClip, PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink,
-    PlaybackSound, PlaybackStopReason, Rational, SilentReason, SoundFormat, SoundLayout,
+    BlobHash, Format, Frame, FrameStreamId, ListeningVolume, MediaWriter, PlaybackClip,
+    PlaybackError, PlaybackObserver, PlaybackPlan, PlaybackSession, PlaybackSink, PlaybackSound,
+    PlaybackStopReason, PlaybackTrack, Rational, SilentReason, SoundFormat, SoundLayout,
     SoundLevel, SoundLevels, TimeRange,
 };
 use studio_media::{
@@ -178,8 +178,8 @@ impl Bench {
 }
 
 /// A stereo Track of one Clip.
-fn track(clip: PlaybackClip) -> PlannedTrack {
-    PlannedTrack {
+fn track(clip: PlaybackClip) -> PlaybackTrack {
+    PlaybackTrack {
         layout: SoundLayout::Stereo,
         clips: vec![clip],
     }

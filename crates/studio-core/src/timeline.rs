@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::asset::{Asset, AssetId};
 use crate::error::Error;
 use crate::graph::NodeId;
-use crate::media::{MediaSpec, SoundLayout, VideoSpec};
+use crate::media::{MediaSpec, SoundLayout};
 use crate::model::{EditRate, Project};
 use crate::owner::Owner;
 use crate::storyboard::{ShotId, Storyboard};
@@ -68,6 +68,12 @@ pub enum TrackKind {
 impl TrackKind {
     pub fn is_audio(self) -> bool {
         matches!(self, TrackKind::Audio(_))
+    }
+
+    /// Whether a Clip of the one can go on the other: both hold pictures, or
+    /// both sound, whichever way that sounds.
+    pub fn is_alike(self, other: TrackKind) -> bool {
+        self.is_audio() == other.is_audio()
     }
 }
 
@@ -137,11 +143,15 @@ impl ClipSource {
 }
 
 impl Clip {
-    /// When it stops on the Timeline: the first time it no longer shows.
+    /// When it stops on the Timeline: the first time it no longer plays.
     /// `None` if that time can't be held exactly.
     pub fn end(&self) -> Option<Rational> {
         let duration = self.out_point.checked_sub(self.in_point)?;
         self.start.checked_add(duration)
+    }
+
+    fn is_of(&self, shot: ShotId) -> bool {
+        matches!(self.source, ClipSource::Shot { shot: of, .. } if of == shot)
     }
 
     /// Refuses times that don't place a stretch of media on the Timeline.
@@ -234,7 +244,7 @@ impl Timeline {
         })
     }
 
-    pub(crate) fn track(&self, track: TrackId) -> Result<&Track, Error> {
+    pub fn track(&self, track: TrackId) -> Result<&Track, Error> {
         Ok(&self.tracks[self.track_index(track)?])
     }
 
@@ -243,14 +253,15 @@ impl Timeline {
         self.tracks.iter().flat_map(|track| &track.clips)
     }
 
-    /// Whether any Clip places `shot`.
-    pub(crate) fn places(&self, shot: ShotId) -> bool {
-        self.user_of(shot).is_some()
+    /// Whether any Clip places the picture of `shot`.
+    pub(crate) fn shows(&self, shot: ShotId) -> bool {
+        let pictures = self.tracks.iter().filter(|track| !track.kind.is_audio());
+        let mut clips = pictures.flat_map(|track| &track.clips);
+        clips.any(|clip| clip.is_of(shot))
     }
 
     fn user_of(&self, shot: ShotId) -> Option<&Clip> {
-        self.clips()
-            .find(|clip| matches!(clip.source, ClipSource::Shot { shot: s, .. } if s == shot))
+        self.clips().find(|clip| clip.is_of(shot))
     }
 
     /// Refuses to lose a Shot that a Clip places.
@@ -316,7 +327,7 @@ impl Timeline {
     }
 
     /// Where `track` is, if `clip`'s times are sound, it names an Output Node
-    /// only for its sound, and no other Clip on the Track is showing during
+    /// only for its sound, and no other Clip on the Track plays during
     /// them. Clips that only touch don't overlap.
     fn room_for(&self, track: TrackId, clip: &Clip) -> Result<usize, Error> {
         let end = clip.check_times()?;
@@ -396,47 +407,34 @@ impl Project {
     }
 
     /// The Asset whose sound `source` stands for: its imported Asset, the audio
-    /// that the Output Node it names made of its pinned or selected Take, or
-    /// else that Take's [sound](Project::take_sound). `None` if there is no such
-    /// Asset or Take, or it isn't known yet whether that has any. Refused if it
-    /// is known to have none. This is the one rule for what is heard, as
+    /// that the Output Node it names made for its pinned or selected Take, or
+    /// else that of the Take's first Output Node that made any, or else the
+    /// first of its videos that has sound. `None` if there is no such Asset or
+    /// Take, or it isn't known yet whether that has any. Refused if it is known
+    /// to have none that can be read. This is the one rule for what is heard, as
     /// [`Project::picture`] is for what shows.
     pub fn sound(&self, source: &ClipSource) -> Result<Option<&Asset>, Error> {
         match *source {
-            ClipSource::Asset { asset: id } => {
-                let asset = self.assets.iter().find(|a| a.id == id);
-                let Some(asset) = asset else { return Ok(None) };
-                match (has_sound(asset), asset.spec.unreadable_sound()) {
-                    (Some(true), _) => Ok(Some(asset)),
-                    (None, _) => Ok(None),
-                    (Some(false), None) => Err(Error::AssetIsSilent { asset: id }),
-                    (Some(false), Some(reason)) => Err(Error::SoundUnreadable {
-                        asset: id,
-                        reason: reason.to_owned(),
-                    }),
-                }
+            ClipSource::Asset { asset } => {
+                let held = self.assets.iter().find(|a| a.id == asset);
+                held.map_or(Ok(None), own_sound)
             }
             ClipSource::Shot {
                 shot,
                 pinned_take,
                 output,
-            } => {
-                let Some(take) = self.placed_take(shot, pinned_take) else {
-                    return Ok(None);
-                };
-                let sound = match output {
-                    Some(node) => self.output_sound(take, node),
-                    None => self.take_sound(take),
-                };
-                match sound.map(|asset| (asset, has_sound(asset))) {
-                    Some((asset, Some(true))) => Ok(Some(asset)),
-                    Some((_, None)) => Ok(None),
-                    _ => Err(Error::TakeIsSilent {
+            } => match (self.placed_take(shot, pinned_take), output) {
+                (None, _) => Ok(None),
+                (Some(take), None) => self.take_sound(shot.into(), take),
+                (Some(take), Some(node)) => {
+                    let made = self.output_sound(take, node);
+                    made.map(Some).ok_or(Error::OutputIsSilent {
                         owner: shot.into(),
                         take: take.id,
-                    }),
+                        node,
+                    })
                 }
-            }
+            },
         }
     }
 
@@ -461,16 +459,26 @@ impl Project {
         }
     }
 
-    /// What is heard of `take`, if that has sound: the audio of its first Output
-    /// Node that made any, or else what it shows. This is the one rule for the
-    /// sound of a Take.
-    pub(crate) fn take_sound(&self, take: &Take) -> Option<&Asset> {
-        let audio = |asset: &&Asset| !asset.kind().has_picture();
-        let mut media = self.take_media(take);
-        media.clone().find(audio).or_else(|| media.next())
+    /// The sound of `take`, one of `owner`'s, by the rule of
+    /// [`Project::sound`].
+    pub(crate) fn take_sound(&self, owner: Owner, take: &Take) -> Result<Option<&Asset>, Error> {
+        let (videos, audio): (Vec<_>, Vec<_>) =
+            (self.take_media(take)).partition(|asset| asset.kind().has_picture());
+        let mut refusal = Error::TakeIsSilent {
+            owner,
+            take: take.id,
+        };
+        for asset in audio.into_iter().chain(videos) {
+            match own_sound(asset) {
+                Err(error @ Error::SoundUnreadable { .. }) => refusal = error,
+                Err(_) => {}
+                sound => return sound,
+            }
+        }
+        Err(refusal)
     }
 
-    /// The audio that the Output Node `node` made of `take`.
+    /// The audio that the Output Node `node` made for `take`.
     fn output_sound(&self, take: &Take, node: NodeId) -> Option<&Asset> {
         let output = take.outputs.iter().find(|output| output.node == node)?;
         let made = self.assets.iter().find(|asset| asset.id == output.asset)?;
@@ -510,6 +518,15 @@ impl Project {
         duration.unwrap_or_else(|| still_length(self.edit_rate))
     }
 
+    /// Whether the Timeline has anything to be heard.
+    pub fn is_timeline_heard(&self) -> bool {
+        let tracks = self.timeline.tracks.iter();
+        tracks.filter(|track| track.kind.is_audio()).any(|track| {
+            let mut clips = track.clips.iter();
+            clips.any(|clip| self.source_media(track.kind, &clip.source).is_some())
+        })
+    }
+
     /// How long `picture` shows on its own: a video's length, or for a still
     /// five seconds in whole frames.
     pub(crate) fn picture_length(&self, picture: &Asset) -> Rational {
@@ -517,12 +534,18 @@ impl Project {
     }
 }
 
-/// Whether `asset` has sound that can be read, or `None` if nobody has looked
-/// yet.
-fn has_sound(asset: &Asset) -> Option<bool> {
-    match &asset.spec {
-        MediaSpec::Video(VideoSpec { sound: None, .. }) => None,
-        spec => Some(spec.sound().is_some()),
+/// `asset`, if it has sound that can be read. `None` if nobody has looked yet.
+fn own_sound(asset: &Asset) -> Result<Option<&Asset>, Error> {
+    let id = asset.id;
+    if asset.spec.sound().is_some() {
+        Ok(Some(asset))
+    } else if asset.spec.is_sound_unmeasured() {
+        Ok(None)
+    } else if let Some(reason) = asset.spec.unreadable_sound() {
+        let reason = reason.to_owned();
+        Err(Error::SoundUnreadable { asset: id, reason })
+    } else {
+        Err(Error::AssetIsSilent { asset: id })
     }
 }
 
@@ -813,6 +836,18 @@ pub(crate) mod tests {
         let spoken = take(&mut project, &mut shot, talking(r(2, 1), r(3, 2)));
         let silent = take(&mut project, &mut shot, talking(r(2, 1), r(0, 1)));
         let unknown = take(&mut project, &mut shot, video(r(2, 1)));
+        let specs = [
+            still(),
+            talking(r(1, 1), r(0, 1)),
+            talking(r(2, 1), r(3, 2)),
+        ];
+        let later = take_of(&mut project, &mut shot, specs);
+        let MediaSpec::Video(mut spec) = video(r(2, 1)) else {
+            unreachable!()
+        };
+        let note = Some("it is damaged".to_owned());
+        spec.sound = Some(VideoSound::Silent { note });
+        let damaged = take(&mut project, &mut shot, MediaSpec::Video(spec));
         let specs = [talking(r(2, 1), r(3, 2)), audio(r(5, 1)), audio(r(7, 1))];
         let all = take_of(&mut project, &mut shot, specs);
         project.storyboard.unplaced.push(shot);
@@ -838,8 +873,19 @@ pub(crate) mod tests {
         assert_eq!(lasts(of(unknown, None)), Ok(None), "it may have one");
         // Node 1 made the video, and there is no Node 4.
         for node in [NodeId(1), NodeId(4)] {
-            assert_eq!(lasts(of(all, Some(node))), Err(refused(all)));
+            let refusal = Error::OutputIsSilent {
+                owner: ShotId(1).into(),
+                take: all,
+                node,
+            };
+            assert_eq!(lasts(of(all, Some(node))), Err(refusal));
         }
+        assert_eq!(lasts(of(later, None)), Ok(Some(r(3, 2))));
+        let refusal = Error::SoundUnreadable {
+            asset: AssetId(damaged.0),
+            reason: "it is damaged".to_owned(),
+        };
+        assert_eq!(lasts(of(damaged, None)), Err(refusal));
     }
 
     #[test]
