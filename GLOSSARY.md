@@ -210,6 +210,10 @@ _Avoid_: draft render, proxy
 A lower-fidelity, fast-to-decode stand-in for an Asset's video that keeps playback real-time; an evictable cache entry, never an Asset, and never used for Export.
 _Avoid_: Preview, mezzanine, optimized media
 
+**Waveform**:
+The lowest and highest values of a sound over time, for drawing it; an evictable cache entry worked out once for each sound, never an Asset.
+_Avoid_: peaks, audio thumbnail
+
 ### Consistency
 
 **Character**:

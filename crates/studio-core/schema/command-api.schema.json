@@ -3967,6 +3967,44 @@
           "type": "object"
         },
         {
+          "description": "The Asset has no sound.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "error": {
+              "const": "asset_is_silent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "asset"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Asset has sound that can't be read, for this reason.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "error": {
+              "const": "sound_unreadable",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "asset",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The Asset is audio, which can't be played or placed on the Timeline\nuntil audio Tracks and playback arrive.",
           "properties": {
             "asset": {
@@ -4722,6 +4760,27 @@
             "project",
             "export",
             "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Asking for the waveform of `asset` now gives it, or why there is none.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "event": {
+              "const": "waveform_ready",
+              "type": "string"
+            },
+            "project": {
+              "$ref": "#/$defs/ProjectId"
+            }
+          },
+          "required": [
+            "event",
+            "project",
+            "asset"
           ],
           "type": "object"
         },
@@ -9197,6 +9256,44 @@
           "type": "object"
         },
         {
+          "description": "What the sound looks like.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "reply": {
+              "const": "waveform",
+              "type": "string"
+            },
+            "waveform": {
+              "$ref": "#/$defs/Waveform"
+            }
+          },
+          "required": [
+            "reply",
+            "asset",
+            "waveform"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Nobody has looked at the sound yet. A `waveform_ready` event follows.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "reply": {
+              "const": "waveform_pending",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "asset"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The analysis is under way. Its events follow.",
           "properties": {
             "analysis": {
@@ -11781,6 +11878,45 @@
           "type": "object"
         },
         {
+          "description": "Asks what the sound of an audio or video Asset looks like over `range`,\nin so many `points`, at most 10,000. The reply is a `waveform`, or\n`waveform_pending` if nobody has looked at that sound yet: then a\n`waveform_ready` event comes, which on a connection may be ahead of the\nreply. It is remembered by the sound, for every project. An\n`asset_is_silent` or a `sound_unreadable` error says why there is none.",
+          "properties": {
+            "method": {
+              "const": "get_waveform",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "asset": {
+                  "$ref": "#/$defs/AssetId"
+                },
+                "points": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "range": {
+                  "$ref": "#/$defs/TimeRange"
+                }
+              },
+              "required": [
+                "project",
+                "asset",
+                "range",
+                "points"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Looks for faces in the references of a Character, and starts at once.\nWhat it finds comes with `analysis_finished`. Only Endpoints on this\nmachine are asked, whatever the project's Routing Policy says. If a\nModel has yet to be downloaded, this is refused with\n`acceptance_required`, as a Run is.",
           "properties": {
             "method": {
@@ -13276,6 +13412,31 @@
         "frame_rate",
         "frames",
         "duration"
+      ],
+      "type": "object"
+    },
+    "Waveform": {
+      "description": "How a sound looks over some stretch of time.",
+      "properties": {
+        "channels": {
+          "description": "For each channel, the lowest and highest value in each point, in order.\nFull scale is from -1 to 1. A mono sound has one channel and any other\ntwo, more being mixed down as they are to be heard. There is silence\npast the end.",
+          "items": {
+            "items": {
+              "items": {
+                "format": "float",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "channels"
       ],
       "type": "object"
     },

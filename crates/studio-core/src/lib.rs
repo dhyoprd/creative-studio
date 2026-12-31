@@ -76,6 +76,7 @@ mod take;
 mod tensor;
 mod time;
 mod timeline;
+mod waveforms;
 mod weights;
 mod writer;
 
@@ -177,6 +178,7 @@ pub use take::{Take, TakeId, TakeOutput};
 pub use tensor::{DType, Device, HostStager, StageError, SyncToken, TensorHandle};
 pub use time::{Rational, TimeRange};
 pub use timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind};
+pub use waveforms::Waveform;
 pub use weights::{
     ConsentGap, ConvertedFrom, EndpointWeights, Licence, ModelState, ModelStatus, OriginalFile,
     WeightError, WeightFailure, WeightFile, WeightFormat, WeightHash, WeightManifest,
