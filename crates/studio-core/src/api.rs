@@ -40,6 +40,7 @@ use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
 use crate::time::{Rational, TimeRange};
 use crate::timeline::{ClipId, ClipSource, TrackId, TrackKind};
+use crate::waveforms::Waveform;
 use crate::weights::EndpointWeights;
 use crate::weights::ModelStatus;
 
@@ -618,6 +619,20 @@ pub enum Command {
         stream: FrameStreamId,
     },
 
+    /// Asks what the sound of an audio or video Asset looks like from `from` to
+    /// `to` seconds, in so many `points`, at most 10,000. The reply is a
+    /// `waveform`, or `waveform_pending` if nobody has looked at that sound
+    /// yet: then a `waveform_ready` event follows. It is remembered by the
+    /// sound, for every project. An `asset_is_silent` or a
+    /// `sound_unreadable` error says why there is none.
+    GetWaveform {
+        project: ProjectId,
+        asset: AssetId,
+        from: Rational,
+        to: Rational,
+        points: u32,
+    },
+
     // Analysis commands: the engine looks at media on this machine and says
     // what it found. They change no project data and bump no revision.
     /// Looks for faces in the references of a Character, and starts at once.
@@ -916,6 +931,15 @@ pub enum Reply {
     FramesUnsubscribed {
         stream: FrameStreamId,
     },
+    /// What the sound looks like.
+    Waveform {
+        asset: AssetId,
+        waveform: Waveform,
+    },
+    /// Nobody has looked at the sound yet. A `waveform_ready` event follows.
+    WaveformPending {
+        asset: AssetId,
+    },
     /// The analysis is under way. Its events follow.
     AnalysisStarted {
         analysis: AnalysisId,
@@ -1078,6 +1102,8 @@ pub enum Event {
         export: ExportId,
         outcome: ExportOutcome,
     },
+    /// Asking for the waveform of `asset` now gives it, or why there is none.
+    WaveformReady { project: ProjectId, asset: AssetId },
     /// An analysis of `subject` started.
     AnalysisStarted {
         project: ProjectId,
@@ -1142,6 +1168,7 @@ impl Event {
             | Event::RunFinished { project, .. }
             | Event::ExportProgress { project, .. }
             | Event::ExportFinished { project, .. }
+            | Event::WaveformReady { project, .. }
             | Event::AnalysisStarted { project, .. }
             | Event::AnalysisProgress { project, .. }
             | Event::AnalysisFinished { project, .. }

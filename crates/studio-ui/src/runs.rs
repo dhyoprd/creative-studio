@@ -182,6 +182,7 @@ impl Runs {
             | Event::TakeSelected { .. }
             // The Jobs panel takes these in.
             | Event::JobUpdated { .. }
+            | Event::WaveformReady { .. }
             | Event::AnalysisStarted { .. }
             | Event::AnalysisProgress { .. }
             | Event::AnalysisFinished { .. }

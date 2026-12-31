@@ -30,6 +30,7 @@ fn names(events: &[Event]) -> Vec<String> {
             Event::RunFinished { .. } => "run_finished".to_owned(),
             Event::ExportProgress { .. } => "export_progress".to_owned(),
             Event::ExportFinished { .. } => "export_finished".to_owned(),
+            Event::WaveformReady { .. } => "waveform_ready".to_owned(),
             Event::AnalysisStarted { .. } => "analysis_started".to_owned(),
             Event::AnalysisProgress { .. } => "analysis_progress".to_owned(),
             Event::AnalysisFinished { .. } => "analysis_finished".to_owned(),

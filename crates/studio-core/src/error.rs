@@ -254,6 +254,14 @@ pub enum Error {
     #[error("Asset {asset} does not exist")]
     AssetNotFound { asset: AssetId },
 
+    /// The Asset has no sound.
+    #[error("Asset {asset} has no sound")]
+    AssetIsSilent { asset: AssetId },
+
+    /// The Asset has sound that can't be read, for this reason.
+    #[error("the sound of Asset {asset} can't be read: {reason}")]
+    SoundUnreadable { asset: AssetId, reason: String },
+
     /// The Asset is audio, which can't be played or placed on the Timeline
     /// until audio Tracks and playback arrive.
     #[error("Asset {asset} is audio, which can't be played or placed on the Timeline yet")]
@@ -429,6 +437,8 @@ impl Error {
             Error::ClipHasNoMedia { .. } => 2005,
             Error::AssetIsAudio { .. } => 2006,
             Error::TakeIsAudioOnly { .. } => 2007,
+            Error::AssetIsSilent { .. } => 2008,
+            Error::SoundUnreadable { .. } => 2009,
             Error::ExportNotRunning { .. } => 2100,
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
@@ -745,6 +755,19 @@ mod tests {
                 },
                 2007,
                 "take_is_audio_only",
+            ),
+            (
+                Error::AssetIsSilent { asset: AssetId(1) },
+                2008,
+                "asset_is_silent",
+            ),
+            (
+                Error::SoundUnreadable {
+                    asset: AssetId(1),
+                    reason: "it is damaged".to_owned(),
+                },
+                2009,
+                "sound_unreadable",
             ),
             (
                 Error::ExportNotRunning {

@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use crate::acceptance::{RunAcceptance, Terms};
 use crate::analysis::{self, AnalysisId, Experts, Inquiry, NothingRepeated};
 use crate::api::{Command, EngineEvent, Event, OpenProject, Reply, Request};
+use crate::asset::AssetId;
 use crate::bundle::Bundle;
 use crate::camera::CameraPath;
 use crate::compile::{DagNode, ExecutionDag};
@@ -47,6 +48,7 @@ use crate::sounds::{Measuring, unmeasured};
 use crate::storyboard::{Slot, Storyboard};
 use crate::time::Rational;
 use crate::timeline::Timeline;
+use crate::waveforms::{Stretch, Waveforms};
 use crate::writer::{Compiled, OwnerLedger, ProjectOp, WriterClient, WriterHandle};
 
 /// The studio engine: the open projects of one session and their writers.
@@ -82,6 +84,8 @@ struct Inner {
     provider_keys: Arc<ProviderKeys>,
     price_watch: PriceWatch,
     models: Models,
+    /// What sounds look like, which stop being worked out with their project.
+    waveforms: Waveforms,
 }
 
 struct OpenBundle {
@@ -138,6 +142,8 @@ impl Engine {
         ));
         let price_watch = PriceWatch::new(services.providers.clone(), provider_keys.clone());
         let models = Models::new(services.weights.clone(), engine_events.clone());
+        let reader = services.media_reader.clone();
+        let waveforms = Waveforms::new(&services.cache_dir, reader, events.clone());
         Engine {
             inner: Arc::new(Inner {
                 consents: Consents::new(services.consents_file.clone()),
@@ -155,6 +161,7 @@ impl Engine {
                 provider_keys,
                 price_watch,
                 models,
+                waveforms,
             }),
         }
     }
@@ -651,6 +658,16 @@ impl Engine {
                 self.inner.frames.unsubscribe_local(stream);
                 Ok(Reply::FramesUnsubscribed { stream })
             }
+            Command::GetWaveform {
+                project,
+                asset,
+                from,
+                to,
+                points,
+            } => {
+                let stretch = Stretch::new(from, to, points)?;
+                self.waveform(project, expect, asset, stretch)
+            }
             Command::AnalyzeReferences {
                 project,
                 character,
@@ -877,6 +894,28 @@ impl Engine {
         let events = self.inner.events.clone();
         let analysis = runner.analyze(project, (inquiry, experts), clearance, &writer, events)?;
         Ok(Reply::AnalysisStarted { analysis })
+    }
+
+    /// What the sound of `asset` looks like over a `stretch`, if that is known.
+    fn waveform(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        asset: AssetId,
+        stretch: Stretch,
+    ) -> Result<Reply, Error> {
+        let writer = self.writer(project)?;
+        let current = writer.project(expect)?;
+        let mut assets = current.assets.iter();
+        let found = assets.find(|found| found.id == asset);
+        let found = found.ok_or(Error::AssetNotFound { asset })?;
+        let waveforms = &self.inner.waveforms;
+        Ok(
+            match waveforms.of(project, found, writer.blobs(), stretch)? {
+                Some(waveform) => Reply::Waveform { asset, waveform },
+                None => Reply::WaveformPending { asset },
+            },
+        )
     }
 
     /// Cancels an analysis in progress.
@@ -1238,6 +1277,7 @@ impl Inner {
         if let Some(measuring) = open.measuring {
             measuring.stop();
         }
+        self.waveforms.close_project(project);
         open.writer.close();
     }
 
