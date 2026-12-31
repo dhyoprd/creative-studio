@@ -68,13 +68,16 @@ pub(super) enum Highlight {
     Selected,
 }
 
-/// The name of the Shot or Asset a Clip places.
+/// The name of the Shot, Cue or Asset a Clip places.
 pub(crate) fn source_name(project: &Project, source: &ClipSource) -> String {
     match *source {
         ClipSource::Shot { shot, .. } => project
             .storyboard
             .shot(shot)
             .map_or_else(|| format!("Shot {shot}"), |shot| shot.name.clone()),
+        ClipSource::Cue { cue, .. } => project
+            .cue(cue)
+            .map_or_else(|| format!("Cue {cue}"), |cue| cue.name.clone()),
         ClipSource::Asset { asset } => project
             .assets
             .iter()
@@ -88,18 +91,17 @@ pub(super) fn caption(project: &Project, track: &Track, clip: &Clip) -> Caption 
     let kind = track.kind;
     let mut notes = Vec::new();
     let found = project.media_for(kind, &clip.source);
-    let media = match clip.source {
-        ClipSource::Shot {
-            shot, pinned_take, ..
-        } => {
-            let selected = project.storyboard.shot(shot).and_then(|s| s.selected_take);
-            let take = pinned_take.or(selected);
-            if pinned_take.is_some() {
+    let media = match clip.source.take() {
+        Some(placed) => {
+            let owned = project.owned(placed.owner).ok();
+            let selected = owned.and_then(|owned| owned.selected_take);
+            let take = placed.pinned_take.or(selected);
+            if placed.pinned_take.is_some() {
                 notes.push("Pinned");
             }
             take.map_or_else(|| "No Take".to_owned(), |take| format!("Take {take}"))
         }
-        ClipSource::Asset { .. } => "Asset".to_owned(),
+        None => "Asset".to_owned(),
     };
     // It can only come to be so: placing one is refused.
     match (&found, kind) {

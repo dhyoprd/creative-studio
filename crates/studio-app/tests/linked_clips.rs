@@ -380,7 +380,7 @@ fn linked_clips_of_a_shot_are_pinned_together() {
     let Pair { picture, sound } = bench.pair(pictures, ClipSource::following(shot), 0);
     let pin = |clip, take| bench.pin(clip, take);
     let pinned = |clip| match bench.on(clip).1.source {
-        ClipSource::Shot { pinned_take, .. } => pinned_take,
+        ClipSource::Shot { pinned_take, .. } | ClipSource::Cue { pinned_take, .. } => pinned_take,
         ClipSource::Asset { .. } => None,
     };
 

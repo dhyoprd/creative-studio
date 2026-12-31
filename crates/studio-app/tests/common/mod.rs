@@ -30,8 +30,8 @@ use std::sync::Arc;
 use studio_app::AppConfig;
 use studio_core::api::{Command, Reply, Request};
 use studio_core::{
-    AssetId, EditRate, Engine, Error, Format, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId,
-    Revision, RunId, SceneId, Services, ShotId, Storyboard,
+    AssetId, CueId, EditRate, Engine, Error, Format, NodeId, NodeTypeId, Owner, ParamValue,
+    PortRef, ProjectId, Revision, RunId, SceneId, Services, ShotId, Storyboard,
 };
 use studio_media::{ManualDevice, SoundDevice};
 use studio_render::TextureRegistry;
@@ -277,6 +277,18 @@ impl TestRoot {
         }
     }
 
+    pub fn create_cue(&self, project: ProjectId, name: &str) -> CueId {
+        let created = self.send(Command::CreateCue {
+            project,
+            name: name.to_owned(),
+            index: None,
+        });
+        match created {
+            Ok(Reply::CueCreated { cue, .. }) => cue,
+            other => panic!("expected CueCreated, got {other:?}"),
+        }
+    }
+
     /// Appends a Shot to `scene`, or to the unplaced Shots.
     pub fn create_shot(
         &self,
@@ -315,12 +327,12 @@ impl TestRoot {
     pub fn run(
         &self,
         project: ProjectId,
-        shot: ShotId,
+        owner: impl Into<Owner>,
         targets: Option<Vec<NodeId>>,
     ) -> Result<RunId, Error> {
         match self.send(Command::Run {
             project,
-            owner: shot.into(),
+            owner: owner.into(),
             targets,
             acceptance: None,
         })? {
@@ -333,14 +345,14 @@ impl TestRoot {
     pub fn add_node<const N: usize>(
         &self,
         project: ProjectId,
-        shot: ShotId,
+        owner: impl Into<Owner>,
         node_type: &str,
         params: [(&str, ParamValue); N],
     ) -> NodeId {
         match self
             .send(Command::AddNode {
                 project,
-                owner: shot.into(),
+                owner: owner.into(),
                 node_type: NodeTypeId::new(node_type),
                 params: params
                     .into_iter()
@@ -372,10 +384,10 @@ impl TestRoot {
     }
 
     /// Marks Node `node` as an Output Node.
-    pub fn set_output(&self, project: ProjectId, shot: ShotId, node: NodeId) {
+    pub fn set_output(&self, project: ProjectId, owner: impl Into<Owner>, node: NodeId) {
         self.apply(Command::SetOutputNode {
             project,
-            owner: shot.into(),
+            owner: owner.into(),
             node,
             output: true,
         })

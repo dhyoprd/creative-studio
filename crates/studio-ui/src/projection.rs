@@ -105,6 +105,7 @@ mod tests {
 
     fn snapshot(revision: u64) -> Snapshot {
         Snapshot {
+            cue_fits: Vec::new(),
             revision: Revision(revision),
             project: Project {
                 cues: Vec::new(),

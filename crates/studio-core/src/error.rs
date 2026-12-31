@@ -246,9 +246,13 @@ pub enum Error {
     #[error("Clip {clip} uses Shot {shot}")]
     ShotInUse { shot: ShotId, clip: ClipId },
 
-    /// The Clip's Shot has no Take yet, so an Export can't show it, nor has it
-    /// a sound to place.
-    #[error("Clip {clip} has no media: its Shot has no Take")]
+    /// The Cue can't be deleted while a Clip places it.
+    #[error("Clip {clip} uses Cue {cue}")]
+    CueInUse { cue: CueId, clip: ClipId },
+
+    /// The Clip's Shot or Cue has no Take yet, so an Export can't show it or
+    /// let it be heard, nor has it a sound to place.
+    #[error("Clip {clip} has no media: what it places has no Take")]
     ClipHasNoMedia { clip: ClipId },
 
     /// The project has no Asset with this id.
@@ -507,6 +511,7 @@ impl Error {
             Error::LinkedClipStays { .. } => 2018,
             Error::SoundIsPlaced { .. } => 2019,
             Error::SoundUnmeasured { .. } => 2020,
+            Error::CueInUse { .. } => 2021,
             Error::ExportNotRunning { .. } => 2100,
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
@@ -793,6 +798,14 @@ mod tests {
                 "clip_not_found",
             ),
             (Error::ClipOverlap { clip: ClipId(1) }, 2002, "clip_overlap"),
+            (
+                Error::CueInUse {
+                    cue: CueId(1),
+                    clip: ClipId(2),
+                },
+                2021,
+                "cue_in_use",
+            ),
             (
                 Error::ShotInUse {
                     shot: ShotId(1),

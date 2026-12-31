@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::asset::{Asset, AssetId};
+use crate::cue::CueId;
 use crate::error::Error;
 use crate::graph::NodeId;
 use crate::media::MediaSpec;
@@ -126,18 +127,95 @@ pub enum ClipSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<NodeId>,
     },
+    /// A Cue's Take, on an audio Track, as a Shot's is placed there.
+    Cue {
+        cue: CueId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned_take: Option<TakeId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<NodeId>,
+    },
     /// An imported Asset: a video or an image, or on an audio Track audio or a
     /// video with sound.
     Asset { asset: AssetId },
 }
 
+/// Whose Take a Clip places, and what of it: what [`ClipSource::Shot`] and
+/// [`ClipSource::Cue`] have in common.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlacedTake {
+    pub owner: Owner,
+    /// Without one it is whichever the owner selects.
+    pub pinned_take: Option<TakeId>,
+    pub output: Option<NodeId>,
+}
+
+/// What a Clip places, a Shot's Take and a Cue's told apart only by the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placed {
+    Take(PlacedTake),
+    Asset(AssetId),
+}
+
+impl From<PlacedTake> for ClipSource {
+    fn from(placed: PlacedTake) -> ClipSource {
+        let PlacedTake {
+            owner,
+            pinned_take,
+            output,
+        } = placed;
+        match owner {
+            Owner::Shot(shot) => ClipSource::Shot {
+                shot,
+                pinned_take,
+                output,
+            },
+            Owner::Cue(cue) => ClipSource::Cue {
+                cue,
+                pinned_take,
+                output,
+            },
+        }
+    }
+}
+
 impl ClipSource {
-    /// The Take that `shot` selects at any time.
-    pub fn following(shot: ShotId) -> ClipSource {
-        ClipSource::Shot {
-            shot,
+    /// The Take that `owner` selects at any time.
+    pub fn following(owner: impl Into<Owner>) -> ClipSource {
+        let placed = PlacedTake {
+            owner: owner.into(),
             pinned_take: None,
             output: None,
+        };
+        placed.into()
+    }
+
+    pub fn placed(&self) -> Placed {
+        let (owner, pinned_take, output) = match *self {
+            ClipSource::Shot {
+                shot,
+                pinned_take,
+                output,
+            } => (shot.into(), pinned_take, output),
+            ClipSource::Cue {
+                cue,
+                pinned_take,
+                output,
+            } => (cue.into(), pinned_take, output),
+            ClipSource::Asset { asset } => return Placed::Asset(asset),
+        };
+        Placed::Take(PlacedTake {
+            owner,
+            pinned_take,
+            output,
+        })
+    }
+
+    /// The Take it places, if it isn't an imported Asset.
+    pub fn take(&self) -> Option<PlacedTake> {
+        match self.placed() {
+            Placed::Take(take) => Some(take),
+            Placed::Asset(_) => None,
         }
     }
 }
@@ -150,8 +228,28 @@ impl Clip {
         self.start.checked_add(duration)
     }
 
-    fn is_of(&self, shot: ShotId) -> bool {
-        matches!(self.source, ClipSource::Shot { shot: of, .. } if of == shot)
+    /// A new Clip of `owner`, which follows its selected Take from the start of
+    /// that to `out_point`.
+    pub(crate) fn following(
+        id: ClipId,
+        owner: impl Into<Owner>,
+        start: Rational,
+        out_point: Rational,
+    ) -> Clip {
+        Clip {
+            id,
+            source: ClipSource::following(owner),
+            start,
+            in_point: Rational::ZERO,
+            out_point,
+            linked: None,
+            sound: ClipSound::default(),
+        }
+    }
+
+    /// Whether it places a Take of `owner`.
+    pub fn is_of(&self, owner: Owner) -> bool {
+        self.source.take().is_some_and(|take| take.owner == owner)
     }
 
     /// Refuses times that don't place a stretch of media on the Timeline.
@@ -180,36 +278,28 @@ impl Clip {
 
     /// Refuses a source the project doesn't hold, a Take's media placed as
     /// an imported Asset, and an out point past the end of an imported
-    /// video or sound. A Shot's Takes differ in length and the selected one can
-    /// change, so its Clips aren't bounded.
+    /// video or sound. A Shot's or a Cue's Takes differ in length and the
+    /// selected one can change, so its Clips aren't bounded.
     pub(crate) fn check_source(&self, kind: TrackKind, project: &Project) -> Result<(), Error> {
-        match self.source {
-            ClipSource::Shot {
-                shot, pinned_take, ..
-            } => {
-                let found = project.storyboard.shot(shot);
-                let target = found.ok_or(Error::ShotNotFound { shot })?;
+        match self.source.placed() {
+            Placed::Take(PlacedTake {
+                owner, pinned_take, ..
+            }) => {
+                let owned = project.owned(owner)?;
                 if let Some(take) = pinned_take
-                    && target.take(take).is_none()
+                    && owned.take(take).is_none()
                 {
-                    return Err(Error::TakeNotFound {
-                        owner: shot.into(),
-                        take,
-                    });
+                    return Err(Error::TakeNotFound { owner, take });
                 }
             }
-            ClipSource::Asset { asset } => {
+            Placed::Asset(asset) => {
                 let target = project.asset(asset)?;
-                // Placed this way it would neither follow its Shot's selected
-                // Take nor stop the Shot being deleted. No Clip is of a Cue.
+                // Placed this way it would neither follow its Shot's or Cue's
+                // selected Take nor stop that being deleted.
                 let holds = |take: &Take| take.outputs.iter().any(|made| made.asset == asset);
                 if let Some((owner, _)) = project.takes().find(|(_, take)| holds(take)) {
-                    let instead = match owner {
-                        Owner::Shot(_) => format!("place {owner} instead"),
-                        Owner::Cue(_) => format!("it is of {owner}"),
-                    };
                     return Err(Error::InvalidArgument {
-                        reason: format!("Asset {asset} is a Take's media: {instead}"),
+                        reason: format!("Asset {asset} is a Take's media: place {owner} instead"),
                     });
                 }
                 if let Some(end) = limit(kind, &target.spec)
@@ -252,29 +342,26 @@ impl Timeline {
     pub(crate) fn shows(&self, shot: ShotId) -> bool {
         let pictures = self.tracks.iter().filter(|track| !track.kind.is_audio());
         let mut clips = pictures.flat_map(|track| &track.clips);
-        clips.any(|clip| clip.is_of(shot))
+        clips.any(|clip| clip.is_of(shot.into()))
     }
 
     /// Whether any Clip places the sound of `shot`.
     pub(crate) fn lets_hear(&self, shot: ShotId) -> bool {
         let sounds = self.tracks.iter().filter(|track| track.kind.is_audio());
         let mut clips = sounds.flat_map(|track| &track.clips);
-        clips.any(|clip| clip.is_of(shot))
+        clips.any(|clip| clip.is_of(shot.into()))
     }
 
-    fn user_of(&self, shot: ShotId) -> Option<&Clip> {
-        self.clips().find(|clip| clip.is_of(shot))
-    }
-
-    /// Refuses to lose a Shot that a Clip places.
-    pub(crate) fn ensure_unused(&self, shot: ShotId) -> Result<(), Error> {
-        match self.user_of(shot) {
-            Some(clip) => Err(Error::ShotInUse {
-                shot,
-                clip: clip.id,
-            }),
-            None => Ok(()),
-        }
+    /// Refuses to lose a Shot or a Cue that a Clip places.
+    pub(crate) fn ensure_unused(&self, owner: Owner) -> Result<(), Error> {
+        let Some(user) = self.clips().find(|clip| clip.is_of(owner)) else {
+            return Ok(());
+        };
+        let clip = user.id;
+        Err(match owner {
+            Owner::Shot(shot) => Error::ShotInUse { shot, clip },
+            Owner::Cue(cue) => Error::CueInUse { cue, clip },
+        })
     }
 
     /// Inserts `track` at `index` in the stack, or on top.
@@ -341,20 +428,13 @@ impl Timeline {
         Ok(previous)
     }
 
-    /// Where `track` is, if `clip`'s times are sound, it names an Output Node
-    /// only for its sound, and no other Clip on the Track plays during
-    /// them. Clips that only touch don't overlap.
+    /// Where `track` is, if `clip`'s times are sound, the Track is of the kind
+    /// for what it places, and no other Clip there plays during them. Clips that
+    /// only touch don't overlap.
     pub(crate) fn room_for(&self, track: TrackId, clip: &Clip) -> Result<usize, Error> {
         let end = clip.check_times()?;
         let index = self.track_index(track)?;
-        if let ClipSource::Shot {
-            output: Some(node), ..
-        } = clip.source
-            && !self.tracks[index].kind.is_audio()
-        {
-            let reason = format!("Node {node} is named for its sound, on a Track of pictures");
-            return Err(Error::InvalidArgument { reason });
-        }
+        check_kind(self.tracks[index].kind, &clip.source)?;
         let taken = self.tracks[index].clips.iter().find(|other| {
             other.id != clip.id
                 && other.start < end
@@ -377,7 +457,7 @@ impl Timeline {
 impl Project {
     /// The media a Clip shows or lets be heard now: its imported Asset, or what
     /// its pinned or selected Take has of the kind of its Track. `None` if there
-    /// is no such Clip, its Shot has no Take yet, or that has nothing of it.
+    /// is no such Clip, its Shot or Cue has no Take yet, or that has nothing of it.
     pub fn clip_media(&self, clip: ClipId) -> Option<&Asset> {
         let (track, clip) = self.timeline.clip(clip)?;
         let kind = self.timeline.track(track).ok()?.kind;
@@ -407,15 +487,13 @@ impl Project {
     /// everything that plays, places or Exports asks it.
     pub fn picture(&self, source: &ClipSource) -> Result<Option<&Asset>, Error> {
         let held = |asset: AssetId| self.assets.iter().find(|a| a.id == asset);
-        match *source {
-            ClipSource::Asset { asset } => match held(asset) {
+        match source.placed() {
+            Placed::Asset(asset) => match held(asset) {
                 Some(found) if !found.kind().has_picture() => Err(Error::AssetIsAudio { asset }),
                 found => Ok(found),
             },
-            ClipSource::Shot {
-                shot, pinned_take, ..
-            } => match self.placed_take(shot, pinned_take) {
-                Some(take) => self.take_picture(shot.into(), take),
+            Placed::Take(placed) => match self.placed_take(placed) {
+                Some(take) => self.take_picture(placed.owner, take),
                 None => Ok(None),
             },
         }
@@ -429,35 +507,32 @@ impl Project {
     /// to have none that can be read. This is the one rule for what is heard, as
     /// [`Project::picture`] is for what shows.
     pub fn sound(&self, source: &ClipSource) -> Result<Option<&Asset>, Error> {
-        match *source {
-            ClipSource::Asset { asset } => {
+        let placed = match source.placed() {
+            Placed::Take(placed) => placed,
+            Placed::Asset(asset) => {
                 let held = self.assets.iter().find(|a| a.id == asset);
-                held.map_or(Ok(None), own_sound)
+                return held.map_or(Ok(None), own_sound);
             }
-            ClipSource::Shot {
-                shot,
-                pinned_take,
-                output,
-            } => match (self.placed_take(shot, pinned_take), output) {
-                (None, _) => Ok(None),
-                (Some(take), None) => self.take_sound(shot.into(), take),
-                (Some(take), Some(node)) => {
-                    let made = self.output_sound(take, node);
-                    made.map(Some).ok_or(Error::OutputIsSilent {
-                        owner: shot.into(),
-                        take: take.id,
-                        node,
-                    })
-                }
-            },
+        };
+        let owner = placed.owner;
+        match (self.placed_take(placed), placed.output) {
+            (None, _) => Ok(None),
+            (Some(take), None) => self.take_sound(owner, take),
+            (Some(take), Some(node)) => {
+                let made = self.output_sound(take, node);
+                made.map(Some).ok_or(Error::OutputIsSilent {
+                    owner,
+                    take: take.id,
+                    node,
+                })
+            }
         }
     }
 
-    /// The Take that a Clip of `shot` stands for: the pinned one, or else the
-    /// selected one.
-    fn placed_take(&self, shot: ShotId, pinned: Option<TakeId>) -> Option<&Take> {
-        let shot = self.storyboard.shot(shot)?;
-        shot.take(pinned.or(shot.selected_take)?)
+    /// The pinned Take, or else the selected one.
+    fn placed_take(&self, placed: PlacedTake) -> Option<&Take> {
+        let owned = self.owned(placed.owner).ok()?;
+        owned.take(placed.pinned_take.or(owned.selected_take)?)
     }
 
     /// The picture of `take`, one of `owner`'s: that of its first Output Node
@@ -508,7 +583,7 @@ impl Project {
 
     /// When nothing is left of `clip`, on a Track of `kind`: its end, or sooner
     /// where its media runs out first, leaving a gap for the rest of it. A
-    /// Shot's Takes differ in length, so a Clip following one may be longer
+    /// Shot's or a Cue's Takes differ in length, so a Clip following one may be longer
     /// than the Take now selected; its stored points stand. This is the one
     /// rule playback, Export and every client resolve the Timeline by. `None`
     /// if the time can't be held exactly.
@@ -525,7 +600,7 @@ impl Project {
 
     /// The out point of a Clip that places all of `source` on a Track of `kind`
     /// from its start: the whole of its video or sound, or for a still, or a
-    /// Shot with no Take yet, five seconds rounded to whole frames at the Edit
+    /// Shot or Cue with no Take yet, five seconds rounded to whole frames at the Edit
     /// Rate.
     pub fn whole_length(&self, kind: TrackKind, source: &ClipSource) -> Rational {
         // The sound of a video that nobody has measured yet may be as long as
@@ -543,11 +618,11 @@ impl Project {
 
     /// The latest out point that a Clip of `source` can have on a Track of
     /// `kind`. `None` if nothing limits it: a still lasts for as long as it is
-    /// placed, and a Shot's Takes differ in length.
+    /// placed, and a Shot's or a Cue's Takes differ in length.
     pub fn latest_out_point(&self, kind: TrackKind, source: &ClipSource) -> Option<Rational> {
         match *source {
             ClipSource::Asset { asset } => limit(kind, &self.asset(asset).ok()?.spec),
-            ClipSource::Shot { .. } => None,
+            ClipSource::Shot { .. } | ClipSource::Cue { .. } => None,
         }
     }
 
@@ -564,6 +639,24 @@ impl Project {
     /// five seconds in whole frames.
     pub(crate) fn picture_length(&self, picture: &Asset) -> Rational {
         duration(TrackKind::Video, picture).unwrap_or_else(|| still_length(self.edit_rate))
+    }
+}
+
+/// Refuses on a Track of pictures what is only ever heard: a Cue, and an Output
+/// Node that is named for its sound.
+fn check_kind(kind: TrackKind, source: &ClipSource) -> Result<(), Error> {
+    let refuse = |reason: String| Err(Error::InvalidArgument { reason });
+    match source.take() {
+        Some(PlacedTake { owner, output, .. }) if !kind.is_audio() => match (owner, output) {
+            (Owner::Cue(_), _) => refuse(format!(
+                "{owner} has only sound, and this is a Track of pictures"
+            )),
+            (Owner::Shot(_), Some(node)) => refuse(format!(
+                "Node {node} is named for its sound, on a Track of pictures"
+            )),
+            (Owner::Shot(_), None) => Ok(()),
+        },
+        _ => Ok(()),
     }
 }
 
@@ -625,6 +718,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::blobs::BlobHash;
     use crate::compile::CacheKey;
+    use crate::cue::Cue;
     use crate::graph::NodeId;
     use crate::media::{AudioSpec, ImageSpec, SoundLayout, VideoSound, VideoSpec};
     use crate::model::{Format, Revision};
@@ -720,6 +814,21 @@ pub(crate) mod tests {
         });
         shot.selected_take = Some(id);
         id
+    }
+
+    /// A Cue anchored to `shots`, with a Take of `spec` that is selected.
+    pub(crate) fn cue_with(
+        project: &mut Project,
+        id: CueId,
+        shots: &[ShotId],
+        spec: MediaSpec,
+    ) -> Cue {
+        let mut maker = Shot::new(ShotId(u64::MAX), "maker".into());
+        take(project, &mut maker, spec);
+        let mut cue = Cue::new(id, format!("Cue {id}"));
+        cue.anchored_shots = shots.to_vec();
+        (cue.takes, cue.selected_take) = (maker.takes, maker.selected_take);
+        cue
     }
 
     fn clip_of(source: ClipSource, start: Rational, in_point: Rational, out: Rational) -> Clip {

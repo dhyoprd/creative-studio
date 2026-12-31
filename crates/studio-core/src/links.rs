@@ -2,12 +2,12 @@
 //! they are unlinked. Each of the two names the other.
 
 use crate::asset::AssetId;
-use crate::edit::Edit;
+use crate::edit::{Edit, place_on_audio};
 use crate::error::Error;
-use crate::mixing::{ClipSound, TrackSound};
+use crate::mixing::ClipSound;
 use crate::model::{NextIds, Project};
 use crate::time::Rational;
-use crate::timeline::{Clip, ClipId, ClipSource, Timeline, Track, TrackId, TrackKind};
+use crate::timeline::{Clip, ClipId, ClipSource, Timeline, TrackId, TrackKind};
 
 /// Refuses `clip` on `track` if it can't be there.
 fn ensure_fits(project: &Project, track: TrackId, clip: &Clip) -> Result<(), Error> {
@@ -98,9 +98,8 @@ pub(crate) struct WithSound {
     pub(crate) edits: Vec<Edit>,
 }
 
-/// Links `picture` with a new Clip of its sound over the same time, on the
-/// first audio Track of `timeline` with room or on a new one. `timeline` has
-/// that Clip then, so that the next one finds its own room.
+/// Links `picture` with a new Clip of its sound over the same time, which goes
+/// where [`place_on_audio`] puts it.
 pub(crate) fn with_sound(
     next_ids: &mut NextIds,
     timeline: &mut Timeline,
@@ -113,27 +112,8 @@ pub(crate) fn with_sound(
         ..picture.clone()
     };
     picture.linked = Some(clip.id);
-    let mut edits = Vec::new();
-    let mut tracks = timeline.tracks.iter();
-    let has_room =
-        |track: &&Track| track.kind.is_audio() && timeline.room_for(track.id, &clip).is_ok();
-    let track = match tracks.find(has_room) {
-        Some(track) => track.id,
-        None => {
-            let track = Track {
-                id: next_ids.track(),
-                kind: TrackKind::Audio(TrackSound::default()),
-                clips: Vec::new(),
-            };
-            let id = track.id;
-            timeline.insert_track(track.clone(), None)?;
-            edits.push(Edit::InsertTrack { track, index: None });
-            id
-        }
-    };
-    timeline.insert_clip(track, clip.clone())?;
     let sound = clip.id;
-    edits.push(Edit::InsertClip { track, clip });
+    let edits = place_on_audio(next_ids, timeline, clip)?;
     Ok(WithSound {
         picture,
         sound,
@@ -202,7 +182,9 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mixing::TrackSound;
     use crate::storyboard::ShotId;
+    use crate::timeline::Track;
 
     /// A Track of each kind for each Clip and the one it is linked with.
     fn timeline(clips: &[(TrackKind, Option<u64>)]) -> Timeline {
