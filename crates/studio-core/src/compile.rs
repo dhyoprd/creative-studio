@@ -240,6 +240,8 @@ impl DagNode {
         upstream: &BTreeMap<NodeId, CacheKey>,
     ) -> CacheKey {
         /// What the key hashes, in a stable serde form.
+        /// An image of a Character, and the part of it that is sent.
+        type Shown<'a> = (&'a BlobHash, Option<&'a Crop>);
         #[derive(Serialize)]
         struct Keyed<'a> {
             node_type: &'a NodeTypeId,
@@ -257,7 +259,7 @@ impl DagNode {
             /// A Character counts by its name and the images that are sent,
             /// which is all an Endpoint learns of it.
             #[serde(skip_serializing_if = "Vec::is_empty")]
-            characters: Vec<(&'a str, Vec<(&'a BlobHash, Option<&'a Crop>)>)>,
+            characters: Vec<(&'a str, Vec<Shown<'a>>)>,
         }
         let is_unused = |name: &String, value: &ParamValue| {
             node_type.is_some_and(|node_type| {
