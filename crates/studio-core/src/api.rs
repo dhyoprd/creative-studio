@@ -395,14 +395,16 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<NodeId>,
     },
-    /// Changes how a Clip on an audio Track sounds, in what is given.
+    /// Changes how a Clip on an audio Track sounds, in what is given, which is
+    /// at least one value.
     SetClipSound {
         project: ProjectId,
         clip: ClipId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gain: Option<Gain>,
     },
-    /// Changes how an audio Track sounds, in what is given.
+    /// Changes how an audio Track sounds, in what is given, which is at least
+    /// one value.
     SetTrackSound {
         project: ProjectId,
         track: TrackId,

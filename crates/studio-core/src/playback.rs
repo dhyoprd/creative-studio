@@ -247,11 +247,10 @@ impl PlaybackPlan {
                     let (clips, end) = planned_clips(project, blobs, track)?;
                     source_end = source_end.max(end);
                     match track.kind {
-                        TrackKind::Video => pictures.extend(clips.map(|(clip, _)| clip)),
-                        TrackKind::Audio(sound) => {
-                            let heard = clips.map(|(clip, sound)| HeardClip { clip, sound });
-                            sounds.extend(planned(sound, heard.collect()));
+                        TrackKind::Video => {
+                            pictures.extend(clips.into_iter().map(|heard| heard.clip));
                         }
+                        TrackKind::Audio(sound) => sounds.extend(planned(sound, clips)),
                     }
                 }
                 (pictures, sounds, source_end)
@@ -311,7 +310,7 @@ fn planned_clips(
     project: &Project,
     blobs: &BlobStore,
     track: &Track,
-) -> Result<(impl Iterator<Item = (PlaybackClip, ClipSound)>, Rational), Error> {
+) -> Result<(Vec<HeardClip>, Rational), Error> {
     let mut planned = Vec::new();
     let mut track_end = Rational::ZERO;
     for clip in &track.clips {
@@ -331,10 +330,13 @@ fn planned_clips(
                 end,
                 in_point: clip.in_point,
             };
-            planned.push((stretch, clip.sound));
+            planned.push(HeardClip {
+                clip: stretch,
+                sound: clip.sound,
+            });
         }
     }
-    Ok((planned.into_iter(), track_end))
+    Ok((planned, track_end))
 }
 
 /// A Track of `clips`, unless there are none.

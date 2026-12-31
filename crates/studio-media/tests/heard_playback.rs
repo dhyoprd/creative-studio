@@ -500,6 +500,30 @@ fn how_loud_it_is_changes_while_it_plays_without_a_gap_or_a_click() {
     assert_eq!(bench.device.opened(), 1);
 }
 
+/// The change falls in some pass, and where the next one starts matters not.
+#[test]
+fn a_loop_goes_round_as_it_changes() {
+    let bench = Bench::on(ManualDevice::new());
+    let end = at(700);
+    let mut plan = PlaybackPlan {
+        range: Some(TimeRange {
+            start: Rational::ZERO,
+            end,
+        }),
+        looping: true,
+        ..bench.plan()
+    };
+    let (session, _told) = bench.play(plan.clone());
+    bench.hear(100);
+
+    plan.sounds[0].sound.pan = Pan::RIGHT;
+    session.update_plan(plan).unwrap();
+
+    let passes = samples(0..700).repeat(30);
+    let old = &passes[200..40_200];
+    assert_changes_over(&bench.hear(20_000), old, &times(old, 0.0, 1.0));
+}
+
 #[test]
 fn a_timeline_that_gets_longer_as_it_ends_is_heard_to_its_new_end() {
     let bench = Bench::new();

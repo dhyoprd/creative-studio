@@ -508,7 +508,7 @@ impl Change {
                 (Edit::ReplaceClip { track, clip }, None)
             }
             Change::SetClipOutput { clip, output } => {
-                let (track, mut clip) = heard(state, clip)?;
+                let (track, mut clip) = placed_on_audio(state, clip)?;
                 let ClipSource::Shot { output: named, .. } = &mut clip.source else {
                     return Err(Error::InvalidArgument {
                         reason: format!(
@@ -518,11 +518,14 @@ impl Change {
                     });
                 };
                 *named = output;
-                state.project.sound(&clip.source)?;
+                // The sound of the whole Take can be gone back to at any time.
+                if output.is_some() {
+                    state.project.sound(&clip.source)?;
+                }
                 (Edit::ReplaceClip { track, clip }, None)
             }
             Change::SetClipSound { clip, gain } => {
-                let (track, mut clip) = heard(state, clip)?;
+                let (track, mut clip) = placed_on_audio(state, clip)?;
                 let gain = gain.ok_or_else(|| names_nothing("set_clip_sound"))?;
                 clip.sound.gain = gain;
                 (Edit::ReplaceClip { track, clip }, None)
@@ -665,7 +668,7 @@ fn placed(state: &State, clip: ClipId) -> Result<(TrackId, Clip), Error> {
 }
 
 /// A copy of a Clip that is on an audio Track, and that Track.
-fn heard(state: &State, clip: ClipId) -> Result<(TrackId, Clip), Error> {
+fn placed_on_audio(state: &State, clip: ClipId) -> Result<(TrackId, Clip), Error> {
     let (track, clip) = placed(state, clip)?;
     match state.project.timeline.track(track)?.kind {
         TrackKind::Audio(_) => Ok((track, clip)),

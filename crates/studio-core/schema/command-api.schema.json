@@ -11320,7 +11320,7 @@
           "type": "object"
         },
         {
-          "description": "Changes how a Clip on an audio Track sounds, in what is given.",
+          "description": "Changes how a Clip on an audio Track sounds, in what is given, which is\nat least one value.",
           "properties": {
             "method": {
               "const": "set_clip_sound",
@@ -11359,7 +11359,7 @@
           "type": "object"
         },
         {
-          "description": "Changes how an audio Track sounds, in what is given.",
+          "description": "Changes how an audio Track sounds, in what is given, which is at least\none value.",
           "properties": {
             "method": {
               "const": "set_track_sound",

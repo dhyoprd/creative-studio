@@ -36,8 +36,6 @@ pub(crate) struct Mixer {
     open: Vec<Open>,
     /// How many of those are at the samples that are mixed now.
     used: usize,
-    /// What was read last.
-    read: Vec<f32>,
     /// What one Track sounds like, in its own layout.
     track: Vec<f32>,
 }
@@ -48,6 +46,38 @@ struct Open {
     stream: Box<dyn SampleStream>,
     /// The sample it gives next, or would if the sound went on.
     at: u64,
+    /// The samples up to there that it gave last. So another plan can be mixed
+    /// over the same time without a seek back, which can take long.
+    last: Vec<f32>,
+}
+
+impl Open {
+    /// Whether `last` is `len` samples of all channels from the `at`th on.
+    fn has_read(&self, at: u64, len: usize) -> bool {
+        let count = (len / self.layout.channels()) as u64;
+        self.last.len() == len && at + count == self.at
+    }
+
+    /// Reads into `last` as many samples from the `at`th on. Past the end they
+    /// are silent.
+    fn read(&mut self, at: u64, len: usize) -> Result<(), MediaError> {
+        if self.at != at {
+            self.stream.seek(at)?;
+        }
+        let channels = self.layout.channels();
+        self.last.clear();
+        self.last.resize(len, 0.0);
+        let mut done = 0;
+        while done < len {
+            let got = self.stream.read(&mut self.last[done..])? * channels;
+            if got == 0 {
+                break;
+            }
+            done += got;
+        }
+        self.at = at + (len / channels) as u64;
+        Ok(())
+    }
 }
 
 impl Mixer {
@@ -56,7 +86,6 @@ impl Mixer {
             reader,
             open: Vec::new(),
             used: 0,
-            read: Vec::new(),
             track: Vec::new(),
         }
     }
@@ -75,8 +104,10 @@ impl Mixer {
         self.used = 0;
         for track in tracks {
             // Nothing is read for a Track that is muted.
-            if !track.sound.muted && self.mix_track(track, from, out.len() / CHANNELS)? {
-                let [left, right] = track.sound.factors();
+            let Some([left, right]) = track.sound.factors() else {
+                continue;
+            };
+            if self.mix_track(track, from, out.len() / CHANNELS)? {
                 for (heard, sample) in out
                     .chunks_exact_mut(CHANNELS)
                     .zip(self.track.chunks_exact(track.sound.layout.channels()))
@@ -136,9 +167,9 @@ impl Mixer {
         // What another Clip plays now isn't taken from it.
         let free = self.open.iter().enumerate().skip(self.used);
         let mut its = free.filter(|(_, open)| open.file == clip.file && open.layout == layout);
-        let found = its
-            .clone()
-            .find(|(_, open)| open.at == at)
+        let is_there = |open: &Open| open.at == at || open.has_read(at, out.len());
+        let found = (its.clone())
+            .find(|(_, open)| is_there(open))
             .or_else(|| its.next());
         let mut open = match found.map(|(index, _)| index) {
             Some(index) => self.open.remove(index),
@@ -152,26 +183,16 @@ impl Mixer {
                     layout,
                     stream: self.reader.open_sound(&clip.file, format)?,
                     at: 0,
+                    last: Vec::new(),
                 }
             }
         };
-        if open.at != at {
-            open.stream.seek(at)?;
+        if !open.has_read(at, out.len()) {
+            open.read(at, out.len())?;
         }
-        let channels = layout.channels();
-        self.read.resize(out.len(), 0.0);
-        let mut heard = 0;
-        while heard < out.len() {
-            let got = open.stream.read(&mut self.read[heard..])? * channels;
-            if got == 0 {
-                break;
-            }
-            heard += got;
-        }
-        for (sum, sample) in out.iter_mut().zip(&self.read[..heard]) {
+        for (sum, sample) in out.iter_mut().zip(&open.last) {
             *sum += sample * gain;
         }
-        open.at = at + (out.len() / channels) as u64;
         self.open.insert(0, open);
         self.used += 1;
         Ok(())
@@ -203,12 +224,34 @@ mod tests {
     use super::*;
     use crate::{Decoding, Reader, Writer};
 
-    /// Reads as usual, and counts how many sounds it opened.
-    struct Counting(Reader, AtomicUsize);
+    /// Reads as usual, and counts how many sounds it opened, and how many
+    /// seeks those made.
+    struct Counting {
+        reader: Reader,
+        opened: AtomicUsize,
+        seeks: Arc<AtomicUsize>,
+    }
+
+    struct CountingStream(Box<dyn SampleStream>, Arc<AtomicUsize>);
+
+    impl SampleStream for CountingStream {
+        fn format(&self) -> SoundFormat {
+            self.0.format()
+        }
+
+        fn seek(&mut self, sample: u64) -> Result<(), MediaError> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.seek(sample)
+        }
+
+        fn read(&mut self, samples: &mut [f32]) -> Result<usize, MediaError> {
+            self.0.read(samples)
+        }
+    }
 
     impl MediaReader for Counting {
         fn probe(&self, file: &Path) -> Result<MediaSpec, MediaError> {
-            self.0.probe(file)
+            self.reader.probe(file)
         }
 
         fn open(
@@ -216,7 +259,7 @@ mod tests {
             file: &Path,
             request: FrameRequest,
         ) -> Result<Box<dyn FrameStream>, MediaError> {
-            self.0.open(file, request)
+            self.reader.open(file, request)
         }
 
         fn open_sound(
@@ -224,8 +267,9 @@ mod tests {
             file: &Path,
             format: SoundFormat,
         ) -> Result<Box<dyn SampleStream>, MediaError> {
-            self.1.fetch_add(1, Ordering::Relaxed);
-            self.0.open_sound(file, format)
+            self.opened.fetch_add(1, Ordering::Relaxed);
+            let stream = self.reader.open_sound(file, format)?;
+            Ok(Box::new(CountingStream(stream, self.seeks.clone())))
         }
     }
 
@@ -236,7 +280,11 @@ mod tests {
 
     impl Bench {
         fn new() -> Bench {
-            let reader = Counting(Reader::new(Decoding::Software), AtomicUsize::new(0));
+            let reader = Counting {
+                reader: Reader::new(Decoding::Software),
+                opened: AtomicUsize::new(0),
+                seeks: Arc::default(),
+            };
             Bench {
                 reader: Arc::new(reader),
                 dir: tempfile::tempdir().unwrap(),
@@ -254,6 +302,15 @@ mod tests {
             sink.write(samples).unwrap();
             sink.finish().unwrap();
             file
+        }
+
+        /// How many sounds were opened, and how many seeks were made in them.
+        fn counts(&self) -> (usize, usize) {
+            let Counting { opened, seeks, .. } = &*self.reader;
+            (
+                opened.load(Ordering::Relaxed),
+                seeks.load(Ordering::Relaxed),
+            )
         }
 
         /// The first `count` samples of `tracks`, mixed `block` at a time.
@@ -449,6 +506,35 @@ mod tests {
             let expected = of(index) + index.checked_sub(100).map_or(0.0, of);
             assert_eq!(sample, [expected; 2], "sample {index}");
         }
-        assert_eq!(bench.reader.1.load(Ordering::Relaxed), 2);
+        assert_eq!(bench.counts(), (2, 0));
+    }
+
+    /// A seek back can take long, as some files are read from their start for
+    /// it.
+    #[test]
+    fn another_plan_over_the_same_time_needs_no_seek() {
+        let bench = Bench::new();
+        let rising = Vec::from_iter((0..4000).map(|index| index as f32 / 8192.0));
+        let rising = bench.file("rising.wav", SoundLayout::Mono, &rising);
+        let own = track(STEREO, [clip(&rising, at(0, 1), at(4000, 1), 0)]);
+        let later = track(STEREO, [clip(&rising, at(100, 1), at(4000, 1), 0)]);
+        let mut louder = own.clone();
+        louder.sound.gain = Gain::new(2000).unwrap();
+        let (old, new) = ([own, later.clone()], [louder, later]);
+        let mut mixer = Mixer::new(bench.reader.clone());
+
+        for block in 0..10 {
+            let from = block * 256;
+            let mut heard = [[0.0; 512]; 2];
+            mixer.mix(&old, from, &mut heard[0]).unwrap();
+            mixer.mix(&new, from, &mut heard[1]).unwrap();
+            let of = |sample: u64| sample as f32 / 8192.0;
+            let last = from + 255;
+            let other = of(last - 100);
+            let expected = [of(last) + other, of(last) * 10.0 + other];
+            assert_eq!(heard.map(|heard| heard[511]), expected);
+        }
+
+        assert_eq!(bench.counts(), (2, 0));
     }
 }

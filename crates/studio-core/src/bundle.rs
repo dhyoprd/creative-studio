@@ -25,7 +25,7 @@ use crate::ledger::{
     JobChange, JobRecord, JobRecordId, JobState, LastResult, NewJob, Timestamp, Unfinished,
 };
 use crate::media::MediaSpec;
-use crate::mixing::{ClipSound, Gain, TrackSound};
+use crate::mixing::{ClipSound, Gain};
 use crate::model::{EditRate, Format, NextIds, Project, Revision, State};
 use crate::money::Usd;
 use crate::owner::Owner;
@@ -1308,19 +1308,16 @@ fn save_timeline(tx: &rusqlite::Transaction<'_>, timeline: &Timeline) -> Result<
         let kind = serde_json::to_value(track.kind).map_err(|error| Error::Internal {
             message: format!("cannot serialise a Track kind: {error}"),
         })?;
-        let sound = match track.kind {
-            TrackKind::Audio(sound) => sound,
-            TrackKind::Video => TrackSound::default(),
-        };
         track_row
             .execute(params![
                 stored(track.id.0)?,
                 stored(position as u64)?,
                 kind["kind"].as_str(),
                 kind["layout"].as_str(),
-                i32::from(sound.gain),
-                i32::from(sound.pan),
-                sound.muted,
+                // One with pictures has none of these.
+                kind["gain"].as_i64().unwrap_or_default(),
+                kind["pan"].as_i64().unwrap_or_default(),
+                kind["muted"].as_bool().unwrap_or_default(),
             ])
             .map_err(Error::storage)?;
         for clip in &track.clips {

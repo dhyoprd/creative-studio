@@ -652,9 +652,9 @@ fn a_track_that_is_muted_or_panned_while_it_plays_goes_on_where_it_is() {
         SoundLayout::Mono,
         &Vec::from_iter((0..96_000).map(rising)),
     );
-    let rising = bench.root.import(project, file);
+    let imported = bench.root.import(project, file);
     let whole = (Rational::ZERO, Rational::whole(2));
-    bench.place(track, asset(rising), at(0), whole).unwrap();
+    bench.place(track, asset(imported), at(0), whole).unwrap();
     let _playing = bench.play();
     let mut heard = Vec::new();
     let mut hear_until = |is_so: fn([f32; 2]) -> bool| loop {
@@ -679,8 +679,7 @@ fn a_track_that_is_muted_or_panned_while_it_plays_goes_on_where_it_is() {
     set(Some(Pan::LEFT), None);
     let heard = hear_until(|[_, right]| right == 0.0);
     let left = heard.iter().step_by(2).enumerate();
-    let whole = |index: usize| (index + 1) as f32 / 131_072.0;
-    let gap = left.clone().find(|&(index, &left)| left != whole(index));
+    let gap = left.clone().find(|&(index, &left)| left != rising(index));
     assert_eq!(gap, None, "the left goes on throughout");
 
     set(None, Some(true));
@@ -688,12 +687,11 @@ fn a_track_that_is_muted_or_panned_while_it_plays_goes_on_where_it_is() {
     set(None, Some(false));
     let heard = hear_until(|[left, _]| left > 0.0);
     assert!(heard.len() / 2 > from);
-    let ends = Vec::from_iter(heard.iter().step_by(2).copied());
     // It fades in, and has caught up by a while later.
-    let count = ends.len();
+    let count = heard.len() / 2;
     bench.device.play(2000);
     let later = bench.device.take_played();
-    assert_eq!(later[2 * 1999], whole(count + 1999));
+    assert_eq!(later[2 * 1999], rising(count + 1999));
     assert_eq!(bench.device.opened(), 1);
 }
 

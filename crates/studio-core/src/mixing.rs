@@ -10,7 +10,9 @@ use crate::media::SoundLayout;
 
 /// A change of level in hundredths of a decibel, from -6000 to 2400. 0 changes
 /// nothing.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(try_from = "i32", into = "i32")]
 pub struct Gain(#[schemars(range(min = -6000, max = 2400))] i32);
 
@@ -20,11 +22,14 @@ impl Gain {
     pub const HIGHEST: Gain = Gain(2400);
 
     pub fn new(hundredths: i32) -> Result<Gain, Error> {
-        match hundredths {
-            -6000..=2400 => Ok(Gain(hundredths)),
-            _ => Err(Error::InvalidArgument {
+        let gain = Gain(hundredths);
+        match (Gain::LOWEST..=Gain::HIGHEST).contains(&gain) {
+            true => Ok(gain),
+            false => Err(Error::InvalidArgument {
                 reason: format!(
-                    "a gain goes from -6000 to 2400 hundredths of a decibel, not {hundredths}"
+                    "a gain goes from {} to {} hundredths of a decibel, not {hundredths}",
+                    Gain::LOWEST.0,
+                    Gain::HIGHEST.0
                 ),
             }),
         }
@@ -53,7 +58,9 @@ impl From<Gain> for i32 {
 /// Where a Track is heard between the sides, from -100, which is only on the
 /// left, to 100, which is only on the right. 0 is the centre and changes
 /// nothing.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(try_from = "i32", into = "i32")]
 pub struct Pan(#[schemars(range(min = -100, max = 100))] i32);
 
@@ -63,10 +70,15 @@ impl Pan {
     pub const RIGHT: Pan = Pan(100);
 
     pub fn new(percent: i32) -> Result<Pan, Error> {
-        match percent {
-            -100..=100 => Ok(Pan(percent)),
-            _ => Err(Error::InvalidArgument {
-                reason: format!("a pan goes from -100 to 100, not {percent}"),
+        let pan = Pan(percent);
+        match (Pan::LEFT..=Pan::RIGHT).contains(&pan) {
+            true => Ok(pan),
+            false => Err(Error::InvalidArgument {
+                reason: format!(
+                    "a pan goes from {} to {}, not {percent}",
+                    Pan::LEFT.0,
+                    Pan::RIGHT.0
+                ),
             }),
         }
     }
@@ -136,13 +148,11 @@ impl TrackSound {
         }
     }
 
-    /// What its samples are multiplied by on the left and on the right.
-    pub fn factors(&self) -> [f32; 2] {
-        let gain = match self.muted {
-            true => 0.0,
-            false => self.gain.factor(),
-        };
-        self.pan.factors().map(|side| gain * side)
+    /// What its samples are multiplied by on the left and on the right, or
+    /// `None` if it is muted.
+    pub fn factors(&self) -> Option<[f32; 2]> {
+        let gain = self.gain.factor();
+        (!self.muted).then(|| self.pan.factors().map(|side| gain * side))
     }
 }
 

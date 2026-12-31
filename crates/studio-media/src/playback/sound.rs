@@ -13,7 +13,9 @@ use crate::libav::Resampler;
 use crate::lock;
 use crate::mixer::{CHANNELS, Mixer, RATE, first_sample, first_sample_of};
 
-/// The samples of each channel that are mixed at a time.
+/// The samples of each channel that are mixed at a time. That is also how long
+/// one plan fades into another, some 20 ms: short enough to follow at once, and
+/// long enough not to click.
 const BLOCK: usize = 1024;
 
 /// Why there is no more sound.
@@ -194,7 +196,6 @@ impl Mixing {
 
 /// The samples of a plan in the order they are heard: up to the end of its
 /// window and silence from then on, or over and over.
-#[derive(Clone)]
 struct Passage {
     sounds: Vec<PlaybackTrack>,
     window: TimeRange,
@@ -203,8 +204,8 @@ struct Passage {
     pass: u64,
     /// The next sample, counted from the window's start over all passes.
     next: u64,
-    /// What it was before it changed, until it has faded from that.
-    before: Option<Box<Passage>>,
+    /// What was heard before that changed, until it has faded from it.
+    before: Option<Vec<PlaybackTrack>>,
 }
 
 impl Passage {
@@ -230,55 +231,45 @@ impl Passage {
 
     /// Plays `plan` from the next sample on.
     fn change(&mut self, plan: PlaybackPlan) {
-        if self.before.is_none() {
-            self.before = Some(Box::new(self.clone()));
-        }
         self.window = plan.window();
-        self.sounds = plan.sounds;
+        self.before = Some(std::mem::replace(&mut self.sounds, plan.sounds));
     }
 
-    /// Fills `out` with the next samples. If it has changed, they start as it
-    /// was and end as it is.
+    /// Fills `out` with the next samples. If they have changed, they start as
+    /// they were and end as they are now.
     fn mix(&mut self, mixer: &mut Mixer, out: &mut [f32]) -> Result<(), MediaError> {
-        let Some(mut before) = self.before.take() else {
-            return self.mix_unchanged(mixer, out);
-        };
-        let mut old = vec![0.0; out.len()];
-        before.mix_unchanged(mixer, &mut old)?;
-        self.mix_unchanged(mixer, out)?;
-        let count = (out.len() / CHANNELS) as f32;
-        let fading = out
-            .chunks_exact_mut(CHANNELS)
-            .zip(old.chunks_exact(CHANNELS));
-        for (index, (new, old)) in fading.enumerate() {
-            let share = (index + 1) as f32 / count;
-            for (new, old) in new.iter_mut().zip(old) {
-                // What is the same in both stays just that.
-                *new = old + (*new - old) * share;
-            }
-        }
-        Ok(())
-    }
-
-    fn mix_unchanged(&mut self, mixer: &mut Mixer, mut out: &mut [f32]) -> Result<(), MediaError> {
-        while !out.is_empty() {
+        let before = self.before.take();
+        let mut old = Vec::new();
+        let count = (out.len() / CHANNELS) as u64;
+        let mut done = 0;
+        while done < count {
+            let rest = &mut out[done as usize * CHANNELS..];
             let end = self.start_of(self.pass + 1);
             if self.next >= end {
                 if !self.looping {
                     // It may yet get longer.
-                    self.next += (out.len() / CHANNELS) as u64;
-                    out.fill(0.0);
+                    self.next += count - done;
+                    rest.fill(0.0);
                     return Ok(());
                 }
                 self.pass += 1;
                 continue;
             }
-            let count = (end - self.next).min((out.len() / CHANNELS) as u64);
-            let (part, rest) = out.split_at_mut(count as usize * CHANNELS);
+            let part_count = (end - self.next).min(count - done);
+            let part = &mut rest[..part_count as usize * CHANNELS];
             let from = first_sample(self.window.start) + self.next - self.start_of(self.pass);
+            if let Some(before) = &before {
+                old.resize(part.len(), 0.0);
+                mixer.mix(before, from, &mut old)?;
+            }
             mixer.mix(&self.sounds, from, part)?;
-            self.next += count;
-            out = rest;
+            for (index, (new, old)) in part.iter_mut().zip(&old).enumerate() {
+                let share = (done + (index / CHANNELS) as u64 + 1) as f32 / count as f32;
+                // What is the same in both stays just that.
+                *new = old + (*new - old) * share;
+            }
+            self.next += part_count;
+            done += part_count;
         }
         Ok(())
     }
