@@ -299,6 +299,28 @@ impl Engine {
                 shot,
                 moves,
             } => self.change(project, expect, Change::ApplyCameraMoves { shot, moves }),
+            Command::CreateCharacter { project, name } => {
+                self.change(project, expect, Change::CreateCharacter { name })
+            }
+            Command::RenameCharacter {
+                project,
+                character,
+                name,
+            } => self.change(project, expect, Change::RenameCharacter { character, name }),
+            Command::DeleteCharacter { project, character } => {
+                self.change(project, expect, Change::DeleteCharacter { character })
+            }
+            Command::SetCharacterReferences {
+                project,
+                character,
+                references,
+            } => {
+                let change = Change::SetCharacterReferences {
+                    character,
+                    references,
+                };
+                self.change(project, expect, change)
+            }
             Command::AddNode {
                 project,
                 shot,
@@ -1064,6 +1086,7 @@ impl Inner {
         primary_format: Format,
     ) -> Result<Reply, Error> {
         let project = Project {
+            characters: Vec::new(),
             name,
             script,
             edit_rate,

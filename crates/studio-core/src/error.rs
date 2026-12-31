@@ -9,6 +9,7 @@ use crate::acceptance::{RunNeed, in_words};
 use crate::api::ProtocolVersion;
 use crate::asset::AssetId;
 use crate::camera::CameraProblem;
+use crate::character::{CharacterId, CharacterProblem};
 use crate::compile::CompileError;
 use crate::export::ExportId;
 use crate::graph::{NodeId, PortRef};
@@ -106,6 +107,14 @@ pub enum Error {
     /// No virtual camera can be as asked.
     #[error("the camera can't be that: {problem}")]
     CameraRefused { problem: CameraProblem },
+
+    /// The project has no Character with this id.
+    #[error("Character {character} does not exist")]
+    CharacterNotFound { character: CharacterId },
+
+    /// No Character can be as asked.
+    #[error("the Character can't be that: {problem}")]
+    CharacterRefused { problem: CharacterProblem },
 
     /// The Shot's Node Graph has no Node with this id.
     #[error("Node {node} does not exist")]
@@ -357,6 +366,8 @@ impl Error {
             Error::SceneNotFound { .. } => 1400,
             Error::ShotNotFound { .. } => 1401,
             Error::CameraRefused { .. } => 1402,
+            Error::CharacterNotFound { .. } => 1403,
+            Error::CharacterRefused { .. } => 1404,
             Error::NodeNotFound { .. } => 1500,
             Error::ConnectionNotFound { .. } => 1501,
             Error::InputAlreadyConnected { .. } => 1502,
@@ -408,6 +419,12 @@ impl Error {
 impl From<CameraProblem> for Error {
     fn from(problem: CameraProblem) -> Error {
         Error::CameraRefused { problem }
+    }
+}
+
+impl From<CharacterProblem> for Error {
+    fn from(problem: CharacterProblem) -> Error {
+        Error::CharacterRefused { problem }
     }
 }
 
@@ -519,6 +536,20 @@ mod tests {
                 },
                 1402,
                 "camera_refused",
+            ),
+            (
+                Error::CharacterNotFound {
+                    character: CharacterId(1),
+                },
+                1403,
+                "character_not_found",
+            ),
+            (
+                Error::CharacterRefused {
+                    problem: CharacterProblem::BlankName,
+                },
+                1404,
+                "character_refused",
             ),
             (
                 Error::NodeNotFound { node: NodeId(1) },

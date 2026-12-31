@@ -1616,6 +1616,7 @@ mod tests {
         };
         storyboard.insert_shot(shot, unplaced).unwrap();
         Project {
+            characters: Vec::new(),
             name: "Pilot".to_owned(),
             script: String::new(),
             edit_rate: EditRate::new(24, 1).unwrap(),

@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 
 use crate::asset::{Asset, AssetId};
 use crate::blobs::{BlobHash, BlobStore};
+use crate::character::{Character, CharacterId};
 use crate::compile::CacheKey;
 use crate::error::Error;
 use crate::export::{ExportId, ExportRecord};
@@ -200,6 +201,15 @@ const MIGRATIONS: &[&str] = &[
     // 13: each Shot's Set in its serde form. One from before reads as the
     // default: a camera that nobody has directed.
     "ALTER TABLE shot ADD COLUMN stage TEXT NOT NULL DEFAULT '{}';",
+    // 14: Characters, each with its references, in order, in their serde
+    // form. `references` is a word of SQL's.
+    "ALTER TABLE project ADD COLUMN next_character INTEGER NOT NULL DEFAULT 1;
+     CREATE TABLE character (
+        id INTEGER PRIMARY KEY,
+        position INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        images TEXT NOT NULL
+    );",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -333,12 +343,13 @@ impl Bundle {
             next_track,
             next_clip,
             routing_policy,
+            next_character,
         ) = self
             .conn
             .query_row(
                 "SELECT name, script, edit_rate_num, edit_rate_den,
                         format_width, format_height, revision, next_scene, next_shot,
-                        next_asset, next_take, next_track, next_clip, routing_policy
+                        next_asset, next_take, next_track, next_clip, routing_policy, next_character
                  FROM project WHERE id = 1",
                 [],
                 |row| {
@@ -357,6 +368,7 @@ impl Bundle {
                         unsigned(row, 11)?,
                         unsigned(row, 12)?,
                         row.get::<_, String>(13)?,
+                        unsigned(row, 14)?,
                     ))
                 },
             )
@@ -377,6 +389,7 @@ impl Bundle {
             edit_rate: EditRate::new(rate_num, rate_den).map_err(invalid)?,
             primary_format: Format::new(width, height).map_err(invalid)?,
             storyboard,
+            characters: self.load_characters()?,
             assets,
             timeline,
             routing_policy: serde_json::from_str(&routing_policy)
@@ -389,6 +402,7 @@ impl Bundle {
             take: TakeId(next_take),
             track: TrackId(next_track),
             clip: ClipId(next_clip),
+            character: CharacterId(next_character),
         };
         // Never trust a counter behind the ids already in use.
         let next_ids = stored_ids.past(&project);
@@ -470,6 +484,39 @@ impl Bundle {
             shots.push(shot);
         }
         Ok(storyboard)
+    }
+
+    /// Reads the Characters in their stored order. One that names an Asset
+    /// which isn't there is kept, as a Node that does is: `compile` says so.
+    fn load_characters(&self) -> Result<Vec<Character>, Error> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id, name, images FROM character ORDER BY position")
+            .map_err(Error::storage)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    CharacterId(unsigned(row, 0)?),
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(Error::storage)?;
+        rows.map(|row| {
+            let (id, name, images) =
+                row.map_err(|error| self.reading("damaged Character rows", error))?;
+            let references = serde_json::from_str(&images).map_err(|error| {
+                self.damaged(format!(
+                    "the references of Character {id} are damaged: {error}"
+                ))
+            })?;
+            Ok(Character {
+                id,
+                name,
+                references,
+            })
+        })
+        .collect()
     }
 
     /// Reads the Assets in id order. Each must name a blob that exists, or
@@ -1003,7 +1050,8 @@ impl Bundle {
         tx.execute(
             "UPDATE project SET script = ?1, revision = ?2, next_scene = ?3, next_shot = ?4,
                                 next_asset = ?5, next_take = ?6, next_track = ?7,
-                                next_clip = ?8, routing_policy = ?9
+                                next_clip = ?8, routing_policy = ?9,
+                                next_character = ?10
              WHERE id = 1",
             params![
                 project.script,
@@ -1015,15 +1063,34 @@ impl Bundle {
                 stored(state.next_ids.track.0)?,
                 stored(state.next_ids.clip.0)?,
                 written(&project.routing_policy)?,
+                stored(state.next_ids.character.0)?,
             ],
         )
         .map_err(Error::storage)?;
         // Rows go before the rows they reference.
         tx.execute_batch(
             "DELETE FROM clip; DELETE FROM track; DELETE FROM take_output; DELETE FROM take;
-             DELETE FROM shot; DELETE FROM scene; DELETE FROM asset;",
+             DELETE FROM shot; DELETE FROM scene; DELETE FROM asset;
+             DELETE FROM character;",
         )
         .map_err(Error::storage)?;
+        {
+            let mut character_row = tx
+                .prepare(
+                    "INSERT INTO character (id, position, name, images) VALUES (?1, ?2, ?3, ?4)",
+                )
+                .map_err(Error::storage)?;
+            for (position, character) in project.characters.iter().enumerate() {
+                character_row
+                    .execute(params![
+                        stored(character.id.0)?,
+                        stored(position as u64)?,
+                        character.name,
+                        json(&character.references)?,
+                    ])
+                    .map_err(Error::storage)?;
+            }
+        }
         {
             let mut scene_row = tx
                 .prepare("INSERT INTO scene (id, position, name) VALUES (?1, ?2, ?3)")
@@ -1772,6 +1839,44 @@ mod tests {
 
         assert_eq!(given, CameraPath::default());
         assert_eq!(reopened.project, state.project);
+    }
+
+    #[test]
+    fn a_bundle_from_before_characters_opens_with_none_and_can_then_keep_some() {
+        use crate::character::CharacterReference;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_6_bundle(&path);
+        let mut conn = Connection::open(path.join(DATABASE)).unwrap();
+        let adds_them = |step: &&str| step.contains("CREATE TABLE character");
+        let before = MIGRATIONS.iter().position(adds_them).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..before], &path).unwrap();
+        drop(conn);
+
+        let (mut bundle, mut state, revision) = Bundle::open(&path).unwrap();
+        let given = state.project.characters.clone();
+        let deleted = state.next_ids.character();
+        // One whose reference isn't there is kept: compile says what is wrong.
+        state.project.characters = ["Ana", "Bo"]
+            .map(|name| Character {
+                id: state.next_ids.character(),
+                name: name.to_owned(),
+                references: vec![CharacterReference {
+                    asset: AssetId(9),
+                    crop: None,
+                }],
+            })
+            .into();
+        state.project.characters.reverse();
+        bundle.save(&state, revision.next()).unwrap();
+        drop(bundle);
+        let (_, reopened, _) = Bundle::open(&path).unwrap();
+
+        assert_eq!(given, []);
+        assert_eq!(reopened.project, state.project);
+        assert_eq!(deleted, CharacterId(1));
+        assert_eq!(reopened.next_ids.character, CharacterId(4));
     }
 
     #[test]
