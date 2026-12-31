@@ -278,7 +278,7 @@ fn what_m3_left(film: &mut Film<'_>, vendor: &Vendor) {
         ("Depth", offline),
     ];
     for (name, policy) in policies {
-        film.shot = shots.iter().find(|shot| shot.name == name).unwrap().id;
+        film.turn_to(shots.iter().find(|shot| shot.name == name).unwrap().id);
         set_policy(film, policy);
         nothing_is_made_again(film);
         run_again_for_free(film, &vendor.server);
@@ -469,7 +469,7 @@ fn a_character(film: &mut Film<'_>, photos: &[PathBuf; 2]) -> CharacterId {
 
 fn both_nodes_show_her(film: &mut Film<'_>, graph: &Graph, mara: CharacterId) {
     step("with her on both Nodes: other Endpoints, and the camera in words");
-    film.shot = graph.shot;
+    film.turn_to(graph.shot);
     let cast = ParamValue::Characters(vec![mara]);
     set_param(film, graph.still, CHARACTERS_PARAM, Some(cast.clone()));
     set_param(film, graph.video, CHARACTERS_PARAM, Some(cast));
@@ -711,7 +711,7 @@ fn offline(film: &mut Film<'_>, graph: &Graph, controlled: [NodeId; 2]) {
     }
     let nodes = [graph.still, graph.video];
     for (shot, nodes) in [(graph.shot, nodes), (paper, controlled)] {
-        film.shot = shot;
+        film.turn_to(shot);
         let errors = compile(film).expect_err("nothing here can make it");
         let reasons = errors.iter().filter_map(|error| match error {
             CompileError::NoEligibleEndpoint { node, rejected, .. } => Some((*node, rejected)),
