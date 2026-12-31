@@ -4,6 +4,7 @@
 //! client's change is seen as everywhere else. Where it is looked at from is
 //! UI state and goes through no API.
 
+mod controls;
 mod edit;
 mod gizmo;
 mod screen;
@@ -16,9 +17,12 @@ use egui::{
 use studio_core::{CameraKey, CameraPath, Project, Rational, Shot, ShotId};
 use studio_render::{Eye, Orbit, SetView, View};
 
+use controls::MoveForm;
+use edit::Change;
 pub(crate) use edit::Edit;
 use gizmo::{Handled, Handles};
 pub(crate) use screen::Screen;
+use strip::Strip;
 
 use crate::legible;
 use crate::viewport::letterboxed;
@@ -48,6 +52,10 @@ pub(crate) struct SetViewport {
     handles: Handles,
     /// Whether a drag of a handle was given up whose button is still down.
     abandoned: bool,
+    strip: Strip,
+    form: MoveForm,
+    /// Why what the user tried last on the strip can't be.
+    notice: Option<String>,
     /// The Shot's camera as a drag has it, shown until the project does.
     draft: Option<(ShotId, CameraPath)>,
 }
@@ -69,24 +77,29 @@ impl SetViewport {
             return None;
         };
         let draft = self.draft.take().filter(|(of, _)| *of == shot.id);
-        // A drag says in each frame anew how far it is.
-        let draft = draft.filter(|_| !settled && !self.handles.are_held());
-        let mut path = draft.map_or_else(|| shot.set.camera.clone(), |(_, path)| path);
+        let mut draft = draft.map(|(_, path)| path);
+        let project_path = &shot.set.camera;
         let put = self.playhead.filter(|(of, _)| *of == shot.id);
-        let playhead = put.map_or(Rational::ZERO, |(_, time)| time);
-        // Another client may have made it shorter.
-        let playhead = playhead.min(strip::length(&path));
+        let mut playhead = put.map_or(Rational::ZERO, |(_, time)| time);
+        if !self.strip.is_dragged() {
+            // A drag of the handles says in each frame anew how far it is.
+            draft = draft.filter(|_| !settled && !self.handles.are_held());
+            // Another client may have made it shorter.
+            playhead = playhead.min(strip::length(draft.as_ref().unwrap_or(project_path)));
+        }
+        let path = draft.clone().unwrap_or_else(|| project_path.clone());
         self.toolbar(ui, project, &path, playhead);
         let gap = ui.spacing().item_spacing.y;
-        let height = (ui.available_height() - strip::HEIGHT - gap).max(0.0);
+        let under = strip::HEIGHT + ui.spacing().interact_size.y + 2.0 * gap;
+        let height = (ui.available_height() - under).max(0.0);
         let room = vec2(ui.available_width(), height);
         let (area, response) = ui.allocate_exact_size(room, Sense::click_and_drag());
-        let mut edit = None;
-        if !self.through_the_lens {
-            (path, edit) = self.directed(ui, &response, path, playhead);
-        }
+        let mut change = match self.through_the_lens {
+            true => None,
+            false => self.directed(ui, &response, &path, playhead),
+        };
         let view = SetView {
-            camera: path,
+            camera: change.as_ref().map_or(path, |change| change.path.clone()),
             time: playhead,
             format: project.primary_format,
             eye: match self.through_the_lens {
@@ -99,11 +112,30 @@ impl SetViewport {
             self.handles.draw(ui, area);
         }
         described(ui, &response, shot, &view.eye);
-        let playhead = strip::show(ui, &view.camera, playhead, project.edit_rate);
-        self.playhead = Some((shot.id, playhead));
-        if self.handles.are_held() || edit.is_some() || !settled {
-            self.draft = Some((shot.id, view.camera));
+
+        let path = match self.strip.is_dragged() {
+            true => project_path,
+            false => &view.camera,
+        };
+        let was_dragged = self.strip.is_dragged();
+        let strip = (self.strip).show(ui, path, playhead, project.edit_rate);
+        if strip.refused.is_some() {
+            self.notice = strip.refused;
+        } else if strip.change.is_some() || strip.playhead != playhead || change.is_some() {
+            self.notice = None;
         }
+        change = strip.change.or(change);
+        if was_dragged && !self.strip.is_dragged() {
+            // Given up, or dropped where it can't be.
+            draft = None;
+        }
+        let of = (project, shot.id);
+        let notice = self.notice.as_deref();
+        let row = controls::show(ui, &mut self.form, of, path, strip.playhead, notice);
+        change = row.change.or(change);
+        self.playhead = Some((shot.id, row.playhead.unwrap_or(strip.playhead)));
+        let (path, edit) = change.map_or((draft, None), |to| (Some(to.path), to.edit));
+        self.draft = path.map(|path| (shot.id, path));
         edit
     }
 
@@ -130,15 +162,14 @@ impl SetViewport {
     }
 
     /// Lets the pointer take the camera by its handles in the view from
-    /// outside, and the view with it otherwise. Returns the path as it is
-    /// then, and the edit that a drag makes when it ends.
+    /// outside, and the view with it otherwise.
     fn directed(
         &mut self,
         ui: &Ui,
         picture: &Response,
-        path: CameraPath,
+        path: &CameraPath,
         playhead: Rational,
-    ) -> (CameraPath, Option<Edit>) {
+    ) -> Option<Change> {
         let escaped = self.handles.are_held()
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
         if escaped {
@@ -151,7 +182,7 @@ impl SetViewport {
         // What is left of a drag given up does nothing else.
         self.fly(ui, picture, handled == Handled::No && !self.abandoned);
         let (camera, dropped) = match handled {
-            Handled::No | Handled::Over => return (path, None),
+            Handled::No | Handled::Over => return None,
             Handled::Dragged(camera) => (camera, false),
             Handled::Dropped(camera) => (camera, true),
         };
@@ -160,11 +191,11 @@ impl SetViewport {
             camera,
         };
         // Only a path with as many keys as there may be takes no other.
-        let Ok(path) = path.with(key) else {
-            return (path, None);
-        };
-        let edit = dropped.then(|| Edit::Set(path.keys().to_vec()));
-        (path, edit)
+        let path = path.with(key).ok()?;
+        Some(match dropped {
+            true => Change::set(path),
+            false => Change::meanwhile(path),
+        })
     }
 
     /// Takes the view from outside where the pointer or the keyboard says.

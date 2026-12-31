@@ -332,6 +332,23 @@ impl CameraPath {
         CameraPath::new(others.copied().chain([key]).collect())
     }
 
+    /// This path without the key at `time`, if there is one. The last one that
+    /// is left can't be taken.
+    pub fn without(&self, time: Rational) -> Result<CameraPath, CameraProblem> {
+        let others = self.keys.iter().filter(|key| key.time != time);
+        CameraPath::new(others.copied().collect())
+    }
+
+    /// This path with the key at `from`, if there is one, at `to` instead,
+    /// where no other may be.
+    pub fn retimed(&self, from: Rational, to: Rational) -> Result<CameraPath, CameraProblem> {
+        let mut keys = self.keys.clone();
+        if let Some(key) = keys.iter_mut().find(|key| key.time == from) {
+            key.time = to;
+        }
+        CameraPath::new(keys)
+    }
+
     /// Whether the camera is the same all the time.
     pub fn is_still(&self) -> bool {
         self.keys

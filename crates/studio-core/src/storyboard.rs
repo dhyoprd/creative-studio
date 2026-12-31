@@ -222,7 +222,7 @@ impl Storyboard {
     }
 
     /// Every Shot: the Scenes' in order, then the unplaced ones.
-    pub(crate) fn shots(&self) -> impl Iterator<Item = &Shot> {
+    pub fn shots(&self) -> impl Iterator<Item = &Shot> {
         self.scenes
             .iter()
             .flat_map(|scene| &scene.shots)

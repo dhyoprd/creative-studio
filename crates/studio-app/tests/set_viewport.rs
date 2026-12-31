@@ -1,7 +1,7 @@
-//! Tickets #192 and #193: the Set Viewport shows the selected Shot's virtual camera
+//! Tickets #192 to #194: the Set Viewport shows the selected Shot's virtual camera
 //! from outside or through the lens, over a strip of Shot-local time. Looking
 //! is no change: nothing of it reaches the engine. In the view from outside the
-//! pointer moves and turns the camera itself.
+//! pointer moves and turns the camera itself, and on the strip its keys.
 
 mod common;
 
@@ -10,7 +10,10 @@ use egui::accesskit::Toggled;
 use egui::{Key, Modifiers, Pos2, Rect, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use studio_core::api::Command;
-use studio_core::{Camera, CameraKey, CameraPath, Millionths, ProjectId, Rational, ShotId};
+use studio_core::{
+    Camera, CameraKey, CameraMove, CameraPath, Millionths, MoveDirection, ProjectId, Rational,
+    ShotId,
+};
 use studio_render::{Orbit, View};
 
 const OUTSIDE: &str = "The Set of Lighthouse from outside";
@@ -210,7 +213,9 @@ fn looking_around_changes_nothing_of_the_project() {
     let first = looks(&mut ui);
     assert!(!ui.is_enabled("Reset view"));
 
-    ui.drag_between(area.center(), area.center() + vec2(90.0, 30.0));
+    // Away from the camera and its handles.
+    let from = area.left_bottom() + vec2(20.0, -20.0);
+    ui.drag_between(from, from + vec2(90.0, -30.0));
     let turned = looks(&mut ui);
     assert!(turned != first, "a drag turns the view");
     ui.harness
@@ -334,8 +339,8 @@ fn a_drag_moves_the_camera_at_the_playhead_in_one_undo_step() {
     assert_eq!(camera(&ui, project, shot).keys(), [from, to]);
 }
 
-/// The ring that lies level pans: its nearest and farthest to either side are
-/// at the ends of what is level in the view.
+/// The ring that lies level pans. It is 75 points wide to either side, and the
+/// view looks down on it by some 20 degrees, so it goes through this point.
 #[test]
 fn a_ring_turns_the_camera_where_it_stands() {
     let (mut ui, project, shot) = open();
@@ -344,7 +349,7 @@ fn a_ring_turns_the_camera_where_it_stands() {
 
     let middle = shown(&ui, still.camera.position);
     let end = middle + vec2(45.0, 22.0);
-    hold(&mut ui, middle + vec2(75.0, 0.0), end);
+    hold(&mut ui, middle + vec2(70.5, 9.0), end);
     let_go(&mut ui, end);
 
     let path = camera(&ui, project, shot);
@@ -392,4 +397,190 @@ fn escape_gives_a_drag_up() {
     hold(&mut ui, start, start + vec2(20.0, 20.0));
     let_go(&mut ui, start + vec2(20.0, 20.0));
     assert!(ui.root.snapshot(project).revision > before);
+}
+
+fn times(path: &CameraPath) -> Vec<Rational> {
+    path.keys().iter().map(|key| key.time).collect()
+}
+
+/// Adds the Move that the menu is filled in for by `fill`.
+fn add_move(ui: &mut UiHarness, fill: impl FnOnce(&mut UiHarness)) {
+    ui.click("Add Move");
+    fill(ui);
+    ui.click("Add");
+    assert!(!ui.has("Pedestal"), "the menu has closed");
+}
+
+/// Types `text` into the field labelled `label`.
+fn fill(ui: &mut UiHarness, label: &str, text: &str) {
+    ui.click(label);
+    ui.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    ui.harness.event(egui::Event::Text(text.to_owned()));
+    ui.harness.run_ok();
+    ui.harness.key_press(Key::Enter);
+    ui.settle();
+}
+
+/// A dolly over the first three seconds, and a pan that starts before it ends.
+#[test]
+fn the_menu_adds_moves_that_overlap() {
+    let (mut ui, project, shot) = open();
+    let start = CameraPath::default();
+    add_move(&mut ui, |ui| ui.click("Dolly"));
+    let dolly = CameraMove {
+        direction: MoveDirection::DollyIn,
+        amount: Millionths::ONE,
+        start: Rational::ZERO,
+        end: seconds(3, 1),
+    };
+    let dollied = start.with_moves(&[dolly]).unwrap();
+    assert_eq!(camera(&ui, project, shot), dollied);
+    // The next one starts at its end by default.
+    assert_eq!(playhead(&ui), "00:00:03:00");
+
+    let (_, at) = strip(&ui);
+    ui.click_at(at(1.0 / 3.0));
+    assert_eq!(playhead(&ui), "00:00:01:00");
+    add_move(&mut ui, |ui| {
+        ui.click("Pan");
+        ui.click("Right");
+        fill(ui, "by", "30");
+        fill(ui, "for", "4");
+    });
+    let pan = CameraMove {
+        direction: MoveDirection::PanRight,
+        amount: Millionths::new(30.0).unwrap(),
+        start: seconds(1, 1),
+        end: seconds(5, 1),
+    };
+    let both = dollied.with_moves(&[pan]).unwrap();
+    assert_eq!(camera(&ui, project, shot), both);
+    assert_eq!(times(&both).len(), 4);
+
+    ui.command(Key::Z);
+    assert_eq!(camera(&ui, project, shot), dollied);
+    ui.command(Key::Z);
+    assert_eq!(camera(&ui, project, shot), start);
+}
+
+#[test]
+fn a_key_is_dragged_to_another_time_but_not_onto_another_key() {
+    let (mut ui, project, shot) = open();
+    let keys = [0, 1, 4].map(|at| key(seconds(at, 1), at as f64, 4.0));
+    set_camera(&mut ui, project, shot, keys.to_vec());
+    let before = ui.root.snapshot(project).revision;
+    let on = |ui: &UiHarness, time: &str| ui.rect(&format!("Camera key at {time}")).center();
+    let (_, at) = strip(&ui);
+    let height = on(&ui, "00:00:01:00").y;
+    let to = |share: f32| Pos2::new(at(share).x, height);
+
+    // Past the last key, which stays where the pointer has it.
+    let from = on(&ui, "00:00:01:00");
+    hold(&mut ui, from, to(0.5));
+    assert_eq!(playhead(&ui), "00:00:02:00");
+    assert!(ui.has("Camera key at 00:00:02:00"));
+    assert_eq!(ui.root.snapshot(project).revision, before, "not sent yet");
+    let_go(&mut ui, to(0.5));
+    let retimed = camera(&ui, project, shot);
+    let expected = CameraKey {
+        time: seconds(2, 1),
+        ..keys[1]
+    };
+    assert_eq!(retimed.keys(), [keys[0], expected, keys[2]]);
+
+    // Onto another it isn't let go, and the strip says why.
+    let from = on(&ui, "00:00:02:00");
+    hold(&mut ui, from, to(1.0));
+    assert!(ui.has("Another key is at 00:00:04:00 already"));
+    let_go(&mut ui, to(1.0));
+    assert!(ui.has("Another key is at 00:00:04:00 already"));
+    assert_eq!(camera(&ui, project, shot), retimed);
+    assert_eq!(playhead(&ui), "00:00:02:00", "it is back");
+
+    // Escape gives a drag up.
+    hold(&mut ui, from, to(0.75));
+    ui.harness.key_press(Key::Escape);
+    ui.harness.run_ok();
+    let_go(&mut ui, to(0.75));
+    assert_eq!(camera(&ui, project, shot), retimed);
+    assert_eq!(playhead(&ui), "00:00:02:00");
+    assert!(!ui.mentions("Another key is"));
+
+    ui.command(Key::Z);
+    assert_eq!(camera(&ui, project, shot).keys(), keys);
+}
+
+#[test]
+fn keys_are_moved_and_deleted_from_the_keyboard() {
+    let (mut ui, project, shot) = open();
+    let keys = [0, 1, 4].map(|at| key(seconds(at, 1), at as f64, 4.0));
+    set_camera(&mut ui, project, shot, keys.to_vec());
+    let press = |ui: &mut UiHarness, modifiers, key| {
+        ui.harness.key_press_modifiers(modifiers, key);
+        ui.settle();
+    };
+    ui.harness.get_by_label("Camera key at 00:00:01:00").focus();
+    ui.settle();
+
+    press(&mut ui, Modifiers::NONE, Key::ArrowRight);
+    press(&mut ui, Modifiers::NONE, Key::ArrowRight);
+    let nudged = seconds(26, 24);
+    assert_eq!(times(&camera(&ui, project, shot))[1], nudged);
+    press(&mut ui, Modifiers::SHIFT, Key::ArrowRight);
+    press(&mut ui, Modifiers::SHIFT, Key::ArrowRight);
+    press(&mut ui, Modifiers::SHIFT, Key::ArrowRight);
+    // Past the last key, and still the one the keyboard has.
+    let path = camera(&ui, project, shot);
+    assert_eq!(times(&path)[1..], [seconds(4, 1), seconds(98, 24)]);
+    assert_eq!(path.keys()[2].camera, keys[1].camera);
+    press(&mut ui, Modifiers::NONE, Key::ArrowLeft);
+    press(&mut ui, Modifiers::NONE, Key::ArrowLeft);
+    assert!(ui.has("Another key is at 00:00:04:00 already"));
+
+    press(&mut ui, Modifiers::NONE, Key::Delete);
+    let left = camera(&ui, project, shot);
+    assert_eq!(left.keys(), [keys[0], keys[2]]);
+    assert!(!ui.mentions("Another key is"));
+    ui.command(Key::Z);
+    assert_eq!(camera(&ui, project, shot).keys().len(), 3);
+    ui.command_shift(Key::Z);
+
+    // The last one stays, and the strip says why.
+    ui.click("Camera key at 00:00:04:00");
+    ui.click("Delete Key");
+    ui.click("Camera key at 00:00:00:00");
+    assert!(!ui.is_enabled("Delete Key"));
+    press(&mut ui, Modifiers::NONE, Key::Delete);
+    assert!(ui.has("A camera's last key can't be deleted"));
+    assert_eq!(camera(&ui, project, shot).keys(), [keys[0]]);
+}
+
+#[test]
+fn the_camera_is_reset_or_copied_from_another_shot() {
+    let (mut ui, project, shot) = open();
+    let keys = [0, 4].map(|at| key(seconds(at, 1), at as f64, 4.0));
+    set_camera(&mut ui, project, shot, keys.to_vec());
+    ui.click("Harbour");
+    assert_eq!(playhead(&ui), "00:00:00:00");
+
+    ui.click("Camera");
+    ui.click("Copy From");
+    let others = ui.harness.query_all_by_label("Lighthouse").count();
+    assert_eq!(others, 2, "in the Storyboard and in the menu");
+    let nodes = ui.harness.query_all_by_label("Lighthouse");
+    let entry = nodes.max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+    let at = entry.unwrap().rect().center();
+    ui.click_at(at);
+    let snapshot = ui.root.snapshot(project);
+    let shots = &snapshot.project.storyboard.unplaced;
+    assert_eq!(shots[1].set.camera.keys(), keys);
+    assert!(ui.has("Camera key at 00:00:04:00"));
+
+    ui.click("Camera");
+    ui.click("Reset");
+    let harbour = shots[1].id;
+    assert_eq!(camera(&ui, project, harbour), CameraPath::default());
+    assert_eq!(camera(&ui, project, shot).keys(), keys);
+    ui.command(Key::Z);
+    assert_eq!(camera(&ui, project, harbour).keys(), keys);
 }
