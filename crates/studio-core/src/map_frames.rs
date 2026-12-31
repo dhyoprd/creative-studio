@@ -30,7 +30,8 @@ pub(crate) struct FrameIo<'a> {
 /// Frame at the time it had, and a still as a PNG. A video is cut at `end`, if
 /// there is one, and else is as long as it was. The first mapped Frame goes to
 /// `io.previews` on a stream of its own, which the `supervisor` is told of.
-/// Stops between Frames once the `supervisor` is cancelled, keeping nothing.
+/// Stops between Frames, or before it keeps the output, once the `supervisor`
+/// is cancelled.
 pub(crate) fn map_frames(
     io: &FrameIo<'_>,
     supervisor: &dyn Supervisor,
@@ -103,6 +104,10 @@ pub(crate) fn map_frames(
     if !has_any {
         return Err(ExecError::failed("the input has no frames"));
     }
+    // A still is over after its Frame, with no look at this in between.
+    if supervisor.is_cancelled() {
+        return Err(ExecError::Cancelled);
+    }
     if let Some(sink) = sink {
         sink.finish().map_err(failed("write the output"))?;
     }
@@ -127,7 +132,8 @@ mod tests {
     use super::*;
     use crate::blobs::BlobHash;
     use crate::media::{
-        ColorMeta, ColorRange, FrameStream, MediaError, PixelFormat, VideoSpec, YuvMatrix,
+        ColorMeta, ColorRange, FrameStream, ImageSpec, MediaError, PixelFormat, VideoSpec,
+        YuvMatrix,
     };
 
     use crate::preview::FrameStreamId;
@@ -221,7 +227,7 @@ mod tests {
         }
 
         fn write_still(&self, _: &Path, _: &Frame) -> Result<(), MediaError> {
-            unimplemented!("it reads a video")
+            Ok(())
         }
     }
 
@@ -233,6 +239,36 @@ mod tests {
         fn finish(self: Box<Self>) -> Result<(), MediaError> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_cancel_during_the_only_frame_of_a_still_keeps_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = BlobStore::new(dir.path().to_owned());
+        let still = MediaSpec::Image(ImageSpec {
+            width: 2,
+            height: 1,
+            codec: "fake".to_owned(),
+        });
+        let input = MediaRef {
+            blob: BlobHash::of(b"input"),
+            spec: still,
+        };
+        let cancel = AtomicBool::new(false);
+
+        let io = FrameIo {
+            blobs: &blobs,
+            reader: &TwoFrames,
+            writer: &TwoFrames,
+            previews: None,
+        };
+        let request = FrameRequest::new(PixelFormat::Rgb8);
+        let result = map_frames(&io, &cancel, &input, request, None, |frame| {
+            cancel.store(true, Ordering::Relaxed);
+            Ok(frame)
+        });
+
+        assert_eq!(result, Err(ExecError::Cancelled));
     }
 
     #[test]

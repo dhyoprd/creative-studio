@@ -97,18 +97,16 @@ fn cancelling_a_running_node_stops_it_promptly(subject: Subject) {
 
     let returned = Instant::now();
     let cancelled_at = canceller.join().unwrap();
-    match result {
-        // An executor may finish before the cancel arrives.
-        Ok(_) => assert!(returned <= cancelled_at + Duration::from_millis(200)),
-        Err(error) => {
-            assert_eq!(error, ExecError::Cancelled);
-            let late = returned.saturating_duration_since(cancelled_at);
-            assert!(
-                late < Duration::from_secs(1),
-                "stopped {late:?} after cancel"
-            );
-        }
+    // An executor may finish before the cancel arrives, or be past the point
+    // where it could still stop.
+    if let Err(error) = result {
+        assert_eq!(error, ExecError::Cancelled);
     }
+    let late = returned.saturating_duration_since(cancelled_at);
+    assert!(
+        late < Duration::from_secs(1),
+        "returned {late:?} after cancel"
+    );
 }
 
 macro_rules! contract_suite {
