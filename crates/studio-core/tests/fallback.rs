@@ -318,6 +318,7 @@ fn node_types() -> NodeRegistry {
     };
     let text = || vec![PortDecl::new("text", PortType::Text)];
     let film = NodeTypeDescriptor {
+        ordered_params: Vec::new(),
         id: NodeTypeId::new("film"),
         version: NodeVersion::Native(1),
         inputs: Vec::new(),

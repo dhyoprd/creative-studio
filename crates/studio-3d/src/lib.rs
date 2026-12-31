@@ -19,6 +19,7 @@ pub fn node_types() -> Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> {
 
 fn set_source() -> NodeTypeDescriptor {
     NodeTypeDescriptor {
+        ordered_params: Vec::new(),
         id: NodeTypeId::new(SET_SOURCE),
         version: NodeVersion::Native(1),
         inputs: Vec::new(),

@@ -212,6 +212,7 @@ impl Provider for Refusing {
 /// The `clip` Node type, which asks for a video and takes nothing.
 fn clip() -> NodeRegistry {
     let descriptor = NodeTypeDescriptor {
+        ordered_params: Vec::new(),
         id: NodeTypeId::new("clip"),
         version: NodeVersion::Native(1),
         inputs: Vec::new(),

@@ -186,6 +186,7 @@ fn until(what: &str, condition: impl Fn() -> bool) {
 
 fn descriptor(id: &str, output: PortType, capability: Option<Capability>) -> NodeTypeDescriptor {
     NodeTypeDescriptor {
+        ordered_params: Vec::new(),
         id: NodeTypeId::new(id),
         version: NodeVersion::Native(1),
         inputs: Vec::new(),

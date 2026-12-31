@@ -237,7 +237,7 @@ fn test_tint_transforms_every_frame_of_a_video() {
 }
 
 #[test]
-fn test_tint_makes_a_one_frame_video_of_a_still() {
+fn test_tint_makes_a_still_of_a_still() {
     let bench = Bench::new();
     let source = bench.source(bench.import("quadrants.png"));
     let tint = bench.tint(source);
@@ -247,7 +247,7 @@ fn test_tint_makes_a_one_frame_video_of_a_still() {
 
     let (_, original) = decode(&fixture("quadrants.png"), PixelFormat::Rgb8);
     let (spec, frames) = bench.take_frames();
-    assert!(matches!(spec, MediaSpec::Video(_)), "{spec:?}");
+    assert!(matches!(spec, MediaSpec::Image(_)), "{spec:?}");
     let [frame] = frames.try_into().expect("one frame");
     assert_eq!(frame.data, tinted(&original[0]));
 }

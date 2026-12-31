@@ -156,6 +156,10 @@ pub struct NodeTypeDescriptor {
     /// key, so that what those graphs made is still found.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub added_params: BTreeSet<String>,
+    /// Pairs of its number `params` of which the first may not be more than
+    /// the second.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ordered_params: Vec<[String; 2]>,
     /// Whether a Node of this type works from the Set of the Shot whose Node
     /// Graph it is in. Compile gives it that Set as of then, and it is part
     /// of the cache key.

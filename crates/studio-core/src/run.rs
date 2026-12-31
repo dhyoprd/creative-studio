@@ -539,9 +539,13 @@ impl NodeEnv {
             return Ok(map.clone());
         }
         self.once(control_map::key(&map.blob, size, Some(clip)), || {
-            let (reader, writer) = (&*self.reader, &*self.writer);
-            let blobs = &self.home.blobs;
-            control_map::scaled_video(blobs, reader, writer, map, size, clip, supervisor)
+            let io = FrameIo {
+                blobs: &self.home.blobs,
+                reader: &*self.reader,
+                writer: &*self.writer,
+                previews: None,
+            };
+            control_map::scaled_video(&io, supervisor, map, size, clip)
         })
     }
 
@@ -572,7 +576,7 @@ impl NodeEnv {
         Ok(made)
     }
 
-    /// Maps the Frames of `input` into a new video, stopping once the
+    /// Maps the Frames of `input` into media of its kind, stopping once the
     /// `supervisor` is cancelled.
     pub(crate) fn map_frames(
         &self,
@@ -585,9 +589,9 @@ impl NodeEnv {
             blobs: &self.home.blobs,
             reader: &*self.reader,
             writer: &*self.writer,
-            previews: &*self.previews,
+            previews: Some(&*self.previews),
         };
-        map_frames(&io, supervisor, input, request, map)
+        map_frames(&io, supervisor, input, request, None, map)
     }
 }
 

@@ -115,6 +115,7 @@ fn node_types() -> NodeRegistry {
     };
     let text = |name: &str| PortDecl::new(name, PortType::Text);
     let analyse = NodeTypeDescriptor {
+        ordered_params: Vec::new(),
         id: NodeTypeId::new("analyse"),
         version: NodeVersion::Native(1),
         inputs: Vec::new(),

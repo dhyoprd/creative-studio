@@ -503,6 +503,14 @@ pub enum CompileError {
         actual: ParamKind,
     },
 
+    /// Of two params, the one that may not be more than the other is.
+    #[error("Node {node}'s param {low:?} is more than its {high:?}")]
+    ParamsOutOfOrder {
+        node: NodeId,
+        low: String,
+        high: String,
+    },
+
     /// An Asset param is not set.
     #[error("Node {node}'s param {param:?} names no Asset")]
     NoAsset { node: NodeId, param: String },
@@ -628,6 +636,7 @@ impl CompileError {
             | CompileError::OutputNodeNotMedia { node }
             | CompileError::UnknownParam { node, .. }
             | CompileError::MistypedParam { node, .. }
+            | CompileError::ParamsOutOfOrder { node, .. }
             | CompileError::NoAsset { node, .. }
             | CompileError::UnknownAsset { node, .. }
             | CompileError::UnknownCharacter { node, .. }
@@ -988,6 +997,18 @@ impl<'a> Compiler<'a> {
                 Some(_) => {
                     params.insert(param.clone(), value.clone());
                 }
+            }
+        }
+        for [low, high] in &node_type.ordered_params {
+            if let (Some(ParamValue::Number(first)), Some(ParamValue::Number(second))) =
+                (params.get(low), params.get(high))
+                && first > second
+            {
+                self.errors.push(CompileError::ParamsOutOfOrder {
+                    node: node.id,
+                    low: low.clone(),
+                    high: high.clone(),
+                });
             }
         }
         params
@@ -1642,6 +1663,7 @@ mod tests {
         let ports =
             |ports: &[(&str, PortType)]| ports.iter().map(|(n, t)| PortDecl::new(n, *t)).collect();
         NodeTypeDescriptor {
+            ordered_params: Vec::new(),
             id: NodeTypeId::new(id),
             version: NodeVersion::Native(1),
             inputs: ports(inputs),

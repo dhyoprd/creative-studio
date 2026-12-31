@@ -647,6 +647,7 @@ fn with_touch_up_and_describe() -> NodeRegistry {
     let mut node_types = studio_app::nodes::node_types();
     let mut add = |id, output, executor: Arc<dyn Executor>| {
         let descriptor = NodeTypeDescriptor {
+            ordered_params: Vec::new(),
             id: NodeTypeId::new(id),
             version: NodeVersion::Native(1),
             inputs: vec![PortDecl::new("image", PortType::Image)],

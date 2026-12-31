@@ -285,11 +285,10 @@ impl ExecCtx<'_> {
     }
 
     /// Lifts a per-frame operation over `input`: its Frames are read as
-    /// `request` asks, and what `map` makes of each is written as a new
-    /// video, one Frame at a time. The video is lossless, runs at the
-    /// input's frame rate (a still gives one Frame, shown for a second), and
-    /// is ingested into the project's bundle. Stops between Frames once
-    /// cancelled.
+    /// `request` asks, and what `map` makes of each is written as media of the
+    /// input's kind, one Frame at a time. It is lossless, each Frame keeps its
+    /// time, and it is ingested into the project's bundle. Stops between
+    /// Frames once cancelled.
     pub fn map_frames(
         &self,
         input: &MediaRef,

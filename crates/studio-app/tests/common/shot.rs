@@ -216,6 +216,7 @@ pub fn root_with_video_name() -> TestRoot {
         node_types
             .register(
                 NodeTypeDescriptor {
+                    ordered_params: Vec::new(),
                     id: NodeTypeId::new(VIDEO_NAME),
                     version: NodeVersion::Native(1),
                     inputs: vec![PortDecl::new("video", PortType::Video)],

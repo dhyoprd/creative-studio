@@ -25,6 +25,7 @@ pub fn node_types() -> Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> {
 fn sound_effect() -> NodeTypeDescriptor {
     let any_length = ParamValue::Rational(Rational::ZERO);
     NodeTypeDescriptor {
+        ordered_params: Vec::new(),
         id: NodeTypeId::new(SOUND_EFFECT),
         version: NodeVersion::Native(1),
         inputs: vec![PortDecl::new("prompt", PortType::Text)],

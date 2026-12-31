@@ -355,7 +355,6 @@ fn shoot(file: &Path, millis: i64) -> Vec<Rational> {
         codec: VideoCodec::Ffv1,
         width: 96,
         height: 54,
-        // So the first half second is as long to a Node that evens it out.
         frame_rate: Rational::whole(8),
         format: PixelFormat::Rgb8,
         color,
