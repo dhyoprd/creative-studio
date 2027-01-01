@@ -22,8 +22,8 @@ use common::studio::Studio;
 use serde_json::{Value, json};
 use studio_core::api::{Command, Request, RunOutcome};
 use studio_core::{
-    EndpointId, JobRequest, LimitUnmet, MediaSpec, NodeId, ParamValue, PixelFormat, ProviderId,
-    Rational, RejectionReason, RoutingPolicy, RunNeed, UsageTerms,
+    EndpointId, JobRequest, LimitUnmet, MadeWith, MediaSpec, NodeId, OutputRights, ParamValue,
+    PixelFormat, ProviderId, Rational, RejectionReason, RoutingPolicy, RunNeed, UsageTerms,
 };
 use studio_ml::loopback::{Loopback, Recording};
 use studio_ml::{ELEVENLABS, FAL};
@@ -122,6 +122,14 @@ fn with_a_key_of_elevenlabs(studio: &mut dyn Studio, bundles: &Path, server: &Lo
     film.send(given);
 
     assert_eq!(film.run(), RunOutcome::Succeeded);
+    // What was made keeps them.
+    let made_with = MadeWith::Endpoint {
+        endpoint: EndpointId(elevenlabs::MUSIC_ENDPOINT.to_owned()),
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Restricted { note: note.clone() }),
+    };
+    let made = film.snapshot().project.assets.pop().unwrap();
+    assert_eq!(made.made_with, [made_with]);
     // It takes thousandths, and the music may not be shorter than asked for.
     assert_eq!(made_length(film), Rational::new(3334, 1000).unwrap());
     let [request] = &server.requests()[..] else {

@@ -403,6 +403,7 @@ mod tests {
                 duration: Rational::whole(10),
             }),
             user_media: true,
+            made_with: Vec::new(),
         }]
     }
 

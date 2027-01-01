@@ -23,6 +23,7 @@ use crate::fallback::{self, Ask, Asks};
 use crate::fitting::{Aspect, Fitted, LimitUnmet, ResolutionChoice, SoundWish, Wishes, seconds};
 use crate::graph::{Node, NodeGraph, NodeId, NodePin, ParamKind, ParamValue, PortRef};
 use crate::ledger::LastResult;
+use crate::made_with::{self, MadeWith};
 use crate::media::{MediaKind, MediaSpec, VideoSound, VideoSpec};
 use crate::model::{Format, Project, Revision};
 use crate::money::Usd;
@@ -119,6 +120,23 @@ impl ExecutionDag {
                 });
             }
         }
+    }
+
+    /// The Nodes that are `wanted` and every Node that feeds them, in the
+    /// DAG's order.
+    pub(crate) fn behind(
+        &self,
+        wanted: impl Fn(&DagNode) -> bool,
+    ) -> impl Iterator<Item = &DagNode> {
+        // Every Node comes after those that feed it.
+        let mut feeding = BTreeSet::new();
+        for node in self.nodes.iter().rev() {
+            if wanted(node) || feeding.contains(&node.id) {
+                feeding.extend(node.inputs.iter().map(|input| input.from.node));
+                feeding.insert(node.id);
+            }
+        }
+        (self.nodes.iter()).filter(move |node| feeding.contains(&node.id))
     }
 
     /// What a Run of `targets` executes: them and every Node that feeds
@@ -244,6 +262,10 @@ pub struct DagNode {
     /// Nodes and Takes, text between them included.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub makes_user_media: bool,
+    /// What the Assets were made with that it works from, its references
+    /// included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made_from: Vec<MadeWith>,
     /// What the user should know before it runs. None of it stops a Run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<CompileWarning>,
@@ -291,6 +313,7 @@ impl DagNode {
             voice: None,
             takes_user_media: false,
             makes_user_media: false,
+            made_from: Vec::new(),
             warnings: Vec::new(),
             rejected: Vec::new(),
             sound_length: None,
@@ -1446,7 +1469,9 @@ impl<'a> Compiler<'a> {
             }
         }
         self.measure(node.id);
-        if self.names_user_media(&params, &characters, voice.as_ref()) {
+        let given = self.given(&params, &characters, voice.as_ref());
+        let made_from = made_with::each_once(given.iter().flat_map(|asset| &asset.made_with));
+        if given.iter().any(|asset| asset.user_media) {
             (takes_user_media, makes_user_media) = (true, true);
         }
         if makes_user_media {
@@ -1476,6 +1501,7 @@ impl<'a> Compiler<'a> {
             voice,
             takes_user_media,
             makes_user_media,
+            made_from,
             warnings,
             rejected,
             sound_length: match self.sounds.get(&node.id) {
@@ -1925,14 +1951,14 @@ impl<'a> Compiler<'a> {
         self.set.filter(|_| has_it).map(|set| &set.camera)
     }
 
-    /// Whether an Asset param, or a reference that is sent of one of its
-    /// `characters` or of its `voice`, names an Asset that is the user's media.
-    fn names_user_media(
+    /// The Assets that a Node works from: those its Asset params name, and the
+    /// references that are sent of its `characters` and of its `voice`.
+    fn given(
         &self,
         params: &BTreeMap<String, ParamValue>,
         characters: &[DagCharacter],
         voice: Option<&DagVoice>,
-    ) -> bool {
+    ) -> Vec<&'a Asset> {
         let assets = params.values().filter_map(|value| match value {
             ParamValue::Asset(asset) => Some(*asset),
             _ => None,
@@ -1944,8 +1970,8 @@ impl<'a> Compiler<'a> {
             .flat_map(DagVoice::sent)
             .map(|sent| sent.asset);
         let named: BTreeSet<AssetId> = assets.chain(shown).chain(heard).collect();
-        let mut theirs = self.project.assets.iter().filter(|asset| asset.user_media);
-        theirs.any(|asset| named.contains(&asset.id))
+        let given = self.project.assets.iter();
+        given.filter(|asset| named.contains(&asset.id)).collect()
     }
 
     /// The Characters that the `characters` param of `node` names, each once,
@@ -2889,6 +2915,7 @@ mod tests {
             cost: None,
             takes_user_media: false,
             makes_user_media: false,
+            made_from: Vec::new(),
             warnings: Vec::new(),
             rejected: Vec::new(),
             inputs: vec![
@@ -3143,6 +3170,7 @@ mod tests {
                 codec: "png".to_owned(),
             }),
             user_media: true,
+            made_with: Vec::new(),
         });
         compile(
             &project,
@@ -3247,6 +3275,7 @@ mod tests {
                 duration: Rational::whole(1),
             }),
             user_media: true,
+            made_with: Vec::new(),
         });
         let dag = compile(
             &project,
@@ -3279,6 +3308,7 @@ mod tests {
             blob: BlobHash::of(b"imported"),
             spec,
             user_media: true,
+            made_with: Vec::new(),
         });
         compile(
             &project,
@@ -3358,6 +3388,7 @@ mod tests {
                 blob: BlobHash::of(name.as_bytes()),
                 spec,
                 user_media: true,
+                made_with: Vec::new(),
             })
             .collect()
     }
@@ -3883,6 +3914,7 @@ mod tests {
                 blob: BlobHash::of(&[id as u8]),
                 spec,
                 user_media: true,
+                made_with: Vec::new(),
             };
             project.assets = vec![asset(1, a_video_of(video)), asset(2, a_sound_of(sound))];
             let compiled = compile_asking(
@@ -4104,6 +4136,7 @@ mod tests {
             blob: BlobHash::of(b"line"),
             spec: a_sound_of(seconds),
             user_media: true,
+            made_with: Vec::new(),
         });
         project
     }
@@ -4510,6 +4543,7 @@ mod tests {
                     codec: "png".to_owned(),
                 }),
                 user_media: id == 4,
+                made_with: Vec::new(),
             })
             .collect();
         let character = |id, name: &str, assets: &[u64]| Character {
@@ -4743,6 +4777,7 @@ mod tests {
                 duration: Rational::whole(10),
             }),
             user_media: id == 3,
+            made_with: Vec::new(),
         });
         project.assets = sounds.collect();
         let voice = |id, name: &str, references: &[u64], bindings| Voice {
@@ -6006,6 +6041,7 @@ mod tests {
                 codec: "pcm_s16le".to_owned(),
             }),
             user_media: false,
+            made_with: Vec::new(),
         });
         proj.storyboard
             .shot_mut(SHOT_ID)

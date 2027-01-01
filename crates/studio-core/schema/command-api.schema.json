@@ -87,6 +87,13 @@
         "id": {
           "$ref": "#/$defs/AssetId"
         },
+        "made_with": {
+          "description": "The Endpoints it was made with, over however many Nodes and Takes, and\nwhat they allowed. Empty for what no Job had a part in, such as\nimported media.",
+          "items": {
+            "$ref": "#/$defs/MadeWith"
+          },
+          "type": "array"
+        },
         "name": {
           "description": "The imported file's name.",
           "type": "string"
@@ -3329,6 +3336,13 @@
         "key": {
           "$ref": "#/$defs/CacheKey",
           "description": "Its outputs' content address."
+        },
+        "made_from": {
+          "description": "What the Assets were made with that it works from, its references\nincluded.",
+          "items": {
+            "$ref": "#/$defs/MadeWith"
+          },
+          "type": "array"
         },
         "makes_user_media": {
           "description": "Whether what it makes derives from the user's media, over however many\nNodes and Takes, text between them included.",
@@ -8586,6 +8600,59 @@
       "maximum": 255,
       "minimum": 0,
       "type": "integer"
+    },
+    "MadeWith": {
+      "description": "One Endpoint whose Job made media, or something that the media was made\nfrom, and what it allowed at the time. What it allows later changes\nnothing here.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "endpoint": {
+              "properties": {
+                "endpoint": {
+                  "$ref": "#/$defs/EndpointId",
+                  "description": "The one the Job ran on, which after a fallback isn't the one\ncompiled."
+                },
+                "output_rights": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/OutputRights"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "What its Model's licence allowed. `None` if nobody had checked."
+                },
+                "usage_terms": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/UsageTerms"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "What its Provider's terms allowed. `None` if nobody had checked."
+                }
+              },
+              "required": [
+                "endpoint"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "endpoint"
+          ],
+          "type": "object"
+        },
+        {
+          "const": "unrecorded",
+          "description": "It was made before any of this was kept.",
+          "type": "string"
+        }
+      ]
     },
     "MediaKind": {
       "description": "What kind of media an Asset holds. Image sequences and 3D join with their\nmilestones.",

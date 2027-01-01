@@ -19,9 +19,10 @@ use crate::blobs::BlobStore;
 use crate::compile::CacheKey;
 use crate::error::Error;
 use crate::exec::{ExecError, GivesUp, Values};
-use crate::fallback::{Fallback, Fallbacks, JobError};
+use crate::fallback::{Fallback, Fallbacks, JobError, NodeOutputs};
 use crate::jobs::{CancelSignal, JobFailure, JobId, JobPhase};
 use crate::ledger::{JobRecord, JobRecordId, JobState};
+use crate::made_with::MadeWith;
 use crate::model::ProjectId;
 use crate::money::Usd;
 use crate::preview::FrameStreamId;
@@ -94,6 +95,19 @@ pub(crate) struct Placed {
     pub(crate) est_cost: Estimate,
     /// Those behind its result, its own included.
     pub(crate) fallbacks: Fallbacks,
+    /// What its result is made with.
+    pub(crate) made_with: MadeWith,
+}
+
+impl Placed {
+    /// The outputs of the Node whose Job put out `values`.
+    pub(crate) fn made(&self, values: Values) -> NodeOutputs {
+        NodeOutputs {
+            values,
+            fallbacks: self.fallbacks.clone(),
+            made_with: Some(Box::new(self.made_with.clone())),
+        }
+    }
 }
 
 /// One Job, from just before its submission to its end.
@@ -599,6 +613,7 @@ mod tests {
             endpoint: EndpointId("fake/video".to_owned()),
             est_cost: Estimate::default(),
             fallbacks: Fallbacks::new(),
+            made_with: MadeWith::Unrecorded,
         };
         let job = Arc::new(LiveJob::new(Some(PROJECT), key, placed, blobs, true, false));
         let (to, updates) = mpsc::channel();

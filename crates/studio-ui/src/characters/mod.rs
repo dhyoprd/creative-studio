@@ -468,6 +468,7 @@ mod tests {
             name: format!("{id}.png"),
             blob: BlobHash::of(b"image"),
             user_media: true,
+            made_with: Vec::new(),
             spec: MediaSpec::Image(ImageSpec {
                 width: 64,
                 height: 48,

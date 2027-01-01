@@ -494,6 +494,7 @@ mod tests {
                     codec: "png".into(),
                 }),
                 user_media: true,
+                made_with: Vec::new(),
             }],
             timeline: Timeline {
                 tracks: vec![Track {

@@ -48,6 +48,7 @@ mod ledger;
 mod links;
 mod live_jobs;
 mod machine;
+mod made_with;
 mod map_frames;
 mod matching;
 mod media;
@@ -157,6 +158,7 @@ pub use jobs::{
 };
 pub use ledger::{JobRecord, JobRecordId, JobState, Spend, Timestamp};
 pub use machine::{ComputeDevice, DeviceNeed, DeviceTier, Machine, UnavailableTier};
+pub use made_with::MadeWith;
 pub use media::{
     AudioSpec, ColorMeta, ColorRange, Frame, FrameRequest, FrameStream, ImageSpec, MediaError,
     MediaKind, MediaReader, MediaSink, MediaSpec, MediaWriter, PixelFormat, PlaybackStream,

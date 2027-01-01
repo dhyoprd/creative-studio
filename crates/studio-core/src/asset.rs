@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::blobs::{BlobHash, BlobStore, StageError};
 use crate::error::Error;
+use crate::made_with::MadeWith;
 use crate::media::{MediaError, MediaKind, MediaReader, MediaSpec};
 
 /// An Asset's id within its project. Like Scene and Shot ids, never reused.
@@ -44,6 +45,11 @@ pub struct Asset {
     /// nobody recorded this of counts as theirs.
     #[serde(default = "of_the_user")]
     pub user_media: bool,
+    /// The Endpoints it was made with, over however many Nodes and Takes, and
+    /// what they allowed. Empty for what no Job had a part in, such as
+    /// imported media.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made_with: Vec<MadeWith>,
 }
 
 fn of_the_user() -> bool {

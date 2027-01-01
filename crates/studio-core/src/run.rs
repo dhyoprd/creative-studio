@@ -45,6 +45,7 @@ use crate::job_watch::{JobHome, JobProject};
 use crate::jobs::{JobId, VoiceSource};
 use crate::ledger::{JobRecord, Unfinished};
 use crate::live_jobs::LiveJob;
+use crate::made_with::{self, MadeWith};
 use crate::map_frames::{FrameIo, map_frames};
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
 use crate::model::{Format, ProjectId, Revision};
@@ -111,6 +112,8 @@ pub(crate) struct TakeMedia {
     pub(crate) words: Option<WordTimings>,
     /// Whether it derives from the user's media.
     pub(crate) user_media: bool,
+    /// The Endpoints behind it.
+    pub(crate) made_with: Vec<MadeWith>,
 }
 
 /// What a Run of a Shot or a Cue made, for the Take that keeps it.
@@ -746,6 +749,7 @@ impl NodeEnv {
             let outputs = NodeOutputs {
                 values: Values::from([(MADE.to_owned(), Value::Media(made.clone()))]),
                 fallbacks: Fallbacks::new(),
+                made_with: None,
             };
             cache.put(key, CostClass::Cheap, &outputs);
         }
@@ -1340,6 +1344,26 @@ impl Coordinator {
         waits.unwrap_or(&self.runner.cpu).spawn(work);
     }
 
+    /// What the outputs of `node` were made with, over every Node behind it
+    /// and the Assets those were given, now that all of `states` are done.
+    fn made_with(&self, node: NodeId, states: &[NodeState]) -> Vec<MadeWith> {
+        let mut all = Vec::new();
+        for behind in self.dag.behind(|wanted| wanted.id == node) {
+            all.extend(behind.made_from.iter().cloned());
+            if behind.endpoint.is_none() {
+                continue;
+            }
+            all.push(match &states[self.index[&behind.id]] {
+                // The cache may have it from before this was kept.
+                NodeState::Done(outputs) => {
+                    (outputs.made_with.as_deref()).map_or(MadeWith::Unrecorded, MadeWith::clone)
+                }
+                _ => unreachable!("every Node of a Run without failures finished"),
+            });
+        }
+        made_with::each_once(&all)
+    }
+
     /// The Take of a Run whose every Node finished, kept through the writer,
     /// if it completed the graph's Output Nodes and there are any.
     fn yield_take(&self, states: &[NodeState]) -> (RunOutcome, Option<crate::take::TakeId>) {
@@ -1357,6 +1381,7 @@ impl Coordinator {
             };
             fallbacks.extend(outputs.fallbacks.clone());
             let words = outputs.values.values().find_map(Value::as_words);
+            let made_with = self.made_with(node.id, states);
             // Compile checked that an Output Node outputs media.
             media.extend(
                 outputs
@@ -1369,6 +1394,7 @@ impl Coordinator {
                         media: m.clone(),
                         words: words.filter(|_| m.spec.sound().is_some()).cloned(),
                         user_media: node.makes_user_media,
+                        made_with: made_with.clone(),
                     }),
             );
         }

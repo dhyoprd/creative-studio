@@ -18,10 +18,11 @@ use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Event, NodeOutcome, Reply, Request};
 use studio_core::{
     ChangedParam, DURATION_PARAM, EditRate, EndpointId, Error, Estimate, FRAME_SIZE_PARAM,
-    FailedTry, FailureKind, Fallback, Format, JobFailure, JobRecord, JobState, MissedFallback,
-    ModelId, NodeId, NodeTypeId, ParamValue, PortRef, ProjectId, RESOLUTION_PARAM, Rational, Reach,
-    RejectionReason, Resolution, ResolutionChoice, RoutingPolicy, RoutingPreset, RunAcceptance,
-    RunNeed, ShotId, Spend, Take, Usd, WhyMissed,
+    FailedTry, FailureKind, Fallback, Format, JobFailure, JobRecord, JobState, MadeWith,
+    MissedFallback, ModelId, NodeId, NodeTypeId, OutputRights, ParamValue, PortRef, ProjectId,
+    RESOLUTION_PARAM, Rational, Reach, RejectionReason, Resolution, ResolutionChoice,
+    RoutingPolicy, RoutingPreset, RunAcceptance, RunNeed, ShotId, Spend, Take, UsageTerms, Usd,
+    WhyMissed,
 };
 use studio_ml::TestProviderConfig;
 use studio_ml::test_provider::{
@@ -867,11 +868,25 @@ fn a_take_names_a_fallback_of_any_node_behind_it_and_keeps_it() {
     };
     let before = kept(&root, project);
     assert_eq!(before.id, take);
+    let made_with = |root: &TestRoot, project| {
+        let assets = root.snapshot(project).project.assets;
+        assets[0].made_with.clone()
+    };
+    let with_before = made_with(&root, project);
     let behind = before.fallbacks.iter();
     let behind: BTreeMap<_, _> = behind.map(|b| (b.node, &*b.fallback.chosen.0)).collect();
     assert_eq!(behind, [(image, still)].into());
+    let stand_in = before.fallbacks[0].fallback.ran_on.clone();
+    let under = |endpoint| MadeWith::Endpoint {
+        endpoint,
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Commercial),
+    };
+    let ran_on = [stand_in, id(IMAGE_TO_VIDEO_ENDPOINT)];
+    assert_eq!(with_before, ran_on.map(under), "every Endpoint behind it");
 
     let root = root.restart();
     let (project, _) = root.open(&bundle).unwrap();
     assert_eq!(kept(&root, project), before);
+    assert_eq!(made_with(&root, project), with_before);
 }

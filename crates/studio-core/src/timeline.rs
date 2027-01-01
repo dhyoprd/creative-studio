@@ -756,6 +756,7 @@ pub(crate) mod tests {
             blob: BlobHash::of(&id.0.to_le_bytes()),
             spec,
             user_media: true,
+            made_with: Vec::new(),
         });
         id
     }

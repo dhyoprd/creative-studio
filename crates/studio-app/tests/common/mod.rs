@@ -4,6 +4,7 @@
 #![allow(dead_code)] // each integration test binary uses a different part of it
 
 pub mod cloning;
+pub mod edited;
 pub mod elevenlabs;
 pub mod faces;
 pub mod fal;
@@ -131,8 +132,17 @@ impl TestRoot {
         configure: impl FnOnce(&mut AppConfig),
         adjust: impl FnOnce(&mut Services),
     ) -> Self {
-        let bundles = tempfile::tempdir().expect("temporary bundle directory");
-        let cache = tempfile::tempdir().expect("temporary cache directory");
+        let dirs = [(); 2].map(|()| tempfile::tempdir().expect("temporary directory"));
+        Self::with_services_in(dirs, configure, adjust)
+    }
+
+    /// [`TestRoot::with`], over the folders that [`TestRoot::stop`] handed
+    /// back.
+    pub fn with_services_in(
+        [bundles, cache]: [TempDir; 2],
+        configure: impl FnOnce(&mut AppConfig),
+        adjust: impl FnOnce(&mut Services),
+    ) -> Self {
         let mut config = config(cache.path().join("cache"));
         configure(&mut config);
         let previews = Arc::new(TextureRegistry::new());

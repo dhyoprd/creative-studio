@@ -259,6 +259,7 @@ mod tests {
                 codec: "png".to_owned(),
             }),
             user_media: true,
+            made_with: Vec::new(),
         }]
     }
 

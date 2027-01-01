@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use common::TestRoot;
+use common::edited::edited;
 use common::elevenlabs::PROMPT;
 use common::secrecy::{KEY, clear, set};
 use common::ui::UiHarness;
@@ -704,6 +705,63 @@ fn a_talking_video_node_says_what_it_lacks() {
         let said = format!("Node 2's input \"{input}\" is not connected");
         assert!(shows(&ui, &said), "{input}");
     }
+}
+
+/// What the Inspector says of an Endpoint without limits.
+const ALLOWED: &str = "Usage terms: commercial use is allowed.";
+
+/// The engine over the test Provider, whose terms of use are `terms`.
+fn under(terms: Option<UsageTerms>) -> TestRoot {
+    TestRoot::with_services(|services| {
+        let provider = services.providers.providers()[0].clone();
+        let under = edited(provider, move |endpoints| {
+            for endpoint in endpoints {
+                endpoint.usage_terms = terms.clone();
+            }
+        });
+        services.providers = Arc::new(ProviderRegistry::new(vec![under]));
+    })
+}
+
+#[test]
+fn what_an_endpoint_allows_is_told_before_a_run_and_kept_with_the_take() {
+    let note = "Never in film\n or <b>TV</b>".to_owned();
+    let mut ui = video_selected(under(Some(UsageTerms::Restricted { note })));
+
+    assert_eq!(node(&ui).pin, None, "Routing chose the Endpoint");
+    assert!(ui.has(&format!("Goes to {PLAIN}")));
+    let limit = "Restricted use: Never in film or <b>TV</b>.";
+    assert!(ui.has(limit), "before anything is paid");
+    assert!(!ui.has(ALLOWED));
+
+    ui.click("Run");
+    ui.wait_until("the Take", |ui| ui.has("Take 1"));
+    let heading = format!("Restricted use: {PLAIN}");
+    assert!(ui.has(&heading), "the Take says so without being opened");
+    let told = "Never in film or <b>TV</b>.";
+    assert!(!ui.has(told));
+    click(&mut ui, &heading);
+    assert!(ui.has(told));
+}
+
+#[test]
+fn what_is_allowed_without_limits_is_told_too() {
+    let mut ui = video_selected(under(Some(UsageTerms::Commercial)));
+    let said = |ui: &UiHarness| ui.harness.query_all_by_label(ALLOWED).count();
+    assert_eq!(said(&ui), 1);
+
+    ui.click("Run");
+    ui.wait_until("the Take", |ui| ui.has("Take 1"));
+
+    assert_eq!(said(&ui), 2, "of the Endpoint and of the Take");
+}
+
+#[test]
+fn terms_that_nobody_has_checked_are_not_told_as_allowed() {
+    let ui = video_selected(under(None));
+
+    assert!(ui.has("Usage terms: nobody has checked what its Provider's terms allow."));
+    assert!(!ui.has(ALLOWED));
 }
 
 /// The Endpoints of a real catalogue, whose Jobs nobody runs here.

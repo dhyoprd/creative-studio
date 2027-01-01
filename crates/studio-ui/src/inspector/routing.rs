@@ -10,7 +10,7 @@ use studio_core::{
     NodeId, NodePin, Owner, ParamValue, Project, RejectionReason, Resolution, ResolutionChoice,
 };
 
-use super::{Edit, Outcome, voice};
+use super::{Edit, Outcome, terms, voice};
 use crate::compiled::{Compiled, NewCost, estimated};
 use crate::legible::{self, aside};
 use crate::node_graph::warning;
@@ -165,6 +165,7 @@ fn chosen(
         (_, None) => String::new(),
     };
     ui.label(cost);
+    terms::of_endpoint(ui, endpoint);
     ui.label(why(project, node, endpoint, choices));
     for each in &routed.warnings {
         match each {

@@ -8,17 +8,17 @@ mod common;
 use std::sync::Arc;
 
 use common::TestRoot;
+use common::edited::edited;
 use common::fal::ENDPOINT as FAL;
 use common::local::{Local, picture_manifest};
 use common::secrecy::{KEY, set};
 use common::shot::{outcomes, until_finished, yielded};
 use studio_core::api::{Command, Event, NodeOutcome, Reply};
 use studio_core::{
-    CancelOutcome, CompileError, ComputeDevice, DeviceTier, EditRate, EndpointDescriptor,
-    EndpointId, Error, FailureKind, Fallback, Format, JobHandle, JobRecord, JobRequest, JobState,
-    JobStatus, JobWorkspace, MissedFallback, ModelId, NodeId, ParamValue, ProjectId, Provider,
-    ProviderError, ProviderFuture, ProviderId, ProviderRegistry, Reach, RejectionReason,
-    RoutingPolicy, RoutingPreset, RunAcceptance, RunNeed, ShotId, Usd, WhyMissed,
+    CompileError, ComputeDevice, DeviceTier, EditRate, EndpointId, Error, FailureKind, Fallback,
+    Format, JobHandle, JobRecord, JobState, MissedFallback, ModelId, NodeId, ParamValue, ProjectId,
+    Provider, ProviderError, ProviderRegistry, Reach, RejectionReason, RoutingPolicy,
+    RoutingPreset, RunAcceptance, RunNeed, ShotId, Usd, WhyMissed,
 };
 use studio_ml::TestProviderConfig;
 use studio_ml::local::{
@@ -31,63 +31,18 @@ use studio_ml::weights::fixtures::{self, Z_IMAGE, Z_IMAGE_Q4, Z_IMAGE_Q8, Z_IMAG
 
 /// An Endpoint of the same Model that isn't on this machine, for $0.01 a Job:
 /// the test Provider's under another Model's name.
-struct Cloud(TestProvider);
-
-const CLOUD: &str = TEXT_TO_IMAGE_ENDPOINT;
-
-impl Cloud {
-    fn new() -> Cloud {
-        Cloud(TestProvider::new(TestProviderConfig {
-            cloud: true,
-            ..TestProviderConfig::default()
-        }))
-    }
-}
-
-impl Provider for Cloud {
-    fn id(&self) -> ProviderId {
-        self.0.id()
-    }
-
-    fn endpoints(&self) -> Vec<EndpointDescriptor> {
-        let mut endpoints = self.0.endpoints();
+fn in_the_cloud() -> Arc<dyn Provider> {
+    let provider = TestProvider::new(TestProviderConfig {
+        cloud: true,
+        ..TestProviderConfig::default()
+    });
+    edited(Arc::new(provider), |endpoints| {
         endpoints.retain(|endpoint| endpoint.id.0 == CLOUD);
         endpoints[0].model = picture_manifest(Z_IMAGE).model;
-        endpoints
-    }
-
-    fn can_resume(&self) -> bool {
-        self.0.can_resume()
-    }
-
-    fn submit<'a>(
-        &'a self,
-        endpoint: &'a EndpointDescriptor,
-        request: &'a JobRequest,
-        workspace: &'a JobWorkspace,
-    ) -> ProviderFuture<'a, Result<JobHandle, ProviderError>> {
-        self.0.submit(endpoint, request, workspace)
-    }
-
-    fn poll<'a>(
-        &'a self,
-        job: &'a JobHandle,
-        workspace: &'a JobWorkspace,
-    ) -> ProviderFuture<'a, Result<JobStatus, ProviderError>> {
-        self.0.poll(job, workspace)
-    }
-
-    fn cancel<'a>(
-        &'a self,
-        job: &'a JobHandle,
-    ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
-        self.0.cancel(job)
-    }
-
-    fn forget(&self, job: &JobHandle) {
-        self.0.forget(job);
-    }
+    })
 }
+
+const CLOUD: &str = TEXT_TO_IMAGE_ENDPOINT;
 
 /// A Shot with one still, in an engine that has the Model's builds on a CPU
 /// with `room` bytes of memory, and the same Model in the cloud.
@@ -109,7 +64,7 @@ impl Bench {
         let root = TestRoot::with_services(|services| {
             services.machine = machine;
             services.weights = local.weights.clone();
-            let providers: Vec<Arc<dyn Provider>> = vec![here.clone(), Arc::new(Cloud::new())];
+            let providers: Vec<Arc<dyn Provider>> = vec![here.clone(), in_the_cloud()];
             services.providers = Arc::new(ProviderRegistry::new(providers));
         });
         let (project, shot, still) = still(&root);

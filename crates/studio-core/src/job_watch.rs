@@ -16,7 +16,7 @@ use crate::cache::{NodeCache, identify_a_person};
 use crate::cloning::JobCloning;
 use crate::error::Error;
 use crate::exec::{ExecError, MediaRef, Value, Values};
-use crate::fallback::{JobError, NodeOutputs};
+use crate::fallback::JobError;
 use crate::job_cancel::{CLOSING_PATIENCE, Cancelling};
 use crate::job_slots::{LONGEST_PAUSE, Slot};
 use crate::jobs::{
@@ -448,7 +448,7 @@ impl Watch {
             return self.keep_clone(outputs).await;
         }
         let (home, ports, key) = (self.home.clone(), self.ports.clone(), self.live.key);
-        let fallbacks = self.live.order.fallbacks.clone();
+        let order = self.live.order.clone();
         let reader = self.desk.media_reader.clone();
         let passed_on = self.passed_on.clone();
         let workspace = self.workspace.as_ref().expect("it was polled with one");
@@ -460,7 +460,7 @@ impl Watch {
             };
             // It never is on disk, and nobody may ask for it again.
             let is_private = identify_a_person(&values);
-            let outputs = NodeOutputs { values, fallbacks };
+            let outputs = order.made(values);
             let cached = home.project.is_none_or(|project| {
                 // What a Job makes is expensive, whatever its Node's type.
                 project.cache.put(key, CostClass::Expensive, &outputs)
