@@ -3,6 +3,7 @@
 
 use studio_core::{Camera, CameraKey, CameraPath, Color, Format, Light, LightKind, Rational};
 
+use super::DrawState;
 use crate::view::{Matrix, View, along, apply, cross, unit, values};
 
 /// Colours in linear light.
@@ -18,6 +19,8 @@ const PERSON: Colour = [0.42, 0.36, 0.30];
 const PATH: Colour = [0.05, 0.55, 0.65];
 const KEY: Colour = [0.10, 0.75, 0.85];
 const CAMERA: Colour = [1.0, 0.62, 0.10];
+/// What is selected.
+const SELECTED: Colour = [1.0, 0.95, 0.35];
 /// The box of what is still read, and of what can't be.
 const WAITING: Colour = [0.35, 0.38, 0.45];
 const REFUSED: Colour = [0.80, 0.12, 0.10];
@@ -81,10 +84,8 @@ impl Drawing {
         });
     }
 
-    /// The box with these opposite corners, where `place` puts it, in place of
-    /// what can't be drawn.
-    pub fn stand_in(&mut self, [from, to]: [[f64; 3]; 2], place: &Matrix, is_refused: bool) {
-        let colour = if is_refused { REFUSED } else { WAITING };
+    /// The box with these opposite corners, where `place` puts it.
+    pub fn a_box(&mut self, [from, to]: [[f64; 3]; 2], place: &Matrix, colour: Colour) {
         let corner = |which: usize| {
             let at = |axis: usize| match which >> axis & 1 {
                 0 => from[axis],
@@ -235,9 +236,12 @@ impl Drawing {
 
     /// Where `light` is, in its own colour, and where it shines. One that is nowhere
     /// is shown before where the world begins, on its way there.
-    pub fn light(&mut self, light: &Light, view: &View) {
+    pub fn light(&mut self, light: &Light, view: &View, is_selected: bool) {
         const AWAY: f64 = 3.0;
-        let colour = of_light(light.settings.color);
+        let colour = match is_selected {
+            true => SELECTED,
+            false => of_light(light.settings.color),
+        };
         match light.settings.kind {
             LightKind::Point { position } => {
                 let position = values(position);
@@ -343,6 +347,17 @@ fn between(path: &CameraPath, two: &[CameraKey], piece: usize, pieces: usize) ->
 
 pub(super) fn position(camera: &Camera) -> [f64; 3] {
     values(camera.position)
+}
+
+/// The colour of the box around a Set Piece, which marks it if it is selected and
+/// stands for it until it is drawn.
+pub(super) fn of_box(state: &DrawState, is_selected: bool) -> Option<Colour> {
+    match state {
+        _ if is_selected => Some(SELECTED),
+        DrawState::Drawn => None,
+        DrawState::Waiting => Some(WAITING),
+        DrawState::Refused(_) => Some(REFUSED),
+    }
 }
 
 /// A light's `color` at its brightest. However dark it is, it is seen where it is.

@@ -66,6 +66,7 @@ fn lens(camera: CameraPath, format: Format) -> SetView {
         time: Rational::ZERO,
         format,
         eye: Eye::Lens,
+        selected: None,
     }
 }
 
@@ -170,6 +171,7 @@ fn the_view_from_outside_has_the_camera_its_path_and_its_keys() {
         time: Rational::ZERO,
         format: format(1920, 1080),
         eye: Eye::Outside(Orbit::default()),
+        selected: None,
     };
     let seen = |view: &SetView, point| {
         let aspect = f64::from(width) / f64::from(height);

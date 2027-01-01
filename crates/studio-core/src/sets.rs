@@ -13,9 +13,7 @@ use crate::blobs::BlobHash;
 use crate::camera::{CameraPath, Millionths, normalised};
 use crate::error::Error;
 use crate::exec::MediaRef;
-use crate::lights::{
-    Color, Environment, EnvironmentKind, Light, LightChange, LightSettings, shows_all_directions,
-};
+use crate::lights::{Color, Environment, EnvironmentKind, Light, LightChange, LightSettings};
 use crate::media::Correction;
 use crate::model::Project;
 use crate::ordered::check_name;
@@ -147,7 +145,7 @@ pub struct SetItems {
 
 impl SetItems {
     /// The id of each.
-    pub(crate) fn ids(&self) -> impl Iterator<Item = SetItemId> {
+    pub fn ids(&self) -> impl Iterator<Item = SetItemId> {
         let pieces = self.set_pieces.iter().map(|piece| piece.id);
         pieces.chain(self.lights.iter().map(|light| light.id))
     }
@@ -683,7 +681,7 @@ impl Project {
         environment: Environment,
     ) -> Result<Environment, Error> {
         if let Some(asset) = environment.picture()
-            && !shows_all_directions(&self.asset(asset)?.spec)
+            && !self.asset(asset)?.shows_all_directions()
         {
             return Err(Error::AssetIsNotAnEnvironment { asset });
         }

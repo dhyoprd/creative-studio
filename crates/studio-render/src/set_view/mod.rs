@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use studio_core::{
     BlobHash, ColorMeta, ColorRange, Format, Frame, MediaReader, MediaSpec, PixelFormat, Rational,
-    ResolvedSet, ResolvedSetPiece,
+    ResolvedSet, ResolvedSetPiece, SetItemId,
 };
 
 use crate::compositor::{CANVAS, check_size, extent};
@@ -62,6 +62,8 @@ pub struct SetView {
     /// What the camera films for.
     pub format: Format,
     pub eye: Eye,
+    /// What is marked in it.
+    pub selected: Option<SetItemId>,
 }
 
 impl SetView {
@@ -80,7 +82,7 @@ impl SetView {
             drawing.keys(&self.set.camera, self.time, view);
             drawing.camera(&self.set.camera.at(self.time), self.format);
             for light in &self.set.lights {
-                drawing.light(light, view);
+                drawing.light(light, view, self.selected == Some(light.id));
             }
         }
         drawing
@@ -357,9 +359,9 @@ impl SetRenderer {
         let view = shown.view(f64::from(width) / f64::from(height));
         let mut drawing = shown.drawing(&view);
         for (piece, state) in shown.set.set_pieces.iter().zip(pieces) {
-            if *state != DrawState::Drawn {
-                let is_refused = *state != DrawState::Waiting;
-                drawing.stand_in(bounds(piece), &placed(piece), is_refused);
+            let is_selected = shown.selected == Some(piece.piece.id);
+            if let Some(colour) = drawing::of_box(state, is_selected) {
+                drawing.a_box(bounds(piece), &placed(piece), colour);
             }
         }
         let sky = held.sky.as_deref();

@@ -16,7 +16,7 @@ use studio_core::{
     DURATION_PARAM, DriftSource, EditRate, EndpointDescriptor, EndpointId, FRAME_SIZE_PARAM,
     Format, Millionths, ModelId, Node, NodeGraph, NodeId, NodeTypeDescriptor, Owned, Owner,
     ParamKind, ParamRange, ParamValue, Place, Project, ProjectId, RESOLUTION_PARAM, Rational,
-    Resolution, ResolutionChoice, Share, Strength, TakeId, VoiceChoice,
+    Resolution, ResolutionChoice, SetHolder, Share, Strength, TakeId, VoiceChoice,
 };
 
 use crate::characters::Target;
@@ -36,6 +36,7 @@ mod cast;
 mod clip;
 mod inputs;
 mod routing;
+mod set_item;
 mod voice;
 
 pub(crate) use routing::Choices;
@@ -126,6 +127,8 @@ pub(crate) struct Outcome {
     pub(crate) timeline: Vec<timeline::Edit>,
     /// A change to the Shot's virtual camera.
     pub(crate) camera: Option<set_viewport::Edit>,
+    /// A change of what is in the Shot's Set.
+    pub(crate) arrange: Option<Command>,
     /// The user wants the project's settings, where its Routing Policy is.
     pub(crate) project_settings: bool,
     /// The user wants to see to the project's Characters.
@@ -194,6 +197,9 @@ pub(crate) struct Shown<'a> {
     pub(crate) choices: Option<&'a Choices>,
     /// Where the Set Viewport is in the selected Shot's own time.
     pub(crate) playhead: Rational,
+    pub(crate) project: ProjectId,
+    /// Who changes of the selected Shot's Set are for.
+    pub(crate) scope: SetHolder,
 }
 
 /// The panel's own state: what it is in the middle of, never project data.
@@ -220,6 +226,10 @@ impl InspectorPanel {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if let Some(node) = node {
                         self.node(ui, project, owned, node, shown, &mut out);
+                        ui.separator();
+                    }
+                    if let Selection::InSet { shot, part } = selection {
+                        self.in_set(ui, project, (shot, part), shown, &mut out);
                         ui.separator();
                     }
                     takes(ui, project, owned, scores, &mut out);

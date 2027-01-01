@@ -9,6 +9,7 @@ mod controls;
 mod edit;
 mod files;
 mod gizmo;
+mod list;
 mod screen;
 mod strip;
 
@@ -16,7 +17,11 @@ use egui::{
     Align, Color32, EventFilter, Key, Layout, Modifiers, PointerButton, Rect, Response, RichText,
     Sense, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
-use studio_core::{CameraKey, CameraPath, Owner, Project, Rational, ResolvedSet, Shot, ShotId};
+use studio_core::api::{Command, Reply, Request};
+use studio_core::{
+    CameraKey, CameraPath, Error, Owner, Project, ProjectId, Rational, ResolvedSet, Revision,
+    SceneId, SetHolder, Shot, ShotId,
+};
 use studio_render::{DrawState, Eye, Orbit, SetView, View};
 
 pub(crate) use clip::longest_fed;
@@ -25,10 +30,13 @@ use edit::Change;
 pub(crate) use edit::Edit;
 use files::Files;
 use gizmo::{Handled, Handles};
+pub(crate) use list::is_open;
+use list::{ItemList, Placing};
 pub(crate) use screen::Screen;
 use strip::Strip;
 
 use crate::legible;
+use crate::selection::{Selection, SetPart};
 use crate::viewport::letterboxed;
 use crate::{Panel, timecode};
 
@@ -64,42 +72,127 @@ pub(crate) struct SetViewport {
     /// The Shot's camera as a drag has it, shown until the project does.
     draft: Option<(ShotId, CameraPath)>,
     pub(crate) files: Files,
+    /// Whether the user wants the picture alone.
+    without_list: bool,
+    list: ItemList,
+    /// The Scene whose Location the user changes, for as long as a Shot of it is
+    /// selected. Otherwise it is the Shot alone.
+    location: Option<SceneId>,
+    /// What is under way of placing something.
+    placing: Option<Placing>,
+}
+
+/// What one frame of the panel asks for.
+#[derive(Debug, Default)]
+pub(crate) struct Outcome {
+    /// A change of the Shot's virtual camera.
+    pub(crate) camera: Option<Edit>,
+    /// A change of what is in the Set.
+    pub(crate) arrange: Option<Command>,
+    pub(crate) select: Option<Selection>,
+}
+
+/// What is to be done next about something that was placed.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Next {
+    Send(Command),
+    Select(SetPart),
 }
 
 impl SetViewport {
+    /// Who the changes of the Set of `shot` are for.
+    pub(crate) fn scope(&self, project: &Project, shot: ShotId) -> SetHolder {
+        let scene = project.storyboard.scene_of(shot).map(|scene| scene.id);
+        match scene.filter(|scene| self.location == Some(*scene)) {
+            Some(scene) => SetHolder::Scene(scene),
+            None => SetHolder::Shot(shot),
+        }
+    }
+
+    fn set_scope(&mut self, scope: SetHolder) {
+        self.location = match scope {
+            SetHolder::Scene(scene) => Some(scene),
+            SetHolder::Shot(_) => None,
+        };
+    }
+
+    /// Takes in the answer to something that is being placed. Returns whether it was
+    /// that, and nothing else has to be said of it.
+    pub(crate) fn answered(&mut self, request: &Request, result: &Result<Reply, Error>) -> bool {
+        let (placing, is_answer) = match (self.placing.take(), &request.command, result) {
+            (
+                Some(Placing::Shape { shape, holder }),
+                Command::AddSimpleShape { shape: of, .. },
+                Ok(Reply::AssetKept {
+                    revision, asset, ..
+                }),
+            ) if shape == *of => {
+                let (after, asset) = (*revision, *asset);
+                let next = Placing::Asset {
+                    asset,
+                    holder,
+                    after,
+                };
+                (Some(next), true)
+            }
+            (Some(Placing::Shape { .. }), Command::AddSimpleShape { .. }, Err(_)) => (None, false),
+            (_, _, Ok(Reply::SetItemPlaced { revision, item })) => {
+                let (after, item) = (*revision, *item);
+                (Some(Placing::Done { item, after }), true)
+            }
+            (placing, ..) => (placing, false),
+        };
+        self.placing = placing;
+        is_answer
+    }
+
+    /// What comes next of what is being placed, once `project` is shown as it was
+    /// left by what came before.
+    pub(crate) fn next(&mut self, id: ProjectId, project: &Project, at: Revision) -> Option<Next> {
+        let due = (self.placing).take_if(|placing| placing.is_due(at))?;
+        match due {
+            Placing::Shape { .. } => None,
+            Placing::Asset { asset, holder, .. } => {
+                list::on_the_ground(id, project, holder, asset).map(Next::Send)
+            }
+            Placing::Done { item, .. } => Some(Next::Select(SetPart::Item(item))),
+        }
+    }
+
     /// Where its playhead is in `shot`, in seconds from the Shot's start.
     pub(crate) fn playhead(&self, shot: ShotId) -> Rational {
         let put = self.playhead.filter(|(of, _)| *of == shot);
         put.map_or(Rational::ZERO, |(_, time)| time)
     }
 
-    /// Draws the Set of `selected`, or says why there is none, and returns what
-    /// the user changed of its camera. `clip` is how long the longest clip is
+    /// Draws the Set of the Shot that is selected, or says why there is none, and
+    /// returns what the user wants of it. `clip` is how long the longest clip is
     /// that the camera feeds, and `settled` is whether the project is
     /// shown with all that was asked for.
     pub(crate) fn show(
         &mut self,
         ui: &mut Ui,
-        project: &Project,
-        selected: Option<Owner>,
+        (id, project): (ProjectId, &Project),
+        selection: Selection,
         clip: Option<Rational>,
         settled: bool,
         screen: &mut Screen,
-    ) -> Option<Edit> {
-        let shot = selected.and_then(Owner::shot);
+    ) -> Outcome {
+        let mut out = Outcome::default();
+        let shot = selection.shot();
         let Some(shot) = shot.and_then(|shot| project.storyboard.shot(shot)) else {
-            let why = match selected {
+            let why = match selection.owner() {
                 Some(Owner::Cue(_)) => "A Cue has no Set",
                 _ => Panel::SetViewport.empty_heading(),
             };
             ui.centered_and_justified(|ui| ui.heading(why));
-            return None;
+            return out;
         };
         let set = match project.resolved_set(shot.id) {
             Ok(set) => set,
             Err(error) => {
                 ui.centered_and_justified(|ui| undrawn(ui, &error));
-                return None;
+                return out;
             }
         };
         self.files.want(&set);
@@ -118,8 +211,25 @@ impl SetViewport {
         let gap = ui.spacing().item_spacing.y;
         let under = strip::HEIGHT + ui.spacing().interact_size.y + 2.0 * gap;
         let height = (ui.available_height() - under).max(0.0);
-        let room = vec2(ui.available_width(), height);
-        let (area, response) = ui.allocate_exact_size(room, Sense::click_and_drag());
+        let (_, whole) = ui.allocate_space(vec2(ui.available_width(), height));
+        let part = selection.part_of(shot.id);
+        let area = match self.without_list {
+            true => whole,
+            false => {
+                let (beside, area) = whole.split_left_right_at_x(whole.left() + list::width(whole));
+                let of = (id, project, shot);
+                self.listed(
+                    ui,
+                    beside.with_max_x(beside.right() - gap),
+                    of,
+                    part,
+                    &mut out,
+                );
+                area
+            }
+        };
+        let picture_id = ui.make_persistent_id("the picture of the Set");
+        let response = ui.interact(area, picture_id, Sense::click_and_drag());
         let mut change = match self.through_the_lens {
             true => None,
             false => self.directed(ui, &response, &path, playhead),
@@ -135,6 +245,10 @@ impl SetViewport {
                 true => Eye::Lens,
                 false => Eye::Outside(self.orbit),
             },
+            selected: part.and_then(|part| match part {
+                SetPart::Item(item) => Some(item),
+                SetPart::Environment => None,
+            }),
         };
         picture(ui, area, &view, screen, &self.files);
         if !self.through_the_lens {
@@ -165,7 +279,35 @@ impl SetViewport {
         self.playhead = Some((shot.id, row.playhead.unwrap_or(strip.playhead)));
         let (path, edit) = change.map_or((draft, None), |to| (Some(to.path), to.edit));
         self.draft = path.map(|path| (shot.id, path));
-        edit
+        out.camera = edit;
+        out
+    }
+
+    /// Draws the list of what is in the Set in `area`.
+    fn listed(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        of: (ProjectId, &Project, &Shot),
+        part: Option<SetPart>,
+        out: &mut Outcome,
+    ) {
+        let (_, project, shot) = of;
+        let scope = self.scope(project, shot.id);
+        let mut inside = ui.new_child(egui::UiBuilder::new().id_salt("list").max_rect(area));
+        inside.shrink_clip_rect(area);
+        let asked = self.list.show(&mut inside, of, scope, part);
+        if let Some(scope) = asked.scope {
+            self.set_scope(scope);
+        }
+        if asked.placing.is_some() {
+            self.placing = asked.placing;
+        }
+        out.arrange = asked.command;
+        out.select = asked.select.map(|part| Selection::InSet {
+            shot: shot.id,
+            part,
+        });
     }
 
     fn toolbar(&mut self, ui: &mut Ui, project: &Project, path: &CameraPath, playhead: Rational) {
@@ -180,6 +322,10 @@ impl SetViewport {
             let reset = egui::Button::new("Reset view");
             if ui.add_enabled(moved, reset).clicked() {
                 self.orbit = Orbit::default();
+            }
+            let list = ui.selectable_label(!self.without_list, "List");
+            if list.on_hover_text("What is in the Set, by name").clicked() {
+                self.without_list = !self.without_list;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let camera = path.at(playhead);

@@ -43,7 +43,7 @@ use crate::projection::Projection;
 use crate::recent::RecentProjects;
 use crate::runs::Runs;
 use crate::selection::Selection;
-use crate::set_viewport::{self, Screen, SetViewport};
+use crate::set_viewport::{self, Next, Screen, SetViewport};
 use crate::settings::Settings;
 use crate::storyboard::{Edit, StoryboardPanel};
 use crate::timeline::{self, Seeded, TimelinePanel};
@@ -197,6 +197,8 @@ enum Intent {
     Errand(Errand),
     /// A change of a Shot's virtual camera.
     Camera(ShotId, set_viewport::Edit),
+    /// A change of what is in a Location or in a Shot's own Set.
+    Arrange(Command),
     /// Changes to a Node Graph, made by one gesture.
     Graph(Owner, Vec<node_graph::Edit>),
     /// Changes made in the Inspector to a Node, or to which Take is selected.
@@ -613,12 +615,24 @@ impl Workspace {
         open.timeline.waveforms.sync(project, ask);
     }
 
-    /// Asks where the Assets are that the Set Viewport shows.
+    /// Asks where the Assets are that the Set Viewport shows, and goes on with what
+    /// is being placed there.
     fn sync_set_viewport(&mut self) {
         let Some(open) = &mut self.open else { return };
-        let (client, project) = (&self.client, open.projection.project_id());
+        let (client, id) = (&self.client, open.projection.project_id());
         let ask = &mut |command| client.send_aside(Request::new(command));
-        open.set_viewport.files.sync(project, ask);
+        open.set_viewport.files.sync(id, ask);
+        let shown = open.projection.project().zip(open.projection.revision());
+        let next = shown.and_then(|(project, at)| open.set_viewport.next(id, project, at));
+        match next {
+            Some(Next::Send(command)) => self.edit(|_| command),
+            Some(Next::Select(part)) => {
+                if let Some(shot) = self.selection.shot() {
+                    self.selection = Selection::InSet { shot, part };
+                }
+            }
+            None => {}
+        }
     }
 
     /// Plays the picture that the Characters panel shows, and no other, and
@@ -681,6 +695,9 @@ impl Workspace {
         }
         if let Some(open) = &mut self.open {
             open.answered(&request, &result);
+            if open.set_viewport.answered(&request, &result) {
+                return;
+            }
         }
         if let Command::ListJobs { project } = request.command
             && let Some(open) = open_as(&mut self.open, project)
@@ -1126,6 +1143,7 @@ impl Workspace {
             }
             Intent::Errand(errand) => self.errand(ctx, errand),
             Intent::Camera(shot, edit) => self.edit(|project| edit.command(project, shot)),
+            Intent::Arrange(command) => self.edit(|_| command),
             Intent::Graph(owner, edits) => self.edits(
                 edits
                     .into_iter()
@@ -1977,6 +1995,8 @@ impl Behavior<Panel> for Panels<'_> {
                         choices: (open.choices.as_ref()).filter(|c| Some(c.owner) == owner),
                         playhead: (shot.map(|shot| open.set_viewport.playhead(shot)))
                             .unwrap_or(Rational::ZERO),
+                        project: open.projection.project_id(),
+                        scope: open.set_viewport.scope(project, shot.unwrap_or(ShotId(0))),
                     };
                     let outcome =
                         (open.inspector).show(ui, project, self.selection, shown, &mut open.scores);
@@ -1999,6 +2019,7 @@ impl Behavior<Panel> for Panels<'_> {
                     let camera = shot.zip(outcome.camera);
                     self.intents
                         .extend(camera.map(|(shot, edit)| Intent::Camera(shot, edit)));
+                    self.intents.extend(outcome.arrange.map(Intent::Arrange));
                     if !outcome.timeline.is_empty() {
                         self.intents.push(Intent::Timeline(outcome.timeline));
                     }
@@ -2080,11 +2101,13 @@ impl Behavior<Panel> for Panels<'_> {
                             set_viewport::longest_fed(shot, self.node_types, compiled)
                         });
                     let settled = self.settled;
-                    let selected = self.selection.owner();
-                    let edit = viewport.show(ui, project, selected, clip, settled, self.screen);
-                    let edit = shot.zip(edit);
+                    let of = (open.projection.project_id(), project);
+                    let outcome = viewport.show(ui, of, self.selection, clip, settled, self.screen);
+                    let camera = shot.zip(outcome.camera);
                     self.intents
-                        .extend(edit.map(|(shot, edit)| Intent::Camera(shot, edit)));
+                        .extend(camera.map(|(shot, edit)| Intent::Camera(shot, edit)));
+                    self.intents.extend(outcome.arrange.map(Intent::Arrange));
+                    self.intents.extend(outcome.select.map(Intent::Select));
                 } else {
                     ui.centered_and_justified(|ui| ui.weak("Loading the project…"));
                 }

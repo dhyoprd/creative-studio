@@ -34,6 +34,7 @@ mod rows;
 mod ruler;
 mod runs;
 mod selection;
+mod set_parts;
 mod set_viewport;
 mod settings;
 mod snap;

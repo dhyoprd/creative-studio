@@ -247,11 +247,15 @@ impl Storyboard {
         Ok(&mut self.shots_mut(scene)?[index])
     }
 
+    /// The Scene that `shot` is in, unless it is unplaced.
+    pub fn scene_of(&self, shot: ShotId) -> Option<&Scene> {
+        let mut scenes = self.scenes.iter();
+        scenes.find(|scene| scene.shots.iter().any(|found| found.id == shot))
+    }
+
     /// The Location that `shot` inherits. An unplaced one has none.
     pub(crate) fn location_of(&self, shot: ShotId) -> Option<&Location> {
-        let mut scenes = self.scenes.iter();
-        let scene = scenes.find(|scene| scene.shots.iter().any(|found| found.id == shot))?;
-        Some(&scene.location)
+        Some(&self.scene_of(shot)?.location)
     }
 
     /// Every Shot: the Scenes' in order, then the unplaced ones.
