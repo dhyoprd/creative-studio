@@ -168,7 +168,10 @@ impl ProviderKeys {
             let key = key.ok_or_else(|| unanswered("it has no Provider Key"))?;
             let answer = ask(asked.clone());
             let account = match answer.ok_or_else(|| unanswered("the engine is closing"))? {
-                Ok(account) => KeyAccount::As { account },
+                Ok(account) => KeyAccount::As {
+                    account,
+                    clones_need: None,
+                },
                 Err(AccountError::NotAllowed { permission }) => {
                     KeyAccount::NotAllowed { permission }
                 }
@@ -186,6 +189,42 @@ impl ProviderKeys {
             }
         }
         Err(unanswered("its Provider Key keeps changing"))
+    }
+
+    /// Notes whether the key of `provider` may read how a clone in `account`
+    /// stands, which `lacks` names the missing permission for, and publishes the
+    /// Provider if that is news.
+    pub(crate) fn may_read_clones(
+        &self,
+        provider: &ProviderId,
+        account: AccountHash,
+        lacks: Option<String>,
+    ) {
+        let Ok(keyed) = self.keyed(provider) else {
+            return;
+        };
+        let _changing = self.changing();
+        // The account of a key that was changed meanwhile is forgotten here.
+        let _ = self.identity(provider);
+        let is_news = match self.known_accounts().get_mut(provider) {
+            Some((
+                _,
+                KeyAccount::As {
+                    account: of,
+                    clones_need,
+                },
+            )) => {
+                let is_news = *of == account && *clones_need != lacks;
+                if is_news {
+                    *clones_need = lacks;
+                }
+                is_news
+            }
+            _ => false,
+        };
+        if is_news {
+            self.publish(self.status(keyed));
+        }
     }
 
     /// Keeps `key` as `provider`'s and publishes its new status.

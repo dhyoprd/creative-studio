@@ -1,9 +1,13 @@
 //! Which ElevenLabs account a key is for.
 //!
-//! Voices belong to a workspace, which several users may share, so that is the
-//! account here: "The unique identifier of the workspace this user's API key
-//! belongs to."
-//! <https://elevenlabs.io/docs/api-reference/user/get>, read 2027-01-01.
+//! It is the account of one user in one workspace. A voice is in a workspace,
+//! but only who made it can use and delete it there, until they share it with
+//! others: "When you create a resource, you have admin permissions on it."
+//! Nobody can tell from a key whether that was done, so another's clone counts
+//! as one in another account.
+//! <https://elevenlabs.io/docs/api-reference/user/get> and
+//! <https://elevenlabs.io/docs/overview/administration/workspaces/sharing-resources>,
+//! read 2027-01-01.
 
 use serde::Deserialize;
 use studio_core::{AccountError, AccountHash, JobFailure, Provider, ProviderKey};
@@ -24,6 +28,7 @@ impl ElevenLabs {
         /// The rest is the user's own, and isn't even read.
         #[derive(Deserialize)]
         struct User {
+            user_id: String,
             workspace_id: String,
         }
         let unanswered = |reason: String| AccountError::Unanswered { reason };
@@ -39,10 +44,16 @@ impl ElevenLabs {
         })?;
         // An error of serde's may quote what it read.
         let user = serde_json::from_slice::<User>(&answer.body).ok();
-        let user = user.filter(|user| !user.workspace_id.trim().is_empty());
-        let user = user
-            .ok_or_else(|| unanswered("ElevenLabs didn't say which workspace it is".to_owned()))?;
-        Ok(AccountHash::of(&self.id(), &user.workspace_id))
+        let is_named = |user: &User| {
+            [&user.user_id, &user.workspace_id]
+                .iter()
+                .all(|id| !id.trim().is_empty())
+        };
+        let user = user.filter(is_named).ok_or_else(|| {
+            unanswered("ElevenLabs didn't say whose key it is, and in which workspace".to_owned())
+        })?;
+        let id = format!("{}/{}", user.workspace_id, user.user_id);
+        Ok(AccountHash::of(&self.id(), &id))
     }
 
     /// The key, if it is for `account`.

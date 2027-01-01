@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::cloning::{
-    Overhearing, cannot_clone, clone_voice, cloned, clones, cloning, gaps, gaps_but,
+    Overhearing, bindings, cannot_clone, clone_voice, cloned, clones, cloning, gaps, gaps_but,
     needs_to_clone, remove, removing, set_policy, start_cloning,
 };
 use common::film::Film;
@@ -41,11 +41,6 @@ const BO: &str = "bo-not-a-real-key";
 fn cloud(config: &mut AppConfig) {
     let test = &mut config.providers.test_provider;
     (test.sounds, test.cloud, test.accounts) = (true, true, true);
-}
-
-fn bindings(film: &mut Film<'_>, voice: VoiceId) -> Vec<VoiceBinding> {
-    let project = film.snapshot().project;
-    project.voice(voice).unwrap().bindings.clone()
 }
 
 fn binding(clone: &VoiceClone) -> VoiceBinding {

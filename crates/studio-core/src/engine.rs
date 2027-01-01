@@ -55,7 +55,7 @@ use crate::sounds::{Measuring, unmeasured};
 use crate::storyboard::{Slot, Storyboard};
 use crate::time::Rational;
 use crate::timeline::Timeline;
-use crate::voice::{ProviderVoice, VoiceId};
+use crate::voice::{ProviderVoice, VoiceBinding, VoiceId, VoiceMade};
 use crate::waveforms::{Stretch, Waveforms};
 use crate::writer::{Compiled, OwnerLedger, ProjectOp, WriterClient, WriterHandle};
 
@@ -1022,7 +1022,7 @@ impl Engine {
         circumstances: &Circumstances,
         jobs: &JobLayer,
     ) -> Result<AccountHash, Error> {
-        if let Some(KeyAccount::As { account }) = circumstances.accounts.get(provider) {
+        if let Some(KeyAccount::As { account, .. }) = circumstances.accounts.get(provider) {
             return Ok(*account);
         }
         // What the key may do can have been changed at the Provider since.
@@ -1031,7 +1031,7 @@ impl Engine {
         });
         let provider = provider.clone();
         match learned {
-            Ok(KeyAccount::As { account }) => Ok(account),
+            Ok(KeyAccount::As { account, .. }) => Ok(account),
             Ok(KeyAccount::NotAllowed { permission }) => Err(CloneRefusal::AccountNotAllowed {
                 provider,
                 permission,
@@ -1076,9 +1076,19 @@ impl Engine {
         let writer = self.writer(project)?;
         let current = writer.project(expect)?;
         let found = current.clones.iter().find(|known| known.voice == *clone);
-        let found = found.ok_or_else(|| Error::CloneNotFound {
-            clone: clone.clone(),
-        })?;
+        let Some(found) = found else {
+            let is_it = |binding: &VoiceBinding| {
+                binding.voice == *clone && binding.made != VoiceMade::ReadyMade
+            };
+            let mut voices = current.voices.iter();
+            // It turned out to be gone already.
+            return match voices.any(|voice| voice.bindings.iter().any(is_it)) {
+                true => writer.forget_clone(clone.clone()),
+                false => Err(Error::CloneNotFound {
+                    clone: clone.clone(),
+                }),
+            };
+        };
         let need = RunNeed::RemoveClone {
             clone: clone.clone(),
             name: found.name.clone(),

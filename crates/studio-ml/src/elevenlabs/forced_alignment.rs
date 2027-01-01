@@ -9,13 +9,13 @@ use std::time::Duration;
 use reqwest::Method;
 use serde::Deserialize;
 use studio_core::{
-    Capability, Date, Durations, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobPhase,
+    Capability, Date, Durations, EndpointDescriptor, FailureKind, JobFailure, JobHandle,
     JobRequest, JobWorkspace, Limits, MediaKind, OutputRights, Price, PriceUnit, ProviderError,
     Rational, SpeechLimits, UsageTerms, Usd,
 };
 
 use super::alignment::{self, CharAlignment};
-use super::{ElevenLabs, KEY, MEDIA_TERMS, Made, Recording, not_made};
+use super::{ElevenLabs, KEY, MEDIA_TERMS, Made, Upload, not_made, not_offered};
 use crate::ELEVENLABS;
 use crate::http::{Call, Form};
 use crate::job_input::given;
@@ -28,7 +28,7 @@ const URL: &str = "https://api.elevenlabs.io/v1/forced-alignment";
 /// What a key needs the permission for, in our words.
 const ACTION: &str = "forced alignment";
 
-/// How long it may take, with its upload. ElevenLabs says nothing of it.
+/// How long it may take, beside its upload. ElevenLabs says nothing of it.
 const PATIENCE: Duration = Duration::from_secs(900);
 
 /// The longest answer that is taken. Each character has some 60 bytes of its
@@ -125,19 +125,16 @@ pub(super) async fn submit(
     workspace: &JobWorkspace,
 ) -> Result<JobHandle, ProviderError> {
     let JobRequest::Alignment { audio, text } = request else {
-        return Err(ProviderError::Unsupported {
-            reason: format!("it doesn't offer {}", request.capability()),
-        });
+        return Err(not_offered(request));
     };
-    // Nobody says a tag.
-    let text = alignment::without_tags(text).trim().to_owned();
-    if text.is_empty() {
+    let said = alignment::without_tags(text);
+    if said.is_empty() {
         return Err(ProviderError::Failed(JobFailure::new(
             FailureKind::InvalidRequest,
             "the text has no words to find in the sound",
         )));
     }
-    let sound = Recording::of(given(workspace, audio)?).await?;
+    let sound = Upload::of(given(workspace, audio)?).await?;
     if sound.length >= LARGEST {
         return Err(ProviderError::Unsupported {
             reason: format!(
@@ -147,22 +144,17 @@ pub(super) async fn submit(
         });
     }
     let called = format!("sound{}", sound.extension);
-    let form = Form::default().text("text", &text);
+    let form = Form::default().text("text", &said);
     let form = form.file("file", &called, sound.file, sound.length);
     let key = adapter.key().await.map_err(ProviderError::Failed)?;
     let call = Call::new(Method::POST, URL)
         .map_err(|error| not_made(error, ACTION))?
         .form(form)
         .key(KEY, key)
-        .timeout(PATIENCE)
+        .timeout_beside_upload(PATIENCE)
         .limit(LONGEST_ANSWER)
         .busy_is_final();
-    if workspace.cancel.is_cancelled() {
-        return Err(ProviderError::Cancelled);
-    }
-    workspace.phases.enter(JobPhase::Running);
-    let aligned = adapter.make(&call, workspace).await;
-    let aligned = aligned.map_err(|error| not_made(error, ACTION))?;
+    let aligned = adapter.run(&call, ACTION, workspace).await?;
     // It is paid for by now.
     let aligned: Aligned =
         serde_json::from_slice(&aligned.body).map_err(|error| ProviderError::Unanswered {
@@ -174,6 +166,6 @@ pub(super) async fn submit(
         found.character_start_times_seconds.push(character.start);
         found.character_end_times_seconds.push(character.end);
     }
-    let words = alignment::to_words(&found.along(&text));
+    let words = alignment::words_along(&found, text);
     Ok(adapter.done(Made::Words { words }))
 }

@@ -57,6 +57,9 @@ const DEFAULT_LIMIT: usize = 4 * 1024 * 1024;
 /// How much of a refusal's body is kept.
 const REFUSAL_LIMIT: usize = 64 * 1024;
 const MAX_REDIRECTS: usize = 5;
+/// The slowest that the bytes of a large body may go, in each second: a
+/// megabit.
+const SLOWEST: u64 = 125_000;
 /// How much of a file is read at a time to send it.
 const PIECE: usize = 64 * 1024;
 /// How long an [`Opened`] answer may go without a byte before it counts as
@@ -223,6 +226,17 @@ impl Call {
     pub fn timeout(mut self, timeout: Duration) -> Call {
         self.timeout = timeout;
         self
+    }
+
+    /// Gives up after `timeout` and the time that its body takes on a slow
+    /// line, counted over every attempt. For a call that has its body already.
+    pub fn timeout_beside_upload(self, timeout: Duration) -> Call {
+        let length = |part: &Part| match part {
+            Part::Bytes(bytes) => bytes.len() as u64,
+            Part::File { length, .. } => *length,
+        };
+        let upload: u64 = self.payload.iter().map(length).sum();
+        self.timeout(timeout + Duration::from_secs(upload / SLOWEST))
     }
 
     /// Takes an answer of up to `limit` bytes.

@@ -129,9 +129,10 @@ impl VoiceCloner for Clones {
         &'a self,
         voice: &'a ProviderVoice,
         account: AccountHash,
-    ) -> ProviderFuture<'a, Result<CloneState, JobFailure>> {
+    ) -> ProviderFuture<'a, Result<CloneState, AccountError>> {
         Box::pin(async move {
-            let holder = self.holder_of(account).await?;
+            let holder = self.holder_of(account).await;
+            let holder = holder.map_err(|why| AccountError::Unanswered { reason: why.reason })?;
             if self.is_removed(&voice.voice_id) {
                 return Ok(CloneState::Gone);
             }

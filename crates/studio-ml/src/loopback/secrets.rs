@@ -246,8 +246,9 @@ impl Scrubber {
             Body::Encoded(what) => Body::Encoded(self.text(&what)),
             Body::Form(fields) => {
                 let scrubbed = fields.into_iter().map(|field| Field {
+                    name: self.text(&field.name),
+                    file_name: field.file_name.map(|name| self.text(&name)),
                     body: self.body(field.body),
-                    ..field
                 });
                 Body::Form(scrubbed.collect())
             }
@@ -365,8 +366,13 @@ impl Findings {
                 Err(_) => self.add(place, "bytes no one can read"),
             },
             Body::Form(fields) => {
-                for field in fields {
-                    self.body(&format!("{place}'s field {}", field.name), &field.body);
+                for (at, field) in fields.iter().enumerate() {
+                    let place = format!("{place}'s field {at}");
+                    self.text(&place, &field.name);
+                    if let Some(name) = &field.file_name {
+                        self.text(&place, name);
+                    }
+                    self.body(&place, &field.body);
                 }
             }
         }

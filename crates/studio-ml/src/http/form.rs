@@ -1,5 +1,8 @@
 //! A body of `multipart/form-data` (RFC 7578), whose files are read as they
 //! are sent.
+//!
+//! It isn't `reqwest`'s own, as that is used up by sending it once, and a
+//! [`Call`](super::Call) may be sent again.
 
 use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;

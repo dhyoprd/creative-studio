@@ -19,7 +19,9 @@ use studio_core::{
 };
 
 use super::alignment::{self, CharAlignment};
-use super::{Detail, ElevenLabs, KEY, KEY_QUESTION, Made, check_voice_id, not_made, refused};
+use super::{
+    Detail, ElevenLabs, KEY, KEY_QUESTION, Made, check_voice_id, not_made, not_offered, refused,
+};
 use crate::ELEVENLABS;
 use crate::http::{Call, HttpError, Refusal};
 
@@ -222,9 +224,7 @@ pub(super) async fn submit(
         seed,
     } = request
     else {
-        return Err(ProviderError::Unsupported {
-            reason: format!("it doesn't offer {}", request.capability()),
-        });
+        return Err(not_offered(request));
     };
     let VoiceSource::Id(voice) = voice else {
         return Err(ProviderError::Unsupported {

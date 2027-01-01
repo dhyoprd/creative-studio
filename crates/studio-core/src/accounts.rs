@@ -3,7 +3,7 @@
 //! background, and nothing waits for it but a command that can't do without.
 //! Its adapter says it as a hash, so the core never has the account's id.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -49,7 +49,8 @@ impl AccountHash {
     }
 }
 
-/// Why a Provider didn't say which account the Provider Key is for.
+/// Why a Provider didn't say which account the Provider Key is for, or how a
+/// clone in it stands.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AccountError {
     /// The key may not read that: it lacks `permission`, as the Provider
@@ -66,7 +67,13 @@ pub enum AccountError {
 #[serde(tag = "known", rename_all = "snake_case")]
 pub enum KeyAccount {
     /// It is this one.
-    As { account: AccountHash },
+    As {
+        account: AccountHash,
+        /// The permission that the key lacks to read how a clone stands in it,
+        /// as far as anybody asked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clones_need: Option<String>,
+    },
     /// The key may not read which one it is: it lacks `permission`.
     NotAllowed { permission: String },
 }
@@ -96,7 +103,7 @@ pub trait VoiceCloner: Send + Sync {
         &'a self,
         voice: &'a ProviderVoice,
         account: AccountHash,
-    ) -> ProviderFuture<'a, Result<CloneState, JobFailure>>;
+    ) -> ProviderFuture<'a, Result<CloneState, AccountError>>;
     /// Deletes `voice`, a clone, for good from `account`, which has to be the
     /// one that the key it does so with is for. One that isn't there any more
     /// counts as deleted.
@@ -141,6 +148,9 @@ struct Open {
     questions: Vec<Pending>,
     /// The clones that may be used, and since when that is known.
     ready: HashMap<ProviderVoice, Instant>,
+    /// The clones that weren't there the last time. One that was only just made
+    /// may not show yet, so that is asked twice.
+    missing: HashSet<ProviderVoice>,
     /// Whether the thread runs that asks them.
     is_asking: bool,
     /// Whether the engine closes.
@@ -194,6 +204,25 @@ impl Open {
     fn is_stale(&self, clone: &ProviderVoice, now: Instant) -> bool {
         let known = self.ready.get(clone);
         known.is_none_or(|&since| now.saturating_duration_since(since) >= READY_FOR)
+    }
+
+    /// Notes the `state` of `clone`, and says whether that settles it.
+    fn heard(&mut self, clone: &ProviderVoice, state: CloneState, now: Instant) -> bool {
+        let was_missing = self.missing.remove(clone);
+        self.ready.remove(clone);
+        match state {
+            CloneState::Ready => {
+                self.ready.insert(clone.clone(), now);
+                true
+            }
+            CloneState::Unverified => false,
+            CloneState::Gone => {
+                if !was_missing {
+                    self.missing.insert(clone.clone());
+                }
+                was_missing
+            }
+        }
     }
 
     /// The question to ask next, and when.
@@ -253,7 +282,7 @@ impl AccountWatch {
                 None | Some(KeyAccount::NotAllowed { .. }) => {
                     Some(Question::Account(provider.clone()))
                 }
-                Some(KeyAccount::As { account }) => {
+                Some(KeyAccount::As { account, .. }) => {
                     let asks = *account == clone.account
                         && (!clone.verified || open.is_stale(&clone.voice, now));
                     asks.then(|| Question::Clone(clone.voice.clone(), *account, writer.clone()))
@@ -346,23 +375,28 @@ impl Asker {
                 let Some(provider) = self.providers.provider(&voice.provider) else {
                     return true;
                 };
-                let asked = async {
-                    let cloner = provider.cloner()?;
-                    cloner.state(voice, *account).await.ok()
+                let asked = async { Some(provider.cloner()?.state(voice, *account).await) };
+                let state = match self.wait(runtime, asked).flatten() {
+                    Some(Ok(state)) => {
+                        self.keys.may_read_clones(&voice.provider, *account, None);
+                        state
+                    }
+                    Some(Err(AccountError::NotAllowed { permission })) => {
+                        let lacks = Some(permission);
+                        self.keys.may_read_clones(&voice.provider, *account, lacks);
+                        return false;
+                    }
+                    Some(Err(AccountError::Unanswered { .. })) | None => return false,
                 };
+                let is_settled = lock(&self.open).heard(voice, state, Instant::now());
                 // A project that has closed asks again once it is open.
-                match self.wait(runtime, asked).flatten() {
-                    Some(CloneState::Ready) => {
-                        let _ = writer.clone_is_verified(voice.clone());
-                        lock(&self.open).ready.insert(voice.clone(), Instant::now());
-                        true
-                    }
-                    Some(CloneState::Gone) => {
-                        let _ = writer.clone_is_gone(voice.clone());
-                        true
-                    }
-                    Some(CloneState::Unverified) | None => false,
-                }
+                let _ = match state {
+                    CloneState::Ready => writer.clone_is_verified(voice.clone(), true),
+                    CloneState::Unverified => writer.clone_is_verified(voice.clone(), false),
+                    CloneState::Gone if is_settled => writer.clone_is_gone(voice.clone()),
+                    CloneState::Gone => Ok(()),
+                };
+                is_settled
             }
         }
     }
@@ -419,6 +453,24 @@ mod tests {
         assert_ne!(AccountHash::of(&one, "ada"), AccountHash::of(&one, "bo"));
         assert_ne!(AccountHash::of(&one, "ada"), AccountHash::of(&other, "ada"));
         assert!(!format!("{:?}", AccountHash::of(&one, "ada")).contains("ada"));
+    }
+
+    #[test]
+    fn a_clone_is_gone_only_once_it_is_missing_twice_in_a_row() {
+        let mut open = Open::default();
+        let clone = ProviderVoice {
+            provider: provider("one"),
+            set: None,
+            voice_id: "ada".to_owned(),
+        };
+        let now = Instant::now();
+
+        assert!(!open.heard(&clone, CloneState::Gone, now));
+        assert!(open.heard(&clone, CloneState::Ready, now));
+        assert!(!open.is_stale(&clone, now));
+        assert!(!open.heard(&clone, CloneState::Gone, now));
+        assert!(open.is_stale(&clone, now));
+        assert!(open.heard(&clone, CloneState::Gone, now));
     }
 
     #[test]

@@ -4,12 +4,13 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::cloning::{
-    Overhearing, cannot_clone, cloned, clones, gaps, gaps_but, needs_to_clone, remove, removing,
-    start_cloning,
+    Overhearing, bindings, cannot_clone, cloned, clones, gaps, gaps_but, needs_to_clone, remove,
+    removing, start_cloning,
 };
 use common::film::Film;
 use common::headless::Headless;
@@ -18,6 +19,7 @@ use common::sounds::{RATE, compiled, fed, refusals, write};
 use common::spoken::{line, needs, take};
 use common::studio::{InProcess, Studio};
 use common::{TestRoot, files_under};
+use serde_json::json;
 use studio_core::api::{Command, Mutation, Reply, Request};
 use studio_core::{
     AssetId, CloneGap, CloneRefusal, CloningOutcome, CompileError, FailureKind, JobState, NodeId,
@@ -25,7 +27,7 @@ use studio_core::{
     VoiceReference, Word,
 };
 use studio_ml::ELEVENLABS;
-use studio_ml::loopback::{Fault, Loopback, Recording, Sent};
+use studio_ml::loopback::{Body, Fault, Loopback, Recording, Reply as Answer, Sent};
 
 const CLONES: &str = "elevenlabs/instant-voice-clone";
 const ALIGNS: &str = "elevenlabs/forced-alignment";
@@ -246,6 +248,44 @@ fn a_clone_that_has_to_be_verified_speaks_once_it_is() {
     });
 }
 
+/// The answer to who may not read voices.
+fn without_permission(name: &str) -> Fault {
+    let message =
+        format!("The API key you used is missing the permission {name} to execute this operation.");
+    let detail = json!({
+        "type": "authentication_error",
+        "code": "unauthorized",
+        "message": message,
+        "status": "missing_permissions",
+    });
+    Fault::Answer(Answer {
+        status: 401,
+        headers: BTreeMap::new(),
+        body: Some(Body::Json(json!({ "detail": detail }))),
+    })
+}
+
+#[test]
+fn a_key_that_may_not_read_voices_is_told_so_while_a_clone_has_to_be_verified() {
+    let server = server(["voice_unverified"]);
+    server.script(
+        "/v1/voices/voice_clone_1",
+        [without_permission("voices_read")],
+    );
+    film(&server, |film, bundles| {
+        let voice = ada(film, bundles, &[12]);
+        start_cloning(film, voice);
+        assert_eq!(cloned(film), CloningOutcome::Succeeded);
+        let not_allowed = CloneGap::VerificationNotAllowed {
+            permission: "voices_read".to_owned(),
+        };
+        until(|| gaps(film) == [Some(not_allowed.clone())]);
+        // The user allowed it at ElevenLabs.
+        until(|| gaps(film) == [Some(CloneGap::Unverified)]);
+        until(|| gaps(film) == [None]);
+    });
+}
+
 /// It was there when the studio was closed.
 #[test]
 fn a_clone_that_was_deleted_at_elevenlabs_has_to_be_made_again() {
@@ -272,16 +312,20 @@ fn a_clone_that_was_deleted_at_elevenlabs_has_to_be_made_again() {
     studio.request(Request::new(set(ELEVENLABS, KEY))).unwrap();
     let path = root.bundles().join("Lighthouse.studio");
     let film = &mut Film::reopened(&mut studio, &path, shot);
-    assert_eq!(clones(film).len(), 1);
+    let clone = clones(film).pop().unwrap().clone;
     until(|| clones(film).is_empty());
-
     let (_, speech) = line(film, VoiceChoice::Voice(voice), LINE);
+
     let refused = refusals(film);
     let why = refused.iter().map(CompileError::to_string).next().unwrap();
     assert!(
         why.contains("it was removed from the account. Clone the Voice again"),
-        "{speech}: {why}"
+        "{why}"
     );
+    // Whoever had it on their screen still can have it removed.
+    let removed = film.send(remove(film, &clone, false));
+    assert!(matches!(removed, Reply::CloneRemoved { .. }), "{removed:?}");
+    assert_eq!(bindings(film, voice), []);
     // There is a recording, so it can be.
     start_cloning(film, voice);
     assert_eq!(cloned(film), CloningOutcome::Succeeded);

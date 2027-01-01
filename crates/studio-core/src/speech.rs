@@ -16,7 +16,7 @@ use crate::cloning::CloneGap;
 use crate::compile::{CompileWarning, LANGUAGE_PARAM, WORDS_PARAM};
 use crate::error::Error;
 use crate::exec::MediaRef;
-use crate::fitting::{LimitUnmet, seconds};
+use crate::fitting::{LimitUnmet, count, seconds};
 use crate::graph::ParamValue;
 use crate::model::Project;
 use crate::owner::Owner;
@@ -205,11 +205,6 @@ fn to_usize(count: u32) -> usize {
     usize::try_from(count).unwrap_or(usize::MAX)
 }
 
-/// How many `things` there are.
-pub(crate) fn count<T>(things: &[T]) -> u32 {
-    u32::try_from(things.len()).unwrap_or(u32::MAX)
-}
-
 impl VoiceWish {
     /// Leaves of this only what the Endpoint chosen speaks by. That is what
     /// the cache key covers, so another Endpoint may use nothing else.
@@ -285,7 +280,7 @@ impl SpeechLimits {
         let sent = &wish.references[..most];
         if !sent.is_empty() {
             self.reference_lengths.hold(sent).map_err(cannot)?;
-            return Ok(FittedVoice::References(count(sent)));
+            return Ok(FittedVoice::References(count(sent.len())));
         }
         // One that the user only has to wait for, or to allow, before one that
         // they would have to pay for again.
@@ -328,7 +323,7 @@ pub(crate) fn insists_on_words(params: &BTreeMap<String, ParamValue>) -> bool {
 
 /// How many characters `text` has, as Providers count and bill them.
 pub fn text_length(text: &str) -> u32 {
-    u32::try_from(text.chars().count()).unwrap_or(u32::MAX)
+    count(text.chars().count())
 }
 
 /// The Voice of a Node as compile resolved it, with what the Node's Endpoint
@@ -449,8 +444,8 @@ impl DagVoice {
         let short = (!left_out.is_empty()).then(|| CompileWarning::VoiceReferencesLeftOut {
             voice,
             name: name.clone(),
-            sent: count(sent),
-            left_out: count(left_out),
+            sent: count(sent.len()),
+            left_out: count(left_out.len()),
         });
         let absent = absent.into_iter().map(clone_absent);
         unlike.into_iter().chain(absent).chain(short).collect()

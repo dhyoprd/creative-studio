@@ -249,7 +249,7 @@ One Provider's own voice that a Voice is spoken with there, ready-made or cloned
 _Avoid_: voice mapping, voice preset
 
 **Clone**:
-A voice that a Provider made from the references of a Voice, and keeps in the user's account there. It is of use only with a Provider Key for that account, and stays until the user removes it, whatever becomes of the Voice and its binding.
+A voice that a Provider made from the references of a Voice, and keeps in the user's account there. It is of use only with a Provider Key for that account, and stays until the user removes it, here or at the Provider, whatever becomes of the Voice and its binding.
 _Avoid_: cloned voice, custom voice
 
 **Word Timings**:

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use studio_core::api::{Command, EngineEvent, Event, Reply, Request};
 use studio_core::{
     CloneGap, CloneRefusal, CloneStanding, CloningOutcome, EncodedFrame, EndpointId, Error,
-    FrameOptions, FrameStreamId, ProjectId, RoutingPolicy, RunAcceptance, RunNeed, Usd, VoiceClone,
-    VoiceId,
+    FrameOptions, FrameStreamId, ProjectId, RoutingPolicy, RunAcceptance, RunNeed, Usd,
+    VoiceBinding, VoiceClone, VoiceId,
 };
 
 use super::film::Film;
@@ -193,4 +193,9 @@ pub fn set_policy(film: &mut Film<'_>, change: impl FnOnce(&mut RoutingPolicy)) 
         project: film.project,
         policy,
     });
+}
+
+pub fn bindings(film: &mut Film<'_>, voice: VoiceId) -> Vec<VoiceBinding> {
+    let project = film.snapshot().project;
+    project.voice(voice).unwrap().bindings.clone()
 }

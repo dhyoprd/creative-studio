@@ -10,14 +10,15 @@ use reqwest::Method;
 use serde::Deserialize;
 use studio_core::{
     AccountError, AccountHash, Capability, CloneState, Date, EndpointDescriptor, JobFailure,
-    JobHandle, JobPhase, JobRequest, JobWorkspace, Limits, MediaKind, OutputRights, Price,
+    JobHandle, JobRequest, JobWorkspace, Limits, MadeClone, MediaKind, OutputRights, Price,
     PriceUnit, ProviderError, ProviderFuture, ProviderVoice, Rational, ReferenceLengths,
     SpeechLimits, UsageTerms, Usd, VoiceCloner, VoiceSet,
 };
 
 use super::accounts::no_account;
 use super::{
-    Detail, ElevenLabs, KEY, MEDIA_TERMS, Made, Recording, check_voice_id, failure, not_made,
+    Detail, ElevenLabs, KEY, MEDIA_TERMS, Made, Upload, check_voice_id, failure, not_made,
+    not_offered,
 };
 use crate::ELEVENLABS;
 use crate::http::{Call, Form, HttpError};
@@ -29,11 +30,16 @@ pub(super) const ENDPOINT: &str = "elevenlabs/instant-voice-clone";
 const ADD: &str = "https://api.elevenlabs.io/v1/voices/add";
 
 /// What a key needs the permission for, in our words.
-const CLONING: &str = "cloning voices";
+const CLONING: &str = "cloning voices (voices_write)";
 const READING: &str = "reading voices";
-const REMOVING: &str = "removing voices";
+const REMOVING: &str = "removing voices (voices_write)";
 
-/// How long a clone may take, with its upload. It is a matter of seconds.
+/// The permission that a key needs to read how a clone stands. No page lists
+/// these, but a key without one is told "The API key you used is missing the
+/// permission voices_read to execute this operation".
+const PERMISSION: &str = "voices_read";
+
+/// How long a clone may take, beside its upload. It is a matter of seconds.
 const PATIENCE: Duration = Duration::from_secs(300);
 
 /// The shortest recording, and the least that all of them last together: "each
@@ -121,13 +127,11 @@ pub(super) async fn submit(
         requires_verification: bool,
     }
     let JobRequest::VoiceClone { name, references } = request else {
-        return Err(ProviderError::Unsupported {
-            reason: format!("it doesn't offer {}", request.capability()),
-        });
+        return Err(not_offered(request));
     };
     let mut form = Form::default().text("name", name);
     for (at, reference) in references.iter().enumerate() {
-        let recording = Recording::of(given(workspace, reference)?).await?;
+        let recording = Upload::of(given(workspace, reference)?).await?;
         let called = format!("recording-{}{}", at + 1, recording.extension);
         form = form.file("files", &called, recording.file, recording.length);
     }
@@ -139,24 +143,19 @@ pub(super) async fn submit(
         .map_err(|error| not_made(error, CLONING))?
         .form(form)
         .key(KEY, key)
-        .timeout(PATIENCE)
+        .timeout_beside_upload(PATIENCE)
         .busy_is_final();
-    if workspace.cancel.is_cancelled() {
-        return Err(ProviderError::Cancelled);
-    }
-    workspace.phases.enter(JobPhase::Running);
-    let added = adapter.make(&call, workspace).await;
-    let added = added.map_err(|error| not_made(error, CLONING))?;
+    let added = adapter.run(&call, CLONING, workspace).await?;
     // The account has it by now.
     let added: Added =
         serde_json::from_slice(&added.body).map_err(|error| ProviderError::Unanswered {
             reason: format!("ElevenLabs' answer doesn't say which voice it made: {error}"),
         })?;
-    Ok(adapter.done(Made::Clone {
+    Ok(adapter.done(Made::Clone(MadeClone {
         voice_id: added.voice_id,
         account,
         verified: !added.requires_verification,
-    }))
+    })))
 }
 
 impl ElevenLabs {
@@ -164,7 +163,7 @@ impl ElevenLabs {
         &self,
         voice_id: &str,
         account: AccountHash,
-    ) -> Result<CloneState, JobFailure> {
+    ) -> Result<CloneState, AccountError> {
         #[derive(Deserialize)]
         struct Voice {
             voice_verification: Option<Verification>,
@@ -174,17 +173,25 @@ impl ElevenLabs {
             requires_verification: bool,
             is_verified: bool,
         }
-        let call = Call::get(&url(voice_id)?).map_err(|error| failure(error, READING))?;
-        let call = call.key(KEY, self.key_of(account).await?);
+        let unanswered = |failure: JobFailure| AccountError::Unanswered {
+            reason: failure.reason,
+        };
+        let url = url(voice_id).map_err(unanswered)?;
+        let call = Call::get(&url).map_err(|error| unanswered(failure(error, READING)))?;
+        let call = call.key(KEY, self.key_of(account).await.map_err(unanswered)?);
         let answer = match self.http.send(&call).await {
             Ok(answer) => answer,
+            Err(HttpError::Refused(refusal)) if Detail::of(&refusal).lacks_a_permission() => {
+                return Err(AccountError::NotAllowed {
+                    permission: PERMISSION.to_owned(),
+                });
+            }
             Err(error) if is_gone(&error) => return Ok(CloneState::Gone),
-            Err(error) => return Err(failure(error, READING)),
+            Err(error) => return Err(unanswered(failure(error, READING))),
         };
-        let voice: Voice = serde_json::from_slice(&answer.body).map_err(|error| {
-            JobFailure::other(format!(
-                "ElevenLabs' answer about a voice can't be read: {error}"
-            ))
+        let voice = serde_json::from_slice::<Voice>(&answer.body);
+        let voice = voice.map_err(|error| AccountError::Unanswered {
+            reason: format!("ElevenLabs' answer about a voice can't be read: {error}"),
         })?;
         let is_held_back = |proof: &Verification| proof.requires_verification && !proof.is_verified;
         Ok(
@@ -233,7 +240,7 @@ impl VoiceCloner for ElevenLabs {
         &'a self,
         voice: &'a ProviderVoice,
         account: AccountHash,
-    ) -> ProviderFuture<'a, Result<CloneState, JobFailure>> {
+    ) -> ProviderFuture<'a, Result<CloneState, AccountError>> {
         Box::pin(self.clone_state(&voice.voice_id, account))
     }
 

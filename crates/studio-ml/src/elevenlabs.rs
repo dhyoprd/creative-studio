@@ -24,10 +24,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use studio_core::{
-    AccountHash, CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobId,
-    JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader,
-    MadeClone, Provider, ProviderError, ProviderFuture, ProviderId, ProviderKey, VoiceCloner,
-    VoiceDirectory, Word,
+    CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobId, JobInput,
+    JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, MadeClone,
+    Provider, ProviderError, ProviderFuture, ProviderId, ProviderKey, VoiceCloner, VoiceDirectory,
+    Word,
 };
 
 use crate::ELEVENLABS;
@@ -108,15 +108,11 @@ enum Made {
     Words {
         words: Vec<Word>,
     },
-    Clone {
-        voice_id: String,
-        account: AccountHash,
-        verified: bool,
-    },
+    Clone(MadeClone),
 }
 
 /// A sound of the user's to send.
-struct Recording {
+struct Upload {
     file: PathBuf,
     length: u64,
     /// That of its format, with its dot, if its codec says which that is. What
@@ -124,15 +120,15 @@ struct Recording {
     extension: &'static str,
 }
 
-impl Recording {
-    async fn of(input: &JobInput) -> Result<Recording, ProviderError> {
+impl Upload {
+    async fn of(input: &JobInput) -> Result<Upload, ProviderError> {
         let length = tokio::fs::metadata(&input.file).await;
         let length = length.map_err(|error| {
             let reason = format!("the sound can't be read: {error}");
             ProviderError::Failed(JobFailure::new(FailureKind::InvalidRequest, reason))
         })?;
         let codec = input.media.spec.sound().map(|sound| sound.codec.as_str());
-        Ok(Recording {
+        Ok(Upload {
             file: input.file.clone(),
             length: length.len(),
             extension: match codec {
@@ -181,6 +177,22 @@ impl ElevenLabs {
             workspace.phases.asked_to_wait(wait);
         }
         made
+    }
+
+    /// What comes of `call`, which has all of the Job of `workspace` done. What
+    /// that needs a permission for is `action`, in our words.
+    async fn run(
+        &self,
+        call: &Call,
+        action: &str,
+        workspace: &JobWorkspace,
+    ) -> Result<Answer, ProviderError> {
+        if workspace.cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
+        workspace.phases.enter(JobPhase::Running);
+        let made = self.make(call, workspace).await;
+        made.map_err(|error| not_made(error, action))
     }
 
     /// Saves `sound` as a file of the type `extension`, and gives its name.
@@ -293,15 +305,7 @@ impl Provider for ElevenLabs {
                     [sound].into_iter().chain(words).collect()
                 }
                 Made::Words { words } => vec![JobOutput::Words(words)],
-                Made::Clone {
-                    voice_id,
-                    account,
-                    verified,
-                } => vec![JobOutput::Clone(MadeClone {
-                    voice_id,
-                    account,
-                    verified,
-                })],
+                Made::Clone(clone) => vec![JobOutput::Clone(clone)],
             };
             Ok(JobStatus::Succeeded { outputs })
         })
@@ -317,6 +321,13 @@ impl Provider for ElevenLabs {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// That an Endpoint can't do what `request` asks for.
+fn not_offered(request: &JobRequest) -> ProviderError {
+    ProviderError::Unsupported {
+        reason: format!("it doesn't offer {}", request.capability()),
+    }
 }
 
 /// Refuses an id of a voice that isn't shaped like one, before it becomes a
@@ -409,7 +420,7 @@ impl Detail {
                 | "unauthorized"
                 | "sign_in_required",
             ) => true,
-            Some("missing_permissions" | "insufficient_permissions") => false,
+            _ if self.lacks_a_permission() => false,
             Some(_) => self.r#type.as_deref() == Some("authentication_error"),
             None => self.r#type.as_deref() != Some("authorization_error"),
         }
@@ -498,9 +509,7 @@ fn refused(refusal: &Refusal, action: &str) -> ProviderError {
             Some(NoCredit),
             "the ElevenLabs account's plan doesn't include this",
         ),
-        (401 | 403, Some("missing_permissions" | "insufficient_permissions")) => {
-            (Some(BadKey), &missing_perm)
-        }
+        (401 | 403, _) if detail.lacks_a_permission() => (Some(BadKey), &missing_perm),
         // A good key, but nothing will be made with it for now.
         (400 | 401, Some("detected_unusual_activity")) => {
             (None, "ElevenLabs has suspended the account's use")
@@ -513,7 +522,7 @@ fn refused(refusal: &Refusal, action: &str) -> ProviderError {
             Some(BadKey),
             "ElevenLabs doesn't allow this with the Provider Key",
         ),
-        (400 | 404, Some("voice_not_found" | "voice_does_not_exist")) => {
+        (400 | 404, _) if detail.names_no_voice() => {
             (Some(InvalidRequest), "ElevenLabs doesn't have that voice")
         }
         (409, Some("voice_already_exists")) => (
@@ -559,7 +568,7 @@ fn read_refusal(refusal: &Refusal) -> Option<KeyCheck> {
     let reason = match (refusal.status, detail.code()) {
         (400, _) if detail.is_explicitly_about_the_key() => return Some(KeyCheck::Rejected),
         (401, _) if detail.is_about_the_key() => return Some(KeyCheck::Rejected),
-        (401 | 403, Some("missing_permissions" | "insufficient_permissions")) => {
+        (401 | 403, _) if detail.lacks_a_permission() => {
             "ElevenLabs knows this key but didn't allow it to be checked. It may still \
              generate; to check it, give it the User (read) permission at \
              elevenlabs.io/app/developers/api-keys"

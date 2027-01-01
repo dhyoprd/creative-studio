@@ -1395,6 +1395,23 @@
           "type": "object"
         },
         {
+          "description": "The Provider wants it verified, and the Provider Key may not read whether\nit is by now.",
+          "properties": {
+            "gap": {
+              "const": "verification_not_allowed",
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "gap",
+            "permission"
+          ],
+          "type": "object"
+        },
+        {
           "description": "It was removed from the account, by the user here or at the Provider.",
           "properties": {
             "gap": {
@@ -2713,6 +2730,23 @@
               },
               "required": [
                 "gap"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The Provider wants it verified, and the Provider Key may not read whether\nit is by now.",
+              "properties": {
+                "gap": {
+                  "const": "verification_not_allowed",
+                  "type": "string"
+                },
+                "permission": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "gap",
+                "permission"
               ],
               "type": "object"
             },
@@ -8915,7 +8949,7 @@
         },
         {
           "const": "verify_clone",
-          "description": "A clone may be used by now. Undo doesn't take it back.",
+          "description": "A clone may be used by now, or its Provider wants it verified first after\nall. Undo doesn't take it back.",
           "type": "string"
         },
         {

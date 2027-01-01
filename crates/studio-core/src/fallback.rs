@@ -18,7 +18,7 @@ use crate::compile::{CacheKey, DagNode, resolve_fitted};
 use crate::consents::Consent;
 use crate::error::over_budget;
 use crate::exec::{ExecError, Values};
-use crate::fitting::{Fitted, Wishes, short_side};
+use crate::fitting::{Fitted, Wishes, count, short_side};
 use crate::graph::{NodeId, NodePin, ParamValue};
 use crate::jobs::{FailureKind, JobFailure};
 use crate::ledger::Spend;
@@ -30,7 +30,7 @@ use crate::providers::{
     Capability, EndpointDescriptor, EndpointId, ModelId, ProviderRegistry, Quote,
 };
 use crate::routing::{Circumstances, Rejection, RejectionReason, Router};
-use crate::speech::{FittedVoice, SpeechWish, count};
+use crate::speech::{FittedVoice, SpeechWish};
 use crate::writer::WriterClient;
 
 /// How many Endpoints a Node tries in one Run, the compiled one included, so
@@ -703,7 +703,7 @@ fn fewer(compiled: &[CharacterWish], sent: &[u32]) -> Option<Vec<u32>> {
 /// How many sounds of the Voice `asked` for are sent as `fitted`, if that isn't
 /// all that was compiled to be.
 fn fewer_sounds(asked: Option<&SpeechWish>, fitted: &Fitted) -> Option<u32> {
-    let all = count(&asked?.voice.as_ref()?.references);
+    let all = count(asked?.voice.as_ref()?.references.len());
     match fitted.voice {
         Some(FittedVoice::References(sent)) if sent < all => Some(sent),
         _ => None,

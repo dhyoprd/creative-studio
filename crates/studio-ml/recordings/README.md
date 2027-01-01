@@ -67,12 +67,13 @@ it is, and the still has been paid for.
 `fal/animations_more`, `fal/maps_more` and `elevenlabs/sounds_more` are always
 put together from the documentation: they are more Jobs of the same kinds, and
 refusals nobody should have to provoke. So are ElevenLabs' recordings of
-speech, of ready-made voices, of cloning and of forced alignment. A form that
-was sent is held as its fields, and of a file in it only that there was one
-(`encoded`), as what is uploaded there is the user's. The videos in recordings of that kind
+speech, of ready-made voices, of cloning and of forced alignment. The videos in recordings of that kind
 are stand-ins of one colour and 160 by 90 pixels, whatever size the request asks
 for. The depth maps there are of a made-up slope, with as many Frames as their
 videos.
+
+A form that was sent is held as its fields. Of a file in it there is only that
+it was one (`encoded`), as what is uploaded is the user's.
 
 Every sound here is a plain tone, in a real recording too: ElevenLabs' terms
 don't let anyone share a sound effect by itself.
