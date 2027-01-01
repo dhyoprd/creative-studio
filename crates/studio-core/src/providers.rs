@@ -18,7 +18,6 @@ use crate::jobs::{
 };
 use crate::machine::DeviceNeed;
 use crate::money::Usd;
-use crate::node_types::PortType;
 use crate::pricing::{Estimate, Extent, Price};
 
 /// A kind of generation or analysis a Node asks for, independent of which
@@ -335,12 +334,6 @@ impl EndpointDescriptor {
     /// Whether this Endpoint fulfils `capability`.
     pub fn offers(&self, capability: Capability) -> bool {
         self.capabilities.contains(&capability)
-    }
-
-    /// Whether what it makes always comes with something of type `ty`, which
-    /// others may leave out.
-    pub(crate) fn promises(&self, ty: PortType) -> bool {
-        ty == PortType::Words && self.limits.speech.words
     }
 
     /// Fits `wishes` to this Endpoint's limits and prices the result, or

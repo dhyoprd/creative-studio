@@ -1,11 +1,9 @@
-//! ElevenLabs' speech Models (`eleven_v4` and `eleven_v4_turbo`) with word
-//! timings.
+//! ElevenLabs' speech (`eleven_v4` and `eleven_v4_turbo`), with the times of
+//! its words.
 //!
 //! <https://elevenlabs.io/docs/api-reference/text-to-speech/convert-with-timestamps>,
-//! <https://elevenlabs.io/docs/overview/models>,
 //! read 2027-01-01.
 
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -15,53 +13,54 @@ use reqwest::header::{CONTENT_TYPE, HeaderValue};
 use serde::Deserialize;
 use serde_json::json;
 use studio_core::{
-    BlobHash, Capability, Date, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobId,
-    JobPhase, JobRequest, JobWorkspace, Limits, OutputRights, Price, PriceUnit, ProviderError,
-    ProviderKey, SpeechLimits, UsageTerms, Usd, VoiceSet, VoiceSource,
+    Capability, Date, EndpointDescriptor, JobHandle, JobPhase, JobRequest, JobWorkspace, Limits,
+    OutputRights, Price, PriceUnit, ProviderError, ProviderKey, SpeechLimits, UsageTerms, Usd,
+    VoiceSet, VoiceSource,
 };
 
 use super::alignment::{self, CharAlignment};
-use super::{Detail, ElevenLabs, KEY, State, lock, not_made, refused};
+use super::{Detail, ElevenLabs, KEY, KEY_QUESTION, check_voice_id, not_made, refused};
 use crate::ELEVENLABS;
 use crate::http::{Call, HttpError, Refusal};
 
-/// Flagship speech Endpoint id.
-pub(super) const V4_ENDPOINT: &str = "elevenlabs/eleven-v4";
-/// Low-latency speech Endpoint id.
-pub(super) const V4_TURBO_ENDPOINT: &str = "elevenlabs/eleven-v4-turbo";
+/// What a key needs the permission for, in our words.
+const ACTION: &str = "text to speech";
 
-/// ElevenLabs' own model ids.
-const V4_MODEL: &str = "eleven_v4";
-const V4_TURBO_MODEL: &str = "eleven_v4_turbo";
+/// How long the speech of one request may take. ElevenLabs says nothing of it.
+/// Giving up on one that is still made pays for nothing, so it is long.
+const PATIENCE: Duration = Duration::from_secs(900);
 
-/// How long a speech call may take. Up to 100,000 characters can come back in
-/// one request, so give it generous patience rather than leaving a billed Job
-/// unanswered.
-const PATIENCE: Duration = Duration::from_secs(300);
+/// The longest answer that is taken. The longest text is some 40 minutes of
+/// Chinese, which is about 310 MB of WAV in base64. An answer that is cut off
+/// is paid for all the same.
+const LONGEST_ANSWER: usize = 512 << 20;
 
-/// Largest JSON response body accepted for speech (`audio_base64` + character
-/// timings): 64 MiB comfortably holds uncompressed WAV for long lines.
-const SPEECH_BODY_LIMIT: usize = 64 * 1024 * 1024;
+/// The longest text of one request. ElevenLabs' pages disagree: 100,000
+/// characters for `eleven_v4`
+/// (<https://elevenlabs.io/docs/overview/models#character-limits>), and "The
+/// maximum request size is 10,000 characters for Eleven v4"
+/// (<https://elevenlabs.io/pricing/api>). None says it for the Turbo.
+const LONGEST_TEXT: u32 = 10_000;
 
-/// Maximum characters accepted per request by `eleven_v4` and
-/// `eleven_v4_turbo` (Nov 23, 2026 changelog).
-const LONGEST_TEXT: u32 = 100_000;
-
-/// The day the model, pricing, format and language docs were checked.
+/// The day the pages here were read.
 const CHECKED: Date = Date::new(2027, 1, 1).expect("New Year's Day");
 
-/// Commercial licence terms for ElevenLabs speech.
+/// What the user may do with the speech, and how good it sounds. Both go by
+/// the plan, which their key may not be allowed to tell us.
 ///
-/// - "The free plan does not include a commercial license", and output made on
-///   the Free plan requires attribution ("elevenlabs.io" or "11.ai").
-/// - "All paid plans include a commercial license".
+/// - "The free plan does not include a commercial license", and what it makes
+///   must be attributed "by including "elevenlabs.io" or "11.ai" in the
+///   title"; "All paid plans include a commercial license".
 ///   <https://elevenlabs.io/docs/help-center/legal/can-i-publish-the-content-i-generate-on-the-platform>
-const SPEECH_TERMS: &str = "ElevenLabs allows commercial use only of speech made on a paid plan. \
-                            Speech made on its Free plan needs \"elevenlabs.io\" in the title";
+/// - For the sound, see [`Format`].
+const TERMS: &str = "ElevenLabs allows commercial use only of speech made on a paid plan. Speech \
+                     made on its Free plan needs \"elevenlabs.io\" in the title. The sound is \
+                     uncompressed from the Pro plan up, MP3 at 192 kbit/s on Creator, and MP3 at \
+                     128 kbit/s below that";
 
-/// The 90+ languages documented for the Eleven v4 family on
-/// <https://elevenlabs.io/docs/overview/models>, read 2027-01-01.
-const V4_LANGUAGES: &[&str] = &[
+/// The languages of both Models, which are of one family.
+/// <https://elevenlabs.io/docs/overview/models#supported-languages>
+const LANGUAGES: &[&str] = &[
     "ace", "af", "am", "gcf", "ar", "hy", "as", "ast", "az", "ban", "bci", "ba", "eu", "be", "bn",
     "bew", "bhb", "bik", "bs", "bg", "my", "yue", "ca", "ceb", "hr", "cs", "da", "doi", "nl", "en",
     "et", "ee", "fan", "fil", "fi", "fr", "ff", "gl", "ka", "de", "el", "gu", "ha", "he", "hi",
@@ -73,169 +72,146 @@ const V4_LANGUAGES: &[&str] = &[
     "vi", "cy", "wo", "yo", "zza", "zu",
 ];
 
-/// Output audio formats in descending quality order, by ElevenLabs plan tier.
+/// What the sound comes as. "MP3 with 192kbps bitrate requires you to be
+/// subscribed to Creator tier or above. PCM and WAV formats with 44.1kHz sample
+/// rate requires you to be subscribed to Pro tier or above." Nothing is said of
+/// WAV at 48 kHz, which our projects have, so a refusal is counted with.
 ///
-/// - Pro / Scale / Business / Enterprise: `wav_48000` (uncompressed 48 kHz PCM)
-/// - Creator: `mp3_44100_192` (44.1 kHz, 192 kbps MP3)
-/// - Free / Starter: `mp3_44100_128` (44.1 kHz, 128 kbps MP3)
+/// Every plan may have Opus at 192 kbit/s, which would sound better than either
+/// MP3. But no page says what file it comes in, and finding out costs money.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum OutputFormat {
-    Wav48000,
-    Mp3_44100_192,
-    Mp3_44100_128,
+enum Format {
+    Wav,
+    Mp3At192,
+    Mp3At128,
 }
 
-impl OutputFormat {
-    pub(super) fn query_value(self) -> &'static str {
+impl Format {
+    /// What ElevenLabs calls it.
+    fn name(self) -> &'static str {
         match self {
-            OutputFormat::Wav48000 => "wav_48000",
-            OutputFormat::Mp3_44100_192 => "mp3_44100_192",
-            OutputFormat::Mp3_44100_128 => "mp3_44100_128",
+            Format::Wav => "wav_48000",
+            Format::Mp3At192 => "mp3_44100_192",
+            Format::Mp3At128 => "mp3_44100_128",
         }
     }
 
-    pub(super) fn extension(self) -> &'static str {
+    fn extension(self) -> &'static str {
         match self {
-            OutputFormat::Wav48000 => "wav",
-            OutputFormat::Mp3_44100_192 | OutputFormat::Mp3_44100_128 => "mp3",
+            Format::Wav => "wav",
+            Format::Mp3At192 | Format::Mp3At128 => "mp3",
         }
     }
 
-    /// The next lower format when the user's plan rejects this one.
-    pub(super) fn lesser(self) -> Option<OutputFormat> {
+    /// The best of those that more plans have.
+    fn lesser(self) -> Option<Format> {
         match self {
-            OutputFormat::Wav48000 => Some(OutputFormat::Mp3_44100_192),
-            OutputFormat::Mp3_44100_192 => Some(OutputFormat::Mp3_44100_128),
-            OutputFormat::Mp3_44100_128 => None,
+            Format::Wav => Some(Format::Mp3At192),
+            Format::Mp3At192 => Some(Format::Mp3At128),
+            Format::Mp3At128 => None,
         }
     }
 
-    /// Best format allowed for ElevenLabs' `subscription.tier` string.
-    pub(super) fn for_tier(tier: &str) -> OutputFormat {
-        let lower = tier.trim().to_ascii_lowercase();
-        if lower == "pro"
-            || lower.starts_with("pro_")
-            || lower.starts_with("scale")
-            || lower.starts_with("business")
-            || lower.starts_with("enterprise")
-            || lower == "independent_publisher"
-            || lower == "growing_business"
-        {
-            OutputFormat::Wav48000
-        } else if lower == "creator" || lower.starts_with("creator_") {
-            OutputFormat::Mp3_44100_192
-        } else {
-            OutputFormat::Mp3_44100_128
+    /// The best that an account on the plan `tier` may have. One that isn't
+    /// known here may have any, and is refused what it may not.
+    /// <https://elevenlabs.io/docs/api-reference/user/subscription/get>
+    fn of_plan(tier: &str) -> Format {
+        match tier {
+            "free" | "starter" | "trial" => Format::Mp3At128,
+            "creator" => Format::Mp3At192,
+            _ => Format::Wav,
         }
     }
 }
 
-/// ElevenLabs' two current speech Models: `eleven_v4` and `eleven_v4_turbo`.
+/// Both Models.
 ///
-/// Both share the Provider's single voice set (`VoiceSet { name: None }`) so
-/// one voice binding serves both, accept up to 100,000 characters, support 90+
-/// languages, take a best-effort `seed`, and always return word timings.
-///
-/// Prices use Starter's upper-bound credit rate ($6 per 30,000 credits =
-/// $0.20 per 1,000 credits) so estimates are never too low:
-/// - `eleven_v4`: 1 credit/char ($0.08/1,000 chars API list; $0.20/1,000 on
-///   Starter).
-/// - `eleven_v4_turbo`: 0.5 credits/char ($0.04/1,000 chars API list;
-///   $0.10/1,000 on Starter).
+/// - Price: $0.08 and $0.04 per 1,000 characters
+///   (<https://elevenlabs.io/pricing/api>), which are 1 and 0.5 credits for
+///   each (<https://elevenlabs.io/pricing>). What a credit costs differs by
+///   plan. It is dearest on Starter, at $6 for 30,000, which makes $0.20 and
+///   $0.10. The estimate is the highest of these, so that it is never too low.
+/// - What an answer says it cost is in credits, so it isn't reported.
+/// - Rights: see [`TERMS`].
+/// - Seed: "our system will make a best effort to sample deterministically
+///   [...] Determinism is not guaranteed."
+/// - Quality: rated 1343 and 1344 by people who chose the better of two without
+///   knowing whose they were, which is the same within the margin of 13
+///   (<https://artificialanalysis.ai/text-to-speech/leaderboard>). It is how
+///   often one is expected to be chosen over a Model rated 1000, as for fal's.
+/// - Neither is among those to be removed
+///   (<https://elevenlabs.io/docs/overview/models#deprecated-models>).
 pub(super) fn endpoints() -> [EndpointDescriptor; 2] {
-    let shared_limits = || Limits {
-        speech: SpeechLimits {
-            own_voices: Some(VoiceSet { name: None }),
-            references: 0,
-            languages: V4_LANGUAGES.iter().map(|tag| (*tag).to_owned()).collect(),
-            longest_text: Some(LONGEST_TEXT),
-            words: true,
-        },
-        ..Limits::default()
-    };
-    let v4 = EndpointDescriptor {
-        est_cost_usd: 0.02,
-        quality: 0.9,
-        price: Some(Price::new(
-            Usd::from_cents(20),
-            PriceUnit::ThousandCharacters,
-            CHECKED,
-        )),
-        limits: shared_limits(),
-        output_rights: Some(OutputRights::Commercial),
-        usage_terms: Some(UsageTerms::Restricted {
-            note: SPEECH_TERMS.to_owned(),
-        }),
-        takes_seed: true,
-        reproducible: false,
-        ..EndpointDescriptor::new(
-            V4_ENDPOINT,
-            ELEVENLABS,
-            "elevenlabs-eleven-v4",
-            "2027-01-01",
-            &[Capability::TextToSpeech],
-        )
-    };
-    let turbo = EndpointDescriptor {
-        est_cost_usd: 0.01,
-        quality: 0.8,
-        price: Some(Price::new(
-            Usd::from_cents(10),
-            PriceUnit::ThousandCharacters,
-            CHECKED,
-        )),
-        limits: shared_limits(),
-        output_rights: Some(OutputRights::Commercial),
-        usage_terms: Some(UsageTerms::Restricted {
-            note: SPEECH_TERMS.to_owned(),
-        }),
-        takes_seed: true,
-        reproducible: false,
-        ..EndpointDescriptor::new(
-            V4_TURBO_ENDPOINT,
-            ELEVENLABS,
+    [
+        speech("elevenlabs/eleven-v4", "elevenlabs-eleven-v4", 20),
+        speech(
+            "elevenlabs/eleven-v4-turbo",
             "elevenlabs-eleven-v4-turbo",
-            "2027-01-01",
-            &[Capability::TextToSpeech],
-        )
-    };
-    [v4, turbo]
+            10,
+        ),
+    ]
 }
 
-/// Maps one of our speech Endpoint ids to ElevenLabs' `model_id`.
-pub(super) fn model_id(endpoint_id: &str) -> Option<&'static str> {
-    match endpoint_id {
-        V4_ENDPOINT => Some(V4_MODEL),
-        V4_TURBO_ENDPOINT => Some(V4_TURBO_MODEL),
+/// An Endpoint that takes `cents` for 1,000 characters. All of them speak in
+/// the same voices, so a Voice needs one binding for all.
+fn speech(id: &str, model: &str, cents: u32) -> EndpointDescriptor {
+    EndpointDescriptor {
+        quality: 0.88,
+        // A line of 100 characters.
+        est_cost_usd: cents as f32 / 1_000.0,
+        price: Some(Price::new(
+            Usd::from_cents(cents.into()),
+            PriceUnit::ThousandCharacters,
+            CHECKED,
+        )),
+        limits: Limits {
+            speech: SpeechLimits {
+                own_voices: Some(VoiceSet { name: None }),
+                references: 0,
+                languages: LANGUAGES.iter().map(|&tag| tag.to_owned()).collect(),
+                longest_text: Some(LONGEST_TEXT),
+                words: true,
+            },
+            ..Limits::default()
+        },
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Restricted {
+            note: TERMS.to_owned(),
+        }),
+        takes_seed: true,
+        ..EndpointDescriptor::new(
+            id,
+            ELEVENLABS,
+            model,
+            // ElevenLabs names no finer version, so this is the day it was
+            // looked at.
+            "2027-01-01",
+            &[Capability::TextToSpeech],
+        )
+    }
+}
+
+/// What ElevenLabs calls the Model whose Endpoint is `id`, if it speaks.
+pub(super) fn model(id: &str) -> Option<&'static str> {
+    match id {
+        "elevenlabs/eleven-v4" => Some("eleven_v4"),
+        "elevenlabs/eleven-v4-turbo" => Some("eleven_v4_turbo"),
         _ => None,
     }
 }
 
+/// What ElevenLabs answers with.
 #[derive(Deserialize)]
-struct UserResponse {
-    subscription: Option<UserSubscription>,
-}
-
-#[derive(Deserialize)]
-struct UserSubscription {
-    tier: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct SpeechResponse {
+struct Spoken {
     audio_base64: String,
-    #[serde(default)]
+    /// Of the text as it was sent.
     alignment: Option<CharAlignment>,
-    #[serde(default)]
-    normalized_alignment: Option<CharAlignment>,
 }
 
-/// Submits a `TextToSpeech` Job to ElevenLabs, picks the best output format
-/// the user's plan allows, writes the decoded audio into `workspace`, and
-/// caches its word timings for `poll`.
+/// Has the speech of `request` made by `model`, and saves it in `workspace`.
 pub(super) async fn submit(
     adapter: &ElevenLabs,
-    model: &'static str,
+    model: &str,
     request: &JobRequest,
     workspace: &JobWorkspace,
 ) -> Result<JobHandle, ProviderError> {
@@ -250,220 +226,108 @@ pub(super) async fn submit(
             reason: format!("it doesn't offer {}", request.capability()),
         });
     };
-    let VoiceSource::Id(voice_id) = voice else {
+    let VoiceSource::Id(voice) = voice else {
         return Err(ProviderError::Unsupported {
-            reason: "ElevenLabs speaks only in its own voices, not directly from recordings"
-                .to_owned(),
+            reason: "it speaks only in voices it already has".to_owned(),
         });
     };
-    validate_voice_id(voice_id)?;
-
-    let key = adapter.read_key_for_job().await?;
-    let key_hash = BlobHash::of(key.expose().as_bytes());
-    let mut format = resolve_format(adapter, &key, key_hash).await?;
-
-    let mut body = json!({
-        "text": text,
-        "model_id": model,
-        "seed": u32::try_from(*seed & u64::from(u32::MAX)).expect("masked to u32"),
-    });
-    if let Some(tag) = language.as_deref()
-        && let Some(code) = primary_language(tag)
-    {
-        body["language_code"] = json!(code);
+    check_voice_id(voice).map_err(ProviderError::Failed)?;
+    // It takes 32 bits of a seed.
+    let mut body = json!({ "text": text, "model_id": model, "seed": *seed as u32 });
+    if let Some(tag) = language {
+        // It takes the language alone: `pt` of `pt-BR`.
+        let language = tag.split('-').next().unwrap_or(tag);
+        body["language_code"] = language.to_ascii_lowercase().into();
     }
-    let body_bytes = body.to_string().into_bytes();
-
-    if workspace.cancel.is_cancelled() {
-        return Err(ProviderError::Cancelled);
-    }
-    workspace.phases.enter(JobPhase::Running);
-
-    let answer = loop {
+    let key = adapter.key().await.map_err(ProviderError::Failed)?;
+    let mut format = best_format(adapter, &key).await?;
+    let (spoken, format) = loop {
         let url = format!(
-            "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/with-timestamps?output_format={}",
-            format.query_value()
+            "https://api.elevenlabs.io/v1/text-to-speech/{voice}/with-timestamps?output_format={}",
+            format.name()
         );
         let call = Call::new(Method::POST, &url)
-            .map_err(|error| not_made(error, "text to speech"))?
+            .map_err(|error| not_made(error, ACTION))?
             .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
-            .body(body_bytes.clone())
+            .body(body.to_string().into_bytes())
             .key(KEY, key.clone())
             .timeout(PATIENCE)
-            .limit(SPEECH_BODY_LIMIT)
+            .limit(LONGEST_ANSWER)
             .busy_is_final();
-
-        match adapter.http.send(&call).await {
-            Ok(answer) => {
-                lock(&adapter.formats).insert(key_hash, format);
-                break answer;
+        if workspace.cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
+        workspace.phases.enter(JobPhase::Running);
+        match (adapter.make(&call, workspace).await, format.lesser()) {
+            (Ok(spoken), _) => break (spoken, format),
+            (Err(HttpError::Refused(refusal)), Some(lesser)) if is_about_format(&refusal) => {
+                format = lesser;
             }
-            Err(HttpError::Refused(refusal)) => {
-                if is_format_refusal(&refusal)
-                    && let Some(lesser) = format.lesser()
-                {
-                    tracing::info!(
-                        from = format.query_value(),
-                        to = lesser.query_value(),
-                        "ElevenLabs plan refused output format; stepping down"
-                    );
-                    format = lesser;
-                    continue;
-                }
-                if refusal.status == 429
-                    && let Some(wait) = refusal.retry_after
-                {
-                    workspace.phases.asked_to_wait(wait);
-                }
-                return Err(refused(&refusal, "text to speech"));
-            }
-            Err(error) => return Err(not_made(error, "text to speech")),
+            (Err(error), _) => return Err(not_made(error, ACTION)),
         }
     };
-
-    workspace.phases.enter(JobPhase::Saving);
-    let parsed: SpeechResponse =
-        serde_json::from_slice(&answer.body).map_err(|error| ProviderError::Unanswered {
-            reason: format!(
-                "ElevenLabs answered with something that isn't a speech response: {error}"
-            ),
-        })?;
-    let audio =
-        BASE64
-            .decode(parsed.audio_base64.trim())
-            .map_err(|error| ProviderError::Unanswered {
-                reason: format!("ElevenLabs returned unreadable audio data: {error}"),
-            })?;
-    let raw_alignment = parsed
-        .alignment
-        .filter(|a| !a.is_empty())
-        .or(parsed.normalized_alignment.filter(|a| !a.is_empty()));
-    let words = raw_alignment
-        .as_ref()
-        .map(alignment::to_words)
-        .unwrap_or_default();
-
-    let number = adapter.next_job.fetch_add(1, Ordering::Relaxed);
-    let id = JobId(format!("{:016x}-{number}", adapter.instance));
-    let file_name = format!("{id}.{}", format.extension());
-    let file = workspace.dir.join(&file_name);
-    tokio::fs::write(&file, audio)
+    // It is paid for by now.
+    let unreadable = |what: String| ProviderError::Unanswered {
+        reason: format!("ElevenLabs' answer isn't the speech it should be: {what}"),
+    };
+    let spoken: Spoken =
+        serde_json::from_slice(&spoken.body).map_err(|error| unreadable(error.to_string()))?;
+    let sound = BASE64.decode(&spoken.audio_base64);
+    let sound = sound.map_err(|error| unreadable(error.to_string()))?;
+    let words = spoken.alignment.as_ref().map(alignment::to_words);
+    let words = words.unwrap_or_default();
+    adapter
+        .save(&sound, format.extension(), words, workspace)
         .await
-        .map_err(|error| ProviderError::Unanswered {
-            reason: format!("ElevenLabs made the speech, but it can't be saved: {error}"),
-        })?;
-    lock(&adapter.words).insert(id.clone(), words);
-    let state = State {
-        instance: adapter.instance,
-        file_name,
-        has_words: true,
-    };
-    Ok(JobHandle::new(id, state))
 }
 
-/// Picks the starting output format for `key`: cached if known, otherwise read
-/// from `GET /v1/user` (free). If the key lacks `user_read`, starts at the
-/// best format and lets the speech call step down if the plan refuses it.
-async fn resolve_format(
-    adapter: &ElevenLabs,
-    key: &ProviderKey,
-    key_hash: BlobHash,
-) -> Result<OutputFormat, ProviderError> {
-    if let Some(cached) = lock(&adapter.formats).get(&key_hash).copied() {
-        return Ok(cached);
+/// The best format for the account of `key`, by its plan. This is asked every
+/// time, as it is free and a plan may change. A key that may not tell its plan
+/// starts with the best there is.
+async fn best_format(adapter: &ElevenLabs, key: &ProviderKey) -> Result<Format, ProviderError> {
+    #[derive(Deserialize)]
+    struct User {
+        subscription: Subscription,
     }
-    let call = Call::get("https://api.elevenlabs.io/v1/user")
-        .map_err(|error| not_made(error, "text to speech"))?
-        .key(KEY, key.clone());
-    match adapter.http.send(&call).await {
+    #[derive(Deserialize)]
+    struct Subscription {
+        tier: String,
+    }
+    let call = Call::get(KEY_QUESTION.url).map_err(|error| not_made(error, ACTION))?;
+    match adapter.http.send(&call.key(KEY, key.clone())).await {
         Ok(answer) => {
-            let tier = serde_json::from_slice::<UserResponse>(&answer.body)
-                .ok()
-                .and_then(|user| user.subscription)
-                .and_then(|sub| sub.tier);
-            let format = tier
-                .as_deref()
-                .map_or(OutputFormat::Mp3_44100_128, OutputFormat::for_tier);
-            lock(&adapter.formats).insert(key_hash, format);
-            Ok(format)
+            let user = serde_json::from_slice::<User>(&answer.body);
+            Ok(user.map_or(Format::Wav, |user| Format::of_plan(&user.subscription.tier)))
         }
-        Err(HttpError::Refused(refusal)) => {
-            let detail = Detail::of(&refusal);
-            if matches!(
-                detail.code(),
-                Some("missing_permissions" | "insufficient_permissions")
-            ) {
-                // Restricted key without `user_read`: probe from best down.
-                return Ok(OutputFormat::Wav48000);
-            }
-            if (refusal.status == 401 && detail.is_about_the_key())
-                || (refusal.status == 400 && detail.is_explicitly_about_the_key())
-            {
-                return Err(refused(&refusal, "text to speech"));
-            }
-            // Any other refusal on `/v1/user` shouldn't block TTS; start safe.
-            Ok(OutputFormat::Mp3_44100_128)
+        Err(HttpError::Refused(refusal)) if Detail::of(&refusal).is_explicitly_about_the_key() => {
+            Err(refused(&refusal, ACTION))
         }
-        Err(HttpError::Unreachable { .. }) => Err(not_made(
-            HttpError::Unreachable {
-                host: "api.elevenlabs.io".to_owned(),
-                reason: "could not reach host",
-            },
-            "text to speech",
-        )),
-        Err(_) => Ok(OutputFormat::Mp3_44100_128),
+        Err(error @ HttpError::Unreachable { .. }) => Err(not_made(error, ACTION)),
+        Err(_) => Ok(Format::Wav),
     }
 }
 
-/// Whether `refusal` specifically says the user's plan does not allow the
-/// requested `output_format`. Never matches key, permission, voice or quota
-/// errors.
-pub(super) fn is_format_refusal(refusal: &Refusal) -> bool {
-    if !matches!(refusal.status, 400 | 403 | 422) {
-        return false;
-    }
+/// Whether `refusal` is of the format that was asked for. No page gives the
+/// code for a plan that doesn't have it, so its words count too. At worst, a
+/// refusal of something else is heard once more for each lesser format.
+fn is_about_format(refusal: &Refusal) -> bool {
     let detail = Detail::of(refusal);
     match detail.code() {
         Some("output_format_not_allowed" | "invalid_output_format") => true,
         Some(
-            "subscription_required"
-            | "feature_not_available"
-            | "forbidden"
-            | "bad_request"
-            | "validation_error",
-        )
-        | None => {
-            let msg = detail.message.as_deref().unwrap_or("").to_ascii_lowercase();
-            msg.contains("output_format")
-                || msg.contains("output format")
-                || msg.contains("wav")
-                || msg.contains("pcm")
-                || msg.contains("192")
-                || msg.contains("pro tier")
-                || msg.contains("creator tier")
-                || (msg.contains("format") && (msg.contains("tier") || msg.contains("plan")))
+            "missing_permissions"
+            | "insufficient_permissions"
+            | "quota_exceeded"
+            | "insufficient_credits",
+        ) => false,
+        _ => {
+            let said = detail.message.unwrap_or_default().to_lowercase();
+            matches!(refusal.status, 400 | 402 | 403 | 422)
+                && ["format", "wav", "pcm", "192"]
+                    .iter()
+                    .any(|word| said.contains(word))
         }
-        Some(_) => false,
     }
-}
-
-fn validate_voice_id(voice_id: &str) -> Result<(), ProviderError> {
-    let valid = !voice_id.is_empty()
-        && voice_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
-    if !valid {
-        return Err(ProviderError::Failed(JobFailure::new(
-            FailureKind::InvalidRequest,
-            format!("ElevenLabs voice id {voice_id:?} is not valid"),
-        )));
-    }
-    Ok(())
-}
-
-fn primary_language(tag: &str) -> Option<String> {
-    let primary = tag.trim().split('-').next()?.trim();
-    (!primary.is_empty()).then(|| primary.to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -471,64 +335,66 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tier_picks_best_allowed_format() {
-        assert_eq!(OutputFormat::for_tier("pro"), OutputFormat::Wav48000);
-        assert_eq!(OutputFormat::for_tier("scale"), OutputFormat::Wav48000);
-        assert_eq!(OutputFormat::for_tier("business"), OutputFormat::Wav48000);
-        assert_eq!(OutputFormat::for_tier("enterprise"), OutputFormat::Wav48000);
-        assert_eq!(
-            OutputFormat::for_tier("creator"),
-            OutputFormat::Mp3_44100_192
-        );
-        assert_eq!(
-            OutputFormat::for_tier("starter"),
-            OutputFormat::Mp3_44100_128
-        );
-        assert_eq!(OutputFormat::for_tier("free"), OutputFormat::Mp3_44100_128);
-        assert_eq!(OutputFormat::for_tier("trial"), OutputFormat::Mp3_44100_128);
+    fn a_plan_gets_the_best_format_it_has() {
+        for (plan, format) in [
+            ("free", Format::Mp3At128),
+            ("starter", Format::Mp3At128),
+            ("creator", Format::Mp3At192),
+            ("pro", Format::Wav),
+            ("scale_2024_08_10", Format::Wav),
+            ("one_that_is_new", Format::Wav),
+        ] {
+            assert_eq!(Format::of_plan(plan), format, "{plan}");
+        }
     }
 
     #[test]
-    fn format_refusal_is_distinguished_from_permissions_and_quota() {
-        let make = |status, body: &str| Refusal {
-            host: "api.elevenlabs.io".to_owned(),
-            status,
-            retry_after: None,
-            headers: reqwest::header::HeaderMap::new(),
-            body: body.to_owned(),
-        };
-        assert!(is_format_refusal(&make(
-            403,
-            r#"{"detail":{"code":"output_format_not_allowed","message":"Upgrade to Pro for wav_48000."}}"#
-        )));
-        assert!(is_format_refusal(&make(
-            403,
-            r#"{"detail":{"code":"subscription_required","message":"The wav_48000 output format requires Pro tier."}}"#
-        )));
-        assert!(!is_format_refusal(&make(
-            403,
-            r#"{"detail":{"code":"missing_permissions","message":"text_to_speech"}}"#
-        )));
-        assert!(!is_format_refusal(&make(
-            401,
-            r#"{"detail":{"code":"quota_exceeded","message":"Not enough credits."}}"#
-        )));
-        assert!(!is_format_refusal(&make(
-            403,
-            r#"{"detail":{"code":"model_access_denied","message":"Model unavailable."}}"#
-        )));
+    fn only_a_refusal_of_the_format_is_about_it() {
+        for (status, code, message, is) in [
+            (403, "output_format_not_allowed", "", true),
+            (
+                403,
+                "subscription_required",
+                "The wav_48000 output format needs Pro.",
+                true,
+            ),
+            (400, "invalid_output_format", "", true),
+            (
+                403,
+                "subscription_required",
+                "This voice needs the Creator tier.",
+                false,
+            ),
+            (403, "missing_permissions", "text_to_speech", false),
+            (
+                401,
+                "quota_exceeded",
+                "Not enough credits for this format.",
+                false,
+            ),
+            (403, "model_access_denied", "Model unavailable.", false),
+            (500, "internal_error", "No format.", false),
+        ] {
+            let refusal = Refusal {
+                host: "api.elevenlabs.io".to_owned(),
+                status,
+                retry_after: None,
+                headers: reqwest::header::HeaderMap::new(),
+                body: json!({ "detail": { "code": code, "message": message } }).to_string(),
+            };
+            assert_eq!(is_about_format(&refusal), is, "{code}: {message}");
+        }
     }
 
+    /// The highest price that any of ElevenLabs' pages gives to a paid plan.
     #[test]
-    fn v4_and_turbo_share_voice_set_and_limits() {
-        let [v4, turbo] = endpoints();
-        assert_eq!(v4.limits.speech.own_voices, turbo.limits.speech.own_voices);
-        assert_eq!(v4.limits.speech.own_voices, Some(VoiceSet { name: None }));
-        assert_eq!(v4.limits.speech.longest_text, Some(100_000));
-        assert!(v4.limits.speech.words);
-        assert!(turbo.limits.speech.words);
-        assert!(v4.limits.speech.languages.len() >= 90);
-        assert!(v4.quality > turbo.quality);
-        assert!(v4.price.unwrap().amount > turbo.price.unwrap().amount);
+    fn an_estimate_is_never_lower_than_any_page_says() {
+        let credit = 6.0 / 30_000.0;
+        for (endpoint, (listed, credits)) in endpoints().iter().zip([(0.08, 1.0), (0.04, 0.5)]) {
+            let price = f64::from(endpoint.price.as_ref().unwrap().amount.as_f32());
+
+            assert!(price >= f64::max(listed, 1000.0 * credits * credit) - 1e-7);
+            assert!(model(&endpoint.id.0).is_some());
+        }
     }
 }

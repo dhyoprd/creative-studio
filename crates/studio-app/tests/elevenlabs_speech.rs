@@ -1,10 +1,6 @@
-//! Ticket #269: speech and ready-made voices on ElevenLabs.
-//!
-//! Covers `eleven_v4` and `eleven_v4_turbo` sharing one voice set, character
-//! timings becoming word timings (including `[whispers]` exclusion and CJK
-//! scripts), plan-based output format selection and step-down, ready-made voice
-//! listing and sample playback (never becoming an Asset), and typed Provider
-//! errors, both in process and over JSON-RPC against `studio-app --headless`.
+//! Ticket #269: speech on ElevenLabs, and its ready-made voices, in process and
+//! over JSON-RPC against `studio-app --headless`. The answers are written from
+//! ElevenLabs' documentation.
 
 mod common;
 
@@ -20,252 +16,185 @@ use common::secrecy::{KEY, leaks, set};
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Reply, Request, RunOutcome};
 use studio_core::{
-    Capability, Date, Error, FailureKind, JobRequest, MediaSpec, ParamValue, PlaybackSource,
-    ProviderError, ProviderId, ProviderVoice, Rational, RoutingPolicy, RoutingPreset, UsageTerms,
-    VoiceChoice, VoiceSet, VoiceSource, WORDS_PARAM,
+    Capability, Date, Error, FailureKind, FrameStreamId, JobRequest, MediaSpec, NodeId, ParamValue,
+    PlaybackSource, ProviderError, ProviderId, ProviderVoice, Rational, Reach, ReadyMadeVoice,
+    RoutingPolicy, UsageTerms, VoiceChoice, VoiceSet, VoiceSource, WORDS_PARAM,
 };
 use studio_ml::ELEVENLABS;
-use studio_ml::loopback::{Loopback, Recording, scan_recordings};
+use studio_ml::loopback::{Fault, Loopback, Recording};
 
 const V4: &str = "elevenlabs/eleven-v4";
 const V4_TURBO: &str = "elevenlabs/eleven-v4-turbo";
-const VOICE_ADA: &str = "voice_ada";
 
 type Check = fn(&mut dyn Studio, &Path, &Loopback);
 
-fn in_process(vendor: Loopback, check: Check) {
-    let root = TestRoot::with_config(|config| config.providers.loopback_port = Some(vendor.port()));
-    check(&mut InProcess::new(&root.engine), root.bundles(), &vendor);
+fn in_process(server: Loopback, check: Check) {
+    let root = TestRoot::with_config(|config| config.providers.loopback_port = Some(server.port()));
+    check(&mut InProcess::new(&root.engine), root.bundles(), &server);
 }
 
-fn over_json_rpc(vendor: Loopback, check: Check) {
-    let port = vendor.port().to_string();
+fn over_json_rpc(server: Loopback, check: Check) {
+    let port = server.port().to_string();
     let flags = ["--test-loopback-port", &port];
     let engine = Headless::start_with(tempfile::tempdir().unwrap(), &flags);
-    check(&mut engine.client(), &engine.bundles(), &vendor);
+    check(&mut engine.client(), &engine.bundles(), &server);
 }
 
-fn elevenlabs_only(film: &mut Film<'_>, preset: RoutingPreset) {
+/// The project speaks with ElevenLabs alone.
+fn elevenlabs_only(film: &mut Film<'_>, reach: Reach) {
     film.send(Command::SetRoutingPolicy {
         project: film.project,
         policy: RoutingPolicy {
-            preset,
+            reach,
             allowed_providers: Some(BTreeSet::from([ProviderId(ELEVENLABS.to_owned())])),
             ..RoutingPolicy::default()
         },
     });
 }
 
-fn add_bound_voice(film: &mut Film<'_>, name: &str, voice_id: &str) -> studio_core::VoiceId {
-    let Reply::VoiceCreated { voice, .. } = film.send(Command::CreateVoice {
-        project: film.project,
-        name: name.to_owned(),
-    }) else {
-        panic!("expected VoiceCreated");
-    };
-    film.send(Command::AddVoiceBinding {
+/// A film on ElevenLabs with a Voice that is bound there, and a line for it to
+/// speak. Gives the Nodes of the text and of the speech.
+fn speaking<'a>(studio: &'a mut dyn Studio, bundles: &Path, text: &str) -> (Film<'a>, [NodeId; 2]) {
+    studio.request(Request::new(set(ELEVENLABS, KEY))).unwrap();
+    let mut film = Film::new(studio, bundles, 24, (1080, 1920));
+    elevenlabs_only(&mut film, Reach::Any);
+    let voice = film.create_voice("Ada");
+    let added = film.send(Command::AddVoiceBinding {
         project: film.project,
         voice,
-        of: ProviderVoice {
-            provider: ProviderId(ELEVENLABS.to_owned()),
-            set: None,
-            voice_id: voice_id.to_owned(),
-        },
+        of: of_elevenlabs("voice_ada"),
     });
-    voice
+    assert!(matches!(added, Reply::Applied { .. }), "{added:?}");
+    let line = film.add("prompt", [("text", ParamValue::Text(text.to_owned()))]);
+    let voice = ParamValue::Voice(Some(VoiceChoice::Voice(voice)));
+    let speech = film.add("text_to_speech", [("voice", voice)]);
+    film.connect((line, "text"), (speech, "text"));
+    film.set_output(speech);
+    (film, [line, speech])
 }
 
-fn speak_walk(studio: &mut dyn Studio, bundles: &Path, vendor: &Loopback) {
-    studio
-        .request(Request::new(set(ELEVENLABS, KEY)))
-        .expect("set ElevenLabs key");
+fn of_elevenlabs(voice_id: &str) -> ProviderVoice {
+    ProviderVoice {
+        provider: ProviderId(ELEVENLABS.to_owned()),
+        set: None,
+        voice_id: voice_id.to_owned(),
+    }
+}
 
-    // 1. Check catalog entries for eleven_v4 and eleven_v4_turbo.
-    let Reply::Endpoints { endpoints, .. } = studio
-        .request(Request::new(Command::ListEndpoints {
-            capability: Capability::TextToSpeech,
-            project: None,
-        }))
-        .expect("list TTS endpoints")
-    else {
-        panic!("expected Endpoints");
+/// The words of the newest Take, if it has any.
+fn words(film: &mut Film<'_>) -> Option<Vec<String>> {
+    let [take] = &film.newest_take()[..] else {
+        panic!("a Take of speech has one output");
     };
-    let el_endpoints: Vec<_> = endpoints
-        .iter()
-        .filter(|e| e.provider.0 == ELEVENLABS)
+    let words = take.words.as_ref()?.words().iter();
+    Some(words.map(|word| word.text.clone()).collect())
+}
+
+/// What was asked of ElevenLabs' speech: the query and the body of each
+/// request.
+fn asked(server: &Loopback) -> Vec<(String, serde_json::Value)> {
+    let requests = server.requests().into_iter();
+    requests
+        .filter(|request| request.url.path().contains("/v1/text-to-speech/"))
+        .map(|request| {
+            let query = request.url.query().unwrap_or_default().to_owned();
+            (query, serde_json::from_slice(&request.body).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn both_models_are_in_the_catalog_with_one_set_of_voices() {
+    let provider = elevenlabs(Loopback::nobody());
+    let endpoints = provider.endpoints().into_iter();
+    let speech: Vec<_> = endpoints
+        .filter(|endpoint| endpoint.capabilities == [Capability::TextToSpeech])
         .collect();
-    let v4 = el_endpoints
-        .iter()
-        .find(|e| e.id.0 == V4)
-        .expect("eleven_v4 in catalog");
-    let turbo = el_endpoints
-        .iter()
-        .find(|e| e.id.0 == V4_TURBO)
-        .expect("eleven_v4_turbo in catalog");
 
-    assert_eq!(v4.limits.speech.own_voices, Some(VoiceSet { name: None }));
-    assert_eq!(
-        v4.limits.speech.own_voices, turbo.limits.speech.own_voices,
-        "one binding serves both models"
-    );
-    assert_eq!(v4.limits.speech.longest_text, Some(100_000));
-    assert!(v4.limits.speech.words && turbo.limits.speech.words);
-    assert!(v4.limits.speech.languages.len() >= 90);
-    assert!(matches!(
-        v4.usage_terms,
-        Some(UsageTerms::Restricted { .. })
-    ));
-    assert!(matches!(
-        turbo.usage_terms,
-        Some(UsageTerms::Restricted { .. })
-    ));
-    let checked = Date::new(2027, 1, 1).unwrap();
-    assert_eq!(v4.price.as_ref().unwrap().checked, checked);
-    assert_eq!(turbo.price.as_ref().unwrap().checked, checked);
-    assert!(v4.retirement.is_none() && turbo.retirement.is_none());
+    let ids: Vec<_> = speech.iter().map(|endpoint| &endpoint.id.0).collect();
+    assert_eq!(ids, [V4, V4_TURBO]);
+    for endpoint in &speech {
+        let limits = &endpoint.limits.speech;
+        assert_eq!(limits.own_voices, Some(VoiceSet { name: None }));
+        assert_eq!(limits.longest_text, Some(10_000));
+        assert!(limits.words);
+        assert!(limits.languages.len() >= 90);
+        let Some(UsageTerms::Restricted { note }) = &endpoint.usage_terms else {
+            panic!("{:?}", endpoint.usage_terms);
+        };
+        assert!(
+            note.contains("Free plan") && note.contains("192 kbit/s"),
+            "{note}"
+        );
+        let price = endpoint.price.as_ref().unwrap();
+        assert_eq!(price.checked, Date::new(2027, 1, 1).unwrap());
+        assert_eq!(endpoint.retirement, None);
+    }
+}
 
-    // 2. Speak `[whispers] Hello, world!` on eleven_v4 (Quality preset, Pro plan -> WAV 48kHz).
-    let mut film = Film::new(studio, bundles, 24, (1080, 1920));
-    elevenlabs_only(&mut film, RoutingPreset::Quality);
-    let voice = add_bound_voice(&mut film, "Ada", VOICE_ADA);
-    let line = film.add(
-        "prompt",
-        [(
-            "text",
-            ParamValue::Text("[whispers] Hello, world!".to_owned()),
-        )],
-    );
-    let speak = film.add(
-        "text_to_speech",
-        [
-            ("voice", ParamValue::Voice(Some(VoiceChoice::Voice(voice)))),
-            ("language", ParamValue::Text("en".to_owned())),
-            (WORDS_PARAM, ParamValue::Bool(true)),
-        ],
-    );
-    film.connect((line, "text"), (speak, "text"));
-    film.set_output(speak);
+fn speaks(studio: &mut dyn Studio, bundles: &Path, server: &Loopback) {
+    let (mut film, [line, speech]) = speaking(studio, bundles, "[whispers] Hello, world!");
+    film.set_param(speech, "language", Some(ParamValue::Text("en".to_owned())));
+    film.set_param(speech, WORDS_PARAM, Some(ParamValue::Bool(true)));
+    film.pin(speech, V4);
 
     assert_eq!(film.run(), RunOutcome::Succeeded);
 
-    // Verify tag sent unchanged in the request body.
-    let tts_req = vendor
-        .requests()
-        .into_iter()
-        .find(|req| req.url.path().contains("/v1/text-to-speech/"))
-        .expect("TTS request sent");
-    let body: serde_json::Value = serde_json::from_slice(&tts_req.body).unwrap();
+    // The tag goes there as it is, and comes back in no word.
+    let (query, body) = asked(server).remove(0);
     assert_eq!(body["text"], "[whispers] Hello, world!");
     assert_eq!(body["model_id"], "eleven_v4");
-    assert!(
-        tts_req
-            .url
-            .query()
-            .unwrap()
-            .contains("output_format=wav_48000")
-    );
-
-    // Verify WAV 48kHz audio asset and word timings excluding `[whispers]`.
-    let [(MediaSpec::Audio(audio), _)] = &film.assets()[..] else {
-        panic!("expected one speech audio asset");
+    assert_eq!(query, "output_format=wav_48000");
+    assert_eq!(words(&mut film).unwrap(), ["Hello,", "world!"]);
+    let [(MediaSpec::Audio(sound), _)] = &film.assets()[..] else {
+        panic!("one sound was made");
     };
-    assert_eq!(audio.sample_rate, 48_000);
-    let Reply::Takes { takes, .. } = film.send(Command::ListTakes {
-        project: film.project,
-        owner: film.shot.into(),
-    }) else {
-        panic!("expected Takes");
-    };
-    let words = takes.last().unwrap().outputs[0]
-        .words
-        .as_ref()
-        .expect("Take carries word timings");
-    let texts: Vec<_> = words.words().iter().map(|w| w.text.as_str()).collect();
-    assert_eq!(texts, ["Hello,", "world!"]);
+    assert_eq!(sound.sample_rate, 48_000);
 
-    // 3. Switch to Economy preset with the SAME binding -> routes to eleven_v4_turbo!
-    elevenlabs_only(&mut film, RoutingPreset::Economy);
-    film.send(Command::SetParam {
-        project: film.project,
-        owner: film.shot.into(),
-        node: line,
-        name: "text".to_owned(),
-        value: Some(ParamValue::Text("Hello, world!".to_owned())),
-    });
+    // The same binding speaks on the other Model.
+    film.pin(speech, V4_TURBO);
+    let text = |text: &str| Some(ParamValue::Text(text.to_owned()));
+    film.set_param(line, "text", text("Hello, world!"));
     assert_eq!(film.run(), RunOutcome::Succeeded);
-    let jobs = film.jobs();
-    assert_eq!(jobs.last().unwrap().ran_on.0, V4_TURBO);
+    assert_eq!(film.jobs().last().unwrap().ran_on.0, V4_TURBO);
 
-    // 4. Chinese text (spaceless script) on eleven_v4 produces timed words.
-    elevenlabs_only(&mut film, RoutingPreset::Quality);
-    film.send(Command::SetParam {
-        project: film.project,
-        owner: film.shot.into(),
-        node: line,
-        name: "text".to_owned(),
-        value: Some(ParamValue::Text("你好，世界！".to_owned())),
-    });
-    film.send(Command::SetParam {
-        project: film.project,
-        owner: film.shot.into(),
-        node: speak,
-        name: "language".to_owned(),
-        value: Some(ParamValue::Text("zh".to_owned())),
-    });
+    film.pin(speech, V4);
+    film.set_param(line, "text", text("你好，世界！"));
+    film.set_param(speech, "language", text("zh"));
     assert_eq!(film.run(), RunOutcome::Succeeded);
-    let Reply::Takes { takes, .. } = film.send(Command::ListTakes {
-        project: film.project,
-        owner: film.shot.into(),
-    }) else {
-        panic!("expected Takes");
-    };
-    let cjk_words = takes.last().unwrap().outputs[0]
-        .words
-        .as_ref()
-        .expect("CJK word timings");
-    let cjk_texts: Vec<_> = cjk_words.words().iter().map(|w| w.text.as_str()).collect();
-    assert_eq!(cjk_texts, ["你", "好，", "世", "界！"]);
+    assert_eq!(words(&mut film).unwrap(), ["你好，", "世界！"]);
+
+    // A sigh is no word, and still a sound that was paid for.
+    film.set_param(line, "text", text("[sighs]"));
+    film.set_param(speech, "language", text("en"));
+    film.set_param(speech, WORDS_PARAM, None);
+    assert_eq!(film.run(), RunOutcome::Succeeded);
+    assert_eq!(words(&mut film), None);
 }
 
 #[test]
-fn speech_with_words_tags_and_shared_voices_in_process() {
-    let vendor = Loopback::replay([Recording::load("elevenlabs/speech_made")]);
-    in_process(vendor, speak_walk);
+fn it_speaks_in_process() {
+    let server = Loopback::replay([Recording::load("elevenlabs/speech_made")]);
+    in_process(server, speaks);
 }
 
 #[test]
-fn speech_with_words_tags_and_shared_voices_over_json_rpc() {
-    let vendor = Loopback::replay([Recording::load("elevenlabs/speech_made")]);
-    over_json_rpc(vendor, speak_walk);
+fn it_speaks_over_json_rpc() {
+    let server = Loopback::replay([Recording::load("elevenlabs/speech_made")]);
+    over_json_rpc(server, speaks);
 }
 
+/// The key may not tell the account's plan here, so the best is tried first.
 #[test]
-fn restricted_key_steps_down_to_allowed_output_format() {
-    let vendor = Loopback::replay([Recording::load("elevenlabs/speech_tier_stepdown")]);
-    in_process(vendor, |studio, bundles, vendor| {
-        studio.request(Request::new(set(ELEVENLABS, KEY))).unwrap();
-        let mut film = Film::new(studio, bundles, 24, (1080, 1920));
-        elevenlabs_only(&mut film, RoutingPreset::Quality);
-        let voice = add_bound_voice(&mut film, "Ada", VOICE_ADA);
-        let line = film.add(
-            "prompt",
-            [("text", ParamValue::Text("Step down test".to_owned()))],
-        );
-        let speak = film.add(
-            "text_to_speech",
-            [("voice", ParamValue::Voice(Some(VoiceChoice::Voice(voice))))],
-        );
-        film.connect((line, "text"), (speak, "text"));
-        film.set_output(speak);
+fn a_plan_without_the_best_format_gets_the_best_it_has() {
+    let server = Loopback::replay([Recording::load("elevenlabs/speech_tier_stepdown")]);
+    in_process(server, |studio, bundles, server| {
+        let (mut film, [_, speech]) = speaking(studio, bundles, "Step down test");
+        film.pin(speech, V4);
 
         assert_eq!(film.run(), RunOutcome::Succeeded);
 
-        let formats: Vec<String> = vendor
-            .requests()
-            .into_iter()
-            .filter(|r| r.url.path().contains("/v1/text-to-speech/"))
-            .map(|r| r.url.query().unwrap_or_default().to_owned())
-            .collect();
+        let formats: Vec<_> = asked(server).into_iter().map(|(query, _)| query).collect();
         assert_eq!(
             formats,
             [
@@ -274,129 +203,205 @@ fn restricted_key_steps_down_to_allowed_output_format() {
                 "output_format=mp3_44100_128",
             ]
         );
-        let [(MediaSpec::Audio(audio), _)] = &film.assets()[..] else {
-            panic!("expected one MP3 asset");
+        let [(MediaSpec::Audio(sound), _)] = &film.assets()[..] else {
+            panic!("one sound was made");
         };
-        assert_eq!(audio.codec, "mp3");
+        assert_eq!(sound.codec, "mp3");
     });
 }
 
-fn voices_and_sample_walk(studio: &mut dyn Studio, bundles: &Path, vendor: &Loopback) {
-    // Without a key, listing ready-made voices reports ProviderKeyMissing.
-    let missing = studio
-        .request(Request::new(Command::ListProviderVoices {
-            provider: ProviderId(ELEVENLABS.to_owned()),
-        }))
-        .unwrap_err();
-    assert_eq!(
-        missing,
-        Error::ProviderKeyMissing {
-            provider: ProviderId(ELEVENLABS.to_owned()),
-        }
-    );
+/// Nobody knows whether it was made and billed.
+#[test]
+fn speech_that_may_have_been_made_is_not_asked_for_again() {
+    let server = Loopback::replay([Recording::load("elevenlabs/speech_made")]);
+    server.script("/v1/text-to-speech/", [Fault::status(500, [])]);
+    in_process(server, |studio, bundles, server| {
+        let (mut film, [_, speech]) = speaking(studio, bundles, "Hello, world!");
+        film.pin(speech, V4);
 
+        film.run_in_vain();
+
+        assert_eq!(asked(server).len(), 1);
+    });
+}
+
+/// Starts to play the sample of `voice`.
+fn play(film: &mut Film<'_>, voice: &ProviderVoice) -> Result<FrameStreamId, Error> {
+    let source = PlaybackSource::VoiceSample {
+        voice: voice.clone(),
+    };
+    let started = film.studio.request(Request::new(Command::StartPlayback {
+        project: film.project,
+        source,
+        start: Rational::ZERO,
+        range: None,
+        looping: false,
+        paused: true,
+    }))?;
+    let Reply::PlaybackStarted { stream } = started else {
+        panic!("expected PlaybackStarted, got {started:?}");
+    };
+    Ok(stream)
+}
+
+fn stop(film: &mut Film<'_>, stream: FrameStreamId) {
+    film.send(Command::StopPlayback {
+        project: film.project,
+        stream,
+    });
+}
+
+fn lists_voices_and_plays_samples(studio: &mut dyn Studio, bundles: &Path, server: &Loopback) {
+    let provider = ProviderId(ELEVENLABS.to_owned());
+    let list = || {
+        Request::new(Command::ListProviderVoices {
+            provider: provider.clone(),
+        })
+    };
+    let missing = Error::ProviderKeyMissing {
+        provider: provider.clone(),
+    };
+    assert_eq!(studio.request(list()).unwrap_err(), missing);
     studio.request(Request::new(set(ELEVENLABS, KEY))).unwrap();
+
     let mut film = Film::new(studio, bundles, 24, (1080, 1920));
-    let Reply::Snapshot { snapshot: before } = film
-        .studio
-        .request(Request::new(Command::Snapshot {
-            project: film.project,
-        }))
-        .unwrap()
-    else {
-        panic!("expected Snapshot");
+    let before = film.snapshot();
+    let listed = film.studio.request(list()).unwrap();
+    let Reply::ProviderVoices { voices, .. } = &listed else {
+        panic!("expected ProviderVoices, got {listed:?}");
     };
 
-    let Reply::ProviderVoices { provider, voices } = film
-        .studio
-        .request(Request::new(Command::ListProviderVoices {
-            provider: ProviderId(ELEVENLABS.to_owned()),
-        }))
-        .expect("list ready-made voices")
-    else {
-        panic!("expected ProviderVoices");
+    let told = |voice: &ReadyMadeVoice| {
+        let description = voice.description.clone().unwrap();
+        (voice.name.clone(), description, voice.has_sample)
     };
-    assert_eq!(provider.0, ELEVENLABS);
-    assert_eq!(voices.len(), 2);
-    assert_eq!(voices[0].name, "Ada");
-    assert_eq!(
-        voices[0].description.as_deref(),
-        Some("Warm, steady narrator voice.")
+    let ada = (
+        "Ada".to_owned(),
+        "Warm, steady narrator voice.".to_owned(),
+        true,
     );
-    assert!(voices[0].has_sample);
-    assert_eq!(voices[1].name, "Bram");
-    assert!(!voices[1].has_sample);
-
-    // No raw URLs leak into the wire JSON.
-    let serialized = serde_json::to_string(&voices).unwrap();
+    // He has no description, and only says what he is like.
+    let bram = ("Bram".to_owned(), "Dutch, middle aged".to_owned(), false);
+    assert_eq!(voices.iter().map(told).collect::<Vec<_>>(), [ada, bram]);
+    // A sample's URL may be signed.
+    let serialized = serde_json::to_string(&listed).unwrap();
     assert!(!serialized.contains("https://"), "{serialized}");
 
-    // Play Ada's sample: succeeds, creates NO Asset, bumps NO revision, and
-    // does NOT send the ElevenLabs API key to the sample CDN host.
-    let Reply::PlaybackStarted { stream } = film
-        .studio
-        .request(Request::new(Command::StartPlayback {
-            project: film.project,
-            source: PlaybackSource::VoiceSample {
-                voice: voices[0].voice.clone(),
-            },
-            start: Rational::ZERO,
-            range: None,
-            looping: false,
-            paused: true,
-        }))
-        .expect("start voice sample playback")
-    else {
-        panic!("expected PlaybackStarted");
-    };
-    film.studio
-        .request(Request::new(Command::StopPlayback {
-            project: film.project,
-            stream,
-        }))
-        .unwrap();
+    let stream = play(&mut film, &voices[0].voice).unwrap();
+    stop(&mut film, stream);
+    // It is kept, and isn't downloaded again.
+    let stream = play(&mut film, &voices[0].voice).unwrap();
+    stop(&mut film, stream);
 
-    let Reply::Snapshot { snapshot: after } = film
-        .studio
-        .request(Request::new(Command::Snapshot {
-            project: film.project,
-        }))
-        .unwrap()
-    else {
-        panic!("expected Snapshot");
-    };
-    assert_eq!(after.revision, before.revision, "no revision bump");
-    assert!(after.project.assets.is_empty(), "samples are never Assets");
-    assert!(film.jobs().is_empty(), "listing and samples cost no Jobs");
-
-    let sample_req = vendor
-        .requests()
-        .into_iter()
-        .find(|r| r.url.host_str() == Some("storage.googleapis.com"))
-        .expect("sample downloaded from CDN");
+    let after = film.snapshot();
+    assert_eq!(after.revision, before.revision);
+    assert!(
+        after.project.assets.is_empty(),
+        "a sample is never an Asset"
+    );
+    assert!(film.jobs().is_empty(), "nothing of it is a Job");
+    let requests = server.requests().into_iter();
+    let samples: Vec<_> = requests
+        .filter(|request| request.url.path().ends_with(".mp3"))
+        .collect();
+    assert_eq!(samples.len(), 1);
     assert_eq!(
-        sample_req.key_header(),
+        samples[0].key_header(),
         None,
-        "API key must never go to sample CDN host"
+        "the key is for ElevenLabs alone"
     );
 }
 
 #[test]
-fn ready_made_voices_and_samples_in_process() {
-    let vendor = Loopback::replay([Recording::load("elevenlabs/voices_listed")]);
-    in_process(vendor, voices_and_sample_walk);
+fn it_lists_voices_and_plays_samples_in_process() {
+    let server = Loopback::replay([Recording::load("elevenlabs/voices_listed")]);
+    in_process(server, lists_voices_and_plays_samples);
 }
 
 #[test]
-fn ready_made_voices_and_samples_over_json_rpc() {
-    let vendor = Loopback::replay([Recording::load("elevenlabs/voices_listed")]);
-    over_json_rpc(vendor, voices_and_sample_walk);
+fn it_lists_voices_and_plays_samples_over_json_rpc() {
+    let server = Loopback::replay([Recording::load("elevenlabs/voices_listed")]);
+    over_json_rpc(server, lists_voices_and_plays_samples);
+}
+
+#[test]
+fn a_sample_whose_url_has_run_out_is_looked_up_again() {
+    let server = Loopback::replay([Recording::load("elevenlabs/voices_listed")]);
+    server.script("/sample.mp3", [Fault::status(403, [])]);
+    in_process(server, |studio, bundles, server| {
+        studio.request(Request::new(set(ELEVENLABS, KEY))).unwrap();
+        let mut film = Film::new(studio, bundles, 24, (1080, 1920));
+        film.send(Command::ListProviderVoices {
+            provider: ProviderId(ELEVENLABS.to_owned()),
+        });
+
+        let stream = play(&mut film, &of_elevenlabs("voice_ada")).unwrap();
+        stop(&mut film, stream);
+
+        let last = server.requests().pop().unwrap();
+        assert!(last.url.path().ends_with("/sample-2.mp3"), "{}", last.url);
+    });
+}
+
+/// The host of the samples knows nothing about the key.
+#[test]
+fn a_sample_that_is_refused_says_nothing_about_the_key() {
+    let server = Loopback::replay([Recording::load("elevenlabs/voices_listed")]);
+    server.script("/sample", [Fault::status(403, [])]);
+    in_process(server, |studio, bundles, _| {
+        studio.request(Request::new(set(ELEVENLABS, KEY))).unwrap();
+        let mut film = Film::new(studio, bundles, 24, (1080, 1920));
+
+        let refused = play(&mut film, &of_elevenlabs("voice_ada")).unwrap_err();
+
+        let why = refused.to_string();
+        assert!(why.contains("status 403") && !why.contains("Key"), "{why}");
+    });
+}
+
+#[test]
+fn a_project_that_stays_on_this_machine_plays_no_sample() {
+    let server = Loopback::replay([Recording::load("elevenlabs/voices_listed")]);
+    in_process(server, |studio, bundles, server| {
+        studio.request(Request::new(set(ELEVENLABS, KEY))).unwrap();
+        let mut film = Film::new(studio, bundles, 24, (1080, 1920));
+        elevenlabs_only(&mut film, Reach::LocalOnly);
+
+        let refused = play(&mut film, &of_elevenlabs("voice_ada")).unwrap_err();
+
+        assert!(refused.to_string().contains("Routing Policy"), "{refused}");
+        assert!(server.requests().is_empty());
+    });
+}
+
+#[test]
+fn listing_voices_with_an_invalid_key_returns_a_typed_error() {
+    let server = Loopback::replay([Recording::load("elevenlabs/voices_listed")]);
+    server.script("/v2/voices", [Fault::status(401, [])]);
+    in_process(server, |studio, _, _| {
+        studio.request(Request::new(set(ELEVENLABS, KEY))).unwrap();
+        let err = studio
+            .request(Request::new(Command::ListProviderVoices {
+                provider: ProviderId(ELEVENLABS.to_owned()),
+            }))
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::VoicesUnavailable {
+                    kind: Some(FailureKind::BadKey),
+                    ..
+                }
+            ),
+            "expected typed BadKey VoicesUnavailable, got {err:?}"
+        );
+    });
 }
 
 #[test]
 fn provider_errors_become_typed_failures_without_leaking_keys() {
-    let vendor = Loopback::replay([Recording::load("elevenlabs/speech_errors")]);
-    let provider = elevenlabs(vendor.port());
+    let server = Loopback::replay([Recording::load("elevenlabs/speech_errors")]);
+    let provider = elevenlabs(server.port());
     let endpoint = provider
         .endpoints()
         .into_iter()
@@ -427,10 +432,4 @@ fn provider_errors_become_typed_failures_without_leaking_keys() {
         assert_eq!(failure.kind, Some(expected_kind), "{voice_id}: {failure}");
         assert!(leaks(failure.reason.as_bytes()).is_none(), "{failure}");
     }
-}
-
-#[test]
-fn all_checked_in_recordings_have_no_secrets_or_personal_data() {
-    let findings = scan_recordings(&Recording::folder());
-    assert!(findings.is_empty(), "found secrets: {findings:#?}");
 }

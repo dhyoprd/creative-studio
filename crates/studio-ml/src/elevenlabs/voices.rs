@@ -1,237 +1,183 @@
-//! ElevenLabs' ready-made voice directory and preview sample downloads.
-//!
-//! - Lists ready-made voices via `GET /v2/voices?voice_type=default&page_size=100`
-//!   (paginated with `next_page_token`), costing nothing.
-//! - Keeps `preview_url` in memory inside the adapter; never exposes raw URLs
-//!   in the API or writes them to projects.
-//! - Downloads samples to the engine cache directory without sending the
-//!   ElevenLabs API key to external CDN hosts.
+//! ElevenLabs' ready-made voices, and the samples to hear them by.
 //!
 //! <https://elevenlabs.io/docs/api-reference/voices/search>,
-//! <https://elevenlabs.io/docs/api-reference/voices/get>,
-//! read 2027-01-01.
+//! <https://elevenlabs.io/docs/api-reference/voices/get>, read 2027-01-01.
 
+use std::collections::{BTreeMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use reqwest::Url;
 use serde::Deserialize;
 use studio_core::{
-    BlobHash, FailureKind, JobFailure, ProviderFuture, ProviderId, ProviderVoice, ReadyMadeVoice,
-    VoiceDirectory,
+    BlobHash, FailureKind, JobFailure, ProviderError, ProviderFuture, ProviderId, ProviderVoice,
+    ReadyMadeVoice, VoiceDirectory,
 };
 
-use super::{ElevenLabs, KEY, lock, not_made};
+use super::{ElevenLabs, KEY, check_voice_id, lock, not_made};
 use crate::ELEVENLABS;
-use crate::http::Call;
+use crate::http::{Call, HttpError};
 
-/// Guard against an infinite pagination loop if the server repeats a token.
-const MAX_PAGES: usize = 50;
+/// Why there is no sample. Its host knows nothing of the key, so a refusal says
+/// nothing about that.
+#[derive(Debug, thiserror::Error)]
+enum NoSample {
+    #[error("the voice's sample can't be downloaded: {0}")]
+    Http(#[from] HttpError),
+    #[error("the voice's sample can't be saved: {0}")]
+    Disk(#[from] std::io::Error),
+}
 
-/// Largest voice preview sample we will download (16 MiB).
-const SAMPLE_LIMIT: usize = 16 * 1024 * 1024;
+impl From<NoSample> for JobFailure {
+    fn from(error: NoSample) -> JobFailure {
+        let kind = matches!(error, NoSample::Http(_)).then_some(FailureKind::Unavailable);
+        JobFailure {
+            kind,
+            reason: error.to_string(),
+        }
+    }
+}
+
+/// What a key needs the permission for, in our words.
+const ACTION: &str = "reading voices";
+
+/// The longest sample that is taken. They are some seconds of MP3.
+const LONGEST_SAMPLE: usize = 16 << 20;
 
 #[derive(Deserialize)]
-struct VoicesPage {
-    #[serde(default)]
-    voices: Vec<VoiceItem>,
-    #[serde(default)]
+struct Page {
+    voices: Vec<Listed>,
     has_more: bool,
-    #[serde(default)]
     next_page_token: Option<String>,
 }
 
 #[derive(Deserialize)]
-struct VoiceItem {
+struct Listed {
     voice_id: String,
-    #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
     description: Option<String>,
+    /// Such as an accent and an age.
     #[serde(default)]
+    labels: BTreeMap<String, String>,
     preview_url: Option<String>,
 }
 
+impl Listed {
+    fn into_voice(self) -> ReadyMadeVoice {
+        let is_said = |text: &String| !text.trim().is_empty();
+        let labels: Vec<_> = self.labels.into_values().filter(is_said).collect();
+        let labels = (!labels.is_empty()).then(|| labels.join(", "));
+        ReadyMadeVoice {
+            name: self
+                .name
+                .filter(is_said)
+                .unwrap_or_else(|| self.voice_id.clone()),
+            description: self.description.filter(is_said).or(labels),
+            has_sample: self.preview_url.as_ref().is_some_and(is_said),
+            voice: ProviderVoice {
+                provider: ProviderId(ELEVENLABS.to_owned()),
+                set: None,
+                voice_id: self.voice_id,
+            },
+        }
+    }
+}
+
 impl ElevenLabs {
-    async fn list_ready_made(&self) -> Result<Vec<ReadyMadeVoice>, JobFailure> {
-        let key = self.read_key_for_directory().await?;
+    /// Answers the question at `url` about voices, which costs nothing.
+    async fn ask<T: for<'de> Deserialize<'de>>(&self, url: &str) -> Result<T, JobFailure> {
+        let call = Call::get(url).map_err(failure)?;
+        let call = call.key(KEY, self.key().await?);
+        let answer = self.http.send(&call).await.map_err(failure)?;
+        serde_json::from_slice(&answer.body).map_err(|error| {
+            JobFailure::other(format!("ElevenLabs' list of voices can't be read: {error}"))
+        })
+    }
+
+    async fn list(&self) -> Result<Vec<ReadyMadeVoice>, JobFailure> {
         let mut voices = Vec::new();
-        let mut next_token: Option<String> = None;
-
-        for _ in 0..MAX_PAGES {
-            let url = match &next_token {
-                Some(token) => format!(
-                    "https://api.elevenlabs.io/v2/voices?voice_type=default&page_size=100&next_page_token={}",
-                    encode_query_value(token)
-                ),
-                None => "https://api.elevenlabs.io/v2/voices?voice_type=default&page_size=100"
-                    .to_owned(),
-            };
-            let call = Call::get(&url)
-                .map_err(|error| failure_from(error, "listing voices"))?
-                .key(KEY, key.clone());
-            let answer = self
-                .http
-                .send(&call)
-                .await
-                .map_err(|error| failure_from(error, "listing voices"))?;
-            let page: VoicesPage = serde_json::from_slice(&answer.body).map_err(|error| {
-                JobFailure::other(format!(
-                    "ElevenLabs returned an unreadable voice list: {error}"
-                ))
-            })?;
-
-            {
-                let mut previews = lock(&self.previews);
-                for item in page.voices {
-                    let preview = item
-                        .preview_url
-                        .filter(|url| !url.trim().is_empty() && url.starts_with("https://"));
-                    let has_sample = preview.is_some();
-                    if let Some(url) = preview {
-                        previews.insert(item.voice_id.clone(), url);
-                    }
-                    let name = item
-                        .name
-                        .filter(|name| !name.trim().is_empty())
-                        .unwrap_or_else(|| item.voice_id.clone());
-                    let description = item.description.filter(|desc| !desc.trim().is_empty());
-                    voices.push(ReadyMadeVoice {
-                        voice: ProviderVoice {
-                            provider: ProviderId(ELEVENLABS.to_owned()),
-                            set: None,
-                            voice_id: item.voice_id,
-                        },
-                        name,
-                        description,
-                        has_sample,
-                    });
+        let mut listed = HashSet::new();
+        let mut token: Option<String> = None;
+        loop {
+            let mut query = vec![("voice_type", "default"), ("page_size", "100")];
+            query.extend(token.as_deref().map(|token| ("next_page_token", token)));
+            let url = Url::parse_with_params("https://api.elevenlabs.io/v2/voices", query);
+            let url = url.expect("a URL with a query is one");
+            let page: Page = self.ask(url.as_str()).await?;
+            let known = voices.len();
+            for voice in page.voices {
+                if !listed.insert(voice.voice_id.clone()) {
+                    continue;
                 }
+                if let Some(url) = &voice.preview_url {
+                    lock(&self.samples).insert(voice.voice_id.clone(), url.clone());
+                }
+                voices.push(voice.into_voice());
             }
-
             if !page.has_more {
-                break;
+                return Ok(voices);
             }
-            let Some(token) = page.next_page_token.filter(|t| !t.is_empty()) else {
-                break;
-            };
-            next_token = Some(token);
+            // A page without a voice that is new would be followed by others.
+            token = page.next_page_token.filter(|_| voices.len() > known);
+            if token.is_none() {
+                return Err(JobFailure::other(
+                    "ElevenLabs says it has more voices, and doesn't list them",
+                ));
+            }
         }
-
-        Ok(voices)
     }
 
-    async fn fetch_voice_sample(
-        &self,
-        voice: &ProviderVoice,
-        dir: &Path,
-    ) -> Result<PathBuf, JobFailure> {
-        if voice.provider.0 != ELEVENLABS || voice.set.is_some() {
-            return Err(JobFailure::new(
-                FailureKind::InvalidRequest,
-                "that voice doesn't belong to ElevenLabs",
-            ));
-        }
-        let voice_id = &voice.voice_id;
-        if voice_id.is_empty()
-            || !voice_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        {
-            return Err(JobFailure::new(
-                FailureKind::InvalidRequest,
-                format!("ElevenLabs voice id {voice_id:?} is not valid"),
-            ));
-        }
-
-        let cached = lock(&self.previews).get(voice_id).cloned();
-        let preview_url = match cached {
-            Some(url) => url,
-            None => self.lookup_preview_url(voice_id).await?,
-        };
-
-        let ext = if preview_url
-            .split('?')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .ends_with(".wav")
-        {
-            "wav"
-        } else {
-            "mp3"
-        };
-        let hash = BlobHash::of(preview_url.as_bytes());
-        let target = dir.join(format!("elevenlabs-{hash}.{ext}"));
-        if let Ok(meta) = tokio::fs::metadata(&target).await
-            && meta.len() > 0
-        {
-            return Ok(target);
-        }
-
-        // Never send the ElevenLabs API key to the sample CDN host.
-        let call = Call::get(&preview_url)
-            .map_err(|error| failure_from(error, "downloading a voice sample"))?
-            .limit(SAMPLE_LIMIT);
-        let answer = self
-            .http
-            .send(&call)
-            .await
-            .map_err(|error| failure_from(error, "downloading a voice sample"))?;
-        if answer.body.is_empty() {
-            return Err(JobFailure::other(
-                "ElevenLabs returned an empty voice sample",
-            ));
-        }
-
-        tokio::fs::create_dir_all(dir).await.map_err(|error| {
-            JobFailure::other(format!("cannot cache the voice sample: {error}"))
-        })?;
-        let tmp = dir.join(format!(".elevenlabs-{hash}.{ext}.part"));
-        tokio::fs::write(&tmp, answer.body)
-            .await
-            .map_err(|error| JobFailure::other(format!("cannot save the voice sample: {error}")))?;
-        if let Err(error) = tokio::fs::rename(&tmp, &target).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            if tokio::fs::metadata(&target).await.is_ok() {
-                return Ok(target);
+    async fn sample(&self, voice_id: &str, dir: &Path) -> Result<PathBuf, JobFailure> {
+        check_voice_id(voice_id)?;
+        let known = lock(&self.samples).get(voice_id).cloned();
+        if let Some(url) = known {
+            match self.download(&url, dir).await {
+                // A URL may be good for a while only.
+                Err(NoSample::Http(HttpError::Refused(_))) => {}
+                answered => return Ok(answered?),
             }
-            return Err(JobFailure::other(format!(
-                "cannot place the voice sample: {error}"
-            )));
         }
-        Ok(target)
-    }
-
-    async fn lookup_preview_url(&self, voice_id: &str) -> Result<String, JobFailure> {
-        let key = self.read_key_for_directory().await?;
         let url = format!("https://api.elevenlabs.io/v1/voices/{voice_id}");
-        let call = Call::get(&url)
-            .map_err(|error| failure_from(error, "looking up a voice"))?
-            .key(KEY, key);
-        let answer = self
-            .http
-            .send(&call)
-            .await
-            .map_err(|error| failure_from(error, "looking up a voice"))?;
-        let item: VoiceItem = serde_json::from_slice(&answer.body).map_err(|error| {
-            JobFailure::other(format!("ElevenLabs returned an unreadable voice: {error}"))
+        let url = self.ask::<Listed>(&url).await?.preview_url;
+        let url = url.filter(|url| !url.is_empty()).ok_or_else(|| {
+            let reason = "ElevenLabs has no sample of this voice";
+            JobFailure::new(FailureKind::InvalidRequest, reason)
         })?;
-        let url = item
-            .preview_url
-            .filter(|u| !u.trim().is_empty() && u.starts_with("https://"))
-            .ok_or_else(|| {
-                JobFailure::new(
-                    FailureKind::InvalidRequest,
-                    "this voice has no preview sample",
-                )
-            })?;
-        lock(&self.previews).insert(voice_id.to_owned(), url.clone());
-        Ok(url)
+        lock(&self.samples).insert(voice_id.to_owned(), url.clone());
+        Ok(self.download(&url, dir).await?)
+    }
+
+    /// Gets the sample at `url` into `dir`, unless it is there. Its host isn't
+    /// ElevenLabs' own, and never gets the key.
+    async fn download(&self, url: &str, dir: &Path) -> Result<PathBuf, NoSample> {
+        // The name has no part of the URL, which may be signed.
+        let file = dir.join(format!("elevenlabs-{}", BlobHash::of(url.as_bytes())));
+        if tokio::fs::try_exists(&file).await.unwrap_or(false) {
+            return Ok(file);
+        }
+        let call = Call::get(url)?.limit(LONGEST_SAMPLE);
+        let sound = self.http.send(&call).await?.body;
+        let dir = dir.to_owned();
+        let saved = tokio::task::spawn_blocking(move || save(&sound, &file, &dir).map(|()| file));
+        Ok(saved.await.map_err(std::io::Error::from)??)
+    }
+}
+
+/// Saves `sound` as `file` in `dir`, which is never there in part.
+fn save(sound: &[u8], file: &Path, dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut partial = tempfile::NamedTempFile::new_in(dir)?;
+    partial.write_all(sound)?;
+    match partial.persist(file) {
+        // Somebody else has saved it meanwhile, and may be playing it.
+        Err(_) if file.exists() => Ok(()),
+        saved => saved.map(drop).map_err(|error| error.error),
     }
 }
 
 impl VoiceDirectory for ElevenLabs {
     fn list_voices(&self) -> ProviderFuture<'_, Result<Vec<ReadyMadeVoice>, JobFailure>> {
-        Box::pin(self.list_ready_made())
+        Box::pin(self.list())
     }
 
     fn fetch_sample<'a>(
@@ -239,27 +185,14 @@ impl VoiceDirectory for ElevenLabs {
         voice: &'a ProviderVoice,
         dir: &'a Path,
     ) -> ProviderFuture<'a, Result<PathBuf, JobFailure>> {
-        Box::pin(self.fetch_voice_sample(voice, dir))
+        Box::pin(self.sample(&voice.voice_id, dir))
     }
 }
 
-fn failure_from(error: crate::http::HttpError, action: &str) -> JobFailure {
-    match not_made(error, action) {
-        studio_core::ProviderError::Failed(failure) => failure,
+/// Why a question about voices wasn't answered.
+fn failure(error: HttpError) -> JobFailure {
+    match not_made(error, ACTION) {
+        ProviderError::Failed(failure) => failure,
         other => JobFailure::other(other.to_string()),
     }
-}
-
-/// Percent-encodes query parameter values so pagination tokens containing `+`,
-/// `/`, `=` or `&` travel safely.
-fn encode_query_value(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }

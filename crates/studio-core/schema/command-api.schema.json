@@ -16709,7 +16709,7 @@
           "type": "integer"
         },
         "words": {
-          "description": "Whether it says when each word is said, every time.",
+          "description": "Whether it says when each word is said, every time there is one.",
           "type": "boolean"
         }
       },

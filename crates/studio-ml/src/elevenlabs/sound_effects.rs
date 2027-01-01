@@ -3,20 +3,19 @@
 //! <https://elevenlabs.io/docs/api-reference/text-to-sound-effects/convert>,
 //! read 2026-12-24.
 
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use reqwest::Method;
 use reqwest::header::{CONTENT_TYPE, HeaderValue};
 use serde_json::json;
 use studio_core::{
-    Capability, Date, Durations, EndpointDescriptor, JobHandle, JobId, JobPhase, JobRequest,
-    JobWorkspace, Limits, OutputRights, Price, PriceUnit, ProviderError, Rational, UsageTerms, Usd,
+    Capability, Date, Durations, EndpointDescriptor, JobHandle, JobPhase, JobRequest, JobWorkspace,
+    Limits, OutputRights, Price, PriceUnit, ProviderError, Rational, UsageTerms, Usd,
 };
 
-use super::{ElevenLabs, KEY, State, not_made};
+use super::{ElevenLabs, KEY, not_made};
 use crate::ELEVENLABS;
-use crate::http::{Call, HttpError};
+use crate::http::Call;
 
 /// Our sound-effect Endpoint id.
 pub(super) const ENDPOINT: &str = "elevenlabs/text-to-sound-v3";
@@ -74,9 +73,7 @@ pub(super) async fn submit(
     if let Some(duration) = duration {
         body["duration_seconds"] = (duration.num() as f64 / f64::from(duration.den())).into();
     }
-    let key = adapter.read_key_for_job().await?;
-    // How long it asks to be left alone is about every Job there, so the
-    // Job layer hears of it at once.
+    let key = adapter.key().await.map_err(ProviderError::Failed)?;
     let call = Call::new(Method::POST, URL)
         .map_err(|error| not_made(error, "sound effects"))?
         .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
@@ -88,32 +85,11 @@ pub(super) async fn submit(
         return Err(ProviderError::Cancelled);
     }
     workspace.phases.enter(JobPhase::Running);
-    let sound = adapter.http.send(&call).await.map_err(|error| {
-        if let HttpError::Refused(refusal) = &error
-            && refusal.status == 429
-            && let Some(wait) = refusal.retry_after
-        {
-            workspace.phases.asked_to_wait(wait);
-        }
-        not_made(error, "sound effects")
-    })?;
-    workspace.phases.enter(JobPhase::Saving);
-    let number = adapter.next_job.fetch_add(1, Ordering::Relaxed);
-    let id = JobId(format!("{:016x}-{number}", adapter.instance));
-    let file_name = format!("{id}.mp3");
-    let file = workspace.dir.join(&file_name);
-    tokio::fs::write(&file, sound.body).await.map_err(|error| {
-        // Any other error would say that nothing was billed.
-        ProviderError::Unanswered {
-            reason: format!("ElevenLabs made the sound, but it can't be saved: {error}"),
-        }
-    })?;
-    let state = State {
-        instance: adapter.instance,
-        file_name,
-        has_words: false,
-    };
-    Ok(JobHandle::new(id, state))
+    let sound = adapter.make(&call, workspace).await;
+    let sound = sound.map_err(|error| not_made(error, "sound effects"))?;
+    adapter
+        .save(&sound.body, "mp3", Vec::new(), workspace)
+        .await
 }
 
 /// SFX v3 by ElevenLabs.

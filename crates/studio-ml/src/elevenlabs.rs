@@ -14,20 +14,19 @@ mod voices;
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use studio_core::{
-    BlobHash, CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobId,
-    JobOutput, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, Provider, ProviderError,
+    CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobId, JobOutput,
+    JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, Provider, ProviderError,
     ProviderFuture, ProviderId, ProviderKey, VoiceDirectory, Word,
 };
 
-use self::speech::OutputFormat;
 use crate::ELEVENLABS;
-use crate::http::{Http, HttpError, KeyHeader, Refusal};
+use crate::http::{Answer, Call, Http, HttpError, KeyHeader, Refusal};
 use crate::key_check::{KeyQuestion, read_key};
 
 /// How ElevenLabs takes a key.
@@ -52,10 +51,12 @@ pub(crate) const KEY_QUESTION: KeyQuestion = KeyQuestion {
     read: read_refusal,
 };
 
-/// Concurrent Jobs allowed on ElevenLabs' smallest accounts (Free, Starter and
-/// pay-as-you-go).
+/// How many Jobs run there at once: what Starter, the smallest paid plan, and
+/// an account that pays as it goes may have made at once of what is counted
+/// strictest. Free has one fewer, and is told to wait.
 /// <https://elevenlabs.io/docs/overview/models#concurrency-and-priority>,
-/// <https://elevenlabs.io/docs/overview/administration/pay-as-you-go>.
+/// <https://elevenlabs.io/docs/overview/administration/pay-as-you-go>, read
+/// 2026-12-24 and 2027-01-01.
 const JOBS_AT_ONCE: u32 = 3;
 
 /// The most of ElevenLabs' words that are passed on.
@@ -68,22 +69,21 @@ pub(crate) struct ElevenLabs {
     /// Tells the Jobs of this instance from those of any other.
     instance: u64,
     next_job: AtomicU64,
-    /// Best allowed TTS output format learned for each key (keyed by BLAKE3).
-    formats: Mutex<HashMap<BlobHash, OutputFormat>>,
-    /// In-memory `voice_id -> preview_url` cache from `list_voices` / lookups.
-    previews: Mutex<HashMap<String, String>>,
-    /// Word timings captured during speech submission, returned on `poll`.
-    words: Mutex<HashMap<JobId, Vec<Word>>>,
+    /// Where the samples of voices are, by the voice's id. Some URLs are
+    /// signed, so they are never told or saved.
+    samples: Mutex<HashMap<String, String>>,
 }
 
 /// What a [`JobHandle`] keeps beside the Job's id.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct State {
-    pub(super) instance: u64,
-    pub(super) file_name: String,
-    #[serde(default)]
-    pub(super) has_words: bool,
+struct State {
+    instance: u64,
+    /// The sound, in the Job's workspace.
+    file_name: String,
+    /// When each word is spoken, if it is speech that has any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    words: Option<Vec<Word>>,
 }
 
 impl ElevenLabs {
@@ -94,19 +94,11 @@ impl ElevenLabs {
             // A new `RandomState` has new random keys.
             instance: RandomState::new().hash_one(()),
             next_job: AtomicU64::new(1),
-            formats: Mutex::default(),
-            previews: Mutex::default(),
-            words: Mutex::default(),
+            samples: Mutex::default(),
         }
     }
 
-    pub(super) async fn read_key_for_job(&self) -> Result<ProviderKey, ProviderError> {
-        self.read_key_for_directory()
-            .await
-            .map_err(ProviderError::Failed)
-    }
-
-    pub(super) async fn read_key_for_directory(&self) -> Result<ProviderKey, JobFailure> {
+    async fn key(&self) -> Result<ProviderKey, JobFailure> {
         let no_key = |reason| JobFailure::new(FailureKind::BadKey, reason);
         read_key(&self.keys, &self.id())
             .await
@@ -118,6 +110,46 @@ impl ElevenLabs {
             .ok_or_else(|| no_key("no ElevenLabs Provider Key is set".to_owned()))
     }
 
+    /// Sends `call` for the Job of `workspace`. If ElevenLabs asks to be left
+    /// alone for a while, the Job layer hears of it at once, as that is about
+    /// every Job there.
+    async fn make(&self, call: &Call, workspace: &JobWorkspace) -> Result<Answer, HttpError> {
+        let made = self.http.send(call).await;
+        if let Err(HttpError::Refused(refusal)) = &made
+            && refusal.status == 429
+            && let Some(wait) = refusal.retry_after
+        {
+            workspace.phases.asked_to_wait(wait);
+        }
+        made
+    }
+
+    /// Saves `sound` as a file of the type `extension`, and gives the Job that
+    /// made it, and the `words` in it.
+    async fn save(
+        &self,
+        sound: &[u8],
+        extension: &str,
+        words: Vec<Word>,
+        workspace: &JobWorkspace,
+    ) -> Result<JobHandle, ProviderError> {
+        workspace.phases.enter(JobPhase::Saving);
+        let number = self.next_job.fetch_add(1, Ordering::Relaxed);
+        let id = JobId(format!("{:016x}-{number}", self.instance));
+        let file_name = format!("{id}.{extension}");
+        let saved = tokio::fs::write(workspace.dir.join(&file_name), sound).await;
+        // Any other error would say that nothing was billed.
+        saved.map_err(|error| ProviderError::Unanswered {
+            reason: format!("ElevenLabs made the sound, but it can't be saved: {error}"),
+        })?;
+        let state = State {
+            instance: self.instance,
+            file_name,
+            words: (!words.is_empty()).then_some(words),
+        };
+        Ok(JobHandle::new(id, state))
+    }
+
     async fn submit_job(
         &self,
         endpoint: &EndpointDescriptor,
@@ -127,7 +159,7 @@ impl ElevenLabs {
         if endpoint.id.0 == sound_effects::ENDPOINT {
             return sound_effects::submit(self, request, workspace).await;
         }
-        if let Some(model) = speech::model_id(&endpoint.id.0) {
+        if let Some(model) = speech::model(&endpoint.id.0) {
             return speech::submit(self, model, request, workspace).await;
         }
         Err(ProviderError::UnknownEndpoint {
@@ -188,10 +220,7 @@ impl Provider for ElevenLabs {
             let state = self.check(job)?;
             let file = workspace.dir.join(&state.file_name);
             let mut outputs = vec![JobOutput::File(file)];
-            if state.has_words {
-                let words = lock(&self.words).get(&job.id).cloned().unwrap_or_default();
-                outputs.push(JobOutput::Words(words));
-            }
+            outputs.extend(state.words.map(JobOutput::Words));
             Ok(JobStatus::Succeeded { outputs })
         })
     }
@@ -204,8 +233,21 @@ impl Provider for ElevenLabs {
     }
 }
 
-pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Refuses an id of a voice that isn't shaped like one, before it becomes a
+/// part of a URL.
+fn check_voice_id(voice_id: &str) -> Result<(), JobFailure> {
+    let fits = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+    if !voice_id.is_empty() && voice_id.bytes().all(fits) {
+        return Ok(());
+    }
+    Err(JobFailure::new(
+        FailureKind::InvalidRequest,
+        format!("ElevenLabs has no voice with an id like {voice_id:?}"),
+    ))
 }
 
 /// ElevenLabs' error body, as far as it says what was wrong. `status` is what
@@ -213,19 +255,19 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// <https://elevenlabs.io/docs/eleven-api/resources/errors>
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub(super) struct Detail {
-    pub(super) r#type: Option<String>,
-    pub(super) code: Option<String>,
-    pub(super) status: Option<String>,
+struct Detail {
+    r#type: Option<String>,
+    code: Option<String>,
+    status: Option<String>,
     /// For people.
-    pub(super) message: Option<String>,
+    message: Option<String>,
 }
 
 impl Detail {
     /// What the body of `refusal` says, in any of the forms ElevenLabs
     /// documents: `detail` is an object, or the list of what is wrong with a
     /// request.
-    pub(super) fn of(refusal: &Refusal) -> Detail {
+    fn of(refusal: &Refusal) -> Detail {
         #[derive(Deserialize)]
         struct Body {
             detail: Value,
@@ -251,7 +293,7 @@ impl Detail {
     /// generic `code` like `"unauthorized"`, otherwise `code` then `status`.
     /// ElevenLabs answers a restricted key with `code: "unauthorized"` and
     /// `status: "missing_permissions"`.
-    pub(super) fn code(&self) -> Option<&str> {
+    fn code(&self) -> Option<&str> {
         match (self.code.as_deref(), self.status.as_deref()) {
             (Some("unauthorized"), Some(status)) if status != "unauthorized" => Some(status),
             (Some(code), _) => Some(code),
@@ -261,7 +303,7 @@ impl Detail {
 
     /// Whether this refusal is about the key itself rather than permissions,
     /// credit or the request.
-    pub(super) fn is_about_the_key(&self) -> bool {
+    fn is_about_the_key(&self) -> bool {
         match self.code() {
             Some(
                 "invalid_api_key"
@@ -279,13 +321,13 @@ impl Detail {
     /// Whether this refusal explicitly says the error is about the key.
     /// ElevenLabs answers an invalid `sk_...` key with 400 in practice, both
     /// on `/v1/user` and on `/v1/sound-generation`.
-    pub(super) fn is_explicitly_about_the_key(&self) -> bool {
+    fn is_explicitly_about_the_key(&self) -> bool {
         self.is_about_the_key()
             && (self.code().is_some() || self.r#type.as_deref() == Some("authentication_error"))
     }
 
     /// `ours`, and then ElevenLabs' own words, or at least its code.
-    pub(super) fn words(&self, ours: &str, status: u16) -> String {
+    fn words(&self, ours: &str, status: u16) -> String {
         let code = self.code();
         match (&self.message, code) {
             (Some(message), _) => {
@@ -305,7 +347,7 @@ impl Detail {
 /// certainly made nothing may this be anything but
 /// [`ProviderError::Unanswered`]: the Job layer sends some of the others
 /// again, and a sound made twice is paid for twice.
-pub(super) fn not_made(error: HttpError, action: &str) -> ProviderError {
+fn not_made(error: HttpError, action: &str) -> ProviderError {
     match error {
         HttpError::Refused(refusal) => refused(&refusal, action),
         // It never left this machine.
@@ -321,7 +363,7 @@ pub(super) fn not_made(error: HttpError, action: &str) -> ProviderError {
 /// What a refusal means, by its status and the codes of
 /// <https://elevenlabs.io/docs/eleven-api/resources/errors> and
 /// <https://elevenlabs.io/docs/help-center/technical/api-error-code-400-or-401>.
-pub(super) fn refused(refusal: &Refusal, action: &str) -> ProviderError {
+fn refused(refusal: &Refusal, action: &str) -> ProviderError {
     use FailureKind::{BadKey, InvalidRequest, NoCredit, Overloaded, Unavailable};
 
     let detail = Detail::of(refusal);

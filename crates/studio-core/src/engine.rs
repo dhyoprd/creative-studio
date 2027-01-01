@@ -44,7 +44,7 @@ use crate::preview::FrameStreamId;
 use crate::price_watch::PriceWatch;
 use crate::pricing::Estimate;
 use crate::provider_keys::ProviderKeys;
-use crate::providers::ProviderId;
+use crate::providers::{Provider, ProviderId};
 use crate::references::References;
 use crate::reuse::Reuse;
 use crate::routing::weights_for;
@@ -1347,20 +1347,12 @@ impl Engine {
 
     /// Lists the ready-made voices offered by `provider`, at no cost.
     fn list_provider_voices(&self, provider: ProviderId) -> Result<Reply, Error> {
-        let Some(found) = self.inner.services.providers.provider(&provider) else {
-            return Err(Error::VoicesUnavailable {
-                provider,
-                kind: None,
-                reason: "this engine doesn't have the Provider".to_owned(),
-            });
+        let unavailable = |failure: JobFailure| Error::VoicesUnavailable {
+            provider: provider.clone(),
+            kind: failure.kind,
+            reason: failure.reason,
         };
-        if found.voice_directory().is_none() {
-            return Err(Error::VoicesUnavailable {
-                provider,
-                kind: None,
-                reason: "this Provider offers no ready-made voices".to_owned(),
-            });
-        }
+        let asked = self.with_voices(&provider).map_err(unavailable)?;
         self.inner.provider_keys.ask_again();
         match self.inner.provider_keys.gaps().get(&provider) {
             Some(KeyGap::Missing) => return Err(Error::ProviderKeyMissing { provider }),
@@ -1374,23 +1366,23 @@ impl Engine {
         let runner = self.inner.runner().map_err(|error| Error::Internal {
             message: format!("cannot ask the Provider: {error}"),
         })?;
-        let asked = found.clone();
         let listed = runner.jobs().call(async move {
-            let Some(directory) = asked.voice_directory() else {
-                return Err(JobFailure::other(
-                    "this Provider offers no ready-made voices",
-                ));
-            };
+            let directory = asked.voice_directory().ok_or_else(no_ready_made)?;
             directory.list_voices().await
         });
-        let voices = listed
-            .unwrap_or_else(|| Err(JobFailure::other("the engine is closing")))
-            .map_err(|failure| Error::VoicesUnavailable {
-                provider: provider.clone(),
-                kind: failure.kind,
-                reason: failure.reason,
-            })?;
+        let stopped = || Err(JobFailure::other("it stopped without an answer"));
+        let voices = listed.unwrap_or_else(stopped).map_err(unavailable)?;
         Ok(Reply::ProviderVoices { provider, voices })
+    }
+
+    /// The Provider `id`, which offers ready-made voices.
+    fn with_voices(&self, id: &ProviderId) -> Result<Arc<dyn Provider>, JobFailure> {
+        let found = self.inner.services.providers.provider(id);
+        let found = found.ok_or_else(|| JobFailure::other("this engine doesn't have it"))?;
+        match found.voice_directory() {
+            Some(_) => Ok(found),
+            None => Err(no_ready_made()),
+        }
     }
 
     /// Plans a playback of `request`'s source on the project's writer, starts
@@ -1424,48 +1416,39 @@ impl Engine {
     ) -> Result<PlaybackPlan, Error> {
         let writer = self.writer(project)?;
         let current = writer.project(expect)?;
-        let Some(provider) = self.inner.services.providers.provider(&voice.provider) else {
-            return Err(Error::PlaybackFailed {
-                reason: format!("this engine doesn't have the Provider {}", voice.provider.0),
-            });
+        let failed = |reason: String| Error::PlaybackFailed {
+            reason: format!("the voice's sample can't be played: {reason}"),
         };
-        if provider.voice_directory().is_none() {
-            return Err(Error::PlaybackFailed {
-                reason: format!("Provider {} offers no voice samples", voice.provider.0),
-            });
+        if current.routing_policy.reach != Reach::Any {
+            return Err(failed(
+                "the project's Routing Policy keeps everything on this machine".to_owned(),
+            ));
         }
+        let provider = self.with_voices(&voice.provider);
+        let provider = provider.map_err(|failure| failed(failure.reason))?;
         let runner = self.inner.runner().map_err(|error| Error::Internal {
             message: format!("cannot fetch the voice sample: {error}"),
         })?;
         let dir = self.inner.services.cache_dir.join("voice-samples");
         let asked = voice.clone();
         let fetched = runner.jobs().call(async move {
-            let Some(directory) = provider.voice_directory() else {
-                return Err(JobFailure::other("this Provider offers no voice samples"));
-            };
+            let directory = provider.voice_directory().ok_or_else(no_ready_made)?;
             directory.fetch_sample(&asked, &dir).await
         });
-        let file = fetched
-            .unwrap_or_else(|| Err(JobFailure::other("the engine is closing")))
-            .map_err(|failure| Error::PlaybackFailed {
-                reason: failure.reason,
-            })?;
-        let spec = self
-            .inner
-            .services
-            .media_reader
-            .probe(&file)
-            .map_err(|error| Error::PlaybackFailed {
-                reason: format!("the voice sample can't be read: {error}"),
-            })?;
-        let duration =
-            spec.sound()
-                .map(|audio| audio.duration)
-                .ok_or_else(|| Error::PlaybackFailed {
-                    reason: "the voice sample has no sound".to_owned(),
-                })?;
-        let blob = BlobHash::of_file(&file).map_err(|error| Error::PlaybackFailed {
-            reason: format!("the voice sample can't be read: {error}"),
+        let stopped = || Err(JobFailure::other("it stopped without an answer"));
+        let file = fetched.unwrap_or_else(stopped);
+        let file = file.map_err(|failure| failed(failure.to_string()))?;
+        let read = || {
+            let spec = self.inner.services.media_reader.probe(&file);
+            let spec = spec.map_err(|error| error.to_string())?;
+            let sound = spec.sound().ok_or("it has no sound")?;
+            let blob = BlobHash::of_file(&file).map_err(|error| error.to_string())?;
+            Ok::<_, String>((blob, sound.duration))
+        };
+        let (blob, duration) = read().map_err(|why| {
+            // Else it would be what is played next time too.
+            let _ = std::fs::remove_file(&file);
+            failed(why)
         })?;
         PlaybackPlan::of_sample(&current, file, blob, duration, request)
     }
@@ -1657,6 +1640,10 @@ fn expects_no_revision(expect: Option<Revision>, command: &str) -> Result<(), Er
             reason: format!("{command} bumps no revision, so it can't expect one"),
         }),
     }
+}
+
+fn no_ready_made() -> JobFailure {
+    JobFailure::other("it has no ready-made voices")
 }
 
 /// How a playback failure is reported: the session's own failure, or a
