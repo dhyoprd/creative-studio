@@ -46,7 +46,7 @@ use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
 use crate::time::{Rational, TimeRange};
 use crate::timeline::{ClipId, ClipSource, TrackId, TrackKind};
-use crate::voice::{ProviderVoice, SpokenVoice, VoiceId, VoiceReference};
+use crate::voice::{ProviderVoice, ReadyMadeVoice, SpokenVoice, VoiceId, VoiceReference};
 use crate::waveforms::Waveform;
 use crate::weights::EndpointWeights;
 use crate::weights::ModelStatus;
@@ -923,6 +923,12 @@ pub enum Command {
     CheckProviderKey {
         provider: ProviderId,
     },
+    /// Lists the ready-made voices `provider` offers to the current Provider
+    /// Key, with each voice's name, description and whether it has a preview
+    /// sample. It costs nothing and bumps no revision.
+    ListProviderVoices {
+        provider: ProviderId,
+    },
     /// Lets `provider` run `max` Jobs of this user at once, from 1 to 64, or
     /// without it as many as the Provider allows its smallest account. It
     /// takes effect at once, but stops no Job. The others wait in the phase
@@ -1264,6 +1270,11 @@ pub enum Reply {
     /// Every Provider: those that take a key, then the others.
     Providers {
         providers: Vec<ProviderStatus>,
+    },
+    /// The ready-made voices `provider` offers to the current Provider Key.
+    ProviderVoices {
+        provider: ProviderId,
+        voices: Vec<ReadyMadeVoice>,
     },
     /// A Provider's key was set, cleared or checked, or its Job limit changed.
     /// This is how it stands now.

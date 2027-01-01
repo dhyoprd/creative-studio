@@ -4,6 +4,7 @@
 //! Its adapter says it as a hash, so the core never has the account's id.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -18,7 +19,7 @@ use crate::jobs::JobFailure;
 use crate::provider_keys::ProviderKeys;
 use crate::providers::{Provider, ProviderFuture, ProviderId, ProviderRegistry};
 use crate::routing::{Circumstances, Reach, RoutingPolicy};
-use crate::voice::ProviderVoice;
+use crate::voice::{ProviderVoice, ReadyMadeVoice};
 use crate::writer::WriterClient;
 
 /// How long a question is left alone after an answer that didn't settle it,
@@ -88,6 +89,20 @@ pub trait VoiceCloner: Send + Sync {
         voice: &'a ProviderVoice,
         account: AccountHash,
     ) -> ProviderFuture<'a, Result<(), JobFailure>>;
+}
+
+/// The ready-made voices a Provider offers and their preview samples. Nothing
+/// it does is a Job or costs anything.
+pub trait VoiceDirectory: Send + Sync {
+    /// Lists the ready-made voices the current key can use.
+    fn list_voices(&self) -> ProviderFuture<'_, Result<Vec<ReadyMadeVoice>, JobFailure>>;
+    /// Fetches the preview sample of `voice` into `dir` (never an Asset in any
+    /// project), returning the written file path.
+    fn fetch_sample<'a>(
+        &'a self,
+        voice: &'a ProviderVoice,
+        dir: &'a Path,
+    ) -> ProviderFuture<'a, Result<PathBuf, JobFailure>>;
 }
 
 /// Asks Providers about accounts and clones, on a thread of its own.

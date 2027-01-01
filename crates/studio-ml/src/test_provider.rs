@@ -55,10 +55,10 @@ use studio_core::{
     FailureKind, FrameRequest, JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase,
     JobRequest, JobStatus, JobWorkspace, KeyReader, Limits, MediaError, MediaKind, MediaReader,
     MediaRef, MediaSink, Millionths, ModelId, MoveDirection, OutputRights, PictureLimits,
-    PixelFormat, Price, PriceUnit, Provider, ProviderError, ProviderFuture, ProviderId, Rational,
-    RequestPart, Resolution, ResolutionPrice, SamePerson, ShapeRange, SideRange, Similarity,
-    SoundFormat, SpeechLimits, StrengthRange, UsageTerms, Usd, Value, VideoCodec, VideoEncoding,
-    VoiceCloner, VoiceSet, VoiceSource,
+    PixelFormat, Price, PriceUnit, Provider, ProviderError, ProviderFuture, ProviderId,
+    ProviderVoice, Rational, ReadyMadeVoice, RequestPart, Resolution, ResolutionPrice, SamePerson,
+    ShapeRange, SideRange, Similarity, SoundFormat, SpeechLimits, StrengthRange, UsageTerms, Usd,
+    Value, VideoCodec, VideoEncoding, VoiceCloner, VoiceDirectory, VoiceSet, VoiceSource,
 };
 
 pub use clones::{ACCOUNT_PERMISSION, BLIND_KEY, UNREACHABLE_KEY, UNVERIFIED_KEY, account_of_key};
@@ -1394,6 +1394,10 @@ impl Provider for TestProvider {
         self.clones.as_ref().map(|clones| clones as _)
     }
 
+    fn voice_directory(&self) -> Option<&dyn VoiceDirectory> {
+        self.config.sounds.then_some(self as _)
+    }
+
     fn submit<'a>(
         &'a self,
         endpoint: &'a EndpointDescriptor,
@@ -1417,4 +1421,84 @@ impl Provider for TestProvider {
     ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
         Box::pin(self.cancel_job(job))
     }
+}
+
+impl VoiceDirectory for TestProvider {
+    fn list_voices(&self) -> ProviderFuture<'_, Result<Vec<ReadyMadeVoice>, JobFailure>> {
+        Box::pin(async move {
+            let voice = |id: &str, name: &str, description: &str| ReadyMadeVoice {
+                voice: ProviderVoice {
+                    provider: ProviderId(PROVIDER.to_owned()),
+                    set: None,
+                    voice_id: id.to_owned(),
+                },
+                name: name.to_owned(),
+                description: Some(description.to_owned()),
+                has_sample: true,
+            };
+            Ok(vec![
+                voice("test-voice", "Ada", "Warm studio voice"),
+                voice("test-voice-two", "Bram", "Dry narrator voice"),
+            ])
+        })
+    }
+
+    fn fetch_sample<'a>(
+        &'a self,
+        voice: &'a ProviderVoice,
+        dir: &'a Path,
+    ) -> ProviderFuture<'a, Result<PathBuf, JobFailure>> {
+        Box::pin(async move {
+            if voice.provider.0 != PROVIDER || voice.set.is_some() {
+                return Err(JobFailure::new(
+                    FailureKind::InvalidRequest,
+                    "that voice doesn't belong to the test Provider",
+                ));
+            }
+            let freq = match voice.voice_id.as_str() {
+                "test-voice" => 440.0_f32,
+                "test-voice-two" => 523.25_f32,
+                other => {
+                    return Err(JobFailure::new(
+                        FailureKind::InvalidRequest,
+                        format!("there is no test voice {other:?}"),
+                    ));
+                }
+            };
+            tokio::fs::create_dir_all(dir)
+                .await
+                .map_err(|error| JobFailure::other(format!("cannot create sample dir: {error}")))?;
+            let path = dir.join(format!("test-{}.wav", voice.voice_id));
+            let wav = sine_wav(freq, 44_100, 22_050);
+            tokio::fs::write(&path, wav).await.map_err(|error| {
+                JobFailure::other(format!("cannot write test voice sample: {error}"))
+            })?;
+            Ok(path)
+        })
+    }
+}
+
+/// Builds a tiny valid 16-bit mono PCM WAV file containing a sine tone.
+fn sine_wav(freq_hz: f32, sample_rate: u32, samples: u32) -> Vec<u8> {
+    let data_bytes = samples * 2;
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16_u32.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&1_u16.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    out.extend_from_slice(&2_u16.to_le_bytes());
+    out.extend_from_slice(&16_u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for i in 0..samples {
+        let t = i as f32 / sample_rate as f32;
+        let sample = (t * freq_hz * std::f32::consts::TAU).sin() * 0.25;
+        out.extend_from_slice(&((sample * i16::MAX as f32) as i16).to_le_bytes());
+    }
+    out
 }

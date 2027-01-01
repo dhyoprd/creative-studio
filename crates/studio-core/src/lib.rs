@@ -93,7 +93,9 @@ mod words;
 mod writer;
 
 pub use acceptance::{RunAcceptance, RunNeed};
-pub use accounts::{AccountError, AccountHash, KeyAccount, KnownAccounts, VoiceCloner};
+pub use accounts::{
+    AccountError, AccountHash, KeyAccount, KnownAccounts, VoiceCloner, VoiceDirectory,
+};
 pub use analysis::{
     AnalysisId, AnalysisOutcome, AnalysisSubject, Findings, JobAnalysis, ReferenceFindings,
 };
@@ -207,8 +209,8 @@ pub use timeline::{
     Clip, ClipId, ClipSource, Placed, PlacedTake, Timeline, Track, TrackId, TrackKind,
 };
 pub use voice::{
-    ProviderVoice, SpokenVoice, Voice, VoiceBinding, VoiceId, VoiceMade, VoiceProblem,
-    VoiceReference,
+    ProviderVoice, ReadyMadeVoice, SpokenVoice, Voice, VoiceBinding, VoiceId, VoiceMade,
+    VoiceProblem, VoiceReference,
 };
 pub use waveforms::Waveform;
 pub use weights::{

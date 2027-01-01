@@ -53,9 +53,10 @@ tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-
 # Adapters sleep, and read keys and files, on the Job layer's runtime.
 tokio = { version = "1.54.1", features = ["fs", "io-util", "net", "rt", "sync", "time"] }
 tracing = "0.1.44"
-# For the loopback server and the recorder: bodies that aren't text, and the
-# search for secrets in recordings.
-base64 = { version = "0.23.1", optional = true }
+# Decoding ElevenLabs speech responses (audio_base64) and loopback bodies.
+base64 = "0.23.1"
+# For the loopback server and the recorder: the search for secrets in
+# recordings.
 regex = { version = "1.13.2", optional = true }
 
 # candle on the GPU of a Mac, which is part of every build for one. Intel Macs
@@ -82,7 +83,7 @@ cuda = ["ort/cuda", "candle-core/cuda", "candle-nn/cuda", "candle-transformers/c
 # stands in for every host the HTTP client talks to. CI and dev builds turn it
 # on; release builds of `studio-app` leave it off, so users never see the one
 # and nothing can point a Provider Key at another host with the other.
-test-provider = ["dep:base64", "dep:regex"]
+test-provider = ["dep:regex"]
 
 [[example]]
 name = "fixture_weights"

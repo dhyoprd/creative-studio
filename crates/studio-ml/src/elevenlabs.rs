@@ -1,16 +1,34 @@
 //! ElevenLabs, a cloud Provider (ADR-0004).
+//!
+//! ElevenLabs has no queue for sound effects or speech: the answer to the
+//! request is the audio itself. So a submission makes the whole call, and the
+//! Job runs inside this process. That way everything that can go wrong is an
+//! answer to the submission, where [`ProviderError::Unanswered`] can say that
+//! nobody knows whether the sound was made. What an earlier process asked for
+//! is lost with it.
 
+mod alignment;
 mod sound_effects;
+mod speech;
+mod voices;
 
-use serde::Deserialize;
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use studio_core::KeyCheck;
+use studio_core::{
+    BlobHash, CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobId,
+    JobOutput, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, Provider, ProviderError,
+    ProviderFuture, ProviderId, ProviderKey, VoiceDirectory, Word,
+};
 
+use self::speech::OutputFormat;
 use crate::ELEVENLABS;
-use crate::http::{KeyHeader, Refusal};
-use crate::key_check::KeyQuestion;
-
-pub(crate) use sound_effects::ElevenLabs;
+use crate::http::{Http, HttpError, KeyHeader, Refusal};
+use crate::key_check::{KeyQuestion, read_key};
 
 /// How ElevenLabs takes a key.
 /// <https://elevenlabs.io/docs/api-reference/authentication>
@@ -34,24 +52,180 @@ pub(crate) const KEY_QUESTION: KeyQuestion = KeyQuestion {
     read: read_refusal,
 };
 
+/// Concurrent Jobs allowed on ElevenLabs' smallest accounts (Free, Starter and
+/// pay-as-you-go).
+/// <https://elevenlabs.io/docs/overview/models#concurrency-and-priority>,
+/// <https://elevenlabs.io/docs/overview/administration/pay-as-you-go>.
+const JOBS_AT_ONCE: u32 = 3;
+
+/// The most of ElevenLabs' words that are passed on.
+const LONGEST_MESSAGE: usize = 500;
+
+/// The ElevenLabs adapter.
+pub(crate) struct ElevenLabs {
+    http: Http,
+    keys: Arc<dyn KeyReader>,
+    /// Tells the Jobs of this instance from those of any other.
+    instance: u64,
+    next_job: AtomicU64,
+    /// Best allowed TTS output format learned for each key (keyed by BLAKE3).
+    formats: Mutex<HashMap<BlobHash, OutputFormat>>,
+    /// In-memory `voice_id -> preview_url` cache from `list_voices` / lookups.
+    previews: Mutex<HashMap<String, String>>,
+    /// Word timings captured during speech submission, returned on `poll`.
+    words: Mutex<HashMap<JobId, Vec<Word>>>,
+}
+
+/// What a [`JobHandle`] keeps beside the Job's id.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct State {
+    pub(super) instance: u64,
+    pub(super) file_name: String,
+    #[serde(default)]
+    pub(super) has_words: bool,
+}
+
+impl ElevenLabs {
+    pub fn new(http: Http, keys: Arc<dyn KeyReader>) -> ElevenLabs {
+        ElevenLabs {
+            http,
+            keys,
+            // A new `RandomState` has new random keys.
+            instance: RandomState::new().hash_one(()),
+            next_job: AtomicU64::new(1),
+            formats: Mutex::default(),
+            previews: Mutex::default(),
+            words: Mutex::default(),
+        }
+    }
+
+    pub(super) async fn read_key_for_job(&self) -> Result<ProviderKey, ProviderError> {
+        self.read_key_for_directory()
+            .await
+            .map_err(ProviderError::Failed)
+    }
+
+    pub(super) async fn read_key_for_directory(&self) -> Result<ProviderKey, JobFailure> {
+        let no_key = |reason| JobFailure::new(FailureKind::BadKey, reason);
+        read_key(&self.keys, &self.id())
+            .await
+            .map_err(|error| {
+                no_key(format!(
+                    "the ElevenLabs Provider Key can't be read: {error}"
+                ))
+            })?
+            .ok_or_else(|| no_key("no ElevenLabs Provider Key is set".to_owned()))
+    }
+
+    async fn submit_job(
+        &self,
+        endpoint: &EndpointDescriptor,
+        request: &JobRequest,
+        workspace: &JobWorkspace,
+    ) -> Result<JobHandle, ProviderError> {
+        if endpoint.id.0 == sound_effects::ENDPOINT {
+            return sound_effects::submit(self, request, workspace).await;
+        }
+        if let Some(model) = speech::model_id(&endpoint.id.0) {
+            return speech::submit(self, model, request, workspace).await;
+        }
+        Err(ProviderError::UnknownEndpoint {
+            endpoint: endpoint.id.clone(),
+        })
+    }
+
+    /// Reads the [`State`] if `job` is one this instance ran.
+    fn check(&self, job: &JobHandle) -> Result<State, ProviderError> {
+        match job.state::<State>() {
+            Some(state) if state.instance == self.instance => Ok(state),
+            _ => Err(ProviderError::UnknownJob {
+                job: job.id.clone(),
+            }),
+        }
+    }
+}
+
+impl Provider for ElevenLabs {
+    fn id(&self) -> ProviderId {
+        ProviderId(ELEVENLABS.to_owned())
+    }
+
+    fn endpoints(&self) -> Vec<EndpointDescriptor> {
+        let mut list = vec![sound_effects::endpoint()];
+        list.extend(speech::endpoints());
+        list
+    }
+
+    fn can_resume(&self) -> bool {
+        false
+    }
+
+    fn jobs_at_once(&self) -> Option<u32> {
+        Some(JOBS_AT_ONCE)
+    }
+
+    fn voice_directory(&self) -> Option<&dyn VoiceDirectory> {
+        Some(self)
+    }
+
+    fn submit<'a>(
+        &'a self,
+        endpoint: &'a EndpointDescriptor,
+        request: &'a JobRequest,
+        workspace: &'a JobWorkspace,
+    ) -> ProviderFuture<'a, Result<JobHandle, ProviderError>> {
+        Box::pin(self.submit_job(endpoint, request, workspace))
+    }
+
+    /// A Job there is a handle of has been made.
+    fn poll<'a>(
+        &'a self,
+        job: &'a JobHandle,
+        workspace: &'a JobWorkspace,
+    ) -> ProviderFuture<'a, Result<JobStatus, ProviderError>> {
+        Box::pin(async move {
+            let state = self.check(job)?;
+            let file = workspace.dir.join(&state.file_name);
+            let mut outputs = vec![JobOutput::File(file)];
+            if state.has_words {
+                let words = lock(&self.words).get(&job.id).cloned().unwrap_or_default();
+                outputs.push(JobOutput::Words(words));
+            }
+            Ok(JobStatus::Succeeded { outputs })
+        })
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        job: &'a JobHandle,
+    ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
+        Box::pin(async move { self.check(job).map(|_| CancelOutcome::NotHonoured) })
+    }
+}
+
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
 /// ElevenLabs' error body, as far as it says what was wrong. `status` is what
 /// older errors have in place of `code`.
 /// <https://elevenlabs.io/docs/eleven-api/resources/errors>
 #[derive(Default, Deserialize)]
 #[serde(default)]
-struct Detail {
-    r#type: Option<String>,
-    code: Option<String>,
-    status: Option<String>,
+pub(super) struct Detail {
+    pub(super) r#type: Option<String>,
+    pub(super) code: Option<String>,
+    pub(super) status: Option<String>,
     /// For people.
-    message: Option<String>,
+    pub(super) message: Option<String>,
 }
 
 impl Detail {
     /// What the body of `refusal` says, in any of the forms ElevenLabs
     /// documents: `detail` is an object, or the list of what is wrong with a
     /// request.
-    fn of(refusal: &Refusal) -> Detail {
+    pub(super) fn of(refusal: &Refusal) -> Detail {
         #[derive(Deserialize)]
         struct Body {
             detail: Value,
@@ -77,7 +251,7 @@ impl Detail {
     /// generic `code` like `"unauthorized"`, otherwise `code` then `status`.
     /// ElevenLabs answers a restricted key with `code: "unauthorized"` and
     /// `status: "missing_permissions"`.
-    fn code(&self) -> Option<&str> {
+    pub(super) fn code(&self) -> Option<&str> {
         match (self.code.as_deref(), self.status.as_deref()) {
             (Some("unauthorized"), Some(status)) if status != "unauthorized" => Some(status),
             (Some(code), _) => Some(code),
@@ -87,7 +261,7 @@ impl Detail {
 
     /// Whether this refusal is about the key itself rather than permissions,
     /// credit or the request.
-    fn is_about_the_key(&self) -> bool {
+    pub(super) fn is_about_the_key(&self) -> bool {
         match self.code() {
             Some(
                 "invalid_api_key"
@@ -105,10 +279,109 @@ impl Detail {
     /// Whether this refusal explicitly says the error is about the key.
     /// ElevenLabs answers an invalid `sk_...` key with 400 in practice, both
     /// on `/v1/user` and on `/v1/sound-generation`.
-    fn is_explicitly_about_the_key(&self) -> bool {
+    pub(super) fn is_explicitly_about_the_key(&self) -> bool {
         self.is_about_the_key()
             && (self.code().is_some() || self.r#type.as_deref() == Some("authentication_error"))
     }
+
+    /// `ours`, and then ElevenLabs' own words, or at least its code.
+    pub(super) fn words(&self, ours: &str, status: u16) -> String {
+        let code = self.code();
+        match (&self.message, code) {
+            (Some(message), _) => {
+                let mut said: String = message.chars().take(LONGEST_MESSAGE).collect();
+                if said.len() < message.len() {
+                    said.push('…');
+                }
+                format!("{ours}. It says: {said}")
+            }
+            (None, Some(code)) if is_plain(code) => format!("{ours} ({code})"),
+            (None, _) => format!("{ours} (status {status})"),
+        }
+    }
+}
+
+/// What it means that a call failed with `error`. Only where ElevenLabs
+/// certainly made nothing may this be anything but
+/// [`ProviderError::Unanswered`]: the Job layer sends some of the others
+/// again, and a sound made twice is paid for twice.
+pub(super) fn not_made(error: HttpError, action: &str) -> ProviderError {
+    match error {
+        HttpError::Refused(refusal) => refused(&refusal, action),
+        // It never left this machine.
+        HttpError::Unreachable { .. } => {
+            ProviderError::Failed(JobFailure::new(FailureKind::Unavailable, error.to_string()))
+        }
+        _ => ProviderError::Unanswered {
+            reason: error.to_string(),
+        },
+    }
+}
+
+/// What a refusal means, by its status and the codes of
+/// <https://elevenlabs.io/docs/eleven-api/resources/errors> and
+/// <https://elevenlabs.io/docs/help-center/technical/api-error-code-400-or-401>.
+pub(super) fn refused(refusal: &Refusal, action: &str) -> ProviderError {
+    use FailureKind::{BadKey, InvalidRequest, NoCredit, Overloaded, Unavailable};
+
+    let detail = Detail::of(refusal);
+    let status = refusal.status;
+    let code = detail.code();
+    let missing_perm = format!("the ElevenLabs Provider Key lacks the permission for {action}");
+    let (kind, ours): (Option<FailureKind>, &str) = match (status, code) {
+        (400..=403, Some("quota_exceeded" | "insufficient_credits")) | (402, _) => {
+            (Some(NoCredit), "the ElevenLabs account has too few credits")
+        }
+        (
+            403,
+            Some(
+                "feature_not_available"
+                | "subscription_required"
+                | "model_access_denied"
+                | "output_format_not_allowed",
+            ),
+        ) => (
+            Some(NoCredit),
+            "the ElevenLabs account's plan doesn't include this",
+        ),
+        (401 | 403, Some("missing_permissions" | "insufficient_permissions")) => {
+            (Some(BadKey), &missing_perm)
+        }
+        // A good key, but nothing will be made with it for now.
+        (400 | 401, Some("detected_unusual_activity")) => {
+            (None, "ElevenLabs has suspended the account's use")
+        }
+        (400, _) if detail.is_explicitly_about_the_key() => {
+            (Some(BadKey), "ElevenLabs doesn't accept the Provider Key")
+        }
+        (401, _) => (Some(BadKey), "ElevenLabs doesn't accept the Provider Key"),
+        (403, _) => (
+            Some(BadKey),
+            "ElevenLabs doesn't allow this with the Provider Key",
+        ),
+        (400 | 404, Some("voice_not_found" | "voice_does_not_exist")) => {
+            (Some(InvalidRequest), "ElevenLabs doesn't have that voice")
+        }
+        (400 | 413 | 422, _) => (Some(InvalidRequest), "ElevenLabs can't take this request"),
+        (404, _) => (Some(Unavailable), "ElevenLabs doesn't have this Model"),
+        // It goes by the day, so asking again soon is no use.
+        (429, Some("daily_generation_limit_reached")) => (
+            Some(NoCredit),
+            "the ElevenLabs account made all it may in a day",
+        ),
+        (429, _) => (Some(Overloaded), "ElevenLabs takes no more for now"),
+        (503, Some("maintenance")) => (Some(Unavailable), "ElevenLabs is under maintenance"),
+        // Nothing says that these come before the sound is made and billed.
+        _ => {
+            return ProviderError::Unanswered {
+                reason: detail.words("ElevenLabs had trouble of its own", status),
+            };
+        }
+    };
+    ProviderError::Failed(JobFailure {
+        kind,
+        reason: detail.words(ours, status),
+    })
 }
 
 /// The documentation gives 401 to a bad key and 403 to a key without the
@@ -154,6 +427,8 @@ fn is_plain(code: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn read(status: u16, body: &str) -> Option<KeyCheck> {
@@ -164,6 +439,23 @@ mod tests {
             headers: reqwest::header::HeaderMap::new(),
             body: body.to_owned(),
         })
+    }
+
+    fn refusal(status: u16, body: &str) -> ProviderError {
+        refused(
+            &Refusal {
+                host: "api.elevenlabs.io".to_owned(),
+                status,
+                retry_after: None,
+                headers: reqwest::header::HeaderMap::new(),
+                body: body.to_owned(),
+            },
+            "sound effects",
+        )
+    }
+
+    fn coded(status: u16, code: &str) -> ProviderError {
+        refusal(status, &json!({ "detail": { "code": code } }).to_string())
     }
 
     #[test]
@@ -280,5 +572,95 @@ mod tests {
             let reason = restricted(403, &body);
             assert!(!reason.contains(code), "{reason}");
         }
+    }
+
+    #[test]
+    fn a_refusal_is_of_the_kind_its_code_says() {
+        use FailureKind::*;
+        for (status, code, kind) in [
+            (400, "invalid_api_key", Some(BadKey)),
+            (401, "invalid_api_key", Some(BadKey)),
+            (401, "missing_permissions", Some(BadKey)),
+            (401, "quota_exceeded", Some(NoCredit)),
+            (400, "quota_exceeded", Some(NoCredit)),
+            (401, "detected_unusual_activity", None),
+            (402, "insufficient_credits", Some(NoCredit)),
+            (403, "forbidden", Some(BadKey)),
+            (403, "subscription_required", Some(NoCredit)),
+            (403, "output_format_not_allowed", Some(NoCredit)),
+            (400, "text_too_long", Some(InvalidRequest)),
+            (404, "voice_not_found", Some(InvalidRequest)),
+            (400, "voice_not_found", Some(InvalidRequest)),
+            (404, "model_not_found", Some(Unavailable)),
+            (429, "system_busy", Some(Overloaded)),
+            (429, "daily_generation_limit_reached", Some(NoCredit)),
+            (503, "maintenance", Some(Unavailable)),
+        ] {
+            // What older errors have in place of the code.
+            let old = json!({ "detail": { "status": code } }).to_string();
+            for error in [coded(status, code), refusal(status, &old)] {
+                let ProviderError::Failed(failure) = error else {
+                    panic!("{status} {code}: {error:?}");
+                };
+                assert_eq!(failure.kind, kind, "{status} {code}");
+                assert!(failure.reason.contains(code), "{failure}");
+            }
+        }
+    }
+
+    /// Core sends what is unavailable or overloaded again, so neither may be
+    /// said of a sound that ElevenLabs may have made.
+    #[test]
+    fn trouble_that_may_come_after_the_sound_was_made_is_no_answer() {
+        for (status, code) in [
+            (409, "already_running"),
+            (500, "internal_error"),
+            (502, ""),
+            (503, "service_unavailable"),
+            (503, ""),
+            (504, ""),
+        ] {
+            let error = coded(status, code);
+            assert!(
+                matches!(error, ProviderError::Unanswered { .. }),
+                "{status} {code}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_permission_behind_unauthorized_names_the_permission() {
+        let error = refusal(
+            401,
+            r#"{"detail":{"type":"authentication_error","code":"unauthorized","message":"Missing permission.","status":"missing_permissions"}}"#,
+        );
+        let ProviderError::Failed(failure) = error else {
+            panic!("expected Failed, got {error:?}");
+        };
+        assert_eq!(failure.kind, Some(FailureKind::BadKey));
+        assert!(
+            failure
+                .reason
+                .contains("lacks the permission for sound effects"),
+            "{failure}"
+        );
+    }
+
+    #[test]
+    fn a_refusal_says_what_elevenlabs_says_in_all_its_forms() {
+        for (body, said) in [
+            (r#"{"detail":{"message":"Too long."}}"#, "Too long."),
+            (r#"{"detail":"Too long."}"#, "Too long."),
+            (
+                r#"{"detail":[{"loc":["body"],"msg":"Too long","type":"x"},{"msg":"Too loud"}]}"#,
+                "Too long; Too loud",
+            ),
+            ("Bad gateway", "status 422"),
+        ] {
+            let why = refusal(422, body).to_string();
+            assert!(why.contains(said), "{why}");
+        }
+        let endless = json!({ "detail": "x".repeat(9_000) }).to_string();
+        assert!(refusal(422, &endless).to_string().len() < 1_000);
     }
 }

@@ -94,6 +94,19 @@ impl fmt::Display for ProviderVoice {
     }
 }
 
+/// A ready-made voice offered by a Provider, from a free query before it is
+/// bound to any project [`Voice`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReadyMadeVoice {
+    /// How the Provider knows it, for a [`VoiceBinding`].
+    pub voice: ProviderVoice,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether the Provider offers a sample sound to hear it by.
+    pub has_sample: bool,
+}
+
 /// How the voice of a [`VoiceBinding`] came to be.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "made", rename_all = "snake_case")]

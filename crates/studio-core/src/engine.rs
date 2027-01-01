@@ -12,6 +12,7 @@ use crate::accounts::{AccountHash, AccountWatch, KeyAccount, account_of};
 use crate::analysis::{self, AnalysisId, Experts, Inquiry, NothingRepeated};
 use crate::api::{Command, EngineEvent, Event, OpenProject, Reply, Request};
 use crate::asset::AssetId;
+use crate::blobs::BlobHash;
 use crate::bundle::Bundle;
 use crate::camera::CameraPath;
 use crate::cloning::{CloneRefusal, Plan};
@@ -35,7 +36,9 @@ use crate::ledger::{JobChange, JobRecordId};
 use crate::model::{EditRate, Format, Project, ProjectId, Revision, State};
 use crate::models::Models;
 use crate::owner::Owner;
-use crate::playback::{PlaybackError, PlaybackRequest, PlaybackStopReason};
+use crate::playback::{
+    PlaybackError, PlaybackPlan, PlaybackRequest, PlaybackSource, PlaybackStopReason,
+};
 use crate::playbacks::Playbacks;
 use crate::preview::FrameStreamId;
 use crate::price_watch::PriceWatch;
@@ -45,7 +48,7 @@ use crate::providers::ProviderId;
 use crate::references::References;
 use crate::reuse::Reuse;
 use crate::routing::weights_for;
-use crate::routing::{Circumstances, Reach, Router, RoutingError, RoutingPolicy};
+use crate::routing::{Circumstances, KeyGap, Reach, Router, RoutingError, RoutingPolicy};
 use crate::run::{RunId, Runner, Surroundings, node_cache, reuse};
 use crate::services::Services;
 use crate::sounds::{Measuring, unmeasured};
@@ -867,6 +870,10 @@ impl Engine {
                 let status = self.inner.provider_keys.check(&provider, runner.jobs())?;
                 Ok(Reply::ProviderUpdated { status })
             }
+            Command::ListProviderVoices { provider } => {
+                expects_no_revision(expect, "list_provider_voices")?;
+                self.list_provider_voices(provider)
+            }
             Command::SetProviderJobLimit { provider, max } => {
                 expects_no_revision(expect, "set_provider_job_limit")?;
                 let status = self.inner.provider_keys.limit_jobs(&provider, max)?;
@@ -1338,6 +1345,54 @@ impl Engine {
         writer.request(None, ProjectOp::CancelJob(job))
     }
 
+    /// Lists the ready-made voices offered by `provider`, at no cost.
+    fn list_provider_voices(&self, provider: ProviderId) -> Result<Reply, Error> {
+        let Some(found) = self.inner.services.providers.provider(&provider) else {
+            return Err(Error::VoicesUnavailable {
+                provider,
+                kind: None,
+                reason: "this engine doesn't have the Provider".to_owned(),
+            });
+        };
+        if found.voice_directory().is_none() {
+            return Err(Error::VoicesUnavailable {
+                provider,
+                kind: None,
+                reason: "this Provider offers no ready-made voices".to_owned(),
+            });
+        }
+        self.inner.provider_keys.ask_again();
+        match self.inner.provider_keys.gaps().get(&provider) {
+            Some(KeyGap::Missing) => return Err(Error::ProviderKeyMissing { provider }),
+            Some(KeyGap::Unavailable { reason }) => {
+                return Err(Error::SecretStoreUnavailable {
+                    reason: reason.clone(),
+                });
+            }
+            Some(KeyGap::Rejected) | None => {}
+        }
+        let runner = self.inner.runner().map_err(|error| Error::Internal {
+            message: format!("cannot ask the Provider: {error}"),
+        })?;
+        let asked = found.clone();
+        let listed = runner.jobs().call(async move {
+            let Some(directory) = asked.voice_directory() else {
+                return Err(JobFailure::other(
+                    "this Provider offers no ready-made voices",
+                ));
+            };
+            directory.list_voices().await
+        });
+        let voices = listed
+            .unwrap_or_else(|| Err(JobFailure::other("the engine is closing")))
+            .map_err(|failure| Error::VoicesUnavailable {
+                provider: provider.clone(),
+                kind: failure.kind,
+                reason: failure.reason,
+            })?;
+        Ok(Reply::ProviderVoices { provider, voices })
+    }
+
     /// Plans a playback of `request`'s source on the project's writer, starts
     /// it on the session host, announces it and then seeks or resumes it.
     fn start_playback(
@@ -1346,9 +1401,82 @@ impl Engine {
         expect: Option<Revision>,
         request: PlaybackRequest,
     ) -> Result<Reply, Error> {
+        if let PlaybackSource::VoiceSample { ref voice } = request.source {
+            let plan = self.plan_sample_playback(project, expect, voice, &request)?;
+            let _session = lock(&self.inner.session);
+            let writer = self.writer(project)?;
+            return self.launch_playback(project, request, plan, writer);
+        }
         let _session = lock(&self.inner.session);
         let writer = self.writer(project)?;
         let plan = writer.plan_playback(expect, request.clone())?;
+        self.launch_playback(project, request, plan, writer)
+    }
+
+    /// Fetches a Provider's preview sample for `voice` into the engine cache
+    /// (never as a project Asset) and plans its playback.
+    fn plan_sample_playback(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        voice: &ProviderVoice,
+        request: &PlaybackRequest,
+    ) -> Result<PlaybackPlan, Error> {
+        let writer = self.writer(project)?;
+        let current = writer.project(expect)?;
+        let Some(provider) = self.inner.services.providers.provider(&voice.provider) else {
+            return Err(Error::PlaybackFailed {
+                reason: format!("this engine doesn't have the Provider {}", voice.provider.0),
+            });
+        };
+        if provider.voice_directory().is_none() {
+            return Err(Error::PlaybackFailed {
+                reason: format!("Provider {} offers no voice samples", voice.provider.0),
+            });
+        }
+        let runner = self.inner.runner().map_err(|error| Error::Internal {
+            message: format!("cannot fetch the voice sample: {error}"),
+        })?;
+        let dir = self.inner.services.cache_dir.join("voice-samples");
+        let asked = voice.clone();
+        let fetched = runner.jobs().call(async move {
+            let Some(directory) = provider.voice_directory() else {
+                return Err(JobFailure::other("this Provider offers no voice samples"));
+            };
+            directory.fetch_sample(&asked, &dir).await
+        });
+        let file = fetched
+            .unwrap_or_else(|| Err(JobFailure::other("the engine is closing")))
+            .map_err(|failure| Error::PlaybackFailed {
+                reason: failure.reason,
+            })?;
+        let spec = self
+            .inner
+            .services
+            .media_reader
+            .probe(&file)
+            .map_err(|error| Error::PlaybackFailed {
+                reason: format!("the voice sample can't be read: {error}"),
+            })?;
+        let duration =
+            spec.sound()
+                .map(|audio| audio.duration)
+                .ok_or_else(|| Error::PlaybackFailed {
+                    reason: "the voice sample has no sound".to_owned(),
+                })?;
+        let blob = BlobHash::of_file(&file).map_err(|error| Error::PlaybackFailed {
+            reason: format!("the voice sample can't be read: {error}"),
+        })?;
+        PlaybackPlan::of_sample(&current, file, blob, duration, request)
+    }
+
+    fn launch_playback(
+        &self,
+        project: ProjectId,
+        request: PlaybackRequest,
+        plan: PlaybackPlan,
+        writer: WriterClient,
+    ) -> Result<Reply, Error> {
         let playbacks = self.inner.playbacks.clone();
         let session = self
             .inner
@@ -1359,7 +1487,7 @@ impl Engine {
                 reason: error.to_string(),
             })?;
         let stream = session.stream();
-        playbacks.insert(project, request, session.clone(), writer.clone());
+        playbacks.insert(project, request, session.clone(), writer);
         self.inner
             .events
             .publish(&Event::PlaybackStarted { project, stream });

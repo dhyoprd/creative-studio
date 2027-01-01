@@ -353,9 +353,12 @@ fn a_job_the_engine_did_not_see_through_is_unknown_to_the_next() {
 fn its_endpoint_says_what_it_costs_and_what_its_sounds_may_be_used_for() {
     let provider = elevenlabs(Loopback::nobody());
 
-    let [endpoint] = &provider.endpoints()[..] else {
-        panic!("it serves sound effects only");
-    };
+    let endpoints = provider.endpoints();
+    assert_eq!(endpoints.len(), 3, "sound effects plus two speech Models");
+    let endpoint = endpoints
+        .iter()
+        .find(|e| e.id.0 == ENDPOINT)
+        .expect("sound effects Endpoint");
 
     assert_eq!(endpoint.capabilities, [Capability::TextToSoundEffect]);
     assert!(!endpoint.local && !endpoint.takes_seed);

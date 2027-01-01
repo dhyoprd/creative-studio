@@ -9,7 +9,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::accounts::VoiceCloner;
+use crate::accounts::{VoiceCloner, VoiceDirectory};
 use crate::date::Date;
 use crate::faces::SamePerson;
 use crate::fitting::{Fitted, LimitUnmet, Limits, Wishes};
@@ -450,6 +450,11 @@ pub trait Provider: Send + Sync {
     /// What looks after the clones in the user's account with it. `None` if it
     /// keeps none, and then none of its Endpoints clones voices.
     fn cloner(&self) -> Option<&dyn VoiceCloner> {
+        None
+    }
+    /// Ready-made voices the Provider offers and their preview samples. `None`
+    /// if it offers none.
+    fn voice_directory(&self) -> Option<&dyn VoiceDirectory> {
         None
     }
     /// How many Jobs it runs at once for an account of its smallest kind that
