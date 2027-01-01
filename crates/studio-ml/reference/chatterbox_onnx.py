@@ -63,7 +63,7 @@ def language(folder, name, theirs):
             wanted[f"{at}.mlp.{part}_proj.MatMul"] = theirs[f"{of}.mlp.{part}_proj.weight"].T
         for part in ("input_layernorm", "post_attention_layernorm"):
             wanted[f"{at}.{part}"] = theirs[f"{of}.{part}.weight"]
-    wanted["norm"] = theirs["tfmr.norm.weight"]
+    wanted["final_norm_layernorm"] = theirs["tfmr.norm.weight"]
     wanted["lm_head.MatMul"] = theirs["speech_head.weight"].T
     used = set()
     for part, numbers in wanted.items():
@@ -93,6 +93,25 @@ def language(folder, name, theirs):
     print(f"{worst:.3f} steps off at most in 4 bits; not looked for: {sorted(left)}")
 
 
+def directions(tensor):
+    """Each row of a tensor, made as long as the others."""
+    rows = np.asarray(tensor, "f4").reshape(tensor.shape[0], -1)
+    return rows / np.maximum(np.linalg.norm(rows, axis=1, keepdims=True), 1e-12)
+
+
+def turned(tensor, candidates):
+    """Which of `candidates` is `tensor` but for how long each row is.
+
+    An export folds the norm of a layer into the weights before it, which
+    multiplies each row by a number.
+    """
+    rows = directions(tensor)
+    for key, theirs in candidates.items():
+        if np.abs(np.abs(np.sum(rows * theirs, axis=1)) - 1).max() < 1e-4:
+            return key
+    return None
+
+
 def parts(folder, name, theirs):
     """Looks for each large tensor of another network among the publisher's."""
     _, ours = graph(folder, name)
@@ -102,16 +121,24 @@ def parts(folder, name, theirs):
         known[numbers.tobytes()] = key
         if numbers.ndim == 2:
             known[numbers.T.tobytes()] = key
-    found, numbers, others = set(), 0, []
+    shaped = {}
+    for key, numbers in theirs.items():
+        if numbers.ndim > 1:
+            shaped.setdefault(numbers.shape, {})[key] = directions(numbers)
+    found, numbers, scaled, others = set(), 0, 0, []
     for key, tensor in ours.items():
         if tensor.size < 64 or tensor.dtype.kind != "f":
             continue
         if of := known.get(tensor.tobytes()):
             found.add(of)
             numbers += tensor.size
+        elif of := turned(tensor, shaped.get(tensor.shape, {})):
+            found.add(of)
+            scaled += tensor.size
         else:
             others.append((key, tensor))
-    print(f"{name}: {numbers:,} numbers are the publisher's, of {len(found)} tensors", end="; ")
+    print(f"{name}: {numbers:,} numbers are the publisher's, and {scaled:,}", end=" ")
+    print(f"with a norm folded in, of {len(found)} tensors", end="; ")
     print(f"{sum(t.size for _, t in others):,} in {len(others)} tensors aren't")
     return others
 
