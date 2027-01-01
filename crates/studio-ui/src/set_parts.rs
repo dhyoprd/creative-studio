@@ -123,6 +123,13 @@ pub(crate) fn shared_by(scene: &Scene) -> String {
     }
 }
 
+/// `numbers` as a Set keeps them, as far as they go there.
+pub(crate) fn kept<const N: usize>(numbers: [f64; N]) -> [Millionths; N] {
+    let most = Millionths::MAX.value();
+    let kept = |number: f64| Millionths::new(number.clamp(-most, most));
+    numbers.map(|number| kept(number).unwrap_or(Millionths::ZERO))
+}
+
 /// `angle` to a thousandth of a degree, where half a turn is one to the left.
 pub(crate) fn rounded(angle: f64) -> f64 {
     let angle = (angle * 1_000.0).round() / 1_000.0;

@@ -3,14 +3,14 @@
 //! is where things are added, hidden and removed.
 
 use egui::{
-    Align, Key, Label, Layout, Modifiers, Rect, Response, RichText, Role, Ui, WidgetInfo,
+    Align, Button, Key, Label, Layout, Modifiers, Rect, Response, RichText, Role, Ui, WidgetInfo,
     WidgetText,
 };
 use studio_core::api::Command;
 use studio_core::{
-    AssetId, Color, Environment, LightChange, LightKind, LightSettings, MediaSpec, Millionths,
-    Project, ProjectId, Scene, SetHolder, SetItemId, SetPieceChange, Shot, ShotId, SimpleShape,
-    Transform,
+    AssetId, BoundingBox, Color, Environment, LightChange, LightKind, LightSettings, MediaSpec,
+    Millionths, Project, ProjectId, Scene, SetHolder, SetItemId, SetPieceChange, Shot, ShotId,
+    SimpleShape, Transform,
 };
 
 use crate::legible::aside;
@@ -18,7 +18,7 @@ use crate::naming::Renaming;
 use crate::reach;
 use crate::rows::row;
 use crate::selection::SetPart;
-use crate::set_parts::{self, Held, Thing};
+use crate::set_parts::{self, Held, Thing, kept};
 
 /// What the user wants of the list.
 #[derive(Debug, Default)]
@@ -27,6 +27,17 @@ pub(super) struct Asked {
     pub(super) select: Option<SetPart>,
     /// Who changes are for from now on.
     pub(super) scope: Option<SetHolder>,
+    /// Where the selected Set Piece is to be put.
+    pub(super) put: Option<Put>,
+}
+
+/// Somewhere that a Set Piece can be put at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Put {
+    /// On what is below it, or else on the ground.
+    OnTheFloor,
+    /// Where the camera is at the playhead, with its front to where that looks.
+    AtTheCamera,
 }
 
 /// What the list is in the middle of.
@@ -39,13 +50,13 @@ pub(super) struct ItemList {
 
 /// What a row and the buttons under it are drawn from.
 #[derive(Clone, Copy)]
-struct Shown<'a> {
-    id: ProjectId,
-    project: &'a Project,
-    shot: &'a Shot,
+pub(super) struct Shown<'a> {
+    pub(super) id: ProjectId,
+    pub(super) project: &'a Project,
+    pub(super) shot: &'a Shot,
     /// Who changes are for.
-    scope: SetHolder,
-    selected: Option<SetPart>,
+    pub(super) scope: SetHolder,
+    pub(super) selected: Option<SetPart>,
 }
 
 /// How much of `area` the list takes of the picture's width.
@@ -53,12 +64,23 @@ pub(super) fn width(area: Rect) -> f32 {
     (area.width() * 0.4).min(210.0)
 }
 
-/// Places `asset` where the world begins, so that it stands on the ground.
-pub(super) fn on_the_ground(
-    id: ProjectId,
-    project: &Project,
+/// The opposite corners of the box that is taken by something new, in its own space.
+type Size = [[f64; 3]; 2];
+
+/// Where something of a size is put so that it stands somewhere.
+pub(super) type Stand<'a> = dyn Fn(Size) -> [f64; 3] + 'a;
+
+/// On the ground where the world begins.
+pub(super) fn at_the_origin(size: Size) -> [f64; 3] {
+    [0.0, -size[0][1], 0.0]
+}
+
+/// Places `asset` where `stand` says. `None` if it can't stand in a Set.
+pub(super) fn placing(
+    (id, project): (ProjectId, &Project),
     holder: SetHolder,
     asset: AssetId,
+    stand: &Stand<'_>,
 ) -> Option<Command> {
     let found = project.asset(asset).ok()?;
     let bounds = match &found.spec {
@@ -66,15 +88,17 @@ pub(super) fn on_the_ground(
         MediaSpec::Splat(splat) => splat.bounds,
         _ => return None,
     };
-    let lowest = bounds.corrected(&found.correction).from[1];
-    let mut transform = Transform::default();
-    transform.position[1] = Millionths::new(-lowest.value()).unwrap_or(Millionths::ZERO);
+    let BoundingBox { from, to } = bounds.corrected(&found.correction);
+    let size = [from, to].map(|corner| corner.map(Millionths::value));
     Some(Command::PlaceSetPiece {
         project: id,
         holder,
         asset,
         name: None,
-        transform,
+        transform: Transform {
+            position: kept(stand(size)),
+            ..Transform::default()
+        },
     })
 }
 
@@ -84,29 +108,20 @@ impl ItemList {
         self.focus = part;
     }
 
-    /// Draws the list of what is in the Set of `shot`, where changes are for `scope`
-    /// and `selected` is selected.
-    pub(super) fn show(
-        &mut self,
-        ui: &mut Ui,
-        (id, project, shot): (ProjectId, &Project, &Shot),
-        scope: SetHolder,
-        selected: Option<SetPart>,
-    ) -> Asked {
+    /// Draws the list of what is in the Set of a Shot.
+    pub(super) fn show(&mut self, ui: &mut Ui, shown: Shown<'_>) -> Asked {
         let mut out = Asked::default();
-        let shown = Shown {
-            id,
-            project,
-            shot,
-            scope,
-            selected,
-        };
+        let (project, shot) = (shown.project, shown.shot);
         let scene = project.storyboard.scene_of(shot.id);
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
-                switch(ui, scope, scene, shot, &mut out);
-                add_menu(ui, shown, scene, &mut out);
+                switch(ui, shown.scope, scene, shot, &mut out);
+                let text = match shown.scope {
+                    SetHolder::Scene(_) => "Add to the Location",
+                    SetHolder::Shot(_) => "Add to this Shot",
+                };
+                ui.menu_button(text, |ui| add_menu(ui, shown, &at_the_origin, &mut out));
                 if let Some(scene) = scene {
                     heading(ui, format!("In the Location of “{}”", scene.name));
                     let holder = SetHolder::Scene(scene.id);
@@ -217,49 +232,110 @@ impl ItemList {
     /// to be removed.
     fn offers(&mut self, ui: &mut Ui, shown: Shown<'_>, held: Held<'_>, out: &mut Asked) -> bool {
         let Held { holder, thing } = held;
-        let (project, shot, part) = (shown.id, shown.shot.id, thing.part());
-        let is_inherited = matches!(holder, SetHolder::Scene(_));
-        let is_hidden = is_inherited && set_parts::is_hidden(shown.shot, part);
         let is_open = held.is_open(shown.scope);
         let mut removes = false;
         ui.horizontal_wrapped(|ui| {
             // What is where "Change for all Shots" was harms nothing if that was
             // clicked twice.
-            if let SetPart::Item(item) = part
+            if let SetPart::Item(item) = thing.part()
                 && is_open
                 && ui.small_button("Rename").clicked()
             {
                 self.renaming.start(item, thing.name());
             }
-            if !is_open {
-                let all = ui.small_button("Change for all Shots");
-                let about = "From then on, changes of the Location are for every Shot of its Scene";
-                if all.on_hover_text(about).clicked() {
-                    out.scope = Some(holder);
-                    self.focus = Some(part);
-                }
-                if let Some(copies) = only_here(project, shot, thing) {
-                    let only = egui::Button::new("Change only here").small();
-                    let only = ui.add_enabled(!is_hidden, only);
-                    let about = "Hides it in this Shot, which gets one of its own in its place";
-                    if only
-                        .on_hover_text(about)
-                        .on_disabled_hover_text("It is hidden here")
-                        .clicked()
-                    {
-                        out.command = Some(copies);
-                    }
-                }
+            if !is_open && for_whom(ui, shown, held, None, out) {
+                self.focus = Some(thing.part());
             }
-            if is_inherited {
-                let text = if is_hidden { "Show here" } else { "Hide here" };
-                if ui.small_button(text).clicked() {
-                    out.command = Some(hiding(project, shot, part, !is_hidden));
-                }
+            if let SetHolder::Scene(_) = holder {
+                hide(ui, shown, thing, None, out);
+            }
+            if let (true, Thing::SetPiece(_)) = (is_open, thing) {
+                let is_hidden = set_parts::is_hidden(shown.shot, thing.part());
+                put_buttons(ui, !is_hidden, out);
             }
             removes = is_open && ui.small_button("Remove").clicked();
         });
         removes
+    }
+}
+
+/// A button, which a screen reader is told is `of` something where that can't be
+/// told from what is around it.
+fn button(ui: &mut Ui, text: &str, of: Option<&str>, is_enabled: bool) -> Response {
+    let button = ui.add_enabled(is_enabled, Button::new(text).small());
+    if let Some(of) = of {
+        let label = format!("{text}: {of}");
+        button.widget_info(|| WidgetInfo::labeled(Role::Button, is_enabled, label.clone()));
+    }
+    button
+}
+
+/// The two ways in which what is inherited can be changed, if changes aren't for its
+/// Location. Returns whether they are to be from now on.
+fn for_whom(
+    ui: &mut Ui,
+    shown: Shown<'_>,
+    held: Held<'_>,
+    of: Option<&str>,
+    out: &mut Asked,
+) -> bool {
+    let all = button(ui, "Change for all Shots", of, true);
+    let about = "From then on, changes of the Location are for every Shot of its Scene";
+    let is_for_all = all.on_hover_text(about).clicked();
+    if is_for_all {
+        out.scope = Some(held.holder);
+    }
+    if let Some(copies) = only_here(shown.id, shown.shot.id, held.thing) {
+        let is_hidden = set_parts::is_hidden(shown.shot, held.thing.part());
+        let only = button(ui, "Change only here", of, !is_hidden);
+        let about = "Hides it in this Shot, which gets one of its own in its place";
+        if only
+            .on_hover_text(about)
+            .on_disabled_hover_text("It is hidden here")
+            .clicked()
+        {
+            out.command = Some(copies);
+        }
+    }
+    is_for_all
+}
+
+fn hide(ui: &mut Ui, shown: Shown<'_>, thing: Thing<'_>, of: Option<&str>, out: &mut Asked) {
+    let is_hidden = set_parts::is_hidden(shown.shot, thing.part());
+    let text = if is_hidden { "Show here" } else { "Hide here" };
+    if button(ui, text, of, true).clicked() {
+        out.command = Some(hiding(shown.id, shown.shot.id, thing.part(), !is_hidden));
+    }
+}
+
+/// What can be done here with `held`, which is inherited, while changes are for the
+/// Shot alone: for the picture, beside what it shows.
+pub(super) fn instead_of_handles(ui: &mut Ui, shown: Shown<'_>, held: Held<'_>, out: &mut Asked) {
+    let of = Some(held.thing.name());
+    aside(ui, "It is the Location's");
+    for_whom(ui, shown, held, of, out);
+    hide(ui, shown, held.thing, of, out);
+}
+
+/// Puts the selected Set Piece somewhere at once, if it is to be seen.
+pub(super) fn put_buttons(ui: &mut Ui, is_seen: bool, out: &mut Asked) {
+    for (put, text, about) in [
+        (
+            Put::OnTheFloor,
+            "Drop to the floor",
+            "Onto what is below it, or else the ground",
+        ),
+        (
+            Put::AtTheCamera,
+            "Place at the camera",
+            "Where the camera is at the playhead, facing where it looks",
+        ),
+    ] {
+        let button = ui.add_enabled(is_seen, Button::new(text).small());
+        let button = button.on_hover_text(about);
+        if button.on_disabled_hover_text("It is hidden here").clicked() {
+            out.put = Some(put);
+        }
     }
 }
 
@@ -297,106 +373,111 @@ fn switch(ui: &mut Ui, scope: SetHolder, scene: Option<&Scene>, shot: &Shot, out
     }
 }
 
-/// The menu of what can be added.
-fn add_menu(ui: &mut Ui, shown: Shown<'_>, scene: Option<&Scene>, out: &mut Asked) {
+/// What can be added, as the entries of a menu. What stands does so where `stand`
+/// says, and so do lights, above it.
+pub(super) fn add_menu(ui: &mut Ui, shown: Shown<'_>, stand: &Stand<'_>, out: &mut Asked) {
     let (project, holder) = (shown.id, shown.scope);
-    let text = match holder {
-        SetHolder::Scene(_) => "Add to the Location",
-        SetHolder::Shot(_) => "Add to this Shot",
-    };
-    ui.menu_button(text, |ui| {
-        ui.menu_button("Simple shape", |ui| {
-            for shape in SimpleShape::ALL {
-                if ui.button(shape.to_string()).clicked() {
-                    // They are made to stand on the ground where the world begins.
-                    out.command = Some(Command::PlaceSimpleShape {
-                        project,
-                        holder,
-                        shape,
-                        name: None,
-                        transform: Transform::default(),
-                    });
-                }
-            }
-        });
-        let assets = shown.project.assets.iter();
-        let mut assets = assets.filter(|asset| asset.kind().is_three_d()).peekable();
-        ui.add_enabled_ui(assets.peek().is_some(), |ui| {
-            let menu = ui.menu_button("3D Asset", |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for asset in assets {
-                        if ui.button(&asset.name).clicked() {
-                            out.command = on_the_ground(project, shown.project, holder, asset.id);
-                            ui.close();
-                        }
-                    }
-                });
-            });
-            let none = "Import a mesh or a splat first";
-            menu.response.on_disabled_hover_text(none);
-        });
-        for kind in new_lights() {
-            if ui.button(kind.name()).clicked() {
-                out.command = Some(Command::PlaceLight {
+    let scene = shown.project.storyboard.scene_of(shown.shot.id);
+    ui.menu_button("Simple shape", |ui| {
+        for shape in SimpleShape::ALL {
+            if ui.button(shape.to_string()).clicked() {
+                out.command = Some(Command::PlaceSimpleShape {
                     project,
                     holder,
+                    shape,
                     name: None,
-                    settings: LightSettings {
-                        kind,
-                        color: Color::WHITE,
-                        brightness: brightness(&kind),
+                    transform: Transform {
+                        position: kept(stand(size_of(shape))),
+                        ..Transform::default()
                     },
                 });
             }
         }
-        let free = scene.filter(|scene| {
-            holder == SetHolder::Scene(scene.id) && scene.location.environment.is_none()
-        });
-        let environment = ui.add_enabled(free.is_some(), egui::Button::new("Environment"));
-        let why_not = match holder {
-            SetHolder::Scene(_) => "The Location has one",
-            SetHolder::Shot(_) => "Only a Location has one, for all its Shots",
-        };
-        if let Some(scene) = free
-            && environment.clicked()
-        {
-            out.command = Some(Command::SetEnvironment {
-                project,
-                scene: scene.id,
-                environment: Some(Environment {
-                    kind: set_parts::first_colour(),
-                    brightness: Millionths::ONE,
-                }),
-            });
-            out.select = Some(SetPart::Environment);
-        }
-        environment.on_disabled_hover_text(why_not);
     });
+    let assets = shown.project.assets.iter();
+    let mut assets = assets.filter(|asset| asset.kind().is_three_d()).peekable();
+    ui.add_enabled_ui(assets.peek().is_some(), |ui| {
+        let menu = ui.menu_button("3D Asset", |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for asset in assets {
+                    if ui.button(&asset.name).clicked() {
+                        out.command = placing((project, shown.project), holder, asset.id, stand);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        let none = "Import a mesh or a splat first";
+        menu.response.on_disabled_hover_text(none);
+    });
+    for (index, kind) in new_lights([0.0; 3]).into_iter().enumerate() {
+        if ui.button(kind.name()).clicked() {
+            let kind = new_lights(stand([[0.0; 3]; 2]))[index];
+            out.command = Some(Command::PlaceLight {
+                project,
+                holder,
+                name: None,
+                settings: LightSettings {
+                    kind,
+                    color: Color::WHITE,
+                    brightness: brightness(&kind),
+                },
+            });
+        }
+    }
+    let free = scene.filter(|scene| {
+        holder == SetHolder::Scene(scene.id) && scene.location.environment.is_none()
+    });
+    let environment = ui.add_enabled(free.is_some(), Button::new("Environment"));
+    let why_not = match holder {
+        SetHolder::Scene(_) => "The Location has one",
+        SetHolder::Shot(_) => "Only a Location has one, for all its Shots",
+    };
+    if let Some(scene) = free
+        && environment.clicked()
+    {
+        out.command = Some(Command::SetEnvironment {
+            project,
+            scene: scene.id,
+            environment: Some(Environment {
+                kind: set_parts::first_colour(),
+                brightness: Millionths::ONE,
+            }),
+        });
+        out.select = Some(SetPart::Environment);
+    }
+    environment.on_disabled_hover_text(why_not);
 }
 
-fn millionths(numbers: [f64; 3]) -> [Millionths; 3] {
-    numbers.map(|number| Millionths::new(number).unwrap_or(Millionths::ZERO))
+/// The box of a simple shape.
+fn size_of(shape: SimpleShape) -> Size {
+    let [across, height, deep] = shape.size();
+    [
+        [-across / 2.0, 0.0, -deep / 2.0],
+        [across / 2.0, height, deep / 2.0],
+    ]
 }
 
 /// Towards where these angles say, or else down.
-fn aimed(angles: [f64; 2]) -> [Millionths; 3] {
-    set_parts::direction(angles).unwrap_or(millionths([0.0, -1.0, 0.0]))
+fn towards(angles: [f64; 2]) -> [Millionths; 3] {
+    set_parts::direction(angles).unwrap_or(kept([0.0, -1.0, 0.0]))
 }
 
-/// Lights as they are at first: before and above who stands where the world begins.
-fn new_lights() -> [LightKind; 3] {
+/// Lights as they are at first: before and above who stands `at` somewhere.
+fn new_lights(at: [f64; 3]) -> [LightKind; 3] {
+    let above = |by: [f64; 3]| kept([0, 1, 2].map(|i| at[i] + by[i]));
     [
         LightKind::Point {
-            position: millionths([1.0, 2.2, 1.5]),
+            position: above([1.0, 2.2, 1.5]),
         },
         LightKind::Spot {
-            position: millionths([1.0, 3.0, 2.0]),
-            direction: aimed([25.0, -45.0]),
+            position: above([1.0, 3.0, 2.0]),
+            direction: towards([25.0, -45.0]),
             inner: Millionths::whole(20),
             outer: Millionths::whole(35),
         },
         LightKind::Directional {
-            direction: aimed([30.0, -50.0]),
+            direction: towards([30.0, -50.0]),
         },
     ]
 }

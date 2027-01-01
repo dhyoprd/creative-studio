@@ -3,6 +3,8 @@
 
 use studio_core::{Camera, Format, Millionths};
 
+use crate::solid::Ray;
+
 /// A matrix, column by column. It is applied to a point from the left.
 pub type Matrix = [[f64; 4]; 4];
 
@@ -97,6 +99,26 @@ impl View {
             right.map(|part| part * self.half[0]),
             up.map(|part| part * self.half[1]),
         ]
+    }
+
+    /// What is at `point` of the picture, as [`View::seen`] has it. One more of its way
+    /// is one farther ahead.
+    pub(crate) fn ray(&self, [right, up]: [f64; 2]) -> Ray {
+        let [ahead, x, y] = self.towards();
+        Ray {
+            from: self.at,
+            way: along(along(ahead, x, right), y, up),
+        }
+    }
+
+    /// How far ahead `point` is, at the same everywhere in a plane across the view.
+    pub(crate) fn depth(&self, point: [f64; 3]) -> f64 {
+        dot(self.axes[2], self.at) - dot(self.axes[2], point)
+    }
+
+    /// The nearest that is shown.
+    pub(crate) fn near(&self) -> f64 {
+        self.near
     }
 
     /// Half of what is seen `distance` away, across and up, in metres.
@@ -199,6 +221,20 @@ pub(crate) fn after(matrix: &Matrix, other: &Matrix) -> Matrix {
     other.map(|column| apply(matrix, column))
 }
 
+/// What takes back where `matrix` takes a point, if that is a transform alone: a
+/// turn, a scale and a way. `None` if it makes everything flat.
+pub(crate) fn inverse(matrix: &Matrix) -> Option<Matrix> {
+    let [x, y, z, way] = matrix.map(|[x, y, z, _]| [x, y, z]);
+    let size = dot(cross(x, y), z);
+    if size == 0.0 {
+        return None;
+    }
+    let rows = [cross(y, z), cross(z, x), cross(x, y)].map(|row| row.map(|part| part / size));
+    let column = |axis: usize| [rows[0][axis], rows[1][axis], rows[2][axis], 0.0];
+    let [a, b, c] = rows.map(|row| -dot(row, way));
+    Some([column(0), column(1), column(2), [a, b, c, 1.0]])
+}
+
 pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -261,6 +297,32 @@ mod tests {
         let moved = orbit.moved(0.25, 0.0);
         let seen = View::outside(&moved, 1.0).seen(orbit.target).unwrap();
         assert!(near(seen, [-0.5, 0.0]), "{seen:?}");
+    }
+
+    #[test]
+    fn a_ray_goes_through_what_is_seen_there() {
+        let view = View::outside(&Orbit::default(), 1.5);
+        for point in [[0.0, 0.0], [0.7, -0.4], [-1.0, 1.0]] {
+            let at = view.ray(point).at(3.0);
+            assert!(near(view.seen(at).unwrap(), point), "{point:?}");
+            assert!((view.depth(at) - 3.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn an_inverse_takes_everything_back() {
+        let matrix = [
+            [0.0, 2.0, 0.0, 0.0],
+            [-3.0, 0.0, 1.0, 0.0],
+            [0.0, 0.5, -1.0, 0.0],
+            [7.0, -8.0, 9.0, 1.0],
+        ];
+        let point = [1.0, 2.0, 3.0, 1.0];
+        let back = apply(&inverse(&matrix).unwrap(), apply(&matrix, point));
+        let is_same = |(a, b): (f64, f64)| (a - b).abs() < 1e-9;
+        assert!(back.into_iter().zip(point).all(is_same), "{back:?}");
+        let flat = [matrix[0], matrix[0], matrix[2], matrix[3]];
+        assert_eq!(inverse(&flat), None);
     }
 
     #[test]

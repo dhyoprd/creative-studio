@@ -81,6 +81,36 @@ pub enum LightKind {
     },
 }
 
+impl LightKind {
+    /// Where it is, if it is anywhere.
+    pub fn position(&self) -> Option<[Millionths; 3]> {
+        let mut kind = *self;
+        kind.position_mut().copied()
+    }
+
+    /// Where it shines, if that is one way.
+    pub fn direction(&self) -> Option<[Millionths; 3]> {
+        let mut kind = *self;
+        kind.direction_mut().copied()
+    }
+
+    pub fn position_mut(&mut self) -> Option<&mut [Millionths; 3]> {
+        match self {
+            LightKind::Point { position } | LightKind::Spot { position, .. } => Some(position),
+            LightKind::Directional { .. } => None,
+        }
+    }
+
+    pub fn direction_mut(&mut self) -> Option<&mut [Millionths; 3]> {
+        match self {
+            LightKind::Spot { direction, .. } | LightKind::Directional { direction } => {
+                Some(direction)
+            }
+            LightKind::Point { .. } => None,
+        }
+    }
+}
+
 /// What is to be different about a light. The rest stays.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LightChange {

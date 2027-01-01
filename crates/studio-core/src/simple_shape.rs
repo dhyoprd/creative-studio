@@ -37,6 +37,17 @@ impl SimpleShape {
         SimpleShape::Ball,
         SimpleShape::Figure,
     ];
+
+    /// How many metres it is from left to right, from the ground up and from back to
+    /// front. It stands about in the middle of that: the feet of the figure point
+    /// forward.
+    pub fn size(self) -> [f64; 3] {
+        match self {
+            SimpleShape::Floor => [5.0, 0.0, 5.0],
+            SimpleShape::Box | SimpleShape::Cylinder | SimpleShape::Ball => [1.0; 3],
+            SimpleShape::Figure => [0.64, 1.75, 0.34],
+        }
+    }
 }
 
 /// As its Asset is called.

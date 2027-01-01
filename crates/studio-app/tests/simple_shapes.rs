@@ -29,13 +29,14 @@ fn each_shape_is_an_asset_once(studio: &mut dyn Studio, bundles: &Path) {
     let film = &mut Film::new(studio, bundles, 24, (128, 96));
     let project = film.project;
     let mut shapes = Vec::new();
-    for (shape, name, size) in [
-        (SimpleShape::Floor, "Floor", [5.0, 0.0, 5.0]),
-        (SimpleShape::Box, "Box", [1.0, 1.0, 1.0]),
-        (SimpleShape::Cylinder, "Cylinder", [1.0, 1.0, 1.0]),
-        (SimpleShape::Ball, "Ball", [1.0, 1.0, 1.0]),
-        // As high as the person that the Set Viewport draws.
-        (SimpleShape::Figure, "Human figure", [0.64, 1.75, 0.34]),
+    // As high as the person that the Set Viewport draws.
+    assert_eq!(SimpleShape::Figure.size()[1], 1.75);
+    for (shape, name) in [
+        (SimpleShape::Floor, "Floor"),
+        (SimpleShape::Box, "Box"),
+        (SimpleShape::Cylinder, "Cylinder"),
+        (SimpleShape::Ball, "Ball"),
+        (SimpleShape::Figure, "Human figure"),
     ] {
         let reply = film.in_one_step(Command::AddSimpleShape { project, shape });
 
@@ -54,9 +55,13 @@ fn each_shape_is_an_asset_once(studio: &mut dyn Studio, bundles: &Path) {
         };
         assert!(!animated);
         assert_eq!(bounds.from[1], Millionths::ZERO, "it stands on the ground");
-        for (axis, side) in size.into_iter().enumerate() {
-            let found = bounds.to[axis].value() - bounds.from[axis].value();
-            assert!((found - side).abs() < 0.001, "{name}: {found} for {side}");
+        for (axis, side) in shape.size().into_iter().enumerate() {
+            let [from, to] = [bounds.from, bounds.to].map(|corner| corner[axis].value());
+            assert!((to - from - side).abs() < 0.001, "{name}: {from} to {to}");
+            assert!(
+                axis == 1 || (from + to).abs() / 2.0 < 0.05,
+                "{name}: {from} to {to}"
+            );
         }
         shapes.push((shape, id));
     }

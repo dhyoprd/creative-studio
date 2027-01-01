@@ -4,12 +4,15 @@
 use studio_core::{Camera, CameraKey, CameraPath, Color, Format, Light, LightKind, Rational};
 
 use super::DrawState;
+use super::pick::light_position;
 use crate::view::{Matrix, View, along, apply, cross, unit, values};
 
 /// Colours in linear light.
 type Colour = [f32; 3];
 /// How long what shows where a light shines is, in metres.
-const SHINES: f64 = 0.8;
+pub(super) const SHINES: f64 = 0.8;
+/// How far before its lens the camera's picture is drawn, in metres.
+const CAMERA_LENGTH: f64 = 0.7;
 const GRID: Colour = [0.06, 0.06, 0.07];
 /// Every tenth line of the grid.
 const TENTH: Colour = [0.16, 0.16, 0.18];
@@ -234,28 +237,22 @@ impl Drawing {
         }
     }
 
-    /// Where `light` is, in its own colour, and where it shines. One that is nowhere
-    /// is shown before where the world begins, on its way there.
+    /// Where `light` is, in its own colour, and where it shines.
     pub fn light(&mut self, light: &Light, view: &View, is_selected: bool) {
-        const AWAY: f64 = 3.0;
         let colour = match is_selected {
             true => SELECTED,
             false => of_light(light.settings.color),
         };
+        let position = light_position(&light.settings.kind);
         match light.settings.kind {
-            LightKind::Point { position } => {
-                let position = values(position);
+            LightKind::Point { .. } => {
                 self.rays(position, 0.015 * view.distance(position), colour);
             }
             LightKind::Spot {
-                position,
-                direction,
-                outer,
-                ..
-            } => self.cone(values(position), values(direction), outer.value(), colour),
+                direction, outer, ..
+            } => self.cone(position, values(direction), outer.value(), colour),
             LightKind::Directional { direction } => {
-                let direction = values(direction);
-                self.arrows(along([0.0; 3], direction, -AWAY), direction, colour);
+                self.arrows(position, values(direction), colour);
             }
         }
     }
@@ -309,11 +306,10 @@ impl Drawing {
     /// The camera as the lines from its lens to the corners of its picture,
     /// with a mark on the upper edge.
     pub fn camera(&mut self, camera: &Camera, format: Format) {
-        const LENGTH: f64 = 0.7;
         let at = position(camera);
         let [right, up, back] = camera.axes();
-        let half = View::through(camera, format).half_at(LENGTH);
-        let middle = along(at, back, -LENGTH);
+        let half = View::through(camera, format).half_at(CAMERA_LENGTH);
+        let middle = along(at, back, -CAMERA_LENGTH);
         let point = |x: f64, y: f64| {
             let across = along(middle, right, x * half[0]);
             along(across, up, y * half[1])
@@ -343,6 +339,13 @@ fn between(path: &CameraPath, two: &[CameraKey], piece: usize, pieces: usize) ->
     });
     // Times too fine to be split are close enough to go straight.
     time.map_or(two[1].camera, |time| path.at(time))
+}
+
+/// From where to where the camera is drawn.
+pub(super) fn camera_along(camera: &Camera) -> [[f64; 3]; 2] {
+    let at = position(camera);
+    let [_, _, back] = camera.axes();
+    [at, along(at, back, -CAMERA_LENGTH)]
 }
 
 pub(super) fn position(camera: &Camera) -> [f64; 3] {

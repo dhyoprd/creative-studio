@@ -88,6 +88,11 @@ impl Screen {
         self.renderer.as_ref()?.environment()
     }
 
+    /// What was drawn last, if anything was.
+    pub(super) fn picture(&self) -> Option<&SetRenderer> {
+        self.renderer.as_ref()
+    }
+
     /// Keeps nothing of the picture on the GPU if it wasn't in this frame.
     pub(crate) fn end_frame(&mut self) {
         if !std::mem::take(&mut self.is_shown)
