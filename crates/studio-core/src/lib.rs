@@ -203,7 +203,7 @@ pub use speech::{
     text_length,
 };
 pub use storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
-pub use take::{Take, TakeId, TakeOutput};
+pub use take::{Take, TakeEndpoint, TakeId, TakeOutput};
 pub use tensor::{DType, Device, HostStager, StageError, SyncToken, TensorHandle};
 pub use time::{Rational, TimeRange};
 pub use timeline::{

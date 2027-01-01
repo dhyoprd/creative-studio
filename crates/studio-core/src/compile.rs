@@ -121,6 +121,19 @@ impl ExecutionDag {
         }
     }
 
+    /// The Output Nodes and every Node that feeds them, in the DAG's order.
+    pub(crate) fn behind_outputs(&self) -> impl Iterator<Item = &DagNode> {
+        // Every Node comes after those that feed it.
+        let mut feeding = BTreeSet::new();
+        for node in self.nodes.iter().rev() {
+            if node.output || feeding.contains(&node.id) {
+                feeding.extend(node.inputs.iter().map(|input| input.from.node));
+                feeding.insert(node.id);
+            }
+        }
+        (self.nodes.iter()).filter(move |node| feeding.contains(&node.id))
+    }
+
     /// What a Run of `targets` executes: them and every Node that feeds
     /// them, or without `targets` the whole DAG. Fails with
     /// [`Error::NodeNotFound`] for a target the DAG doesn't have.

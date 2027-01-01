@@ -62,6 +62,7 @@ use crate::sound_fill;
 use crate::sound_io::SoundIo;
 use crate::sounds::measure_values;
 use crate::speech::{DagVoice, DagVoiceReference, ToldVoice, insists_on_words};
+use crate::take::{self, TakeEndpoint, TakeId};
 use crate::time::{Rational, TimeRange};
 use crate::voice::VoiceId;
 use crate::words::WordTimings;
@@ -123,6 +124,8 @@ pub(crate) struct NewTake {
     pub(crate) fallbacks: Vec<TakeFallback>,
     /// The Characters behind the media.
     pub(crate) characters: Vec<TakeCharacter>,
+    /// The Endpoints behind the media.
+    pub(crate) endpoints: Vec<TakeEndpoint>,
 }
 
 /// The engine's Run machinery: its worker pools and Job layer.
@@ -1342,7 +1345,7 @@ impl Coordinator {
 
     /// The Take of a Run whose every Node finished, kept through the writer,
     /// if it completed the graph's Output Nodes and there are any.
-    fn yield_take(&self, states: &[NodeState]) -> (RunOutcome, Option<crate::take::TakeId>) {
+    fn yield_take(&self, states: &[NodeState]) -> (RunOutcome, Option<TakeId>) {
         if !self.yields_take {
             return (RunOutcome::Succeeded, None);
         }
@@ -1384,6 +1387,11 @@ impl Coordinator {
             compiled_at: self.dag.revision,
             media,
             characters: character_lock::behind(&self.dag, &fallbacks),
+            endpoints: take::endpoints_behind(
+                &self.dag,
+                &fallbacks,
+                &self.runner.services.providers.endpoints(),
+            ),
             fallbacks: behind.collect(),
         };
         match self.writer.keep_take(self.dag.owner, made) {

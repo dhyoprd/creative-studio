@@ -706,6 +706,110 @@ fn a_talking_video_node_says_what_it_lacks() {
     }
 }
 
+/// What the Inspector says of an Endpoint without limits.
+const ALLOWED: &str = "Usage terms: commercial use is allowed.";
+
+/// The test Provider under other terms of use, which run its Jobs the same.
+struct Under {
+    terms: Option<UsageTerms>,
+    provider: Arc<dyn Provider>,
+}
+
+/// The engine over the test Provider, whose terms of use are `terms`.
+fn under(terms: Option<UsageTerms>) -> TestRoot {
+    TestRoot::with_services(|services| {
+        let provider = services.providers.providers()[0].clone();
+        let under: Arc<dyn Provider> = Arc::new(Under { terms, provider });
+        services.providers = Arc::new(ProviderRegistry::new(vec![under]));
+    })
+}
+
+impl Provider for Under {
+    fn id(&self) -> ProviderId {
+        self.provider.id()
+    }
+
+    fn endpoints(&self) -> Vec<EndpointDescriptor> {
+        let mut endpoints = self.provider.endpoints();
+        for endpoint in &mut endpoints {
+            endpoint.usage_terms = self.terms.clone();
+        }
+        endpoints
+    }
+
+    fn can_resume(&self) -> bool {
+        self.provider.can_resume()
+    }
+
+    fn submit<'a>(
+        &'a self,
+        endpoint: &'a EndpointDescriptor,
+        request: &'a JobRequest,
+        workspace: &'a JobWorkspace,
+    ) -> ProviderFuture<'a, Result<JobHandle, ProviderError>> {
+        self.provider.submit(endpoint, request, workspace)
+    }
+
+    fn poll<'a>(
+        &'a self,
+        job: &'a JobHandle,
+        workspace: &'a JobWorkspace,
+    ) -> ProviderFuture<'a, Result<JobStatus, ProviderError>> {
+        self.provider.poll(job, workspace)
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        job: &'a JobHandle,
+    ) -> ProviderFuture<'a, Result<CancelOutcome, ProviderError>> {
+        self.provider.cancel(job)
+    }
+}
+
+#[test]
+fn what_an_endpoint_allows_is_told_before_a_run_and_kept_with_the_take() {
+    const LIMIT: &str = "Restricted use: Never in film or <b>TV</b>.";
+    let note = "Never in film\n or <b>TV</b>".to_owned();
+    let root = under(Some(UsageTerms::Restricted { note }));
+    let (project, bundle) = built(&root, "text_to_video");
+    let mut ui = shown(root, project, &bundle);
+    let title = ui.painted_at(VIDEO)[0].center();
+    ui.click_at(title);
+
+    assert_eq!(node(&ui).pin, None, "Routing chose the Endpoint");
+    assert!(ui.has(&format!("Goes to {PLAIN}")));
+    assert!(ui.has(LIMIT), "before anything is paid");
+
+    ui.click("Run");
+    ui.wait_until("the Take", |ui| ui.has("Take 1"));
+    let heading = format!("Restricted use: {PLAIN}");
+    assert!(ui.has(&heading), "the Take says so without being opened");
+    let told = "Never in film or <b>TV</b>.";
+    assert!(!ui.has(told));
+    click(&mut ui, &heading);
+    assert!(ui.has(told));
+
+    // The Provider allows more by now, but not of what was made before.
+    let project = ui.engine_project().0;
+    ui.root.apply_session(Command::CloseProject { project });
+    let later = under(Some(UsageTerms::Commercial));
+    let (project, _) = later.open(&bundle).unwrap();
+    let mut ui = shown(later, project, &bundle);
+    let title = ui.painted_at(VIDEO)[0].center();
+    ui.click_at(title);
+    assert!(ui.has(ALLOWED));
+    assert!(!ui.has(LIMIT));
+    assert!(ui.has(&heading));
+}
+
+#[test]
+fn terms_that_nobody_has_checked_are_not_told_as_allowed() {
+    let ui = video_selected(under(None));
+
+    assert!(ui.has("Usage terms: nobody has checked what its Provider's terms allow."));
+    assert!(!ui.has(ALLOWED));
+}
+
 /// The Endpoints of a real catalogue, whose Jobs nobody runs here.
 struct Catalogue(Vec<EndpointDescriptor>);
 

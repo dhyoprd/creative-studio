@@ -919,6 +919,7 @@ impl Change {
                     media,
                     fallbacks,
                     characters,
+                    endpoints,
                 } = made;
                 let id = state.next_ids.take();
                 let mut assets = Vec::new();
@@ -952,6 +953,7 @@ impl Change {
                     outputs,
                     fallbacks,
                     characters,
+                    endpoints,
                 };
                 let edit = Edit::InsertTake {
                     owner,

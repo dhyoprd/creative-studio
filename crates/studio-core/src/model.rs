@@ -459,6 +459,7 @@ mod tests {
             outputs: Vec::new(),
             fallbacks: Vec::new(),
             characters: Vec::new(),
+            endpoints: Vec::new(),
         }];
         let project = Project {
             clones: Vec::new(),

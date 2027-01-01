@@ -16979,6 +16979,13 @@
           "$ref": "#/$defs/Revision",
           "description": "The project revision whose Node Graph the Run compiled."
         },
+        "endpoints": {
+          "description": "The Endpoints its media was made with, one for each Node behind it that\nhas a Job, in the Execution DAG's order. A Take from before they were\nkept has none.",
+          "items": {
+            "$ref": "#/$defs/TakeEndpoint"
+          },
+          "type": "array"
+        },
         "fallbacks": {
           "description": "The Nodes behind its media whose Jobs ran on another Endpoint than the\none compiled, not only the Output Nodes, in the Execution DAG's order.",
           "items": {
@@ -17030,6 +17037,45 @@
         "character",
         "name",
         "sent"
+      ],
+      "type": "object"
+    },
+    "TakeEndpoint": {
+      "description": "An Endpoint that a Take was made with, and what it allowed of the output\nwhen the Take was kept. What it allows later changes nothing here.",
+      "properties": {
+        "endpoint": {
+          "$ref": "#/$defs/EndpointId",
+          "description": "The one the Node's Job ran on, which after a fallback isn't the one\ncompiled."
+        },
+        "node": {
+          "$ref": "#/$defs/NodeId"
+        },
+        "output_rights": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputRights"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What its Model's licence allowed. `None` if nobody had checked."
+        },
+        "usage_terms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UsageTerms"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What its Provider's terms allowed. `None` if nobody had checked."
+        }
+      },
+      "required": [
+        "node",
+        "endpoint"
       ],
       "type": "object"
     },

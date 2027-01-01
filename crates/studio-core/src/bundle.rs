@@ -331,6 +331,9 @@ const MIGRATIONS: &[&str] = &[
     // clones, if it does, both in their serde form.
     "ALTER TABLE project ADD COLUMN clones TEXT NOT NULL DEFAULT '[]';
      ALTER TABLE job ADD COLUMN cloning TEXT;",
+    // 28: the Endpoints behind each Take and what they allowed of it, in their
+    // serde form.
+    "ALTER TABLE take ADD COLUMN endpoints TEXT NOT NULL DEFAULT '[]';",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -866,7 +869,7 @@ impl Bundle {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT id, shot, compiled_at, fallbacks, characters, cue
+                "SELECT id, shot, compiled_at, fallbacks, characters, cue, endpoints
                  FROM take ORDER BY position",
             )
             .map_err(Error::storage)?;
@@ -879,11 +882,12 @@ impl Bundle {
                     row.get::<_, String>(3)?,
                     row.get::<_, String>(4)?,
                     optional_unsigned(row, 5)?,
+                    row.get::<_, String>(6)?,
                 ))
             })
             .map_err(Error::storage)?;
         for row in rows {
-            let (id, shot, compiled_at, fallbacks, characters, cue) =
+            let (id, shot, compiled_at, fallbacks, characters, cue, endpoints) =
                 row.map_err(|error| self.reading("damaged Take rows", error))?;
             let owner = stored_owner(shot, cue)
                 .map_err(|why| self.damaged(format!("Take {id} {why}")))?
@@ -894,6 +898,9 @@ impl Bundle {
             let characters = serde_json::from_str(&characters).map_err(|error| {
                 self.damaged(format!("the Characters of Take {id} are damaged: {error}"))
             })?;
+            let endpoints = serde_json::from_str(&endpoints).map_err(|error| {
+                self.damaged(format!("the Endpoints of Take {id} are damaged: {error}"))
+            })?;
             let owned = project
                 .owned_mut(owner)
                 .map_err(|_| self.damaged(format!("Take {id} is of {owner}, which is missing")))?;
@@ -903,6 +910,7 @@ impl Bundle {
                 outputs: outputs.remove(&id).unwrap_or_default(),
                 fallbacks,
                 characters,
+                endpoints,
             });
         }
         for owner in project.owners() {
@@ -1554,8 +1562,8 @@ impl Bundle {
             let mut take_row = tx
                 .prepare(
                     "INSERT INTO take (id, shot, position, compiled_at, fallbacks, characters,
-                                       cue)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                                       cue, endpoints)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 )
                 .map_err(Error::storage)?;
             let mut output_row = tx
@@ -1576,6 +1584,7 @@ impl Bundle {
                             json(&take.fallbacks)?,
                             json(&take.characters)?,
                             cue,
+                            json(&take.endpoints)?,
                         ])
                         .map_err(Error::storage)?;
                     for (position, output) in take.outputs.iter().enumerate() {
@@ -2426,6 +2435,46 @@ mod tests {
         assert_eq!(reopened.project, state.project);
         assert_eq!(deleted, CharacterId(1));
         assert_eq!(reopened.next_ids.character, CharacterId(4));
+    }
+
+    #[test]
+    fn a_take_from_before_its_endpoints_were_kept_has_none_and_a_new_one_keeps_them() {
+        use crate::providers::{OutputRights, UsageTerms};
+        use crate::take::TakeEndpoint;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Pilot.studio");
+        version_6_bundle(&path);
+        let mut conn = Connection::open(path.join(DATABASE)).unwrap();
+        let adds_them = |step: &&str| step.contains("take ADD COLUMN endpoints");
+        let before = MIGRATIONS.iter().position(adds_them).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..before], &path).unwrap();
+        let old_take = "INSERT INTO take (id, shot, position, compiled_at, fallbacks, characters)
+                        VALUES (1, 1, 0, 2, '[]', '[]')";
+        conn.execute(old_take, []).unwrap();
+        drop(conn);
+
+        let (mut bundle, mut state, revision) = Bundle::open(&path).unwrap();
+        let take = &mut state.project.storyboard.unplaced[0].takes[0];
+        let given = take.endpoints.clone();
+        let note = "Not for film".to_owned();
+        let made_with = |node, output_rights, usage_terms| TakeEndpoint {
+            node: NodeId(node),
+            endpoint: EndpointId("fake/video".to_owned()),
+            output_rights,
+            usage_terms,
+        };
+        let restricted = Some(UsageTerms::Restricted { note });
+        take.endpoints = vec![
+            made_with(3, Some(OutputRights::Commercial), restricted),
+            made_with(4, None, None),
+        ];
+        bundle.save(&state, revision.next()).unwrap();
+        drop(bundle);
+        let (_, reopened, _) = Bundle::open(&path).unwrap();
+
+        assert_eq!(given, []);
+        assert_eq!(reopened.project, state.project);
     }
 
     #[test]

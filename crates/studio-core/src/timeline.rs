@@ -814,6 +814,7 @@ pub(crate) mod tests {
             outputs: outputs.collect(),
             fallbacks: Vec::new(),
             characters: Vec::new(),
+            endpoints: Vec::new(),
         });
         shot.selected_take = Some(id);
         id
