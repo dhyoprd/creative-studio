@@ -4,6 +4,7 @@
 use egui::{RichText, Ui};
 use studio_core::{Character, CharacterId, DagCharacter, DagNode, DagReference, Project};
 
+use crate::characters::Target;
 use crate::legible::{self, aside};
 use crate::rows::action;
 
@@ -13,7 +14,7 @@ pub(super) struct Outcome {
     /// These, in this order.
     pub(super) set: Option<Vec<CharacterId>>,
     /// To see to the project's Characters.
-    pub(super) panel: bool,
+    pub(super) panel: Option<Target>,
 }
 
 /// Draws the Characters `cast` of a Node. `routed` is what compile made of the Node, if it compiles.
@@ -49,7 +50,9 @@ pub(super) fn show(
             (Some(character), _) if character.references.is_empty() => {
                 let bare = format!("{name} has no images yet, so nobody can recognise them.");
                 ui.colored_label(legible::error(ui.visuals()), bare);
-                out.panel |= action(ui, "Add images…", &format!("Add images of {name}")).clicked();
+                if action(ui, "Add images…", &format!("Add images of {name}")).clicked() {
+                    out.panel = Some(Target::Character(id));
+                }
             }
             (Some(_), Some(sent)) => images(ui, project, sent),
             (Some(_), None) => {}
@@ -58,7 +61,9 @@ pub(super) fn show(
     let others = || project.characters.iter().filter(|c| !cast.contains(&c.id));
     if project.characters.is_empty() {
         ui.weak("The project has no Characters yet.");
-        out.panel |= ui.button("Create one…").clicked();
+        if ui.button("Create one…").clicked() {
+            out.panel = Some(Target::Cast);
+        }
     } else if others().next().is_some()
         && let Some(added) = menu(ui, others())
     {

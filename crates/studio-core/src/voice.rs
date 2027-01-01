@@ -223,6 +223,12 @@ impl Project {
         self.voices.iter().map(spoken).collect()
     }
 
+    /// `name` as it is kept if the Voice `id` takes it, or a new one does if that
+    /// is `None`; or why it can't.
+    pub fn voice_name(&self, id: Option<VoiceId>, name: &str) -> Result<String, VoiceProblem> {
+        usable_name(&self.voices, id, name)
+    }
+
     fn speaking_in(&self, voice: VoiceId) -> Vec<CharacterId> {
         let own = self.characters.iter().filter(|c| c.voice == Some(voice));
         own.map(|character| character.id).collect()
@@ -311,14 +317,6 @@ impl Project {
             character.voice = character.voice.filter(|&voice| voice != id);
         }
         Ok((self.voices.remove(index), index, characters))
-    }
-}
-
-impl Project {
-    /// `name` as it is kept if the Voice `id` takes it, or a new one does if that
-    /// is `None`; or why it can't.
-    pub fn voice_name(&self, id: Option<VoiceId>, name: &str) -> Result<String, VoiceProblem> {
-        usable_name(&self.voices, id, name)
     }
 }
 

@@ -1,28 +1,59 @@
-//! Which part of a recording a Voice goes by, in seconds: a sound has no Frames
-//! to count.
+//! Which part of a recording a Voice goes by.
 
 use egui::Ui;
 use studio_core::{Rational, TimeRange};
 
 use crate::drafts::{Drafts, Entry};
 use crate::inspector;
-use crate::snap;
-
-/// `time` as people write seconds, to the millisecond.
-pub(super) fn written(time: Rational) -> String {
-    let seconds = format!("{:.3}", snap::seconds(time));
-    seconds
-        .trim_end_matches('0')
-        .trim_end_matches('.')
-        .to_owned()
-}
+use crate::words::{part, seconds, sentence};
 
 /// What is gone by of a recording of `duration` seconds.
 pub(super) fn in_words(range: Option<TimeRange>, duration: Rational) -> String {
     match range {
-        None => format!("All of it, {} s", written(duration)),
-        Some(TimeRange { start, end }) => {
-            format!("From {} s to {} s", written(start), written(end))
+        None => format!("All of it, {} s", seconds(duration)),
+        Some(range) => sentence(&part(range)).trim_end_matches('.').to_owned(),
+    }
+}
+
+/// An end of a part, which has a box of its own.
+#[derive(Debug, Clone, Copy)]
+enum End {
+    From,
+    To,
+}
+
+impl End {
+    fn name(self) -> &'static str {
+        match self {
+            End::From => "From",
+            End::To => "To",
+        }
+    }
+
+    fn of(self, range: TimeRange) -> Rational {
+        match self {
+            End::From => range.start,
+            End::To => range.end,
+        }
+    }
+
+    /// The times this end of `range` may have, in a recording of `duration`
+    /// seconds.
+    fn limits(self, range: TimeRange, duration: Rational) -> [Rational; 2] {
+        match self {
+            End::From => [Rational::ZERO, range.end],
+            End::To => [range.start, duration],
+        }
+    }
+
+    /// `range` with this end at `time`.
+    fn put(self, range: TimeRange, time: Rational) -> TimeRange {
+        match self {
+            End::From => TimeRange {
+                start: time,
+                ..range
+            },
+            End::To => TimeRange { end: time, ..range },
         }
     }
 }
@@ -41,54 +72,49 @@ pub(super) fn boxes(
     });
     let mut out = None;
     ui.columns(2, |columns| {
-        for (ui, is_start) in columns.iter_mut().zip([true, false]) {
-            let (name, shown) = match is_start {
-                true => ("From", now.start),
-                false => ("To", now.end),
-            };
+        for (ui, end) in columns.iter_mut().zip([End::From, End::To]) {
+            let name = end.name();
             ui.label(format!("{name} (seconds)"));
             let id = ui.make_persistent_id(("range", name));
             let label = format!("{name}, in seconds");
-            let typed = drafts.text_box(ui, id, &label, &written(shown), Entry::Value);
-            if let Some(typed) = typed {
-                out = Some(put(now, is_start, duration, &typed));
+            let shown = seconds(end.of(now));
+            if let Some(typed) = drafts.text_box(ui, id, &label, &shown, Entry::Value) {
+                out = Some(moved(now, end, duration, &typed));
             }
         }
     });
     out
 }
 
-/// `now` with its start, or else its end, where `typed` has it.
-fn put(
+/// `now` with `end` where `typed` has it.
+fn moved(
     now: TimeRange,
-    is_start: bool,
+    end: End,
     duration: Rational,
     typed: &str,
 ) -> Result<Option<TimeRange>, String> {
-    let (name, least, most) = match is_start {
-        true => ("From", Rational::ZERO, now.end),
-        false => ("To", now.start, duration),
-    };
-    let number = typed.trim().trim_end_matches(['s', 'S']).trim_end();
     let wrong = || {
-        let (least, most) = (written(least), written(most));
+        let [least, most] = end.limits(now, duration).map(seconds);
+        let name = end.name();
         format!("{name}: “{typed}” is not a time between {least} s and {most} s.")
     };
+    let number = typed.trim().trim_end_matches(['s', 'S']).trim_end();
     let time = inspector::rational(number).ok_or_else(wrong)?;
-    // The end is rarely a whole millisecond, and is meant by what is shown for it.
-    let time = match !is_start && written(time) == written(duration) {
+    // A recording rarely ends on a whole millisecond, and its end is meant by what
+    // is shown for it.
+    let time = match seconds(time) == seconds(duration) {
         true => duration,
         false => time,
     };
-    let (start, end) = match is_start {
-        true => (time, now.end),
-        false => (now.start, time),
-    };
-    if start < Rational::ZERO || end > duration || start >= end {
+    let part = end.put(now, time);
+    let is_within = part.start >= Rational::ZERO && part.end <= duration;
+    // What reads as nothing is hardly more.
+    let is_nothing = part.start >= part.end || seconds(part.start) == seconds(part.end);
+    if !is_within || is_nothing {
         return Err(wrong());
     }
-    let is_all = start == Rational::ZERO && end == duration;
-    Ok((!is_all).then_some(TimeRange { start, end }))
+    let is_all = part.start == Rational::ZERO && part.end == duration;
+    Ok((!is_all).then_some(part))
 }
 
 #[cfg(test)]
@@ -97,13 +123,6 @@ mod tests {
 
     fn millis(millis: i64) -> Rational {
         Rational::new(millis, 1000).unwrap()
-    }
-
-    #[test]
-    fn a_time_is_written_without_what_says_nothing() {
-        for (time, said) in [(0, "0"), (6000, "6"), (1500, "1.5"), (12, "0.012")] {
-            assert_eq!(written(millis(time)), said);
-        }
     }
 
     #[test]
@@ -118,34 +137,26 @@ mod tests {
             start: millis(1500),
             end: millis(4000),
         };
-
-        assert_eq!(
-            put(all, true, duration, "1.5 s"),
-            Ok(Some(TimeRange {
-                start: millis(1500),
-                ..all
-            }))
-        );
-        assert_eq!(
-            put(part, false, duration, "6"),
-            Ok(Some(TimeRange {
-                end: duration,
-                ..part
-            }))
-        );
         let to_the_end = TimeRange {
             end: duration,
             ..part
         };
-        assert_eq!(put(to_the_end, true, duration, "0"), Ok(None));
-        for (is_start, typed) in [
-            (true, "4"),
-            (true, "-1"),
-            (true, "soon"),
-            (false, "1.5"),
-            (false, "7"),
+
+        assert_eq!(
+            moved(all, End::From, duration, "1.5 s"),
+            Ok(Some(to_the_end))
+        );
+        assert_eq!(moved(part, End::To, duration, "6"), Ok(Some(to_the_end)));
+        assert_eq!(moved(to_the_end, End::From, duration, "0"), Ok(None));
+        for (now, end, typed) in [
+            (part, End::From, "4"),
+            (part, End::From, "-1"),
+            (part, End::From, "soon"),
+            (part, End::To, "1.5"),
+            (part, End::To, "7"),
+            (all, End::From, "6"),
         ] {
-            let why = put(part, is_start, duration, typed).unwrap_err();
+            let why = moved(now, end, duration, typed).unwrap_err();
             assert!(why.contains("is not a time between"), "{why}");
         }
     }

@@ -13,8 +13,8 @@ use crate::words::full_name;
 pub(super) enum Somebody {
     /// To be seen, or to speak.
     Character(CharacterId),
-    /// To speak.
-    Speaker(VoiceChoice),
+    /// To speak as.
+    SpeaksAs(VoiceChoice),
 }
 
 impl Somebody {
@@ -24,40 +24,40 @@ impl Somebody {
             (Somebody::Character(id), ParamValue::Voice(choice)) => {
                 *choice == Some(VoiceChoice::Character(id))
             }
-            (Somebody::Speaker(speaker), ParamValue::Voice(choice)) => *choice == Some(speaker),
+            (Somebody::SpeaksAs(asked), ParamValue::Voice(choice)) => *choice == Some(asked),
             _ => false,
         }
     }
 }
 
-/// Each Shot and Cue of `project` that uses `somebody`, and the first Node that
-/// does.
-pub(super) fn of(
-    project: &Project,
-    somebody: Somebody,
-) -> impl Iterator<Item = (Owned<'_>, NodeId)> {
+/// Each Shot and Cue of `project` that uses `anybody` of these, and the first Node
+/// that does.
+pub(super) fn of<'a>(
+    project: &'a Project,
+    anybody: &'a [Somebody],
+) -> impl Iterator<Item = (Owned<'a>, NodeId)> {
     let shots = project.storyboard.shots().map(|shot| Owner::Shot(shot.id));
     let owners = shots.chain(project.cues.iter().map(|cue| Owner::Cue(cue.id)));
     let owned = owners.filter_map(|owner| project.owned(owner).ok());
     owned.filter_map(move |owned| {
         let node = owned.graph.nodes.iter().find(|node| {
             let mut params = node.params.values();
-            params.any(|value| somebody.is_asked_for_by(value))
+            params.any(|value| anybody.iter().any(|one| one.is_asked_for_by(value)))
         })?;
         Some((owned, node.id))
     })
 }
 
-/// The names of the Shots and Cues, one a button that leads there. `name` is that
-/// of `somebody`.
+/// The names of the Shots and Cues, one a button that leads there. `name` is what
+/// `anybody` of these goes by here.
 pub(super) fn show(
     ui: &mut Ui,
     project: &Project,
-    somebody: Somebody,
+    anybody: &[Somebody],
     name: &str,
 ) -> Option<Selection> {
     let mut to = None;
-    let mut uses = of(project, somebody).peekable();
+    let mut uses = of(project, anybody).peekable();
     if uses.peek().is_none() {
         ui.weak("No Shot or Cue uses it yet.");
         return None;

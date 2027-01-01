@@ -188,7 +188,7 @@ enum Intent {
     /// A change of the Cues.
     Cues(cues::Edit),
     /// A change of a Character.
-    Character(characters::Edit),
+    Characters(Vec<characters::Edit>),
     /// A change of a Shot's virtual camera.
     Camera(ShotId, set_viewport::Edit),
     /// Changes to a Node Graph, made by one gesture.
@@ -1026,7 +1026,10 @@ impl Workspace {
             Intent::Import(files) => self.import(files),
             Intent::Edit(edit) => self.edit(|project| edit.command(project)),
             Intent::Cues(edit) => self.edit(|project| edit.command(project)),
-            Intent::Character(edit) => self.edit(|project| edit.command(project)),
+            Intent::Characters(edits) => {
+                let commands = edits.into_iter();
+                self.edits(commands.map(|edit| move |project| edit.command(project)));
+            }
             Intent::Camera(shot, edit) => self.edit(|project| edit.command(project, shot)),
             Intent::Graph(owner, edits) => self.edits(
                 edits
@@ -1826,7 +1829,8 @@ impl Behavior<Panel> for Panels<'_> {
                     let play = owner.zip(outcome.play);
                     let play = play.map(|(owner, take)| PlaybackSource::take_of(owner, Some(take)));
                     self.intents.extend(play.map(Intent::Play));
-                    if outcome.characters {
+                    if let Some(target) = outcome.characters {
+                        open.characters.lead_to(target);
                         self.intents.push(Intent::ShowPanel(Panel::Characters));
                     }
                     if outcome.project_settings {
@@ -1886,11 +1890,14 @@ impl Behavior<Panel> for Panels<'_> {
             }
             (Panel::Characters, Some(open)) => {
                 if let Some(project) = open.projection.project() {
-                    let outcome = open.characters.show(ui, project, self.viewport);
+                    let mut outcome = open.characters.show(ui, project, self.viewport);
                     self.intents
                         .extend(outcome.models.then_some(Intent::OpenModels));
                     self.intents.extend(outcome.select.map(Intent::Select));
-                    self.intents.extend(outcome.edit.map(Intent::Character));
+                    let edits = outcome.edits();
+                    if !edits.is_empty() {
+                        self.intents.push(Intent::Characters(edits));
+                    }
                     self.intents.extend(outcome.refused.map(Intent::Refused));
                 } else {
                     ui.centered_and_justified(|ui| ui.weak("Loading the project…"));

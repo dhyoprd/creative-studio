@@ -4,9 +4,9 @@
 mod edit;
 mod range;
 
-use egui::{Align, Label, Layout, RichText, Role, Ui, WidgetInfo};
+use egui::{Align, Label, Layout, RichText, Role, Ui, UiBuilder, WidgetInfo};
 use studio_core::{
-    Asset, AssetId, Character, MediaKind, MediaSpec, Project, Voice, VoiceChoice, VoiceId,
+    Asset, Character, MediaKind, MediaSpec, Project, Rational, Voice, VoiceChoice, VoiceId,
     VoiceReference,
 };
 
@@ -14,24 +14,30 @@ use crate::assets;
 use crate::drafts::{Drafts, Entry};
 use crate::naming::Renaming;
 use crate::rows::{action, row};
-use crate::words::{full_name, sentence};
+use crate::words::full_name;
 
 use super::adding::Adding;
 use super::uses::{self, Somebody};
-use super::{Outcome, ask};
+use super::{Outcome, Target, card};
 
+use self::edit::Change;
 pub(crate) use self::edit::VoiceEdit;
 
-/// A reference, by its place among those of its Voice.
-type Place = (VoiceId, usize);
+/// A recording of a Voice, which stays the same one when others come and go.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Selected {
+    voice: VoiceId,
+    index: usize,
+    reference: VoiceReference,
+}
 
 /// The section's own state: what it is in the middle of, never project data.
 #[derive(Debug, Default)]
 pub(super) struct Voices {
     new: Adding,
     renaming: Renaming<VoiceId>,
-    /// The reference of which a part can be chosen.
-    selected: Option<Place>,
+    /// The recording of which a part can be chosen.
+    selected: Option<Selected>,
     drafts: Drafts,
     /// The Voice that the user is asked about before it is deleted.
     deleting: Option<VoiceId>,
@@ -41,20 +47,34 @@ impl Voices {
     /// In the middle of adding one with `name`, and of asking whether `voice`, whose
     /// first recording is selected, is to be deleted.
     #[cfg(test)]
-    pub(super) fn asking(name: &str, voice: Option<VoiceId>) -> Voices {
+    pub(super) fn asking(name: &str, voice: Option<&Voice>) -> Voices {
         Voices {
             new: Adding::of(name),
-            selected: voice.map(|voice| (voice, 0)),
-            deleting: voice,
+            selected: voice.map(|voice| Selected {
+                voice: voice.id,
+                index: 0,
+                reference: voice.references[0],
+            }),
+            deleting: voice.map(|voice| voice.id),
             ..Voices::default()
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, project: &Project, out: &mut Outcome) {
-        ui.heading("Voices");
+    /// Draws the section, scrolled to `target` if that is in it.
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        target: Option<Target>,
+        out: &mut Outcome,
+    ) {
+        let heading = ui.heading("Voices");
+        if target == Some(Target::Voices) {
+            heading.scroll_to_me(Some(Align::Min));
+        }
         let check = |name: &str| project.voice_name(None, name);
         if let Some(name) = self.new.show(ui, "Voice", check) {
-            change(out, VoiceEdit::Create { name });
+            out.voices.push(VoiceEdit::Create { name });
         }
         if project.voices.is_empty() {
             ui.weak(
@@ -64,112 +84,167 @@ impl Voices {
             );
         }
         for voice in &project.voices {
+            let mut changes = Vec::new();
             let frame = egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.push_id(voice.id, |ui| self.voice(ui, project, voice, out));
+                ui.push_id(voice.id, |ui| {
+                    self.voice(ui, project, voice, &mut changes, out);
+                });
             });
-            if let Some(asset) = assets::drop_target(ui, frame.response.rect) {
-                add(project, voice, asset, out);
+            if target == Some(Target::Voice(voice.id)) {
+                frame.response.scroll_to_me(Some(Align::Min));
             }
+            let dropped = assets::drop_target(ui, frame.response.rect);
+            if let Some(asset) = dropped.and_then(|id| project.assets.iter().find(|a| a.id == id)) {
+                match kind_of_no_recording(asset) {
+                    None => changes.push(Change::Add(asset.id)),
+                    Some(kind) => {
+                        out.refused = Some(format!(
+                            "{} is {kind}. Only a recording can say what {} sounds like.",
+                            asset.name, voice.name
+                        ));
+                    }
+                }
+            }
+            out.voices.extend(edit::of_references(voice, changes));
             ui.add_space(4.0);
         }
         self.drafts.settle(ui);
     }
 
-    fn voice(&mut self, ui: &mut Ui, project: &Project, voice: &Voice, out: &mut Outcome) {
-        self.header(ui, project, voice, out);
+    fn voice(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        voice: &Voice,
+        changes: &mut Vec<Change>,
+        out: &mut Outcome,
+    ) {
+        let clicked = self.header(ui, project, voice, changes, out);
         let id = ui.make_persistent_id("description");
         let label = format!("What “{}” is like", voice.name);
         let now = voice.description.as_deref().unwrap_or_default();
         ui.weak("What it is like, for you to know it by:");
         if let Some(typed) = (self.drafts).text_box(ui, id, &label, now, Entry::Prose) {
             let description = (!typed.trim().is_empty()).then_some(typed);
-            change(
-                out,
-                VoiceEdit::Describe {
+            if description != voice.description {
+                out.voices.push(VoiceEdit::Describe {
                     voice: voice.id,
                     description,
-                },
-            );
+                });
+            }
         }
-        self.references(ui, project, voice, out);
-        let names: Vec<_> = speaking_in(project, voice.id).map(|c| &*c.name).collect();
-        match names[..] {
-            [] => ui.weak("No Character speaks in it yet."),
-            _ => ui.label(format!("The Voice of {}", names.join(", "))),
+        // After what was typed before the click.
+        out.voices.extend(clicked);
+        self.references(ui, project, voice, changes, out);
+        let names = names_of(project, voice.id);
+        match names.is_empty() {
+            true => ui.weak("No Character speaks in it yet."),
+            false => ui.label(format!("The Voice of {names}")),
         };
-        let to = uses::show(
-            ui,
-            project,
-            Somebody::Speaker(VoiceChoice::Voice(voice.id)),
-            &voice.name,
-        );
+        let to = uses::show(ui, project, &spoken_as(project, voice.id), &voice.name);
         out.select = to.or(out.select);
     }
 
-    fn header(&mut self, ui: &mut Ui, project: &Project, voice: &Voice, out: &mut Outcome) {
+    fn header(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        voice: &Voice,
+        changes: &mut Vec<Change>,
+        out: &mut Outcome,
+    ) -> Option<VoiceEdit> {
         let id = voice.id;
         // A click on Rename is over before its text box takes focus.
         let renaming = self.renaming.is_of(&id);
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let title = format!("“{}”", voice.name);
-                if action(ui, "Delete", &format!("Delete Voice {title}")).clicked() {
-                    match lost_with(project, voice) {
-                        Some(_) => self.deleting = Some(id),
-                        None => change(out, VoiceEdit::Delete(id)),
-                    }
-                }
-                if action(ui, "Rename", &format!("Rename Voice {title}")).clicked() {
-                    self.renaming.start(id, &voice.name);
-                }
-                add_menu(ui, project, voice, out);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    if !renaming {
-                        ui.add(Label::new(RichText::new(&voice.name).strong()).truncate());
-                    }
-                });
-            });
+        let clicked = card::header(ui, ("Voice", &voice.name), renaming, |ui| {
+            let label = format!("Add a recording to “{}”", voice.name);
+            let none = "The project has no recordings yet";
+            let recording = card::add_menu(ui, project, MediaKind::Audio, &label, none);
+            changes.extend(recording.map(Change::Add));
         });
+        let lost = lost_with(project, voice);
+        let mut is_deleted = clicked.delete && lost.is_none();
+        if clicked.delete && !is_deleted {
+            self.deleting = Some(id);
+        }
+        if clicked.rename {
+            self.renaming.start(id, &voice.name);
+        }
         if self.deleting == Some(id) {
             // Nobody may need it any more by now.
-            let lost = lost_with(project, voice).unwrap_or_default();
-            let question = format!("Delete {}? {lost}", voice.name);
-            if let Some(delete) = ask::before_deleting(ui, question.trim_end(), &voice.name) {
+            let question = format!("Delete {}? {}", voice.name, lost.unwrap_or_default());
+            let said = card::before_deleting(ui, question.trim_end(), &voice.name);
+            if said.is_some() {
                 self.deleting = None;
-                if delete {
-                    change(out, VoiceEdit::Delete(id));
-                }
             }
+            is_deleted |= said == Some(true);
         }
-        if !renaming {
-            return;
+        if renaming {
+            let check = |name: &str| match project.voice_name(Some(id), name) {
+                Ok(_) => Ok(()),
+                Err(problem) => Err(problem.to_string()),
+            };
+            let name = self.renaming.name_box(ui, &id, &voice.name, check);
+            let renamed = name.map(|name| VoiceEdit::Rename { voice: id, name });
+            out.voices.extend(renamed);
         }
-        let check = |name: &str| match project.voice_name(Some(id), name) {
-            Ok(_) => Ok(()),
-            Err(problem) => Err(problem.to_string()),
-        };
-        if let Some(name) = self.renaming.name_box(ui, &id, &voice.name, check) {
-            change(out, VoiceEdit::Rename { voice: id, name });
-        }
+        is_deleted.then_some(VoiceEdit::Delete(id))
     }
 
     /// The recordings that `voice` goes by, in order, and what can be done to the
     /// selected one.
-    fn references(&mut self, ui: &mut Ui, project: &Project, voice: &Voice, out: &mut Outcome) {
+    fn references(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        voice: &Voice,
+        changes: &mut Vec<Change>,
+        out: &mut Outcome,
+    ) {
+        self.follow(voice);
         if voice.references.is_empty() {
             ui.weak("No recordings yet. Drag some here from the Assets panel.");
             return;
         }
-        // One that moves is drawn where it still is.
-        let chosen = self.selected;
+        let selected = self.selected.filter(|selected| selected.voice == voice.id);
         for (index, reference) in voice.references.iter().enumerate() {
             let asset = project.assets.iter().find(|a| a.id == reference.asset);
-            let selected = chosen == Some((voice.id, index));
-            self.reference(ui, voice, (index, selected), asset, out);
-            if selected && let Some(asset) = asset {
-                self.selected(ui, voice, index, asset, out);
+            let is_selected = selected.is_some_and(|selected| selected.index == index);
+            self.reference(ui, voice, index, asset, is_selected, changes);
+            if let Some(asset) = asset.filter(|_| is_selected) {
+                // So that its buttons keep the keyboard when the recording moves.
+                let id = ui.scope_id().with("selected recording");
+                ui.scope_builder(UiBuilder::new().scope_id(id), |ui| {
+                    self.selected(ui, voice, index, asset, changes, out);
+                });
             }
+        }
+    }
+
+    /// Selects what was selected where it is now, if it is still there.
+    fn follow(&mut self, voice: &Voice) {
+        let Some(selected) = &mut self.selected else {
+            return;
+        };
+        if selected.voice != voice.id {
+            return;
+        }
+        let references = &voice.references;
+        let at = references.get(selected.index);
+        let is_it = |reference: &&VoiceReference| **reference == selected.reference;
+        // Of the same recording another part may be gone by since.
+        let is_of_it = |reference: &&VoiceReference| reference.asset == selected.reference.asset;
+        let place = |is: &dyn Fn(&&VoiceReference) -> bool| references.iter().position(|r| is(&r));
+        let here = at.filter(is_it).map(|_| selected.index);
+        let here = here.or_else(|| place(&is_it));
+        let here = here.or_else(|| at.filter(is_of_it).map(|_| selected.index));
+        match here.or_else(|| place(&is_of_it)) {
+            Some(index) => {
+                selected.index = index;
+                selected.reference = references[index];
+            }
+            None => self.selected = None,
         }
     }
 
@@ -177,23 +252,21 @@ impl Voices {
         &mut self,
         ui: &mut Ui,
         voice: &Voice,
-        (index, selected): (usize, bool),
+        index: usize,
         asset: Option<&Asset>,
-        out: &mut Outcome,
+        is_selected: bool,
+        changes: &mut Vec<Change>,
     ) {
-        let place = (voice.id, index);
+        let reference = voice.references[index];
         let name = asset.map_or("A recording that is gone", |asset| &asset.name);
         let length = asset.and_then(length).unwrap_or_default();
-        let part = range::in_words(voice.references[index].range, length);
-        let id = ui.scope_id().with(("recording", place));
-        let drawn = row(ui, id, 2, selected, None::<()>, |ui| {
+        let part = range::in_words(reference.range, length);
+        let id = ui.scope_id().with(("recording", index));
+        let drawn = row(ui, id, 2, is_selected, None::<()>, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = format!("Remove recording {} of “{}”", index + 1, voice.name);
                 if action(ui, "Remove", &label).clicked() {
-                    self.selected = None;
-                    out.edit = changed(VoiceEdit::references(voice, |references| {
-                        references.remove(index);
-                    }));
+                    changes.push(Change::Remove(index));
                 }
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
@@ -203,9 +276,14 @@ impl Voices {
             });
         });
         let label = format!("Recording {} of “{}”, {name}", index + 1, voice.name);
-        (drawn.response).widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &label));
+        (drawn.response)
+            .widget_info(|| WidgetInfo::selected(Role::Button, true, is_selected, &label));
         if drawn.response.clicked() {
-            self.selected = (!selected).then_some(place);
+            self.selected = (!is_selected).then_some(Selected {
+                voice: voice.id,
+                index,
+                reference,
+            });
         }
     }
 
@@ -216,6 +294,7 @@ impl Voices {
         voice: &Voice,
         index: usize,
         asset: &Asset,
+        changes: &mut Vec<Change>,
         out: &mut Outcome,
     ) {
         let last = voice.references.len() - 1;
@@ -225,10 +304,8 @@ impl Voices {
                 ("Move down", (index < last).then_some(index + 1)),
             ] {
                 let button = ui.add_enabled(to.is_some(), egui::Button::new(text));
-                if let Some(to) = to.filter(|_| button.clicked()) {
-                    self.selected = Some((voice.id, to));
-                    out.edit = changed(VoiceEdit::references(voice, |r| r.swap(index, to)));
-                }
+                let to = to.filter(|_| button.clicked());
+                changes.extend(to.map(|to| Change::Swap(index, to)));
             }
         });
         if last > 0 {
@@ -238,37 +315,29 @@ impl Voices {
             return;
         };
         let range = voice.references[index].range;
-        let mut part = None;
         match range::boxes(ui, &mut self.drafts, range, length) {
-            Some(Ok(range)) => part = Some(range),
+            Some(Ok(range)) => changes.push(Change::Range(index, range)),
             Some(Err(why)) => out.refused = Some(why),
             None => {}
         }
         let all = egui::Button::new("Use all of it");
         if ui.add_enabled(range.is_some(), all).clicked() {
-            part = Some(None);
-        }
-        if let Some(part) = part {
-            out.edit = changed(VoiceEdit::ranged(voice, index, part)).or(out.edit.take());
+            changes.push(Change::Range(index, None));
         }
     }
 }
 
 /// The menu of the Voices that `character` may speak in.
 pub(super) fn menu(ui: &mut Ui, project: &Project, character: &Character, out: &mut Outcome) {
-    let name = |id| {
-        let voice = project.voices.iter().find(|voice| voice.id == id);
-        voice.map_or("None", |voice| &voice.name)
-    };
+    let name = |id| project.voice(id).map_or("None", |voice| &voice.name);
     ui.horizontal(|ui| {
         ui.label("Voice");
         if project.voices.is_empty() {
             ui.weak("The project has none yet. Add one below.");
             return;
         }
-        let shown = character.voice.map_or("None", name);
         let menu = egui::ComboBox::from_id_salt(("voice of", character.id))
-            .selected_text(shown)
+            .selected_text(character.voice.map_or("None", name))
             .show_ui(ui, |ui| {
                 let voices = project.voices.iter().map(|voice| Some(voice.id));
                 for voice in [None].into_iter().chain(voices) {
@@ -294,94 +363,52 @@ pub(super) fn menu(ui: &mut Ui, project: &Project, character: &Character, out: &
     });
 }
 
-fn change(out: &mut Outcome, edit: VoiceEdit) {
-    out.edit = Some(super::Edit::Voice(edit));
-}
-
-fn changed(edit: Option<VoiceEdit>) -> Option<super::Edit> {
-    edit.map(super::Edit::Voice)
-}
-
 fn speaking_in(project: &Project, voice: VoiceId) -> impl Iterator<Item = &Character> {
     let characters = project.characters.iter();
     characters.filter(move |character| character.voice == Some(voice))
 }
 
+/// The names of the Characters that speak in `voice`, if any does.
+fn names_of(project: &Project, voice: VoiceId) -> String {
+    let names: Vec<_> = speaking_in(project, voice).map(|c| &*c.name).collect();
+    names.join(", ")
+}
+
+/// Everybody that a line in `voice` may be spoken as.
+fn spoken_as(project: &Project, voice: VoiceId) -> Vec<Somebody> {
+    let characters = speaking_in(project, voice).map(|c| VoiceChoice::Character(c.id));
+    let everybody = characters.chain([VoiceChoice::Voice(voice)]);
+    everybody.map(Somebody::SpeaksAs).collect()
+}
+
 /// What is lost with `voice`, if anything is.
 fn lost_with(project: &Project, voice: &Voice) -> Option<String> {
-    let characters = || speaking_in(project, voice.id);
-    let speakers = characters().map(|character| VoiceChoice::Character(character.id));
-    let speakers = speakers.chain([VoiceChoice::Voice(voice.id)]);
-    let mut users: Vec<String> = Vec::new();
-    for (owned, _) in speakers.flat_map(|s| uses::of(project, Somebody::Speaker(s))) {
-        let name = full_name(project, owned.owner);
-        users.extend(name.filter(|name| !users.contains(name)));
-    }
-    let names: Vec<_> = characters().map(|character| &*character.name).collect();
-    let mut lost = Vec::new();
-    if !names.is_empty() {
-        lost.push(format!("{} will have no Voice.", names.join(", ")));
-    }
-    if !users.is_empty() {
-        let users = sentence(&users.join(", "));
-        let users = users.trim_end_matches('.');
-        lost.push(format!(
-            "{users} won't run until somebody else speaks there."
-        ));
-    }
+    let names = names_of(project, voice.id);
+    let users: Vec<_> = uses::of(project, &spoken_as(project, voice.id))
+        .filter_map(|(owned, _)| full_name(project, owned.owner))
+        .collect();
+    let names = (!names.is_empty()).then(|| format!("{names} will have no Voice."));
+    let users = (!users.is_empty()).then(|| {
+        let users = users.join(", ");
+        format!("{users} won't run until somebody else speaks there.")
+    });
+    let lost: Vec<_> = names.into_iter().chain(users).collect();
     (!lost.is_empty()).then(|| lost.join(" "))
 }
 
 /// How many seconds `asset` has, if it is audio.
-fn length(asset: &Asset) -> Option<studio_core::Rational> {
+fn length(asset: &Asset) -> Option<Rational> {
     match &asset.spec {
         MediaSpec::Audio(audio) => Some(audio.duration),
         _ => None,
     }
 }
 
-/// Every recording of the project, to be added without dragging it.
-fn add_menu(ui: &mut Ui, project: &Project, voice: &Voice, out: &mut Outcome) {
-    let sounds = || {
-        let assets = project.assets.iter();
-        assets.filter(|asset| asset.kind() == MediaKind::Audio)
-    };
-    let menu = ui.menu_button(RichText::new("Add").small(), |ui| {
-        if sounds().next().is_none() {
-            ui.weak("The project has no audio yet");
-        }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for asset in sounds() {
-                if ui.button(&asset.name).clicked() {
-                    add(project, voice, asset.id, out);
-                }
-            }
-        });
-    });
-    let label = format!("Add a recording to “{}”", voice.name);
-    (menu.response).widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
-}
-
-/// Adds an Asset after the references of `voice`, if it is audio.
-fn add(project: &Project, voice: &Voice, asset: AssetId, out: &mut Outcome) {
-    let Some(asset) = project.assets.iter().find(|a| a.id == asset) else {
-        return;
-    };
-    let kind = match asset.kind() {
-        MediaKind::Audio => {
-            out.edit = changed(VoiceEdit::references(voice, |references| {
-                references.push(VoiceReference {
-                    asset: asset.id,
-                    range: None,
-                });
-            }));
-            return;
-        }
-        MediaKind::Video => "a video",
-        MediaKind::Image => "an image",
-    };
-    out.refused = Some(format!(
-        "{} is {kind}. Only an audio file can say what {} sounds like.",
-        asset.name, voice.name
-    ));
+/// What `asset` is, if a Voice can't go by it.
+fn kind_of_no_recording(asset: &Asset) -> Option<&'static str> {
+    match asset.kind() {
+        MediaKind::Audio => None,
+        MediaKind::Video => Some("a video"),
+        MediaKind::Image => Some("an image"),
+    }
 }
