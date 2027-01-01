@@ -68,10 +68,7 @@ pub(crate) fn shown(project: &Project, character: CharacterId) -> Result<Vec<Sho
         let image = project.asset(reference.asset)?;
         Ok(Shown {
             reference,
-            image: MediaRef {
-                blob: image.blob,
-                spec: image.spec.clone(),
-            },
+            image: image.media(),
         })
     });
     shown.collect()

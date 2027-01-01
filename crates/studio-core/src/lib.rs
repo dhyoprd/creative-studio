@@ -162,7 +162,8 @@ pub use jobs::{
 };
 pub use ledger::{JobRecord, JobRecordId, JobState, Spend, Timestamp};
 pub use lights::{
-    Environment, EnvironmentKind, Light, LightChange, LightKind, LightProblem, LightSettings,
+    Color, Environment, EnvironmentKind, Light, LightChange, LightKind, LightSettings,
+    LightingProblem,
 };
 pub use machine::{ComputeDevice, DeviceNeed, DeviceTier, Machine, UnavailableTier};
 pub use made_with::MadeWith;

@@ -18,7 +18,7 @@ use crate::export::ExportId;
 use crate::graph::{NodeId, PortRef};
 use crate::jobs::FailureKind;
 use crate::ledger::{JobRecordId, JobState, Spend};
-use crate::lights::LightProblem;
+use crate::lights::LightingProblem;
 use crate::model::{ProjectId, Revision};
 use crate::money::Usd;
 use crate::node_types::PortType;
@@ -139,12 +139,12 @@ pub enum Error {
     SetItemIsHidden { shot: ShotId, item: SetItemId },
 
     /// What was to be changed is of another kind than the command is for.
-    #[error("Set Item {item} is a {kind}, which this doesn't change")]
-    SetItemIsAnother { item: SetItemId, kind: SetItemKind },
+    #[error("Set Item {item} is a {kind}, and can only be changed as one")]
+    SetItemIsOfAnotherKind { item: SetItemId, kind: SetItemKind },
 
     /// No light and no environment can be as asked.
     #[error("it can't shine so: {problem}")]
-    LightRefused { problem: LightProblem },
+    LightingRefused { problem: LightingProblem },
 
     /// Nothing can stand as asked.
     #[error("it can't stand so: {problem}")]
@@ -368,7 +368,7 @@ pub enum Error {
 
     /// The Asset is no picture of all directions, which an environment needs.
     #[error("Asset {asset} can't be an environment: it isn't a picture twice as wide as high")]
-    AssetIsNotAPanorama { asset: AssetId },
+    AssetIsNotAnEnvironment { asset: AssetId },
 
     /// The Take's media is all audio, which has no picture, where one is
     /// needed: on a video Track, for one.
@@ -596,8 +596,8 @@ impl Error {
             Error::SetItemNotInherited { .. } => 1412,
             Error::TransformRefused { .. } => 1413,
             Error::SetItemIsHidden { .. } => 1414,
-            Error::SetItemIsAnother { .. } => 1415,
-            Error::LightRefused { .. } => 1416,
+            Error::SetItemIsOfAnotherKind { .. } => 1415,
+            Error::LightingRefused { .. } => 1416,
             Error::NodeNotFound { .. } => 1500,
             Error::ConnectionNotFound { .. } => 1501,
             Error::InputAlreadyConnected { .. } => 1502,
@@ -640,7 +640,7 @@ impl Error {
             Error::OutputIsNotMedia { .. } => 2024,
             Error::NoResultToKeep { .. } => 2025,
             Error::AssetIsNotThreeD { .. } => 2026,
-            Error::AssetIsNotAPanorama { .. } => 2027,
+            Error::AssetIsNotAnEnvironment { .. } => 2027,
             Error::ExportNotRunning { .. } => 2100,
             Error::PlaybackNotRunning { .. } => 2200,
             Error::PlaybackFailed { .. } => 2201,
@@ -675,9 +675,9 @@ impl From<CameraProblem> for Error {
     }
 }
 
-impl From<LightProblem> for Error {
-    fn from(problem: LightProblem) -> Error {
-        Error::LightRefused { problem }
+impl From<LightingProblem> for Error {
+    fn from(problem: LightingProblem) -> Error {
+        Error::LightingRefused { problem }
     }
 }
 
@@ -873,19 +873,19 @@ mod tests {
                 "set_item_is_hidden",
             ),
             (
-                Error::SetItemIsAnother {
+                Error::SetItemIsOfAnotherKind {
                     item: SetItemId(1),
                     kind: SetItemKind::Light,
                 },
                 1415,
-                "set_item_is_another",
+                "set_item_is_of_another_kind",
             ),
             (
-                Error::LightRefused {
-                    problem: LightProblem::NotACone,
+                Error::LightingRefused {
+                    problem: LightingProblem::NotACone,
                 },
                 1416,
-                "light_refused",
+                "lighting_refused",
             ),
             (
                 Error::CharacterNotFound {
@@ -1177,9 +1177,9 @@ mod tests {
                 "asset_is_not_three_d",
             ),
             (
-                Error::AssetIsNotAPanorama { asset: AssetId(1) },
+                Error::AssetIsNotAnEnvironment { asset: AssetId(1) },
                 2027,
-                "asset_is_not_a_panorama",
+                "asset_is_not_an_environment",
             ),
             (
                 Error::ExportNotRunning {

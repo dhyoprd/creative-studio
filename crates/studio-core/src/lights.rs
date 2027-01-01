@@ -7,8 +7,30 @@ use serde::{Deserialize, Serialize};
 
 use crate::asset::AssetId;
 use crate::camera::{Millionths, unit};
+use crate::error::Error;
 use crate::media::MediaSpec;
+use crate::ordered::check_name;
 use crate::sets::SetItemId;
+
+/// Red, green and blue from 0 to 1, in linear light and not as a picture encodes
+/// them.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct Color(pub [Millionths; 3]);
+
+impl Color {
+    pub const WHITE: Color = Color([Millionths::ONE; 3]);
+
+    fn check(self) -> Result<(), LightingProblem> {
+        let range = Millionths::ZERO..=Millionths::ONE;
+        match self.0.iter().all(|share| range.contains(share)) {
+            true => Ok(()),
+            false => Err(LightingProblem::ColorOutOfRange),
+        }
+    }
+}
 
 /// A light that stands in a Location or in one Shot's Set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -20,19 +42,21 @@ pub struct Light {
 }
 
 /// All that is seen of a light.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 pub struct LightSettings {
     pub kind: LightKind,
-    /// Red, green and blue from 0 to 1, in linear light and not as a picture
-    /// encodes them.
     #[serde(default = "white")]
-    pub color: [Millionths; 3],
+    pub color: Color,
     /// In candela, or in lux for a directional light.
     pub brightness: Millionths,
 }
 
 /// The kind of a light, with where it is and where it shines.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LightKind {
     /// Shines to all sides from one place, such as a bulb.
@@ -66,7 +90,7 @@ pub struct LightChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<LightKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color: Option<[Millionths; 3]>,
+    pub color: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brightness: Option<Millionths>,
 }
@@ -83,9 +107,8 @@ pub struct Environment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EnvironmentKind {
-    /// The same colour all around: red, green and blue from 0 to 1, in linear
-    /// light and not as a picture encodes them.
-    Color([Millionths; 3]),
+    /// The same colour all around.
+    Color(Color),
     /// A picture of all directions, twice as wide as high.
     Picture {
         asset: AssetId,
@@ -97,8 +120,8 @@ pub enum EnvironmentKind {
     },
 }
 
-fn white() -> [Millionths; 3] {
-    [Millionths::ONE; 3]
+fn white() -> Color {
+    Color::WHITE
 }
 
 fn as_it_is() -> Millionths {
@@ -108,7 +131,7 @@ fn as_it_is() -> Millionths {
 /// Why nothing can shine as asked.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "problem", rename_all = "snake_case")]
-pub enum LightProblem {
+pub enum LightingProblem {
     #[error("its brightness is below 0")]
     NegativeBrightness,
     #[error("the red, green and blue of its colour must be from 0 to 1")]
@@ -124,8 +147,8 @@ pub enum LightProblem {
 
 impl LightKind {
     /// As it is kept, if anything can shine so.
-    fn checked(self) -> Result<LightKind, LightProblem> {
-        let direction = |direction| unit(direction).ok_or(LightProblem::NoDirection);
+    fn checked(self) -> Result<LightKind, LightingProblem> {
+        let direction = |direction| unit(direction).ok_or(LightingProblem::NoDirection);
         Ok(match self {
             LightKind::Point { .. } => self,
             LightKind::Spot {
@@ -135,7 +158,7 @@ impl LightKind {
                 outer,
             } => {
                 if inner < Millionths::ZERO || inner >= outer || outer > Millionths::whole(90) {
-                    return Err(LightProblem::NotACone);
+                    return Err(LightingProblem::NotACone);
                 }
                 LightKind::Spot {
                     position,
@@ -162,32 +185,49 @@ impl LightKind {
 
 impl LightSettings {
     /// As they are kept, if anything can shine so.
-    pub(crate) fn checked(self) -> Result<LightSettings, LightProblem> {
+    fn checked(self) -> Result<LightSettings, LightingProblem> {
         check_brightness(self.brightness)?;
-        check_color(self.color)?;
+        self.color.check()?;
         Ok(LightSettings {
             kind: self.kind.checked()?,
             ..self
         })
     }
+}
 
-    /// With what `change` says of them.
-    pub(crate) fn changed(self, change: &LightChange) -> LightSettings {
-        LightSettings {
-            kind: change.kind.unwrap_or(self.kind),
-            color: change.color.unwrap_or(self.color),
-            brightness: change.brightness.unwrap_or(self.brightness),
+impl Light {
+    /// With what `change` says of it.
+    pub(crate) fn changed(self, change: LightChange) -> Light {
+        let old = self.settings;
+        Light {
+            id: self.id,
+            name: change.name.unwrap_or(self.name),
+            settings: LightSettings {
+                kind: change.kind.unwrap_or(old.kind),
+                color: change.color.unwrap_or(old.color),
+                brightness: change.brightness.unwrap_or(old.brightness),
+            },
         }
+    }
+
+    /// As it is kept, if it can be.
+    pub(crate) fn checked(self) -> Result<Light, Error> {
+        check_name("a light", &self.name)?;
+        Ok(Light {
+            name: self.name.trim().to_owned(),
+            settings: self.settings.checked()?,
+            ..self
+        })
     }
 }
 
 impl Environment {
     /// As it is kept, if anything can shine so. Its picture isn't looked at.
-    pub(crate) fn checked(self) -> Result<Environment, LightProblem> {
+    pub(crate) fn checked(self) -> Result<Environment, LightingProblem> {
         check_brightness(self.brightness)?;
         let kind = match self.kind {
             EnvironmentKind::Color(color) => {
-                check_color(color)?;
+                color.check()?;
                 self.kind
             }
             EnvironmentKind::Picture { asset, turn } => EnvironmentKind::Picture {
@@ -208,25 +248,17 @@ impl Environment {
 }
 
 /// Whether media is a picture that shows all directions, by its shape.
-pub(crate) fn is_panorama(spec: &MediaSpec) -> bool {
+pub(crate) fn shows_all_directions(spec: &MediaSpec) -> bool {
     match spec {
         MediaSpec::Image(image) => u64::from(image.width) == 2 * u64::from(image.height),
         _ => false,
     }
 }
 
-fn check_brightness(brightness: Millionths) -> Result<(), LightProblem> {
+fn check_brightness(brightness: Millionths) -> Result<(), LightingProblem> {
     match brightness >= Millionths::ZERO {
         true => Ok(()),
-        false => Err(LightProblem::NegativeBrightness),
-    }
-}
-
-fn check_color(color: [Millionths; 3]) -> Result<(), LightProblem> {
-    let range = Millionths::ZERO..=Millionths::ONE;
-    match color.iter().all(|share| range.contains(share)) {
-        true => Ok(()),
-        false => Err(LightProblem::ColorOutOfRange),
+        false => Err(LightingProblem::NegativeBrightness),
     }
 }
 
@@ -248,7 +280,7 @@ mod tests {
                 inner: number(inner),
                 outer: number(outer),
             },
-            color: white(),
+            color: Color::WHITE,
             brightness: number(40.0),
         }
     }
@@ -268,7 +300,7 @@ mod tests {
         }
         for (inner, outer) in [(30.0, 30.0), (40.0, 30.0), (-1.0, 30.0), (0.0, 90.000001)] {
             let refused = spot(inner, outer).checked();
-            assert_eq!(refused, Err(LightProblem::NotACone), "{inner} {outer}");
+            assert_eq!(refused, Err(LightingProblem::NotACone), "{inner} {outer}");
         }
     }
 

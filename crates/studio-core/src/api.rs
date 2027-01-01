@@ -287,7 +287,7 @@ pub enum Command {
         environment: Option<Environment>,
     },
     /// Hides the environment of a Shot's Location in that Shot alone, and that
-    /// of any Location it comes to be in.
+    /// of any Location it comes to be in. There may be none yet.
     HideEnvironment {
         project: ProjectId,
         shot: ShotId,

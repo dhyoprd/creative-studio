@@ -26,7 +26,7 @@ use crate::providers::{EndpointId, ModelId};
 use crate::routing::RoutingPolicy;
 use crate::run::{NewTake, TakeMedia};
 use crate::seed::{SeededClip, SeededCue, Seeding};
-use crate::sets::{NewSetItem, SetHolder, SetItemChange, SetItemId, SetItems};
+use crate::sets::{NewSetItem, SetHolder, SetItemChange, SetItemId, SetItemKind, SetItems};
 use crate::storyboard::{Scene, SceneId, Shot, ShotId, Slot};
 use crate::take::{Take, TakeId, TakeOutput};
 use crate::time::Rational;
@@ -368,17 +368,17 @@ impl Change {
             Change::SetAnchoredShots { .. } => Mutation::SetAnchoredShots,
             Change::SetCamera { .. } => Mutation::SetCamera,
             Change::ApplyCameraMoves { .. } => Mutation::ApplyCameraMoves,
-            Change::PlaceSetItem { new, .. } => match new {
-                NewSetItem::SetPiece { .. } => Mutation::PlaceSetPiece,
-                NewSetItem::Light { .. } => Mutation::PlaceLight,
+            Change::PlaceSetItem { new, .. } => match new.kind() {
+                SetItemKind::SetPiece => Mutation::PlaceSetPiece,
+                SetItemKind::Light => Mutation::PlaceLight,
             },
-            Change::UpdateSetItem { change, .. } => match change {
-                SetItemChange::SetPiece(_) => Mutation::UpdateSetPiece,
-                SetItemChange::Light(_) => Mutation::UpdateLight,
+            Change::UpdateSetItem { change, .. } => match change.kind() {
+                SetItemKind::SetPiece => Mutation::UpdateSetPiece,
+                SetItemKind::Light => Mutation::UpdateLight,
             },
-            Change::UpdateSetItemInShot { change, .. } => match change {
-                SetItemChange::SetPiece(_) => Mutation::UpdateSetPieceInShot,
-                SetItemChange::Light(_) => Mutation::UpdateLightInShot,
+            Change::UpdateSetItemInShot { change, .. } => match change.kind() {
+                SetItemKind::SetPiece => Mutation::UpdateSetPieceInShot,
+                SetItemKind::Light => Mutation::UpdateLightInShot,
             },
             Change::RemoveSetItem { .. } => Mutation::RemoveSetItem,
             Change::HideSetItem { .. } => Mutation::HideSetItem,
@@ -488,7 +488,10 @@ impl Change {
             }
             Change::UpdateSetItem { item, change } => {
                 if change.is_empty() {
-                    return Err(names_nothing("changing a Set Item"));
+                    return Err(names_nothing(match change.kind() {
+                        SetItemKind::SetPiece => "update_set_piece",
+                        SetItemKind::Light => "update_light",
+                    }));
                 }
                 let project = &state.project;
                 let (holder, items, old) = project.storyboard.set_item(item)?;
@@ -501,7 +504,10 @@ impl Change {
             }
             Change::UpdateSetItemInShot { shot, item, change } => {
                 if change.is_empty() {
-                    return Err(names_nothing("changing a Set Item in one Shot"));
+                    return Err(names_nothing(match change.kind() {
+                        SetItemKind::SetPiece => "update_set_piece_in_shot",
+                        SetItemKind::Light => "update_light_in_shot",
+                    }));
                 }
                 let project = &state.project;
                 let storyboard = &project.storyboard;
@@ -1241,11 +1247,11 @@ fn ensure_unlinked(clip: &Clip) -> Result<(), Error> {
 }
 
 /// What makes `shot` hide its Location's environment, or show it.
-fn hide_environment(state: &State, shot: ShotId, hide: bool) -> Result<Edit, Error> {
+fn hide_environment(state: &State, shot: ShotId, hides: bool) -> Result<Edit, Error> {
     let set = state.project.storyboard.set(shot)?;
-    Ok(match set.hides_environment == hide {
+    Ok(match set.hides_environment == hides {
         true => Edit::All(Vec::new()),
-        false => Edit::HideEnvironment { shot, hide },
+        false => Edit::SetHidesEnvironment { shot, hides },
     })
 }
 
@@ -1344,9 +1350,9 @@ pub(crate) enum Edit {
         environment: Option<Environment>,
     },
     /// Says whether a Shot hides its Location's environment.
-    HideEnvironment {
+    SetHidesEnvironment {
         shot: ShotId,
-        hide: bool,
+        hides: bool,
     },
     InsertCharacter {
         character: Character,
@@ -1605,10 +1611,10 @@ impl Edit {
                 scene,
                 environment: storyboard.set_environment(scene, environment)?,
             },
-            Edit::HideEnvironment { shot, hide } => {
+            Edit::SetHidesEnvironment { shot, hides } => {
                 let set = &mut storyboard.shot_mut(shot)?.set;
-                let hide = std::mem::replace(&mut set.hides_environment, hide);
-                Edit::HideEnvironment { shot, hide }
+                let hides = std::mem::replace(&mut set.hides_environment, hides);
+                Edit::SetHidesEnvironment { shot, hides }
             }
             Edit::InsertCharacter { character, index } => {
                 let id = character.id;

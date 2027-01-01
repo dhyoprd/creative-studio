@@ -1578,6 +1578,15 @@
         }
       ]
     },
+    "Color": {
+      "description": "Red, green and blue from 0 to 1, in linear light and not as a picture encodes\nthem.",
+      "items": {
+        "$ref": "#/$defs/Millionths"
+      },
+      "maxItems": 3,
+      "minItems": 3,
+      "type": "array"
+    },
     "CompileError": {
       "description": "One reason a Node Graph doesn't compile. Compile reports all of them at once.",
       "oneOf": [
@@ -4127,15 +4136,10 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "The same colour all around: red, green and blue from 0 to 1, in linear\nlight and not as a picture encodes them.",
+          "description": "The same colour all around.",
           "properties": {
             "color": {
-              "items": {
-                "$ref": "#/$defs/Millionths"
-              },
-              "maxItems": 3,
-              "minItems": 3,
-              "type": "array"
+              "$ref": "#/$defs/Color"
             }
           },
           "required": [
@@ -4540,7 +4544,7 @@
           "description": "What was to be changed is of another kind than the command is for.",
           "properties": {
             "error": {
-              "const": "set_item_is_another",
+              "const": "set_item_is_of_another_kind",
               "type": "string"
             },
             "item": {
@@ -4561,11 +4565,11 @@
           "description": "No light and no environment can be as asked.",
           "properties": {
             "error": {
-              "const": "light_refused",
+              "const": "lighting_refused",
               "type": "string"
             },
             "problem": {
-              "$ref": "#/$defs/LightProblem"
+              "$ref": "#/$defs/LightingProblem"
             }
           },
           "required": [
@@ -5570,7 +5574,7 @@
               "$ref": "#/$defs/AssetId"
             },
             "error": {
-              "const": "asset_is_not_a_panorama",
+              "const": "asset_is_not_an_environment",
               "type": "string"
             }
           },
@@ -8205,18 +8209,12 @@
           "description": "In candela, or in lux for a directional light."
         },
         "color": {
+          "$ref": "#/$defs/Color",
           "default": [
             1000000,
             1000000,
             1000000
-          ],
-          "description": "Red, green and blue from 0 to 1, in linear light and not as a picture\nencodes them.",
-          "items": {
-            "$ref": "#/$defs/Millionths"
-          },
-          "maxItems": 3,
-          "minItems": 3,
-          "type": "array"
+          ]
         },
         "id": {
           "$ref": "#/$defs/SetItemId"
@@ -8340,7 +8338,7 @@
         }
       ]
     },
-    "LightProblem": {
+    "LightingProblem": {
       "description": "Why nothing can shine as asked.",
       "oneOf": [
         {
@@ -13937,18 +13935,12 @@
                   "description": "In candela, or in lux for a directional light."
                 },
                 "color": {
+                  "$ref": "#/$defs/Color",
                   "default": [
                     1000000,
                     1000000,
                     1000000
-                  ],
-                  "description": "Red, green and blue from 0 to 1, in linear light and not as a picture\nencodes them.",
-                  "items": {
-                    "$ref": "#/$defs/Millionths"
-                  },
-                  "maxItems": 3,
-                  "minItems": 3,
-                  "type": "array"
+                  ]
                 },
                 "kind": {
                   "$ref": "#/$defs/LightKind"
@@ -13998,14 +13990,13 @@
                   ]
                 },
                 "color": {
-                  "items": {
-                    "$ref": "#/$defs/Millionths"
-                  },
-                  "maxItems": 3,
-                  "minItems": 3,
-                  "type": [
-                    "array",
-                    "null"
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Color"
+                    },
+                    {
+                      "type": "null"
+                    }
                   ]
                 },
                 "item": {
@@ -14066,14 +14057,13 @@
                   ]
                 },
                 "color": {
-                  "items": {
-                    "$ref": "#/$defs/Millionths"
-                  },
-                  "maxItems": 3,
-                  "minItems": 3,
-                  "type": [
-                    "array",
-                    "null"
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Color"
+                    },
+                    {
+                      "type": "null"
+                    }
                   ]
                 },
                 "item": {
@@ -14157,7 +14147,7 @@
           "type": "object"
         },
         {
-          "description": "Hides the environment of a Shot's Location in that Shot alone, and that\nof any Location it comes to be in.",
+          "description": "Hides the environment of a Shot's Location in that Shot alone, and that\nof any Location it comes to be in. There may be none yet.",
           "properties": {
             "method": {
               "const": "hide_environment",

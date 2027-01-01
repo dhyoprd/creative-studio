@@ -3,17 +3,19 @@
 
 mod common;
 
+use std::path::Path;
+
 use common::TestRoot;
 use common::faces::still_of;
 use common::film::Film;
 use common::harbour::{Harbour, metres, move_to, placed, placing, resolved};
 use common::sounds::{in_process, over_json_rpc};
 use common::studio::{InProcess, Studio};
-use std::path::Path;
-use studio_core::api::Command;
+use studio_core::api::{Command, Request};
 use studio_core::{
-    AssetId, Environment, EnvironmentKind, Error, LightChange, LightKind, LightProblem,
-    LightSettings, Millionths, SceneId, SetHolder, SetItemId, SetItemKind, SetPieceChange, ShotId,
+    AssetId, Color, Environment, EnvironmentKind, Error, LightChange, LightKind, LightSettings,
+    LightingProblem, Millionths, SceneId, SetHolder, SetItemId, SetItemKind, SetPieceChange,
+    ShotId,
 };
 
 fn number(value: f64) -> Millionths {
@@ -24,7 +26,7 @@ fn number(value: f64) -> Millionths {
 fn white(kind: LightKind, brightness: f64) -> LightSettings {
     LightSettings {
         kind,
-        color: [Millionths::ONE; 3],
+        color: Color::WHITE,
         brightness: number(brightness),
     }
 }
@@ -170,7 +172,7 @@ fn sky(asset: AssetId, turn: f64) -> Environment {
 
 fn flat(color: [f64; 3]) -> Environment {
     Environment {
-        kind: EnvironmentKind::Color(metres(color)),
+        kind: EnvironmentKind::Color(Color(color.map(number))),
         brightness: Millionths::ONE,
     }
 }
@@ -273,8 +275,8 @@ fn what_cannot_shine_is_refused(studio: &mut dyn Studio, bundles: &Path) {
         scene,
         environment: Some(environment),
     };
-    let refused = |problem| Error::LightRefused { problem };
-    let another = |item, kind| Error::SetItemIsAnother { item, kind };
+    let refused = |problem| Error::LightingRefused { problem };
+    let another = |item, kind| Error::SetItemIsOfAnotherKind { item, kind };
     let (gone, nobody) = (SetItemId(99), ShotId(99));
     let dark = Environment {
         brightness: number(-1.0),
@@ -283,19 +285,19 @@ fn what_cannot_shine_is_refused(studio: &mut dyn Studio, bundles: &Path) {
     let commands = [
         (
             place(bulb(1.0).kind, -1.0),
-            refused(LightProblem::NegativeBrightness),
+            refused(LightingProblem::NegativeBrightness),
         ),
-        (place(nowhere, 1.0), refused(LightProblem::NoDirection)),
-        (place(no_cone, 1.0), refused(LightProblem::NotACone)),
+        (place(nowhere, 1.0), refused(LightingProblem::NoDirection)),
+        (place(no_cone, 1.0), refused(LightingProblem::NotACone)),
         (
             change(
                 lamp,
                 LightChange {
-                    color: Some(metres([1.0, 1.1, 0.0])),
+                    color: Some(Color([1.0, 1.1, 0.0].map(number))),
                     ..LightChange::default()
                 },
             ),
-            refused(LightProblem::ColorOutOfRange),
+            refused(LightingProblem::ColorOutOfRange),
         ),
         (
             change(gone, brighter(1.0)),
@@ -318,11 +320,11 @@ fn what_cannot_shine_is_refused(studio: &mut dyn Studio, bundles: &Path) {
         ),
         (
             environment(scene, sky(square, 0.0)),
-            Error::AssetIsNotAPanorama { asset: square },
+            Error::AssetIsNotAnEnvironment { asset: square },
         ),
         (
             environment(scene, sky(cube, 0.0)),
-            Error::AssetIsNotAPanorama { asset: cube },
+            Error::AssetIsNotAnEnvironment { asset: cube },
         ),
         (
             environment(scene, sky(AssetId(99), 0.0)),
@@ -330,7 +332,7 @@ fn what_cannot_shine_is_refused(studio: &mut dyn Studio, bundles: &Path) {
         ),
         (
             environment(scene, dark),
-            refused(LightProblem::NegativeBrightness),
+            refused(LightingProblem::NegativeBrightness),
         ),
         (
             environment(SceneId(99), flat([0.0; 3])),
@@ -402,6 +404,48 @@ fn a_project_keeps_its_lights_and_environments() {
     assert_eq!(film.snapshot(), before);
     let next = shining(film, SetHolder::Shot(quay), None, bulb(2.0));
     assert!(placed(film.send(next)) > last, "no id is used again");
+}
+
+#[test]
+fn lighting_damaged_outside_the_app_is_not_opened_as_another() {
+    let long = "json_set(location, '$.lights[0].kind.directional.direction', json('[0,-5,0]'))";
+    let twice = "json_set(location, '$.lights[1]', json_extract(location, '$.lights[0]'))";
+    let turned = "json_set(location, '$.environment.kind.picture.turn', 725000000)";
+    for (damage, why) in [
+        (long, "Set Item 1 isn't written as it is kept"),
+        (twice, "more than one Set Item 1"),
+        (turned, "the environment of Scene 1 isn't written"),
+    ] {
+        let root = TestRoot::new();
+        let mut studio = InProcess::new(&root.engine);
+        let film = &mut Film::new(&mut studio, root.bundles(), 24, (128, 96));
+        let Harbour { scene, .. } = Harbour::new(film);
+        let project = film.project;
+        let dusk = picture(film, root.bundles(), "dusk", (64, 32));
+        let sun = LightKind::Directional {
+            direction: metres([0.0, -1.0, 0.0]),
+        };
+        let sun = shining(film, SetHolder::Scene(scene), None, white(sun, 1.0));
+        assert_eq!(placed(film.send(sun)), SetItemId(1));
+        film.send(Command::SetEnvironment {
+            project,
+            scene,
+            environment: Some(sky(dusk, 0.0)),
+        });
+        film.send(Command::CloseProject { project });
+        let bundle = root.bundles().join("Lighthouse.studio");
+        let database = rusqlite::Connection::open(bundle.join("project.sqlite")).unwrap();
+        let damaged = database.execute(&format!("UPDATE scene SET location = {damage}"), []);
+        assert_eq!(damaged, Ok(1));
+        drop(database);
+
+        let refused = studio.request(Request::new(Command::OpenProject { path: bundle }));
+
+        match refused {
+            Err(Error::NotAProject { reason, .. }) => assert!(reason.contains(why), "{reason}"),
+            other => panic!("expected a damaged project, got {other:?}"),
+        }
+    }
 }
 
 /// A light and the environment count for what a Set source gives, and taking

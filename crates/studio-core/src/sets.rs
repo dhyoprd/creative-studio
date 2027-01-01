@@ -13,7 +13,9 @@ use crate::blobs::BlobHash;
 use crate::camera::{CameraPath, Millionths, normalised};
 use crate::error::Error;
 use crate::exec::MediaRef;
-use crate::lights::{Environment, EnvironmentKind, Light, LightChange, LightSettings, is_panorama};
+use crate::lights::{
+    Color, Environment, EnvironmentKind, Light, LightChange, LightSettings, shows_all_directions,
+};
 use crate::media::Correction;
 use crate::model::Project;
 use crate::ordered::check_name;
@@ -255,7 +257,23 @@ pub(crate) enum SetItemChange {
     Light(LightChange),
 }
 
+impl NewSetItem {
+    pub(crate) fn kind(&self) -> SetItemKind {
+        match self {
+            NewSetItem::SetPiece { .. } => SetItemKind::SetPiece,
+            NewSetItem::Light { .. } => SetItemKind::Light,
+        }
+    }
+}
+
 impl SetItemChange {
+    pub(crate) fn kind(&self) -> SetItemKind {
+        match self {
+            SetItemChange::SetPiece(_) => SetItemKind::SetPiece,
+            SetItemChange::Light(_) => SetItemKind::Light,
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         match self {
             SetItemChange::SetPiece(change) => *change == SetPieceChange::default(),
@@ -403,7 +421,7 @@ struct KeyedEnvironment<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum KeyedLook<'a> {
-    Color([Millionths; 3]),
+    Color(Color),
     Picture {
         asset: Option<&'a BlobHash>,
         turn: Millionths,
@@ -441,10 +459,13 @@ impl ResolvedSet {
             correction: &resolved.correction,
             transform: &resolved.piece.transform,
         });
+        // A Shot's changed copy comes after the others, which nobody sees.
+        let mut lights: Vec<_> = self.lights.iter().map(|light| &light.settings).collect();
+        lights.sort_unstable();
         KeyedSet {
             camera: &self.camera,
             set_pieces: pieces.collect(),
-            lights: self.lights.iter().map(|light| &light.settings).collect(),
+            lights,
             environment: self.environment.as_ref().map(ResolvedEnvironment::keyed),
         }
     }
@@ -488,9 +509,9 @@ impl Storyboard {
         &self,
         item: SetItemId,
     ) -> Result<(SetHolder, &SetItems, SetItem), Error> {
-        let (holder, items) = self.holder_of(item)?;
-        let found = items.find(item).ok_or(Error::SetItemNotFound { item })?;
-        Ok((holder, items, found))
+        let mut all = self.all_set_items();
+        let found = all.find_map(|(holder, items)| Some((holder, items, items.find(item)?)));
+        found.ok_or(Error::SetItemNotFound { item })
     }
 
     /// Refuses `item` unless `shot` inherits it, or would if it didn't hide it.
@@ -545,17 +566,32 @@ impl Project {
     /// Refuses a project in which something stands as no command would place it,
     /// so that damage isn't taken for what was wanted.
     pub(crate) fn check_sets(&self) -> Result<(), Error> {
+        let as_kept = |is_kept, what: String| match is_kept {
+            true => Ok(()),
+            false => Err(Error::InvalidArgument {
+                reason: format!("{what} isn't written as it is kept"),
+            }),
+        };
+        let mut ids = BTreeSet::new();
         for (_, items) in self.storyboard.all_set_items() {
+            if let Some(item) = items.ids().find(|item| !ids.insert(*item)) {
+                let reason = format!("there is more than one Set Item {item}");
+                return Err(Error::InvalidArgument { reason });
+            }
             for piece in &items.set_pieces {
-                self.checked_set_piece(piece.clone())?;
+                let kept = self.checked_set_piece(piece.clone())?;
+                as_kept(kept == *piece, format!("Set Item {}", piece.id))?;
             }
             for light in &items.lights {
-                checked_light(light.clone())?;
+                let kept = light.clone().checked()?;
+                as_kept(kept == *light, format!("Set Item {}", light.id))?;
             }
         }
         for scene in &self.storyboard.scenes {
             if let Some(environment) = scene.location.environment {
-                self.checked_environment(environment)?;
+                let kept = self.checked_environment(environment)?;
+                let what = format!("the environment of Scene {}", scene.id);
+                as_kept(kept == environment, what)?;
             }
         }
         Ok(())
@@ -593,7 +629,8 @@ impl Project {
             }
             NewSetItem::Light { name, settings } => {
                 let name = name.unwrap_or_else(|| settings.kind.name().to_owned());
-                checked_light(Light { id, name, settings }).map(SetItem::Light)
+                let light = Light { id, name, settings };
+                Ok(SetItem::Light(light.checked()?))
             }
         }
     }
@@ -604,7 +641,7 @@ impl Project {
         item: SetItem,
         change: SetItemChange,
     ) -> Result<SetItem, Error> {
-        let refusal = Error::SetItemIsAnother {
+        let refusal = Error::SetItemIsOfAnotherKind {
             item: item.id(),
             kind: item.kind(),
         };
@@ -614,10 +651,7 @@ impl Project {
                 Ok(SetItem::SetPiece(piece))
             }
             (SetItem::Light(light), SetItemChange::Light(change)) => {
-                let settings = light.settings.changed(&change);
-                let name = change.name.unwrap_or(light.name);
-                let id = light.id;
-                checked_light(Light { id, name, settings }).map(SetItem::Light)
+                Ok(SetItem::Light(light.changed(change).checked()?))
             }
             _ => Err(refusal),
         }
@@ -640,22 +674,12 @@ impl Project {
         environment: Environment,
     ) -> Result<Environment, Error> {
         if let Some(asset) = environment.picture()
-            && !is_panorama(&self.asset(asset)?.spec)
+            && !shows_all_directions(&self.asset(asset)?.spec)
         {
-            return Err(Error::AssetIsNotAPanorama { asset });
+            return Err(Error::AssetIsNotAnEnvironment { asset });
         }
         Ok(environment.checked()?)
     }
-}
-
-/// `light` as it is kept, if it can be.
-fn checked_light(light: Light) -> Result<Light, Error> {
-    check_name("a light", &light.name)?;
-    Ok(Light {
-        name: light.name.trim().to_owned(),
-        settings: light.settings.checked()?,
-        ..light
-    })
 }
 
 #[cfg(test)]
@@ -684,7 +708,7 @@ mod tests {
                 kind: LightKind::Point {
                     position: [number(1); 3],
                 },
-                color: [number(1); 3],
+                color: Color::WHITE,
                 brightness: number(40),
             },
         };
@@ -707,12 +731,12 @@ mod tests {
             change(&mut set);
             serde_json::to_string(&set.keyed()).unwrap()
         };
-        let black = EnvironmentKind::Color([number(0); 3]);
+        let black = EnvironmentKind::Color(Color([number(0); 3]));
         let seen = [
             keyed(&|_| ()),
             keyed(&|set| set.lights.clear()),
             keyed(&|set| set.lights[0].settings.brightness = number(41)),
-            keyed(&|set| set.lights[0].settings.color[0] = number(0)),
+            keyed(&|set| set.lights[0].settings.color.0[0] = number(0)),
             keyed(&|set| {
                 let direction = [number(0), number(1), number(0)];
                 set.lights[0].settings.kind = LightKind::Directional { direction };
@@ -730,6 +754,15 @@ mod tests {
             set.lights[0].id = SetItemId(5);
         });
         assert_eq!(other, seen[0]);
+        let bright = |set: &mut ResolvedSet| {
+            set.lights.push(light.clone());
+            set.lights[1].settings.brightness = number(90);
+        };
+        let turned_about = keyed(&|set| {
+            bright(set);
+            set.lights.reverse();
+        });
+        assert_eq!(turned_about, keyed(&bright));
     }
 
     /// A crate whose mesh is the one byte `blob`.
