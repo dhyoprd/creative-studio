@@ -95,9 +95,16 @@ pub(super) struct Standings {
     /// The clones as they were when that was asked.
     of: Vec<VoiceClone>,
     asked: Option<Ticket>,
-    /// Something has changed since.
+    /// Something has changed since, or may have.
     is_stale: bool,
+    /// When somebody looked at them who was told what is known now.
+    told_at: Option<f64>,
 }
+
+/// For how many seconds what the engine said of the clones holds. Only their
+/// Providers hear of it when one is verified or deleted there, and the engine
+/// doesn't ask them for ever by itself.
+const HOLDS_FOR: f64 = 60.0;
 
 impl Standings {
     /// Why `clone` can't be used, if it can't. `None` if the engine has yet to
@@ -105,6 +112,30 @@ impl Standings {
     pub(super) fn gap(&self, clone: &ProviderVoice) -> Option<Option<&CloneGap>> {
         let told = self.gaps.iter().find(|(of, _)| of == clone);
         told.map(|(_, gap)| gap.as_ref())
+    }
+
+    /// The [`gap`](Self::gap) of `clone`, for somebody who looks at it.
+    pub(super) fn of(
+        &mut self,
+        ctx: &egui::Context,
+        clone: &ProviderVoice,
+    ) -> Option<Option<&CloneGap>> {
+        self.looked_at(ctx);
+        self.gap(clone)
+    }
+
+    /// Somebody looks at them, so they are to be as they are by now.
+    fn looked_at(&mut self, ctx: &egui::Context) {
+        if self.asked.is_some() {
+            return;
+        }
+        let now = ctx.input(|input| input.time);
+        let left = HOLDS_FOR - (now - *self.told_at.get_or_insert(now));
+        if left <= 0.0 {
+            self.is_stale = true;
+        } else {
+            ctx.request_repaint_after_secs(left as f32);
+        }
     }
 
     fn sync(
@@ -129,6 +160,8 @@ impl Standings {
             return false;
         }
         self.asked = None;
+        self.told_at = None;
+        // Otherwise it is asked again before long.
         if let Ok(Reply::Voices { clones, .. }) = result {
             let gaps = clones
                 .iter()
@@ -201,5 +234,20 @@ mod tests {
         assert!(standings.answered(Ticket(2), &told(&clones, other.clone())));
         assert_eq!(standings.gap(&clones[0].voice), Some(other.as_ref()));
         assert!(!asks(&mut standings, &clones));
+
+        // Nobody says so when a clone is verified at its Provider.
+        let ctx = egui::Context::default();
+        let mut asks_at = |time| {
+            let input = egui::RawInput {
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut drawn = ctx.run_ui(input, |ui| standings.looked_at(ui.ctx()));
+            drawn.textures_delta.clear();
+            asks(&mut standings, &clones)
+        };
+        assert!(!asks_at(1.0));
+        assert!(!asks_at(60.0));
+        assert!(asks_at(61.5));
     }
 }

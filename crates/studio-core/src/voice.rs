@@ -259,9 +259,9 @@ impl Project {
 
     /// The clones that there are of the Voice `id`, whether it is bound to them
     /// or not.
-    pub(crate) fn clones_of(&self, id: VoiceId) -> Vec<VoiceClone> {
-        let clones = self.clones.iter().filter(|clone| clone.cloned_from == id);
-        clones.cloned().collect()
+    pub fn clones_of(&self, id: VoiceId) -> impl Iterator<Item = &VoiceClone> {
+        let clones = self.clones.iter();
+        clones.filter(move |clone| clone.cloned_from == id)
     }
 
     /// The bindings of the Voice `id` without that to `voice`.

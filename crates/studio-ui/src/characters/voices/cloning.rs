@@ -3,14 +3,16 @@
 
 use egui::{Button, Ui};
 use studio_core::{
-    EndpointDescriptor, Extent, MadeWith, Project, ProviderId, ReferenceLengths, Voice, VoiceId,
-    VoiceReference,
+    Capability, EndpointDescriptor, Extent, MadeWith, Project, ProviderId, ReferenceLengths, Voice,
+    VoiceId, VoiceReference,
 };
 
 use super::at_providers::AtProviders;
-use super::{Ask, Shown, length, range};
+use super::{Shown, length, range};
 use crate::characters::Outcome;
 use crate::confirmation;
+use crate::errands::Errand;
+use crate::inspector::Endpoints;
 use crate::jobs;
 use crate::legible::{self, aside};
 use crate::rows::action;
@@ -19,7 +21,7 @@ use crate::words::{ended, seconds, sentence};
 
 /// How the clone of a Voice is coming along, by its Job.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Going {
+pub(crate) struct Cloning {
     pub(crate) voice: VoiceId,
     pub(crate) provider: ProviderId,
     /// Where its Job stands, in a word or two.
@@ -28,23 +30,19 @@ pub(crate) struct Going {
     pub(crate) cancel: Option<jobs::Ask>,
 }
 
-/// The recordings of `voice` that `endpoint` is sent, which are the first ones,
-/// and the ones it has no room for.
-fn split<'a>(
-    voice: &'a Voice,
-    endpoint: &EndpointDescriptor,
-) -> (&'a [VoiceReference], &'a [VoiceReference]) {
-    let most = usize::try_from(endpoint.limits.speech.references).unwrap_or(usize::MAX);
-    voice.references.split_at(voice.references.len().min(most))
-}
-
-/// What `endpoint` is sent to clone `voice`, in words.
-pub(crate) fn sent(project: &Project, voice: VoiceId, endpoint: &EndpointDescriptor) -> String {
-    let voice = project.voice(voice);
-    voice.map_or_else(
-        |_| String::new(),
-        |voice| names(project, split(voice, endpoint).0),
-    )
+/// The recordings that `provider` is sent to clone `voice`, by name. `None` if
+/// none of the `endpoints` is there to clone it.
+pub(crate) fn recordings_sent(
+    project: &Project,
+    voice: VoiceId,
+    provider: &ProviderId,
+    endpoints: &Endpoints,
+) -> Option<String> {
+    let references = &project.voice(voice).ok()?.references;
+    let mut cloners = endpoints.get(&Capability::VoiceClone)?.iter();
+    let cloner = cloners.find(|endpoint| endpoint.provider == *provider)?;
+    let (sent, _) = cloner.limits.speech.sent_of(references);
+    Some(names(project, sent))
 }
 
 fn names(project: &Project, references: &[VoiceReference]) -> String {
@@ -97,7 +95,7 @@ pub(super) fn show(
             if let Some(cancel) = going.cancel {
                 let label = format!("Cancel cloning “{}”", voice.name);
                 if action(ui, "Cancel", &label).clicked() {
-                    out.ask = Some(Ask::Cancel(cancel));
+                    out.cancel = Some(cancel);
                 }
             }
         });
@@ -115,7 +113,7 @@ pub(super) fn show(
     for endpoint in shown.cloners() {
         ui.push_id(&endpoint.id, |ui| {
             if offer(ui, project, voice, endpoint, is_asked) {
-                out.ask = Some(Ask::Clone {
+                out.errand = Some(Errand::Clone {
                     voice: voice.id,
                     provider: endpoint.provider.clone(),
                 });
@@ -146,7 +144,7 @@ fn offer(
             button.clicked()
         })
         .inner;
-    let (sent, left_out) = split(voice, endpoint);
+    let (sent, left_out) = endpoint.limits.speech.sent_of(&voice.references);
     let cost = endpoint.estimate(&Extent::default(), None);
     aside(
         ui,

@@ -96,9 +96,9 @@ enum Work {
     /// Keeps the clone that a Job made, and binds the Job's Voice to it. Only
     /// the binding is recorded for undo.
     KeepClone { job: JobRecordId, made: MadeClone },
-    /// Says whether a Job in the ledger is cloning this Voice, which nobody has
-    /// cancelled.
-    IsCloning(VoiceId),
+    /// Names the Job in the ledger that is cloning this Voice, unless somebody
+    /// has cancelled it.
+    Cloning(VoiceId),
     /// Notes that the Provider lets this clone be used. Not recorded for undo.
     VerifyClone {
         clone: ProviderVoice,
@@ -155,7 +155,7 @@ enum Done {
     /// An Export, ready to render.
     Export(Box<Export>),
     Recorded,
-    IsCloning(bool),
+    Cloning(Option<JobRecordId>),
     /// A Playback plan, ready to play.
     Playback(PlaybackPlan),
     /// A Job's place in the ledger.
@@ -423,11 +423,11 @@ impl WriterClient {
         }
     }
 
-    /// Whether a Job in the ledger is cloning `voice`, which nobody has
-    /// cancelled.
-    pub(crate) fn is_cloning(&self, voice: VoiceId) -> Result<bool, Error> {
-        match self.send(None, Work::IsCloning(voice))? {
-            Done::IsCloning(is_cloning) => Ok(is_cloning),
+    /// The Job in the ledger that is cloning `voice`, unless somebody has
+    /// cancelled it.
+    pub(crate) fn cloning(&self, voice: VoiceId) -> Result<Option<JobRecordId>, Error> {
+        match self.send(None, Work::Cloning(voice))? {
+            Done::Cloning(job) => Ok(job),
             _ => Err(unexpected()),
         }
     }
@@ -548,14 +548,14 @@ impl Writer {
                 self.keep_clone(job, made)?;
                 Ok(Done::Recorded)
             }
-            Work::IsCloning(voice) => {
+            Work::Cloning(voice) => {
                 let going = self.bundle.unfinished_jobs()?;
                 let is_it = |job: &JobRecord| {
                     let of = job.cloning.as_ref().map(|of| of.voice);
                     of == Some(voice) && job.cancel_requested_at.is_none()
                 };
-                let is_cloning = going.iter().any(|job| is_it(&job.record));
-                Ok(Done::IsCloning(is_cloning))
+                let cloning = going.iter().find(|job| is_it(&job.record));
+                Ok(Done::Cloning(cloning.map(|job| job.record.id)))
             }
             Work::VerifyClone { clone, verified } => {
                 self.verify_clone(&clone, verified)?;

@@ -73,7 +73,7 @@ impl Directories {
         };
         *asked = match result {
             Ok(Reply::ProviderVoices { voices, .. }) => Listing::Listed(voices.clone()),
-            Ok(_) => Listing::Listed(Vec::new()),
+            Ok(_) => Listing::Refused("what came back is no list of voices".to_owned()),
             Err(Error::ProviderKeyMissing { .. }) => Listing::NoKey,
             Err(Error::VoicesUnavailable { reason, .. }) => {
                 Listing::Refused(excerpt(reason, BRIEF))
@@ -181,10 +181,9 @@ impl Picker {
         let found: Vec<_> = voices.iter().filter(|v| matches(v, &self.search)).collect();
         ui.weak(match (found.len(), voices.len()) {
             (_, 0) => format!("{name} has no ready-made voices for this Provider Key."),
-            (0, _) => format!(
-                "None of the {} voices of {name} is like that.",
-                voices.len()
-            ),
+            (0, 1) => format!("The one voice of {name} isn't like that."),
+            (0, all) => format!("None of the {all} voices of {name} is like that."),
+            (1, 1) => format!("1 voice of {name}"),
             (found, all) if found == all => format!("{all} voices of {name}"),
             (found, all) => format!("{found} of {all} voices of {name}"),
         });

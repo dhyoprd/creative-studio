@@ -19,6 +19,8 @@ use studio_core::{
 use crate::Panel;
 use crate::assets;
 use crate::drafts::Drafts;
+use crate::errands::Errand;
+use crate::jobs;
 use crate::legible::{self, aside};
 use crate::naming::Renaming;
 use crate::reach;
@@ -33,7 +35,7 @@ pub(crate) use self::edit::Edit;
 pub(crate) use self::picture::Picture;
 pub(crate) use self::suggestion::Suggestions;
 use self::uses::Somebody;
-pub(crate) use self::voices::{Ask, AtProviders, Going, Shown, sent};
+pub(crate) use self::voices::{AtProviders, Cloning, Shown, recordings_sent};
 use self::voices::{VoiceEdit, Voices};
 
 /// What one frame of the panel asks for.
@@ -45,8 +47,10 @@ pub(crate) struct Outcome {
     edit: Option<Edit>,
     /// Why something the user tried can't be.
     pub(crate) refused: Option<String>,
-    /// What the user wants of a Provider.
-    pub(crate) ask: Option<Ask>,
+    /// What the user wants a Provider to do, which Undo doesn't bring back.
+    pub(crate) errand: Option<Errand>,
+    /// The cloning that the user wants stopped.
+    pub(crate) cancel: Option<jobs::Ask>,
     /// The user wants to set a Provider Key.
     pub(crate) settings: bool,
     /// The user wants to see to the Models.
@@ -476,7 +480,6 @@ mod tests {
     use super::*;
     use crate::client::Ticket;
     use crate::inspector::Endpoints;
-    use crate::jobs;
     use crate::jobs::tests::project;
     use crate::legible::tests::assert_legible_everywhere;
 
@@ -629,7 +632,7 @@ mod tests {
         let capabilities = [Capability::TextToSpeech, Capability::VoiceClone];
         let endpoints = capabilities.map(|c| (c, vec![endpoint("test/a", c)]));
         let endpoints = Endpoints::from_iter(endpoints);
-        let going = Going {
+        let going = Cloning {
             voice: VoiceId(2),
             provider: ProviderId("test".to_owned()),
             state: "In progress",

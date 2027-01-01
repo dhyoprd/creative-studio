@@ -3,7 +3,8 @@
 
 use studio_core::api::{Command, Event, Reply};
 use studio_core::{
-    Error, FrameStreamId, PlaybackSound, PlaybackSource, ProjectId, ProviderVoice, Rational,
+    Error, FrameStreamId, PlaybackSound, PlaybackSource, PlaybackStopReason, ProjectId,
+    ProviderVoice, Rational,
 };
 
 use crate::client::Ticket;
@@ -18,6 +19,10 @@ pub(super) struct Sample {
     asked: Option<Option<ProviderVoice>>,
     /// Which voice couldn't be heard last, and why.
     failed: Option<(ProviderVoice, String)>,
+    /// Playbacks that the user went on from before the engine had answered.
+    left: Vec<Ticket>,
+    /// Those of them that play since.
+    unwanted: Vec<FrameStreamId>,
 }
 
 #[derive(Debug, Default)]
@@ -28,9 +33,9 @@ enum State {
     Asked {
         voice: ProviderVoice,
         ticket: Ticket,
-        /// The playbacks that were over since, as this one may be by the time
-        /// that the answer comes.
-        over: Vec<FrameStreamId>,
+        /// What was said of playbacks since. Of this one, too, that can come
+        /// before the answer does.
+        early: Vec<Event>,
     },
     Playing {
         voice: ProviderVoice,
@@ -80,14 +85,19 @@ impl Sample {
 
     /// Asks the engine, through `ask`, for what the user asked for.
     pub(super) fn sync(&mut self, project: ProjectId, ask: &mut dyn FnMut(Command) -> Ticket) {
-        // One at a time: what is asked for is stopped once it plays.
-        if self.asked.is_none() || matches!(self.state, State::Asked { .. }) {
-            return;
+        if let Some(stream) = self.playing().filter(|_| self.asked.is_some()) {
+            self.unwanted.push(stream);
         }
-        if let State::Playing { stream, .. } = self.state {
+        for stream in self.unwanted.drain(..) {
             ask(Command::StopPlayback { project, stream });
         }
-        self.state = match self.asked.take().flatten() {
+        let Some(asked) = self.asked.take() else {
+            return;
+        };
+        if let State::Asked { ticket, .. } = self.state {
+            self.left.push(ticket);
+        }
+        self.state = match asked {
             None => State::Silent,
             Some(voice) => State::Asked {
                 ticket: ask(Command::StartPlayback {
@@ -101,59 +111,76 @@ impl Sample {
                     paused: false,
                 }),
                 voice,
-                over: Vec::new(),
+                early: Vec::new(),
             },
         };
     }
 
     /// Takes in the answer to `ticket`, and says whether that was its own.
     pub(super) fn answered(&mut self, ticket: Ticket, result: &Result<Reply, Error>) -> bool {
-        let (voice, over) = match &mut self.state {
+        if let Some(at) = self.left.iter().position(|left| *left == ticket) {
+            self.left.remove(at);
+            if let Ok(Reply::PlaybackStarted { stream }) = result {
+                self.unwanted.push(*stream);
+            }
+            return true;
+        }
+        let (voice, early) = match &mut self.state {
             State::Asked {
                 voice,
                 ticket: own,
-                over,
-            } if *own == ticket => (voice.clone(), std::mem::take(over)),
+                early,
+            } if *own == ticket => (voice.clone(), std::mem::take(early)),
             _ => return false,
         };
-        self.state = match result {
-            Ok(Reply::PlaybackStarted { stream }) if !over.contains(stream) => State::Playing {
-                voice,
-                stream: *stream,
-            },
-            Ok(_) => State::Silent,
-            Err(error) => {
-                let why = match error {
-                    Error::PlaybackFailed { reason } => reason.clone(),
-                    error => error.to_string(),
-                };
-                self.failed = Some((voice, excerpt(&why, BRIEF)));
-                State::Silent
+        self.state = State::Silent;
+        match result {
+            Ok(Reply::PlaybackStarted { stream }) => {
+                let stream = *stream;
+                self.state = State::Playing { voice, stream };
+                for event in &early {
+                    self.event(event);
+                }
             }
-        };
+            Ok(_) => {}
+            Err(Error::PlaybackFailed { reason }) => self.failed(voice, reason),
+            Err(error) => self.failed(voice, &error.to_string()),
+        }
         true
     }
 
+    fn failed(&mut self, voice: ProviderVoice, why: &str) {
+        self.failed = Some((voice, excerpt(why, BRIEF)));
+    }
+
+    fn playing(&self) -> Option<FrameStreamId> {
+        match self.state {
+            State::Playing { stream, .. } => Some(stream),
+            _ => None,
+        }
+    }
+
     pub(super) fn event(&mut self, event: &Event) {
-        match (event, &mut self.state) {
-            (Event::PlaybackStopped { stream, .. }, State::Asked { over, .. }) => {
-                over.push(*stream);
-            }
-            (Event::PlaybackStopped { stream, .. }, State::Playing { stream: own, .. })
-                if stream == own =>
-            {
+        let (Event::PlaybackStopped { stream, .. } | Event::PlaybackSound { stream, .. }) = event
+        else {
+            return;
+        };
+        let voice = match &mut self.state {
+            State::Asked { early, .. } => return early.push(event.clone()),
+            State::Playing { stream: own, voice } if stream == own => voice.clone(),
+            _ => return,
+        };
+        match event {
+            Event::PlaybackStopped { reason, .. } => {
                 self.state = State::Silent;
+                if let PlaybackStopReason::Failed { reason } = reason {
+                    self.failed(voice, reason);
+                }
             }
-            (
-                Event::PlaybackSound {
-                    stream,
-                    sound: PlaybackSound::Silent { reason },
-                    ..
-                },
-                State::Playing { stream: own, voice },
-            ) if stream == own => {
-                self.failed = Some((voice.clone(), excerpt(why_silent(reason), BRIEF)));
-            }
+            Event::PlaybackSound {
+                sound: PlaybackSound::Silent { reason },
+                ..
+            } => self.failed(voice, why_silent(reason)),
             _ => {}
         }
     }
@@ -161,7 +188,7 @@ impl Sample {
 
 #[cfg(test)]
 mod tests {
-    use studio_core::{PlaybackStopReason, ProviderId};
+    use studio_core::{ProviderId, SilentReason};
 
     use super::*;
 
@@ -216,16 +243,23 @@ mod tests {
 
         sample.toggle(&ada);
         assert_eq!(asked(&mut sample, &mut tickets), ["start ada"]);
-        // Another is wanted before the first one plays.
+        // Another is wanted before the first one plays, and doesn't wait for
+        // it.
         sample.toggle(&bram);
-        assert!(asked(&mut sample, &mut tickets).is_empty());
+        assert_eq!(asked(&mut sample, &mut tickets), ["start bram"]);
         assert_eq!(sample.hearing(&ada), Hearing::No);
         assert_eq!(sample.hearing(&bram), Hearing::Loading);
         assert!(!sample.answered(Ticket(9), &started(8)));
         assert!(sample.answered(Ticket(1), &started(7)));
-        assert_eq!(asked(&mut sample, &mut tickets), ["stop 7", "start bram"]);
-        assert!(sample.answered(Ticket(3), &started(8)));
+        assert_eq!(asked(&mut sample, &mut tickets), ["stop 7"]);
+        assert!(sample.answered(Ticket(2), &started(8)));
         assert_eq!(sample.hearing(&bram), Hearing::Playing);
+        sample.toggle(&ada);
+        assert_eq!(asked(&mut sample, &mut tickets), ["stop 8", "start ada"]);
+        sample.toggle(&bram);
+        assert!(sample.answered(Ticket(5), &started(7)));
+        assert_eq!(asked(&mut sample, &mut tickets), ["stop 7", "start bram"]);
+        assert!(sample.answered(Ticket(7), &started(8)));
 
         // The same button stops it.
         sample.toggle(&bram);
@@ -266,5 +300,26 @@ mod tests {
         assert_eq!(sample.failure(&bram), None);
         sample.toggle(&bram);
         assert_eq!(sample.failure(&ada), None);
+
+        // The engine may say so before it names the playback.
+        asked(&mut sample, &mut tickets);
+        sample.event(&Event::PlaybackSound {
+            project: PROJECT,
+            stream: FrameStreamId(7),
+            sound: PlaybackSound::Silent {
+                reason: SilentReason::Headless,
+            },
+        });
+        assert!(sample.answered(Ticket(2), &started(7)));
+        assert!(sample.failure(&bram).is_some());
+        let reason = "the disk is gone".to_owned();
+        sample.event(&Event::PlaybackStopped {
+            project: PROJECT,
+            stream: FrameStreamId(7),
+            reason: PlaybackStopReason::Failed { reason },
+            dropped_frames: 0,
+        });
+        assert_eq!(sample.failure(&bram), Some("the disk is gone"));
+        assert_eq!(sample.hearing(&bram), Hearing::No);
     }
 }

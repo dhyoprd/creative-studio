@@ -9,16 +9,17 @@ mod range;
 mod ready_made;
 mod sample;
 
+use std::collections::BTreeMap;
+
 use egui::{Align, Label, Layout, RichText, Role, Ui, UiBuilder, WidgetInfo};
 use studio_core::{
     Asset, Capability, Character, EndpointDescriptor, MediaKind, MediaSpec, Project, ProviderId,
-    ProviderVoice, Rational, Voice, VoiceChoice, VoiceClone, VoiceId, VoiceReference,
+    ProviderVoice, Rational, Voice, VoiceChoice, VoiceId, VoiceReference,
 };
 
 use crate::assets;
 use crate::drafts::{Drafts, Entry};
 use crate::inspector::Endpoints;
-use crate::jobs;
 use crate::naming::Renaming;
 use crate::rows::{action, row};
 use crate::words::full_name;
@@ -28,29 +29,16 @@ use super::uses::{self, Somebody};
 use super::{Outcome, Target, card};
 
 pub(crate) use self::at_providers::AtProviders;
-pub(crate) use self::cloning::{Going, sent};
+pub(crate) use self::cloning::{Cloning, recordings_sent};
 use self::edit::Change;
 pub(crate) use self::edit::VoiceEdit;
 use self::ready_made::Picker;
-
-/// What the user wants of a Provider, which changes nothing that Undo brings
-/// back.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Ask {
-    Clone {
-        voice: VoiceId,
-        provider: ProviderId,
-    },
-    /// Deletes a clone from the user's account.
-    RemoveClone(ProviderVoice),
-    Cancel(jobs::Ask),
-}
 
 /// What the section shows beside the project.
 pub(crate) struct Shown<'a> {
     pub(crate) endpoints: &'a Endpoints,
     /// The clones that are being made.
-    pub(crate) going: Vec<Going>,
+    pub(crate) going: Vec<Cloning>,
     /// The Voices whose cloning was asked for, which the engine has yet to
     /// answer.
     pub(crate) asked: Vec<VoiceId>,
@@ -172,7 +160,7 @@ impl Voices {
             out.voices.extend(edit::of_references(voice, changes));
             ui.add_space(4.0);
         }
-        bound::left(ui, project, out);
+        bound::left(ui, project, &mut self.at_providers, out);
         self.drafts.settle(ui);
     }
 
@@ -293,8 +281,9 @@ impl Voices {
             // Nobody may need it any more by now.
             let question = format!("Delete {}? {}", voice.name, lost.unwrap_or_default());
             let said = card::before_deleting(ui, question.trim_end(), &voice.name);
-            for clone in clones_of(project, voice.id) {
-                bound::delete(ui, clone, out);
+            for clone in project.clones_of(voice.id) {
+                let gap = self.at_providers.standings.gap(&clone.voice);
+                bound::delete(ui, clone, gap, out);
             }
             if said.is_some() {
                 self.deleting = None;
@@ -502,12 +491,6 @@ fn spoken_as(project: &Project, voice: VoiceId) -> Vec<Somebody> {
     everybody.map(Somebody::SpeaksAs).collect()
 }
 
-/// The clones that there are of `voice`, whether it speaks with them or not.
-fn clones_of(project: &Project, voice: VoiceId) -> impl Iterator<Item = &VoiceClone> {
-    let clones = project.clones.iter();
-    clones.filter(move |clone| clone.cloned_from == voice)
-}
-
 /// What is lost with `voice`, or left behind, if anything is.
 fn lost_with(project: &Project, voice: &Voice) -> Option<String> {
     let names = names_of(project, voice.id);
@@ -519,11 +502,15 @@ fn lost_with(project: &Project, voice: &Voice) -> Option<String> {
         let users = users.join(", ");
         format!("{users} won't run until somebody else speaks there.")
     });
-    let clones = clones_of(project, voice.id).map(|clone| {
-        format!(
-            "Its clone stays in your account with {}, until you delete it there.",
-            clone.voice.provider.0
-        )
+    let mut clones = BTreeMap::<_, u32>::new();
+    for clone in project.clones_of(voice.id) {
+        *clones.entry(&clone.voice.provider.0).or_default() += 1;
+    }
+    let clones = clones.into_iter().map(|(provider, count)| match count {
+        1 => format!("Its clone stays in your account with {provider}, until you delete it there."),
+        _ => format!(
+            "Its {count} clones stay in your account with {provider}, until you delete them there."
+        ),
     });
     let lost: Vec<_> = names.into_iter().chain(users).chain(clones).collect();
     (!lost.is_empty()).then(|| lost.join(" "))

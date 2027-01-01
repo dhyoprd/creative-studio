@@ -17,8 +17,8 @@ use egui_kittest::kittest::Queryable;
 use studio_app::AppConfig;
 use studio_core::api::{Command, Reply};
 use studio_core::{
-    FailureKind, JobRecord, JobState, ListeningVolume, ProjectId, Voice, VoiceClone, VoiceMade,
-    VoiceReference,
+    FailureKind, JobRecord, JobState, ListeningVolume, ProjectId, ProviderId, Voice, VoiceClone,
+    VoiceMade, VoiceReference,
 };
 use studio_media::ManualDevice;
 use studio_ml::test_provider::{PROVIDER, UNVERIFIED_KEY, fail_marker};
@@ -255,6 +255,46 @@ fn cloning_is_shown_while_it_goes_and_can_be_cancelled() {
     assert!(!desk.ui.mentions("It was not cloned"));
 }
 
+/// The Provider takes one Job at a time, and the other clone has to wait.
+#[test]
+fn a_cloning_that_waits_for_a_slot_is_shown_and_can_be_cancelled() {
+    let mut desk = open_with(|config| {
+        config.providers.test_provider.latency = Duration::from_secs(60);
+    });
+    desk.ui
+        .root
+        .send(Command::SetProviderJobLimit {
+            provider: ProviderId(PROVIDER.to_owned()),
+            max: Some(1),
+        })
+        .unwrap();
+    let (project, references) = (desk.project(), desk.voice().references);
+    let name = "Bea".to_owned();
+    let root = &desk.ui.root;
+    root.send(Command::CreateVoice { project, name }).unwrap();
+    let voice = root.snapshot(project).project.voices[1].id;
+    let refer = Command::SetVoiceReferences {
+        project,
+        voice,
+        references,
+    };
+    root.send(refer).unwrap();
+    desk.ui.settle();
+
+    desk.ask(CLONE, "Clone for $0.05");
+    desk.agree_to(&[MEDIA, LEAVE]);
+    desk.ui.click("Clone for $0.05");
+    desk.wait_for("Cloning at test: In progress");
+    desk.ui.click("Clone “Bea” at test…");
+    desk.wait_for("Cloning at test: Waiting for a slot");
+    desk.ui.click("Cancel cloning “Bea”");
+    desk.ui
+        .wait_until("the end of it", |ui| ui.has("Clone “Bea” at test…"));
+    assert!(!desk.ui.mentions("It was not cloned"));
+    assert!(desk.ui.mentions("Cloning at test: In progress"));
+    assert_eq!(desk.jobs().len(), 1, "nothing was sent for Bea");
+}
+
 #[test]
 fn why_cloning_failed_is_said() {
     let mut desk = open();
@@ -287,7 +327,7 @@ fn a_clone_is_deleted_for_good_only_once_the_user_agrees() {
         (desk.voice().bindings, desk.clones()),
         (vec![], clone.clone())
     );
-    assert!(desk.ui.mentions("A clone at test, not in use"));
+    assert!(desk.ui.mentions("Cloned, at test, and not in use"));
     desk.ui.click("Have “Mara” speak with its clone Mara");
     assert_eq!(desk.voice().bindings.len(), 1);
 

@@ -452,6 +452,10 @@ pub enum Error {
     #[error("analysis {analysis} is not running")]
     AnalysisNotRunning { analysis: AnalysisId },
 
+    /// The Voice isn't being cloned, or no longer.
+    #[error("voice {voice} is not being cloned")]
+    CloningNotRunning { voice: VoiceId },
+
     /// Reading or writing the bundle, or a file of the user's settings, failed.
     #[error("storage error: {message}")]
     Storage { message: String },
@@ -510,6 +514,7 @@ impl Error {
             Error::VoiceNotFound { .. } => 1406,
             Error::VoiceRefused { .. } => 1407,
             Error::CloneRefused { .. } => 1408,
+            Error::CloningNotRunning { .. } => 1410,
             Error::CloneNotFound { .. } => 1409,
             Error::NodeNotFound { .. } => 1500,
             Error::ConnectionNotFound { .. } => 1501,
@@ -726,6 +731,11 @@ mod tests {
                 },
                 1409,
                 "clone_not_found",
+            ),
+            (
+                Error::CloningNotRunning { voice: VoiceId(1) },
+                1410,
+                "cloning_not_running",
             ),
             (
                 Error::CameraRefused {

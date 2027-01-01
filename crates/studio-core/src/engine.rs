@@ -830,6 +830,9 @@ impl Engine {
                 };
                 self.analyze(project, expect, ask, acceptance.unwrap_or_default())
             }
+            Command::CancelCloning { project, voice } => {
+                self.cancel_cloning(project, expect, voice)
+            }
             Command::CancelAnalysis { project, analysis } => {
                 self.cancel_analysis(project, expect, analysis)
             }
@@ -978,7 +981,7 @@ impl Engine {
             message: format!("cannot start cloning the Voice: {error}"),
         })?;
         // In this order: it is in the one until it is in the other.
-        if runner.is_submitting_clone(project, voice) || writer.is_cloning(voice)? {
+        if runner.is_submitting_clone(project, voice) || writer.cloning(voice)?.is_some() {
             return Err(CloneRefusal::UnderWay.into());
         }
         let endpoint = plan.endpoint.id.clone();
@@ -1012,6 +1015,29 @@ impl Engine {
             endpoint,
             warnings,
         })
+    }
+
+    /// Stops cloning `voice`, whether its Job is in the ledger by now or not.
+    fn cancel_cloning(
+        &self,
+        project: ProjectId,
+        expect: Option<Revision>,
+        voice: VoiceId,
+    ) -> Result<Reply, Error> {
+        expects_no_revision(expect, "cancel_cloning")?;
+        let writer = self.writer(project)?;
+        let runner = lock(&self.inner.runner).clone();
+        let was_submitting =
+            runner.is_some_and(|runner| runner.stop_submitting_clone(project, voice));
+        // The Job may have got there first.
+        match writer.cloning(voice)? {
+            Some(job) => {
+                self.cancel_job(project, None, job)?;
+            }
+            None if was_submitting => {}
+            None => return Err(Error::CloningNotRunning { voice }),
+        }
+        Ok(Reply::CloningCancelRequested { voice })
     }
 
     /// The account that the key of `provider` is for, asking it through `jobs`
