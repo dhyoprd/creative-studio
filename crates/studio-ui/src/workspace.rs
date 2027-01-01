@@ -23,10 +23,11 @@ use crate::assets;
 use crate::characters::{self, CharactersPanel};
 use crate::client::{Client, Incoming, Ticket};
 use crate::compiled::Compiled;
-use crate::confirmation::{self, Answer, Confirmation, StandIns};
+use crate::confirmation::{self, Answer, Confirmation, StandIns, Waiting};
 use crate::cues::{self, CuesPanel};
 use crate::dialogs::Dialogs;
 use crate::drift::{self, Scores};
+use crate::errands::{Answered, Errands};
 use crate::fonts;
 use crate::inspector::{self, Choices, Endpoints, InspectorPanel};
 use crate::jobs::{self, JobsPanel};
@@ -103,10 +104,12 @@ struct Open {
     previews: Previews,
     /// How the latest Run of the project went.
     runs: Runs,
-    /// The Run that waits for the user to agree to what it needs.
+    /// What the user has Providers do apart from Runs.
+    errands: Errands,
+    /// The Run or errand that waits for the user to agree to what it needs.
     confirmation: Option<Confirmation>,
-    /// What had the keyboard when a Run was asked for, and gets it back if
-    /// the user declines.
+    /// What had the keyboard when that was asked for, and gets it back if the
+    /// user declines.
     run_from: Option<egui::Id>,
     /// How the selected Shot's Set is looked at.
     set_viewport: SetViewport,
@@ -189,6 +192,8 @@ enum Intent {
     Cues(cues::Edit),
     /// A change of a Character.
     Characters(Vec<characters::Edit>),
+    /// Something a Provider is to do for a Voice.
+    Voices(characters::Ask),
     /// A change of a Shot's virtual camera.
     Camera(ShotId, set_viewport::Edit),
     /// Changes to a Node Graph, made by one gesture.
@@ -520,6 +525,7 @@ impl Workspace {
         };
         if changed && let Some(open) = &mut self.open {
             open.compile_asked = None;
+            open.characters.at_providers().engine_event(event);
             if let EngineEvent::ModelUpdated { .. } = event {
                 open.characters.suggestions.models_changed();
                 open.scores.models_changed();
@@ -550,6 +556,7 @@ impl Workspace {
         }
         open.jobs.event(event);
         open.characters.suggestions.event(event);
+        open.characters.at_providers().event(event);
         open.scores.event(event);
         open.timeline
             .meter
@@ -565,7 +572,14 @@ impl Workspace {
     /// Takes in the answer to a request sent aside: about the Characters, or
     /// else one of the user's settings.
     fn answered_aside(&mut self, ticket: Ticket, result: Result<Reply, Error>) {
+        let errand = (self.open.as_mut()).and_then(|open| open.errands.answered(ticket, &result));
+        if let Some(answered) = errand {
+            return self.errand_answered(answered);
+        }
         let is_theirs = self.open.as_mut().is_some_and(|open| {
+            if open.characters.at_providers().answered(ticket, &result) {
+                return true;
+            }
             let CharactersPanel {
                 picture,
                 suggestions,
@@ -605,6 +619,11 @@ impl Workspace {
             (open.characters.suggestions).sync(
                 open.projection.project_id(),
                 &project.characters,
+                &mut |command| client.send_aside(Request::new(command)),
+            );
+            open.characters.at_providers().sync(
+                open.projection.project_id(),
+                project,
                 &mut |command| client.send_aside(Request::new(command)),
             );
             (open.scores).sync(open.projection.project_id(), project, &mut |command| {
@@ -698,6 +717,7 @@ impl Workspace {
                     choices_asked: None,
                     previews: Previews::default(),
                     runs: Runs::default(),
+                    errands: Errands::default(),
                     confirmation: None,
                     run_from: None,
                     set_viewport: SetViewport::default(),
@@ -730,8 +750,10 @@ impl Workspace {
                 }
             }
             Ok(Reply::NodeTypes { node_types }) => {
-                let capabilities: BTreeSet<Capability> =
+                let mut capabilities: BTreeSet<Capability> =
                     node_types.iter().filter_map(|t| t.capability).collect();
+                // No Node asks for it, but the Characters panel does.
+                capabilities.insert(Capability::VoiceClone);
                 for capability in capabilities {
                     self.client.send(Request::new(Command::ListEndpoints {
                         capability,
@@ -856,17 +878,11 @@ impl Workspace {
                 && open.projection.project_id() == *project
             {
                 open.runs.start_refused();
-                let before = open.confirmation.take();
-                if let Error::AcceptanceRequired { new_cost, needs } = error {
-                    let (new_cost, needs) = (*new_cost, needs.clone());
-                    let asked = match before {
-                        Some(mut confirmation) => {
-                            confirmation.refused_again(new_cost, needs);
-                            confirmation
-                        }
-                        None => Confirmation::new(*owner, targets.clone(), new_cost, needs),
-                    };
-                    self.confirm(asked);
+                let run = Waiting::Run {
+                    owner: *owner,
+                    targets: targets.clone(),
+                };
+                if self.asks_for_acceptance(run, error) {
                     return;
                 }
             }
@@ -935,6 +951,57 @@ impl Workspace {
             open.projection.stale(*current);
         }
         self.notice = Some(self.describe(&request.command, error));
+    }
+
+    /// Asks the user for what `waiting` needs, if `error` is that it was
+    /// refused for that. Otherwise it waits no longer.
+    fn asks_for_acceptance(&mut self, waiting: Waiting, error: &Error) -> bool {
+        let Some(open) = &mut self.open else {
+            return false;
+        };
+        // One question at a time: this one comes back after the other.
+        let other = open.confirmation.take_if(|asked| asked.waiting != waiting);
+        if let Some(other) = other {
+            match waiting {
+                Waiting::Run { .. } => open.errands.add(other.waiting, None),
+                Waiting::Clone { .. } | Waiting::RemoveClone(_) => {
+                    open.confirmation = Some(other);
+                    open.errands.add(waiting, None);
+                    return matches!(error, Error::AcceptanceRequired { .. });
+                }
+            }
+        }
+        let before = open.confirmation.take();
+        let Error::AcceptanceRequired { new_cost, needs } = error else {
+            return false;
+        };
+        let (new_cost, needs) = (*new_cost, needs.clone());
+        self.confirm(match before {
+            Some(mut confirmation) => {
+                confirmation.refused_again(new_cost, needs);
+                confirmation
+            }
+            None => Confirmation::new(waiting, new_cost, needs),
+        });
+        true
+    }
+
+    /// The engine has answered one of the [`Errands`].
+    fn errand_answered(&mut self, answered: Answered) {
+        match answered {
+            Answered::Done(waiting) => {
+                if let Some(open) = &mut self.open {
+                    open.confirmation.take_if(|asked| asked.waiting == waiting);
+                }
+            }
+            Answered::Refused(waiting, why) => {
+                let of = self.open.as_ref().map(|open| open.projection.project_id());
+                let command = of.map(|project| waiting.command(project, None));
+                if !self.asks_for_acceptance(waiting, &why) {
+                    self.notice = command.map(|command| self.describe(&command, &why));
+                }
+            }
+        }
     }
 
     /// What went wrong, in words that name the cause.
@@ -1030,6 +1097,7 @@ impl Workspace {
                 let commands = edits.into_iter();
                 self.edits(commands.map(|edit| move |project| edit.command(project)));
             }
+            Intent::Voices(ask) => self.voices(ctx, ask),
             Intent::Camera(shot, edit) => self.edit(|project| edit.command(project, shot)),
             Intent::Graph(owner, edits) => self.edits(
                 edits
@@ -1142,22 +1210,68 @@ impl Workspace {
         }));
     }
 
+    /// Has a Provider do what the Characters panel asks for.
+    fn voices(&mut self, ctx: &egui::Context, ask: characters::Ask) {
+        let Some(open) = &mut self.open else { return };
+        let waiting = match ask {
+            characters::Ask::Cancel(ask) => return self.job(ask),
+            characters::Ask::RemoveClone(clone) => Waiting::RemoveClone(clone),
+            characters::Ask::Clone { voice, provider } => {
+                let endpoints = self.endpoints.get(&Capability::VoiceClone);
+                let endpoint = endpoints
+                    .into_iter()
+                    .flatten()
+                    .find(|endpoint| endpoint.provider == provider);
+                let (Some(project), Some(endpoint)) = (open.projection.project(), endpoint) else {
+                    return;
+                };
+                let sent = characters::sent(project, voice, endpoint);
+                open.characters.at_providers().cloning(voice);
+                Waiting::Clone {
+                    voice,
+                    provider,
+                    sent,
+                }
+            }
+        };
+        self.notice = None;
+        open.run_from = ctx.memory(|memory| memory.focused());
+        open.errands.add(waiting, None);
+    }
+
+    /// Sends what Providers are to do, once the engine has every edit that was
+    /// made before.
+    fn sync_errands(&mut self) {
+        if !self.is_settled() {
+            return;
+        }
+        let Some(open) = &mut self.open else { return };
+        let (client, is_asked) = (&self.client, open.confirmation.is_some());
+        (open.errands).sync(open.projection.project_id(), is_asked, &mut |command| {
+            client.send_aside(Request::new(command))
+        });
+    }
+
     /// Asks the user what `confirmation` says, beside what the project has
     /// left to spend.
     fn confirm(&mut self, confirmation: Confirmation) {
         let Some(open) = &mut self.open else { return };
+        let may_cost = confirmation.may_cost();
         open.confirmation = Some(confirmation);
+        if !may_cost {
+            return;
+        }
         self.client.send(Request::new(Command::ListJobs {
             project: open.projection.project_id(),
         }));
     }
 
-    /// Draws what a Run is asked about, if one is, and does as the user says.
+    /// Draws what the user is asked about, if anything, and does as they say.
     fn confirmation(&mut self, ctx: &egui::Context, escaped: bool) {
         let Some(open) = &mut self.open else { return };
         let Some(confirmation) = &mut open.confirmation else {
-            // Not while the engine has yet to say what the Run needs.
-            if open.runs.is_idle() {
+            // Not while the engine has yet to say what that needs.
+            if open.runs.is_idle() && open.errands.is_empty() {
                 confirmation::give_back(ctx, &mut open.run_from);
             }
             return;
@@ -1168,15 +1282,23 @@ impl Workspace {
         let Some(answer) = confirmation.show(ctx, project, escaped) else {
             return;
         };
-        let (owner, targets) = (confirmation.owner, confirmation.targets.clone());
-        match answer {
-            Answer::Decline => open.confirmation = None,
-            // It stays until the engine says that the Run started.
-            Answer::Accept(acceptance) => self.start(owner, targets, Some(acceptance)),
+        let waiting = confirmation.waiting.clone();
+        let acceptance = match answer {
+            Answer::Decline => {
+                open.confirmation = None;
+                ctx.request_repaint();
+                return;
+            }
+            // It stays until the engine says that it is done, or under way.
+            Answer::Accept(acceptance) => Some(acceptance),
             Answer::WithoutStandIns => {
                 open.confirmation = None;
-                self.start(owner, targets, None);
+                None
             }
+        };
+        match waiting {
+            Waiting::Run { owner, targets } => self.start(owner, targets, acceptance),
+            errand => open.errands.add(errand, acceptance),
         }
         ctx.request_repaint();
     }
@@ -1537,6 +1659,7 @@ impl eframe::App for Workspace {
                 selection: self.selection,
                 recent: &self.recent,
                 node_types: &self.node_types,
+                endpoints: &self.endpoints,
                 viewport: &mut self.viewport,
                 listening: self.listening,
                 screen: &mut self.screen,
@@ -1585,6 +1708,7 @@ impl eframe::App for Workspace {
         }
         self.sync_playback();
         self.sync_characters();
+        self.sync_errands();
         self.sync_waveforms();
     }
 
@@ -1742,6 +1866,7 @@ struct Panels<'a> {
     selection: Selection,
     recent: &'a RecentProjects,
     node_types: &'a [NodeTypeDescriptor],
+    endpoints: &'a Endpoints,
     viewport: &'a mut Viewport,
     listening: Listening,
     screen: &'a mut Screen,
@@ -1890,7 +2015,15 @@ impl Behavior<Panel> for Panels<'_> {
             }
             (Panel::Characters, Some(open)) => {
                 if let Some(project) = open.projection.project() {
-                    let mut outcome = open.characters.show(ui, project, self.viewport);
+                    let shown = characters::Shown {
+                        endpoints: self.endpoints,
+                        going: open.jobs.clonings().collect(),
+                        asked: open.errands.clonings().collect(),
+                    };
+                    let mut outcome = (open.characters).show(ui, project, &shown, self.viewport);
+                    self.intents.extend(outcome.ask.take().map(Intent::Voices));
+                    self.intents
+                        .extend(outcome.settings.then_some(Intent::OpenSettings));
                     self.intents
                         .extend(outcome.models.then_some(Intent::OpenModels));
                     self.intents.extend(outcome.select.map(Intent::Select));

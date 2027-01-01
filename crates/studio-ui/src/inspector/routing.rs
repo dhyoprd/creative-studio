@@ -10,11 +10,12 @@ use studio_core::{
     NodeId, NodePin, Owner, ParamValue, Project, RejectionReason, Resolution, ResolutionChoice,
 };
 
-use super::{Edit, Outcome, terms, voice};
+use super::{Edit, Outcome, voice};
 use crate::compiled::{Compiled, NewCost, estimated};
 use crate::legible::{self, aside};
 use crate::node_graph::warning;
 use crate::project_settings::preset_name;
+use crate::terms;
 use crate::words::sentence;
 
 /// What a Node may be pinned to now, as the engine last said.

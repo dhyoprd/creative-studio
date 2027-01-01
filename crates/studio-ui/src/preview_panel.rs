@@ -3,8 +3,7 @@
 
 use egui::{Rect, Role, Sense, Ui, WidgetInfo};
 use studio_core::{
-    AssetId, EditRate, FrameStreamId, ListeningVolume, Owner, Project, Rational, SilentReason,
-    TimeRange,
+    AssetId, EditRate, FrameStreamId, ListeningVolume, Owner, Project, Rational, TimeRange,
 };
 
 use crate::listening::Listening;
@@ -14,7 +13,7 @@ use crate::snap::{frame, seconds};
 use crate::transport;
 use crate::viewport::{Previews, Viewport};
 use crate::waveform::WaveformView;
-use crate::words::{ended, media_name};
+use crate::words::{ended, media_name, why_silent};
 
 /// What the panel is drawn from.
 pub(crate) struct Shown<'a> {
@@ -105,8 +104,7 @@ fn silence(project: &Project, playback: &PlaybackUi, listening: Listening) -> Op
     let sound = playback.sound(project)?;
     let why = match (sound, playback.silence()) {
         (Sound::Unreadable { note }, _) => note,
-        (_, Some(SilentReason::NoOutput { reason })) => reason,
-        (_, Some(SilentReason::Headless)) => "this engine plays no sound",
+        (_, Some(reason)) => why_silent(reason),
         _ if listening.is_muted => "it is muted",
         _ if listening.volume == ListeningVolume::SILENT => "the volume is at zero",
         _ => return None,

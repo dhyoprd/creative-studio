@@ -359,10 +359,16 @@ impl EndpointDescriptor {
                 usd,
                 minimum: price.in_doubt.is_some(),
             },
-            (Some(price), _) => price.estimate(&made, fitted.resolution),
-            (None, _) => Estimate::exactly(Usd::from_f32(self.est_cost_usd)),
+            _ => self.estimate(&made, fitted.resolution),
         };
         Ok(Quote { fitted, made, cost })
+    }
+
+    /// What a Job of it that makes `made` costs, at `resolution` if it offers
+    /// several.
+    pub fn estimate(&self, made: &Extent, resolution: Option<crate::Resolution>) -> Estimate {
+        let typical = || Estimate::exactly(Usd::from_f32(self.est_cost_usd));
+        (self.price.as_ref()).map_or_else(typical, |price| price.estimate(made, resolution))
     }
 }
 

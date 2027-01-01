@@ -1,7 +1,7 @@
 //! What the Voices section changes.
 
 use studio_core::api::Command;
-use studio_core::{AssetId, ProjectId, TimeRange, Voice, VoiceId, VoiceReference};
+use studio_core::{AssetId, ProjectId, ProviderVoice, TimeRange, Voice, VoiceId, VoiceReference};
 
 /// A change the user made to a Voice: one command, so one undo step.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +21,15 @@ pub(crate) enum VoiceEdit {
     SetReferences {
         voice: VoiceId,
         references: Vec<VoiceReference>,
+    },
+    /// Has it speak with `to` at the Provider of that.
+    Bind {
+        voice: VoiceId,
+        to: ProviderVoice,
+    },
+    Unbind {
+        voice: VoiceId,
+        from: ProviderVoice,
     },
 }
 
@@ -44,6 +53,16 @@ impl VoiceEdit {
                 project,
                 voice,
                 references,
+            },
+            VoiceEdit::Bind { voice, to } => Command::AddVoiceBinding {
+                project,
+                voice,
+                of: to,
+            },
+            VoiceEdit::Unbind { voice, from } => Command::RemoveVoiceBinding {
+                project,
+                voice,
+                of: from,
             },
         }
     }

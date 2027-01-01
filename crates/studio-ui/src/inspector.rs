@@ -27,6 +27,7 @@ use crate::legible::aside;
 use crate::node_graph::type_title;
 use crate::rows::action;
 use crate::selection::Selection;
+use crate::terms;
 use crate::words::kind;
 use crate::{Panel, set_viewport, timeline};
 
@@ -35,7 +36,6 @@ mod cast;
 mod clip;
 mod inputs;
 mod routing;
-mod terms;
 mod voice;
 
 pub(crate) use routing::Choices;

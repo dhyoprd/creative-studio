@@ -21,6 +21,7 @@ use studio_core::{
 };
 
 use crate::Panel;
+use crate::characters::Going;
 use crate::legible;
 use crate::outside::{BRIEF, FULL};
 use crate::rows::action;
@@ -139,6 +140,23 @@ impl JobsPanel {
     /// event came first.
     pub(crate) fn answered(&mut self, ask: Ask) {
         self.asked.remove(&ask.about());
+    }
+
+    /// The clones that are being made.
+    pub(crate) fn clonings(&self) -> impl Iterator<Item = Going> {
+        let going = self.ledger.jobs().iter();
+        let going = going.filter(|job| job.state.is_going());
+        going.filter_map(|job| {
+            let cloning = job.cloning.as_ref()?;
+            let asked = self.asked.contains(&About::Job(job.id));
+            let is_ending = asked || job.cancel_requested_at.is_some();
+            Some(Going {
+                voice: cloning.voice,
+                provider: cloning.provider.clone(),
+                state: words::state(job, asked),
+                cancel: (!is_ending).then_some(Ask::Cancel(job.id)),
+            })
+        })
     }
 
     /// Whether the engine was asked about `line` and has not answered.

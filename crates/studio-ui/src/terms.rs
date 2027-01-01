@@ -3,7 +3,7 @@
 //! were when it was made. What limits it says so in its first words, not only
 //! by its colour.
 
-use egui::{CollapsingHeader, RichText, TextWrapMode, Ui};
+use egui::{AsIdSalt, CollapsingHeader, RichText, TextWrapMode, Ui};
 use studio_core::{
     EndpointDescriptor, EndpointId, MadeWith, OutputRights, Project, Take, UsageTerms,
 };
@@ -81,7 +81,7 @@ fn terms_of(rights: Option<OutputRights>, terms: Option<&UsageTerms>) -> Vec<Ter
 }
 
 /// What may be done with what `endpoint` makes.
-pub(super) fn of_endpoint(ui: &mut Ui, endpoint: &EndpointDescriptor) {
+pub(crate) fn of_endpoint(ui: &mut Ui, endpoint: &EndpointDescriptor) {
     let terms = terms_of(endpoint.output_rights, endpoint.usage_terms.as_ref());
     if terms.is_empty() {
         ui.label(ALLOWED);
@@ -94,15 +94,19 @@ pub(super) fn of_endpoint(ui: &mut Ui, endpoint: &EndpointDescriptor) {
     }
 }
 
-/// What may be done with `take`, by everything it was made with. The limits
-/// name their Endpoints, and are told in full once they are opened.
-pub(super) fn of_take(ui: &mut Ui, project: &Project, take: &Take) {
+/// What may be done with `take`, by everything it was made with.
+pub(crate) fn of_take(ui: &mut Ui, project: &Project, take: &Take) {
     let assets = (take.outputs.iter()).filter_map(|output| project.asset(output.asset).ok());
     let made_with: Vec<&MadeWith> = assets.flat_map(|asset| &asset.made_with).collect();
-    if made_with.is_empty() {
-        return;
+    if !made_with.is_empty() {
+        briefly(ui, take.id, &made_with);
     }
-    let groups = by_term(&made_with);
+}
+
+/// What may be done with what comes of `all` together. The limits name their
+/// Endpoints, and are told in full once they are opened.
+pub(crate) fn briefly(ui: &mut Ui, salt: impl AsIdSalt + Copy, all: &[&MadeWith]) {
+    let groups = by_term(all);
     if groups.is_empty() {
         aside(ui, ALLOWED);
     }
@@ -114,7 +118,7 @@ pub(super) fn of_take(ui: &mut Ui, project: &Project, take: &Take) {
                 let heading = RichText::new(format!("{brief}: {names}"));
                 let heading = heading.color(legible::warning(ui.visuals())).small();
                 CollapsingHeader::new(heading)
-                    .id_salt(("terms", take.id, index))
+                    .id_salt(("terms", salt, index))
                     .wrap_mode(TextWrapMode::Wrap)
                     .show(ui, |ui| aside(ui, sentence(&full)));
             }

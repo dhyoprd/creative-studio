@@ -1,17 +1,24 @@
 //! The Voices of the project, below its cast: what each is like, the recordings
-//! it goes by, and who speaks in it.
+//! it goes by, what it speaks with at the Providers, and who speaks in it.
 
+mod at_providers;
+mod bound;
+mod cloning;
 mod edit;
 mod range;
+mod ready_made;
+mod sample;
 
 use egui::{Align, Label, Layout, RichText, Role, Ui, UiBuilder, WidgetInfo};
 use studio_core::{
-    Asset, Character, MediaKind, MediaSpec, Project, Rational, Voice, VoiceChoice, VoiceId,
-    VoiceReference,
+    Asset, Capability, Character, EndpointDescriptor, MediaKind, MediaSpec, Project, ProviderId,
+    ProviderVoice, Rational, Voice, VoiceChoice, VoiceClone, VoiceId, VoiceReference,
 };
 
 use crate::assets;
 use crate::drafts::{Drafts, Entry};
+use crate::inspector::Endpoints;
+use crate::jobs;
 use crate::naming::Renaming;
 use crate::rows::{action, row};
 use crate::words::full_name;
@@ -20,8 +27,55 @@ use super::adding::Adding;
 use super::uses::{self, Somebody};
 use super::{Outcome, Target, card};
 
+pub(crate) use self::at_providers::AtProviders;
+pub(crate) use self::cloning::{Going, sent};
 use self::edit::Change;
 pub(crate) use self::edit::VoiceEdit;
+use self::ready_made::Picker;
+
+/// What the user wants of a Provider, which changes nothing that Undo brings
+/// back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Ask {
+    Clone {
+        voice: VoiceId,
+        provider: ProviderId,
+    },
+    /// Deletes a clone from the user's account.
+    RemoveClone(ProviderVoice),
+    Cancel(jobs::Ask),
+}
+
+/// What the section shows beside the project.
+pub(crate) struct Shown<'a> {
+    pub(crate) endpoints: &'a Endpoints,
+    /// The clones that are being made.
+    pub(crate) going: Vec<Going>,
+    /// The Voices whose cloning was asked for, which the engine has yet to
+    /// answer.
+    pub(crate) asked: Vec<VoiceId>,
+}
+
+impl Shown<'_> {
+    fn of(&self, capability: Capability) -> impl Iterator<Item = &EndpointDescriptor> {
+        self.endpoints.get(&capability).into_iter().flatten()
+    }
+
+    /// The Endpoints that clone Voices.
+    fn cloners(&self) -> impl Iterator<Item = &EndpointDescriptor> {
+        self.of(Capability::VoiceClone)
+    }
+
+    /// The Providers that speak in voices of their own.
+    fn with_voices(&self) -> Vec<ProviderId> {
+        let speakers = self.of(Capability::TextToSpeech);
+        let own = speakers.filter(|endpoint| endpoint.limits.speech.own_voices.is_some());
+        let mut providers: Vec<_> = own.map(|endpoint| endpoint.provider.clone()).collect();
+        providers.sort();
+        providers.dedup();
+        providers
+    }
+}
 
 /// A recording of a Voice, which stays the same one when others come and go.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,14 +95,22 @@ pub(super) struct Voices {
     drafts: Drafts,
     /// The Voice that the user is asked about before it is deleted.
     deleting: Option<VoiceId>,
+    picker: Picker,
+    pub(super) at_providers: AtProviders,
 }
 
 impl Voices {
     /// In the middle of adding one with `name`, and of asking whether `voice`, whose
-    /// first recording is selected, is to be deleted.
+    /// first recording is selected, is to be deleted. The list of ready-made voices
+    /// is open for `voice`, too.
     #[cfg(test)]
     pub(super) fn asking(name: &str, voice: Option<&Voice>) -> Voices {
+        let mut picker = Picker::default();
+        if let Some(voice) = voice {
+            picker.toggle(voice.id);
+        }
         Voices {
+            picker,
             new: Adding::of(name),
             selected: voice.map(|voice| Selected {
                 voice: voice.id,
@@ -65,6 +127,7 @@ impl Voices {
         &mut self,
         ui: &mut Ui,
         project: &Project,
+        shown: &Shown<'_>,
         target: Option<Target>,
         out: &mut Outcome,
     ) {
@@ -88,7 +151,7 @@ impl Voices {
             let frame = egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.push_id(voice.id, |ui| {
-                    self.voice(ui, project, voice, &mut changes, out);
+                    self.voice(ui, project, voice, shown, &mut changes, out);
                 });
             });
             if target == Some(Target::Voice(voice.id)) {
@@ -109,6 +172,7 @@ impl Voices {
             out.voices.extend(edit::of_references(voice, changes));
             ui.add_space(4.0);
         }
+        bound::left(ui, project, out);
         self.drafts.settle(ui);
     }
 
@@ -117,6 +181,7 @@ impl Voices {
         ui: &mut Ui,
         project: &Project,
         voice: &Voice,
+        shown: &Shown<'_>,
         changes: &mut Vec<Change>,
         out: &mut Outcome,
     ) {
@@ -137,6 +202,7 @@ impl Voices {
         // After what was typed before the click.
         out.voices.extend(clicked);
         self.references(ui, project, voice, changes, out);
+        self.at_providers(ui, project, voice, shown, out);
         let names = names_of(project, voice.id);
         match names.is_empty() {
             true => ui.weak("No Character speaks in it yet."),
@@ -144,6 +210,58 @@ impl Voices {
         };
         let to = uses::show(ui, project, &spoken_as(project, voice.id), &voice.name);
         out.select = to.or(out.select);
+    }
+
+    /// What `voice` speaks with at the Providers, and how it gets more of that.
+    fn at_providers(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        voice: &Voice,
+        shown: &Shown<'_>,
+        out: &mut Outcome,
+    ) {
+        let at = &mut self.at_providers;
+        // While it is being cloned, or asked for, another clone is no use.
+        let is_going = shown.going.iter().any(|going| going.voice == voice.id);
+        let is_busy = is_going || shown.asked.contains(&voice.id);
+        let can_clone = |clone: &ProviderVoice| {
+            let mut cloners = shown.cloners();
+            !is_busy && cloners.any(|endpoint| endpoint.provider == clone.provider)
+        };
+        bound::show(ui, project, voice, at, &can_clone, out);
+        cloning::show(ui, project, voice, at, shown, out);
+        let providers = shown.with_voices();
+        if providers.is_empty() {
+            return;
+        }
+        let is_open = self.picker.is_open(voice.id);
+        let (text, label) = match is_open {
+            false => (
+                "Choose a ready-made voice…",
+                format!("Choose a ready-made voice for “{}”…", voice.name),
+            ),
+            true => (
+                "Close the list",
+                format!("Close the ready-made voices for “{}”", voice.name),
+            ),
+        };
+        let button = ui.button(text);
+        button.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+        if button.clicked() {
+            at.sample.stop();
+            self.picker.toggle(voice.id);
+        }
+        if is_open {
+            let (directories, sample) = (&mut at.directories, &mut at.sample);
+            let picked = (self.picker).show(ui, voice, &providers, directories, sample);
+            out.settings |= picked.settings;
+            let bind = picked.bind.map(|to| VoiceEdit::Bind {
+                voice: voice.id,
+                to,
+            });
+            out.voices.extend(bind);
+        }
     }
 
     fn header(
@@ -175,6 +293,9 @@ impl Voices {
             // Nobody may need it any more by now.
             let question = format!("Delete {}? {}", voice.name, lost.unwrap_or_default());
             let said = card::before_deleting(ui, question.trim_end(), &voice.name);
+            for clone in clones_of(project, voice.id) {
+                bound::delete(ui, clone, out);
+            }
             if said.is_some() {
                 self.deleting = None;
             }
@@ -381,7 +502,13 @@ fn spoken_as(project: &Project, voice: VoiceId) -> Vec<Somebody> {
     everybody.map(Somebody::SpeaksAs).collect()
 }
 
-/// What is lost with `voice`, if anything is.
+/// The clones that there are of `voice`, whether it speaks with them or not.
+fn clones_of(project: &Project, voice: VoiceId) -> impl Iterator<Item = &VoiceClone> {
+    let clones = project.clones.iter();
+    clones.filter(move |clone| clone.cloned_from == voice)
+}
+
+/// What is lost with `voice`, or left behind, if anything is.
 fn lost_with(project: &Project, voice: &Voice) -> Option<String> {
     let names = names_of(project, voice.id);
     let users: Vec<_> = uses::of(project, &spoken_as(project, voice.id))
@@ -392,7 +519,13 @@ fn lost_with(project: &Project, voice: &Voice) -> Option<String> {
         let users = users.join(", ");
         format!("{users} won't run until somebody else speaks there.")
     });
-    let lost: Vec<_> = names.into_iter().chain(users).collect();
+    let clones = clones_of(project, voice.id).map(|clone| {
+        format!(
+            "Its clone stays in your account with {}, until you delete it there.",
+            clone.voice.provider.0
+        )
+    });
+    let lost: Vec<_> = names.into_iter().chain(users).chain(clones).collect();
     (!lost.is_empty()).then(|| lost.join(" "))
 }
 
