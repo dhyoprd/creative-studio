@@ -5,25 +5,24 @@
 
 mod common;
 
+use common::loopback::{in_process, over_json_rpc, sent};
 use std::path::Path;
 
-use common::TestRoot;
 use common::fal::{
     SPEECH_ENDPOINT, TURBO_SPEECH_ENDPOINT, file_at, recordings, speak_on, uploaded_to,
 };
 use common::film::Film;
-use common::headless::Headless;
 use common::secrecy::{KEY, set};
 use common::sounds::{RATE, compiled, refusals, why_not, write};
 use common::spoken::{cast, in_16_bits, needs, refer, take};
-use common::studio::{InProcess, Studio};
+use common::studio::Studio;
 use serde_json::{Value, json};
 use studio_core::api::{Command, Request};
 use studio_core::{
     CompileError, LimitUnmet, NodeId, ParamValue, ProviderId, ProviderVoice, Rational,
     RejectionReason, RunNeed, SoundLayout, VoiceChoice, VoiceGap, VoiceId, WORDS_PARAM,
 };
-use studio_ml::loopback::{Body, Loopback, Received, Recording};
+use studio_ml::loopback::{Body, Loopback, Recording};
 use studio_ml::{ELEVENLABS, FAL};
 
 /// In the URL of what begins an upload, and of no other request.
@@ -35,20 +34,6 @@ const LINES: [(&str, &str); 3] = [
     ("Then who lit it tonight?", SPEECH_ENDPOINT),
     ("The sea did.", TURBO_SPEECH_ENDPOINT),
 ];
-
-type Check = fn(&mut dyn Studio, &Path, &Loopback);
-
-fn in_process(server: Loopback, check: Check) {
-    let root = TestRoot::with_config(|config| config.providers.loopback_port = Some(server.port()));
-    check(&mut InProcess::new(&root.engine), root.bundles(), &server);
-}
-
-fn over_json_rpc(server: Loopback, check: Check) {
-    let port = server.port().to_string();
-    let flags = ["--test-loopback-port", &port];
-    let engine = Headless::start_with(tempfile::tempdir().unwrap(), &flags);
-    check(&mut engine.client(), &engine.bundles(), &server);
-}
 
 /// A film of a user who has a fal key and nothing else.
 fn film<'a>(studio: &'a mut dyn Studio, bundles: &Path) -> Film<'a> {
@@ -115,12 +100,6 @@ fn speaks(film: &mut Film<'_>, choice: VoiceChoice, text: &str) -> NodeId {
     film.connect((prompt, "text"), (speech, "text"));
     film.set_output(speech);
     speech
-}
-
-fn sent(server: &Loopback, method: &str, part: &str) -> Vec<Received> {
-    let asked =
-        |request: &Received| request.method == method && request.url.as_str().contains(part);
-    server.requests().into_iter().filter(asked).collect()
 }
 
 /// Ana goes by all of a recording and Bo by a part of one, and they speak in

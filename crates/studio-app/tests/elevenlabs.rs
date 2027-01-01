@@ -6,6 +6,7 @@
 
 mod common;
 
+use common::loopback::{in_process, over_json_rpc};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -15,7 +16,6 @@ use common::elevenlabs::{
     ENDPOINT, PROMPT, elevenlabs, elevenlabs_with, endpoint, sound, sound_of,
 };
 use common::film::Film;
-use common::headless::Headless;
 use common::jobs::Workspace;
 use common::secrecy::{KEY, leaks, set};
 use common::studio::{InProcess, Studio};
@@ -58,23 +58,6 @@ fn a_sound_of<'a>(studio: &'a mut dyn Studio, bundles: &Path, duration: Rational
     film.connect((prompt, "text"), (node, "prompt"));
     film.set_output(node);
     film
-}
-
-type Check = fn(&mut dyn Studio, &Path, &Loopback);
-
-/// Runs `check` on an engine in this process that takes `vendor` for
-/// ElevenLabs.
-fn in_process(vendor: Loopback, check: Check) {
-    let root = TestRoot::with_config(|config| config.providers.loopback_port = Some(vendor.port()));
-    check(&mut InProcess::new(&root.engine), root.bundles(), &vendor);
-}
-
-/// The same with the real headless engine.
-fn over_json_rpc(vendor: Loopback, check: Check) {
-    let port = vendor.port().to_string();
-    let flags = ["--test-loopback-port", &port];
-    let engine = Headless::start_with(tempfile::tempdir().unwrap(), &flags);
-    check(&mut engine.client(), &engine.bundles(), &vendor);
 }
 
 /// The only Asset and the only Take.

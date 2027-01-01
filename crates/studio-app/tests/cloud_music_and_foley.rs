@@ -5,46 +5,31 @@
 
 mod common;
 
+use common::loopback::{in_process, over_json_rpc, sent};
 use std::path::Path;
 
-use common::TestRoot;
 use common::elevenlabs;
 use common::fal::{
     FOLEY_ENDPOINT, MUSIC_ENDPOINT, PROMPT, copies, fal, foleys, footage, grey, recordings,
     write_greys,
 };
 use common::film::Film;
-use common::headless::Headless;
 use common::jobs::{Workspace, decode, media};
 use common::secrecy::{KEY, set};
 use common::sounds::{compiled, source, why_not};
 use common::spoken::{agreeing_to, needs};
-use common::studio::{InProcess, Studio};
+use common::studio::Studio;
 use serde_json::{Value, json};
 use studio_core::api::{Command, Request, RunOutcome};
 use studio_core::{
     EndpointId, JobRequest, LimitUnmet, MediaSpec, NodeId, ParamValue, PixelFormat, ProviderId,
     Rational, RejectionReason, RoutingPolicy, RunNeed, UsageTerms,
 };
-use studio_ml::loopback::{Loopback, Received, Recording};
+use studio_ml::loopback::{Loopback, Recording};
 use studio_ml::{ELEVENLABS, FAL};
 
 /// What `elevenlabs/music_made` is made of.
 const STRINGS: &str = "Slow strings, like fog";
-
-type Check = fn(&mut dyn Studio, &Path, &Loopback);
-
-fn in_process(server: Loopback, check: Check) {
-    let root = TestRoot::with_config(|config| config.providers.loopback_port = Some(server.port()));
-    check(&mut InProcess::new(&root.engine), root.bundles(), &server);
-}
-
-fn over_json_rpc(server: Loopback, check: Check) {
-    let port = server.port().to_string();
-    let flags = ["--test-loopback-port", &port];
-    let engine = Headless::start_with(tempfile::tempdir().unwrap(), &flags);
-    check(&mut engine.client(), &engine.bundles(), &server);
-}
 
 /// A film of a user who has a key of `provider` and nothing else.
 fn film<'a>(studio: &'a mut dyn Studio, bundles: &Path, provider: &str) -> Film<'a> {
@@ -94,12 +79,6 @@ fn made_length(film: &mut Film<'_>) -> Rational {
         Some((MediaSpec::Audio(sound), _)) => sound.duration,
         other => panic!("expected a sound alone, got {other:?}"),
     }
-}
-
-fn sent(server: &Loopback, method: &str, part: &str) -> Vec<Received> {
-    let asked =
-        |request: &Received| request.method == method && request.url.as_str().contains(part);
-    server.requests().into_iter().filter(asked).collect()
 }
 
 /// What the one submission to `endpoint` of fal's asks for.

@@ -17,7 +17,7 @@ use common::jobs::{
 use common::local::{Local, depth_fixture, ml_fixture, rembrandts_landmarks};
 use common::secrecy::KEY;
 use common::sounds::{RATE, write, write_video};
-use serde_json::json;
+use serde_json::{Value as Json, json};
 use studio_core::{
     AccountHash, BlobHash, CameraForm, CameraMove, CameraPath, CancelOutcome, CloneState,
     ControlKind, ControlMap, EditRate, EndpointDescriptor, EndpointId, FaceLandmarks, FailureKind,
@@ -1351,12 +1351,60 @@ fn fal_restyling(from_text: bool) -> Subject {
     subject
 }
 
-/// fal by its Endpoint for the depth maps of videos. Its Jobs differ in
-/// nothing but the video.
+/// fal by its Endpoint for the depth maps of videos.
 fn fal_mapping() -> Subject {
-    let mapping = fal::mapping();
-    let provider = fal::fal_from(&mapping.config, Some(KEY));
-    let depth = |at: usize| fal::depth_of(&mapping.videos[at]);
+    let depth = |video: &Path| (fal::depth_of(video), vec![video.to_owned()]);
+    let input = |link: &str| {
+        json!({
+            "model": "VDA-Small",
+            "colormap": "grayscale",
+            "resolution": "auto",
+            "max_frames": 2400,
+            "side_by_side": false,
+            "include_raw_depths": false,
+            "video_url": link,
+        })
+    };
+    fal_of_videos(fal::DEPTH_ENDPOINT, depth, input, &[])
+}
+
+/// fal by its Endpoint `id` for lip-sync, to one sound. `input` is what it is told
+/// beside the links.
+fn fal_moving_lips(id: &str, input: Json) -> Subject {
+    let (_dir, line) = a_line(Rational::whole(1));
+    let lips = |video: &Path| {
+        let request = JobRequest::LipSync {
+            video: media(video),
+            audio: media(&line),
+            seed: 0,
+        };
+        (request, vec![video.to_owned(), line.clone()])
+    };
+    let (upload, sound_at) = fal::upload_of_a_sound();
+    let input = |link: &str| {
+        let mut input = input.clone();
+        input["video_url"] = link.into();
+        input["audio_url"] = sound_at.as_str().into();
+        input
+    };
+    let mut subject = fal_of_videos(id, lips, input, &[upload]);
+    let kept = subject.kept.as_ref().unwrap().path().join("line.wav");
+    std::fs::copy(&line, &kept).unwrap();
+    subject.files.push(kept);
+    subject
+}
+
+/// fal by its Endpoint `id`, whose Jobs differ in nothing but the video.
+/// [`fal::of_videos`] says what the rest is.
+fn fal_of_videos(
+    id: &str,
+    request: impl Fn(&Path) -> (JobRequest, Vec<PathBuf>),
+    input: impl Fn(&str) -> Json,
+    others: &[Recording],
+) -> Subject {
+    let of_videos = fal::of_videos(id, &request, input, others);
+    let provider = fal::fal_from(&of_videos.config, Some(KEY));
+    let of = |at: usize| request(&of_videos.videos[at]).0;
     let kinds = [
         Some(FailureKind::Overloaded),
         Some(FailureKind::RefusedContent),
@@ -1364,20 +1412,105 @@ fn fal_mapping() -> Subject {
         Some(FailureKind::Expired),
     ];
     let failing = kinds.into_iter().enumerate();
-    let failing = failing.map(|(at, kind)| (depth(at + 3), kind)).collect();
-    let (request, others, cancelled) = (depth(0), vec![depth(1)], depth(2));
+    let failing = failing.map(|(at, kind)| (of(at + 3), kind)).collect();
+    let (request, others, cancelled) = (of(0), vec![of(1)], of(2));
     Subject {
-        fresh: fal::fal_from(&mapping.config, Some(KEY)),
-        endpoint: common::local::endpoint(&*provider, fal::DEPTH_ENDPOINT),
+        fresh: fal::fal_from(&of_videos.config, Some(KEY)),
+        endpoint: common::local::endpoint(&*provider, id),
         provider,
         request,
         cancelled,
         others,
-        files: mapping.videos,
+        files: of_videos.videos,
         failing,
-        kept: Some(mapping.dir),
-        hosts: Some(mapping.hosts),
+        kept: Some(of_videos.dir),
+        hosts: Some(of_videos.hosts),
     }
+}
+
+/// fal by its Endpoint `id` for talking video, of one picture and one sound.
+/// `input` is what it is told beside the prompt and the links.
+fn fal_talking(id: &str, input: Json) -> Subject {
+    let picture = fal::picture();
+    let (dir, line) = a_line(Rational::whole(4));
+    let recordings = fal::a_picture_and_a_sound(id, |prompt, _, links| {
+        let mut input = input.clone();
+        input["prompt"] = prompt.into();
+        input["image_url"] = links[0].into();
+        input["audio_url"] = links[1].into();
+        input
+    });
+    let mut subject = fal_videos(id, Loopback::replay(recordings), |prompt| {
+        JobRequest::TalkingVideo {
+            image: media(&picture),
+            audio: media(&line),
+            prompt: Some(prompt.to_owned()),
+            seed: 0,
+        }
+    });
+    subject.files = vec![picture.clone(), line.clone()];
+    subject.kept = Some(dir);
+    subject
+}
+
+/// LTX, by a sound and a first image, or `from_text` without one.
+fn fal_driven(from_text: bool) -> Subject {
+    let first = fal::picture();
+    let length = Rational::new(89, 24).unwrap();
+    let (dir, line) = a_line(length);
+    let recordings = fal::a_picture_and_a_sound(fal::DRIVEN_ENDPOINT, |prompt, seed, links| {
+        let mut input = json!({
+            "prompt": prompt,
+            "video_size": { "width": 1280, "height": 720 },
+            "match_audio_length": false,
+            "num_frames": 89,
+            "fps": 24.0,
+            "camera_lora": "none",
+            "enable_prompt_expansion": false,
+            "audio_strength": 1.0,
+            "seed": seed,
+            "audio_url": links[1],
+        });
+        if !from_text {
+            input["image_url"] = links[0].into();
+        }
+        input
+    });
+    let request = |prompt: &str, seed| {
+        let mut request = animation(&first, prompt, seed);
+        if from_text {
+            request = from_text_alone(request);
+        }
+        if let JobRequest::ImageToVideo {
+            duration, audio, ..
+        }
+        | JobRequest::TextToVideo {
+            duration, audio, ..
+        } = &mut request
+        {
+            (*duration, *audio) = (length, Some(media(&line)));
+        }
+        request
+    };
+    let hosts = Loopback::replay(recordings);
+    let mut subject = fal_videos(fal::DRIVEN_ENDPOINT, hosts, |prompt| request(prompt, 0));
+    subject.others.push(request(fal::PROMPT, 1));
+    subject.files = vec![first.clone(), line.clone()];
+    subject.kept = Some(dir);
+    subject
+}
+
+/// A sound that lasts `seconds`, and the folder it is in.
+fn a_line(seconds: Rational) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let line = dir.path().join("line.wav");
+    let samples = i64::from(common::sounds::RATE) * seconds.num() / i64::from(seconds.den());
+    common::sounds::write(
+        &line,
+        studio_core::SoundLayout::Mono,
+        &vec![0.25; samples as usize],
+    );
+    (dir, line)
 }
 
 /// fal by its Endpoint `id` for speech.
@@ -2399,6 +2532,39 @@ async fn driving_audio_endpoints_and_plain_endpoints_refuse_each_others_requests
     assert!(matches!(err, ProviderError::Unsupported { .. }), "{err:?}");
 }
 
+contract_suite!(
+    fal_moving_lips_best,
+    fal_moving_lips(fal::LIP_SYNC_ENDPOINT, json!({ "sync_mode": "silence" }))
+);
+input_suite!(
+    fal_given_a_video_and_a_line,
+    fal_moving_lips(fal::LIP_SYNC_ENDPOINT, json!({ "sync_mode": "silence" }))
+);
+contract_suite!(
+    fal_moving_lips_for_less,
+    fal_moving_lips(
+        fal::CHEAPER_LIP_SYNC_ENDPOINT,
+        json!({ "model": "lipsync-2", "sync_mode": "silence" }),
+    )
+);
+contract_suite!(
+    fal_having_a_still_talk,
+    fal_talking(fal::TALKING_ENDPOINT, json!({}))
+);
+input_suite!(
+    fal_given_a_still_and_a_line,
+    fal_talking(fal::TALKING_ENDPOINT, json!({}))
+);
+contract_suite!(
+    fal_having_a_still_say_a_short_line,
+    fal_talking(
+        fal::SHORT_TALKING_ENDPOINT,
+        json!({ "resolution": "1080p", "turbo_mode": false }),
+    )
+);
+contract_suite!(fal_animating_driven_by_sound, fal_driven(false));
+input_suite!(fal_given_an_image_and_driving_sound, fal_driven(false));
+contract_suite!(fal_filming_driven_by_sound, fal_driven(true));
 contract_suite!(fal_composing, fal_making_music());
 contract_suite!(fal_making_foley_for_a_video, fal_making_foley());
 input_suite!(fal_given_a_video_for_foley, fal_making_foley());

@@ -4,16 +4,15 @@
 
 mod common;
 
+use common::loopback::{in_process, over_json_rpc};
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use common::TestRoot;
 use common::elevenlabs::elevenlabs;
 use common::film::Film;
-use common::headless::Headless;
 use common::jobs::Workspace;
 use common::secrecy::{KEY, leaks, set};
-use common::studio::{InProcess, Studio};
+use common::studio::Studio;
 use studio_core::api::{Command, Reply, Request, RunOutcome};
 use studio_core::{
     Capability, Date, Error, FailureKind, FrameStreamId, JobRequest, MediaSpec, NodeId, ParamValue,
@@ -25,20 +24,6 @@ use studio_ml::loopback::{Fault, Loopback, Recording};
 
 const V4: &str = "elevenlabs/eleven-v4";
 const V4_TURBO: &str = "elevenlabs/eleven-v4-turbo";
-
-type Check = fn(&mut dyn Studio, &Path, &Loopback);
-
-fn in_process(server: Loopback, check: Check) {
-    let root = TestRoot::with_config(|config| config.providers.loopback_port = Some(server.port()));
-    check(&mut InProcess::new(&root.engine), root.bundles(), &server);
-}
-
-fn over_json_rpc(server: Loopback, check: Check) {
-    let port = server.port().to_string();
-    let flags = ["--test-loopback-port", &port];
-    let engine = Headless::start_with(tempfile::tempdir().unwrap(), &flags);
-    check(&mut engine.client(), &engine.bundles(), &server);
-}
 
 /// The project speaks with ElevenLabs alone.
 fn elevenlabs_only(film: &mut Film<'_>, reach: Reach) {

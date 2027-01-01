@@ -54,7 +54,8 @@ pub struct Limits {
     /// The most Frames of a video it works from. Without it, any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_frames: Option<u64>,
-    /// The pictures it works from. Any unless it says otherwise.
+    /// The pictures it works from, and those of a video whose lips it moves.
+    /// Any unless it says otherwise.
     #[serde(default, skip_serializing_if = "PictureLimits::is_any")]
     pub picture: PictureLimits,
     /// How it takes a camera, if it makes video. In words unless it says
@@ -150,6 +151,10 @@ pub struct PictureLimits {
     /// them, any number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sides: Option<SideRange>,
+    /// The most pixels that the shorter side may have. Without it, as many as
+    /// the longer one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shorter_side: Option<u32>,
 }
 
 /// The narrowest and the widest picture shape an Endpoint works from.
@@ -196,7 +201,12 @@ impl PictureLimits {
                 most,
             });
         }
-        Ok(())
+        match self.shorter_side {
+            Some(most) if given.width().min(given.height()) > most => {
+                Err(LimitUnmet::PictureShorterSide { given, most })
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -509,7 +519,8 @@ pub struct Wishes {
     /// The Control Maps that are to steer it.
     pub controls: Vec<ControlWish>,
     /// How large the picture is that it works from, where that is known and what
-    /// is made has its shape but a size of its own. It isn't part of `source`.
+    /// is made has its shape but a size of its own, or the picture of the video
+    /// whose lips are moved. It isn't part of `source`.
     pub picture: Option<Format>,
     /// How it is to be said, for a Node that speaks. Its text is in `source`.
     pub speech: Option<SpeechWish>,
@@ -622,6 +633,9 @@ pub enum LimitUnmet {
         fewest: u32,
         most: u32,
     },
+    /// The shorter side of the picture it would work from is too long.
+    #[error("it takes pictures of at most {most} pixels on the shorter side, not {}", pixels(*given))]
+    PictureShorterSide { given: Format, most: u32 },
     /// The video it would work from has too many Frames.
     #[error("it takes a video of at most {most} Frames, not {given}")]
     SourceFrames { given: u64, most: u64 },
@@ -1118,13 +1132,15 @@ mod tests {
                     fewest: 300,
                     most: 6000,
                 }),
+                shorter_side: Some(3000),
             },
             ..Limits::default()
         };
         let take = |(width, height)| limits.picture.take(size(width, height));
         for taken in [
             (300, 300),
-            (6000, 6000),
+            (6000, 3000),
+            (3000, 6000),
             (400, 1000),
             (1000, 401),
             (853, 341),
@@ -1143,6 +1159,10 @@ mod tests {
         assert_eq!(
             said((299, 300)),
             "it takes pictures of 300 to 6000 pixels a side, not 299x300"
+        );
+        assert_eq!(
+            said((3001, 3001)),
+            "it takes pictures of at most 3000 pixels on the shorter side, not 3001x3001"
         );
 
         let given = size(299, 300);

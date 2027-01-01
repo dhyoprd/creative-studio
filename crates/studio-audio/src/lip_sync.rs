@@ -35,13 +35,18 @@ pub(crate) fn descriptor() -> NodeTypeDescriptor {
 }
 
 /// The Node's Job: its video, its sound for as long as that is, and its seed.
-/// Lengths that weren't known at compile are only now held against each other
-/// and against those the Endpoint takes.
+/// Lengths that weren't known at compile are only now held against each other,
+/// and they and the size against those the Endpoint takes.
 pub(crate) fn request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
     let video = media_on(LIP_SYNC, "video", inputs)?;
     let audio = media_on(LIP_SYNC, "audio", inputs)?;
-    let length = Extent::of(&video.spec).duration;
-    let length = length.ok_or_else(|| ExecError::failed("what it is given is no video"))?;
+    let given = Extent::of(&video.spec);
+    if let Some(size) = given.frame_size {
+        ctx.hold_to_limits(|limits| limits.picture.take(size))?;
+    }
+    let length = given
+        .duration
+        .ok_or_else(|| ExecError::failed("what it is given is no video"))?;
     ctx.hold_to_limits(|limits| limits.take_length(length))?;
     Ok(JobRequest::LipSync {
         video: video.clone(),

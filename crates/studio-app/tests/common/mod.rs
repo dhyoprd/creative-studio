@@ -13,6 +13,7 @@ pub mod headless;
 pub mod heard_timeline;
 pub mod jobs;
 pub mod local;
+pub mod loopback;
 pub mod m3_scenario;
 pub mod m4_scenario;
 pub mod scenario;

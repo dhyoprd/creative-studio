@@ -6,15 +6,15 @@ use std::ops::RangeInclusive;
 
 use serde_json::{Value, json};
 use studio_core::{
-    Aspect, CameraForm, Capability, CharacterLimits, ControlKind, ControlLimits, Date, Durations,
-    EndpointDescriptor, EndpointId, Format, FrameCounts, JobRequest, Limits, MediaKind, MediaSpec,
-    Millionths, ModelId, MoveDirection, OutputRights, Price, PriceUnit, ProviderError, Rational,
-    ReferenceLengths, Resolution, ResolutionPrice, SpeechLimits, StrengthRange, UsageTerms, Usd,
-    VoiceSource,
+    Aspect, CameraForm, Capability, CharacterLimits, ControlKind, ControlLimits, Date,
+    DrivingAudio, Durations, EndpointDescriptor, EndpointId, Format, FrameCounts, JobRequest,
+    Limits, MediaKind, MediaSpec, Millionths, ModelId, MoveDirection, OutputRights, PictureLimits,
+    Price, PriceUnit, ProviderError, Rational, ReferenceLengths, Resolution, ResolutionPrice,
+    ShapeRange, SideRange, SpeechLimits, StrengthRange, UsageTerms, Usd, VoiceSource,
 };
 
 use super::steady::Steady;
-use super::storage::{MAP_TERMS, MEDIA_TERMS, SOUND_TERMS, VIDEO_TERMS};
+use super::storage::{MAP_TERMS, MEDIA_TERMS, SOUND_TERMS, SPOKEN_TERMS, VIDEO_TERMS};
 use crate::{FAL, camera, characters};
 
 /// One Model on fal.
@@ -68,20 +68,13 @@ pub(super) enum Takes {
         largest: Option<u64>,
     },
     /// All the media of a request: pictures as they are, sounds as
-    /// [`super::sound`] sends them, and of a video, which can only be a Control
-    /// Map, a copy as [`super::steady`] makes it.
+    /// [`super::sound`] sends them, and of a video a copy as [`super::steady`]
+    /// makes it.
     Several {
         /// Writes the links to them, in the order of [`JobRequest::inputs`],
         /// into its input.
         place: fn(&JobRequest, Vec<String>, &mut Value),
-        /// The largest picture, in bytes, if fal says.
-        largest: Option<u64>,
-    },
-    /// A video to make a sound for, as the copy of all of it that
-    /// [`super::steady`] makes, which has none.
-    Video {
-        /// The field of its input that takes the link to it.
-        field: &'static str,
+        largest: Largest,
     },
     /// A video to make the depth map of, as [`super::depth`] does.
     VideoToMap {
@@ -90,6 +83,20 @@ pub(super) enum Takes {
         /// The most Frames it maps.
         frames: u64,
     },
+}
+
+/// The largest files that a Model takes, in bytes, where fal says.
+#[derive(Clone, Copy)]
+pub(super) struct Largest {
+    pub picture: Option<u64>,
+    pub sound: Option<u64>,
+}
+
+impl Largest {
+    const NONE: Largest = Largest {
+        picture: None,
+        sound: None,
+    };
 }
 
 pub(super) const MODELS: &[Model] = &[
@@ -156,7 +163,7 @@ pub(super) const MODELS: &[Model] = &[
         input: seedream_edit_input,
         takes: Takes::Several {
             place: |_, links, input| input["image_urls"] = links.into(),
-            largest: None,
+            largest: Largest::NONE,
         },
         bills_by_price: true,
         listed: listed(40_000_000, "images"),
@@ -166,7 +173,10 @@ pub(super) const MODELS: &[Model] = &[
         input: kling_input,
         takes: Takes::Several {
             place: place_elements,
-            largest: Some(KLING_LARGEST),
+            largest: Largest {
+                picture: Some(KLING_LARGEST),
+                sound: None,
+            },
         },
         bills_by_price: false,
         listed: listed(157_000_000, "seconds"),
@@ -176,7 +186,10 @@ pub(super) const MODELS: &[Model] = &[
         input: kling_flash_input,
         takes: Takes::Several {
             place: place_elements,
-            largest: Some(KLING_LARGEST),
+            largest: Largest {
+                picture: Some(KLING_LARGEST),
+                sound: None,
+            },
         },
         bills_by_price: false,
         listed: listed(94_000_000, "seconds"),
@@ -186,7 +199,7 @@ pub(super) const MODELS: &[Model] = &[
         input: wan_from_references_input,
         takes: Takes::Several {
             place: |_, links, input| input["reference_image_urls"] = links.into(),
-            largest: None,
+            largest: Largest::NONE,
         },
         bills_by_price: false,
         listed: listed(50_000_000, "seconds"),
@@ -222,7 +235,7 @@ pub(super) const MODELS: &[Model] = &[
                 }
                 input["video_url"] = links.next().into();
             },
-            largest: None,
+            largest: Largest::NONE,
         },
         bills_by_price: true,
         listed: listed(1_205_000, "megapixels"),
@@ -262,17 +275,87 @@ pub(super) const MODELS: &[Model] = &[
     Model {
         endpoint: mirelo,
         input: mirelo_input,
-        takes: Takes::Video { field: "video_url" },
+        takes: Takes::Several {
+            place: |_, links, input| input["video_url"] = links.into_iter().next().into(),
+            largest: Largest::NONE,
+        },
         // Nobody says what fal makes of a part of a second.
         bills_by_price: false,
         listed: listed(20_000_000, "seconds"),
     },
+    Model {
+        endpoint: sync_3,
+        input: lip_sync_input,
+        takes: VIDEO_AND_SOUND,
+        // Nobody says what fal makes of a part of a minute.
+        bills_by_price: false,
+        listed: listed(8_000_000_000, "minutes"),
+    },
+    Model {
+        endpoint: lipsync_2,
+        input: lipsync_2_input,
+        takes: VIDEO_AND_SOUND,
+        bills_by_price: false,
+        listed: listed(3_000_000_000, "minutes"),
+    },
+    Model {
+        endpoint: omnihuman_2,
+        input: omnihuman_2_input,
+        takes: Takes::Several {
+            place: place_picture_and_sound,
+            // "Max size: 30 MB", and of the sound "15 MB", at the strictest.
+            largest: Largest {
+                picture: Some(30_000_000),
+                sound: Some(15_000_000),
+            },
+        },
+        bills_by_price: true,
+        listed: listed(105_000_000, "seconds"),
+    },
+    Model {
+        endpoint: omnihuman_1_5,
+        input: omnihuman_1_5_input,
+        takes: Takes::Several {
+            place: place_picture_and_sound,
+            largest: Largest::NONE,
+        },
+        bills_by_price: true,
+        listed: listed(160_000_000, "seconds"),
+    },
+    Model {
+        endpoint: ltx_driven,
+        input: ltx_driven_input,
+        takes: Takes::Several {
+            place: place_picture_and_sound,
+            largest: Largest::NONE,
+        },
+        bills_by_price: true,
+        listed: listed(1_205_000, "megapixels"),
+    },
 ];
+
+/// Of somebody whose lips are to move, and what to.
+const VIDEO_AND_SOUND: Takes = Takes::Several {
+    place: |_, links, input| {
+        let mut links = links.into_iter();
+        input["video_url"] = links.next().into();
+        input["audio_url"] = links.next().into();
+    },
+    largest: Largest::NONE,
+};
+
+/// A sound, after the picture of whoever is heard or the one a video starts on.
+fn place_picture_and_sound(_: &JobRequest, mut links: Vec<String>, input: &mut Value) {
+    input["audio_url"] = links.pop().into();
+    if let Some(picture) = links.pop() {
+        input["image_url"] = picture.into();
+    }
+}
 
 /// Of somebody to speak like.
 const BY_ONE_SOUND: Takes = Takes::Several {
     place: |_, links, input| input["audio_url"] = links.into_iter().next().into(),
-    largest: None,
+    largest: Largest::NONE,
 };
 
 /// The Model whose Endpoint is `id`.
@@ -302,8 +385,8 @@ const CHECKED: Date = Date::new(2026, 12, 24).expect("a day in December");
 /// Maps, and the ratings of these.
 const CHECKED_M4: Date = Date::new(2026, 12, 31).expect("a day in December");
 
-/// The day those were read that came with speech, music and foley, and the
-/// ratings of these.
+/// The day those were read that came with speech, music, foley and lip-sync, and
+/// the ratings of these.
 const CHECKED_M5: Date = Date::new(2027, 1, 1).expect("New Year's Day");
 
 /// Z-Image Turbo by Tongyi-MAI.
@@ -1271,9 +1354,9 @@ fn ltx_move(request: &JobRequest) -> &'static str {
     named.map_or("none", |(_, name)| name)
 }
 
-/// Everything it would work out for itself is said: the size, length and rate
-/// it would take from the map, the sound, and a longer prompt.
-fn ltx_input(request: &JobRequest) -> Result<Value, ProviderError> {
+/// What both of its Endpoints are told of a video. Everything they would work out
+/// for themselves is said: its size, length and rate, and a longer prompt.
+fn ltx_video_input(request: &JobRequest) -> Result<Value, ProviderError> {
     let (JobRequest::TextToVideo {
         prompt,
         frame_size,
@@ -1289,8 +1372,7 @@ fn ltx_input(request: &JobRequest) -> Result<Value, ProviderError> {
     else {
         return Err(not_offered(request));
     };
-    let strength = steered_by(request)?;
-    let Steady { frames, rate } = Steady::of(request)?;
+    let Steady { frames, rate, .. } = Steady::of_video_asked_for(request)?;
     let FrameCounts { min, max, step } = LTX_FRAMES;
     let unsupported = |reason| Err(ProviderError::Unsupported { reason });
     if !(min..=max).step_by(step as usize).any(|n| n == frames) {
@@ -1303,18 +1385,71 @@ fn ltx_input(request: &JobRequest) -> Result<Value, ProviderError> {
     Ok(json!({
         "prompt": prompt,
         "video_size": { "width": frame_size.width(), "height": frame_size.height() },
-        "match_video_length": false,
         "num_frames": frames,
-        "match_input_fps": false,
         "fps": rate,
-        "generate_audio": false,
         "camera_lora": ltx_move(request),
         "enable_prompt_expansion": false,
-        "video_strength": strength,
-        "preprocessor": "none",
-        "ic_lora_type": "union",
         "seed": seed % (1 << 31),
     }))
+}
+
+/// The video is as long as it is asked to be, whatever the map is, and has no
+/// sound.
+fn ltx_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let strength = steered_by(request)?;
+    let mut input = ltx_video_input(request)?;
+    input["match_video_length"] = false.into();
+    input["match_input_fps"] = false.into();
+    input["generate_audio"] = false.into();
+    input["video_strength"] = strength.into();
+    input["preprocessor"] = "none".into();
+    input["ic_lora_type"] = "union".into();
+    Ok(input)
+}
+
+/// LTX 2.3 by Lightricks, distilled, making a video that goes with a sound, from
+/// a first image or without one. It is [`ltx`]'s Model at [`ltx`]'s price, on
+/// <https://fal.ai/models/fal-ai/ltx-2.3-22b/distilled/audio-to-video>, whose
+/// page has the same counts of Frames and the same moves of the camera. It says
+/// nothing of how long the sound may be.
+///
+/// Read 2027-01-01.
+fn ltx_driven() -> EndpointDescriptor {
+    let ltx = ltx();
+    EndpointDescriptor {
+        price: Some(Price::new(
+            Usd::from_nanos(1_205_000),
+            PriceUnit::FrameMegapixel,
+            CHECKED_M5,
+        )),
+        limits: Limits {
+            controls: ControlLimits::default(),
+            driving_audio: DrivingAudio::Needed,
+            ..ltx.limits
+        },
+        media_terms: Some(SPOKEN_TERMS.to_owned()),
+        quality: ltx.quality,
+        est_cost_usd: ltx.est_cost_usd,
+        output_rights: ltx.output_rights,
+        usage_terms: ltx.usage_terms,
+        takes_seed: true,
+        ..EndpointDescriptor::new(
+            "fal-ai/ltx-2.3-22b/distilled/audio-to-video",
+            FAL,
+            "ltx-2.3-22b-distilled",
+            "2027-01-01",
+            &[Capability::ImageToVideo, Capability::TextToVideo],
+        )
+    }
+}
+
+/// The sound is as long as the video already. At an `audio_strength` of 1 the
+/// Model "will use the input audio without modification".
+fn ltx_driven_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let mut input = ltx_video_input(request)?;
+    input["match_audio_length"] = false.into();
+    input["audio_strength"] = 1.0.into();
+    Ok(input)
 }
 
 /// Video Depth Anything Small, which maps the depth of a video.
@@ -1655,6 +1790,202 @@ fn mirelo_input(request: &JobRequest) -> Result<Value, ProviderError> {
     Ok(input)
 }
 
+/// Lip-sync by sync. labs: sync-3, their newest.
+///
+/// - Price: <https://fal.ai/models/fal-ai/sync-lipsync/v3> says "$8" for
+///   "minutes". It doesn't say how a part of a minute is billed. They themselves
+///   bill by the Frame (<https://sync.so/docs/models/sync-3>), so a second counts
+///   as a sixtieth, and a started one as a whole one.
+/// - Size: "Videos above 4096×2160 are rejected",
+///   <https://sync.so/docs/compatibility-and-tips/media-formats-support>.
+/// - Length: no page of fal's has a limit.
+/// - Use: fal's registry has it as "commercial".
+/// - It takes no seed.
+///
+/// Read 2027-01-01.
+fn sync_3() -> EndpointDescriptor {
+    EndpointDescriptor {
+        // Nobody rates Models for this. sync. labs put it above the
+        // one below.
+        quality: 0.6,
+        // Ten seconds.
+        est_cost_usd: 1.34,
+        ..sync_labs("fal-ai/sync-lipsync/v3", "sync-3", Usd::from_cents(800))
+    }
+}
+
+/// lipsync-2 by sync. labs, which makes faces of 512 by 512 pixels. What the
+/// same Endpoint has as `lipsync-2-pro` costs "roughly 1.67 times as much", which
+/// is no price to go by, so it isn't offered.
+///
+/// <https://fal.ai/models/fal-ai/sync-lipsync/v2>: "$3 per minute of video". The
+/// rest is as for [`sync_3`].
+fn lipsync_2() -> EndpointDescriptor {
+    EndpointDescriptor {
+        quality: 0.5,
+        est_cost_usd: 0.5,
+        ..sync_labs("fal-ai/sync-lipsync/v2", "lipsync-2", Usd::from_cents(300))
+    }
+}
+
+fn sync_labs(id: &str, model: &str, a_minute: Usd) -> EndpointDescriptor {
+    EndpointDescriptor {
+        price: Some(Price::new(
+            a_minute,
+            PriceUnit::MinuteByStartedSecond,
+            CHECKED_M5,
+        )),
+        limits: Limits {
+            picture: PictureLimits {
+                sides: Some(SideRange {
+                    fewest: 1,
+                    most: 4096,
+                }),
+                shorter_side: Some(2160),
+                ..PictureLimits::default()
+            },
+            ..Limits::default()
+        },
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Commercial),
+        media_terms: Some(SPOKEN_TERMS.to_owned()),
+        ..EndpointDescriptor::new(id, FAL, model, "2027-01-01", &[Capability::LipSync])
+    }
+}
+
+/// <https://fal.ai/models/fal-ai/sync-lipsync/v3/api>. The sound is as long as the
+/// video already. Should they still differ by a part of a Frame, `silence` is the
+/// only mode that neither cuts nor stretches either:
+/// <https://sync.so/docs/developer-guides/sync-mode>.
+fn lip_sync_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    match request {
+        JobRequest::LipSync { .. } => Ok(json!({ "sync_mode": "silence" })),
+        _ => Err(not_offered(request)),
+    }
+}
+
+/// <https://fal.ai/models/fal-ai/sync-lipsync/v2/api>.
+fn lipsync_2_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let mut input = lip_sync_input(request)?;
+    input["model"] = "lipsync-2".into();
+    Ok(input)
+}
+
+/// OmniHuman 2 by ByteDance, which has whoever is in a picture say what is heard.
+///
+/// - Price: <https://fal.ai/models/bytedance/omnihuman/v2> says "$0.105" for a
+///   "second". Its answer has the "duration of audio input/video output as used
+///   for billing", which is no whole number.
+/// - Limits: its `/api` page says "Aspect ratio (width/height) between 0.4 and
+///   2.5; width and height between 300 and 6000 pixels", and a sound of "between
+///   4 and 300 seconds". Compile lets a length be a twentieth of a second past
+///   either end, so what is offered is that much less.
+/// - Use: fal's registry has it as "commercial".
+/// - It takes no seed.
+///
+/// Read 2027-01-01.
+fn omnihuman_2() -> EndpointDescriptor {
+    let shape = |width, height| Aspect::new(width, height).expect("a shape has two sides");
+    let twentieths = |count| Rational::new(count, 20).expect("twentieths of a second");
+    let limits = Limits {
+        picture: PictureLimits {
+            shapes: Some(ShapeRange {
+                narrowest: shape(2, 5),
+                widest: shape(5, 2),
+            }),
+            sides: Some(SideRange {
+                fewest: 300,
+                most: 6000,
+            }),
+            shorter_side: None,
+        },
+        sound: Durations::Between {
+            min: twentieths(81),
+            max: twentieths(5_999),
+            step: None,
+        },
+        ..Limits::default()
+    };
+    EndpointDescriptor {
+        // Nobody rates Models for this. It is a later version of the one below.
+        quality: 0.6,
+        // Ten seconds.
+        est_cost_usd: 1.05,
+        ..omnihuman(
+            "bytedance/omnihuman/v2",
+            "omnihuman-2",
+            Usd::from_nanos(105_000_000),
+            limits,
+        )
+    }
+}
+
+/// OmniHuman 1.5, for what is too short for [`omnihuman_2`].
+///
+/// - Price: <https://fal.ai/models/fal-ai/bytedance/omnihuman/v1.5> says "$0.16"
+///   for a "second", and the same of its answer.
+/// - Limits: "1080p generation is limited to 30s audio", and that has to be
+///   "under 30s", so what is offered ends a tenth before. Its page says nothing
+///   of the picture.
+/// - The rest is as for [`omnihuman_2`].
+fn omnihuman_1_5() -> EndpointDescriptor {
+    let limits = Limits {
+        sound: Durations::Between {
+            min: Rational::ZERO,
+            max: Rational::new(299, 10).expect("tenths of a second"),
+            step: None,
+        },
+        ..Limits::default()
+    };
+    EndpointDescriptor {
+        quality: 0.5,
+        est_cost_usd: 1.6,
+        ..omnihuman(
+            "fal-ai/bytedance/omnihuman/v1.5",
+            "omnihuman-1.5",
+            Usd::from_nanos(160_000_000),
+            limits,
+        )
+    }
+}
+
+fn omnihuman(id: &str, model: &str, a_second: Usd, limits: Limits) -> EndpointDescriptor {
+    EndpointDescriptor {
+        price: Some(Price::new(a_second, PriceUnit::OutputSecond, CHECKED_M5)),
+        limits,
+        output_rights: Some(OutputRights::Commercial),
+        usage_terms: Some(UsageTerms::Commercial),
+        media_terms: Some(SPOKEN_TERMS.to_owned()),
+        ..EndpointDescriptor::new(id, FAL, model, "2027-01-01", &[Capability::TalkingVideo])
+    }
+}
+
+/// <https://fal.ai/models/bytedance/omnihuman/v2/api>.
+fn omnihuman_2_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let mut input = json!({});
+    if let Some(prompt) = talking_prompt(request)? {
+        input["prompt"] = prompt.into();
+    }
+    Ok(input)
+}
+
+/// <https://fal.ai/models/fal-ai/bytedance/omnihuman/v1.5/api>.
+fn omnihuman_1_5_input(request: &JobRequest) -> Result<Value, ProviderError> {
+    let mut input = json!({ "resolution": "1080p", "turbo_mode": false });
+    if let Some(prompt) = talking_prompt(request)? {
+        input["prompt"] = prompt.into();
+    }
+    Ok(input)
+}
+
+/// What else is to be seen of whoever talks, if `request` says.
+fn talking_prompt(request: &JobRequest) -> Result<Option<&str>, ProviderError> {
+    match request {
+        JobRequest::TalkingVideo { prompt, .. } => Ok(prompt.as_deref()),
+        _ => Err(not_offered(request)),
+    }
+}
+
 /// What the unit costs at `short_side`, in billionths of a dollar.
 fn at(short_side: u32, nanos: u64) -> ResolutionPrice {
     ResolutionPrice {
@@ -1824,11 +2155,13 @@ mod tests {
                 Takes::Picture { .. } => (vec![MediaKind::Image], None),
                 Takes::Several { .. } => {
                     assert!(endpoint.media_terms.is_some(), "{id}");
-                    let animates = endpoint.offers(Capability::ImageToVideo);
-                    let first = animates.then_some(MediaKind::Image);
-                    (Vec::from_iter(first), None)
+                    let of = |kind, capability| endpoint.offers(capability).then_some(kind);
+                    let kinds = [
+                        of(MediaKind::Image, Capability::ImageToVideo),
+                        of(MediaKind::Video, Capability::VideoToAudio),
+                    ];
+                    (kinds.into_iter().flatten().collect(), None)
                 }
-                Takes::Video { .. } => (vec![MediaKind::Video], None),
                 Takes::VideoToMap { frames, .. } => (vec![MediaKind::Video], Some(frames)),
             };
             let takes_media = !matches!(model.takes, Takes::Words);

@@ -133,20 +133,11 @@ impl Source {
         Some((starts, now))
     }
 
-    /// How many Frames a second a copy has that lasts as long as this. Where
-    /// that is no simple number the copy is up to a thousandth shorter, and
-    /// never longer: fal bills by the second.
+    /// How many Frames a second a copy has that lasts as long as this.
     fn even_rate(&self) -> Option<Rational> {
-        const SIMPLE: i64 = 1_000_000;
         let (_, end) = self.starts()?;
         let frames = i64::try_from(self.frames()).ok()?;
-        let rate = Rational::whole(frames).checked_mul(end.recip()?)?;
-        if rate.num() <= SIMPLE && i64::from(rate.den()) <= SIMPLE {
-            return Some(rate);
-        }
-        let thousandths =
-            (u128::from(rate.num().unsigned_abs()) * 1000).div_ceil(u128::from(rate.den()));
-        Rational::new(i64::try_from(thousandths).ok()?, 1000).ok()
+        writable_rate(Rational::whole(frames).checked_mul(end.recip()?)?)
     }
 
     /// The copy of this video for fal, which `input` is.
@@ -321,6 +312,19 @@ fn starts(
         starts.push(frame.pts);
     }
     Ok(starts)
+}
+
+/// `rate`, or one that a file can have where that is no simple number. A copy
+/// is then up to a thousandth shorter, and never longer: fal bills by the
+/// second.
+pub(super) fn writable_rate(rate: Rational) -> Option<Rational> {
+    const SIMPLE: i64 = 1_000_000;
+    if rate.num() <= SIMPLE && i64::from(rate.den()) <= SIMPLE {
+        return Some(rate);
+    }
+    let thousandths =
+        (u128::from(rate.num().unsigned_abs()) * 1000).div_ceil(u128::from(rate.den()));
+    Rational::new(i64::try_from(thousandths).ok()?, 1000).ok()
 }
 
 /// The largest copy of a video of this shape.
