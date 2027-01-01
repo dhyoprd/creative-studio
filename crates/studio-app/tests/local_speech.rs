@@ -448,7 +448,7 @@ fn the_language_of_a_line_says_which_model_speaks_it() {
     let (mara, _) = somebody(film, root.bundles());
     stays_here(film, Reach::Offline);
     let (_, speech) = line(film, mara, LINE);
-    let mut speaks = |film: &mut Film<'_>, language: &str| {
+    let speaks = |film: &mut Film<'_>, language: &str| {
         let language = ParamValue::Text(language.to_owned());
         film.set_param(speech, "language", Some(language));
         compiled(film, speech)
