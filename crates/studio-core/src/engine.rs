@@ -916,6 +916,12 @@ impl Engine {
                 let stretch = Stretch::new(range, points)?;
                 self.waveform(project, expect, asset, stretch)
             }
+            Command::LocateAsset { project, asset } => {
+                let writer = self.writer(project)?;
+                let blob = writer.project(expect)?.asset(asset)?.blob;
+                let file = writer.blobs().path(&blob);
+                Ok(Reply::AssetLocated { asset, file })
+            }
             Command::AnalyzeReferences {
                 project,
                 character,

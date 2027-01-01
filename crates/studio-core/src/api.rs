@@ -963,6 +963,14 @@ pub enum Command {
         range: TimeRange,
         points: u32,
     },
+    /// Asks where the bytes of an Asset are on the engine's machine, for who
+    /// draws or plays them there. The reply is `asset_located`. The file is the
+    /// project's own and read only: it stays as it is, and where it is, for as
+    /// long as the project is open.
+    LocateAsset {
+        project: ProjectId,
+        asset: AssetId,
+    },
 
     // Analysis commands: the engine looks at media on this machine and says
     // what it found. They change no project data and bump no revision.
@@ -1402,6 +1410,11 @@ pub enum Reply {
     /// Nobody has looked at the sound yet. A `waveform_ready` event follows.
     WaveformPending {
         asset: AssetId,
+    },
+    /// The bytes of the Asset are in `file`.
+    AssetLocated {
+        asset: AssetId,
+        file: PathBuf,
     },
     /// The analysis is under way. Its events follow.
     AnalysisStarted {

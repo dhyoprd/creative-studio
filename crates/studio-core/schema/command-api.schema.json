@@ -12774,6 +12774,27 @@
           "type": "object"
         },
         {
+          "description": "The bytes of the Asset are in `file`.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "file": {
+              "type": "string"
+            },
+            "reply": {
+              "const": "asset_located",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reply",
+            "asset",
+            "file"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The analysis is under way. Its events follow.",
           "properties": {
             "analysis": {
@@ -17100,6 +17121,35 @@
                 "asset",
                 "range",
                 "points"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Asks where the bytes of an Asset are on the engine's machine, for who\ndraws or plays them there. The reply is `asset_located`. The file is the\nproject's own and read only: it stays as it is, and where it is, for as\nlong as the project is open.",
+          "properties": {
+            "method": {
+              "const": "locate_asset",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "asset": {
+                  "$ref": "#/$defs/AssetId"
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "asset"
               ],
               "type": "object"
             }

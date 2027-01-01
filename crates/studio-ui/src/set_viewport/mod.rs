@@ -1,5 +1,5 @@
-//! The Set Viewport: the virtual camera of the selected Shot, from outside or
-//! through its lens, over a strip of Shot-local time to scrub. It is drawn
+//! The Set Viewport: the Set of the selected Shot, from outside or through the
+//! lens of its virtual camera, over a strip of Shot-local time to scrub. It is drawn
 //! from the project this window shows, so an edit, an undo or another
 //! client's change is seen as everywhere else. Where it is looked at from is
 //! UI state and goes through no API.
@@ -7,21 +7,25 @@
 mod clip;
 mod controls;
 mod edit;
+mod files;
 mod gizmo;
 mod screen;
 mod strip;
 
 use egui::{
-    Align, Color32, EventFilter, Key, Layout, Modifiers, PointerButton, Rect, Response, Sense, Ui,
-    Vec2, WidgetInfo, pos2, vec2,
+    Align, Color32, EventFilter, Key, Layout, Modifiers, PointerButton, Rect, Response, RichText,
+    Sense, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
-use studio_core::{CameraKey, CameraPath, Owner, Project, Rational, Shot, ShotId};
-use studio_render::{Eye, Orbit, SetView, View};
+use studio_core::{
+    CameraKey, CameraPath, Owner, Project, Rational, ResolvedSet, SetItemId, Shot, ShotId,
+};
+use studio_render::{Eye, Orbit, PieceState, SetView, View};
 
 pub(crate) use clip::longest_fed;
 use controls::MoveForm;
 use edit::Change;
 pub(crate) use edit::Edit;
+use files::Files;
 use gizmo::{Handled, Handles};
 pub(crate) use screen::Screen;
 use strip::Strip;
@@ -60,6 +64,7 @@ pub(crate) struct SetViewport {
     notice: Option<String>,
     /// The Shot's camera as a drag has it, shown until the project does.
     draft: Option<(ShotId, CameraPath)>,
+    pub(crate) files: Files,
 }
 
 impl SetViewport {
@@ -91,6 +96,14 @@ impl SetViewport {
             ui.centered_and_justified(|ui| ui.heading(why));
             return None;
         };
+        let set = match project.resolved_set(shot.id) {
+            Ok(set) => set,
+            Err(error) => {
+                ui.centered_and_justified(|ui| undrawn(ui, &error));
+                return None;
+            }
+        };
+        self.files.want(&set);
         let draft = self.draft.take().filter(|(of, _)| *of == shot.id);
         let mut draft = draft.map(|(_, path)| path);
         let project_path = &shot.set.camera;
@@ -113,7 +126,10 @@ impl SetViewport {
             false => self.directed(ui, &response, &path, playhead),
         };
         let view = SetView {
-            camera: change.as_ref().map_or(path, |change| change.path.clone()),
+            set: ResolvedSet {
+                camera: change.as_ref().map_or(path, |change| change.path.clone()),
+                ..set
+            },
             time: playhead,
             format: project.primary_format,
             eye: match self.through_the_lens {
@@ -121,7 +137,7 @@ impl SetViewport {
                 false => Eye::Outside(self.orbit),
             },
         };
-        picture(ui, area, &view, screen);
+        picture(ui, area, &view, screen, &self.files);
         if !self.through_the_lens {
             self.handles.draw(ui, area);
         }
@@ -129,7 +145,7 @@ impl SetViewport {
 
         let path = match self.strip.is_dragged() {
             true => project_path,
-            false => &view.camera,
+            false => &view.set.camera,
         };
         let was_dragged = self.strip.is_dragged();
         let strip = (self.strip).show(ui, path, clip, playhead, project.edit_rate);
@@ -268,8 +284,8 @@ impl SetViewport {
     }
 }
 
-/// Draws `view` in `area`, or says why it can't be.
-fn picture(ui: &mut Ui, area: Rect, view: &SetView, screen: &mut Screen) {
+/// Draws `view` in `area`, or says why it can't be, or something in it.
+fn picture(ui: &mut Ui, area: Rect, view: &SetView, screen: &mut Screen, files: &Files) {
     let at = match view.eye {
         Eye::Lens => letterboxed(area, view.format),
         Eye::Outside(_) => area,
@@ -279,18 +295,53 @@ fn picture(ui: &mut Ui, area: Rect, view: &SetView, screen: &mut Screen) {
         return;
     }
     ui.painter().rect_filled(area, 0.0, Color32::BLACK);
-    match screen.show(view, (pixels.x as u32, pixels.y as u32)) {
+    let size = (pixels.x as u32, pixels.y as u32);
+    match screen.show(view, size, |blob| files.at(blob), ui.ctx()) {
         Ok(texture) => {
             let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             ui.painter().image(texture, at, whole, Color32::WHITE);
+            missing(ui, at, view, screen.drawn(), files);
         }
         Err(error) => {
             let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(area));
-            inside.centered_and_justified(|ui| {
-                let colour = legible::error(ui.visuals());
-                ui.colored_label(colour, format!("The Set can't be drawn: {error}"))
-            });
+            inside.centered_and_justified(|ui| undrawn(ui, &error));
         }
+    }
+}
+
+/// Says why there is no picture.
+fn undrawn(ui: &mut Ui, error: &dyn std::error::Error) -> Response {
+    let colour = legible::error(ui.visuals());
+    ui.colored_label(colour, format!("The Set can't be drawn: {error}"))
+}
+
+/// Names each Set Piece of `view` that a box stands in for to stay, and why, in
+/// the picture's corner.
+fn missing(
+    ui: &mut Ui,
+    picture: Rect,
+    view: &SetView,
+    drawn: &[(SetItemId, PieceState)],
+    files: &Files,
+) {
+    let pieces = view.set.set_pieces.iter().zip(drawn);
+    let refused = pieces.filter_map(|(placed, (_, state))| {
+        let why = match state {
+            PieceState::Drawn => return None,
+            PieceState::Waiting => files.failed(&placed.media.blob)?,
+            PieceState::Refused(why) => why,
+        };
+        Some(format!("{} can't be shown: {why}", placed.piece.name))
+    });
+    let room = picture.shrink(ui.spacing().item_spacing.x);
+    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(room));
+    inside.shrink_clip_rect(room);
+    for line in refused {
+        let colour = legible::error(inside.visuals());
+        let behind = inside.visuals().panel_fill;
+        let text = RichText::new(line).color(colour).background_color(behind);
+        // The pointer works the view here as everywhere else.
+        inside.add(egui::Label::new(text).selectable(false));
     }
 }
 

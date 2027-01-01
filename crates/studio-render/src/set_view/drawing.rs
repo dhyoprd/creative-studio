@@ -3,7 +3,7 @@
 
 use studio_core::{Camera, CameraKey, CameraPath, Format, Millionths, Rational};
 
-use super::view::{View, along, cross, dot};
+use super::view::{Matrix, View, along, apply, cross, dot};
 
 /// Colours in linear light.
 type Colour = [f32; 3];
@@ -16,6 +16,9 @@ const PERSON: Colour = [0.42, 0.36, 0.30];
 const PATH: Colour = [0.05, 0.55, 0.65];
 const KEY: Colour = [0.10, 0.75, 0.85];
 const CAMERA: Colour = [1.0, 0.62, 0.10];
+/// The box of what is still read, and of what can't be.
+const WAITING: Colour = [0.35, 0.38, 0.45];
+const REFUSED: Colour = [0.80, 0.12, 0.10];
 
 /// How many metres of grid there are to each side.
 const GRID_REACH: i64 = 40;
@@ -74,6 +77,25 @@ impl Drawing {
             width,
             fades: false,
         });
+    }
+
+    /// The box with these opposite corners, where `place` puts it, in place of
+    /// what can't be drawn.
+    pub fn stand_in(&mut self, [from, to]: [[f64; 3]; 2], place: &Matrix, is_refused: bool) {
+        let colour = if is_refused { REFUSED } else { WAITING };
+        let corner = |which: usize| {
+            let at = |axis: usize| match which >> axis & 1 {
+                0 => from[axis],
+                _ => to[axis],
+            };
+            let [x, y, z, _] = apply(place, [at(0), at(1), at(2), 1.0]);
+            [x, y, z]
+        };
+        for which in 0..8 {
+            for axis in (0..3).filter(|axis| which >> axis & 1 == 0) {
+                self.line(corner(which), corner(which | 1 << axis), colour, 1.5);
+            }
+        }
     }
 
     /// Lines a metre apart.

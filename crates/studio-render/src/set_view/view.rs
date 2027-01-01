@@ -18,7 +18,7 @@ const OUTSIDE_VIEW: f64 = 40.0 * std::f64::consts::PI / 180.0;
 /// up and backward.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct View {
-    pub(super) at: [f64; 3],
+    pub(crate) at: [f64; 3],
     axes: [[f64; 3]; 3],
     /// Half of what is seen at a distance of 1, across and up.
     half: [f64; 2],
@@ -94,7 +94,7 @@ impl View {
     }
 
     /// How far `point` is from the eye.
-    pub(super) fn distance(&self, point: [f64; 3]) -> f64 {
+    pub(crate) fn distance(&self, point: [f64; 3]) -> f64 {
         let away = [0, 1, 2].map(|i| point[i] - self.at[i]);
         dot(away, away).sqrt()
     }

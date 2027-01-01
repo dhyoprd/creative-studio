@@ -12,7 +12,9 @@ use common::ui::UiHarness;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use studio_core::api::{Command, Reply};
-use studio_core::{AssetId, Correction, MediaSpec, MeshSpec, Millionths, SimpleShape};
+use studio_core::{
+    AssetId, BlobHash, Correction, Error, MediaSpec, MeshSpec, Millionths, SimpleShape,
+};
 
 /// The Asset that the reply names, and whether it was there before.
 fn added(reply: &Reply) -> (AssetId, bool) {
@@ -74,6 +76,36 @@ fn each_shape_is_an_asset_once_in_process() {
 #[test]
 fn each_shape_is_an_asset_once_over_json_rpc() {
     over_json_rpc(each_shape_is_an_asset_once);
+}
+
+/// Whoever draws a Set on this machine reads it from there.
+fn a_client_is_told_where_an_asset_is(studio: &mut dyn Studio, bundles: &Path) {
+    let film = &mut Film::new(studio, bundles, 24, (128, 96));
+    let project = film.project;
+    let shape = SimpleShape::Box;
+    let (asset, _) = added(&film.send(Command::AddSimpleShape { project, shape }));
+    let before = film.snapshot();
+    let file = match film.send(Command::LocateAsset { project, asset }) {
+        Reply::AssetLocated { asset: of, file } if of == asset => file,
+        other => panic!("expected AssetLocated, got {other:?}"),
+    };
+    let blob = before.project.asset(asset).unwrap().blob;
+    assert_eq!(BlobHash::of(&std::fs::read(file).unwrap()), blob);
+    assert_eq!(film.snapshot(), before);
+
+    let asset = AssetId(asset.0 + 1);
+    let refused = film.refusal(Command::LocateAsset { project, asset });
+    assert!(matches!(refused, Error::AssetNotFound { .. }), "{refused}");
+}
+
+#[test]
+fn a_client_is_told_where_an_asset_is_in_process() {
+    in_process(a_client_is_told_where_an_asset_is);
+}
+
+#[test]
+fn a_client_is_told_where_an_asset_is_over_json_rpc() {
+    over_json_rpc(a_client_is_told_where_an_asset_is);
 }
 
 /// Importing the very bytes of one makes them the user's.

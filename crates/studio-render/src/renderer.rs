@@ -5,9 +5,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
-use studio_core::{Device, Format, HostStager, StageError, TensorHandle};
+use studio_core::{Device, Format, HostStager, MediaError, StageError, TensorHandle};
 
 use crate::compositor::{Compositor, Pipelines};
+use crate::meshes::{GpuMesh, MeshUploader};
+use crate::three_d::ThreeD;
+use crate::uploads::Uploads;
 
 /// Why the GPU could not be used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -52,7 +55,14 @@ pub(crate) struct Gpu {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     pub(crate) pipelines: Pipelines,
+    pub(crate) mesh_uploader: Arc<MeshUploader>,
+    /// The meshes of 3D Assets, by the bytes of those.
+    pub(crate) meshes: Arc<Uploads<GpuMesh>>,
 }
+
+/// How much of the GPU's memory meshes may take, in bytes, as long as they aren't
+/// all drawn at once.
+const MAX_MESHES: u64 = 1 << 30;
 
 impl Gpu {
     /// The process's one device, opened by whatever first needs it and never
@@ -119,6 +129,16 @@ impl Gpu {
         }))
         .map_err(|error| no_device(error.to_string()))?;
         let pipelines = Pipelines::new(&device);
+        let mesh_uploader = Arc::new(MeshUploader::new(&device, &queue));
+        let uploader = mesh_uploader.clone();
+        let meshes = Uploads::new(MAX_MESHES, move |file| {
+            match ThreeD::to_draw(file, uploader.max_side())? {
+                (ThreeD::Mesh(mesh), looks) => uploader.upload(&mesh, &looks),
+                (ThreeD::Splat(_), _) => Err(MediaError::Unsupported {
+                    reason: "it is a splat".to_owned(),
+                }),
+            }
+        });
         drop(surface);
         Ok(Gpu {
             handles: SharedDevice {
@@ -130,7 +150,26 @@ impl Gpu {
             device,
             queue,
             pipelines,
+            mesh_uploader,
+            meshes,
         })
+    }
+
+    /// A buffer that holds `numbers`.
+    pub(crate) fn buffer(
+        &self,
+        numbers: impl Iterator<Item = f32>,
+        usage: wgpu::BufferUsages,
+    ) -> wgpu::Buffer {
+        let bytes: Vec<u8> = numbers.flat_map(f32::to_le_bytes).collect();
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("a Set"),
+            size: bytes.len() as u64,
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&buffer, 0, &bytes);
+        buffer
     }
 }
 

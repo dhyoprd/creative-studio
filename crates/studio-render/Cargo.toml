@@ -37,6 +37,7 @@ gltf = { version = "1.4.1", default-features = false, features = [
     "KHR_texture_transform",
 ] }
 half = "2.7.1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 meshopt = "0.7.0"
 percent-encoding = "2.3.2"
 pollster = "1.0.3"

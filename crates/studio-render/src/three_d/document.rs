@@ -316,7 +316,7 @@ impl<'a> Document<'a> {
     }
 
     /// The file that picture `index` is.
-    fn picture(&self, index: usize) -> Result<Cow<'_, [u8]>, MediaError> {
+    pub(super) fn picture(&self, index: usize) -> Result<Cow<'_, [u8]>, MediaError> {
         let image = &self.gltf.as_json().images[index];
         let view = image.buffer_view.as_ref();
         let view = view.and_then(|view| self.gltf.views().nth(view.value()));

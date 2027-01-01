@@ -2,9 +2,12 @@
 //! that egui is on too, and egui is told of its texture whenever it is a new
 //! one.
 
+use std::path::PathBuf;
+
 use eframe::egui_wgpu::{RenderState, wgpu};
 use egui::TextureId;
-use studio_render::{RenderError, SetRenderer, SetView};
+use studio_core::{BlobHash, SetItemId};
+use studio_render::{PieceState, RenderError, SetRenderer, SetView};
 
 /// The hold on the renderer, and on egui for the texture it draws into.
 pub(crate) struct Screen {
@@ -24,11 +27,15 @@ impl Screen {
         }
     }
 
-    /// A texture `size` pixels large with `view` in it.
+    /// A texture `size` pixels large with `view` in it. `file` says where the bytes
+    /// of an Asset are, once that is known, and `ctx` is woken when there is
+    /// more to be seen.
     pub(super) fn show(
         &mut self,
         view: &SetView,
         size: (u32, u32),
+        file: impl Fn(&BlobHash) -> Option<PathBuf>,
+        ctx: &egui::Context,
     ) -> Result<TextureId, RenderError> {
         let Some(state) = &self.render_state else {
             let reason = "the window isn't drawn by it".to_owned();
@@ -36,9 +43,12 @@ impl Screen {
         };
         let renderer = match &mut self.renderer {
             Some(renderer) => renderer,
-            none => none.insert(SetRenderer::new()?),
+            none => {
+                let ctx = ctx.clone();
+                none.insert(SetRenderer::new(move || ctx.request_repaint())?)
+            }
         };
-        let texture = renderer.draw(view, size)?;
+        let texture = renderer.draw(view, size, file)?;
         if let Some((id, known)) = &self.registered
             && known == texture
         {
@@ -56,5 +66,10 @@ impl Screen {
         };
         self.registered = Some((id, texture.clone()));
         Ok(id)
+    }
+
+    /// What is to be seen of each Set Piece in the last picture.
+    pub(super) fn drawn(&self) -> &[(SetItemId, PieceState)] {
+        self.renderer.as_ref().map_or(&[], SetRenderer::drawn)
     }
 }
