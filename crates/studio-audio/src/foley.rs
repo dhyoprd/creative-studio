@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use studio_core::{
     Capability, CostClass, ExecCtx, ExecError, Extent, JobRequest, NodeTypeDescriptor, NodeTypeId,
-    NodeVersion, PortDecl, PortType, Value, Values,
+    NodeVersion, PortDecl, PortType, Values,
 };
 
-use crate::words_on;
+use crate::{media_on, words_on};
 
 /// A generic Job Node for `Capability::VideoToAudio`: the effects and ambience
 /// that go with its `video` input, on its `audio` output, as long as that is.
@@ -38,9 +38,7 @@ pub(crate) fn descriptor() -> NodeTypeDescriptor {
 /// whose length wasn't known at compile is only now held against those the
 /// Endpoint takes.
 pub(crate) fn request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
-    let video = inputs.get("video").and_then(Value::as_media);
-    let video = video
-        .ok_or_else(|| ExecError::failed(format!("the {VIDEO_TO_AUDIO} Node has no video")))?;
+    let video = media_on(VIDEO_TO_AUDIO, "video", inputs)?;
     if let Some(length) = Extent::of(&video.spec).duration {
         ctx.hold_to_limits(|limits| limits.take_length(length))?;
     }

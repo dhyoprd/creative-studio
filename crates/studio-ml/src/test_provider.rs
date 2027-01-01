@@ -56,8 +56,9 @@ use studio_core::{
     JobStatus, JobWorkspace, KeyReader, Limits, MediaError, MediaKind, MediaReader, MediaRef,
     MediaSink, Millionths, ModelId, MoveDirection, OutputRights, PictureLimits, PixelFormat, Price,
     PriceUnit, Provider, ProviderError, ProviderFuture, ProviderId, Rational, RequestPart,
-    Resolution, ResolutionPrice, SamePerson, Similarity, SoundFormat, SpeechLimits, StrengthRange,
-    UsageTerms, Usd, Value, VideoCodec, VideoEncoding, VoiceCloner, VoiceSet, VoiceSource,
+    Resolution, ResolutionPrice, SamePerson, ShapeRange, SideRange, Similarity, SoundFormat,
+    SpeechLimits, StrengthRange, UsageTerms, Usd, Value, VideoCodec, VideoEncoding, VoiceCloner,
+    VoiceSet, VoiceSource,
 };
 
 pub use clones::{ACCOUNT_PERMISSION, BLIND_KEY, UNREACHABLE_KEY, UNVERIFIED_KEY, account_of_key};
@@ -1202,8 +1203,14 @@ fn moving_lips() -> [EndpointDescriptor; 2] {
             Limits {
                 sound: between(SHORTEST_TALKING, LONGEST_TALKING),
                 picture: PictureLimits {
-                    shapes: Some(TALKING_SHAPES.map(shape)),
-                    sides: Some(TALKING_SIDES),
+                    shapes: Some(ShapeRange {
+                        narrowest: shape(TALKING_SHAPES[0]),
+                        widest: shape(TALKING_SHAPES[1]),
+                    }),
+                    sides: Some(SideRange {
+                        fewest: TALKING_SIDES[0],
+                        most: TALKING_SIDES[1],
+                    }),
                 },
                 ..Limits::default()
             },

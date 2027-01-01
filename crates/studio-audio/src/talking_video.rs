@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use studio_core::{
     Capability, CostClass, ExecCtx, ExecError, Extent, JobRequest, NodeTypeDescriptor, NodeTypeId,
-    NodeVersion, PortDecl, PortType, Value, Values,
+    NodeVersion, PortDecl, PortType, Values,
 };
 
-use crate::words_on;
+use crate::{media_on, words_on};
 
 /// A generic Job Node for `Capability::TalkingVideo`: whoever is seen on its
 /// `image` input saying what is heard on its `audio` input. What it puts out on
@@ -39,13 +39,13 @@ pub(crate) fn descriptor() -> NodeTypeDescriptor {
 /// seed. A size and a length that weren't known at compile are only now held
 /// against those the Endpoint takes.
 pub(crate) fn request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
-    let media = |port: &str| {
-        let media = inputs.get(port).and_then(Value::as_media);
-        media.ok_or_else(|| ExecError::failed(format!("the {TALKING_VIDEO} Node has no {port}")))
-    };
-    let (image, audio) = (media("image")?, media("audio")?);
+    let image = media_on(TALKING_VIDEO, "image", inputs)?;
+    let audio = media_on(TALKING_VIDEO, "audio", inputs)?;
     if let Some(size) = Extent::of(&image.spec).frame_size {
-        ctx.hold_to_limits(|limits| limits.take_picture(size))?;
+        ctx.hold_to_limits(|limits| limits.picture.take(size))?;
+    }
+    if let Some(sound) = audio.spec.sound() {
+        ctx.hold_to_limits(|limits| limits.take_length(sound.duration))?;
     }
     Ok(JobRequest::TalkingVideo {
         image: image.clone(),

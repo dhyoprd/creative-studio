@@ -8423,7 +8423,7 @@
         },
         "sound": {
           "$ref": "#/$defs/Durations",
-          "description": "The lengths of the sound it takes along with a picture, as it is sent:\nwith the silence that fills it up."
+          "description": "The lengths of the sound it takes along with a picture: filled up with\nsilence to the picture's end for lip-sync, or sent whole for talking\nvideo."
         },
         "source_frames": {
           "description": "The most Frames of a video it works from. Without it, any number.",
@@ -9558,30 +9558,26 @@
       "description": "Which pictures an Endpoint works from, by their shape and size.",
       "properties": {
         "shapes": {
-          "description": "The narrowest and the widest shape. Without them, any.",
-          "items": {
-            "$ref": "#/$defs/Aspect"
-          },
-          "maxItems": 2,
-          "minItems": 2,
-          "type": [
-            "array",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShapeRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The shapes it takes, from narrowest to widest. Without them, any."
         },
         "sides": {
-          "description": "The fewest and the most pixels that either side has. Without them, any\nnumber.",
-          "items": {
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "maxItems": 2,
-          "minItems": 2,
-          "type": [
-            "array",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SideRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The pixels that either side may have, from fewest to most. Without\nthem, any number."
         }
       },
       "type": "object"
@@ -16256,6 +16252,22 @@
       },
       "type": "object"
     },
+    "ShapeRange": {
+      "description": "The narrowest and the widest picture shape an Endpoint works from.",
+      "properties": {
+        "narrowest": {
+          "$ref": "#/$defs/Aspect"
+        },
+        "widest": {
+          "$ref": "#/$defs/Aspect"
+        }
+      },
+      "required": [
+        "narrowest",
+        "widest"
+      ],
+      "type": "object"
+    },
     "Share": {
       "description": "A part of something, from none of it to all: 0 to 1, in millionths.",
       "format": "int64",
@@ -16339,6 +16351,26 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "SideRange": {
+      "description": "The fewest and the most pixels that either side of a picture may have.",
+      "properties": {
+        "fewest": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "most": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "fewest",
+        "most"
+      ],
+      "type": "object"
     },
     "SilentReason": {
       "description": "Why nothing is heard of a playback that has sound.",

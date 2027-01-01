@@ -213,7 +213,7 @@ impl Frames {
             JobRequest::TalkingVideo {
                 image, audio, seed, ..
             } => (
-                size_of(&image.spec)?,
+                image_size_of(&image.spec)?,
                 seed,
                 (length_of(audio)?, TALKING_RATE),
             ),
@@ -609,6 +609,16 @@ fn size_and_time(spec: &MediaSpec) -> Result<(Format, (Rational, Rational)), Pro
 /// How many frames a second a talking video has.
 const TALKING_RATE: Rational = Rational::whole(24);
 
+/// How large the image of this `spec` is.
+fn image_size_of(spec: &MediaSpec) -> Result<Format, ProviderError> {
+    if !matches!(spec, MediaSpec::Image(_)) {
+        return Err(ProviderError::Unsupported {
+            reason: "a talking video starts from an image".to_owned(),
+        });
+    }
+    size_of(spec)
+}
+
 /// How large the picture of this `spec` is.
 fn size_of(spec: &MediaSpec) -> Result<Format, ProviderError> {
     let unsupported = |reason: String| ProviderError::Unsupported { reason };
@@ -644,7 +654,7 @@ fn content_hash(request: &JobRequest) -> u64 {
     if !request.controls().is_empty() {
         eat(&written(&request.controls()));
     }
-    match request {
+    let (prompt, time, size, resolution, seed, camera) = match request {
         JobRequest::LipSync { video, audio, seed } => {
             eat(&written(&(video.blob, audio.blob, seed)));
             return hash;
@@ -658,9 +668,6 @@ fn content_hash(request: &JobRequest) -> u64 {
             eat(&written(&(image.blob, audio.blob, prompt, seed)));
             return hash;
         }
-        _ => {}
-    }
-    let (prompt, time, size, resolution, seed, camera) = match request {
         JobRequest::TextToVideo {
             prompt,
             duration,
@@ -711,9 +718,6 @@ fn content_hash(request: &JobRequest) -> u64 {
         | JobRequest::VideoToAudio { .. }
         | JobRequest::TextToSpeech { .. }
         | JobRequest::VoiceClone { .. } => unreachable!("a sound has no frames"),
-        JobRequest::LipSync { .. } | JobRequest::TalkingVideo { .. } => {
-            unreachable!("it is hashed above")
-        }
         JobRequest::DepthEstimation { .. }
         | JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }
@@ -1197,5 +1201,40 @@ mod tests {
         for frame in frames(&request()) {
             assert_eq!(read_input_stamp(&frame), None, "made from words alone");
         }
+    }
+
+    #[test]
+    fn talking_video_refuses_a_video_where_an_image_belongs() {
+        let video = MediaRef {
+            blob: BlobHash::of(b"video"),
+            spec: MediaSpec::Video(studio_core::VideoSpec {
+                width: 128,
+                height: 96,
+                frames: 24,
+                frame_rate: Rational::whole(24),
+                duration: Rational::whole(1),
+                codec: "vp9".to_owned(),
+                sound: None,
+            }),
+        };
+        let audio = MediaRef {
+            blob: BlobHash::of(b"audio"),
+            spec: MediaSpec::Audio(studio_core::AudioSpec {
+                duration: Rational::whole(1),
+                sample_rate: 48_000,
+                channels: 1,
+                codec: "pcm_s16le".to_owned(),
+            }),
+        };
+        let request = JobRequest::TalkingVideo {
+            image: video,
+            audio,
+            prompt: None,
+            seed: 1,
+        };
+        assert!(matches!(
+            Frames::new(&request),
+            Err(ProviderError::Unsupported { .. })
+        ));
     }
 }

@@ -4,8 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use studio_core::{
     Capability, CostClass, ExecCtx, ExecError, Extent, JobRequest, NodeTypeDescriptor, NodeTypeId,
-    NodeVersion, PortDecl, PortType, Value, Values,
+    NodeVersion, PortDecl, PortType, Values,
 };
+
+use crate::media_on;
 
 /// A generic Job Node for `Capability::LipSync`: its `video` input again, with
 /// the lips of whoever is seen in it moving to its `audio` input. What it puts
@@ -36,11 +38,8 @@ pub(crate) fn descriptor() -> NodeTypeDescriptor {
 /// Lengths that weren't known at compile are only now held against each other
 /// and against those the Endpoint takes.
 pub(crate) fn request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
-    let media = |port: &str| {
-        let media = inputs.get(port).and_then(Value::as_media);
-        media.ok_or_else(|| ExecError::failed(format!("the {LIP_SYNC} Node has no {port}")))
-    };
-    let (video, audio) = (media("video")?, media("audio")?);
+    let video = media_on(LIP_SYNC, "video", inputs)?;
+    let audio = media_on(LIP_SYNC, "audio", inputs)?;
     let length = Extent::of(&video.spec).duration;
     let length = length.ok_or_else(|| ExecError::failed("what it is given is no video"))?;
     ctx.hold_to_limits(|limits| limits.take_length(length))?;

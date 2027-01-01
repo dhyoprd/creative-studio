@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use studio_core::{
     Capability, CostClass, DURATION_PARAM, ExecCtx, ExecError, Executor, JobNode, JobRequest,
-    LANGUAGE_PARAM, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PortDecl, PortType,
-    Rational, VOICE_PARAM, Value, Values, WORDS_PARAM, spoken_language, text_length,
+    LANGUAGE_PARAM, MediaRef, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PortDecl,
+    PortType, Rational, VOICE_PARAM, Value, Values, WORDS_PARAM, spoken_language, text_length,
 };
 
 pub use alignment::ALIGNMENT;
@@ -136,6 +136,16 @@ fn prompt_and_length(
     };
     let duration = Some(*duration).filter(|&duration| duration != Rational::ZERO);
     Ok((prompt, duration))
+}
+
+/// The media on the input `port` of a Node of `node_type`.
+pub(crate) fn media_on<'a>(
+    node_type: &str,
+    port: &str,
+    inputs: &'a Values,
+) -> Result<&'a MediaRef, ExecError> {
+    let media = inputs.get(port).and_then(Value::as_media);
+    media.ok_or_else(|| ExecError::failed(format!("the {node_type} Node has no {port}")))
 }
 
 /// The text on the input `port`, if it has any words.

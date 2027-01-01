@@ -137,7 +137,7 @@ pub use fades::{Fade, FadeShape, FadesInEffect};
 pub use fallback::{ChangedParam, FailedTry, Fallback, MissedFallback, TakeFallback, WhyMissed};
 pub use fitting::{
     Aspect, Durations, Fitted, FrameCounts, LimitUnmet, Limits, PictureLimits, ResolutionChoice,
-    SoundWish, Wishes,
+    ShapeRange, SideRange, SoundWish, Wishes,
 };
 pub use frames::{
     DEFAULT_JPEG_QUALITY, EncodedFrame, FRAME_FORMAT_VERSION, FRAME_HEADER_LEN, FrameError,

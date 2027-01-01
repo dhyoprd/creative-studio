@@ -14,13 +14,12 @@ use common::sounds::{
     RATE, compiled, in_process_from_the_cloud, over_json_rpc_from_the_cloud, read, refusals,
     source, write,
 };
-use common::spoken::{agreeing_to, in_16_bits, needs};
+use common::spoken::{agreeing_to, in_16_bits, made, needs, take, video_spec};
 use common::studio::Studio;
 use studio_core::api::{Command, RunOutcome};
 use studio_core::{
-    Aspect, BlobHash, CharacterReference, CompileError, EndpointId, Format, LimitUnmet, MediaSpec,
-    NodeId, ParamValue, PixelFormat, Rational, RunNeed, SoundLayout, TakeOutput, VideoSound,
-    VideoSpec, VoiceChoice,
+    Aspect, BlobHash, CharacterReference, CompileError, EndpointId, Format, LimitUnmet, NodeId,
+    ParamValue, PixelFormat, Rational, RunNeed, SoundLayout, VideoSound, VoiceChoice,
 };
 use studio_ml::test_provider::{
     InputStamp, LONGEST_TALKING, TALKING_SHAPES, TALKING_VIDEO_ENDPOINT, TONE_LEVEL,
@@ -57,29 +56,6 @@ fn talking(film: &mut Film<'_>, image: (NodeId, &str), audio: (NodeId, &str)) ->
     film.connect(audio, (talks, "audio"));
     film.set_output(talks);
     talks
-}
-
-/// Runs the owner, agreeing to `items`, and returns what its newest Take holds.
-fn take(film: &mut Film<'_>, items: Vec<RunNeed>) -> Vec<TakeOutput> {
-    film.start(agreeing_to(items)).unwrap();
-    assert_eq!(film.finish().0, RunOutcome::Succeeded);
-    film.newest_take()
-}
-
-/// What `node` made for the Take that holds `outputs`, and its content.
-fn made(film: &mut Film<'_>, outputs: &[TakeOutput], node: NodeId) -> (MediaSpec, BlobHash) {
-    let output = outputs.iter().find(|output| output.node == node).unwrap();
-    let assets = film.snapshot().project.assets;
-    let asset = assets.iter().find(|asset| asset.id == output.asset);
-    let asset = asset.unwrap();
-    (asset.spec.clone(), asset.blob)
-}
-
-fn video_spec(spec: &MediaSpec) -> &VideoSpec {
-    match spec {
-        MediaSpec::Video(video) => video,
-        other => panic!("expected a video, got {other:?}"),
-    }
 }
 
 /// Whether every frame of the video `made` says that it was sent `image` and
@@ -257,6 +233,24 @@ fn images_and_sounds_are_held_to_what_the_endpoint_takes(studio: &mut dyn Studio
     let errors = refusals(film);
     let said = errors[0].to_string();
     assert!(said.contains("at most 4 s of sound, not 24/5 s"), "{said}");
+
+    // A cached image Node whose size wasn't known at first is measured on the
+    // next compile too, so it fails compile rather than running again.
+    let shot = film.create_shot("Cached wide image");
+    film.turn_to(shot);
+    let image = source(film, &wide);
+    let edges = film.add("edges", []);
+    film.connect((image, "media"), (edges, "media"));
+    let short = bundles.join("short.wav");
+    write(&short, SoundLayout::Mono, &vec![0.25; RATE as usize]);
+    let sound = source(film, &short);
+    let _talks = talking(film, (edges, "edges"), (sound, "media"));
+    film.start(None).unwrap();
+    let (outcome, _) = film.finish();
+    assert!(matches!(outcome, RunOutcome::Failed { .. }), "{outcome:?}");
+    let errors = refusals(film);
+    let said = errors[0].to_string();
+    assert!(said.contains("320x96"), "{said}");
 }
 
 #[test]

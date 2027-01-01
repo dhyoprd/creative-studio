@@ -13,13 +13,12 @@ use common::sounds::{
     RATE, compiled, in_process_from_the_cloud, over_json_rpc_from_the_cloud, read, refusals,
     source, write, write_video,
 };
-use common::spoken::{agreeing_to, in_16_bits, needs};
+use common::spoken::{agreeing_to, in_16_bits, made, needs, take, video_spec};
 use common::studio::Studio;
 use studio_core::api::RunOutcome;
 use studio_core::{
-    BlobHash, ClipSource, CompileError, DagNode, EndpointId, LimitUnmet, MediaSpec, NodeId,
-    ParamValue, PixelFormat, Rational, RunNeed, SoundLayout, TakeOutput, VideoSound, VideoSpec,
-    VoiceChoice,
+    BlobHash, ClipSource, CompileError, DagNode, EndpointId, LimitUnmet, NodeId, ParamValue,
+    PixelFormat, Rational, RunNeed, SoundLayout, VideoSound, VoiceChoice,
 };
 use studio_ml::test_provider::{
     ALIGNMENT_ENDPOINT, InputStamp, LIP_SYNC_ENDPOINT, LONGEST_LIP_SYNC, LONGEST_LIP_SYNC_SOUND,
@@ -73,30 +72,6 @@ fn synced(film: &mut Film<'_>, video: (NodeId, &str), audio: (NodeId, &str)) -> 
     film.connect(video, (lips, "video"));
     film.connect(audio, (lips, "audio"));
     lips
-}
-
-/// Runs the owner, agreeing to `items`, and returns what its newest Take holds.
-fn take(film: &mut Film<'_>, items: Vec<RunNeed>) -> Vec<TakeOutput> {
-    film.start(agreeing_to(items)).unwrap();
-    assert_eq!(film.finish().0, RunOutcome::Succeeded);
-    film.newest_take()
-}
-
-/// The content of what `node` made for the Take that holds `outputs`, and what
-/// it is.
-fn made(film: &mut Film<'_>, outputs: &[TakeOutput], node: NodeId) -> (MediaSpec, BlobHash) {
-    let output = outputs.iter().find(|output| output.node == node).unwrap();
-    let assets = film.snapshot().project.assets;
-    let asset = assets.iter().find(|asset| asset.id == output.asset);
-    let asset = asset.unwrap();
-    (asset.spec.clone(), asset.blob)
-}
-
-fn video_spec(spec: &MediaSpec) -> &VideoSpec {
-    match spec {
-        MediaSpec::Video(video) => video,
-        other => panic!("expected a video, got {other:?}"),
-    }
 }
 
 /// The samples of `sound` with silence after them, for `length` seconds.

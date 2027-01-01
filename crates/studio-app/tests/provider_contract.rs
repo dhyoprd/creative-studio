@@ -203,25 +203,20 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
         JobRequest::TextToSpeech { .. } => return is_speech(made),
         JobRequest::DepthEstimation { media } => return is_the_map_of(&media.spec, made),
         JobRequest::LipSync { video, .. } => {
-            let (MediaSpec::Video(given), MediaSpec::Video(made)) = (&video.spec, made) else {
+            let (MediaSpec::Video(given), MediaSpec::Video(made_video)) = (&video.spec, made)
+            else {
                 panic!("{request:?} made {made:?}");
             };
-            lasts_about(
-                &MediaSpec::Video(made.clone()),
-                given.duration,
-                Rational::new(1, 5).unwrap(),
-            );
+            lasts_about(made, given.duration, Rational::new(1, 5).unwrap());
             assert_eq!(
-                (made.width, made.height, made.frame_rate),
+                (made_video.width, made_video.height, made_video.frame_rate),
                 (given.width, given.height, given.frame_rate)
             );
             return;
         }
         JobRequest::TalkingVideo { image, audio, .. } => {
             let (given, sound) = (image.spec.size().unwrap(), audio.spec.sound().unwrap());
-            let shape = |(width, height)| f64::from(width) / f64::from(height);
-            let made_size = made.size().unwrap();
-            assert!((shape(made_size) / shape(given) - 1.0).abs() < 0.02);
+            assert_same_shape(made.size().unwrap(), given);
             return lasts_about(made, sound.duration, Rational::new(1, 5).unwrap());
         }
         JobRequest::FaceDetection { .. }
@@ -231,10 +226,8 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
             panic!("{request:?} makes no media")
         }
     };
-    let (width, height) = made.size().expect("a picture");
-    let asked = f64::from(frame_size.width()) / f64::from(frame_size.height());
-    let shape = f64::from(width) / f64::from(height);
-    assert!((shape / asked - 1.0).abs() < 0.02, "{width}x{height}");
+    let made_size = made.size().expect("a picture");
+    assert_same_shape(made_size, (frame_size.width(), frame_size.height()));
     match (made, duration) {
         (MediaSpec::Image(_), None) => {}
         (MediaSpec::Video(video), Some(duration)) => {
@@ -242,6 +235,18 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
         }
         _ => panic!("{request:?} made {made:?}"),
     }
+}
+
+fn assert_same_shape(made: (u32, u32), asked: (u32, u32)) {
+    let shape = |(width, height)| f64::from(width) / f64::from(height);
+    assert!(
+        (shape(made) / shape(asked) - 1.0).abs() < 0.02,
+        "{}x{} != {}x{}",
+        made.0,
+        made.1,
+        asked.0,
+        asked.1
+    );
 }
 
 /// Whether `made` is a video of `length` seconds, give or take `slack`.
