@@ -35,7 +35,8 @@ pub struct Limits {
     /// The resolutions it offers. Empty if it renders the exact size asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resolutions: Vec<Resolution>,
-    /// The lengths it makes.
+    /// The lengths it makes, and so those of the media it works from if what it
+    /// makes is as long.
     #[serde(default, skip_serializing_if = "Durations::is_any")]
     pub durations: Durations,
     /// How many Frames it makes, if it makes video at whatever rate it is
@@ -74,6 +75,9 @@ pub struct Limits {
     /// otherwise.
     #[serde(default, skip_serializing_if = "SpeechLimits::is_nothing")]
     pub speech: SpeechLimits,
+    /// Whether it can promise that nobody sings, if it makes music.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instrumental: bool,
 }
 
 /// How many Frames an Endpoint makes a video of: `min`, and every `step`
@@ -129,6 +133,15 @@ impl Durations {
             Durations::Any => None,
             Durations::OneOf(offered) => offered.iter().copied().max(),
             Durations::Between { max, .. } => Some(*max),
+        }
+    }
+
+    /// The shortest of them, if there is one.
+    fn shortest(&self) -> Option<Rational> {
+        match self {
+            Durations::Any => None,
+            Durations::OneOf(offered) => offered.iter().copied().min(),
+            Durations::Between { min, .. } => Some(*min),
         }
     }
 
@@ -339,6 +352,8 @@ pub struct Wishes {
     pub controls: Vec<ControlWish>,
     /// How it is to be said, for a Node that speaks. Its text is in `source`.
     pub speech: Option<SpeechWish>,
+    /// Whether nobody may sing in it, for a Node that makes music.
+    pub instrumental: bool,
 }
 
 impl Wishes {
@@ -409,6 +424,10 @@ pub enum LimitUnmet {
     /// It makes nothing as long as asked, in seconds.
     #[error("it makes at most {}, not {}", seconds(*longest), seconds(*asked))]
     Duration { asked: Rational, longest: Rational },
+    /// What it makes is as long as the media it works from, in seconds, and it
+    /// makes nothing that short.
+    #[error("it makes at least {}, not {}", seconds(*shortest), seconds(*given))]
+    SourceTooShort { given: Rational, shortest: Rational },
     /// The video it would work from has too many Frames.
     #[error("it takes a video of at most {most} Frames, not {given}")]
     SourceFrames { given: u64, most: u64 },
@@ -491,6 +510,9 @@ pub enum LimitUnmet {
     /// The Node insists on Word Timings, and it gives none.
     #[error("it doesn't say when each word is said")]
     Words,
+    /// The Node wants music that nobody sings in.
+    #[error("it can't promise that nobody sings")]
+    Instrumental,
 }
 
 impl Limits {
@@ -521,6 +543,9 @@ impl Limits {
             && given > most
         {
             return Err(LimitUnmet::SourceFrames { given, most });
+        }
+        if wishes.instrumental && !self.instrumental {
+            return Err(LimitUnmet::Instrumental);
         }
         let references = self.characters.fit(&wishes.characters)?;
         warnings.extend(left_out(&wishes.characters, &references));
@@ -579,7 +604,12 @@ impl Limits {
                 }
                 Some(made)
             }
-            None => None,
+            None => {
+                if let Some(given) = wishes.source.duration {
+                    self.take_length(given)?;
+                }
+                None
+            }
         };
         let frames = duration.zip(counted).and_then(|(duration, (_, rate))| {
             let rate = Rational::new(i64::from(rate.num()), rate.den()).ok()?;
@@ -612,6 +642,21 @@ impl Limits {
             voice: None,
             warnings,
         })
+    }
+
+    /// Whether it takes media of `given` seconds, for something as long.
+    pub fn take_length(&self, given: Rational) -> Result<(), LimitUnmet> {
+        let (shortest, longest) = (self.durations.shortest(), self.durations.longest());
+        if let Some(longest) = longest.filter(|&longest| given > longest) {
+            let asked = given;
+            return Err(LimitUnmet::Duration { asked, longest });
+        }
+        match shortest {
+            Some(shortest) if given < shortest => {
+                Err(LimitUnmet::SourceTooShort { given, shortest })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Which of the shapes offered `size` has, if these limits name any. An
@@ -1042,6 +1087,58 @@ mod tests {
         };
         let fitted = Limits::default().fit(&longer).unwrap();
         assert_eq!(longer.made(&fitted).frames, None, "at a rate of its own");
+    }
+
+    #[test]
+    fn what_is_as_long_as_its_source_is_held_to_the_lengths_made() {
+        let limits = Limits {
+            durations: Durations::Between {
+                min: whole(1),
+                max: whole(10),
+                step: None,
+            },
+            ..Limits::default()
+        };
+        let fitted = |duration| {
+            let wishes = Wishes {
+                source: Extent {
+                    duration,
+                    ..Extent::default()
+                },
+                ..Wishes::default()
+            };
+            limits.fit(&wishes).map(|fitted| fitted.duration)
+        };
+
+        for taken in [None, Some(whole(1)), Some(whole(10))] {
+            assert_eq!(fitted(taken), Ok(None), "{taken:?}");
+        }
+        let given = Rational::new(1, 2).unwrap();
+        let too_short = fitted(Some(given)).unwrap_err();
+        let shortest = whole(1);
+        assert_eq!(too_short, LimitUnmet::SourceTooShort { given, shortest });
+        assert_eq!(too_short.to_string(), "it makes at least 1 s, not 1/2 s");
+        let (asked, longest) = (whole(11), whole(10));
+        let too_long = LimitUnmet::Duration { asked, longest };
+        assert_eq!(fitted(Some(asked)), Err(too_long));
+    }
+
+    #[test]
+    fn music_that_nobody_may_sing_in_needs_an_endpoint_that_promises_it() {
+        let instrumental = Wishes {
+            instrumental: true,
+            ..Wishes::default()
+        };
+        let sings = Limits::default();
+        let promises = Limits {
+            instrumental: true,
+            ..Limits::default()
+        };
+
+        assert_eq!(sings.fit(&instrumental), Err(LimitUnmet::Instrumental));
+        assert!(promises.fit(&instrumental).is_ok());
+        assert!(promises.fit(&Wishes::default()).is_ok());
+        assert!(sings.fit(&Wishes::default()).is_ok());
     }
 
     #[test]

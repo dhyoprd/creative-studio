@@ -2,6 +2,8 @@
 
 mod alignment;
 mod dsp;
+mod foley;
+mod music;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -14,6 +16,8 @@ use studio_core::{
 
 pub use alignment::ALIGNMENT;
 pub use dsp::{FADE, GAIN, LOUDNESS_NORMALIZE, MIX, SILENCE_TRIM, TRIM_PAD_OFFSET};
+pub use foley::VIDEO_TO_AUDIO;
+pub use music::TEXT_TO_MUSIC;
 
 /// A generic Job Node for `Capability::TextToSoundEffect`: a sound effect
 /// from its `prompt` input, on its `audio` output. It is at least `duration`
@@ -38,6 +42,14 @@ pub fn node_types() -> Vec<(NodeTypeDescriptor, Arc<dyn Executor>)> {
         (
             text_to_speech(),
             Arc::new(JobNode::new(text_to_speech_request, &["audio", "words"])),
+        ),
+        (
+            music::descriptor(),
+            Arc::new(JobNode::new(music::request, &["audio"])),
+        ),
+        (
+            foley::descriptor(),
+            Arc::new(JobNode::new(foley::request, &["audio"])),
         ),
         (alignment::descriptor(), Arc::new(alignment::Alignment)),
     ];
@@ -89,16 +101,29 @@ fn text_to_speech() -> NodeTypeDescriptor {
 /// The Sound effect Node's Job: its prompt input, the duration compile
 /// resolved, if it asks for one, and its seed.
 fn sound_effect_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
-    let missing = |what| ExecError::failed(format!("the {SOUND_EFFECT} Node has no {what}"));
+    let (prompt, duration) = prompt_and_length(SOUND_EFFECT, ctx, inputs)?;
+    Ok(JobRequest::TextToSoundEffect {
+        prompt,
+        duration,
+        seed: ctx.node.seed,
+    })
+}
+
+/// The text on the `prompt` input of a Node of `node_type`, and the seconds
+/// that its `duration` param asks for, if it doesn't leave them to the Model.
+fn prompt_and_length(
+    node_type: &str,
+    ctx: &ExecCtx<'_>,
+    inputs: &Values,
+) -> Result<(String, Option<Rational>), ExecError> {
+    let missing = |what| ExecError::failed(format!("the {node_type} Node has no {what}"));
     let prompt = inputs.get("prompt").and_then(Value::as_text);
+    let prompt = prompt.ok_or_else(|| missing("prompt text"))?.to_owned();
     let Some(ParamValue::Rational(duration)) = ctx.param(DURATION_PARAM) else {
         return Err(missing("duration"));
     };
-    Ok(JobRequest::TextToSoundEffect {
-        prompt: prompt.ok_or_else(|| missing("prompt text"))?.to_owned(),
-        duration: Some(*duration).filter(|&duration| duration != Rational::ZERO),
-        seed: ctx.node.seed,
-    })
+    let duration = Some(*duration).filter(|&duration| duration != Rational::ZERO);
+    Ok((prompt, duration))
 }
 
 /// The text on the `text` input, if it has any words. One that wasn't known at

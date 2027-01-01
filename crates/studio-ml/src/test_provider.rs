@@ -67,7 +67,7 @@ pub use frames::{
 };
 use serde::{Deserialize, Serialize};
 use tones::Tones;
-pub use tones::{LEVEL as TONE_LEVEL, SpokenStamp, Tone};
+pub use tones::{LEVEL as TONE_LEVEL, SoundStamp, SpokenStamp, Tone};
 
 use crate::{TestProviderConfig, camera, characters};
 
@@ -130,6 +130,17 @@ pub const FACE_DETECTION_ENDPOINT: &str = "test/face-detection";
 pub const FACE_EMBEDDING_ENDPOINT: &str = "test/face-embedding";
 /// Its Endpoint for `Capability::TextToSoundEffect`, which makes a [`Tone`].
 pub const SOUND_EFFECT_ENDPOINT: &str = "test/text-to-sound-effect";
+/// Its Endpoint for `Capability::TextToMusic`, which makes a [`SoundStamp`]
+/// of [`SHORTEST_MUSIC`] to [`LONGEST_MUSIC`] seconds, for ten cents for each
+/// started minute.
+pub const MUSIC_ENDPOINT: &str = "test/text-to-music";
+pub const SHORTEST_MUSIC: i64 = 1;
+pub const LONGEST_MUSIC: i64 = 300;
+/// Its Endpoint for `Capability::VideoToAudio`, which makes a [`SoundStamp`]
+/// as long as the video, up to [`LONGEST_FOLEY`] seconds, for two cents a
+/// second.
+pub const FOLEY_ENDPOINT: &str = "test/video-to-audio";
+pub const LONGEST_FOLEY: i64 = 5;
 /// An Endpoint that speaks by up to [`SPEECH_REFERENCES`] sounds of a Voice,
 /// for `Capability::TextToSpeech`.
 pub const SPEECH_ENDPOINT: &str = "test/text-to-speech";
@@ -303,9 +314,11 @@ fn prompt(request: &JobRequest) -> &str {
         | JobRequest::TextToImage { prompt, .. }
         | JobRequest::ImageToVideo { prompt, .. }
         | JobRequest::TextToSoundEffect { prompt, .. }
+        | JobRequest::TextToMusic { prompt, .. }
         | JobRequest::TextToSpeech { text: prompt, .. }
         | JobRequest::VoiceClone { name: prompt, .. }
         | JobRequest::Alignment { text: prompt, .. } => prompt,
+        JobRequest::VideoToAudio { prompt, .. } => prompt.as_deref().unwrap_or_default(),
         // It has none.
         JobRequest::DepthEstimation { .. }
         | JobRequest::FaceDetection { .. }
@@ -682,7 +695,10 @@ fn analyses(request: &JobRequest) -> bool {
 fn makes_sound(request: &JobRequest) -> bool {
     matches!(
         request.capability(),
-        Capability::TextToSoundEffect | Capability::TextToSpeech
+        Capability::TextToSoundEffect
+            | Capability::TextToMusic
+            | Capability::VideoToAudio
+            | Capability::TextToSpeech
     )
 }
 
@@ -1013,6 +1029,37 @@ fn steered() -> [EndpointDescriptor; 6] {
     ]
 }
 
+/// The Endpoints that make music and foley.
+fn scoring() -> [EndpointDescriptor; 2] {
+    let limited = |id, capability, [min, max]: [i64; 2], (cents, per)| EndpointDescriptor {
+        limits: Limits {
+            durations: Durations::Between {
+                min: Rational::whole(min),
+                max: Rational::whole(max),
+                step: None,
+            },
+            instrumental: capability == Capability::TextToMusic,
+            ..Limits::default()
+        },
+        price: Some(Price::new(Usd::from_cents(cents), per, PRICED_ON)),
+        ..endpoint(id, capability)
+    };
+    [
+        limited(
+            MUSIC_ENDPOINT,
+            Capability::TextToMusic,
+            [SHORTEST_MUSIC, LONGEST_MUSIC],
+            (10, PriceUnit::StartedMinute),
+        ),
+        limited(
+            FOLEY_ENDPOINT,
+            Capability::VideoToAudio,
+            [0, LONGEST_FOLEY],
+            (2, PriceUnit::OutputSecond),
+        ),
+    ]
+}
+
 /// The Endpoints that speak, without the one of another Model.
 fn speaking() -> [EndpointDescriptor; 2] {
     let limited = |id, speech| EndpointDescriptor {
@@ -1103,6 +1150,7 @@ impl Provider for TestProvider {
                 SOUND_EFFECT_ENDPOINT,
                 Capability::TextToSoundEffect,
             ));
+            endpoints.extend(scoring());
             endpoints.extend(speaking());
             endpoints.push(EndpointDescriptor {
                 price: Some(Price::new(

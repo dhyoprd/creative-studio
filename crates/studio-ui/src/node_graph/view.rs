@@ -763,7 +763,10 @@ fn remarks(ui: &mut Ui, compiled: &Compiled, node: NodeId) {
     let warnings = compiled.node(node).map_or(&[][..], |node| &node.warnings);
     for each in warnings {
         // The Inspector says it: the pin is as the user chose, and all is well.
-        if !matches!(each, CompileWarning::PinAgainstScore { .. }) {
+        if !matches!(
+            each,
+            CompileWarning::PinAgainstScore { .. } | CompileWarning::SeedWithoutEffect
+        ) {
             warning(ui, each);
         }
     }

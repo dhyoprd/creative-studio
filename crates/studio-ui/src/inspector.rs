@@ -297,7 +297,9 @@ impl InspectorPanel {
                 steers_at(ui, node.id, name, shown.compiled);
             }
             let value = node.params.get(name).unwrap_or(default);
-            if declared.capability == Some(Capability::TextToSoundEffect)
+            if declared
+                .capability
+                .is_some_and(Capability::leaves_length_open)
                 && name == DURATION_PARAM
                 && *value == ParamValue::Rational(Rational::ZERO)
             {

@@ -745,8 +745,14 @@
             "text_to_video",
             "text_to_image",
             "image_to_video",
-            "text_to_sound_effect"
+            "text_to_sound_effect",
+            "text_to_music"
           ],
+          "type": "string"
+        },
+        {
+          "const": "video_to_audio",
+          "description": "The effects and ambience that go with a video, as a sound of its own\nthat is as long.",
           "type": "string"
         },
         {
@@ -2684,6 +2690,19 @@
             "voice",
             "name",
             "clone"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Endpoint takes no seed, so that of the Node has no effect. Another\none still makes a new Take.",
+          "properties": {
+            "warning": {
+              "const": "seed_without_effect",
+              "type": "string"
+            }
+          },
+          "required": [
+            "warning"
           ],
           "type": "object"
         }
@@ -7684,6 +7703,27 @@
           "type": "object"
         },
         {
+          "description": "What it makes is as long as the media it works from, in seconds, and it\nmakes nothing that short.",
+          "properties": {
+            "given": {
+              "$ref": "#/$defs/Rational"
+            },
+            "limit": {
+              "const": "source_too_short",
+              "type": "string"
+            },
+            "shortest": {
+              "$ref": "#/$defs/Rational"
+            }
+          },
+          "required": [
+            "limit",
+            "given",
+            "shortest"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The video it would work from has too many Frames.",
           "properties": {
             "given": {
@@ -8130,6 +8170,19 @@
             "limit"
           ],
           "type": "object"
+        },
+        {
+          "description": "The Node wants music that nobody sings in.",
+          "properties": {
+            "limit": {
+              "const": "instrumental",
+              "type": "string"
+            }
+          },
+          "required": [
+            "limit"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -8161,7 +8214,7 @@
         },
         "durations": {
           "$ref": "#/$defs/Durations",
-          "description": "The lengths it makes."
+          "description": "The lengths it makes, and so those of the media it works from if what it\nmakes is as long."
         },
         "first_image_shapes": {
           "description": "Whether its videos have the shape of their first image, whatever shape\nis asked for. `aspects` then says nothing.",
@@ -8184,6 +8237,10 @@
             "$ref": "#/$defs/MediaKind"
           },
           "type": "array"
+        },
+        "instrumental": {
+          "description": "Whether it can promise that nobody sings, if it makes music.",
+          "type": "boolean"
         },
         "refuses": {
           "description": "The parts of a request that it takes one of each pair of, but not both.",
@@ -9683,6 +9740,11 @@
         {
           "const": "started_second",
           "description": "Each second of video or audio made, a started one as a whole one. It\nis also for a Provider that doesn't say how it bills a part of a\nsecond, so that the estimate isn't lower than the bill.",
+          "type": "string"
+        },
+        {
+          "const": "started_minute",
+          "description": "Each minute of video or audio made, a started one as a whole one.",
           "type": "string"
         },
         {

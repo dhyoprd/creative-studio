@@ -982,6 +982,7 @@ pub(crate) mod tests {
             local: true,
             est_cost_usd: 0.25,
             quality: 0.5,
+            takes_seed: true,
             ..EndpointDescriptor::new(
                 id,
                 "test",

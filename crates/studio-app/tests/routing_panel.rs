@@ -17,7 +17,8 @@ use common::secrecy::{KEY, clear, set};
 use common::ui::UiHarness;
 use common::weights::{depth_shot, host, id, manifest};
 use egui::Key;
-use egui_kittest::kittest::Queryable;
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
 use studio_core::api::{Command, Reply};
 use studio_core::{
     CancelOutcome, Capability, Date, EndpointChoice, EndpointDescriptor, EndpointId, JobHandle,
@@ -589,6 +590,7 @@ fn a_sound_effect_shows_its_price_and_that_a_duration_of_0_is_the_models_choice(
     assert!(ui.has("Its Job costs $0.06"));
     assert!(ui.has("0 s: the Model decides how long it is"));
     assert!(ui.has("New cost $0.06"));
+    assert!(ui.has("The Endpoint takes no seed: the Node's has no effect."));
 
     write(&mut ui, "Param duration", "5");
     ui.wait_until("the price of 5 s", |ui| ui.has("Its Job costs $0.04"));
@@ -627,6 +629,56 @@ fn a_sound_effect_shows_its_price_and_that_a_duration_of_0_is_the_models_choice(
     ] {
         assert!(shows(&ui, text), "{text}");
     }
+}
+
+#[test]
+fn music_is_kept_instrumental_and_foley_is_added_in_the_panels() {
+    let sounds = || TestRoot::with_config(|config| config.providers.test_provider.sounds = true);
+    let mut ui = selected(sounds(), "text_to_music");
+    let title = ui.painted_at("Text to music #2")[0].center();
+    ui.click_at(title);
+
+    assert!(ui.has("Goes to test/text-to-music"));
+    assert!(ui.has("0 s: the Model decides how long it is"));
+    assert!(ui.has("Its Job costs $0.50"));
+    assert!(!ui.mentions("takes no seed"));
+    write(&mut ui, "Param duration", "90");
+    ui.wait_until("the price of two started minutes", |ui| {
+        ui.has("Its Job costs $0.20")
+    });
+    let is_checkbox =
+        |node: &egui_kittest::Node<'_>| node.accesskit_node().role() == Role::CheckBox;
+    let named = ui.harness.query_all_by_label("instrumental");
+    let checkboxes: Vec<_> = named.filter(is_checkbox).collect();
+    checkboxes[0].click();
+    drop(checkboxes);
+    ui.settle();
+    let project = ui.engine_project().1.project;
+    let music = project
+        .storyboard
+        .shot(shot_id(&ui))
+        .unwrap()
+        .graph
+        .node(NodeId(2));
+    let music = music.unwrap();
+    let instrumental = ParamValue::Bool(true);
+    assert_eq!(music.params.get("instrumental"), Some(&instrumental));
+
+    ui.click("Add Node");
+    click(&mut ui, "Video to audio");
+    ui.harness.run_steps(5);
+    ui.settle();
+    // The last in a menu that is higher than the window.
+    let project = ui.engine_project().1.project;
+    let shot = project.storyboard.shot(shot_id(&ui)).unwrap();
+    let added = shot.graph.node(NodeId(3)).expect("a third Node");
+    assert_eq!(added.node_type.0, "video_to_audio");
+
+    let mut ui = selected(sounds(), "video_to_audio");
+    let title = ui.painted_at("Video to audio #2")[0].center();
+    ui.click_at(title);
+    assert!(ui.has("Video to audio (Node 2)"));
+    assert!(ui.mentions("Node 2's input \"video\" is not connected"));
 }
 
 /// The Endpoints of a real catalogue, whose Jobs nobody runs here.
