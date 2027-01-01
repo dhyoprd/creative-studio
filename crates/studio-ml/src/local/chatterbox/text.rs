@@ -18,7 +18,7 @@ const SHORT_FOR: [&str; 12] = [
 
 /// What is said in one go each: the sentences of `text`, the shortest joined
 /// and the longest cut where that is heard the least. None for a text without
-/// a word in it.
+/// a letter or a digit in it.
 pub(in crate::local) fn pieces(text: &str) -> Vec<String> {
     let mut pieces: Vec<String> = Vec::new();
     for sentence in sentences(text) {
@@ -31,8 +31,20 @@ pub(in crate::local) fn pieces(text: &str) -> Vec<String> {
             _ => pieces.push(sentence),
         }
     }
+    if !text.contains(char::is_alphanumeric) {
+        return Vec::new();
+    }
     let pieces = pieces.iter().flat_map(|piece| cut(piece));
     pieces.map(|piece| cleaned(&piece)).collect()
+}
+
+/// Two pieces that say what `piece` does, if it is long enough for two.
+pub(in crate::local) fn halves(piece: &str) -> Option<[String; 2]> {
+    let all = length(piece);
+    (all >= 2 * SHORTEST).then(|| {
+        let (first, second) = cut_between(piece, all / 3, all * 2 / 3);
+        [first, second].map(cleaned)
+    })
 }
 
 fn length(text: &str) -> usize {
@@ -41,6 +53,16 @@ fn length(text: &str) -> usize {
 
 /// The sentences of `text`, without what only lays it out.
 fn sentences(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    // An end of a line is no more than a space, and only an empty one ends a
+    // sentence.
+    let paragraphs = lines.split(|line| line.is_empty());
+    paragraphs
+        .flat_map(|lines| of_paragraph(&lines.join(" ")))
+        .collect()
+}
+
+fn of_paragraph(text: &str) -> Vec<String> {
     let breaks = SentenceSegmenter::new(SentenceBreakInvariantOptions::default());
     let breaks: Vec<usize> = breaks.segment_str(text).collect();
     let mut sentences: Vec<String> = Vec::new();
@@ -58,33 +80,49 @@ fn sentences(text: &str) -> Vec<String> {
             }
             _ => sentences.push(sentence),
         }
-        goes_on = words.last().is_some_and(|last| SHORT_FOR.contains(last));
+        goes_on = words.last().is_some_and(|last| is_short_for(last));
     }
     sentences
 }
 
-/// `sentence` in pieces that aren't too long: cut after the last clause that
-/// fits, or else after the last word, or else anywhere.
+/// Whether the full stop of `word` says that it is cut short, as in a title or
+/// an initial.
+fn is_short_for(word: &str) -> bool {
+    let mut letters = word.chars();
+    let initial = letters.next().is_some_and(char::is_uppercase) && letters.as_str() == ".";
+    initial || SHORT_FOR.contains(&word)
+}
+
+/// `sentence` in pieces that aren't too long, and not too short either.
 fn cut(sentence: &str) -> Vec<String> {
     let mut pieces = Vec::new();
     let mut rest = sentence;
     while length(rest) > LONGEST {
-        let fits = rest
-            .char_indices()
-            .nth(LONGEST)
-            .map_or(rest.len(), |(at, _)| at);
-        let fits = &rest[..fits];
-        // Not so early that what is left over is a word.
-        let late = |at: &usize| length(&fits[..*at]) >= LONGEST / 3;
-        let clause = fits.rmatch_indices([',', ';', ':', '—', '–']);
-        let clause = clause.map(|(at, mark)| at + mark.len()).find(late);
-        let word = || fits.rfind(' ').filter(late);
-        let at = clause.or_else(word).unwrap_or(fits.len());
-        pieces.push(rest[..at].trim().to_owned());
-        rest = rest[at..].trim_start();
+        let most = LONGEST.min(length(rest) - SHORTEST);
+        let (first, others) = cut_between(rest, LONGEST / 3, most);
+        pieces.push(first.to_owned());
+        rest = others;
     }
     pieces.push(rest.to_owned());
     pieces
+}
+
+/// `text` in two, of which the first has from `least` to `most` characters: cut
+/// after the last clause that ends there, or else after the last word, or else
+/// at the last of them.
+fn cut_between(text: &str, least: usize, most: usize) -> (&str, &str) {
+    let to = |count| {
+        text.char_indices()
+            .nth(count)
+            .map_or(text.len(), |(at, _)| at)
+    };
+    let (from, fits) = (to(least), &text[..to(most)]);
+    let late = |at: &usize| *at >= from;
+    let clause = fits.rmatch_indices([',', ';', ':', '—', '–']);
+    let clause = clause.map(|(at, mark)| at + mark.len()).find(late);
+    let word = || fits.rfind(' ').filter(late);
+    let (first, second) = text.split_at(clause.or_else(word).unwrap_or(fits.len()));
+    (first.trim(), second.trim())
 }
 
 /// A piece of a text with the marks it learnt, as the publisher's `punc_norm`
@@ -146,8 +184,57 @@ mod tests {
 
     #[test]
     fn a_full_stop_that_ends_no_sentence_is_read_over() {
-        let text = "Yesterday morning I went to see Dr. Ada Marsh about the lighthouse.";
-        assert_eq!(pieces(text), [text]);
+        for text in [
+            "Yesterday morning I went to see Dr. Ada Marsh about the lighthouse.",
+            "The book about it was written by J. K. Marsh, and it sold well.",
+        ] {
+            assert_eq!(pieces(text), [text]);
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_line_ends_no_sentence() {
+        assert_eq!(
+            pieces(
+                "The lamp was turning when the\r\nkeeper came down\r\n\r\nNobody saw him go out"
+            ),
+            [
+                "The lamp was turning when the keeper came down.",
+                "Nobody saw him go out.",
+            ]
+        );
+    }
+
+    #[test]
+    fn what_is_left_of_a_long_sentence_is_never_a_word() {
+        let sentences = [
+            ["tide"; 61].join(" "),
+            format!("{}, sir.", ["tide"; 60].join(" ")),
+            format!("No. {}.", "a".repeat(LONGEST - 2)),
+        ];
+        for sentence in sentences {
+            assert!(length(&sentence) > LONGEST);
+            let pieces = pieces(&sentence);
+            assert_eq!(pieces.len(), 2);
+            assert!(
+                pieces.iter().all(|piece| length(piece) >= SHORTEST),
+                "{pieces:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_is_too_much_for_one_go_is_halved_in_the_middle() {
+        let halves = |piece: &str| super::halves(piece).map(|[a, b]| format!("{a}|{b}"));
+        assert_eq!(
+            halves("Call me on 555 0142 0199, or else on 555 0177 0123 after six.").unwrap(),
+            "Call me on 555 0142 0199,|Or else on 555 0177 0123 after six."
+        );
+        assert_eq!(
+            halves("Nobody has lit the lamp of this house for years.").unwrap(),
+            "Nobody has lit the lamp of this.|House for years."
+        );
+        assert_eq!(halves("Nobody has lit the lamp."), None);
     }
 
     #[test]
@@ -187,6 +274,8 @@ mod tests {
             pieces("she said: “wait…  here” — and he didn’t"),
             ["She said, \"wait,  here\" - and he didn't."]
         );
-        assert_eq!(pieces(" \n\t "), Vec::<String>::new());
+        for nothing in [" \n\t ", "", "…", "?! - ..."] {
+            assert_eq!(pieces(nothing), Vec::<String>::new());
+        }
     }
 }

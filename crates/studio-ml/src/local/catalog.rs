@@ -8,6 +8,7 @@ use studio_core::{
     WeightFormat, WeightHash, WeightManifest,
 };
 
+use super::chatterbox;
 use super::depth_anything::Shape;
 use super::picture::{Working, ZImage};
 use super::{
@@ -254,10 +255,10 @@ fn chatterbox_turbo(endpoint: &str, files: &[(&str, u64, &str)]) -> WeightManife
         "3f04e34bea22f9144d1a19151154095bc9ce0430bf421304f5797e716288a906",
     );
     let file = |&(name, size, sha256): &(&str, u64, &str)| {
-        let (folder, format) = match name.rsplit_once('.') {
-            Some((_, "onnx")) => ("onnx/", WeightFormat::OnnxGraph),
-            Some((_, "onnx_data")) => ("onnx/", WeightFormat::OnnxData),
-            _ => ("", WeightFormat::Tokenizer),
+        let format = chatterbox::format_of(name);
+        let folder = match format {
+            WeightFormat::Tokenizer => "",
+            _ => "onnx/",
         };
         WeightFile {
             name: name.to_owned(),
@@ -837,8 +838,8 @@ fn chatterbox_on_nvidia(manifest: WeightManifest) -> Build {
     // Somebody who speaks slowly needs more, and the driver, the desktop and the
     // app's own Preview share what is left.
     let all = 4_500_000_000;
-    let weights = 1_140_000_000;
-    let mut build = speech(manifest, all - weights, typical);
+    let working = all - chatterbox::talker_size(&manifest);
+    let mut build = speech(manifest, working, typical);
     build.endpoint.devices = vec![DeviceNeed {
         tier: DeviceTier::Cuda,
         vram_bytes: Some(all),
@@ -856,9 +857,9 @@ fn speech(manifest: WeightManifest, working: u64, typical: f32) -> Build {
     build.endpoint.limits.speech = SpeechLimits {
         references: 1,
         reference_lengths: ReferenceLengths {
-            // It takes more than five seconds, and a sound can lose some
-            // samples on its way. Of a long one it hears the first ten.
-            shortest: Rational::new(51, 10).ok(),
+            // It takes longer ones only, and a sound can lose some samples on
+            // its way. Of a long one it hears the beginning.
+            shortest: Rational::new(i64::from(chatterbox::SHORTEST) * 10 + 1, 10).ok(),
             ..ReferenceLengths::default()
         },
         languages: vec!["en".to_owned()],

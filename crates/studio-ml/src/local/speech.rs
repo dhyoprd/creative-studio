@@ -3,6 +3,10 @@
 //!
 //! The Model says a few sentences at most in one go, so a longer text is said
 //! piece by piece. Each piece ends in silence, and the next begins with some.
+//! One that it can't say to its end is said in two.
+
+use std::cell::Cell;
+use std::collections::VecDeque;
 
 use ebur128::{EbuR128, Mode};
 use studio_core::{
@@ -10,26 +14,17 @@ use studio_core::{
     VoiceSource,
 };
 
-use super::chatterbox::{self, Heard, RATE, Speaker};
+use super::chatterbox::{self, HEARD, LOUDNESS, RATE, SHORTEST, TOKENS_PER_CHARACTER, Talker};
 use super::{NoResult, Task, invalid, unreadable};
 use crate::weights::Lease;
-
-/// The shortest recording that says enough of a voice, in seconds. The
-/// publisher's code refuses any that isn't longer.
-const SHORTEST: u32 = 5;
-/// How much of it the Model listens to, in seconds. The publisher's decoder
-/// goes by as much. Given more, the Model sounds less like the voice (#274).
-const HEARD: u32 = 10;
-/// How loud the publisher's code makes a recording first, in LUFS.
-const LOUDNESS: f64 = -27.0;
 
 /// How much of a Job's progress listening to the voice counts for.
 const HEARING_SHARE: f32 = 0.05;
 /// How much of a piece's progress its tokens count for. Making sound of them
 /// takes the rest.
 const TOKENS_SHARE: f32 = 0.7;
-/// About how many tokens it says a character with.
-const TOKENS_PER_CHARACTER: f32 = 1.7;
+/// How often it tries to say what is too short to be halved.
+const TRIES: u32 = 3;
 /// How long the end of a piece fades out, in samples: a fiftieth of a second,
 /// as long as its beginning is silent for.
 const FADE: usize = RATE as usize / 50;
@@ -59,23 +54,34 @@ pub(super) fn speak(
     let heard = chatterbox::listen(task, weights, &recording)?;
     task.model_progress(HEARING_SHARE);
 
-    let speaker = Speaker::open(task, working, weights)?;
-    let mut speaker = speaker.lock().unwrap_or_else(|broken| broken.into_inner());
+    let talker = Talker::open(task, working, weights)?;
+    let mut talker = talker.lock().unwrap_or_else(|broken| broken.into_inner());
     let output = task.output.with_extension("wav");
     let writer = &task.workspace.media_writer;
     let mut sink = (writer.create_sound(&output, FORMAT, SampleDepth::Float32))
         .map_err(|error| not_written(&error))?;
     let mut progress = Progress::new(task, &pieces);
-    for (nth, piece) in pieces.iter().enumerate() {
-        let sound = say(
-            &mut speaker,
-            &heard,
-            piece,
-            (seed, nth as u64),
-            &mut progress,
-        )?;
-        sink.write(&sound).map_err(|error| not_written(&error))?;
-        progress.said(piece);
+    let (mut pieces, mut nth, mut in_vain) = (VecDeque::from(pieces), 0, 0);
+    while let Some(piece) = pieces.pop_front() {
+        let mut chance = chatterbox::chance(seed, nth);
+        nth += 1;
+        let step = |tokens| progress.step(&piece, tokens);
+        if let Some(mut sound) = talker.say(task, &heard, &piece, &mut chance, step)? {
+            fade_out(&mut sound);
+            sink.write(&sound).map_err(|error| not_written(&error))?;
+            progress.said(&piece);
+            in_vain = 0;
+        } else if let Some([first, second]) = chatterbox::halves(&piece) {
+            pieces.push_front(second);
+            pieces.push_front(first);
+        } else {
+            in_vain += 1;
+            if in_vain == TRIES {
+                let reason = format!("the Model found no way to say {piece:?}");
+                return Err(JobFailure::other(reason).into());
+            }
+            pieces.push_front(piece);
+        }
     }
     task.go_on()?;
     task.workspace.phases.enter(JobPhase::Saving);
@@ -83,62 +89,47 @@ pub(super) fn speak(
     Ok(vec![JobOutput::File(output)])
 }
 
-/// The sound of one piece, which ends in silence.
-fn say(
-    speaker: &mut Speaker,
-    heard: &Heard,
-    piece: &str,
-    (seed, nth): (u64, u64),
-    progress: &mut Progress<'_>,
-) -> Result<Vec<f32>, NoResult> {
-    let mut chance = chatterbox::chance(seed, nth);
-    let step = |tokens| progress.step(piece, tokens);
-    let mut sound = speaker.say(heard, piece, &mut chance, step)?;
-    fade_out(&mut sound);
-    Ok(sound)
-}
-
-/// What the Model hears of `media`, one of `task`'s inputs.
+/// What the Model hears of `media`, one of `task`'s inputs: how it begins, as
+/// loud as the recordings that the Model learnt from are as a whole.
 fn listened_to(task: &Task, media: &MediaRef) -> Result<Vec<f32>, NoResult> {
     let input = task.input(media)?;
     let broken = |error: MediaError| unreadable(media, &error);
     let opened = task.workspace.media_reader.open_sound(&input.file, FORMAT);
     let mut stream = opened.map_err(broken)?;
-    let mut sound = vec![0.0; (HEARD * RATE) as usize];
-    let mut there = 0;
-    while there < sound.len() {
-        task.go_on()?;
-        match stream.read(&mut sound[there..]).map_err(broken)? {
-            0 => break,
-            read => there += read,
-        }
-    }
-    sound.truncate(there);
-    if there <= (SHORTEST * RATE) as usize {
-        let reason = format!("the recording of the voice must last longer than {SHORTEST} s");
-        return Err(invalid(reason).into());
-    }
-    level(&mut sound)?;
-    Ok(sound)
-}
-
-/// Makes `sound` as loud as the recordings that the Model learnt from. One too
-/// quiet to measure stays as it is.
-fn level(sound: &mut [f32]) -> Result<(), NoResult> {
-    let measured = EbuR128::new(1, RATE, Mode::I).and_then(|mut meter| {
-        meter.add_frames_f32(sound)?;
-        meter.loudness_global()
-    });
-    let measured = measured.map_err(|error| {
+    let unmeasured = |error: ebur128::Error| {
         JobFailure::other(format!(
             "the recording of the voice can't be measured: {error}"
         ))
-    })?;
-    if measured.is_finite() {
-        let factor = 10_f64.powf((LOUDNESS - measured) / 20.0) as f32;
-        sound.iter_mut().for_each(|sample| *sample *= factor);
+    };
+    let mut meter = EbuR128::new(1, RATE, Mode::I).map_err(unmeasured)?;
+    let (mut heard, mut second) = (Vec::new(), vec![0.0; RATE as usize]);
+    loop {
+        task.go_on()?;
+        let read = stream.read(&mut second).map_err(broken)?;
+        if read == 0 {
+            break;
+        }
+        let read = &second[..read];
+        meter.add_frames_f32(read).map_err(unmeasured)?;
+        let more = (HEARD * RATE) as usize - heard.len();
+        heard.extend_from_slice(&read[..read.len().min(more)]);
     }
-    Ok(())
+    if heard.len() <= (SHORTEST * RATE) as usize {
+        let reason = format!("the recording of the voice must last longer than {SHORTEST} s");
+        return Err(invalid(reason).into());
+    }
+    let factor = gain(meter.loudness_global().map_err(unmeasured)?);
+    heard.iter_mut().for_each(|sample| *sample *= factor);
+    Ok(heard)
+}
+
+/// What makes a recording as loud as those that the Model learnt from, if it is
+/// `measured` LUFS loud. One too quiet to measure stays as it is.
+fn gain(measured: f64) -> f32 {
+    match measured.is_finite() {
+        true => 10_f64.powf((LOUDNESS - measured) / 20.0) as f32,
+        false => 1.0,
+    }
 }
 
 /// Brings the end of `sound` down to silence, for the next to join without a
@@ -160,6 +151,9 @@ struct Progress<'a> {
     task: &'a Task,
     all: f32,
     said: f32,
+    /// As far as it ever was. A piece that has to be said anew takes nothing
+    /// back.
+    most: Cell<f32>,
 }
 
 impl Progress<'_> {
@@ -168,6 +162,7 @@ impl Progress<'_> {
             task,
             all: pieces.iter().map(|piece| characters(piece)).sum(),
             said: 0.0,
+            most: Cell::new(0.0),
         }
     }
 
@@ -189,7 +184,8 @@ impl Progress<'_> {
 
     fn tell(&self, characters: f32) {
         let done = HEARING_SHARE + (1.0 - HEARING_SHARE) * characters / self.all;
-        self.task.model_progress(done.min(1.0));
+        self.most.set(done.min(1.0).max(self.most.get()));
+        self.task.model_progress(self.most.get());
     }
 }
 
@@ -204,20 +200,10 @@ mod tests {
 
     #[test]
     fn a_recording_is_made_as_loud_as_the_model_knows_them() {
-        let loudness = |sound: &[f32]| {
-            let mut meter = EbuR128::new(1, RATE, Mode::I).unwrap();
-            meter.add_frames_f32(sound).unwrap();
-            meter.loudness_global().unwrap()
-        };
-        let mut hum: Vec<f32> = (0..6 * RATE)
-            .map(|at| (at as f32 * 0.1).sin() * 0.9)
-            .collect();
-        level(&mut hum).unwrap();
-        assert!((loudness(&hum) - LOUDNESS).abs() < 0.01);
-
-        let mut silence = vec![0.0; 6 * RATE as usize];
-        level(&mut silence).unwrap();
-        assert!(silence.iter().all(|&sample| sample == 0.0));
+        assert_eq!(gain(LOUDNESS), 1.0);
+        assert!((gain(LOUDNESS + 20.0) - 0.1).abs() < 1e-6);
+        assert!((gain(LOUDNESS - 20.0) - 10.0).abs() < 1e-5);
+        assert_eq!(gain(f64::NEG_INFINITY), 1.0, "silence has no loudness");
     }
 
     #[test]

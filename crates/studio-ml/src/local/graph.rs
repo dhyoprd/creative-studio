@@ -1,14 +1,14 @@
 //! Changes to an ONNX graph that has to be read before ONNX Runtime gets it:
 //! where its tensors are, and what its random operators draw.
 //!
-//! The store has checked the file by then ([`crate::weights`]), with the same
-//! list of messages that this goes by.
+//! The store has checked the file by then ([`crate::weights`]). Where a graph
+//! can have tensors is found by the list of messages that it goes by too.
 
 use std::collections::HashSet;
 
 use studio_core::JobFailure;
 
-use crate::weights::onnx::{KEY, LOCATION, Message, VALUE};
+use crate::weights::onnx::{KEY, LOCATION, Message, VALUE, put, put_number};
 
 /// The attribute of a random operator that says what numbers it draws.
 const NUMBERS: &[u8] = b"dtype";
@@ -100,10 +100,10 @@ fn relocated(message: Message, bytes: &[u8], name: &[u8]) -> Result<Vec<u8>, Mal
                     &relocated(inner, part.content, name)?,
                 );
             }
-            Some(Field::ExternalData) if text(part.content, KEY >> 3)? == LOCATION => {
+            Some(Field::ExternalData) if text(part.content, KEY)? == LOCATION => {
                 let mut entry = Vec::new();
-                put(&mut entry, KEY >> 3, LOCATION);
-                put(&mut entry, VALUE >> 3, name);
+                put(&mut entry, KEY, LOCATION);
+                put(&mut entry, VALUE, name);
                 put(&mut all, part.number, &entry);
             }
             _ => all.extend(part.whole),
@@ -285,20 +285,6 @@ fn number(bytes: &mut &[u8]) -> Result<u64, Malformed> {
         }
     }
     Err(Malformed)
-}
-
-fn put(message: &mut Vec<u8>, number: u64, content: &[u8]) {
-    put_number(message, number << 3 | 2);
-    put_number(message, content.len() as u64);
-    message.extend(content);
-}
-
-fn put_number(message: &mut Vec<u8>, mut value: u64) {
-    while value >= 0x80 {
-        message.push(value as u8 | 0x80);
-        value >>= 7;
-    }
-    message.push(value as u8);
 }
 
 #[cfg(test)]

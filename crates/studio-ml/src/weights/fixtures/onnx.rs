@@ -2,6 +2,8 @@
 //! field numbers are from
 //! <https://github.com/onnx/onnx/blob/v1.19.0/onnx/onnx.proto>.
 
+use crate::weights::onnx::{put, put_number};
+
 /// The kinds of number, as ONNX counts them: 32-bit floats and 64-bit whole
 /// numbers.
 pub(super) const FLOAT: usize = 1;
@@ -102,20 +104,15 @@ fn port(name: &str, kind: usize, sizes: &[usize]) -> Vec<u8> {
 
 /// A field of a message that is a whole number.
 pub(super) fn number(field: usize, value: usize) -> Vec<u8> {
-    [varint(field << 3), varint(value)].concat()
+    let mut whole = Vec::new();
+    put_number(&mut whole, (field << 3) as u64);
+    put_number(&mut whole, value as u64);
+    whole
 }
 
 /// A field that is text, bytes or another message.
 pub(super) fn bytes(field: usize, value: &[u8]) -> Vec<u8> {
-    [&varint(field << 3 | 2), &varint(value.len()), value].concat()
-}
-
-fn varint(mut value: usize) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    while value >= 0x80 {
-        bytes.push(value as u8 | 0x80);
-        value >>= 7;
-    }
-    bytes.push(value as u8);
-    bytes
+    let mut whole = Vec::new();
+    put(&mut whole, field as u64, value);
+    whole
 }

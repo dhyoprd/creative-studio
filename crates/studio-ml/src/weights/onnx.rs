@@ -25,9 +25,9 @@ const DOMAINS: [&str; 4] = ["", "ai.onnx", "ai.onnx.ml", "com.microsoft"];
 const COMPILED: &str = "EPContext";
 /// Which file a tensor is in, among what a model says of one that is elsewhere.
 pub(crate) const LOCATION: &[u8] = b"location";
-/// What goes before the name and the value of each such thing.
-pub(crate) const KEY: u64 = 1 << 3 | 2;
-pub(crate) const VALUE: u64 = 2 << 3 | 2;
+/// The fields with the name and the value of each such thing.
+pub(crate) const KEY: u64 = 1;
+pub(crate) const VALUE: u64 = 2;
 /// The longest name of a domain worth reading.
 const LONGEST_DOMAIN: u64 = 256;
 /// The longest thing worth reading that a model says of a tensor elsewhere.
@@ -86,6 +86,23 @@ impl Message {
 /// What the file is called that holds the tensors of the graph called `graph`.
 pub(crate) fn data_of(graph: &str) -> String {
     format!("{graph}_data")
+}
+
+/// Adds the field `number` to `message`, which is text, bytes or another
+/// message.
+pub(crate) fn put(message: &mut Vec<u8>, number: u64, content: &[u8]) {
+    put_number(message, number << 3 | 2);
+    put_number(message, content.len() as u64);
+    message.extend(content);
+}
+
+/// Adds a varint.
+pub(crate) fn put_number(message: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        message.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    message.push(value as u8);
 }
 
 /// Checks the ONNX file of `size` bytes that `reader` is at the start of. It
@@ -227,9 +244,9 @@ impl<'a, R: Read + Seek> Walk<'a, R> {
         while self.at < to {
             let tag = self.number(to)?;
             let part_ends = self.length(to)?;
-            match tag {
-                KEY => key = self.read_to(part_ends)?,
-                VALUE => value = self.read_to(part_ends)?,
+            match (tag >> 3, tag & 7) {
+                (KEY, 2) => key = self.read_to(part_ends)?,
+                (VALUE, 2) => value = self.read_to(part_ends)?,
                 _ => return malformed(),
             }
         }

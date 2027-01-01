@@ -52,6 +52,8 @@ use crate::weights::{Lease, Store};
 pub(crate) use catalog::manifests;
 use catalog::{Build, Network};
 #[cfg(feature = "test-provider")]
+pub(crate) use chatterbox::format_of as speech_format;
+#[cfg(feature = "test-provider")]
 pub(crate) use depth_anything::Shape as DepthShape;
 use devices::Compute;
 pub use devices::Devices;

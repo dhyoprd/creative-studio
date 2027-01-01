@@ -20,10 +20,11 @@ use common::spoken::{cast, line, made, needs, refer, take};
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Event, NodeOutcome};
 use studio_core::{
-    CancelOutcome, ComputeDevice, DeviceTier, FailureKind, JobRequest, JobState, JobStatus,
-    LimitUnmet, MediaReader, MediaSpec, ModelId, NodeId, ParamValue, Provider, ProviderRegistry,
-    Rational, Reach, RejectionReason, RoutingPreset, RunNeed, SoundFormat, SoundLayout, Usd,
-    VoiceChoice, VoiceGap, VoiceId, VoiceSource, WeightManifest, WhyMissed,
+    CancelOutcome, CancelSignal, ComputeDevice, DeviceTier, FailureKind, JobRequest, JobState,
+    JobStatus, LimitUnmet, MediaReader, MediaSpec, ModelId, NodeId, ParamValue, Provider,
+    ProviderRegistry, Rational, Reach, RejectionReason, RoutingPreset, RunNeed, SoundFormat,
+    SoundLayout, Usd, VoiceChoice, VoiceGap, VoiceId, VoiceSource, WeightManifest, WeightStore,
+    WhyMissed,
 };
 use studio_media::{Decoding, Reader};
 use studio_ml::TestProviderConfig;
@@ -171,8 +172,27 @@ async fn it_goes_by_the_first_ten_seconds_of_a_recording() {
     recording(&longer, 14.0, 110.0);
 
     let heard = booth.hear(LINE, &long, 7).await;
+    let more = booth.hear(LINE, &longer, 7).await;
 
-    assert_eq!(booth.hear(LINE, &longer, 7).await, heard);
+    // All of it counts for how loud it is, which is nearly the same here.
+    let apart = |(a, b): (&f32, &f32)| (a - b).abs();
+    let most = heard.iter().zip(&more).map(apart).fold(0.0, f32::max);
+    assert!(most < 0.01, "{most}");
+}
+
+/// The Model stops after forty seconds, whether it has said everything or not.
+#[tokio::test]
+async fn what_takes_too_long_to_say_in_one_go_is_said_in_two() {
+    let booth = Booth::new();
+    // The fixture Model says each of these letters with six tokens.
+    let sentence = format!("{}.", ["één"; 62].join(" "));
+    assert!(sentence.len() * SPEECH_TOKENS > 1000);
+
+    let said = booth.hear(&sentence, &booth.low, 7).await;
+
+    // There is a full stop more, and a space less.
+    let tokens = sentence.len() * SPEECH_TOKENS + 2 * SILENCES;
+    assert_eq!(said.len(), tokens * TOKEN);
 }
 
 #[tokio::test]
@@ -183,8 +203,10 @@ async fn what_it_cannot_say_is_refused() {
 
     let reason = booth.refuses(LINE, &short).await;
     assert!(reason.contains("longer than 5 s"), "{reason}");
-    let reason = booth.refuses(" \n ", &booth.low).await;
-    assert!(reason.contains("nothing to say"), "{reason}");
+    for nothing in [" \n ", "…"] {
+        let reason = booth.refuses(nothing, &booth.low).await;
+        assert!(reason.contains("nothing to say"), "{reason}");
+    }
 }
 
 #[tokio::test]
@@ -544,24 +566,26 @@ async fn with_its_real_weights_it_speaks() {
     let build = text("CHATTERBOX_BUILD");
     let mut manifests = catalog().into_iter();
     let manifest = manifests.find(|manifest| manifest.endpoint.0 == build);
-    let files = manifest.expect("a build users get").files.into_iter();
-    let files = Vec::from_iter(files.map(|file| folder.join(file.name)));
+    let manifest = manifest.expect("a build users get");
+    let files = manifest.files.iter();
+    let files = Vec::from_iter(files.map(|file| folder.join(&file.name)));
     let files = Vec::from_iter(files.iter().map(PathBuf::as_path));
     let local = Local::with_files(&build, &files);
     let provider = local.provider_on(Devices::detect());
-    let workspace = Workspace::with_inputs(&[&voice]);
+    let mut workspace = Workspace::with_inputs(&[&voice]);
     let text = text("CHATTERBOX_TEXT");
 
     let endpoint = endpoint(&*provider, &build);
-    let mut made = Vec::new();
+    let request = saying(&text, &voice, 7);
+    let (mut made, mut took) = (Vec::new(), Duration::ZERO);
     for go in ["first", "second"] {
         let began = Instant::now();
-        let request = saying(&text, &voice, 7);
         let statuses = run(&*provider, &endpoint, &request, &workspace).await;
         let file = outputs(&statuses).remove(0);
         let sound = samples(&file);
         let seconds = sound.len() as f32 / RATE as f32;
-        println!("{seconds:.1} s in {:?} the {go} time", began.elapsed());
+        took = began.elapsed();
+        println!("{seconds:.1} s in {took:?} the {go} time");
         std::fs::copy(&file, path("CHATTERBOX_MADE")).unwrap();
         made.push(sound);
     }
@@ -575,4 +599,20 @@ async fn with_its_real_weights_it_speaks() {
         made[0] == made[1],
         "the same seed says it the same way again"
     );
+
+    // While it hears, while it speaks, and while it makes sound of that.
+    for share in [0.3, 0.5, 0.7, 0.9] {
+        let submitted = provider.submit(&endpoint, &request, &workspace.workspace);
+        let job = submitted.await.unwrap();
+        tokio::time::sleep(took.mul_f32(share)).await;
+        let began = Instant::now();
+        assert_eq!(provider.cancel(&job).await, Ok(CancelOutcome::Honoured));
+        println!("stopped in {:?}", began.elapsed());
+        workspace.workspace.cancel = CancelSignal::default();
+    }
+
+    // What is still loaded doesn't keep the files.
+    let weights = local.weights.clone();
+    let deleted = std::thread::spawn(move || weights.delete(&manifest).map_err(|e| e.to_string()));
+    assert_eq!(deleted.join().unwrap(), Ok(()));
 }

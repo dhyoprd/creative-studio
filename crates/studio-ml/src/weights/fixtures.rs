@@ -22,6 +22,7 @@ use studio_core::{
     WeightManifest,
 };
 
+use crate::local::speech_format;
 use crate::loopback::{Asked, Body, Exchange, Recording, Reply, Source};
 
 /// One permissively licensed safetensors file.
@@ -125,13 +126,8 @@ pub fn pose_manifest() -> WeightManifest {
 /// of its tensors.
 pub fn speech_manifest() -> WeightManifest {
     let file = |name: &str, sha256| {
-        let format = match name.rsplit_once('.') {
-            Some((_, "onnx")) => WeightFormat::OnnxGraph,
-            Some((_, "onnx_data")) => WeightFormat::OnnxData,
-            _ => WeightFormat::Tokenizer,
-        };
         let rights = OutputRights::Commercial;
-        file(name, format, sha256, &open_licence(), rights)
+        file(name, speech_format(name), sha256, &open_licence(), rights)
     };
     let files = [
         (
