@@ -161,6 +161,33 @@
     },
     {
       "request": {
+        "method": "GET",
+        "url": "https://api.elevenlabs.io/v1/voices/voice_clone_2",
+        "key_header": "xi-api-key"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "voice_id": "voice_clone_2",
+            "name": "Ada",
+            "category": "cloned",
+            "is_owner": true,
+            "voice_verification": {
+              "requires_verification": false,
+              "is_verified": true,
+              "verification_failures": [],
+              "verification_attempts_count": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
         "method": "DELETE",
         "url": "https://api.elevenlabs.io/v1/voices/voice_clone_1",
         "key_header": "xi-api-key"
