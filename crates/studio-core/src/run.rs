@@ -1356,7 +1356,7 @@ impl Coordinator {
             all.push(match &states[self.index[&behind.id]] {
                 // The cache may have it from before this was kept.
                 NodeState::Done(outputs) => {
-                    (outputs.made_with.clone()).unwrap_or(MadeWith::Unrecorded)
+                    (outputs.made_with.as_deref()).map_or(MadeWith::Unrecorded, MadeWith::clone)
                 }
                 _ => unreachable!("every Node of a Run without failures finished"),
             });

@@ -105,7 +105,7 @@ impl Placed {
         NodeOutputs {
             values,
             fallbacks: self.fallbacks.clone(),
-            made_with: Some(self.made_with.clone()),
+            made_with: Some(Box::new(self.made_with.clone())),
         }
     }
 }

@@ -184,8 +184,8 @@ enum Entry<V, F, M> {
     },
 }
 
-impl From<Entry<Values, Fallbacks, MadeWith>> for NodeOutputs {
-    fn from(entry: Entry<Values, Fallbacks, MadeWith>) -> NodeOutputs {
+impl From<Entry<Values, Fallbacks, Box<MadeWith>>> for NodeOutputs {
+    fn from(entry: Entry<Values, Fallbacks, Box<MadeWith>>) -> NodeOutputs {
         let (values, fallbacks, made_with) = match entry {
             Entry::Plain(values) => (values, Fallbacks::new(), None),
             Entry::ByAJob {
@@ -228,7 +228,7 @@ impl DiskCache {
     fn outputs(&self, key: &CacheKey) -> io::Result<Option<NodeOutputs>> {
         let entry = found(std::fs::read(self.entry(key)))?;
         let entry = entry.and_then(|entry| serde_json::from_slice(&entry).ok());
-        Ok(entry.map(|entry: Entry<Values, Fallbacks, MadeWith>| entry.into()))
+        Ok(entry.map(|entry: Entry<Values, Fallbacks, Box<MadeWith>>| entry.into()))
     }
 
     /// The outputs stored under `key`, with their media in `into`. Anything
@@ -264,7 +264,7 @@ impl DiskCache {
             made_with,
         } = outputs;
         copy_media(values, from, &self.blobs())?;
-        let made_with = made_with.as_ref();
+        let made_with = made_with.as_deref();
         let written = match fallbacks.is_empty() && made_with.is_none() {
             true => Entry::Plain(values),
             false => Entry::ByAJob {
@@ -370,6 +370,6 @@ mod tests {
         let key = CacheKey(BlobHash::of(b"fell back"));
         stored("fell back", [(key, to("b", None))].into(), None);
         let made_with = MadeWith::Unrecorded;
-        stored("by a Job", Fallbacks::new(), Some(made_with));
+        stored("by a Job", Fallbacks::new(), Some(Box::new(made_with)));
     }
 }

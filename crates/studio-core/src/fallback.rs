@@ -199,7 +199,7 @@ pub(crate) struct NodeOutputs {
     pub(crate) values: Values,
     pub(crate) fallbacks: Fallbacks,
     /// What the Node's own Job was made with, if it had one.
-    pub(crate) made_with: Option<MadeWith>,
+    pub(crate) made_with: Option<Box<MadeWith>>,
 }
 
 /// Why a Node has no outputs, and where else its Job was tried or could have
@@ -390,7 +390,7 @@ pub(crate) struct Standby {
 }
 
 /// What is known of a Job's outputs besides their values.
-type Made = (Fallbacks, Option<MadeWith>);
+type Made = (Fallbacks, Option<Box<MadeWith>>);
 
 /// One go at running a Node, on one Endpoint, and what its Job came to: the
 /// executor in between only knows of values and errors.
