@@ -24,6 +24,9 @@ candle-transformers = "=0.11.1"
 # Sending a file as it is read: what reqwest takes a body as.
 bytes = "1.12.2"
 http-body = "1.1.0"
+# Finds the words in Chinese, Japanese, Thai and the like, which put no spaces
+# between them. Its data comes with it, about 2 MB.
+icu_segmenter = "2.4.0"
 # How much space a disk has free, which std can't say.
 fs4 = "1.1.1"
 # ADR-0035: loads Microsoft's official ONNX Runtime at run time and links
@@ -53,9 +56,10 @@ tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-
 # Adapters sleep, and read keys and files, on the Job layer's runtime.
 tokio = { version = "1.54.1", features = ["fs", "io-util", "net", "rt", "sync", "time"] }
 tracing = "0.1.44"
-# For the loopback server and the recorder: bodies that aren't text, and the
-# search for secrets in recordings.
-base64 = { version = "0.23.1", optional = true }
+# Decoding ElevenLabs speech responses (audio_base64) and loopback bodies.
+base64 = "0.23.1"
+# For the loopback server and the recorder: the search for secrets in
+# recordings.
 regex = { version = "1.13.2", optional = true }
 
 # candle on the GPU of a Mac, which is part of every build for one. Intel Macs
@@ -82,7 +86,7 @@ cuda = ["ort/cuda", "candle-core/cuda", "candle-nn/cuda", "candle-transformers/c
 # stands in for every host the HTTP client talks to. CI and dev builds turn it
 # on; release builds of `studio-app` leave it off, so users never see the one
 # and nothing can point a Provider Key at another host with the other.
-test-provider = ["dep:base64", "dep:regex"]
+test-provider = ["dep:regex"]
 
 [[example]]
 name = "fixture_weights"

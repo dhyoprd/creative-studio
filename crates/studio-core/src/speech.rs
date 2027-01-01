@@ -53,7 +53,7 @@ pub struct SpeechLimits {
     /// The longest text it takes, in characters. Any without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub longest_text: Option<u32>,
-    /// Whether it says when each word is said, every time.
+    /// Whether it says when each word is said, every time there is one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub words: bool,
 }

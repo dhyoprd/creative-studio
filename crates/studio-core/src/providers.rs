@@ -9,7 +9,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::accounts::VoiceCloner;
+use crate::accounts::{VoiceCloner, VoiceDirectory};
 use crate::date::Date;
 use crate::faces::SamePerson;
 use crate::fitting::{Fitted, LimitUnmet, Limits, Wishes};
@@ -18,7 +18,6 @@ use crate::jobs::{
 };
 use crate::machine::DeviceNeed;
 use crate::money::Usd;
-use crate::node_types::PortType;
 use crate::pricing::{Estimate, Extent, Price};
 
 /// A kind of generation or analysis a Node asks for, independent of which
@@ -337,12 +336,6 @@ impl EndpointDescriptor {
         self.capabilities.contains(&capability)
     }
 
-    /// Whether what it makes always comes with something of type `ty`, which
-    /// others may leave out.
-    pub(crate) fn promises(&self, ty: PortType) -> bool {
-        ty == PortType::Words && self.limits.speech.words
-    }
-
     /// Fits `wishes` to this Endpoint's limits and prices the result, or
     /// says which limit rules it out. It looks at nothing else, so Routing
     /// can ask it of every candidate.
@@ -450,6 +443,11 @@ pub trait Provider: Send + Sync {
     /// What looks after the clones in the user's account with it. `None` if it
     /// keeps none, and then none of its Endpoints clones voices.
     fn cloner(&self) -> Option<&dyn VoiceCloner> {
+        None
+    }
+    /// Ready-made voices the Provider offers and their preview samples. `None`
+    /// if it offers none.
+    fn voice_directory(&self) -> Option<&dyn VoiceDirectory> {
         None
     }
     /// How many Jobs it runs at once for an account of its smallest kind that

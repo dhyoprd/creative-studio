@@ -259,6 +259,10 @@ impl Scrubber {
                     let value = match value {
                         Value::String(_) if is_personal(&name) => STAND_IN.into(),
                         Value::Number(_) if is_personal(&name) => 0.into(),
+                        // Base64 audio payloads (e.g. ElevenLabs speech) can't
+                        // be scrubbed as text without corrupting the audio;
+                        // `find_secrets` still scans their decoded bytes.
+                        Value::String(encoded) if name == "audio_base64" => Value::String(encoded),
                         value => self.json(value),
                     };
                     (self.text(&name), value)
@@ -392,7 +396,16 @@ impl Findings {
                     if is_personal(name) && bare {
                         self.add(&place, "something of an account's");
                     }
-                    self.json(&place, value);
+                    if name == "audio_base64"
+                        && let Value::String(encoded) = value
+                    {
+                        match BASE64.decode(encoded.trim()) {
+                            Ok(bytes) => self.shapes(&place, &String::from_utf8_lossy(&bytes)),
+                            Err(_) => self.add(&place, "bytes no one can read"),
+                        }
+                    } else {
+                        self.json(&place, value);
+                    }
                 }
             }
             _ => {}

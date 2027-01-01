@@ -5460,6 +5460,38 @@
           "type": "object"
         },
         {
+          "description": "The Provider's ready-made voices could not be listed.",
+          "properties": {
+            "error": {
+              "const": "voices_unavailable",
+              "type": "string"
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FailureKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What kind of failure stopped the Provider from answering, if known."
+            },
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "provider",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The catalog has no local Endpoint with this id.",
           "properties": {
             "endpoint": {
@@ -9699,7 +9731,7 @@
       ]
     },
     "PlaybackSource": {
-      "description": "What a client asked to play: a Shot's or a Cue's Take, an imported Asset\nor the Timeline.",
+      "description": "What a client asked to play: a Shot's or a Cue's Take, an imported Asset,\na Provider's voice sample, or the Timeline.",
       "oneOf": [
         {
           "description": "A Shot's Take: `take` if given, else the Shot's selected Take.",
@@ -9769,6 +9801,23 @@
           "required": [
             "type",
             "asset"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A Provider's ready-made voice sample, played outside the project's\nAssets.",
+          "properties": {
+            "type": {
+              "const": "voice_sample",
+              "type": "string"
+            },
+            "voice": {
+              "$ref": "#/$defs/ProviderVoice"
+            }
+          },
+          "required": [
+            "type",
+            "voice"
           ],
           "type": "object"
         },
@@ -10217,6 +10266,34 @@
           "type": "string"
         }
       ]
+    },
+    "ReadyMadeVoice": {
+      "description": "A ready-made voice offered by a Provider, from a free query before it is\nbound to any project [`Voice`].",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "has_sample": {
+          "description": "Whether the Provider offers a sample sound to hear it by.",
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "voice": {
+          "$ref": "#/$defs/ProviderVoice",
+          "description": "How the Provider knows it, for a [`VoiceBinding`]."
+        }
+      },
+      "required": [
+        "voice",
+        "name",
+        "has_sample"
+      ],
+      "type": "object"
     },
     "ReferenceFindings": {
       "description": "What an analysis found of one reference of a Character.",
@@ -11764,6 +11841,30 @@
           "required": [
             "reply",
             "providers"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The ready-made voices `provider` offers to the current Provider Key.",
+          "properties": {
+            "provider": {
+              "$ref": "#/$defs/ProviderId"
+            },
+            "reply": {
+              "const": "provider_voices",
+              "type": "string"
+            },
+            "voices": {
+              "items": {
+                "$ref": "#/$defs/ReadyMadeVoice"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "reply",
+            "provider",
+            "voices"
           ],
           "type": "object"
         },
@@ -15507,6 +15608,31 @@
           "type": "object"
         },
         {
+          "description": "Lists the ready-made voices `provider` offers to the current Provider\nKey, with each voice's name, description and whether it has a preview\nsample. It costs nothing and bumps no revision.",
+          "properties": {
+            "method": {
+              "const": "list_provider_voices",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "provider": {
+                  "$ref": "#/$defs/ProviderId"
+                }
+              },
+              "required": [
+                "provider"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Lets `provider` run `max` Jobs of this user at once, from 1 to 64, or\nwithout it as many as the Provider allows its smallest account. It\ntakes effect at once, but stops no Job. The others wait in the phase\n`waiting_for_slot`. It is remembered for this user, in every project;\nanother engine of theirs that is running hears of it at its next start.",
           "properties": {
             "method": {
@@ -16583,7 +16709,7 @@
           "type": "integer"
         },
         "words": {
-          "description": "Whether it says when each word is said, every time.",
+          "description": "Whether it says when each word is said, every time there is one.",
           "type": "boolean"
         }
       },

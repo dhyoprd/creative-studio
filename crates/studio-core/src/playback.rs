@@ -21,10 +21,11 @@ use crate::storyboard::ShotId;
 use crate::take::TakeId;
 use crate::time::{Rational, TimeRange};
 use crate::timeline::{Track, TrackKind};
+use crate::voice::ProviderVoice;
 
-/// What a client asked to play: a Shot's or a Cue's Take, an imported Asset
-/// or the Timeline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// What a client asked to play: a Shot's or a Cue's Take, an imported Asset,
+/// a Provider's voice sample, or the Timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PlaybackSource {
     /// A Shot's Take: `take` if given, else the Shot's selected Take.
@@ -41,6 +42,9 @@ pub enum PlaybackSource {
     },
     /// An imported Asset on its own.
     Asset { asset: AssetId },
+    /// A Provider's ready-made voice sample, played outside the project's
+    /// Assets.
+    VoiceSample { voice: ProviderVoice },
     /// The Timeline as it stands, Track upon Track.
     Timeline,
 }
@@ -71,10 +75,13 @@ impl<'a> SeenAndHeard<'a> {
         project: &'a Project,
         source: &PlaybackSource,
     ) -> Result<Option<SeenAndHeard<'a>>, Error> {
-        match *source {
-            PlaybackSource::Shot { shot, take } => Self::of_take(project, shot.into(), take),
-            PlaybackSource::Cue { cue, take } => Self::of_take(project, Owner::Cue(cue), take),
-            PlaybackSource::Asset { asset } => Self::of_asset(project, asset),
+        match source {
+            PlaybackSource::Shot { shot, take } => Self::of_take(project, (*shot).into(), *take),
+            PlaybackSource::Cue { cue, take } => Self::of_take(project, Owner::Cue(*cue), *take),
+            PlaybackSource::Asset { asset } => Self::of_asset(project, *asset),
+            PlaybackSource::VoiceSample { .. } => Err(Error::InvalidArgument {
+                reason: "a voice sample is not project media".to_owned(),
+            }),
             PlaybackSource::Timeline => return Ok(None),
         }
         .map(Some)
@@ -282,6 +289,54 @@ impl PlaybackPlan {
                 (pictures, heard_tracks(project, blobs)?, source_end)
             }
         };
+        PlaybackPlan::validate(
+            frame_rate,
+            project.primary_format,
+            clips,
+            sounds,
+            source_end,
+            request,
+        )
+    }
+
+    /// Plans playback of a standalone audio file (such as a ready-made voice
+    /// sample) that is not an Asset of any project.
+    pub(crate) fn of_sample(
+        project: &Project,
+        file: PathBuf,
+        blob: BlobHash,
+        duration: Rational,
+        request: &PlaybackRequest,
+    ) -> Result<PlaybackPlan, Error> {
+        let rate = project.edit_rate;
+        let frame_rate = Rational::new(i64::from(rate.num()), rate.den())?;
+        let clip = PlaybackClip {
+            blob,
+            file,
+            start: Rational::ZERO,
+            end: duration,
+            in_point: Rational::ZERO,
+        };
+        let sounds = Vec::from_iter(planned(TrackSound::default(), vec![HeardClip::plain(clip)]));
+        PlaybackPlan::validate(
+            frame_rate,
+            project.primary_format,
+            Vec::new(),
+            sounds,
+            duration,
+            request,
+        )
+    }
+
+    fn validate(
+        frame_rate: Rational,
+        format: Format,
+        clips: Vec<PlaybackClip>,
+        sounds: Vec<PlaybackTrack>,
+        source_end: Rational,
+        request: &PlaybackRequest,
+    ) -> Result<PlaybackPlan, Error> {
+        let invalid = |reason: String| Error::InvalidArgument { reason };
         if source_end <= Rational::ZERO {
             return Err(invalid("the source has no duration to play".to_owned()));
         }
@@ -318,7 +373,7 @@ impl PlaybackPlan {
 
         Ok(PlaybackPlan {
             frame_rate,
-            format: project.primary_format,
+            format,
             clips,
             sounds,
             start: request.start,

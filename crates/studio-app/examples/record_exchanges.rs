@@ -1072,12 +1072,16 @@ mod tests {
         );
     }
 
+    /// Those of M5, which are run once each when its live checks are, by hand
+    /// (<https://github.com/dhyoprd/creative-studio/issues/284>).
+    const CHECKED_LIVE_LATER: &[&str] = &["elevenlabs/eleven-v4", "elevenlabs/eleven-v4-turbo"];
+
     #[test]
-    fn every_cloud_endpoint_is_run_by_one_of_the_two_flags() {
-        let run: BTreeSet<_> = MADE
-            .iter()
-            .chain(REST)
-            .map(|made| made.what.endpoint().to_owned())
+    fn every_cloud_endpoint_is_run_by_one_of_the_two_flags_or_in_m5s_live_checks() {
+        let run = MADE.iter().chain(REST).map(|made| made.what.endpoint());
+        let run: BTreeSet<_> = run
+            .chain(CHECKED_LIVE_LATER.iter().copied())
+            .map(str::to_owned)
             .collect();
         let key = ProviderKey::parse(KEY).unwrap();
         let mut offered = BTreeSet::new();

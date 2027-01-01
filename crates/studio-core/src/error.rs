@@ -16,6 +16,7 @@ use crate::compile::{CompileError, reasons};
 use crate::cue::CueId;
 use crate::export::ExportId;
 use crate::graph::{NodeId, PortRef};
+use crate::jobs::FailureKind;
 use crate::ledger::{JobRecordId, JobState, Spend};
 use crate::model::{ProjectId, Revision};
 use crate::money::Usd;
@@ -386,6 +387,16 @@ pub enum Error {
     #[error("no Provider Key is set for {}, so there is nothing to check", provider.0)]
     ProviderKeyMissing { provider: ProviderId },
 
+    /// The Provider's ready-made voices could not be listed.
+    #[error("couldn't list ready-made voices of {}: {reason}", provider.0)]
+    VoicesUnavailable {
+        provider: ProviderId,
+        /// What kind of failure stopped the Provider from answering, if known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<FailureKind>,
+        reason: String,
+    },
+
     /// The catalog has no local Endpoint with this id.
     #[error("there is no local Model {endpoint}")]
     ModelNotFound { endpoint: EndpointId },
@@ -545,6 +556,7 @@ impl Error {
             Error::ProviderKeyOverridden { .. } => 2401,
             Error::SecretStoreUnavailable { .. } => 2402,
             Error::ProviderKeyMissing { .. } => 2403,
+            Error::VoicesUnavailable { .. } => 2404,
             Error::ModelNotFound { .. } => 2500,
             Error::LicenceNotAccepted { .. } => 2501,
             Error::ModelNotDownloaded { .. } => 2502,
@@ -1032,6 +1044,15 @@ mod tests {
                 },
                 2403,
                 "provider_key_missing",
+            ),
+            (
+                Error::VoicesUnavailable {
+                    provider: ProviderId("elevenlabs".to_owned()),
+                    kind: Some(FailureKind::BadKey),
+                    reason: String::new(),
+                },
+                2404,
+                "voices_unavailable",
             ),
             (
                 Error::ModelNotFound {

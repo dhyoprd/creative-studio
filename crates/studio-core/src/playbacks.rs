@@ -155,8 +155,14 @@ impl Playbacks {
 
     /// Replans each live playback of `project` as of the current revision.
     fn replan(&self, project: ProjectId) {
-        let of_project =
-            |(stream, live): (&FrameStreamId, &Live)| (live.project == project).then_some(*stream);
+        let of_project = |(stream, live): (&FrameStreamId, &Live)| {
+            (live.project == project
+                && !matches!(
+                    live.request.source,
+                    crate::playback::PlaybackSource::VoiceSample { .. }
+                ))
+            .then_some(*stream)
+        };
         let streams = Vec::from_iter(self.sessions().iter().filter_map(of_project));
         for stream in streams {
             // One that can't play on has announced its stop.

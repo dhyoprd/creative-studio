@@ -27,6 +27,23 @@ impl BlobHash {
         BlobHash(*blake3::hash(bytes).as_bytes())
     }
 
+    /// The hash of the bytes in `path`, read streaming.
+    pub(crate) fn of_file(path: &Path) -> io::Result<BlobHash> {
+        let mut input = File::open(path)?;
+        let mut hasher = blake3::Hasher::new();
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            let read = match input.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            hasher.update(&buffer[..read]);
+        }
+        Ok(BlobHash(*hasher.finalize().as_bytes()))
+    }
+
     /// Parses 64 lowercase hex digits.
     pub fn from_hex(hex: &str) -> Option<BlobHash> {
         parse_hex(hex).map(BlobHash)

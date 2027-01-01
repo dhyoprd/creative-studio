@@ -1,0 +1,192 @@
+{
+  "source": {
+    "kind": "documentation",
+    "pages": [
+      "https://elevenlabs.io/docs/api-reference/text-to-speech/convert-with-timestamps",
+      "https://elevenlabs.io/docs/eleven-api/resources/errors"
+    ],
+    "read_on": "2027-01-01"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "GET",
+        "url": "https://api.elevenlabs.io/v1/user",
+        "key_header": "xi-api-key"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "user_id": "scrubbed",
+            "workspace_id": "scrubbed",
+            "subscription": {
+              "tier": "starter",
+              "status": "active"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/text-to-speech/voice_missing/with-timestamps?output_format=mp3_44100_128",
+        "key_header": "xi-api-key",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "model_id": "eleven_v4",
+            "seed": 0,
+            "text": "Check errors"
+          }
+        }
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "detail": {
+              "code": "voice_not_found",
+              "message": "Voice not found."
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/text-to-speech/voice_quota/with-timestamps?output_format=mp3_44100_128",
+        "key_header": "xi-api-key",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "model_id": "eleven_v4",
+            "seed": 0,
+            "text": "Check errors"
+          }
+        }
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "detail": {
+              "code": "quota_exceeded",
+              "message": "This request exceeds your quota."
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/text-to-speech/voice_badkey/with-timestamps?output_format=mp3_44100_128",
+        "key_header": "xi-api-key",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "model_id": "eleven_v4",
+            "seed": 0,
+            "text": "Check errors"
+          }
+        }
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "detail": {
+              "type": "authentication_error",
+              "code": "invalid_api_key",
+              "message": "Invalid API key."
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/text-to-speech/voice_noperm/with-timestamps?output_format=mp3_44100_128",
+        "key_header": "xi-api-key",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "model_id": "eleven_v4",
+            "seed": 0,
+            "text": "Check errors"
+          }
+        }
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "detail": {
+              "code": "unauthorized",
+              "status": "missing_permissions",
+              "message": "Missing text_to_speech permission."
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/text-to-speech/voice_noplan/with-timestamps?output_format=mp3_44100_128",
+        "key_header": "xi-api-key",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "model_id": "eleven_v4",
+            "seed": 0,
+            "text": "Check errors"
+          }
+        }
+      },
+      "response": {
+        "status": 403,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "detail": {
+              "code": "subscription_required",
+              "message": "Your plan does not include this feature."
+            }
+          }
+        }
+      }
+    }
+  ]
+}

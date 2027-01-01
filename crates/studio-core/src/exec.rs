@@ -31,6 +31,7 @@ use crate::providers::EndpointId;
 use crate::routing::RejectionReason;
 use crate::run::{NodeEnv, RunId};
 use crate::sound_fill::{outlasts, outlasts_message};
+use crate::speech::insists_on_words;
 use crate::time::Rational;
 use crate::words::WordTimings;
 
@@ -459,8 +460,11 @@ impl ExecCtx<'_> {
                     self.node.node_type
                 ))
             })?;
+            // A line may have no word in it, such as a sigh, and is still the
+            // speech that was paid for.
+            let insists = declared.ty == PortType::Words && insists_on_words(&self.node.params);
             Ok(PortDecl {
-                optional: declared.optional && !endpoint.promises(declared.ty),
+                optional: declared.optional && !insists,
                 ..declared.clone()
             })
         };

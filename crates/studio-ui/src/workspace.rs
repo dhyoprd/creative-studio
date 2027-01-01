@@ -912,7 +912,7 @@ impl Workspace {
             if let Some(open) = &mut self.open
                 && open.projection.project_id() == *project
             {
-                open.playback.start_refused(*project, *source);
+                open.playback.start_refused(*project, source.clone());
             }
         } else if let Some((project, Some(stream))) = playback_of(&request.command) {
             // A playback that ended before the command arrived needs no telling.
