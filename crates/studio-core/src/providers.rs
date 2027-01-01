@@ -33,6 +33,8 @@ pub enum Capability {
     /// A text said in a Voice. An Endpoint that makes video with sound of its
     /// own doesn't offer it: what is said there is in nobody's Voice.
     TextToSpeech,
+    /// When each word of a text is said in a sound.
+    Alignment,
     /// How near each part of a picture is, as a depth Control Map.
     DepthEstimation,
     /// Where the faces are in each Frame.
@@ -51,6 +53,7 @@ impl fmt::Display for Capability {
             Capability::ImageToVideo => "image_to_video",
             Capability::TextToSoundEffect => "text_to_sound_effect",
             Capability::TextToSpeech => "text_to_speech",
+            Capability::Alignment => "alignment",
             Capability::DepthEstimation => "depth_estimation",
             Capability::FaceDetection => "face_detection",
             Capability::FaceEmbedding => "face_embedding",

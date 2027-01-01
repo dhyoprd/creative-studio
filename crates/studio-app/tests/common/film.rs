@@ -8,8 +8,9 @@ use studio_core::api::{Command, Event, Mutation, Reply, Request, RunOutcome, Sna
 use studio_core::{
     AssetId, BlobHash, Character, CharacterId, CueId, EditRate, EndpointId, Error, Format,
     JobPhase, JobRecord, MediaKind, MediaSpec, NodeId, NodeTypeId, Owner, ParamValue, PortRef,
-    ProjectId, RunAcceptance, RunId, ShotId,
+    ProjectId, ProviderId, ProviderVoice, RunAcceptance, RunId, ShotId, TakeOutput, VoiceId,
 };
+use studio_ml::test_provider::PROVIDER;
 
 use super::studio::Studio;
 
@@ -117,6 +118,36 @@ impl<'a> Film<'a> {
         }
     }
 
+    pub fn create_voice(&mut self, name: &str) -> VoiceId {
+        let (project, name) = (self.project, name.to_owned());
+        match self.send(Command::CreateVoice { project, name }) {
+            Reply::VoiceCreated { voice, .. } => voice,
+            other => panic!("expected VoiceCreated, got {other:?}"),
+        }
+    }
+
+    /// Binds `voice` to one of the test Provider's own.
+    pub fn bind(&mut self, voice: VoiceId, voice_id: &str) {
+        self.send(Command::AddVoiceBinding {
+            project: self.project,
+            voice,
+            of: ProviderVoice {
+                provider: ProviderId(PROVIDER.to_owned()),
+                set: None,
+                voice_id: voice_id.to_owned(),
+            },
+        });
+    }
+
+    /// What each Output Node made for the newest Take of the owner.
+    pub fn newest_take(&mut self) -> Vec<TakeOutput> {
+        let (project, owner) = (self.project, self.owner);
+        match self.send(Command::ListTakes { project, owner }) {
+            Reply::Takes { mut takes, .. } => takes.pop().expect("a Take").outputs,
+            other => panic!("expected Takes, got {other:?}"),
+        }
+    }
+
     /// Waits for the next change of this kind, whatever else happens.
     pub fn await_change(&mut self, wanted: Mutation) {
         while !matches!(
@@ -177,6 +208,22 @@ impl<'a> Film<'a> {
             node,
             endpoint: Some(EndpointId(endpoint.to_owned())),
         });
+    }
+
+    /// Makes `node` the one Output Node of the owner.
+    pub fn set_only_output(&mut self, node: NodeId) {
+        let project = self.snapshot().project;
+        let nodes = project.owned(self.owner).unwrap().graph.nodes.iter();
+        let others = Vec::from_iter(nodes.filter(|of| of.output).map(|of| of.id));
+        for other in others {
+            self.send(Command::SetOutputNode {
+                project: self.project,
+                owner: self.owner,
+                node: other,
+                output: false,
+            });
+        }
+        self.set_output(node);
     }
 
     pub fn set_output(&mut self, node: NodeId) {

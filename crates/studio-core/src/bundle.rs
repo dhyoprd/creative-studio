@@ -20,7 +20,7 @@ use crate::error::Error;
 use crate::export::{ExportId, ExportRecord};
 use crate::fallback::Fallbacks;
 use crate::graph::{NodeGraph, NodeId};
-use crate::jobs::JobHandle;
+use crate::jobs::{JobHandle, JobRequest};
 use crate::ledger::{
     JobChange, JobRecord, JobRecordId, JobState, LastResult, NewJob, Timestamp, Unfinished,
 };
@@ -324,6 +324,9 @@ const MIGRATIONS: &[&str] = &[
         bindings TEXT NOT NULL
      );
      ALTER TABLE character ADD COLUMN voice INTEGER REFERENCES voice (id);",
+    // 26: When each word is said in what an Output Node made, in its serde
+    // form, which nobody knows of what was made before.
+    "ALTER TABLE take_output ADD COLUMN words TEXT;",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -809,7 +812,10 @@ impl Bundle {
         let mut outputs: BTreeMap<TakeId, Vec<TakeOutput>> = BTreeMap::new();
         let mut statement = self
             .conn
-            .prepare("SELECT take, node, cache_key, asset FROM take_output ORDER BY take, position")
+            .prepare(
+                "SELECT take, node, cache_key, asset, words FROM take_output
+                 ORDER BY take, position",
+            )
             .map_err(Error::storage)?;
         let rows = statement
             .query_map([], |row| {
@@ -818,11 +824,12 @@ impl Bundle {
                     NodeId(unsigned(row, 1)?),
                     row.get::<_, String>(2)?,
                     AssetId(unsigned(row, 3)?),
+                    row.get::<_, Option<String>>(4)?,
                 ))
             })
             .map_err(Error::storage)?;
         for row in rows {
-            let (take, node, key, asset) =
+            let (take, node, key, asset, words) =
                 row.map_err(|error| self.reading("damaged Take output rows", error))?;
             let key = BlobHash::from_hex(&key).ok_or_else(|| {
                 self.damaged(format!("Take {take} names an invalid cache key {key:?}"))
@@ -830,10 +837,17 @@ impl Bundle {
             if project.asset(asset).is_err() {
                 return Err(self.damaged(format!("Take {take} names a missing Asset {asset}")));
             }
+            let words = words.map(|words| serde_json::from_str(&words)).transpose();
+            let words = words.map_err(|error| {
+                self.damaged(format!(
+                    "the word timings of Take {take} are damaged: {error}"
+                ))
+            })?;
             outputs.entry(take).or_default().push(TakeOutput {
                 node,
                 key: CacheKey(key),
                 asset,
+                words,
             });
         }
         let mut statement = self
@@ -1178,7 +1192,12 @@ impl Bundle {
         let going = params![word(JobState::Submitting)?, word(JobState::Submitted)?];
         self.job_rows("WHERE state IN (?1, ?2) ORDER BY id", going, |row| {
             let record = self.job_record(row)?;
+            let request: String = self.job_column(row, 23)?;
+            // Nothing else of it is needed, so it may be one from a time that
+            // asked in another form.
+            let request = serde_json::from_str::<JobRequest>(&request).ok();
             Ok(Unfinished {
+                passed_on: request.and_then(|request| request.passed_on().cloned()),
                 fallbacks: self.job_json(row, 17)?,
                 provider: ProviderId(self.job_column(row, 20)?),
                 local: self.job_column(row, 21)?,
@@ -1273,7 +1292,7 @@ impl Bundle {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "SELECT {JOB_RECORD}, provider, local, ports FROM job {which}"
+                "SELECT {JOB_RECORD}, provider, local, ports, request FROM job {which}"
             ))
             .map_err(Error::storage)?;
         let mut rows = statement.query(params).map_err(Error::storage)?;
@@ -1517,8 +1536,8 @@ impl Bundle {
                 .map_err(Error::storage)?;
             let mut output_row = tx
                 .prepare(
-                    "INSERT INTO take_output (take, position, node, cache_key, asset)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    "INSERT INTO take_output (take, position, node, cache_key, asset, words)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 )
                 .map_err(Error::storage)?;
             for owner in project.owners() {
@@ -1543,6 +1562,7 @@ impl Bundle {
                                 stored(output.node.0)?,
                                 output.key.0.to_hex(),
                                 stored(output.asset.0)?,
+                                output.words.as_ref().map(json).transpose()?,
                             ])
                             .map_err(Error::storage)?;
                     }
@@ -1768,7 +1788,7 @@ mod tests {
     use super::*;
     use crate::fallback::Fallback;
     use crate::fallback::tests::to;
-    use crate::jobs::{FailureKind, JobFailure, JobId, JobRequest};
+    use crate::jobs::{FailureKind, JobFailure, JobId};
     use crate::ledger::JobEnd;
     use crate::node_types::{PortDecl, PortType};
     use crate::providers::{Capability, EndpointDescriptor};

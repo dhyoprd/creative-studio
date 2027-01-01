@@ -236,6 +236,10 @@ _Avoid_: voice_id, speaker, voice clone
 One Provider's own voice that a Voice is spoken with there, ready-made or cloned; it holds for every Endpoint of that Provider with the same set of voices.
 _Avoid_: voice mapping, voice preset
 
+**Word Timings**:
+When each word of a text is said in a sound; spoken sound can come with them, and an Alignment Node finds them in any. They are not media, so a Take records them beside the sound they are of.
+_Avoid_: captions, subtitles, timestamps, transcript
+
 **Face Embedding**:
 The numbers by which one face can be told from others, such as a Character's identity embedding; biometric data, made and kept on this machine only.
 _Avoid_: face ID, faceprint, identity vector

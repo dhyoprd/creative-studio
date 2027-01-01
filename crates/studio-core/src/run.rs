@@ -60,6 +60,7 @@ use crate::services::Services;
 use crate::sound_io::SoundIo;
 use crate::sounds::measure_values;
 use crate::time::{Rational, TimeRange};
+use crate::words::WordTimings;
 use crate::writer::{OwnerLedger, WriterClient};
 
 /// A Run's id, unique within the engine session.
@@ -102,6 +103,8 @@ pub(crate) struct TakeMedia {
     pub(crate) node: NodeId,
     pub(crate) key: CacheKey,
     pub(crate) media: MediaRef,
+    /// When each word is said in it, if the Node put that out beside it.
+    pub(crate) words: Option<WordTimings>,
     /// Whether it derives from the user's media.
     pub(crate) user_media: bool,
 }
@@ -710,15 +713,17 @@ fn execute(
 }
 
 /// The first of the type's output ports that `outputs` has no value of the
-/// right kind for.
+/// right kind for, and that isn't optional or has one of another.
 fn unfilled_port<'a>(descriptor: &'a NodeTypeDescriptor, outputs: &Values) -> Option<&'a PortDecl> {
     descriptor
         .outputs
         .iter()
         .find(|port| !match outputs.get(&port.name) {
+            None if port.optional => true,
             Some(Value::Text(_)) => port.ty == PortType::Text,
             Some(Value::PoseTrack(_)) => port.ty == PortType::PoseTrack,
             Some(Value::Camera(_)) => port.ty == PortType::Camera,
+            Some(Value::Words(_)) => port.ty == PortType::Words,
             Some(Value::Media(_)) => port.ty.is_media(),
             Some(Value::Faces(_) | Value::FaceEmbedding(_)) | None => false,
         })
@@ -1236,6 +1241,7 @@ impl Coordinator {
                 unreachable!("every Node of a Run without failures finished");
             };
             fallbacks.extend(outputs.fallbacks.clone());
+            let words = outputs.values.values().find_map(Value::as_words);
             // Compile checked that an Output Node outputs media.
             media.extend(
                 outputs
@@ -1246,6 +1252,7 @@ impl Coordinator {
                         node: node.id,
                         key: node.key,
                         media: m.clone(),
+                        words: words.filter(|_| m.spec.sound().is_some()).cloned(),
                         user_media: node.makes_user_media,
                     }),
             );

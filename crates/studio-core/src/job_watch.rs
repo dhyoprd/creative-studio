@@ -33,6 +33,7 @@ use crate::owner::Owner;
 use crate::preview::{FrameStreamId, PreviewSink};
 use crate::providers::EndpointId;
 use crate::providers::{Provider, ProviderError};
+use crate::words::WordTimings;
 use crate::writer::WriterClient;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -226,6 +227,8 @@ pub(crate) struct Watch {
     pub(crate) handle: JobHandle,
     /// Where its Node puts its outputs, in order.
     pub(crate) ports: Vec<PortDecl>,
+    /// What its Node puts out before them ([`JobRequest::passed_on`]).
+    pub(crate) passed_on: Option<MediaRef>,
     pub(crate) live: Arc<LiveJob>,
     pub(crate) home: JobHome,
     pub(crate) entry: Option<LedgerEntry>,
@@ -439,10 +442,11 @@ impl Watch {
         let (home, ports, key) = (self.home.clone(), self.ports.clone(), self.live.key);
         let fallbacks = self.live.order.fallbacks.clone();
         let reader = self.desk.media_reader.clone();
+        let passed_on = self.passed_on.clone();
         let workspace = self.workspace.as_ref().expect("it was polled with one");
         let dir = workspace.given.dir.clone();
         let kept = blocking(move || {
-            let values = match collect(outputs, &ports, &dir, &home.blobs, &*reader) {
+            let values = match collect(outputs, passed_on, &ports, &dir, &home.blobs, &*reader) {
                 Ok(values) => values,
                 Err(kept) => return kept,
             };
@@ -540,26 +544,52 @@ fn read(answer: Result<JobStatus, ProviderError>) -> Polled {
     }
 }
 
-/// The Node's outputs: each of the Job's `outputs` on its port, with files,
-/// which must be in `dir`, ingested into `blobs`.
+/// The Node's outputs: what is `passed_on` to it, if anything, and then each of
+/// the Job's `outputs`, on its port, with files, which must be in `dir`,
+/// ingested into `blobs`. Only an optional port may be left empty.
 fn collect(
     outputs: Vec<JobOutput>,
+    passed_on: Option<MediaRef>,
     ports: &[PortDecl],
     dir: &Path,
     blobs: &BlobStore,
     reader: &dyn MediaReader,
 ) -> Result<Values, Kept> {
-    if outputs.len() < ports.len() {
+    let (passed_to, ports) = ports.split_at(ports.len().min(passed_on.iter().len()));
+    let needed = ports.iter().rposition(|port| !port.optional);
+    let needed = needed.map_or(0, |last| last + 1);
+    if outputs.len() < needed {
         return Err(Kept::Refused(format!(
-            "the Job made {} outputs, but the Node has {} output ports",
+            "the Job made {} outputs, but the Node has {needed} output ports to fill",
             outputs.len(),
-            ports.len()
         )));
     }
-    let mut values = Values::new();
+    let length = |media: &MediaRef| media.spec.sound().map(|sound| sound.duration);
+    // How long the last sound is.
+    let mut heard = passed_on.as_ref().and_then(length);
+    let passed_on = passed_on.into_iter().map(Value::Media);
+    let passed_to = passed_to.iter().map(|port| port.name.clone());
+    let mut values = Values::from_iter(passed_to.zip(passed_on));
     for (port, output) in ports.iter().zip(outputs) {
         let value = match output {
-            JobOutput::File(file) => Value::Media(ingest(&file, dir, blobs, reader)?),
+            JobOutput::File(file) => {
+                let media = ingest(&file, dir, blobs, reader)?;
+                heard = length(&media).or(heard);
+                Value::Media(media)
+            }
+            JobOutput::Words(words) => {
+                let refused = |why: String| {
+                    Kept::Refused(format!("the word timings of the Job can't be right: {why}"))
+                };
+                let length = heard.ok_or_else(|| refused("they are of no sound".to_owned()))?;
+                let words = WordTimings::within(words, length);
+                Value::Words(words.map_err(|why| refused(why.to_string()))?)
+            }
+            JobOutput::Value(Value::Words(_)) => {
+                return Err(Kept::Refused(
+                    "the Job reported word timings as if they had been checked".to_owned(),
+                ));
+            }
             JobOutput::Value(Value::Media(_)) => {
                 return Err(Kept::Refused(
                     "the Job reported media by reference instead of as a file".to_owned(),

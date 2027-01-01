@@ -488,6 +488,9 @@ pub enum LimitUnmet {
     /// The text is longer than it takes, in characters. No text is ever split.
     #[error("it takes at most {most} characters of text, not {given}")]
     TextLength { given: u32, most: u32 },
+    /// The Node insists on Word Timings, and it gives none.
+    #[error("it doesn't say when each word is said")]
+    Words,
 }
 
 impl Limits {

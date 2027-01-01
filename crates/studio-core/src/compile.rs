@@ -36,8 +36,8 @@ use crate::routing::{
     RoutingError,
 };
 use crate::speech::{
-    DagVoice, DagVoiceReference, SpeechWish, ToldVoice, VoiceChoice, VoiceOnOffer, spoken_language,
-    text_length,
+    DagVoice, DagVoiceReference, SpeechWish, ToldVoice, VoiceChoice, VoiceOnOffer,
+    insists_on_words, spoken_language, text_length,
 };
 use crate::time::{Rational, TimeRange};
 use crate::voice::{ProviderVoice, VoiceId};
@@ -72,6 +72,9 @@ pub const VOICE_PARAM: &str = "voice";
 /// The param with the language that a Node speaks, as a tag such as `en`. Blank
 /// leaves it to the Model.
 pub const LANGUAGE_PARAM: &str = "language";
+/// The param with which a Node that speaks insists on Word Timings, which rules
+/// out the Endpoints that give none. Without it they come when they are given.
+pub const WORDS_PARAM: &str = "word_timings";
 /// The resolved param compile gives each generation Node that makes video:
 /// the Edit Rate.
 pub const EDIT_RATE_PARAM: &str = "edit_rate";
@@ -716,6 +719,14 @@ pub enum CompileError {
         reason: RejectionReason,
     },
 
+    /// Something takes the Word Timings of a Node, and the Endpoint chosen for
+    /// it gives none.
+    #[error(
+        "the word timings of Node {node} are connected, and {endpoint} gives none: \
+         have the Node insist on them, or take them from an Alignment Node"
+    )]
+    NoWordTimings { node: NodeId, endpoint: EndpointId },
+
     /// The Node is pinned, but its type asks for no Capability.
     #[error("Node {node} is pinned to {endpoint}, but it asks for no Capability")]
     PinWithoutCapability { node: NodeId, endpoint: EndpointId },
@@ -782,6 +793,7 @@ impl CompileError {
             | CompileError::PinLacksCapability { node, .. }
             | CompileError::PinnedModelRuledOut { node, .. }
             | CompileError::PinRuledOut { node, .. }
+            | CompileError::NoWordTimings { node, .. }
             | CompileError::PinWithoutCapability { node, .. }
             | CompileError::ModelPinWithoutCapability { node, .. }
             | CompileError::AmbiguousRouting { node, .. }
@@ -968,7 +980,15 @@ pub(crate) fn choices(
     let params = compiler.params(asking, node_type, &inputs);
     let characters = compiler.characters(node, &params);
     let voice = compiler.voice(node, &params);
-    let wishes = compiler.wishes(capability, &params, &inputs, &characters, voice.as_ref());
+    let heard = compiler.heard(node, node_type, &inputs);
+    let media = Fed {
+        inputs: &inputs,
+        heard: &heard,
+    };
+    let mut wishes = compiler.wishes(capability, &params, media, &characters, voice.as_ref());
+    if let Some(speech) = &mut wishes.speech {
+        speech.words |= compiler.words_are_taken(node, node_type);
+    }
     Ok(compiler.router.choices(capability, &wishes))
 }
 
@@ -997,6 +1017,14 @@ struct Compiler<'a> {
     /// What each Node so far asked Routing for.
     asks: Asks,
     errors: Vec<CompileError>,
+}
+
+/// What a Node is fed.
+#[derive(Clone, Copy)]
+struct Fed<'a> {
+    inputs: &'a [DagInput],
+    /// How long the sound is on those that take audio.
+    heard: &'a SoundLengths,
 }
 
 /// What is known of a sound before it is made.
@@ -1107,11 +1135,17 @@ impl<'a> Compiler<'a> {
         let (mut warnings, mut rejected) = (Vec::new(), Vec::new());
         let mut wished = None;
         if let Some(capability) = node_type.capability {
-            let mut wishes =
-                self.wishes(capability, &params, &inputs, &characters, offered.as_ref());
+            let media = Fed {
+                inputs: &inputs,
+                heard: &heard,
+            };
+            let mut wishes = self.wishes(capability, &params, media, &characters, offered.as_ref());
             self.check_lengths(node.id, &mut wishes);
+            if capability == Capability::Alignment {
+                self.check_text(node.id, &inputs, "to find in the sound");
+            }
             if capability == Capability::TextToSpeech {
-                self.check_text(node.id, &inputs);
+                self.check_text(node.id, &inputs, "to speak");
                 // As it is sent, so that the key tells no two apart that
                 // aren't.
                 let language = spoken_language(&params).unwrap_or_default().to_owned();
@@ -1119,9 +1153,22 @@ impl<'a> Compiler<'a> {
             }
             wished = Some((capability, wishes));
         }
-        if let Some((capability, wishes)) = wished
+        if let Some((capability, mut wishes)) = wished
             && let Some(routed) = self.route(node, capability, &wishes)
         {
+            if let Some(speech) = &mut wishes.speech
+                && self.words_are_taken(node.id, node_type)
+            {
+                if !routed.endpoint.limits.speech.words {
+                    self.errors.push(CompileError::NoWordTimings {
+                        node: node.id,
+                        endpoint: routed.endpoint.id.clone(),
+                    });
+                }
+                // Whoever takes them needs them of a fallback too.
+                speech.words = true;
+                params.insert(WORDS_PARAM.to_owned(), ParamValue::Bool(true));
+            }
             character_lock::send(&mut characters, &routed.quote.fitted.references);
             let fitted = routed.quote.fitted.voice.as_ref();
             let told = offered.zip(fitted);
@@ -1228,6 +1275,12 @@ impl<'a> Compiler<'a> {
             heard.insert(input.port.clone(), length);
         }
         heard
+    }
+
+    /// Whether something takes the Word Timings that `node` puts out.
+    fn words_are_taken(&self, node: NodeId, node_type: &NodeTypeDescriptor) -> bool {
+        let mut taken = self.graph.connections.iter().map(|c| &c.from);
+        taken.any(|from| from.node == node && node_type.output(&from.port) == Some(PortType::Words))
     }
 
     fn is_video(&self, output: &PortRef) -> bool {
@@ -1375,6 +1428,7 @@ impl<'a> Compiler<'a> {
             Capability::TextToImage
             | Capability::TextToSoundEffect
             | Capability::TextToSpeech
+            | Capability::Alignment
             | Capability::DepthEstimation
             | Capability::FaceDetection
             | Capability::FaceEmbedding
@@ -1391,7 +1445,7 @@ impl<'a> Compiler<'a> {
         &self,
         capability: Capability,
         params: &BTreeMap<String, ParamValue>,
-        inputs: &[DagInput],
+        Fed { inputs, heard }: Fed<'_>,
         characters: &[DagCharacter],
         voice: Option<&VoiceOnOffer>,
     ) -> Wishes {
@@ -1400,6 +1454,14 @@ impl<'a> Compiler<'a> {
         let media: Vec<(PortType, Extent)> = others
             .into_iter()
             .filter_map(|input| {
+                if let Some(&duration) = heard.get(&input.port) {
+                    // Of a video only the sound is used.
+                    let sound = Extent {
+                        duration,
+                        ..Extent::default()
+                    };
+                    return Some((PortType::Audio, sound));
+                }
                 let types = |id: &NodeTypeId| self.node_types.get(id);
                 let port = (self.graph).output_type(&input.from, types, &self.project.assets)?;
                 let made = self.made.get(&input.from.node).copied();
@@ -1467,6 +1529,7 @@ impl<'a> Compiler<'a> {
             speech: (capability == Capability::TextToSpeech).then(|| SpeechWish {
                 voice: voice.map(VoiceOnOffer::wish),
                 language: spoken_language(params).map(str::to_owned),
+                words: insists_on_words(params),
             }),
         }
     }
@@ -1480,13 +1543,13 @@ impl<'a> Compiler<'a> {
         self.texts.get(&texts.next()?.from.node).map(String::as_str)
     }
 
-    /// Records that the text on the `inputs` of `node`, which is to speak it,
-    /// has no words.
-    fn check_text(&mut self, node: NodeId, inputs: &[DagInput]) {
+    /// Records that the text on the `inputs` of `node`, which needs one `to`
+    /// do something, has no words.
+    fn check_text(&mut self, node: NodeId, inputs: &[DagInput], to: &str) {
         if self.text(inputs).is_some_and(|text| text.trim().is_empty()) {
             self.errors.push(CompileError::NothingToHear {
                 node,
-                reason: "has no text to speak".to_owned(),
+                reason: format!("has no text {to}"),
             });
         }
     }
@@ -1766,7 +1829,7 @@ fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
         Capability::TextToVideo | Capability::TextToImage | Capability::ImageToVideo => {
             Some(project.primary_format)
         }
-        Capability::TextToSoundEffect | Capability::TextToSpeech => None,
+        Capability::TextToSoundEffect | Capability::TextToSpeech | Capability::Alignment => None,
         // As large as the media it is of.
         Capability::DepthEstimation => None,
         // They make no picture.
@@ -1806,7 +1869,8 @@ fn kind(port: PortType) -> Option<MediaKind> {
         | PortType::PoseTrack
         | PortType::Camera
         | PortType::Faces
-        | PortType::FaceEmbedding => None,
+        | PortType::FaceEmbedding
+        | PortType::Words => None,
     }
 }
 
@@ -3848,6 +3912,7 @@ mod tests {
             references: 0,
             languages: vec!["en".to_owned()],
             longest_text: Some(20),
+            words: true,
         };
         [sounds, own]
     }
@@ -3861,12 +3926,16 @@ mod tests {
         let params = [
             (VOICE_PARAM, ParamValue::Voice(None)),
             (LANGUAGE_PARAM, text("")),
+            (WORDS_PARAM, ParamValue::Bool(false)),
         ];
-        let sound = [("audio", PortType::Audio)];
+        let said = [("audio", PortType::Audio), ("words", PortType::Words)];
         let speech = Some(Capability::TextToSpeech);
-        let speech = node_type("speech", &words, &sound, &params, speech);
+        let speech = node_type("speech", &words, &said, &params, speech);
         let executor = std::sync::Arc::new(crate::run::tests::NoOp);
-        registry.register(speech, executor).unwrap();
+        registry.register(speech, executor.clone()).unwrap();
+        let taken = [("words", PortType::Words)];
+        let subtitles = node_type("subtitles", &taken, &[], &[], None);
+        registry.register(subtitles, executor).unwrap();
         let (revision, today) = (Revision(1), circumstances());
         compile(project, SHOT, revision, &registry, &that_speak(), &today)
     }
@@ -3950,6 +4019,55 @@ mod tests {
         project.characters[0].voice = Some(BO);
         let voice = spoken(&project).voice.unwrap();
         assert_eq!((voice.voice, voice.character), (BO, Some(ANA)));
+    }
+
+    /// Wires the Word Timings of [`SPOKEN`] to a Node that takes them.
+    fn subtitle(project: &mut Project) {
+        let shot = project.storyboard.shot_mut(SHOT_ID).unwrap();
+        let mut graph = Graph(std::mem::take(&mut shot.graph));
+        let subtitles = graph.add("subtitles");
+        graph.connect(SPOKEN, "words", subtitles, "words");
+        shot.graph = graph.0;
+    }
+
+    #[test]
+    fn whoever_takes_word_timings_hears_before_a_run_that_there_are_none() {
+        let mut project = speaking(VoiceChoice::Voice(MARA));
+        subtitle(&mut project);
+        let refused = errors(speak(&project));
+        let none = CompileError::NoWordTimings {
+            node: SPOKEN,
+            endpoint: EndpointId("sounds".to_owned()),
+        };
+        assert_eq!(refused, [none]);
+
+        // Insisting on them rules the Endpoint out.
+        set_in(&mut project, SPOKEN, WORDS_PARAM, ParamValue::Bool(true));
+        let refused = errors(speak(&project));
+        let reason = RejectionReason::LimitUnmet {
+            unmet: LimitUnmet::Words,
+        };
+        let why = refused[0]
+            .rejected()
+            .iter()
+            .map(|r| (&*r.endpoint.0, &r.reason));
+        assert!(
+            Vec::from_iter(why).contains(&("sounds", &reason)),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_node_whose_word_timings_are_taken_insists_on_them() {
+        let mut project = speaking(VoiceChoice::Voice(BO));
+        let without = spoken(&project);
+        subtitle(&mut project);
+        let taken = spoken(&project);
+
+        let insists = |node: &DagNode| node.params[WORDS_PARAM].clone();
+        assert_eq!(insists(&without), ParamValue::Bool(false));
+        assert_eq!(insists(&taken), ParamValue::Bool(true));
+        assert_ne!(taken.key, without.key, "an older result may lack them");
     }
 
     #[test]

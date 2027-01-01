@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::JobAnalysis;
 use crate::compile::CacheKey;
 use crate::error::Error;
+use crate::exec::MediaRef;
 use crate::fallback::{Fallback, Fallbacks};
 use crate::graph::NodeId;
 use crate::jobs::{JobFailure, JobHandle, JobId, JobRequest};
@@ -390,6 +391,8 @@ pub(crate) struct Unfinished {
     /// Set for a [`JobState::Submitted`] Job.
     pub(crate) handle: Option<JobHandle>,
     pub(crate) ports: Vec<PortDecl>,
+    /// What its request passes on ([`JobRequest::passed_on`]).
+    pub(crate) passed_on: Option<MediaRef>,
     /// Those behind its result, its own included.
     pub(crate) fallbacks: Fallbacks,
 }
@@ -601,6 +604,7 @@ mod tests {
 
     fn left(state: JobState, local: bool) -> Unfinished {
         Unfinished {
+            passed_on: None,
             record: record(state),
             provider: ProviderId("fake".to_owned()),
             local,

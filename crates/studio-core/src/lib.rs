@@ -86,6 +86,7 @@ mod timeline;
 mod voice;
 mod waveforms;
 mod weights;
+mod words;
 mod writer;
 
 pub use acceptance::{RunAcceptance, RunNeed};
@@ -107,7 +108,7 @@ pub use character_lock::{
 pub use compile::{
     CAMERA_FIT_PARAM, CHARACTERS_PARAM, CacheKey, CompileError, CompileWarning, DURATION_PARAM,
     DagInput, DagNode, EDIT_RATE_PARAM, ExecutionDag, FRAME_SIZE_PARAM, LANGUAGE_PARAM,
-    RESOLUTION_PARAM, VOICE_PARAM, compile,
+    RESOLUTION_PARAM, VOICE_PARAM, WORDS_PARAM, compile,
 };
 pub use control::{
     ControlKind, ControlLimits, ControlMap, ControlWish, FittedControl, Share, Strength,
@@ -207,3 +208,4 @@ pub use weights::{
     WeightError, WeightFailure, WeightFile, WeightFormat, WeightHash, WeightManifest,
     WeightProgress, WeightStore, WeightWatch, size_in_words,
 };
+pub use words::{MistimedWords, Word, WordTimings};
