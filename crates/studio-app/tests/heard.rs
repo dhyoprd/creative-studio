@@ -196,10 +196,11 @@ fn a_still_shows_for_as_long_as_there_is_sound() {
     let tone = bench.import(fixture("tone.wav"));
     let (shot, _) = bench.take_of(&[still, tone]);
 
+    let [_, sound] = bench.lengths(tone);
     let source = PlaybackSource::Shot { shot, take: None };
-    let heard = bench.hear(source, Rational::new(1, 4).unwrap());
+    let heard = bench.hear(source, sound);
 
-    assert_heard(&heard, &sound_of(&fixture("tone.wav"), 12_000));
+    assert_heard(&heard, &sound_of(&fixture("tone.wav"), heard.len() / 2));
 }
 
 /// Its last frame stays, as the sound isn't over.

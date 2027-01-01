@@ -47,6 +47,10 @@ pub const RESTYLE_ENDPOINT: &str = "fal-ai/ltx-2.3-22b/distilled/reference-video
 pub const SPEECH_ENDPOINT: &str = "fal-ai/chatterbox/text-to-speech";
 /// [`SPEECH_ENDPOINT`]'s, faster and for less.
 pub const TURBO_SPEECH_ENDPOINT: &str = "fal-ai/chatterbox/text-to-speech/turbo";
+/// Its Endpoint for music.
+pub const MUSIC_ENDPOINT: &str = "fal-ai/stable-audio-25/text-to-audio";
+/// Its Endpoint for the sound that goes with a video.
+pub const FOLEY_ENDPOINT: &str = "mirelo-ai/sfx2.1/video-to-audio";
 /// The prompt of `fal/still_made`, `fal/video_made` and
 /// `fal/picture_animated`.
 pub const PROMPT: &str = "A lighthouse at dusk";
@@ -394,18 +398,31 @@ pub fn upload_of_a_video() -> (Recording, String) {
 /// uploaded as a WAV and another as an MP3, each once, and can be found there
 /// from then on.
 pub fn speeches(endpoint: &str) -> Vec<Recording> {
-    let link = uploaded_to(&Recording::load("fal/speech_made"));
-    let mut recordings = recordings(["fal/speech_made", "fal/speeches_more"]);
-    let first = uploaded_to(&recordings[0]);
-    let json = serde_json::to_string(&recordings[1]).unwrap();
-    let json = json.replace(&link.replace("scrubbed", "scrubbed1"), &first);
-    recordings[1] = serde_json::from_str(&json).unwrap();
-    for link in [first, uploaded_to(&recordings[1])] {
-        recordings[1].exchanges.push(file_at(&link, b"a sound"));
-    }
+    let mut recordings = of_one_upload(["fal/speech_made", "fal/speeches_more"]);
+    let second = uploaded_to(&recordings[1]);
+    recordings[1].exchanges.push(file_at(&second, b"a sound"));
     for recording in &mut recordings {
         speak_on(recording, endpoint);
     }
+    recordings
+}
+
+/// Everything recorded about the sound that goes with [`footage`], whose copy is
+/// uploaded once.
+pub fn foleys() -> Vec<Recording> {
+    of_one_upload(["fal/foley_made", "fal/foley_more"])
+}
+
+/// [`recordings`] of two names, the second of which has Jobs that work from
+/// what the first one uploads. That can be found there from then on.
+fn of_one_upload(names: [&str; 2]) -> Vec<Recording> {
+    let recorded = uploaded_to(&Recording::load(names[0]));
+    let mut recordings = recordings(names);
+    let link = uploaded_to(&recordings[0]);
+    let json = serde_json::to_string(&recordings[1]).unwrap();
+    let json = json.replace(&recorded.replace("scrubbed", "scrubbed1"), &link);
+    recordings[1] = serde_json::from_str(&json).unwrap();
+    recordings[1].exchanges.push(file_at(&link, b"media"));
     recordings
 }
 
@@ -531,4 +548,49 @@ pub fn still_and_animation() -> Vec<Recording> {
     let url = fetched_from(&recordings[0]);
     start_from(&mut recordings[1], &url);
     recordings
+}
+
+/// Writes a video of Frames that start when `starts` says, in thousandths of a
+/// second, and end at `end`. Each is brighter than the one before it.
+pub fn write_greys(file: &Path, starts: &[i64], end: i64) {
+    let at = |millis| Rational::new(millis, 1000).unwrap();
+    let color = ColorMeta {
+        matrix: YuvMatrix::Bt709,
+        range: ColorRange::Full,
+    };
+    let encoding = VideoEncoding {
+        codec: VideoCodec::Ffv1,
+        width: 64,
+        height: 48,
+        frame_rate: Rational::whole(10),
+        format: PixelFormat::Rgb8,
+        color,
+    };
+    let sink = Writer::new().create_timed(file, &encoding, at(end));
+    let mut sink = sink.unwrap();
+    for (index, start) in starts.iter().enumerate() {
+        sink.write_frame(&Frame {
+            pts: at(*start),
+            width: 64,
+            height: 48,
+            format: PixelFormat::Rgb8,
+            color,
+            data: vec![grey(index); PixelFormat::Rgb8.frame_len(64, 48)],
+        })
+        .unwrap();
+    }
+    sink.finish().unwrap();
+}
+
+/// How bright the Frame at `index` of [`write_greys`]'s videos is.
+pub fn grey(index: usize) -> u8 {
+    40 + 50 * index as u8
+}
+
+/// The videos that were uploaded, in order.
+pub fn copies(server: &Loopback) -> Vec<Vec<u8>> {
+    let requests = server.requests().into_iter();
+    let videos =
+        requests.filter(|r| r.method == "PUT" && r.header("content-type") == Some("video/webm"));
+    videos.map(|upload| upload.body).collect()
 }

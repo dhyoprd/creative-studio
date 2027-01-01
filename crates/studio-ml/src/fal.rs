@@ -26,9 +26,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 use studio_core::{
-    BlobHash, CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobOutput,
-    JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, MediaSpec, PhaseSink,
-    Price, Provider, ProviderError, ProviderFuture, ProviderId, ProviderKey,
+    BlobHash, CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobInput,
+    JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, MediaRef,
+    MediaSpec, PhaseSink, Price, Provider, ProviderError, ProviderFuture, ProviderId, ProviderKey,
 };
 use tokio::time::timeout;
 
@@ -164,6 +164,11 @@ impl Fal {
                 Upload::picture(given, largest.unwrap_or(u64::MAX)).await?;
             }
         }
+        let steady_link = async |steady: Steady, media: &MediaRef, given: &JobInput| {
+            let (copy, how) = (steady.copy(given, workspace), steady.to_string());
+            let link = self.storage.link(&client, media, &how, copy, workspace);
+            unless_cancelled(workspace, link).await
+        };
         for media in request.inputs() {
             let given = given(workspace, media)?;
             let (field, link) = match model.takes {
@@ -181,11 +186,7 @@ impl Fal {
                 Takes::Several { largest, .. } => {
                     let link = match &media.spec {
                         MediaSpec::Video(_) => {
-                            let steady = Steady::of(request)?;
-                            let copy = steady.copy(given, workspace);
-                            let how = steady.to_string();
-                            let link = self.storage.link(&client, media, &how, copy, workspace);
-                            unless_cancelled(workspace, link).await?
+                            steady_link(Steady::of(request)?, media, given).await?
                         }
                         MediaSpec::Audio(_) => {
                             let sound = Upload::sound(given, workspace);
@@ -200,6 +201,15 @@ impl Fal {
                     };
                     links.push(link);
                     continue;
+                }
+                Takes::Video { field } => {
+                    let MediaSpec::Video(video) = &media.spec else {
+                        return Err(ProviderError::Unsupported {
+                            reason: "it takes a video".to_owned(),
+                        });
+                    };
+                    let steady = Steady::all_of(video)?;
+                    (field, steady_link(steady, media, given).await?)
                 }
                 Takes::VideoToMap { field, frames } => {
                     let video = Source::of(given, frames, workspace);
@@ -418,9 +428,9 @@ struct Output {
 /// A PNG of 8.3 megapixels, the most any of its Models here makes, has at most
 /// 67 million bytes of pixels, at 16 bits a channel. The longest video is 30
 /// seconds, and fits at 140 megabits a second, several times what a vendor
-/// spends on 1080p. The longest text that is spoken is some ten minutes, which
-/// as stereo at 48 kHz in 32 bits is 230 megabytes.
-const OUTPUTS: [Output; 4] = [
+/// spends on 1080p. The longest sound that is asked for is ten minutes, which as
+/// stereo at 48 kHz in 32 bits is 230 megabytes.
+const OUTPUTS: [Output; 5] = [
     Output {
         at: "/images/0/url",
         largest: 128 << 20,
@@ -436,7 +446,14 @@ const OUTPUTS: [Output; 4] = [
         largest: LARGEST_SOUND,
         is_picture: false,
     },
-    // Chatterbox Turbo's page has the URL itself in its example.
+    // Mirelo's, which makes one or several.
+    Output {
+        at: "/audio/0/url",
+        largest: LARGEST_SOUND,
+        is_picture: false,
+    },
+    // Chatterbox Turbo's page has the URL itself in its example, and so has
+    // Stable Audio's.
     Output {
         at: "/audio",
         largest: LARGEST_SOUND,
@@ -547,11 +564,12 @@ mod tests {
     }
 
     #[test]
-    fn a_sound_is_found_in_either_form() {
+    fn a_sound_is_found_in_every_form() {
         let url = "https://v3b.fal.media/files/a.wav";
         for body in [
             json!({ "audio": { "url": url, "content_type": "audio/wav" } }),
             json!({ "audio": url }),
+            json!({ "audio": [{ "url": url, "content_type": "audio/wav" }] }),
         ] {
             let found = output(body.to_string().as_bytes()).map(|(url, _)| url);
             assert_eq!(found.as_deref(), Ok(url), "{body}");

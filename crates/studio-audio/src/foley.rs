@@ -7,7 +7,7 @@ use studio_core::{
     NodeVersion, PortDecl, PortType, Values,
 };
 
-use crate::{media_on, words_on};
+use crate::{media_on, text_taken};
 
 /// A generic Job Node for `Capability::VideoToAudio`: the effects and ambience
 /// that go with its `video` input, on its `audio` output, as long as that is.
@@ -42,9 +42,10 @@ pub(crate) fn request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, 
     if let Some(length) = Extent::of(&video.spec).duration {
         ctx.hold_to_limits(|limits| limits.take_length(length))?;
     }
+    let prompt = text_taken("prompt", ctx, inputs)?;
     Ok(JobRequest::VideoToAudio {
         video: video.clone(),
-        prompt: words_on("prompt", inputs).map(str::to_owned),
+        prompt: prompt.map(str::to_owned),
         seed: ctx.node.seed,
     })
 }

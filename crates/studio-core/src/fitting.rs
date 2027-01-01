@@ -79,8 +79,8 @@ pub struct Limits {
     /// The parts of a request that it takes one of each pair of, but not both.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refuses: Vec<[RequestPart; 2]>,
-    /// What it takes of Voices and text, if it speaks. No Voice unless it says
-    /// otherwise.
+    /// What it takes of Voices, if it speaks, and how much text. No Voice
+    /// unless it says otherwise.
     #[serde(default, skip_serializing_if = "SpeechLimits::is_nothing")]
     pub speech: SpeechLimits,
     /// Whether it can promise that nobody sings, if it makes music.

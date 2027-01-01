@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use studio_core::api::{Command, Reply, RunOutcome};
 use studio_core::{
     AudioSpec, CompileError, DagNode, EditRate, Error, Format, JobRequest, MediaReader, MediaSpec,
-    MediaWriter, Millionths, NodeId, ParamValue, Rational, SampleDepth, SoundFormat, SoundLayout,
-    VideoCodec, VideoEncoding,
+    MediaWriter, Millionths, NodeId, ParamValue, Rational, RejectionReason, SampleDepth,
+    SoundFormat, SoundLayout, VideoCodec, VideoEncoding,
 };
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::test_provider::Frames;
@@ -175,6 +175,19 @@ pub fn refusals(film: &mut Film<'_>) -> Vec<CompileError> {
         panic!("expected GraphInvalid");
     };
     errors
+}
+
+/// Why `endpoint` was ruled out for the only Node of the owner that no Endpoint
+/// can run.
+pub fn why_not(film: &mut Film<'_>, endpoint: &str) -> RejectionReason {
+    let refused = refusals(film);
+    let [error] = &refused[..] else {
+        panic!("expected one error, got {refused:?}");
+    };
+    let mut rejected = error.rejected().iter();
+    let rejected = rejected.find(|rejected| rejected.endpoint.0 == endpoint);
+    let rejected = rejected.unwrap_or_else(|| panic!("{error:?}"));
+    rejected.reason.clone()
 }
 
 /// How long compile says that the sound of `node` is.

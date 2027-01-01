@@ -43,7 +43,7 @@ pub(crate) struct Alignment;
 impl Executor for Alignment {
     fn execute(&self, ctx: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError> {
         let missing = |what| ExecError::failed(format!("the {ALIGNMENT} Node has no {what}"));
-        let text = text_taken(ctx, inputs)?;
+        let text = text_taken("text", ctx, inputs)?;
         let text = text.ok_or_else(|| missing("text to find in the sound"))?;
         let media = inputs.get(AUDIO).and_then(Value::as_media);
         let request = JobRequest::Alignment {

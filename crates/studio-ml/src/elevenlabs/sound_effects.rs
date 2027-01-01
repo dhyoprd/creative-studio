@@ -5,15 +5,13 @@
 
 use std::time::Duration;
 
-use reqwest::Method;
-use reqwest::header::{CONTENT_TYPE, HeaderValue};
 use serde_json::json;
 use studio_core::{
     Capability, Date, Durations, EndpointDescriptor, JobHandle, JobRequest, JobWorkspace, Limits,
     OutputRights, Price, PriceUnit, ProviderError, Rational, UsageTerms, Usd,
 };
 
-use super::{ElevenLabs, KEY, Made, not_made, not_offered};
+use super::{ElevenLabs, not_offered};
 use crate::ELEVENLABS;
 use crate::http::Call;
 
@@ -74,20 +72,8 @@ pub(super) async fn submit(
     if let Some(duration) = duration {
         body["duration_seconds"] = (duration.num() as f64 / f64::from(duration.den())).into();
     }
-    let key = adapter.key().await.map_err(ProviderError::Failed)?;
-    let call = Call::new(Method::POST, URL)
-        .map_err(|error| not_made(error, ACTION))?
-        .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
-        .body(body.to_string().into_bytes())
-        .key(KEY, key)
-        .timeout(PATIENCE)
-        .busy_is_final();
-    let sound = adapter.run(&call, ACTION, workspace).await?;
-    let file_name = adapter.save(&sound.body, "mp3", workspace).await?;
-    Ok(adapter.done(Made::Sound {
-        file_name,
-        words: Vec::new(),
-    }))
+    let call = |call: Call| call.timeout(PATIENCE);
+    adapter.make_mp3(URL, &body, call, ACTION, workspace).await
 }
 
 /// SFX v3 by ElevenLabs.
