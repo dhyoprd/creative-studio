@@ -234,6 +234,16 @@ impl<T> Shelf<T> {
     }
 }
 
+/// What `make` makes on the GPU, if that has room for it.
+pub(crate) fn made<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> Result<T, UploadError> {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let made = make();
+    match pollster::block_on(scope.pop()) {
+        Some(_) => Err(UploadError::NoRoom),
+        None => Ok(made),
+    }
+}
+
 /// Takes bytes to the GPU a strip at a time, and waits for each to be there. All
 /// at once they would take the same room twice over, and hold up whoever
 /// draws meanwhile: without room for what is on its way `wgpu` gives up the
@@ -278,8 +288,7 @@ impl Strips<'_> {
         }
     }
 
-    /// Fills the `level` of `texture`, which is `size` large, with `pixels` of four
-    /// bytes each.
+    /// Fills the `level` of `texture`, which is `size` large, with `pixels`.
     pub(crate) fn paint(
         &mut self,
         texture: &wgpu::Texture,
@@ -287,7 +296,7 @@ impl Strips<'_> {
         size: wgpu::Extent3d,
         pixels: &[u8],
     ) {
-        let row = size.width as usize * 4;
+        let row = pixels.len() / size.height as usize;
         let rows = (STRIP / row).max(1);
         for (strip, pixels) in (0..).zip(pixels.chunks(rows * row)) {
             self.queue.write_texture(

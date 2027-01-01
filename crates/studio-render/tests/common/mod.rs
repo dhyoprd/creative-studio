@@ -1,4 +1,10 @@
-//! What several of the render checks are held against.
+//! What several of the render checks share.
+
+// Each check uses its own part of it.
+#![allow(dead_code)]
+
+pub mod panorama;
+pub mod studio;
 
 use serde::Deserialize;
 use studio_core::{Format, Framing, Millionths, Sensor};

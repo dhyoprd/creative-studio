@@ -1,7 +1,7 @@
 //! What is drawn of a Set: the ground, a person, and from outside the camera
 //! with its path and keys.
 
-use studio_core::{Camera, CameraKey, CameraPath, Format, Millionths, Rational};
+use studio_core::{Camera, CameraKey, CameraPath, Format, Light, LightKind, Millionths, Rational};
 
 use crate::view::{Matrix, View, along, apply, cross, dot};
 
@@ -164,11 +164,7 @@ impl Drawing {
         const AROUND: usize = 12;
         const ROUND: usize = 4;
         let axis = unit([0, 1, 2].map(|i| to[i] - from[i]));
-        let aside = unit(match axis[1].abs() > 0.9 {
-            true => cross(axis, [1.0, 0.0, 0.0]),
-            false => cross(axis, [0.0, 1.0, 0.0]),
-        });
-        let other = cross(axis, aside);
+        let [aside, other] = across(axis);
         // Rings from one tip to the other: which end each is about, and how
         // far along the axis its normals lean.
         let quarter = std::f64::consts::FRAC_PI_2;
@@ -235,6 +231,76 @@ impl Drawing {
         }
     }
 
+    /// Where `light` is, in its own colour, and where it shines. One that is nowhere
+    /// is shown before where the world begins, on its way there.
+    pub fn light(&mut self, light: &Light, view: &View) {
+        /// How long what shows a direction is, in metres.
+        const LENGTH: f64 = 0.8;
+        const AROUND: usize = 24;
+        const AWAY: f64 = 3.0;
+        let of = |numbers: [Millionths; 3]| numbers.map(Millionths::value);
+        let colour = of(light.settings.color.0).map(|part| part as f32);
+        let brightest = colour.into_iter().fold(0.0, f32::max);
+        // However dark it is, it is seen where it is.
+        let colour = match brightest > 0.0 {
+            true => colour.map(|part| (part / brightest).max(0.1)),
+            false => [0.3; 3],
+        };
+        let position = match light.settings.kind {
+            LightKind::Point { position } | LightKind::Spot { position, .. } => of(position),
+            LightKind::Directional { direction } => along([0.0; 3], of(direction), -AWAY),
+        };
+        let size = 0.015 * view.distance(position);
+        match light.settings.kind {
+            LightKind::Point { .. } => {
+                let ways = [-1.0, 0.0, 1.0];
+                for x in ways {
+                    for y in ways {
+                        for z in ways.into_iter().filter(|z| [x, y, *z] != [0.0; 3]) {
+                            let way = unit([x, y, z]);
+                            let from = along(position, way, size * 0.4);
+                            self.line(from, along(position, way, size), colour, 2.0);
+                        }
+                    }
+                }
+            }
+            LightKind::Spot {
+                direction, outer, ..
+            } => {
+                let direction = of(direction);
+                let [aside, other] = across(direction);
+                let (sin, cos) = outer.value().to_radians().sin_cos();
+                let edge = |turn: usize| {
+                    let turn = std::f64::consts::TAU * turn as f64 / AROUND as f64;
+                    let at = along(position, direction, cos * LENGTH);
+                    let at = along(at, aside, turn.cos() * sin * LENGTH);
+                    along(at, other, turn.sin() * sin * LENGTH)
+                };
+                for turn in 0..AROUND {
+                    self.line(edge(turn), edge(turn + 1), colour, 2.0);
+                    if turn % (AROUND / 4) == 0 {
+                        self.line(position, edge(turn), colour, 2.0);
+                    }
+                }
+                self.line(position, along(position, direction, LENGTH), colour, 2.0);
+            }
+            LightKind::Directional { direction } => {
+                let direction = of(direction);
+                let sides = across(direction);
+                let begins = [(0.0, 0.0), (0.2, 0.0), (-0.1, 0.17), (-0.1, -0.17)];
+                for (x, y) in begins {
+                    let begin = along(along(position, sides[0], x), sides[1], y);
+                    let end = along(begin, direction, LENGTH);
+                    self.line(begin, end, colour, 2.0);
+                    for side in [1.0, -1.0] {
+                        let barb = along(along(end, direction, -0.1), sides[0], side * 0.05);
+                        self.line(end, barb, colour, 2.0);
+                    }
+                }
+            }
+        }
+    }
+
     /// The camera as the lines from its lens to the corners of its picture,
     /// with a mark on the upper edge.
     pub fn camera(&mut self, camera: &Camera, format: Format) {
@@ -276,6 +342,15 @@ fn between(path: &CameraPath, two: &[CameraKey], piece: usize, pieces: usize) ->
 
 pub(super) fn position(camera: &Camera) -> [f64; 3] {
     camera.position.map(Millionths::value)
+}
+
+/// Two directions of length 1 that are square to `axis` and to each other.
+fn across(axis: [f64; 3]) -> [[f64; 3]; 2] {
+    let aside = unit(match axis[1].abs() > 0.9 {
+        true => cross(axis, [1.0, 0.0, 0.0]),
+        false => cross(axis, [0.0, 1.0, 0.0]),
+    });
+    [aside, cross(axis, aside)]
 }
 
 fn unit(vector: [f64; 3]) -> [f64; 3] {

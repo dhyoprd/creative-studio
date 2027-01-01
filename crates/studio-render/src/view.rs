@@ -88,6 +88,17 @@ impl View {
         (clip[2] >= 0.0).then(|| [clip[0] / clip[3], clip[1] / clip[3]])
     }
 
+    /// From the eye to the middle of the picture, 1 away, and from there to its right
+    /// and its upper edge.
+    pub(crate) fn towards(&self) -> [[f64; 3]; 3] {
+        let [right, up, back] = self.axes;
+        [
+            back.map(|part| -part),
+            right.map(|part| part * self.half[0]),
+            up.map(|part| part * self.half[1]),
+        ]
+    }
+
     /// Half of what is seen `distance` away, across and up, in metres.
     pub(crate) fn half_at(&self, distance: f64) -> [f64; 2] {
         self.half.map(|half| half * distance)

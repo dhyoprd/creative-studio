@@ -366,6 +366,14 @@ pub struct ResolvedSet {
     pub environment: Option<ResolvedEnvironment>,
 }
 
+impl ResolvedSet {
+    /// Whether anything is there to light it. What isn't lit is lit evenly from all
+    /// sides, so that it isn't just black.
+    pub fn is_lit(&self) -> bool {
+        !self.lights.is_empty() || self.environment.is_some()
+    }
+}
+
 /// A Set Piece with what it is of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ResolvedSetPiece {

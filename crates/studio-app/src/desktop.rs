@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupExisting};
-use studio_core::Engine;
+use studio_core::{Engine, MediaReader};
+use studio_media::{Decoding, Reader};
 use studio_render::{RenderError, SharedDevice, TextureRegistry, shared_device_for};
 use studio_ui::{NativeDialogs, Workspace};
 use winit::application::ApplicationHandler;
@@ -25,6 +26,11 @@ pub fn wgpu_setup(gpu: SharedDevice) -> WgpuSetup {
         device: gpu.device,
         queue: gpu.queue,
     })
+}
+
+/// What the window reads the pictures with that it draws by itself.
+pub fn media_reader() -> Arc<dyn MediaReader> {
+    Arc::new(Reader::new(Decoding::Software))
 }
 
 /// Why the desktop app could not run.
@@ -67,6 +73,7 @@ pub fn run(engine: Engine, previews: Arc<TextureRegistry>) -> Result<(), Desktop
                 cc,
                 engine,
                 previews,
+                media_reader(),
                 Box::new(NativeDialogs),
             )))
         }),

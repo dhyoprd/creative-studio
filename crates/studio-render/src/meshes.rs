@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::compositor::CANVAS;
+use crate::light::{Lighting, Lit, SHADER};
 use crate::renderer::{Gpu, UNIFORM};
 use crate::three_d::{
     Covers, Looks, Material, Mesh, Picture, Sampling, SeeThrough, Surface, Vertex, Wrap,
 };
-use crate::uploads::{Strips, Taking, UploadError};
+use crate::uploads::{Strips, Taking, UploadError, made};
 use crate::view::{Matrix, View, after, apply, cross, dot};
 
 /// How many bytes a [`Vertex`] takes, and the place of a mesh.
@@ -111,7 +112,7 @@ impl MeshUploader {
         let mut bytes = 0;
         let mut views = Vec::new();
         for picture in &looks.pictures {
-            let texture = self.made(|| texture(&self.device, picture))?;
+            let texture = made(&self.device, || texture(&self.device, picture))?;
             write_picture(&mut strips, &texture, picture);
             views.push(texture.create_view(&Default::default()));
             bytes += picture.bytes();
@@ -135,16 +136,6 @@ impl MeshUploader {
         Ok((GpuMesh { parts }, bytes))
     }
 
-    /// What `make` makes on the GPU, if that has room for it.
-    fn made<T>(&self, make: impl FnOnce() -> T) -> Result<T, UploadError> {
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let made = make();
-        match pollster::block_on(scope.pop()) {
-            Some(_) => Err(UploadError::NoRoom),
-            None => Ok(made),
-        }
-    }
-
     /// `surfaces` in one piece.
     fn part(
         &self,
@@ -157,7 +148,7 @@ impl MeshUploader {
         };
         let corners = count(|surface| surface.indices.len());
         let buffer = |size, usage| {
-            self.made(|| {
+            made(&self.device, || {
                 self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("a mesh"),
                     size,
@@ -433,6 +424,7 @@ pub(crate) struct MeshRenderer {
 pub(crate) struct Meshes<'a> {
     renderer: &'a MeshRenderer,
     placed: &'a [Placed],
+    lit: &'a Lit,
     eye: wgpu::BindGroup,
     places: wgpu::Buffer,
     /// Those of which [`Placed`] and which [`Part`] of it, from the farthest to
@@ -441,13 +433,29 @@ pub(crate) struct Meshes<'a> {
 }
 
 impl MeshRenderer {
-    pub(crate) fn new(gpu: &Gpu, samples: u32, depth: wgpu::TextureFormat) -> MeshRenderer {
+    /// For pictures of `samples` to a pixel with a `depth` of their own, lit by
+    /// `lighting`.
+    pub(crate) fn new(
+        gpu: &Gpu,
+        lighting: &Lighting,
+        samples: u32,
+        depth: wgpu::TextureFormat,
+    ) -> MeshRenderer {
         let device = &gpu.device;
-        let shader = device.create_shader_module(wgpu::include_wgsl!("mesh.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("meshes"),
+            source: wgpu::ShaderSource::Wgsl(
+                format!("{SHADER}{}", include_str!("mesh.wgsl")).into(),
+            ),
+        });
         let eye = gpu.uniform_layout("the eye on meshes");
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("meshes"),
-            bind_group_layouts: &[Some(&eye), Some(gpu.mesh_uploader.layout())],
+            bind_group_layouts: &[
+                Some(lighting.layout()),
+                Some(&eye),
+                Some(gpu.mesh_uploader.layout()),
+            ],
             immediate_size: 0,
         });
         let corners = wgpu::vertex_attr_array![
@@ -518,12 +526,13 @@ impl MeshRenderer {
         }
     }
 
-    /// Gets `placed` ready to be drawn as `view` sees them.
+    /// Gets `placed` ready to be drawn as `view` sees them in the light `lit`.
     pub(crate) fn prepare<'a>(
         &'a self,
         gpu: &Gpu,
         view: &View,
         placed: &'a [Placed],
+        lit: &'a Lit,
     ) -> Meshes<'a> {
         // With the eye in the middle of the world, as far away from where the
         // world begins numbers are too coarse.
@@ -555,6 +564,7 @@ impl MeshRenderer {
         Meshes {
             renderer: self,
             placed,
+            lit,
             eye: gpu.uniform("the eye on meshes", &self.eye, eye),
             places,
             see_through: see_through.into_iter().map(|(_, which)| which).collect(),
@@ -598,8 +608,9 @@ impl Meshes<'_> {
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, at: usize, part: &Part, unseen: Unseen) {
         let at = at as u32;
         pass.set_pipeline(&self.renderer.pipelines[&(part.look.is_see_through, unseen)]);
-        pass.set_bind_group(0, &self.eye, &[]);
-        pass.set_bind_group(1, &part.look.bindings, &[]);
+        self.lit.bind(pass);
+        pass.set_bind_group(1, &self.eye, &[]);
+        pass.set_bind_group(2, &part.look.bindings, &[]);
         pass.set_vertex_buffer(0, part.vertices.slice(..));
         pass.set_vertex_buffer(1, self.places.slice(..));
         pass.set_index_buffer(part.indices.slice(..), wgpu::IndexFormat::Uint32);

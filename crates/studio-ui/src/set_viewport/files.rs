@@ -26,9 +26,15 @@ enum Answer {
 impl Files {
     /// Has the engine asked for what `set` shows, if it wasn't before.
     pub(super) fn want(&mut self, set: &ResolvedSet) {
-        for placed in &set.set_pieces {
-            let answer = self.answers.entry(placed.media.blob);
-            answer.or_insert(Answer::Due(placed.piece.asset));
+        let pieces = set.set_pieces.iter();
+        let pieces = pieces.map(|placed| (placed.media.blob, placed.piece.asset));
+        let environment = set.environment.iter().filter_map(|it| {
+            let media = it.media.as_ref()?;
+            Some((media.blob, it.environment.picture()?))
+        });
+        for (blob, asset) in pieces.chain(environment) {
+            let answer = self.answers.entry(blob);
+            answer.or_insert(Answer::Due(asset));
         }
     }
 
