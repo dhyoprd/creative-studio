@@ -71,6 +71,13 @@ pub(super) const MAP_TERMS: &str = "fal gets a copy of each Control Map and of t
      fal keeps the request, with the prompt and those links, for 90 days, and what it makes for \
      at least 7 days, open to anyone with the link to it";
 
+/// [`MEDIA_TERMS`] for an Endpoint that works from a recording. Its copy is
+/// [`super::sound`]'s.
+pub(super) const SOUND_TERMS: &str = "fal gets the recording, or an uncompressed copy of it, and is \
+     asked to delete it after 24 hours. Until then anyone with its link can open it. By default, \
+     fal keeps the request, with the text and that link, for 90 days, and what it makes for at \
+     least 7 days, open to anyone with the link to it";
+
 /// A Job may wait in fal's queue before its Model reads the file, so a link
 /// that ends sooner than this isn't used any more.
 const UPLOAD_MARGIN: u64 = 6 * HOUR;

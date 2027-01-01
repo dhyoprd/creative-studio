@@ -14,7 +14,7 @@ use studio_core::{
 };
 
 use super::steady::Steady;
-use super::storage::{MAP_TERMS, MEDIA_TERMS, VIDEO_TERMS};
+use super::storage::{MAP_TERMS, MEDIA_TERMS, SOUND_TERMS, VIDEO_TERMS};
 use crate::{FAL, camera, characters};
 
 /// One Model on fal.
@@ -266,8 +266,9 @@ pub(super) fn model(id: &str) -> Option<&'static Model> {
 // were read on 2026-12-24, from
 // <https://artificialanalysis.ai/image/leaderboard/text-to-image>,
 // <https://artificialanalysis.ai/video/leaderboard/text-to-video> and
-// <https://artificialanalysis.ai/video/leaderboard/image-to-video>. They are of
-// the Models as their vendors serve them, some with sound.
+// <https://artificialanalysis.ai/video/leaderboard/image-to-video>, and on
+// 2027-01-01 from <https://artificialanalysis.ai/text-to-speech/leaderboard>.
+// They are of the Models as their vendors serve them, some with sound.
 //
 // No page of fal's says how long a Model typically takes, so no Endpoint here
 // does.
@@ -1367,7 +1368,8 @@ fn video_depth_input(request: &JobRequest) -> Result<Value, ProviderError> {
 /// - Limits: its `/api` page has one recording and a text of "maximum 5000
 ///   characters". It names no length for the recording. The publisher's code
 ///   goes by the first ten seconds of it
-///   (<https://github.com/resemble-ai/chatterbox>).
+///   (<https://github.com/resemble-ai/chatterbox>), so the minute here is ours:
+///   no more of anybody's voice is to lie open at fal than is of use.
 /// - Use: fal's registry has it as "commercial", and the Model's licence is MIT.
 ///   What it makes has the publisher's watermark in it, which can't be heard.
 /// - Seed: "Assuming all other properties didn't change, a fixed seed should
@@ -1377,7 +1379,7 @@ fn video_depth_input(request: &JobRequest) -> Result<Value, ProviderError> {
 /// Read 2027-01-01.
 fn chatterbox() -> EndpointDescriptor {
     EndpointDescriptor {
-        // Rated 1024 on <https://artificialanalysis.ai/text-to-speech/leaderboard>.
+        // Rated 1024.
         quality: 0.53,
         // A line of a hundred characters.
         est_cost_usd: 0.0025,
@@ -1389,6 +1391,10 @@ fn chatterbox() -> EndpointDescriptor {
         limits: Limits {
             speech: SpeechLimits {
                 references: 1,
+                reference_lengths: ReferenceLengths {
+                    longest: Some(Rational::whole(60)),
+                    ..ReferenceLengths::default()
+                },
                 languages: vec!["en".to_owned()],
                 longest_text: Some(5000),
                 ..SpeechLimits::default()
@@ -1397,7 +1403,7 @@ fn chatterbox() -> EndpointDescriptor {
         },
         output_rights: Some(OutputRights::Commercial),
         usage_terms: Some(UsageTerms::Commercial),
-        media_terms: Some(MEDIA_TERMS.to_owned()),
+        media_terms: Some(SOUND_TERMS.to_owned()),
         takes_seed: true,
         reproducible: true,
         ..EndpointDescriptor::new(
@@ -1417,7 +1423,8 @@ fn chatterbox() -> EndpointDescriptor {
 ///   "$0.020 per 1000 characters".
 /// - Limits: its `/api` page says "custom audio file (5-10 seconds)". The
 ///   publisher's code refuses one of exactly five seconds: "Audio prompt must be
-///   longer than 5 seconds!"
+///   longer than 5 seconds!" The tenth over that leaves room for a sound that
+///   lost some samples on its way.
 /// - The rest is as with [`chatterbox`]. Its seed is "for reproducible results".
 ///
 /// Read 2027-01-01.

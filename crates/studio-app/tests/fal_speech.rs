@@ -92,12 +92,19 @@ fn lasting(seconds: f64, level: f32) -> Vec<f32> {
     vec![level; (seconds * f64::from(RATE)) as usize]
 }
 
-/// Has `voice` go by these samples.
-fn record(film: &mut Film<'_>, bundles: &Path, voice: VoiceId, samples: &[f32]) {
+/// Has `voice` go by these samples, or the part of them between two half
+/// seconds.
+fn record(
+    film: &mut Film<'_>,
+    bundles: &Path,
+    voice: VoiceId,
+    samples: &[f32],
+    halves: Option<[i64; 2]>,
+) {
     let file = bundles.join(format!("{voice:?}-{}.wav", samples.len()));
     write(&file, SoundLayout::Mono, samples);
     let asset = film.import(&file);
-    refer(film, voice, asset, None);
+    refer(film, voice, asset, halves);
 }
 
 /// Adds a Node in which `choice` says `text`.
@@ -116,14 +123,16 @@ fn sent(server: &Loopback, method: &str, part: &str) -> Vec<Received> {
     server.requests().into_iter().filter(asked).collect()
 }
 
-/// Ana and Bo each go by a recording, and speak in one Shot.
+/// Ana goes by all of a recording and Bo by a part of one, and they speak in
+/// one Shot.
 fn two_characters_speak_in_one_shot(studio: &mut dyn Studio, bundles: &Path, server: &Loopback) {
     let film = &mut film(studio, bundles);
     let (ana, ana_voice) = cast(film, "Ana");
     let (bo, bo_voice) = cast(film, "Bo");
     let (ana_sounds, bo_sounds) = (lasting(6.0, 0.25), lasting(7.5, 0.5));
-    record(film, bundles, ana_voice, &ana_sounds);
-    record(film, bundles, bo_voice, &bo_sounds);
+    let around = [lasting(0.5, 0.0), bo_sounds.clone(), lasting(4.0, 0.0)].concat();
+    record(film, bundles, ana_voice, &ana_sounds, None);
+    record(film, bundles, bo_voice, &around, Some([1, 16]));
     let mix = film.add("mix", []);
     for (at, (choice, (line, endpoint))) in [ana, bo, ana].into_iter().zip(LINES).enumerate() {
         let speech = speaks(film, choice, line);
@@ -156,7 +165,7 @@ fn two_characters_speak_in_one_shot(studio: &mut dyn Studio, bundles: &Path, ser
         let bytes = in_16_bits(samples);
         let of = uploaded.iter().filter(|put| put.body == bytes);
         let [put] = &Vec::from_iter(of)[..] else {
-            panic!("each is uploaded once, as it is");
+            panic!("each is uploaded once, and nothing else of it");
         };
         put.url.as_str().split('?').next().unwrap().to_owned()
     };
@@ -182,16 +191,20 @@ fn two_characters_speak_in_one_shot_over_json_rpc() {
     over_json_rpc(server(), two_characters_speak_in_one_shot);
 }
 
-/// Why `endpoint` can't run the only Node that nobody can.
+/// What is past the limits of the Endpoint that the only Node is pinned to.
+fn unmet(film: &mut Film<'_>) -> LimitUnmet {
+    match &refusals(film)[..] {
+        [CompileError::LimitUnmet { unmet, .. }] => unmet.clone(),
+        other => panic!("expected LimitUnmet, got {other:?}"),
+    }
+}
+
+/// Why `endpoint` was ruled out for the only Node, which no Endpoint can run.
 fn why_not(film: &mut Film<'_>, endpoint: &str) -> RejectionReason {
     let refused = refusals(film);
     let [error] = &refused[..] else {
         panic!("expected one error, got {refused:?}");
     };
-    if let CompileError::LimitUnmet { unmet, .. } = error {
-        let unmet = unmet.clone();
-        return RejectionReason::LimitUnmet { unmet };
-    }
     let mut rejected = error.rejected().iter();
     let rejected = rejected.find(|rejected| rejected.endpoint.0 == endpoint);
     rejected
@@ -227,7 +240,13 @@ fn a_recording_has_to_be_as_long_as_it_says(
             ["11 s", "10 s"],
         ),
     ] {
-        record(film, bundles, voice, &lasting(f64::from(seconds), 0.25));
+        record(
+            film,
+            bundles,
+            voice,
+            &lasting(f64::from(seconds), 0.25),
+            None,
+        );
         film.pin(speech, SPEECH_ENDPOINT);
         compiled(film, speech);
 
@@ -235,16 +254,24 @@ fn a_recording_has_to_be_as_long_as_it_says(
         for length in told {
             assert!(why.to_string().contains(length), "{why}");
         }
-        let unmet = LimitUnmet::Voice {
+        let expected = LimitUnmet::Voice {
             voice,
             name: "Ana".to_owned(),
             why,
         };
-        let reason = RejectionReason::LimitUnmet { unmet };
-        assert_eq!(why_not(film, TURBO_SPEECH_ENDPOINT), reason);
+        assert_eq!(unmet(film), expected);
     }
-    record(film, bundles, voice, &lasting(10.0, 0.25));
+    record(film, bundles, voice, &lasting(10.0, 0.25), None);
     compiled(film, speech);
+    record(film, bundles, voice, &lasting(61.0, 0.25), Some([40, 56]));
+    compiled(film, speech);
+    record(film, bundles, voice, &lasting(61.0, 0.25), None);
+    film.pin(speech, SPEECH_ENDPOINT);
+    let why = unmet(film).to_string();
+    assert!(
+        why.contains("61 s, and each may last at most 60 s"),
+        "{why}"
+    );
     assert!(server.requests().is_empty());
 }
 
@@ -285,7 +312,7 @@ fn what_fal_cannot_do_is_said(studio: &mut dyn Studio, bundles: &Path, server: &
         assert_eq!(why_not(film, endpoint), reason);
     }
 
-    record(film, bundles, voice, &lasting(6.0, 0.5));
+    record(film, bundles, voice, &lasting(6.0, 0.5), None);
     compiled(film, speech);
     film.set_param(speech, WORDS_PARAM, Some(ParamValue::Bool(true)));
     for endpoint in [SPEECH_ENDPOINT, TURBO_SPEECH_ENDPOINT] {

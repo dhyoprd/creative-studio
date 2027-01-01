@@ -952,7 +952,8 @@ pub(crate) fn short_side(size: Format) -> u32 {
     size.width().min(size.height())
 }
 
-/// A length for people to read, to the millisecond.
+/// A length for people to read, to the millisecond. A fraction whose decimals
+/// would never end stays one if it is short.
 pub(crate) fn seconds(time: Rational) -> String {
     match time.den() {
         1 => format!("{} s", time.num()),
