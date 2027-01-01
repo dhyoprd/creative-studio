@@ -3,6 +3,7 @@
 
 use crate::gpu::Gpu;
 
+// The same as in `sort.wgsl` and `scan.wgsl`.
 const BLOCK: u32 = 1024;
 const DIGITS: u32 = 16;
 const GROUP: u32 = 256;
@@ -32,7 +33,8 @@ impl Sort {
     }
 
     /// What sorts the first `length` pairs of a key and a number in `pairs` by
-    /// the key's upper `bits`, a multiple of 8.
+    /// the key's upper `bits`, a multiple of 8: after an even number of turns
+    /// they are back in `pairs`.
     pub fn of(&self, gpu: &Gpu, pairs: &wgpu::Buffer, length: u32, bits: u32) -> Sorting<'_> {
         assert!(bits.is_multiple_of(8) && bits <= 32);
         let blocks = length.div_ceil(BLOCK);

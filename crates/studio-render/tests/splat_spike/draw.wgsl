@@ -1,4 +1,5 @@
-struct Eye {
+// The same as in `project.wgsl`, and so is how deep something is.
+struct View {
     to_eye: mat4x4<f32>,
     at: vec3<f32>,
     length: u32,
@@ -9,6 +10,7 @@ struct Eye {
     far: f32,
 }
 
+// The same as in `project.wgsl`.
 struct Shown {
     at: vec3<f32>,
     longer: u32,
@@ -16,9 +18,12 @@ struct Shown {
     colour: vec2<u32>,
 }
 
-@group(0) @binding(0) var<uniform> eye: Eye;
+@group(0) @binding(0) var<uniform> eye: View;
 @group(0) @binding(1) var<storage, read> shown: array<Shown>;
 @group(0) @binding(2) var<storage, read> order: array<vec2<u32>>;
+
+/// As in `project.wgsl`.
+const REACH: f32 = 3.0;
 
 struct Corner {
     @builtin(position) at: vec4<f32>,
@@ -34,7 +39,7 @@ fn corner(@builtin(vertex_index) vertex: u32, @builtin(instance_index) nth: u32)
     let across = unpack2x16float(splat.longer) * side.x + unpack2x16float(splat.shorter) * side.y;
     var corner: Corner;
     corner.at = vec4(splat.at.xy + across * 2.0 / eye.size, splat.at.z, 1.0);
-    corner.from_middle = side * 3.0;
+    corner.from_middle = side * REACH;
     corner.colour = vec4(unpack2x16float(splat.colour.x), unpack2x16float(splat.colour.y));
     return corner;
 }
@@ -42,7 +47,7 @@ fn corner(@builtin(vertex_index) vertex: u32, @builtin(instance_index) nth: u32)
 @fragment
 fn paint(corner: Corner) -> @location(0) vec4<f32> {
     let away = dot(corner.from_middle, corner.from_middle);
-    if away > 9.0 {
+    if away > REACH * REACH {
         discard;
     }
     let covers = corner.colour.a * exp(-0.5 * away);

@@ -3,15 +3,17 @@
 use std::f32::consts::TAU;
 use std::time::Instant;
 
-use crate::Random;
 use crate::gpu::Gpu;
-use crate::splats::{Eye, Gaussian, Painter, cross, halves, unit};
+use crate::sort::Sort;
+use crate::splats::{Gaussian, Painter, View, cross, halves, unit, words};
+use crate::{Random, expected, sorted};
 
 const MILLION: usize = 1_000_000;
 const SIZE: (u32, u32) = (1920, 1080);
 
-/// Flakes as a capture has them, on a ball and on the floor beneath it, with
-/// harmonics of the third degree.
+/// Made up, and as near to a capture of a room as that goes: flakes of 4 to 16 mm
+/// on a ball and on the floor beneath it, and one in a hundred from 5 to 40 cm
+/// in the distance all around. With harmonics of the third degree.
 fn capture(length: usize) -> (Vec<Gaussian>, Vec<u32>) {
     let mut random = Random(325);
     let splats = (0..length).map(|nth| {
@@ -33,6 +35,15 @@ fn capture(length: usize) -> (Vec<Gaussian>, Vec<u32>) {
             )
         };
         let size = 0.004 + 0.012 * random.share() * random.share();
+        let (at, size, colour) = match nth % 100 {
+            0 => {
+                let turn = random.share() * TAU;
+                let far = 4.0 + 8.0 * random.share();
+                let at = [far * turn.cos(), 5.0 * random.share(), far * turn.sin()];
+                (at, 0.05 + 0.35 * random.share(), [0.1, 0.12, 0.18])
+            }
+            _ => (at, size, colour),
+        };
         Gaussian {
             at,
             scale: [size * 1.5, size, size * 0.15],
@@ -88,15 +99,16 @@ fn slab() -> Vec<[f32; 6]> {
     corners
 }
 
-/// In milliseconds: projecting, sorting and blending, each in the middle of
-/// several.
+/// In milliseconds: projecting, sorting and blending as the GPU has it, and by
+/// the clock from the first command to when the GPU is done, which is with what
+/// this makes anew for every picture. Each is the middle of several.
 fn parts(
     gpu: &Gpu,
     painter: &Painter,
-    scene: &crate::splats::Scene,
-    eye: &Eye,
+    drawn: &crate::splats::Drawn,
+    eye: &View,
     bits: u32,
-) -> [f64; 3] {
+) -> [f64; 4] {
     let targets = painter.targets(gpu, SIZE);
     let times = gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
         label: None,
@@ -125,19 +137,23 @@ fn parts(
             mapped_at_creation: false,
         });
         let readback = buffer(wgpu::BufferUsages::MAP_READ);
+        let began = Instant::now();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        painter.encode(gpu, scene, eye, &targets, bits, Some(&times), &mut encoder);
+        painter.encode(gpu, drawn, eye, &targets, bits, Some(&times), &mut encoder);
         encoder.resolve_query_set(&times, 0..6, &resolved, 0);
         encoder.copy_buffer_to_buffer(&resolved, 0, &readback, 0, 48);
         gpu.queue.submit([encoder.finish()]);
         let words = gpu.mapped(&readback);
+        let clock = began.elapsed().as_secs_f64() * 1e3;
         let ticks: Vec<u64> = (words.as_chunks::<2>().0.iter())
             .map(|[low, high]| u64::from(*low) | u64::from(*high) << 32)
             .collect();
         let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
-        all.push([0, 2, 4].map(|at| ticks[at + 1].saturating_sub(ticks[at]) as f64 * period));
+        let [project, sort, blend] =
+            [0, 2, 4].map(|at| ticks[at + 1].saturating_sub(ticks[at]) as f64 * period);
+        all.push([project, sort, blend, clock]);
     }
-    [0, 1, 2].map(|part| {
+    [0, 1, 2, 3].map(|part| {
         let mut part: Vec<f64> = all.iter().map(|times| times[part]).collect();
         part.sort_by(f64::total_cmp);
         part[part.len() / 2]
@@ -148,22 +164,31 @@ fn parts(
 #[ignore = "takes hardware, and says how fast that is"]
 fn a_million_gaussians_are_measured() {
     let eyes = [
-        ("whole", Eye::looking([2.4, 1.9, 3.6], [0.0, 0.8, 0.0])),
-        ("close", Eye::looking([0.6, 1.3, 1.5], [0.0, 1.0, 0.0])),
+        ("whole", View::looking([2.4, 1.9, 3.6], [0.0, 0.8, 0.0])),
+        ("close", View::looking([0.6, 1.3, 1.5], [0.0, 1.0, 0.0])),
     ];
+    let mut first: Vec<(String, Vec<[f32; 4]>)> = Vec::new();
     for backend in [
         wgpu::Backends::VULKAN,
         wgpu::Backends::DX12,
         wgpu::Backends::METAL,
     ] {
-        let Some(gpu) = Gpu::timed(backend) else {
-            println!("{backend:?}: not measured, there is no adapter that tells the time");
-            continue;
+        let gpu = match Gpu::timed(backend) {
+            Ok(gpu) => gpu,
+            Err(why) => {
+                println!("{backend:?}: not measured: {why}");
+                continue;
+            }
         };
         let info = &gpu.adapter;
         println!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
         let largest = gpu.device.limits().max_storage_buffer_binding_size;
         println!("  the largest buffer it binds: {} MB", largest >> 20);
+        // Enough for a third level of sums.
+        let mut random = Random(5);
+        let keys: Vec<u32> = (0..5 * MILLION).map(|_| random.next()).collect();
+        assert!(sorted(&gpu, &Sort::new(&gpu), &keys) == expected(&keys));
+        println!("  five million sorted as on the CPU");
         for (length, samples, bits) in [
             (MILLION, 1, 32),
             (MILLION, 1, 24),
@@ -176,37 +201,66 @@ fn a_million_gaussians_are_measured() {
             if is_slow && (length, samples, bits) != (MILLION, 1, 32) {
                 continue;
             }
+            if (length * words(3) * 4) as u64 > largest {
+                println!("  {length}: not measured: its harmonics are more than it binds");
+                continue;
+            }
             let painter = Painter::new(&gpu, samples);
             let (splats, harmonics) = capture(length);
-            let scene = painter.scene(&gpu, &splats, &harmonics, 3, &slab());
+            let drawn = painter.drawn(&gpu, &splats, &harmonics, 3, &slab());
             for (name, eye) in &eyes {
-                let [project, sort, blend] = parts(&gpu, &painter, &scene, eye, bits);
+                let [project, sort, blend, clock] = parts(&gpu, &painter, &drawn, eye, bits);
                 println!(
                     "  {length} {name}, {samples} samples, keys of {bits} bits: \
                      project {project:.2}, sort {sort:.2}, blend {blend:.2}, \
-                     all {:.2} ms",
+                     all {:.2} ms, by the clock {clock:.2}",
                     project + sort + blend
                 );
-                // The order of four million has three levels of sums.
-                let order = gpu.read(&scene.order);
+                let order = gpu.read(&drawn.order);
                 let keys = order.as_chunks::<2>().0;
                 let shift = 32 - bits;
-                let is_sorted = (keys.iter()).is_sorted_by_key(|[key, at]| (key >> shift, *at));
-                assert!(is_sorted);
-                if let (Ok(dir), MILLION, 32) = (std::env::var("SPLAT_PICTURES"), length, bits) {
-                    let picture = painter.paint(&gpu, &scene, eye, SIZE);
+                let is_sorted = (keys.windows(2))
+                    .all(|two| (two[0][0] >> shift, two[0][1]) < (two[1][0] >> shift, two[1][1]));
+                let mut there = vec![false; length];
+                keys.iter().for_each(|[_, at]| there[*at as usize] = true);
+                assert!(is_sorted && there.iter().all(|there| *there));
+                if length != MILLION {
+                    continue;
+                }
+                let picture = gpu.picture(&painter.paint_by(&gpu, &drawn, eye, SIZE, bits));
+                let kind = format!("{name}-{samples}");
+                match first.iter().find(|(other, _)| *other == kind) {
+                    Some((_, other)) => println!("    {}", difference(other, &picture)),
+                    None => first.push((kind.clone(), picture.clone())),
+                }
+                if let Ok(dir) = std::env::var("SPLAT_PICTURES") {
                     let mut ppm = format!("P6 {} {} 255\n", SIZE.0, SIZE.1).into_bytes();
+                    let level = |share: f32| (share.clamp(0.0, 1.0) * 255.0).round() as u8;
                     ppm.extend(
-                        gpu.picture(&picture)
+                        picture
                             .iter()
-                            .flat_map(|[r, g, b, _]| [*r, *g, *b]),
+                            .flat_map(|[r, g, b, _]| [*r, *g, *b].map(level)),
                     );
-                    let file = format!("{dir}/{:?}-{name}-{samples}.ppm", info.backend);
+                    let file = format!("{dir}/{:?}-{kind}-{bits}.ppm", info.backend);
                     std::fs::write(file, ppm).unwrap();
                 }
             }
         }
     }
+}
+
+/// How far `picture` is from the first one of its kind, which the first system
+/// sorted by 32 bits, in 255ths.
+fn difference(first: &[[f32; 4]], picture: &[[f32; 4]]) -> String {
+    let away = first.iter().zip(picture).map(|(a, b)| {
+        let away = [0, 1, 2].map(|i| (a[i].min(1.0) - b[i].min(1.0)).abs() * 255.0);
+        away.into_iter().fold(0.0, f32::max)
+    });
+    let away: Vec<f32> = away.collect();
+    let most = away.iter().copied().fold(0.0, f32::max);
+    let mean = away.iter().sum::<f32>() / away.len() as f32;
+    let many = away.iter().filter(|away| **away > 2.0).count();
+    format!("from the first: at most {most:.1}, {mean:.4} on average, {many} pixels over 2")
 }
 
 /// What a no-go would mean.
@@ -232,5 +286,22 @@ fn a_million_are_sorted_on_the_cpu() {
     times.sort();
     let (all, projected) = times[times.len() / 2];
     println!("on one thread: {all:?}, of which {projected:?} are for the distances");
-    println!("and 8 MB to upload");
+    let gpu = Gpu::shared();
+    let order: Vec<u32> = (0..MILLION as u32 * 2).collect();
+    let mut times: Vec<_> = (0..15)
+        .map(|_| {
+            let began = Instant::now();
+            let uploaded = gpu.holding(order.iter().copied());
+            gpu.queue.submit([]);
+            let wait = wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            };
+            gpu.device.poll(wait).unwrap();
+            drop(uploaded);
+            began.elapsed()
+        })
+        .collect();
+    times.sort();
+    println!("and {:?} to give them to {}", times[7], gpu.adapter.name);
 }

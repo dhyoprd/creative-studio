@@ -32,8 +32,9 @@ impl Gpu {
         }
     }
 
-    /// Another on `backend`, which can tell the time, if there is hardware.
-    pub fn timed(backend: wgpu::Backends) -> Option<Gpu> {
+    /// Another on `backend`, which can tell the time, or why there is none. It may
+    /// be a CPU that stands in for one.
+    pub fn timed(backend: wgpu::Backends) -> Result<Gpu, String> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = backend;
         let instance = wgpu::Instance::new(descriptor);
@@ -41,7 +42,7 @@ impl Gpu {
             power_preference: wgpu::PowerPreference::HighPerformance,
             ..Default::default()
         }));
-        let adapter = adapter.ok()?;
+        let adapter = adapter.map_err(|error| error.to_string())?;
         let largest = adapter.limits();
         let device = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_features: wgpu::Features::TIMESTAMP_QUERY,
@@ -52,8 +53,8 @@ impl Gpu {
             },
             ..Default::default()
         }));
-        let (device, queue) = device.ok()?;
-        Some(Gpu {
+        let (device, queue) = device.map_err(|error| error.to_string())?;
+        Ok(Gpu {
             adapter: adapter.get_info(),
             device,
             queue,
@@ -63,7 +64,8 @@ impl Gpu {
     pub fn storage(&self, size: u64) -> wgpu::Buffer {
         self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: size.max(16),
+            // As large as one of whatever is held, if there is none.
+            size: size.max(32),
             usage: STORAGE,
             mapped_at_creation: false,
         })
@@ -158,9 +160,10 @@ impl Gpu {
         words(&readback.get_mapped_range(..).unwrap())
     }
 
-    pub fn picture(&self, texture: &wgpu::Texture) -> Vec<[u8; 4]> {
+    /// The pixels of `texture`, which are halves.
+    pub fn picture(&self, texture: &wgpu::Texture) -> Vec<[f32; 4]> {
         let (width, height) = (texture.width(), texture.height());
-        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let row = (width * 8).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buffer = self.storage(u64::from(row * height));
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
@@ -178,11 +181,11 @@ impl Gpu {
         self.queue.submit([encoder.finish()]);
         let words = self.read(&buffer);
         let rows = words.chunks((row / 4) as usize);
-        rows.flat_map(|row| {
-            row[..width as usize]
-                .iter()
-                .map(|pixel| pixel.to_le_bytes())
-        })
-        .collect()
+        rows.flat_map(|row| row[..width as usize * 2].as_chunks::<2>().0)
+            .map(|[low, high]| {
+                [*low, low >> 16, *high, high >> 16]
+                    .map(|bits| half::f16::from_bits(bits as u16).to_f32())
+            })
+            .collect()
     }
 }

@@ -1,6 +1,7 @@
 // What a pixel needs to know of each Gaussian, and how far away it is.
 
-struct Eye {
+// The same as in `draw.wgsl`.
+struct View {
     to_eye: mat4x4<f32>,
     at: vec3<f32>,
     length: u32,
@@ -22,6 +23,7 @@ struct Splat {
     turn: u32,
 }
 
+// The same as in `draw.wgsl`.
 struct Shown {
     /// In clip space, from -1 to 1, and its depth.
     at: vec3<f32>,
@@ -32,13 +34,19 @@ struct Shown {
     colour: vec2<u32>,
 }
 
-/// How many standard deviations of it are drawn.
+/// How many standard deviations of it are drawn, as `draw.wgsl` has it too.
 const REACH: f32 = 3.0;
 /// What is added to its variance, in square pixels, so that one which is thinner
 /// than a pixel isn't missed.
 const BLUR: f32 = 0.3;
+/// The longest that one may be from its middle, in pixels. Longer ones would
+/// fit no half.
+const LONGEST: f32 = 8192.0;
+/// How far outside the picture one is still laid out as it would be there, as a
+/// share of the picture. Beside the camera there is no end to how long one gets.
+const BESIDE: f32 = 1.2;
 
-@group(0) @binding(0) var<uniform> eye: Eye;
+@group(0) @binding(0) var<uniform> eye: View;
 @group(0) @binding(1) var<storage, read> splats: array<array<u32, 8>>;
 @group(0) @binding(2) var<storage, read> harmonics: array<u32>;
 @group(0) @binding(3) var<storage, read_write> shown: array<Shown>;
@@ -141,15 +149,17 @@ fn project(@builtin(global_invocation_id) id: vec3<u32>) {
     );
     // How the picture changes with where it is.
     let share = eye.focal / away;
-    let right = transpose(sides) * vec3(share, 0.0, share * at.x / away);
-    let up = transpose(sides) * vec3(0.0, share, share * at.y / away);
+    let edge = eye.size / (2.0 * eye.focal) * BESIDE;
+    let aside = clamp(at.xy / away, -edge, edge);
+    let right = transpose(sides) * vec3(share, 0.0, share * aside.x);
+    let up = transpose(sides) * vec3(0.0, share, share * aside.y);
     let xx = dot(right, right) + BLUR;
     let xy = dot(right, up);
     let yy = dot(up, up) + BLUR;
     let middle = (xx + yy) / 2.0;
     let spread = length(vec2((xx - yy) / 2.0, xy));
-    let long = sqrt(middle + spread);
-    let short = sqrt(max(middle - spread, 0.0));
+    let long = min(sqrt(middle + spread), LONGEST / REACH);
+    let short = min(sqrt(max(middle - spread, 0.0)), LONGEST / REACH);
     var along = select(vec2(xy, middle + spread - xx), vec2(middle + spread - yy, xy), xx >= yy);
     along = select(vec2(1.0, 0.0), normalize(along), dot(along, along) > 1e-12);
 

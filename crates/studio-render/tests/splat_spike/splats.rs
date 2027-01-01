@@ -14,7 +14,7 @@ pub struct Gaussian {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Eye {
+pub struct View {
     /// Column by column.
     pub to_eye: [[f32; 4]; 4],
     pub at: [f32; 3],
@@ -22,15 +22,15 @@ pub struct Eye {
     pub focal: f32,
 }
 
-impl Eye {
+impl View {
     /// Upright, from `at` to `to`, with as much in it as a 35 mm lens sees.
-    pub fn looking(at: [f32; 3], to: [f32; 3]) -> Eye {
+    pub fn looking(at: [f32; 3], to: [f32; 3]) -> View {
         let back = unit([0, 1, 2].map(|i| at[i] - to[i]));
         let right = unit(cross([0.0, 1.0, 0.0], back));
         let up = cross(back, right);
         let column = |i: usize| [right[i], up[i], back[i], 0.0];
         let moved = [right, up, back].map(|axis| -dot(axis, at));
-        Eye {
+        View {
             to_eye: [
                 column(0),
                 column(1),
@@ -86,6 +86,10 @@ impl Gaussian {
     }
 }
 
+/// What the viewports are drawn into (ADR-0011). Captures are trained to be mixed
+/// as they are encoded, so a renderer that is kept mixes them in a picture of
+/// their own and lays that over the meshes in linear light.
+const CANVAS: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 pub struct Painter {
@@ -97,8 +101,14 @@ pub struct Painter {
     samples: u32,
 }
 
+/// How many words the harmonics of one Gaussian take.
+pub fn words(degree: u32) -> usize {
+    let numbers = ((degree as usize + 1).pow(2) - 1) * 3;
+    numbers.div_ceil(2)
+}
+
 /// What is there to be drawn.
-pub struct Scene {
+pub struct Drawn {
     pub length: u32,
     splats: wgpu::Buffer,
     harmonics: wgpu::Buffer,
@@ -177,7 +187,7 @@ impl Painter {
                     entry_point: Some(fragment),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        format: CANVAS,
                         blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -200,16 +210,19 @@ impl Painter {
         }
     }
 
-    /// `harmonics` has as many numbers for each Gaussian as `degree` needs.
-    pub fn scene(
+    /// `harmonics` are halves, two to a word: of each Gaussian in turn, and of
+    /// each harmonic that `degree` has in turn, red, green and blue. Every
+    /// Gaussian begins a word.
+    pub fn drawn(
         &self,
         gpu: &Gpu,
         splats: &[Gaussian],
         harmonics: &[u32],
         degree: u32,
         corners: &[[f32; 6]],
-    ) -> Scene {
+    ) -> Drawn {
         let length = splats.len() as u64;
+        assert_eq!(harmonics.len(), splats.len() * words(degree));
         let corners = crate::gpu::bytes(corners.as_flattened().iter().map(|x| x.to_bits()));
         let vertices = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -218,7 +231,7 @@ impl Painter {
             mapped_at_creation: false,
         });
         gpu.queue.write_buffer(&vertices, 0, &corners);
-        Scene {
+        Drawn {
             length: splats.len() as u32,
             splats: gpu.holding(splats.iter().flat_map(Gaussian::words)),
             harmonics: gpu.holding(harmonics.iter().copied()),
@@ -247,30 +260,42 @@ impl Painter {
             })
         };
         let none = wgpu::TextureUsages::empty();
-        let shown = wgpu::TextureFormat::Rgba8Unorm;
-        let samples = (self.samples > 1).then(|| texture(shown, self.samples, none));
+        let samples = (self.samples > 1).then(|| texture(CANVAS, self.samples, none));
         Targets {
             samples: samples.map(|texture| texture.create_view(&Default::default())),
             depth: texture(DEPTH, self.samples, none).create_view(&Default::default()),
-            picture: texture(shown, 1, wgpu::TextureUsages::COPY_SRC),
+            picture: texture(CANVAS, 1, wgpu::TextureUsages::COPY_SRC),
         }
     }
 
-    pub fn paint(&self, gpu: &Gpu, scene: &Scene, eye: &Eye, size: (u32, u32)) -> wgpu::Texture {
+    pub fn paint(&self, gpu: &Gpu, drawn: &Drawn, eye: &View, size: (u32, u32)) -> wgpu::Texture {
+        self.paint_by(gpu, drawn, eye, size, 32)
+    }
+
+    /// Sorted by the upper `bits` of how far away each is.
+    pub fn paint_by(
+        &self,
+        gpu: &Gpu,
+        drawn: &Drawn,
+        eye: &View,
+        size: (u32, u32),
+        bits: u32,
+    ) -> wgpu::Texture {
         let targets = self.targets(gpu, size);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        self.encode(gpu, scene, eye, &targets, 32, None, &mut encoder);
+        self.encode(gpu, drawn, eye, &targets, bits, None, &mut encoder);
         gpu.queue.submit([encoder.finish()]);
         targets.picture
     }
 
-    /// `times` gets when each of the three parts begins and ends.
+    /// Makes the buffers of the sort anew every time, which a renderer that is
+    /// kept wouldn't. `times` gets when each of the three parts begins and ends.
     #[expect(clippy::too_many_arguments, reason = "a spike")]
     pub fn encode(
         &self,
         gpu: &Gpu,
-        scene: &Scene,
-        eye: &Eye,
+        drawn: &Drawn,
+        eye: &View,
         targets: &Targets,
         bits: u32,
         times: Option<&wgpu::QuerySet>,
@@ -280,9 +305,9 @@ impl Painter {
         let size = [targets.picture.width(), targets.picture.height()].map(|side| side as f32);
         let words = (eye.to_eye.as_flattened().iter().chain(&eye.at))
             .map(|x| x.to_bits())
-            .chain([scene.length])
+            .chain([drawn.length])
             .chain(size.map(f32::to_bits))
-            .chain([(eye.focal * size[1]).to_bits(), scene.degree])
+            .chain([(eye.focal * size[1]).to_bits(), drawn.degree])
             .chain([near.to_bits(), far.to_bits(), 0, 0]);
         let eye = gpu.uniform(words);
         let writes = |part: u32| {
@@ -295,10 +320,10 @@ impl Painter {
         let layout = self.project.get_bind_group_layout(0);
         let buffers = [
             (0, &eye),
-            (1, &scene.splats),
-            (2, &scene.harmonics),
-            (3, &scene.shown),
-            (4, &scene.order),
+            (1, &drawn.splats),
+            (2, &drawn.harmonics),
+            (3, &drawn.shown),
+            (4, &drawn.order),
         ];
         let bound = gpu.bound(&layout, &buffers);
         {
@@ -308,16 +333,16 @@ impl Painter {
             });
             pass.set_pipeline(&self.project);
             pass.set_bind_group(0, &bound, &[]);
-            pass.dispatch_workgroups(scene.length.div_ceil(256), 1, 1);
+            pass.dispatch_workgroups(drawn.length.div_ceil(256), 1, 1);
         }
-        let sorting = self.sort.of(gpu, &scene.order, scene.length, bits);
+        let sorting = self.sort.of(gpu, &drawn.order, drawn.length, bits);
         sorting.run(
             &mut encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("sort"),
                 timestamp_writes: writes(1),
             }),
         );
-        let bound = [(0, &eye), (1, &scene.shown), (2, &scene.order)];
+        let bound = [(0, &eye), (1, &drawn.shown), (2, &drawn.order)];
         let bound = gpu.bound(&self.bound, &bound);
         let picture = targets.picture.create_view(&Default::default());
         let (view, resolve_target) = match &targets.samples {
@@ -351,12 +376,12 @@ impl Painter {
             ..Default::default()
         });
         pass.set_bind_group(0, &bound, &[]);
-        if scene.corners.size() > 0 {
+        if drawn.corners.size() > 0 {
             pass.set_pipeline(&self.solids);
-            pass.set_vertex_buffer(0, scene.corners.slice(..));
-            pass.draw(0..(scene.corners.size() / 24) as u32, 0..1);
+            pass.set_vertex_buffer(0, drawn.corners.slice(..));
+            pass.draw(0..(drawn.corners.size() / 24) as u32, 0..1);
         }
         pass.set_pipeline(&self.splats);
-        pass.draw(0..4, 0..scene.length);
+        pass.draw(0..4, 0..drawn.length);
     }
 }
