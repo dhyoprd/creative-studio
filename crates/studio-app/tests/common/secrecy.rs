@@ -24,6 +24,8 @@ pub const NEW_KEY: &str = "not-a-real-key-either-77d2e0";
 /// What a Provider calls the account of either key, which is the user's own
 /// too.
 pub const ACCOUNT: &str = "not-a-real-account-5b21e8";
+/// What it calls another one.
+pub const OTHER_ACCOUNT: &str = "not-a-real-account-either-c07a13";
 
 pub fn id(provider: &str) -> ProviderId {
     ProviderId(provider.to_owned())
@@ -56,12 +58,17 @@ pub fn vendors() -> Loopback {
 }
 
 /// `recording`, with [`ACCOUNT`] where an answer names the user's account.
-pub fn with_account(mut recording: Recording) -> Recording {
+pub fn with_account(recording: Recording) -> Recording {
+    of_account(recording, ACCOUNT)
+}
+
+/// `recording`, with `account` where an answer names the user's.
+pub fn of_account(mut recording: Recording, account: &str) -> Recording {
     for exchange in &mut recording.exchanges {
         if let Some(Body::Json(answer)) = &mut exchange.response.body {
             for id in ["user_id", "workspace_id"] {
                 if let Some(id) = answer.get_mut(id) {
-                    *id = ACCOUNT.into();
+                    *id = account.into();
                 }
             }
         }
@@ -108,7 +115,8 @@ impl Write for Log {
 
 /// The test key or account found in `bytes`, if there is one.
 pub fn leaks(bytes: &[u8]) -> Option<&'static str> {
-    [KEY, NEW_KEY, ACCOUNT].into_iter().find(|secret| {
+    let secrets = [KEY, NEW_KEY, ACCOUNT, OTHER_ACCOUNT];
+    secrets.into_iter().find(|secret| {
         bytes
             .windows(secret.len())
             .any(|window| window == secret.as_bytes())

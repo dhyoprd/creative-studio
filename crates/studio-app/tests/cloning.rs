@@ -141,12 +141,7 @@ fn a_voice_is_cloned_in_two_accounts(studio: &mut dyn Studio, bundles: &Path) {
         }] if *why == absent),
         "{refused:?}"
     );
-    film.send(Command::PinEndpoint {
-        project,
-        owner: film.owner,
-        node: speaks,
-        endpoint: None,
-    });
+    film.unpin(speaks);
     let node = compiled(film, speaks);
     assert_eq!(node.endpoint.unwrap().id.0, SPEECH_ENDPOINT);
     let warning = CompileWarning::CloneAbsent {

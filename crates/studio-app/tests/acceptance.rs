@@ -1,13 +1,14 @@
-//! Tickets #55, #86, #137 and #212: the acceptance scenario of M1 to M4,
-//! written once in `common::scenario`, `common::m3_scenario` and
-//! `common::m4_scenario` against a transport-agnostic client, run twice: in process through the test
-//! composition root, and over JSON-RPC 2.0 on WebSocket against the real
-//! `studio-app --headless` binary. It needs no Provider Key, no internet and
-//! no hardware GPU.
+//! Tickets #55, #86, #137, #212 and #283: the acceptance scenario of M1 to M5,
+//! written once in `common::scenario` and, for each later milestone, in a
+//! module such as `common::m5_scenario`, against a transport-agnostic client.
+//! It is run twice: in process through the test composition root, and over
+//! JSON-RPC 2.0 on WebSocket against the real `studio-app --headless` binary. It
+//! needs no Provider Key, no internet, no sound device and no hardware GPU.
 //!
 //! Everything the engine then said, logged and wrote is searched for the test
-//! Provider Key (ADR-0034), and for a Face Embedding (ADR-0022). The log of an engine in this process is this
-//! whole process's. `tungstenite`'s records are left out of it: they are of
+//! Provider Keys (ADR-0034), for what a Provider calls the accounts behind them
+//! (ADR-0027), and for a Face Embedding (ADR-0022). The log of an engine in this
+//! process is this whole process's. `tungstenite`'s records are left out of it: they are of
 //! the other test's client, which logs what it sends, the key included.
 
 mod common;
@@ -21,7 +22,7 @@ use common::m3_scenario::Setup;
 use common::scenario::{self, JOB_LATENCY};
 use common::secrecy::{Log, assert_no_file_leaks, leaks};
 use common::studio::{InProcess, Studio};
-use common::{TestRoot, files_under, m3_scenario, m4_scenario};
+use common::{TestRoot, files_under, m3_scenario, m4_scenario, m5_scenario};
 use studio_app::AppConfig;
 
 /// An engine in this process.
@@ -117,6 +118,8 @@ fn the_acceptance_scenario_passes_in_process() {
     let mut heard = m3_scenario::run(&mut stage, &vendor);
     let fal = m4_scenario::vendor();
     heard += &m4_scenario::run(&mut stage, &fal);
+    let server = m5_scenario::server();
+    heard += &m5_scenario::run(&mut stage, &server);
 
     let folders = stage.root.unwrap().stop();
     let logged = log.bytes();
@@ -125,10 +128,10 @@ fn the_acceptance_scenario_passes_in_process() {
         .filter(|line| line.contains("connecting to "))
         .collect();
     assert!(!connections.is_empty(), "the HTTP client's log is here too");
-    let to_vendor =
-        [vendor.port(), fal.server.port()].map(|p| format!("connecting to 127.0.0.1:{p}"));
+    let servers = [vendor.port(), fal.server.port(), server.port()];
+    let to_servers = servers.map(|port| format!("connecting to 127.0.0.1:{port}"));
     for connection in connections {
-        let is_known = to_vendor.iter().any(|to| connection.contains(to));
+        let is_known = to_servers.iter().any(|to| connection.contains(to));
         assert!(is_known, "{connection}");
     }
     assert_eq!(leaks(&logged), None, "in the log");
@@ -173,6 +176,7 @@ fn the_acceptance_scenario_passes_over_json_rpc_against_the_headless_binary() {
     };
     let mut heard = m3_scenario::run(&mut stage, &vendor);
     heard += &m4_scenario::run(&mut stage, &m4_scenario::vendor());
+    heard += &m5_scenario::run(&mut stage, &m5_scenario::server());
 
     let engine = stage.engine.unwrap();
     // The one place where the key belongs.

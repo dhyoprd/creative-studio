@@ -6,7 +6,7 @@ use studio_core::api::{Command, Reply, RunOutcome};
 use studio_core::{
     AudioSpec, CompileError, DagNode, EditRate, Error, Format, JobRequest, MediaReader, MediaSpec,
     MediaWriter, Millionths, NodeId, ParamValue, Rational, RejectionReason, SampleDepth,
-    SoundFormat, SoundLayout, VideoCodec, VideoEncoding,
+    SoundFormat, SoundLayout, VideoCodec, VideoEncoding, VideoSound,
 };
 use studio_media::{Decoding, Reader, Writer};
 use studio_ml::test_provider::Frames;
@@ -81,6 +81,12 @@ pub fn read(file: &Path, layout: SoundLayout) -> Vec<f32> {
         }
         samples.extend_from_slice(&block[..count * layout.channels()]);
     }
+}
+
+/// What there is to hear in the video `file`.
+pub fn sound_of(file: &Path) -> Option<VideoSound> {
+    let reader = Reader::new(Decoding::Software);
+    reader.measure_sound(file, &|| false).unwrap()
 }
 
 /// How far a sample may be from what it should be.
@@ -206,8 +212,13 @@ pub fn compiled(film: &mut Film<'_>, node: NodeId) -> DagNode {
 }
 
 pub fn assert_close(heard: &[f32], expected: &[f32]) {
+    assert_within(heard, expected, TOLERANCE);
+}
+
+/// Checks that no sample is further than `tolerance` from what it should be.
+pub fn assert_within(heard: &[f32], expected: &[f32], tolerance: f32) {
     assert_eq!(heard.len(), expected.len());
-    let apart = |(heard, expected): (&f32, &f32)| (heard - expected).abs() > TOLERANCE;
+    let apart = |(heard, expected): (&f32, &f32)| (heard - expected).abs() > tolerance;
     if let Some(at) = heard.iter().zip(expected).position(apart) {
         panic!("{} and not {} at {at}", heard[at], expected[at]);
     }

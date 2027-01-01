@@ -17,6 +17,7 @@ pub mod local;
 pub mod loopback;
 pub mod m3_scenario;
 pub mod m4_scenario;
+pub mod m5_scenario;
 pub mod scenario;
 pub mod secrecy;
 pub mod shot;

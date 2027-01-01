@@ -210,6 +210,15 @@ impl<'a> Film<'a> {
         });
     }
 
+    pub fn unpin(&mut self, node: NodeId) {
+        self.send(Command::PinEndpoint {
+            project: self.project,
+            owner: self.owner,
+            node,
+            endpoint: None,
+        });
+    }
+
     /// Makes `node` the one Output Node of the owner.
     pub fn set_only_output(&mut self, node: NodeId) {
         let project = self.snapshot().project;

@@ -30,8 +30,8 @@ use super::fal::{
 use super::film::Film;
 use super::jobs::cut;
 use super::m3_scenario::{
-    self, Heard, Setup, Stage, at_720p, compile, compiled, economy, endpoint_of, finish, id,
-    new_shot, on_fal, received, run_again_for_free, seconds, set_policy, takes, text,
+    self, Heard, Setup, Stage, assert_reached, at_720p, compile, compiled, economy, endpoint_of,
+    finish, id, new_shot, on_fal, received, run_again_for_free, seconds, set_policy, takes, text,
 };
 use super::secrecy::{KEY, NEW_KEY, set};
 use super::shot::{outcomes, submitted, yielded};
@@ -110,7 +110,7 @@ pub fn vendor() -> Vendor {
 
 /// Has `job` be one of `endpoint` that makes what is in the file `made`, if it
 /// is to make something else than was recorded.
-fn answer(job: &mut Recording, endpoint: &str, made: Option<&Path>) {
+pub fn answer(job: &mut Recording, endpoint: &str, made: Option<&Path>) {
     if job.exchanges[0].request.url.contains(UPLOAD) {
         // What it works from is on fal already.
         job.exchanges.drain(..2);
@@ -170,11 +170,8 @@ pub fn run(stage: &mut dyn Stage, vendor: &Vendor) -> String {
     assert_eq!(film.jobs().len(), jobs, "nothing was looked at again");
     assert_eq!(vendor.server.requests().len(), asked);
 
-    let hosts: BTreeSet<_> = (vendor.server.requests().iter())
-        .map(|request| request.url.host_str().unwrap().to_owned())
-        .collect();
     let known = ["queue.fal.run", "rest.fal.ai", "v3b.fal.media"];
-    assert_eq!(hosts, known.map(str::to_owned).into());
+    assert_reached(&vendor.server, known);
     heard.take()
 }
 
@@ -183,7 +180,7 @@ fn step(name: &str) {
 }
 
 /// The project of `bundle`, on an engine that has just started.
-fn reopened<'a>(studio: &'a mut dyn Studio, bundle: &Path) -> Film<'a> {
+pub fn reopened<'a>(studio: &'a mut dyn Studio, bundle: &Path) -> Film<'a> {
     // An engine in this process keeps keys in its memory only.
     for (provider, key) in [(studio_ml::FAL, KEY), (studio_ml::ELEVENLABS, NEW_KEY)] {
         studio.request(Request::new(set(provider, key))).unwrap();
@@ -227,7 +224,7 @@ fn asked_of(vendor: &Vendor, endpoint: &str) -> Value {
 
 /// Runs the Shot. If it asks for something first, it gets all of that. Returns
 /// what that was, what happened and the Take.
-fn agree_and_run(film: &mut Film<'_>) -> (Vec<RunNeed>, Vec<Event>, Take) {
+pub fn agree_and_run(film: &mut Film<'_>) -> (Vec<RunNeed>, Vec<Event>, Take) {
     let needs = match film.start(None) {
         Ok(_) => Vec::new(),
         Err(Error::AcceptanceRequired { new_cost, needs }) => {
@@ -287,8 +284,8 @@ fn what_m3_left(film: &mut Film<'_>, vendor: &Vendor) {
 }
 
 /// Runs the Shot on an engine that has just started, which has only what a Job
-/// made: a prompt or an Asset is as quickly read again.
-fn nothing_is_made_again(film: &mut Film<'_>) {
+/// made: a prompt or an Asset is as quickly read again, and sounds mixed.
+pub fn nothing_is_made_again(film: &mut Film<'_>) {
     let before = takes(film);
     film.start(None).expect("there is nothing to agree to");
     let events = finish(film);
@@ -296,9 +293,10 @@ fn nothing_is_made_again(film: &mut Film<'_>) {
     assert_eq!(takes(film), before);
     let project = film.snapshot().project;
     let graph = &project.storyboard.shot(film.shot).unwrap().graph;
+    let quick = ["prompt", "asset_source", "set_source", "mix"];
     for (node, outcome) in outcomes(&events) {
         let node_type = &graph.node(node).unwrap().node_type.0;
-        if !["prompt", "asset_source"].contains(&node_type.as_str()) {
+        if !quick.contains(&node_type.as_str()) {
             assert_eq!(outcome, NodeOutcome::DiskHit, "{node_type}");
         }
     }
