@@ -694,6 +694,18 @@ fn a_foley_node_without_a_video_says_so() {
     assert!(shows(&ui, "Node 2's input \"video\" is not connected"));
 }
 
+#[test]
+fn a_talking_video_node_says_what_it_lacks() {
+    let mut ui = selected(with_sounds(), "talking_video");
+    let title = ui.painted_at("Talking video #2")[0].center();
+    ui.click_at(title);
+    assert!(ui.has("Talking video (Node 2)"));
+    for input in ["image", "audio"] {
+        let said = format!("Node 2's input \"{input}\" is not connected");
+        assert!(shows(&ui, &said), "{input}");
+    }
+}
+
 /// The Endpoints of a real catalogue, whose Jobs nobody runs here.
 struct Catalogue(Vec<EndpointDescriptor>);
 

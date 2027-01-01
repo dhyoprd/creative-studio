@@ -34,7 +34,7 @@ impl Rational {
     }
 
     /// A whole number of seconds.
-    pub fn whole(value: i64) -> Rational {
+    pub const fn whole(value: i64) -> Rational {
         Rational { num: value, den: 1 }
     }
 

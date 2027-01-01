@@ -99,6 +99,10 @@ _Avoid_: sound effect (one made from a text), soundtrack, SFX
 Moving the lips in a video that exists to a sound. What comes out is that video, as large, as long and at the same rate, with the sound in it.
 _Avoid_: dubbing (speech in another language), talking video (one made from an image)
 
+**Talking video**:
+A video made from one image and a sound, in which whoever is seen in the image says what is heard. It has the shape of the image and lasts as long as the sound.
+_Avoid_: avatar, lip-sync (of a video that exists)
+
 **Cue Brief**:
 A narration Cue's structured intent: its Narration text, its Voice, the Shots it is anchored to, and the Script excerpt it came from. The Cue's Node Graph is generated from it once and is authoritative afterwards.
 _Avoid_: cue description, prompt

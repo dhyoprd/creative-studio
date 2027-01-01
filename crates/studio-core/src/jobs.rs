@@ -136,6 +136,17 @@ pub enum JobRequest {
         audio: MediaRef,
         seed: u64,
     },
+    /// Whoever is seen in `image` saying what is heard in `audio`, as a video in
+    /// the shape of the one and as long as the other, with the sound in it.
+    TalkingVideo {
+        /// By reference, as every input is.
+        image: MediaRef,
+        audio: MediaRef,
+        /// What else is to be seen. Without it the Model goes by the sound.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+        seed: u64,
+    },
     /// `text` said aloud, word for word, in one Voice. After the sound comes
     /// a [`JobOutput::Words`], if the Endpoint gives any.
     TextToSpeech {
@@ -229,6 +240,7 @@ impl JobRequest {
             JobRequest::TextToMusic { .. } => Capability::TextToMusic,
             JobRequest::VideoToAudio { .. } => Capability::VideoToAudio,
             JobRequest::LipSync { .. } => Capability::LipSync,
+            JobRequest::TalkingVideo { .. } => Capability::TalkingVideo,
             JobRequest::TextToSpeech { .. } => Capability::TextToSpeech,
             JobRequest::VoiceClone { .. } => Capability::VoiceClone,
             JobRequest::Alignment { .. } => Capability::Alignment,
@@ -249,6 +261,7 @@ impl JobRequest {
             | JobRequest::TextToMusic { .. }
             | JobRequest::VideoToAudio { .. }
             | JobRequest::LipSync { .. }
+            | JobRequest::TalkingVideo { .. }
             | JobRequest::TextToSpeech { .. }
             | JobRequest::VoiceClone { .. }
             | JobRequest::Alignment { .. }
@@ -269,6 +282,7 @@ impl JobRequest {
             | JobRequest::TextToMusic { .. }
             | JobRequest::VideoToAudio { .. }
             | JobRequest::LipSync { .. }
+            | JobRequest::TalkingVideo { .. }
             | JobRequest::TextToSpeech { .. }
             | JobRequest::VoiceClone { .. }
             | JobRequest::Alignment { .. }
@@ -282,7 +296,7 @@ impl JobRequest {
     /// The media this request works from, by reference. The Job layer puts
     /// each in the Job's [`JobWorkspace`] as a [`JobInput`], in this order: a
     /// first image, then the images of each Character, and then the Control
-    /// Maps. A video comes before its sound. Speech and cloning work from the
+    /// Maps. A picture comes before its sound. Speech and cloning work from the
     /// sounds of their Voice.
     pub fn inputs(&self) -> Vec<&MediaRef> {
         let first = match self {
@@ -293,6 +307,7 @@ impl JobRequest {
             JobRequest::TextToSoundEffect { .. } | JobRequest::TextToMusic { .. } => Vec::new(),
             JobRequest::VideoToAudio { video, .. } => vec![video],
             JobRequest::LipSync { video, audio, .. } => vec![video, audio],
+            JobRequest::TalkingVideo { image, audio, .. } => vec![image, audio],
             JobRequest::TextToSpeech { voice, .. } => match voice {
                 VoiceSource::Id(_) => Vec::new(),
                 VoiceSource::References(sounds) => sounds.iter().collect(),

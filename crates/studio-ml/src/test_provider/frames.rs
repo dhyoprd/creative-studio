@@ -8,8 +8,8 @@
 
 use studio_core::{
     BlobHash, Camera, CameraPath, ColorMeta, ColorRange, ControlKind, EditRate, Format, Frame,
-    JobRequest, MediaSpec, Millionths, MoveDirection, PixelFormat, ProviderError, Rational,
-    VideoCodec, VideoEncoding, YuvMatrix,
+    JobRequest, MediaRef, MediaSpec, Millionths, MoveDirection, PixelFormat, ProviderError,
+    Rational, VideoCodec, VideoEncoding, YuvMatrix,
 };
 
 /// The stamp's grid: 16 columns by 8 rows of cells, each one bit.
@@ -75,9 +75,10 @@ impl InputStamp {
         InputStamp::of(&BlobHash::of(&written(&(first_image, characters, maps))))
     }
 
-    /// The stamp of a `video` whose lips were synced to `audio`, as it was sent.
-    pub fn synced(video: &BlobHash, audio: &BlobHash) -> InputStamp {
-        InputStamp::of(&BlobHash::of(&written(&(video, audio))))
+    /// The stamp of a `picture` in which somebody was made to say `audio`, as it
+    /// was sent: a video or an image.
+    pub fn synced(picture: &BlobHash, audio: &BlobHash) -> InputStamp {
+        InputStamp::of(&BlobHash::of(&written(&(picture, audio))))
     }
 
     /// The stamp of what `request` works from, if that is any picture.
@@ -86,6 +87,9 @@ impl InputStamp {
             JobRequest::ImageToVideo { first_image, .. } => Some(&first_image.blob),
             JobRequest::LipSync { video, audio, .. } => {
                 return Some(InputStamp::synced(&video.blob, &audio.blob));
+            }
+            JobRequest::TalkingVideo { image, audio, .. } => {
+                return Some(InputStamp::synced(&image.blob, &audio.blob));
             }
             _ => None,
         };
@@ -155,8 +159,9 @@ fn written(part: &impl serde::Serialize) -> Vec<u8> {
 /// The frames the test Provider renders for one request, at its size. For a
 /// video they are NV12, limited-range BT.709, at the request's rate and
 /// covering its duration, frame `n` starting at `n / rate`. Those of a video
-/// whose lips are synced are as many as that has, at its rate. A still is one
-/// RGB frame.
+/// whose lips are synced are as many as that has, at its rate, and those of a
+/// talking video last as long as its sound, at 24 a second. A still is one RGB
+/// frame.
 #[derive(Debug, Clone)]
 pub struct Frames {
     /// Whether this is a still's one frame.
@@ -205,6 +210,13 @@ impl Frames {
                 let (size, time) = size_and_time(&video.spec)?;
                 (size, seed, time)
             }
+            JobRequest::TalkingVideo {
+                image, audio, seed, ..
+            } => (
+                image_size_of(&image.spec)?,
+                seed,
+                (length_of(audio)?, TALKING_RATE),
+            ),
             JobRequest::TextToSoundEffect { .. }
             | JobRequest::TextToMusic { .. }
             | JobRequest::VideoToAudio { .. }
@@ -586,13 +598,43 @@ fn size_and_time(spec: &MediaSpec) -> Result<(Format, (Rational, Rational)), Pro
             "no lips move in anything but a video".to_owned(),
         ));
     };
-    let size = Format::new(video.width, video.height);
-    let size = size.map_err(|error| unsupported(error.to_string()))?;
+    let size = size_of(spec)?;
     let frames = i64::try_from(video.frames).unwrap_or(i64::MAX);
     let each = video.frame_rate.recip();
     let duration = each.and_then(|each| each.checked_mul(Rational::whole(frames)));
     let duration = duration.ok_or_else(|| unsupported("the video has no rate".to_owned()))?;
     Ok((size, (duration, video.frame_rate)))
+}
+
+/// How many frames a second a talking video has.
+const TALKING_RATE: Rational = Rational::whole(24);
+
+/// How large the image of this `spec` is.
+fn image_size_of(spec: &MediaSpec) -> Result<Format, ProviderError> {
+    if !matches!(spec, MediaSpec::Image(_)) {
+        return Err(ProviderError::Unsupported {
+            reason: "a talking video starts from an image".to_owned(),
+        });
+    }
+    size_of(spec)
+}
+
+/// How large the picture of this `spec` is.
+fn size_of(spec: &MediaSpec) -> Result<Format, ProviderError> {
+    let unsupported = |reason: String| ProviderError::Unsupported { reason };
+    let (width, height) = spec
+        .size()
+        .ok_or_else(|| unsupported("a sound can't be seen".to_owned()))?;
+    Format::new(width, height).map_err(|error| unsupported(error.to_string()))
+}
+
+/// How long the `sound` is.
+fn length_of(sound: &MediaRef) -> Result<Rational, ProviderError> {
+    let spec = sound.spec.sound();
+    let length = spec.map(|spec| spec.duration);
+    length.ok_or_else(|| ProviderError::Unsupported {
+        reason: "nobody talks without a sound".to_owned(),
+    })
 }
 
 /// What [`fold`] starts from.
@@ -612,11 +654,20 @@ fn content_hash(request: &JobRequest) -> u64 {
     if !request.controls().is_empty() {
         eat(&written(&request.controls()));
     }
-    if let JobRequest::LipSync { video, audio, seed } = request {
-        eat(&written(&(video.blob, audio.blob, seed)));
-        return hash;
-    }
     let (prompt, time, size, resolution, seed, camera) = match request {
+        JobRequest::LipSync { video, audio, seed } => {
+            eat(&written(&(video.blob, audio.blob, seed)));
+            return hash;
+        }
+        JobRequest::TalkingVideo {
+            image,
+            audio,
+            prompt,
+            seed,
+        } => {
+            eat(&written(&(image.blob, audio.blob, prompt, seed)));
+            return hash;
+        }
         JobRequest::TextToVideo {
             prompt,
             duration,
@@ -667,7 +718,6 @@ fn content_hash(request: &JobRequest) -> u64 {
         | JobRequest::VideoToAudio { .. }
         | JobRequest::TextToSpeech { .. }
         | JobRequest::VoiceClone { .. } => unreachable!("a sound has no frames"),
-        JobRequest::LipSync { .. } => unreachable!("it is hashed above"),
         JobRequest::DepthEstimation { .. }
         | JobRequest::FaceDetection { .. }
         | JobRequest::FaceEmbedding { .. }
@@ -1151,5 +1201,40 @@ mod tests {
         for frame in frames(&request()) {
             assert_eq!(read_input_stamp(&frame), None, "made from words alone");
         }
+    }
+
+    #[test]
+    fn talking_video_refuses_a_video_where_an_image_belongs() {
+        let video = MediaRef {
+            blob: BlobHash::of(b"video"),
+            spec: MediaSpec::Video(studio_core::VideoSpec {
+                width: 128,
+                height: 96,
+                frames: 24,
+                frame_rate: Rational::whole(24),
+                duration: Rational::whole(1),
+                codec: "vp9".to_owned(),
+                sound: None,
+            }),
+        };
+        let audio = MediaRef {
+            blob: BlobHash::of(b"audio"),
+            spec: MediaSpec::Audio(studio_core::AudioSpec {
+                duration: Rational::whole(1),
+                sample_rate: 48_000,
+                channels: 1,
+                codec: "pcm_s16le".to_owned(),
+            }),
+        };
+        let request = JobRequest::TalkingVideo {
+            image: video,
+            audio,
+            prompt: None,
+            seed: 1,
+        };
+        assert!(matches!(
+            Frames::new(&request),
+            Err(ProviderError::Unsupported { .. })
+        ));
     }
 }

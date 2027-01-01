@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 
 use studio_core::api::{Command, RunOutcome};
 use studio_core::{
-    AssetId, Error, MediaWriter, NodeId, ParamValue, Rational, RunAcceptance, RunNeed, SampleDepth,
-    SoundFormat, SoundLayout, TimeRange, VoiceChoice, VoiceId, VoiceReference,
+    AssetId, BlobHash, Error, MediaSpec, MediaWriter, NodeId, ParamValue, Rational, RunAcceptance,
+    RunNeed, SampleDepth, SoundFormat, SoundLayout, TakeOutput, TimeRange, VideoSpec, VoiceChoice,
+    VoiceId, VoiceReference,
 };
 use studio_media::Writer;
 use studio_ml::test_provider::SpokenStamp;
@@ -81,6 +82,29 @@ pub fn agreeing_to(items: Vec<RunNeed>) -> Option<RunAcceptance> {
         items,
         ..RunAcceptance::default()
     })
+}
+
+/// Runs the owner, agreeing to `items`, and returns what its newest Take holds.
+pub fn take(film: &mut Film<'_>, items: Vec<RunNeed>) -> Vec<TakeOutput> {
+    film.start(agreeing_to(items)).unwrap();
+    assert_eq!(film.finish().0, RunOutcome::Succeeded);
+    film.newest_take()
+}
+
+/// What `node` made for the Take that holds `outputs`, and its content.
+pub fn made(film: &mut Film<'_>, outputs: &[TakeOutput], node: NodeId) -> (MediaSpec, BlobHash) {
+    let output = outputs.iter().find(|output| output.node == node).unwrap();
+    let assets = film.snapshot().project.assets;
+    let asset = assets.iter().find(|asset| asset.id == output.asset);
+    let asset = asset.unwrap();
+    (asset.spec.clone(), asset.blob)
+}
+
+pub fn video_spec(spec: &MediaSpec) -> &VideoSpec {
+    match spec {
+        MediaSpec::Video(video) => video,
+        other => panic!("expected a video, got {other:?}"),
+    }
 }
 
 /// Runs the owner, agreeing to `items`, and returns the speech it made.

@@ -1060,8 +1060,8 @@ pub(crate) fn compile_asking(
 struct Pass {
     nodes: Vec<DagNode>,
     asks: Asks,
-    /// Those that feed a sound or a video of an unknown length, or one whose
-    /// sound nothing is known of, to another.
+    /// Those that feed a sound, a picture of an unknown size, or a video of an
+    /// unknown length or whose sound nothing is known of, to another.
     open: BTreeSet<NodeId>,
 }
 
@@ -1295,17 +1295,26 @@ impl<'a> Compiler<'a> {
 
     /// The Nodes that [`Pass::open`] says.
     fn open(&self) -> BTreeSet<NodeId> {
-        let is_heard_or_seen = |from: &&PortRef| {
-            let port = self.output_type(from);
-            matches!(port, Some(PortType::Audio | PortType::Video))
-        };
-        let is_open = |node: &NodeId| {
-            let made = self.made.get(node).and_then(|made| made.duration);
-            made.is_none() || !self.sounds.contains_key(node)
+        let is_open = |from: &PortRef| {
+            let made = self.made.get(&from.node);
+            match self.output_type(from) {
+                Some(PortType::Audio) => {
+                    made.and_then(|made| made.duration).is_none()
+                        || !self.sounds.contains_key(&from.node)
+                }
+                Some(PortType::Video) => {
+                    made.and_then(|made| made.duration).is_none()
+                        || made.and_then(|made| made.frame_size).is_none()
+                        || !self.sounds.contains_key(&from.node)
+                }
+                Some(PortType::Image) => made.and_then(|made| made.frame_size).is_none(),
+                _ => false,
+            }
         };
         let fed = self.graph.connections.iter().map(|c| &c.from);
-        let fed = fed.filter(is_heard_or_seen).map(|from| from.node);
-        fed.filter(is_open).collect()
+        fed.filter(|from| is_open(from))
+            .map(|from| from.node)
+            .collect()
     }
 
     /// The Node's DAG form, or `None` if its type is unknown. Its other
@@ -1670,7 +1679,8 @@ impl<'a> Compiler<'a> {
             wish.settle(chosen);
         }
         let source = wishes.source;
-        let is_as_large = wishes.frame_size.is_none() && source.frame_size.is_some();
+        let is_as_large = wishes.frame_size.is_none()
+            && (source.frame_size.is_some() || wishes.picture.is_some());
         let is_as_long = wishes.duration.is_none() && source.duration.is_some();
         if is_as_large || is_as_long {
             let node_type = self.node_types.get(&node.node_type);
@@ -1679,13 +1689,18 @@ impl<'a> Compiler<'a> {
                 port == Some(PortType::Audio)
             };
             for input in inputs {
-                if capability.fills_up_its_sound() && is_sound(input) {
+                let sound = is_sound(input);
+                if capability.fills_up_its_sound() && sound {
+                    continue;
+                }
+                let by_picture = is_as_large && !sound;
+                if !by_picture && !is_as_long {
                     continue;
                 }
                 if let Some(ask) = self.asks.0.get_mut(&input.from.node) {
                     let fed = fallback::Fed {
                         node: node.id,
-                        by_picture: is_as_large,
+                        by_picture,
                     };
                     let known = ask.feeds.get_or_insert(fed);
                     if fed.by_picture && !known.by_picture {
@@ -1725,6 +1740,7 @@ impl<'a> Compiler<'a> {
             | Capability::TextToMusic
             | Capability::VideoToAudio
             | Capability::LipSync
+            | Capability::TalkingVideo
             | Capability::TextToSpeech
             | Capability::VoiceClone
             | Capability::Alignment
@@ -1786,33 +1802,8 @@ impl<'a> Compiler<'a> {
                 length: made.and_then(|made| made.duration).filter(|_| !is_still),
             })
         });
-        let picture = media.iter().find(|(port, _)| *port != PortType::Audio);
-        let fills_up = capability.fills_up_its_sound();
-        let timed = media.iter().filter(|(port, _)| match port {
-            PortType::Image => false,
-            // It is as long as the video, whatever its sound is.
-            PortType::Audio => !fills_up,
-            _ => true,
-        });
-        // Unknown as soon as one of them is.
-        let lengths: Option<Vec<Rational>> = timed.map(|(_, made)| made.duration).collect();
-        let mut source = Extent {
-            frame_size: picture.and_then(|(_, made)| made.frame_size),
-            duration: lengths.and_then(|lengths| lengths.into_iter().max()),
-            frames: media.iter().filter_map(|(_, made)| made.frames).max(),
-            text_length: self.text(inputs).map(text_length),
-        };
-        if capability == Capability::VideoToAudio {
-            // It makes no picture, whatever that of its video is like.
-            (source.frame_size, source.frames) = (None, None);
-        }
-        let sound = media.iter().find(|(port, _)| *port == PortType::Audio);
-        let sound = match (source.duration, sound.and_then(|(_, made)| made.duration)) {
-            _ if !fills_up => None,
-            // It is filled up to the end of the video before it is sent.
-            (Some(video), _) => Some(SoundWish::Lasts(video)),
-            (None, sound) => sound.map(SoundWish::AtLeast),
-        };
+        let (source, picture, sound) =
+            source_and_sound(capability, &media, self.text(inputs).map(text_length));
         let duration = match params.get(DURATION_PARAM) {
             Some(ParamValue::Rational(duration)) => Some(*duration),
             _ => None,
@@ -1841,6 +1832,7 @@ impl<'a> Compiler<'a> {
             camera,
             characters: characters.iter().map(DagCharacter::wish).collect(),
             first_image: capability == Capability::ImageToVideo,
+            picture,
             controls: controls.collect(),
             speech: (capability == Capability::TextToSpeech).then(|| SpeechWish {
                 voice: voice.map(VoiceOnOffer::wish),
@@ -2146,6 +2138,57 @@ pub(crate) fn resolve_fitted(fitted: &Fitted, params: &mut BTreeMap<String, Para
     }));
 }
 
+/// The media extent, picture size and sound wish a Node asking for `capability`
+/// derives from its media inputs and `text_length`.
+fn source_and_sound(
+    capability: Capability,
+    media: &[(PortType, Extent)],
+    text_length: Option<u32>,
+) -> (Extent, Option<Format>, Option<SoundWish>) {
+    let picture = media.iter().find(|(port, _)| *port != PortType::Audio);
+    let fills_up = capability.fills_up_its_sound();
+    let timed = media.iter().filter(|(port, _)| match port {
+        PortType::Image => false,
+        // It is as long as the video, whatever its sound is.
+        PortType::Audio => !fills_up,
+        _ => true,
+    });
+    // Unknown as soon as one of them is.
+    let lengths: Option<Vec<Rational>> = timed.map(|(_, made)| made.duration).collect();
+    let mut source = Extent {
+        frame_size: picture.and_then(|(_, made)| made.frame_size),
+        duration: lengths.and_then(|lengths| lengths.into_iter().max()),
+        frames: media.iter().filter_map(|(_, made)| made.frames).max(),
+        text_length,
+    };
+    let sound_input = media
+        .iter()
+        .find(|(port, _)| *port == PortType::Audio)
+        .and_then(|(_, made)| made.duration);
+    match capability {
+        Capability::VideoToAudio => {
+            // It makes no picture, whatever that of its video is like.
+            (source.frame_size, source.frames) = (None, None);
+            (source, None, None)
+        }
+        Capability::TalkingVideo => {
+            // What is made has a size of its own.
+            let picture = source.frame_size.take();
+            let sound = source.duration.map(SoundWish::Lasts);
+            (source, picture, sound)
+        }
+        _ if fills_up => {
+            // It is filled up to the end of the video before it is sent.
+            let sound = match (source.duration, sound_input) {
+                (Some(video), _) => Some(SoundWish::Lasts(video)),
+                (None, sound) => sound.map(SoundWish::AtLeast),
+            };
+            (source, None, sound)
+        }
+        _ => (source, None, None),
+    }
+}
+
 /// The size and shape a Node that asks for `capability` wants its picture
 /// in, if it makes one.
 fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
@@ -2159,6 +2202,8 @@ fn asked_size(project: &Project, capability: Capability) -> Option<Format> {
         | Capability::TextToSpeech
         | Capability::VoiceClone
         | Capability::Alignment => None,
+        // In the shape of the image it is of, at a size of its own.
+        Capability::TalkingVideo => None,
         // As large as the media it is of.
         Capability::DepthEstimation | Capability::LipSync => None,
         // They make no picture.
@@ -2589,6 +2634,13 @@ mod tests {
                 &[("video", PortType::Video)],
                 &[],
                 Some(Capability::LipSync),
+            ),
+            node_type(
+                "talking_video",
+                &[("image", PortType::Image), ("audio", PortType::Audio)],
+                &[("video", PortType::Video)],
+                &[],
+                Some(Capability::TalkingVideo),
             ),
             node_type(
                 "listen",
@@ -3885,6 +3937,42 @@ mod tests {
         ]
         .map(|unmet| RejectionReason::LimitUnmet { unmet });
         assert_eq!(why, [&brief, &long]);
+    }
+
+    #[test]
+    fn a_talking_video_is_as_long_as_its_sound_at_a_size_of_its_own() {
+        let mut graph = Graph::default();
+        let [seen, heard] = [1, 2].map(|asset| source(&mut graph, asset));
+        let talks = graph.add("talking_video");
+        graph.connect(seen, "media", talks, "image");
+        graph.connect(heard, "media", talks, "audio");
+        graph.output(talks);
+        let mut project = project(graph);
+        project.assets = a_still_and_a_video();
+        project.assets[1].spec = a_sound_of(7);
+        let talking = Capability::TalkingVideo;
+        let compiled = compile_asking(
+            &project,
+            SHOT,
+            Revision(3),
+            &registry(),
+            &[priced("talking", talking, "0.10", PriceUnit::OutputSecond)],
+            &circumstances(),
+            &|_, _| None,
+        );
+        let (dag, asks) = compiled.unwrap();
+        let (node, ask) = (&dag.nodes[2], &asks.0[&talks]);
+
+        let length = Rational::whole(7);
+        assert_eq!(node.cost, Some(dollars("0.70")));
+        assert!(node.params.is_empty(), "{:?}", node.params);
+        assert_eq!(ask.wishes.picture, Some(Format::new(2, 2).unwrap()));
+        assert_eq!(ask.wishes.sound, Some(SoundWish::Lasts(length)));
+        let of_that_length = Extent {
+            duration: Some(length),
+            ..Extent::default()
+        };
+        assert_eq!(ask.made, of_that_length);
     }
 
     /// The graph's lengths are known only once its first Nodes have run.
@@ -5799,5 +5887,43 @@ mod tests {
             compiled.unwrap_err(),
             Error::ShotNotFound { shot: ShotId(99) }
         );
+    }
+
+    #[test]
+    fn a_still_feeding_a_talking_video_keeps_its_picture_on_fallback() {
+        let mut graph = Graph::default();
+        let prompt = graph.add("prompt");
+        let still = graph.add("text_to_image");
+        graph.connect(prompt, "text", still, "prompt");
+        let sound_prompt = graph.add("prompt");
+        let sound = graph.add("sound_effect");
+        graph.connect(sound_prompt, "text", sound, "prompt");
+        let talks = graph.add("talking_video");
+        graph.connect(still, "image", talks, "image");
+        graph.connect(sound, "audio", talks, "audio");
+
+        let endpoints = [
+            endpoint("t2i", &[Capability::TextToImage]),
+            endpoint("sfx", &[Capability::TextToSoundEffect]),
+            endpoint("talk", &[Capability::TalkingVideo]),
+        ];
+        let (_, asks) = compile_asking(
+            &project(graph),
+            SHOT,
+            Revision(1),
+            &registry(),
+            &endpoints,
+            &circumstances(),
+            &|_, _| None,
+        )
+        .unwrap();
+        assert_eq!(
+            asks.0[&still].feeds,
+            Some(fallback::Fed {
+                node: talks,
+                by_picture: true,
+            })
+        );
+        assert_eq!(asks.0[&sound].feeds, None);
     }
 }

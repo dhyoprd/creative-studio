@@ -38,6 +38,8 @@ pub enum Capability {
     VideoToAudio,
     /// A video again, with the lips of whoever is seen in it moving to a sound.
     LipSync,
+    /// A still come to life: whoever is seen in it says what is heard.
+    TalkingVideo,
     /// A text said in a Voice. An Endpoint that makes video with sound of its
     /// own doesn't offer it: what is said there is in nobody's Voice.
     TextToSpeech,
@@ -66,6 +68,7 @@ impl Capability {
             | Capability::ImageToVideo
             | Capability::VideoToAudio
             | Capability::LipSync
+            | Capability::TalkingVideo
             | Capability::TextToSpeech
             | Capability::VoiceClone
             | Capability::Alignment
@@ -87,6 +90,7 @@ impl Capability {
             | Capability::TextToSoundEffect
             | Capability::TextToMusic
             | Capability::VideoToAudio
+            | Capability::TalkingVideo
             | Capability::TextToSpeech
             | Capability::VoiceClone
             | Capability::Alignment
@@ -108,6 +112,7 @@ impl Capability {
             | Capability::TextToMusic
             | Capability::VideoToAudio
             | Capability::LipSync
+            | Capability::TalkingVideo
             | Capability::TextToSpeech => true,
             Capability::VoiceClone
             | Capability::Alignment
@@ -129,6 +134,7 @@ impl fmt::Display for Capability {
             Capability::TextToMusic => "text_to_music",
             Capability::VideoToAudio => "video_to_audio",
             Capability::LipSync => "lip_sync",
+            Capability::TalkingVideo => "talking_video",
             Capability::TextToSpeech => "text_to_speech",
             Capability::VoiceClone => "voice_clone",
             Capability::Alignment => "alignment",

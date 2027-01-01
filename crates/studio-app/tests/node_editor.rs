@@ -217,6 +217,7 @@ fn a_client_sees_which_inputs_are_optional_over_both_transports() {
                 ("mix", "audio_6"),
                 ("mix", "audio_7"),
                 ("mix", "audio_8"),
+                ("talking_video", "prompt"),
                 ("text_to_image", "depth"),
                 ("text_to_image", "pose"),
                 ("text_to_image", "edges"),

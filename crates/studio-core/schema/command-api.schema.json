@@ -761,6 +761,11 @@
           "type": "string"
         },
         {
+          "const": "talking_video",
+          "description": "A still come to life: whoever is seen in it says what is heard.",
+          "type": "string"
+        },
+        {
           "const": "text_to_speech",
           "description": "A text said in a Voice. An Endpoint that makes video with sound of its\nown doesn't offer it: what is said there is in nobody's Voice.",
           "type": "string"
@@ -7821,6 +7826,60 @@
           "type": "object"
         },
         {
+          "description": "The picture it would work from is too narrow or too wide.",
+          "properties": {
+            "given": {
+              "$ref": "#/$defs/Format"
+            },
+            "limit": {
+              "const": "picture_shape",
+              "type": "string"
+            },
+            "narrowest": {
+              "$ref": "#/$defs/Aspect"
+            },
+            "widest": {
+              "$ref": "#/$defs/Aspect"
+            }
+          },
+          "required": [
+            "limit",
+            "given",
+            "narrowest",
+            "widest"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The picture it would work from is too small or too large.",
+          "properties": {
+            "fewest": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "given": {
+              "$ref": "#/$defs/Format"
+            },
+            "limit": {
+              "const": "picture_sides",
+              "type": "string"
+            },
+            "most": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "limit",
+            "given",
+            "fewest",
+            "most"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The video it would work from has too many Frames.",
           "properties": {
             "given": {
@@ -8339,6 +8398,10 @@
           "description": "Whether it can promise that nobody sings, if it makes music.",
           "type": "boolean"
         },
+        "picture": {
+          "$ref": "#/$defs/PictureLimits",
+          "description": "The pictures it works from. Any unless it says otherwise."
+        },
         "refuses": {
           "description": "The parts of a request that it takes one of each pair of, but not both.",
           "items": {
@@ -8360,7 +8423,7 @@
         },
         "sound": {
           "$ref": "#/$defs/Durations",
-          "description": "The lengths of the sound it takes along with a picture, as it is sent:\nwith the silence that fills it up."
+          "description": "The lengths of the sound it takes along with a picture: filled up with\nsilence to the picture's end for lip-sync, or sent whole for talking\nvideo."
         },
         "source_frames": {
           "description": "The most Frames of a video it works from. Without it, any number.",
@@ -9490,6 +9553,34 @@
           "type": "object"
         }
       ]
+    },
+    "PictureLimits": {
+      "description": "Which pictures an Endpoint works from, by their shape and size.",
+      "properties": {
+        "shapes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShapeRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The shapes it takes, from narrowest to widest. Without them, any."
+        },
+        "sides": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SideRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The pixels that either side may have, from fewest to most. Without\nthem, any number."
+        }
+      },
+      "type": "object"
     },
     "Place": {
       "description": "When a sound that a Node lays out with others starts. Speech has no known\nlength before it is made, so one can follow another.",
@@ -16161,6 +16252,22 @@
       },
       "type": "object"
     },
+    "ShapeRange": {
+      "description": "The narrowest and the widest picture shape an Endpoint works from.",
+      "properties": {
+        "narrowest": {
+          "$ref": "#/$defs/Aspect"
+        },
+        "widest": {
+          "$ref": "#/$defs/Aspect"
+        }
+      },
+      "required": [
+        "narrowest",
+        "widest"
+      ],
+      "type": "object"
+    },
     "Share": {
       "description": "A part of something, from none of it to all: 0 to 1, in millionths.",
       "format": "int64",
@@ -16244,6 +16351,26 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "SideRange": {
+      "description": "The fewest and the most pixels that either side of a picture may have.",
+      "properties": {
+        "fewest": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "most": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "fewest",
+        "most"
+      ],
+      "type": "object"
     },
     "SilentReason": {
       "description": "Why nothing is heard of a playback that has sound.",

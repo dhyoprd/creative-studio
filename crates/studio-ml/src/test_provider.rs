@@ -54,10 +54,11 @@ use studio_core::{
     ControlKind, ControlLimits, Date, Durations, EndpointDescriptor, Extent, FailureKind,
     FrameRequest, JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase, JobRequest,
     JobStatus, JobWorkspace, KeyReader, Limits, MediaError, MediaKind, MediaReader, MediaRef,
-    MediaSink, Millionths, ModelId, MoveDirection, OutputRights, PixelFormat, Price, PriceUnit,
-    Provider, ProviderError, ProviderFuture, ProviderId, Rational, RequestPart, Resolution,
-    ResolutionPrice, SamePerson, Similarity, SoundFormat, SpeechLimits, StrengthRange, UsageTerms,
-    Usd, Value, VideoCodec, VideoEncoding, VoiceCloner, VoiceSet, VoiceSource,
+    MediaSink, Millionths, ModelId, MoveDirection, OutputRights, PictureLimits, PixelFormat, Price,
+    PriceUnit, Provider, ProviderError, ProviderFuture, ProviderId, Rational, RequestPart,
+    Resolution, ResolutionPrice, SamePerson, ShapeRange, SideRange, Similarity, SoundFormat,
+    SpeechLimits, StrengthRange, UsageTerms, Usd, Value, VideoCodec, VideoEncoding, VoiceCloner,
+    VoiceSet, VoiceSource,
 };
 
 pub use clones::{ACCOUNT_PERMISSION, BLIND_KEY, UNREACHABLE_KEY, UNVERIFIED_KEY, account_of_key};
@@ -152,6 +153,17 @@ pub const LIP_SYNC_ENDPOINT: &str = "test/lip-sync";
 pub const LONGEST_LIP_SYNC: i64 = 10;
 pub const SHORTEST_LIP_SYNC_SOUND: i64 = 1;
 pub const LONGEST_LIP_SYNC_SOUND: i64 = 8;
+/// Its Endpoint for `Capability::TalkingVideo`, for ten cents a second. It makes
+/// 24 frames a second at the size of the image, each with the
+/// [`InputStamp::synced`] of both it was given, and puts the sound it was given
+/// into the video. It takes images of [`TALKING_SHAPES`] and [`TALKING_SIDES`],
+/// and from [`SHORTEST_TALKING`] to [`LONGEST_TALKING`] seconds of sound.
+pub const TALKING_VIDEO_ENDPOINT: &str = "test/talking-video";
+pub const SHORTEST_TALKING: i64 = 1;
+pub const LONGEST_TALKING: i64 = 4;
+/// As width to height: 2:5 and 5:2.
+pub const TALKING_SHAPES: [(u32, u32); 2] = [(2, 5), (5, 2)];
+pub const TALKING_SIDES: [u32; 2] = [MIN_SIDE, 2048];
 /// An Endpoint that speaks by up to [`SPEECH_REFERENCES`] sounds of a Voice,
 /// for `Capability::TextToSpeech`.
 pub const SPEECH_ENDPOINT: &str = "test/text-to-speech";
@@ -329,7 +341,9 @@ fn prompt(request: &JobRequest) -> &str {
         | JobRequest::TextToSpeech { text: prompt, .. }
         | JobRequest::VoiceClone { name: prompt, .. }
         | JobRequest::Alignment { text: prompt, .. } => prompt,
-        JobRequest::VideoToAudio { prompt, .. } => prompt.as_deref().unwrap_or_default(),
+        JobRequest::VideoToAudio { prompt, .. } | JobRequest::TalkingVideo { prompt, .. } => {
+            prompt.as_deref().unwrap_or_default()
+        }
         // It has none.
         JobRequest::LipSync { .. }
         | JobRequest::DepthEstimation { .. }
@@ -945,7 +959,8 @@ fn copy_sound(
 /// The sound that is heard in what `request` makes, if it is sent one for that. A
 /// Job that was picked up again has it no more.
 fn sound_within<'a>(request: &JobRequest, workspace: &'a JobWorkspace) -> Option<&'a JobInput> {
-    let JobRequest::LipSync { audio, .. } = request else {
+    let (JobRequest::LipSync { audio, .. } | JobRequest::TalkingVideo { audio, .. }) = request
+    else {
         return None;
     };
     let mut inputs = workspace.inputs.iter();
@@ -1153,26 +1168,54 @@ fn music_and_foley() -> [EndpointDescriptor; 2] {
     ]
 }
 
-/// The Endpoint that syncs lips.
-fn syncing_lips() -> EndpointDescriptor {
+/// The Endpoints that sync lips, and that have a still talk.
+fn moving_lips() -> [EndpointDescriptor; 2] {
     let between = |min, max| Durations::Between {
         min: Rational::whole(min),
         max: Rational::whole(max),
         step: None,
     };
-    EndpointDescriptor {
-        limits: Limits {
-            durations: between(0, LONGEST_LIP_SYNC),
-            sound: between(SHORTEST_LIP_SYNC_SOUND, LONGEST_LIP_SYNC_SOUND),
-            ..Limits::default()
-        },
+    let limited = |id, capability, cents, limits| EndpointDescriptor {
+        limits,
         price: Some(Price::new(
-            Usd::from_cents(5),
+            Usd::from_cents(cents),
             PriceUnit::OutputSecond,
             PRICED_ON,
         )),
-        ..endpoint(LIP_SYNC_ENDPOINT, Capability::LipSync)
-    }
+        ..endpoint(id, capability)
+    };
+    let shape = |(width, height)| Aspect::new(width, height).expect("no side is 0");
+    [
+        limited(
+            LIP_SYNC_ENDPOINT,
+            Capability::LipSync,
+            5,
+            Limits {
+                durations: between(0, LONGEST_LIP_SYNC),
+                sound: between(SHORTEST_LIP_SYNC_SOUND, LONGEST_LIP_SYNC_SOUND),
+                ..Limits::default()
+            },
+        ),
+        limited(
+            TALKING_VIDEO_ENDPOINT,
+            Capability::TalkingVideo,
+            10,
+            Limits {
+                sound: between(SHORTEST_TALKING, LONGEST_TALKING),
+                picture: PictureLimits {
+                    shapes: Some(ShapeRange {
+                        narrowest: shape(TALKING_SHAPES[0]),
+                        widest: shape(TALKING_SHAPES[1]),
+                    }),
+                    sides: Some(SideRange {
+                        fewest: TALKING_SIDES[0],
+                        most: TALKING_SIDES[1],
+                    }),
+                },
+                ..Limits::default()
+            },
+        ),
+    ]
 }
 
 /// The Endpoints that speak, without the one of another Model.
@@ -1266,7 +1309,7 @@ impl Provider for TestProvider {
                 Capability::TextToSoundEffect,
             ));
             endpoints.extend(music_and_foley());
-            endpoints.push(syncing_lips());
+            endpoints.extend(moving_lips());
             endpoints.extend(speaking());
             endpoints.push(EndpointDescriptor {
                 price: Some(Price::new(
