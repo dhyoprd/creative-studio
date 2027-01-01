@@ -95,6 +95,22 @@ pub fn over_json_rpc(check: fn(&mut dyn Studio, &Path)) {
     check(&mut engine.client(), &engine.bundles());
 }
 
+/// Sound from the test Provider, as if it were in the cloud.
+pub fn in_process_from_the_cloud(check: fn(&mut dyn Studio, &Path)) {
+    let root = TestRoot::with_config(|config| {
+        config.providers.test_provider.sounds = true;
+        config.providers.test_provider.cloud = true;
+    });
+    check(&mut InProcess::new(&root.engine), root.bundles());
+}
+
+/// [`in_process_from_the_cloud`], over JSON-RPC.
+pub fn over_json_rpc_from_the_cloud(check: fn(&mut dyn Studio, &Path)) {
+    let flags = ["--test-provider-sounds", "--test-provider-cloud"];
+    let engine = Headless::start_with(tempfile::tempdir().unwrap(), &flags);
+    check(&mut engine.client(), &engine.bundles());
+}
+
 pub fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../studio-media/tests/fixtures")

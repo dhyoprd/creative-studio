@@ -13,12 +13,12 @@ use crate::time::Rational;
 
 /// Whether `sound` seconds go on after `video` seconds have ended, by more than
 /// containers round their times.
-pub(crate) fn goes_on(sound: Rational, video: Rational) -> bool {
+pub(crate) fn outlasts(sound: Rational, video: Rational) -> bool {
     is_short(video, sound)
 }
 
 /// What is said of one that does.
-pub(crate) fn sound_goes_on(sound: Rational, video: Rational) -> String {
+pub(crate) fn outlasts_message(sound: Rational, video: Rational) -> String {
     format!(
         "the sound is {}, and the video it is to go with is {}: shorten the sound, or use a \
          longer video",
@@ -72,14 +72,14 @@ mod tests {
     #[test]
     fn a_sound_may_end_with_its_video_or_before_and_be_rounded_past_it() {
         for within in [1, 1999, 2000, 2050] {
-            assert!(!goes_on(millis(within), millis(2000)), "{within}");
+            assert!(!outlasts(millis(within), millis(2000)), "{within}");
         }
-        assert!(goes_on(millis(2051), millis(2000)));
+        assert!(outlasts(millis(2051), millis(2000)));
     }
 
     #[test]
     fn both_lengths_are_said() {
-        let said = sound_goes_on(millis(2500), millis(2000));
+        let said = outlasts_message(millis(2500), millis(2000));
 
         assert!(said.contains("5/2 s") && said.contains("2 s"), "{said}");
     }

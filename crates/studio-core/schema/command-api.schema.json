@@ -2064,7 +2064,7 @@
               "$ref": "#/$defs/NodeId"
             },
             "problem": {
-              "const": "sound_too_long",
+              "const": "sound_outlasts_video",
               "type": "string"
             },
             "sound": {

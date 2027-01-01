@@ -6,12 +6,14 @@ mod common;
 
 use std::path::Path;
 
+use common::blob;
 use common::film::Film;
-use common::headless::Headless;
-use common::sounds::{compiled, fixture, read, refusals, source};
+use common::sounds::{
+    compiled, fixture, in_process_from_the_cloud, over_json_rpc_from_the_cloud, read, refusals,
+    source,
+};
 use common::spoken::{agreeing_to, needs};
-use common::studio::{InProcess, Studio};
-use common::{TestRoot, blob};
+use common::studio::Studio;
 use studio_core::api::{Command, RunOutcome};
 use studio_core::{
     BlobHash, CompileError, EndpointId, LimitUnmet, MediaSpec, NodeId, ParamValue, PortRef,
@@ -21,21 +23,6 @@ use studio_ml::test_provider::{FOLEY_ENDPOINT, LONGEST_FOLEY, MUSIC_ENDPOINT, So
 
 const MUSIC: &str = "Slow strings, like fog";
 const FOLEY: &str = "Waves on rocks, and a gull";
-
-/// Sound from the test Provider, as if it were in the cloud.
-fn in_process(check: fn(&mut dyn Studio, &Path)) {
-    let root = TestRoot::with_config(|config| {
-        config.providers.test_provider.sounds = true;
-        config.providers.test_provider.cloud = true;
-    });
-    check(&mut InProcess::new(&root.engine), root.bundles());
-}
-
-fn over_json_rpc(check: fn(&mut dyn Studio, &Path)) {
-    let flags = ["--test-provider-sounds", "--test-provider-cloud"];
-    let engine = Headless::start_with(tempfile::tempdir().unwrap(), &flags);
-    check(&mut engine.client(), &engine.bundles());
-}
 
 fn film<'a>(studio: &'a mut dyn Studio, bundles: &Path) -> Film<'a> {
     Film::new(studio, bundles, 24, (128, 96))
@@ -128,12 +115,12 @@ fn music_and_foley_are_takes_of_cues(studio: &mut dyn Studio, bundles: &Path) {
 
 #[test]
 fn music_and_foley_are_takes_of_cues_in_process() {
-    in_process(music_and_foley_are_takes_of_cues);
+    in_process_from_the_cloud(music_and_foley_are_takes_of_cues);
 }
 
 #[test]
 fn music_and_foley_are_takes_of_cues_over_json_rpc() {
-    over_json_rpc(music_and_foley_are_takes_of_cues);
+    over_json_rpc_from_the_cloud(music_and_foley_are_takes_of_cues);
 }
 
 fn lengths_are_held_to_what_the_endpoint_makes(studio: &mut dyn Studio, bundles: &Path) {
@@ -201,5 +188,5 @@ fn lengths_are_held_to_what_the_endpoint_makes(studio: &mut dyn Studio, bundles:
 
 #[test]
 fn lengths_are_held_to_what_the_endpoint_makes_in_process() {
-    in_process(lengths_are_held_to_what_the_endpoint_makes);
+    in_process_from_the_cloud(lengths_are_held_to_what_the_endpoint_makes);
 }

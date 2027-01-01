@@ -183,10 +183,6 @@ impl Frames {
         let unsupported = |reason: String| ProviderError::Unsupported { reason };
         // A still has no time: it is one frame, shown for a second.
         let still = (Rational::whole(1), Rational::whole(1));
-        let given = match request {
-            JobRequest::LipSync { video, .. } => Some(size_and_time(&video.spec)?),
-            _ => None,
-        };
         let (frame_size, seed, (duration, rate)) = match request {
             JobRequest::TextToVideo {
                 duration,
@@ -194,20 +190,20 @@ impl Frames {
                 rate,
                 seed,
                 ..
-            } => (frame_size, seed, (*duration, rate_of(*rate))),
+            } => (*frame_size, seed, (*duration, rate_of(*rate))),
             JobRequest::TextToImage {
                 frame_size, seed, ..
-            } => (frame_size, seed, still),
+            } => (*frame_size, seed, still),
             JobRequest::ImageToVideo {
                 duration,
                 frame_size,
                 rate,
                 seed,
                 ..
-            } => (frame_size, seed, (*duration, rate_of(*rate))),
-            JobRequest::LipSync { seed, .. } => {
-                let (size, time) = given.as_ref().expect("its video has them");
-                (size, seed, *time)
+            } => (*frame_size, seed, (*duration, rate_of(*rate))),
+            JobRequest::LipSync { video, seed, .. } => {
+                let (size, time) = size_and_time(&video.spec)?;
+                (size, seed, time)
             }
             JobRequest::TextToSoundEffect { .. }
             | JobRequest::TextToMusic { .. }

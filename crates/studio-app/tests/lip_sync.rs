@@ -6,13 +6,15 @@ mod common;
 
 use std::path::Path;
 
+use common::blob;
 use common::film::Film;
-use common::headless::Headless;
 use common::jobs::decode;
-use common::sounds::{RATE, compiled, read, refusals, source, write, write_video};
+use common::sounds::{
+    RATE, compiled, in_process_from_the_cloud, over_json_rpc_from_the_cloud, read, refusals,
+    source, write, write_video,
+};
 use common::spoken::{agreeing_to, in_16_bits, needs};
-use common::studio::{InProcess, Studio};
-use common::{TestRoot, blob};
+use common::studio::Studio;
 use studio_core::api::RunOutcome;
 use studio_core::{
     BlobHash, ClipSource, CompileError, DagNode, EndpointId, LimitUnmet, MediaSpec, NodeId,
@@ -20,27 +22,12 @@ use studio_core::{
     VoiceChoice,
 };
 use studio_ml::test_provider::{
-    ALIGNMENT_ENDPOINT, InputStamp, LIP_SYNC_ENDPOINT, LONGEST_DRIVING_SOUND, LONGEST_LIP_SYNC,
-    SHORTEST_DRIVING_SOUND, TONE_LEVEL, read_input_stamp,
+    ALIGNMENT_ENDPOINT, InputStamp, LIP_SYNC_ENDPOINT, LONGEST_LIP_SYNC, LONGEST_LIP_SYNC_SOUND,
+    SHORTEST_LIP_SYNC_SOUND, TONE_LEVEL, read_input_stamp,
 };
 
 /// 24 characters, which the test Provider says in 1.2 seconds.
 const LINE: &str = "We have to leave tonight";
-
-/// Sound from the test Provider, as if it were in the cloud.
-fn in_process(check: fn(&mut dyn Studio, &Path)) {
-    let root = TestRoot::with_config(|config| {
-        config.providers.test_provider.sounds = true;
-        config.providers.test_provider.cloud = true;
-    });
-    check(&mut InProcess::new(&root.engine), root.bundles());
-}
-
-fn over_json_rpc(check: fn(&mut dyn Studio, &Path)) {
-    let flags = ["--test-provider-sounds", "--test-provider-cloud"];
-    let engine = Headless::start_with(tempfile::tempdir().unwrap(), &flags);
-    check(&mut engine.client(), &engine.bundles());
-}
 
 fn film<'a>(studio: &'a mut dyn Studio, bundles: &Path) -> Film<'a> {
     Film::new(studio, bundles, 24, (128, 96))
@@ -199,12 +186,12 @@ fn lips_move_to_a_line_that_is_filled_up(studio: &mut dyn Studio, bundles: &Path
 
 #[test]
 fn lips_move_to_a_line_that_is_filled_up_in_process() {
-    in_process(lips_move_to_a_line_that_is_filled_up);
+    in_process_from_the_cloud(lips_move_to_a_line_that_is_filled_up);
 }
 
 #[test]
 fn lips_move_to_a_line_that_is_filled_up_over_json_rpc() {
-    over_json_rpc(lips_move_to_a_line_that_is_filled_up);
+    over_json_rpc_from_the_cloud(lips_move_to_a_line_that_is_filled_up);
 }
 
 fn a_line_that_goes_on_after_the_video_is_never_sent(studio: &mut dyn Studio, bundles: &Path) {
@@ -223,7 +210,7 @@ fn a_line_that_goes_on_after_the_video_is_never_sent(studio: &mut dyn Studio, bu
     // Once the line is there, it is known before a Run.
     let errors = refusals(film);
     let (sound, length) = (tenths(12), Rational::whole(1));
-    let too_long = CompileError::SoundTooLong {
+    let too_long = CompileError::SoundOutlastsVideo {
         node: lips,
         sound,
         video: length,
@@ -240,7 +227,7 @@ fn a_line_that_goes_on_after_the_video_is_never_sent(studio: &mut dyn Studio, bu
 
 #[test]
 fn a_line_that_goes_on_after_the_video_is_never_sent_in_process() {
-    in_process(a_line_that_goes_on_after_the_video_is_never_sent);
+    in_process_from_the_cloud(a_line_that_goes_on_after_the_video_is_never_sent);
 }
 
 fn the_user_agrees_to_send_the_video_and_the_sound(studio: &mut dyn Studio, bundles: &Path) {
@@ -298,7 +285,7 @@ fn the_user_agrees_to_send_the_video_and_the_sound(studio: &mut dyn Studio, bund
 
 #[test]
 fn the_user_agrees_to_send_the_video_and_the_sound_in_process() {
-    in_process(the_user_agrees_to_send_the_video_and_the_sound);
+    in_process_from_the_cloud(the_user_agrees_to_send_the_video_and_the_sound);
 }
 
 fn lengths_are_held_to_what_the_endpoint_takes(studio: &mut dyn Studio, bundles: &Path) {
@@ -326,14 +313,14 @@ fn lengths_are_held_to_what_the_endpoint_takes(studio: &mut dyn Studio, bundles:
             given,
             LimitUnmet::SoundTooLong {
                 given,
-                longest: whole(LONGEST_DRIVING_SOUND),
+                longest: whole(LONGEST_LIP_SYNC_SOUND),
             },
         ),
         (
             half,
             LimitUnmet::SoundTooShort {
                 given: half,
-                shortest: whole(SHORTEST_DRIVING_SOUND),
+                shortest: whole(SHORTEST_LIP_SYNC_SOUND),
             },
         ),
     ] {
@@ -371,5 +358,5 @@ fn lengths_are_held_to_what_the_endpoint_takes(studio: &mut dyn Studio, bundles:
 
 #[test]
 fn lengths_are_held_to_what_the_endpoint_takes_in_process() {
-    in_process(lengths_are_held_to_what_the_endpoint_takes);
+    in_process_from_the_cloud(lengths_are_held_to_what_the_endpoint_takes);
 }

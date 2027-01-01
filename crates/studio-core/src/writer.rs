@@ -13,7 +13,7 @@ use crate::api::{Event, Mutation, Reply, Snapshot};
 use crate::asset;
 use crate::blobs::{BlobHash, BlobStore};
 use crate::bundle::Bundle;
-use crate::cache::{MemoryCache, NodeCache};
+use crate::cache::MemoryCache;
 use crate::camera::CameraTimes;
 use crate::cloning::{CloningOutcome, MadeClone, VoiceClone};
 use crate::compile::{CacheKey, DagNode, ExecutionDag, choices, compile_asking, rejected};
@@ -27,13 +27,12 @@ use crate::graph::NodeId;
 use crate::ledger::{JobChange, JobRecord, JobRecordId, JobState, NewJob, Spend, Timestamp};
 use crate::media::{MediaReader, VideoSound};
 use crate::model::{Project, ProjectId, Revision, State};
-use crate::node_types::NodeRegistry;
 use crate::owner::Owner;
 use crate::playback::{PlaybackPlan, PlaybackRequest};
 use crate::providers::{Capability, ProviderRegistry};
 use crate::routing::weights_for;
 use crate::routing::{Circumstances, RoutingPolicy};
-use crate::run::{NewTake, made_before};
+use crate::run::{NewTake, Surroundings};
 use crate::storyboard::{Shot, ShotId};
 use crate::take::TakeId;
 use crate::voice::{ProviderVoice, VoiceId};
@@ -72,10 +71,7 @@ pub(crate) enum ProjectOp {
     ListNodeEndpoints {
         owner: Owner,
         node: NodeId,
-        node_types: Arc<NodeRegistry>,
-        providers: Arc<ProviderRegistry>,
-        circumstances: Circumstances,
-        cache: NodeCache,
+        surroundings: Surroundings,
     },
     /// Lists the Job ledger.
     ListJobs,
@@ -108,14 +104,11 @@ enum Work {
     /// Forgets this clone, which its Provider has removed, and every binding to
     /// it. Not recorded for undo.
     ForgetClone(ProviderVoice),
-    /// Compiles a Shot's or a Cue's Node Graph as of the current revision, against the
-    /// registries current when the request was made.
+    /// Compiles a Shot's or a Cue's Node Graph as of the current revision, in the
+    /// surroundings that were current when the request was made.
     Compile {
         owner: Owner,
-        node_types: Arc<NodeRegistry>,
-        providers: Arc<ProviderRegistry>,
-        circumstances: Circumstances,
-        cache: NodeCache,
+        surroundings: Surroundings,
     },
     /// Finds the Jobs of unknown fate that a new one, for this Node if any,
     /// making what this key names, would repeat.
@@ -280,17 +273,11 @@ impl WriterClient {
         &self,
         expect_revision: Option<Revision>,
         owner: Owner,
-        node_types: Arc<NodeRegistry>,
-        providers: Arc<ProviderRegistry>,
-        circumstances: Circumstances,
-        cache: NodeCache,
+        surroundings: Surroundings,
     ) -> Result<Compiled, Error> {
         let work = Work::Compile {
             owner,
-            node_types,
-            providers,
-            circumstances,
-            cache,
+            surroundings,
         };
         match self.send(expect_revision, work)? {
             Done::Compiled(compiled) => Ok(*compiled),
@@ -558,20 +545,17 @@ impl Writer {
             Work::ForgetClone(clone) => self.forget_clone(clone).map(Box::new).map(Done::Reply),
             Work::Compile {
                 owner,
-                node_types,
-                providers,
-                circumstances,
-                cache,
+                surroundings,
             } => {
                 let project = &self.state.project;
                 let (mut dag, asks) = compile_asking(
                     project,
                     owner,
                     self.revision,
-                    &node_types,
-                    &providers.endpoints(),
-                    &circumstances,
-                    &|node, asks| made_before(&node_types, &cache, node, asks),
+                    &surroundings.node_types,
+                    &surroundings.providers.endpoints(),
+                    &surroundings.circumstances,
+                    &|node, asks| surroundings.made_before(node, asks),
                 )?;
                 dag.warn_of_reroutes(&self.bundle.last_results(owner)?, &asks);
                 Ok(Done::Compiled(Box::new(Compiled {
@@ -814,19 +798,16 @@ impl Writer {
             ProjectOp::ListNodeEndpoints {
                 owner,
                 node,
-                node_types,
-                providers,
-                circumstances,
-                cache,
+                surroundings,
             } => {
                 let (endpoints, models) = choices(
                     &self.state.project,
                     owner,
                     node,
-                    &node_types,
-                    &providers.endpoints(),
-                    &circumstances,
-                    &|node, asks| made_before(&node_types, &cache, node, asks),
+                    &surroundings.node_types,
+                    &surroundings.providers.endpoints(),
+                    &surroundings.circumstances,
+                    &|node, asks| surroundings.made_before(node, asks),
                 )?;
                 Ok(Reply::NodeEndpoints { endpoints, models })
             }

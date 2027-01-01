@@ -2,7 +2,6 @@
 //! every Capability Routed to an Endpoint and the Run's cost estimated
 //! before anything runs (ADR-0004).
 
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -21,7 +20,7 @@ use crate::date::Date;
 use crate::error::Error;
 use crate::exec::{MediaRef, SoundLengths};
 use crate::fallback::{self, Ask, Asks};
-use crate::fitting::{Aspect, Fitted, LimitUnmet, ResolutionChoice, Wishes, seconds};
+use crate::fitting::{Aspect, Fitted, LimitUnmet, ResolutionChoice, SoundWish, Wishes, seconds};
 use crate::graph::{Node, NodeGraph, NodeId, NodePin, ParamKind, ParamValue, PortRef};
 use crate::ledger::LastResult;
 use crate::media::{MediaKind, MediaSpec, VideoSound, VideoSpec};
@@ -37,7 +36,7 @@ use crate::routing::{
     Circumstances, EndpointChoice, ModelChoice, Rejection, RejectionReason, Routed, Router,
     RoutingError,
 };
-use crate::sound_fill::{goes_on, sound_goes_on};
+use crate::sound_fill::{outlasts, outlasts_message};
 use crate::speech::{
     DagVoice, SpeechWish, ToldVoice, VoiceChoice, VoiceOnOffer, insists_on_words, spoken_language,
     text_length,
@@ -754,8 +753,8 @@ pub enum CompileError {
     },
 
     /// The sound that is to go with a video goes on after the video has ended.
-    #[error("Node {node} can't use its sound: {}", sound_goes_on(*sound, *video))]
-    SoundTooLong {
+    #[error("Node {node} can't use its sound: {}", outlasts_message(*sound, *video))]
+    SoundOutlastsVideo {
         node: NodeId,
         sound: Rational,
         video: Rational,
@@ -813,8 +812,8 @@ pub enum CompileError {
     /// works from is, can't be used for that. No other is chosen for it, as the
     /// same graph has to ask for the same whether or not that was made before.
     #[error(
-        "Node {node} was to use {endpoint}, and what feeds it has been made since: {reason}. \
-         Pin it to another"
+        "Node {node} was to use {endpoint}, and what feeds it has been made since: {reason}. {}",
+        reason.way_out()
     )]
     ChosenRuledOut {
         node: NodeId,
@@ -891,7 +890,7 @@ impl CompileError {
             | CompileError::CharacterWithoutVoice { node, .. }
             | CompileError::VoiceWithoutSound { node, .. }
             | CompileError::ControlTooShort { node, .. }
-            | CompileError::SoundTooLong { node, .. }
+            | CompileError::SoundOutlastsVideo { node, .. }
             | CompileError::NoEligibleEndpoint { node, .. }
             | CompileError::UnknownEndpoint { node, .. }
             | CompileError::PinLacksCapability { node, .. }
@@ -1006,9 +1005,15 @@ pub fn compile(
     .map(|(dag, _)| dag)
 }
 
+/// What a Node made before.
+pub(crate) struct Earlier {
+    /// What its media is like, if it made any.
+    pub(crate) media: Option<MediaSpec>,
+}
+
 /// Finds what a Node made before under its key, if that may still be taken for
 /// what the Nodes now ask Routing for.
-pub(crate) type MadeBefore<'a> = &'a dyn Fn(&DagNode, &Asks) -> Option<MediaSpec>;
+pub(crate) type MadeBefore<'a> = &'a dyn Fn(&DagNode, &Asks) -> Option<Earlier>;
 
 /// [`compile`], with what each Node asked Routing for, to ask it again once
 /// the Endpoint chosen has failed.
@@ -1066,7 +1071,15 @@ struct Known {
     /// What the Nodes it left open made before.
     measured: BTreeMap<NodeId, MediaSpec>,
     /// The Endpoint chosen for each Node that has a Job. It stays.
-    settled: BTreeMap<NodeId, EndpointId>,
+    settled: BTreeMap<NodeId, Settled>,
+}
+
+/// An Endpoint that a first [`Pass`] chose for a Node.
+struct Settled {
+    endpoint: EndpointDescriptor,
+    /// Whether what the Node makes is there already, so that there is nothing
+    /// left to pay for.
+    is_made: bool,
 }
 
 impl Known {
@@ -1077,14 +1090,21 @@ impl Known {
         made_before: MadeBefore<'_>,
     ) -> Known {
         let open = nodes.iter().filter(|node| open.contains(&node.id));
-        let measured = open.filter_map(|node| Some((node.id, made_before(node, asks)?)));
+        let measured = open.filter_map(|node| Some((node.id, made_before(node, asks)?.media?)));
+        let measured: BTreeMap<NodeId, MediaSpec> = measured.collect();
+        if measured.is_empty() {
+            return Known::default();
+        }
         let settled = nodes.iter().filter_map(|node| {
-            let endpoint = node.endpoint.as_ref()?;
-            Some((node.id, endpoint.id.clone()))
+            let settled = Settled {
+                endpoint: node.endpoint.clone()?,
+                is_made: made_before(node, asks).is_some(),
+            };
+            Some((node.id, settled))
         });
         Known {
-            measured: measured.collect(),
             settled: settled.collect(),
+            measured,
         }
     }
 }
@@ -1149,10 +1169,11 @@ struct Compiler<'a> {
     /// How large and long what each Node so far makes is, where that is
     /// known: an Asset source's is its Asset's, and a generation Node's is
     /// what its Endpoint will be asked for. Any other Node may change what
-    /// it is given, so only what its Executor says of a sound is known.
+    /// it is given, so only what its Executor says of a sound is known. In a
+    /// second pass, what a Node made before comes first.
     made: BTreeMap<NodeId, Extent>,
-    /// What is known of the sound that each Node so far makes. That of a
-    /// video has a length of its own.
+    /// What is known of the sound that each Node so far makes, or made before
+    /// if this is a second pass. That of a video has a length of its own.
     sounds: BTreeMap<NodeId, KnownSound>,
     /// The text that each Node so far puts out, where that is known.
     texts: BTreeMap<NodeId, String>,
@@ -1575,21 +1596,20 @@ impl<'a> Compiler<'a> {
         params
     }
 
-    /// Takes what `node` made before for what nothing else says of it.
+    /// Takes what `node` made before for how large and long that is, as the
+    /// Nodes it feeds are given that very media. It may be a little longer than
+    /// was asked for.
     fn measure(&mut self, node: NodeId) {
         let Some(spec) = self.known.measured.get(&node) else {
             return;
         };
         let measured = Extent::of(spec);
         let made = self.made.entry(node).or_default();
-        made.frame_size = made.frame_size.or(measured.frame_size);
-        made.duration = made.duration.or(measured.duration);
-        made.frames = made.frames.or(measured.frames);
-        if let (Entry::Vacant(unknown), Some(sound)) =
-            (self.sounds.entry(node), KnownSound::of(spec))
-        {
-            unknown.insert(sound);
-        }
+        made.frame_size = measured.frame_size.or(made.frame_size);
+        made.duration = measured.duration.or(made.duration);
+        made.frames = measured.frames.or(made.frames);
+        let sound = KnownSound::of(spec);
+        self.sounds.extend(sound.map(|sound| (node, sound)));
     }
 
     /// The Endpoint that an earlier pass chose for `node`, or else the one that
@@ -1598,10 +1618,13 @@ impl<'a> Compiler<'a> {
         let Some(settled) = self.known.settled.get(&node.id) else {
             return self.route(node, capability, wishes);
         };
-        let routed = self.router.hold(settled, node.pin.as_ref(), wishes);
+        let Settled { endpoint, is_made } = settled;
+        // The project's cap is on what Jobs cost, and this one is over.
+        let accepted = *is_made || node.pin.as_ref().is_some_and(|pin| pin.covers(endpoint));
+        let routed = self.router.hold(endpoint, accepted, wishes);
         routed
             .map_err(|reason| {
-                let (node, endpoint) = (node.id, settled.clone());
+                let (node, endpoint) = (node.id, endpoint.id.clone());
                 self.errors.push(CompileError::ChosenRuledOut {
                     node,
                     endpoint,
@@ -1650,7 +1673,15 @@ impl<'a> Compiler<'a> {
         let is_as_large = wishes.frame_size.is_none() && source.frame_size.is_some();
         let is_as_long = wishes.duration.is_none() && source.duration.is_some();
         if is_as_large || is_as_long {
+            let node_type = self.node_types.get(&node.node_type);
+            let is_sound = |input: &DagInput| {
+                let port = node_type.and_then(|node_type| node_type.input(&input.port));
+                port == Some(PortType::Audio)
+            };
             for input in inputs {
+                if capability.fills_up_its_sound() && is_sound(input) {
+                    continue;
+                }
                 if let Some(ask) = self.asks.0.get_mut(&input.from.node) {
                     let fed = fallback::Fed {
                         node: node.id,
@@ -1756,11 +1787,11 @@ impl<'a> Compiler<'a> {
             })
         });
         let picture = media.iter().find(|(port, _)| *port != PortType::Audio);
-        let is_lip_sync = capability == Capability::LipSync;
+        let fills_up = capability.fills_up_its_sound();
         let timed = media.iter().filter(|(port, _)| match port {
             PortType::Image => false,
             // It is as long as the video, whatever its sound is.
-            PortType::Audio => !is_lip_sync,
+            PortType::Audio => !fills_up,
             _ => true,
         });
         // Unknown as soon as one of them is.
@@ -1775,6 +1806,13 @@ impl<'a> Compiler<'a> {
             // It makes no picture, whatever that of its video is like.
             (source.frame_size, source.frames) = (None, None);
         }
+        let sound = media.iter().find(|(port, _)| *port == PortType::Audio);
+        let sound = match (source.duration, sound.and_then(|(_, made)| made.duration)) {
+            _ if !fills_up => None,
+            // It is filled up to the end of the video before it is sent.
+            (Some(video), _) => Some(SoundWish::Lasts(video)),
+            (None, sound) => sound.map(SoundWish::AtLeast),
+        };
         let duration = match params.get(DURATION_PARAM) {
             Some(ParamValue::Rational(duration)) => Some(*duration),
             _ => None,
@@ -1798,8 +1836,7 @@ impl<'a> Compiler<'a> {
             any_duration,
             rate: (duration.is_some() && !any_duration).then_some(self.project.edit_rate),
             inputs: media.iter().filter_map(|(port, _)| kind(*port)).collect(),
-            // It is filled up to the end of the video before it is sent.
-            sound: source.duration.filter(|_| is_lip_sync),
+            sound,
             source,
             camera,
             characters: characters.iter().map(DagCharacter::wish).collect(),
@@ -1865,10 +1902,10 @@ impl<'a> Compiler<'a> {
     fn check_sound(&mut self, node: NodeId, heard: &SoundLengths, video: Option<Rational>) {
         let sound = heard.values().copied().flatten().next();
         if let (Some(sound), Some(video)) = (sound, video)
-            && goes_on(sound, video)
+            && outlasts(sound, video)
         {
             self.errors
-                .push(CompileError::SoundTooLong { node, sound, video });
+                .push(CompileError::SoundOutlastsVideo { node, sound, video });
         }
     }
 
@@ -3802,7 +3839,8 @@ mod tests {
             "of the video, not the sound"
         );
         assert_eq!(ask.made, Extent::of(&a_video_of(3)));
-        assert_eq!(ask.wishes.sound, Some(Rational::whole(3)), "filled up");
+        let filled_up = SoundWish::Lasts(Rational::whole(3));
+        assert_eq!(ask.wishes.sound, Some(filled_up));
         assert!(
             lips.params.is_empty(),
             "the video says it all: {:?}",
@@ -3815,7 +3853,7 @@ mod tests {
         let errors = errors(synced(4, 3).map(|_| unreachable!("it is too long")));
         assert_eq!(
             errors,
-            [CompileError::SoundTooLong {
+            [CompileError::SoundOutlastsVideo {
                 node: NodeId(3),
                 sound: Rational::whole(4),
                 video: Rational::whole(3),
@@ -3853,9 +3891,9 @@ mod tests {
     #[test]
     fn what_was_made_before_tells_costs_and_errors_and_changes_no_key_and_no_choice() {
         let mut graph = Graph::default();
-        let clip = source(&mut graph, 2);
+        let footage = source(&mut graph, 2);
         let tint = graph.add("tint");
-        graph.connect(clip, "media", tint, "frames");
+        graph.connect(footage, "media", tint, "frames");
         let prompt = graph.add("prompt");
         let sound = graph.add("sound_effect");
         graph.connect(prompt, "text", sound, "prompt");
@@ -3873,8 +3911,8 @@ mod tests {
         ];
         let compiled = |video: Option<i64>, heard: Option<i64>| {
             let made_before = |node: &DagNode, _: &Asks| match node.id {
-                id if id == tint => video.map(a_video_of),
-                id if id == sound => heard.map(a_sound_of),
+                id if id == tint => video.map(a_video_of).map(earlier),
+                id if id == sound => heard.map(a_sound_of).map(earlier),
                 _ => None,
             };
             let compiled = compile_asking(
@@ -3916,7 +3954,7 @@ mod tests {
 
         assert_eq!(
             errors(compiled(Some(3), Some(4))),
-            [CompileError::SoundTooLong {
+            [CompileError::SoundOutlastsVideo {
                 node: lips,
                 sound: Rational::whole(4),
                 video: Rational::whole(3),
@@ -3937,7 +3975,142 @@ mod tests {
                 reason: RejectionReason::LimitUnmet { unmet },
             }]
         );
-        assert!(errors[0].to_string().contains("Pin it"), "{}", errors[0]);
+        let said = errors[0].to_string();
+        assert!(said.ends_with("Pin it to another"), "{said}");
+    }
+
+    fn earlier(media: MediaSpec) -> Earlier {
+        Earlier { media: Some(media) }
+    }
+
+    /// A Lip-sync Node, and the Node `video` of `graph` that makes its video. Its
+    /// sound is the Asset 3, of so many seconds.
+    fn synced_to(graph: &mut Graph, video: NodeId) -> NodeId {
+        let heard = source(graph, 3);
+        let lips = graph.add("lip_sync");
+        graph.connect(video, "video", lips, "video");
+        graph.connect(heard, "media", lips, "audio");
+        graph.output(lips);
+        lips
+    }
+
+    fn with_a_sound_of(seconds: i64, graph: Graph) -> Project {
+        let mut project = project(graph);
+        project.assets = a_still_and_a_video();
+        project.assets.push(Asset {
+            id: AssetId(3),
+            name: "line".to_owned(),
+            blob: BlobHash::of(b"line"),
+            spec: a_sound_of(seconds),
+            user_media: true,
+        });
+        project
+    }
+
+    #[test]
+    fn the_video_of_a_sound_is_no_shorter_than_that_even_if_it_is_not_made_yet() {
+        let synced = |seconds: i64| {
+            let mut graph = Graph::default();
+            let footage = source(&mut graph, 2);
+            let tint = graph.add("tint");
+            graph.connect(footage, "media", tint, "frames");
+            synced_to(&mut graph, tint);
+            compile(
+                &with_a_sound_of(seconds, graph),
+                SHOT,
+                Revision(3),
+                &registry(),
+                &that_sync_lips(),
+                &circumstances(),
+            )
+        };
+        let chosen = |seconds| {
+            let dag = synced(seconds).unwrap();
+            dag.nodes
+                .last()
+                .unwrap()
+                .endpoint
+                .as_ref()
+                .unwrap()
+                .id
+                .0
+                .clone()
+        };
+        assert_eq!(chosen(1), "brief", "it may well be longer");
+        assert_eq!(chosen(9), "long");
+
+        let errors = errors(synced(61));
+        let why: Vec<_> = errors[0].rejected().iter().map(|r| &r.reason).collect();
+        let (given, most) = (Rational::whole(61), Rational::whole);
+        let [brief, long] = [
+            LimitUnmet::Duration {
+                asked: given,
+                longest: most(5),
+            },
+            LimitUnmet::SoundTooLong {
+                given,
+                longest: most(60),
+            },
+        ]
+        .map(|unmet| RejectionReason::LimitUnmet { unmet });
+        assert_eq!(why, [&brief, &long]);
+    }
+
+    /// What was made may be longer than what was asked for. That shows once it is
+    /// there, and may then cost more than a Job is to cost.
+    #[test]
+    fn what_was_made_is_as_long_as_it_is_and_the_cap_is_on_jobs_still_to_come() {
+        let mut graph = sized_video(&[duration(3)]);
+        let filmed = NodeId(2);
+        let lips = synced_to(&mut graph, filmed);
+        let mut project = with_a_sound_of(1, graph);
+        project.routing_policy.per_job_cap = Some(dollars("0.03").usd);
+        let [brief, long] = that_sync_lips();
+        let free = PriceUnit::OutputSecond;
+        let films = priced("films", Capability::TextToVideo, "0", free);
+        let endpoints = [films, brief, long];
+        let compiled = |project: &Project, filmed_before: bool, synced_before: bool| {
+            let made_before = |node: &DagNode, _: &Asks| {
+                let is_there = match node.id {
+                    id if id == filmed => filmed_before,
+                    id => id == lips && synced_before,
+                };
+                is_there.then(|| earlier(a_video_of(4)))
+            };
+            let compiled = compile_asking(
+                project,
+                SHOT,
+                Revision(3),
+                &registry(),
+                &endpoints,
+                &circumstances(),
+                &made_before,
+            );
+            compiled.map(|(dag, _)| dag.nodes.last().unwrap().cost.unwrap())
+        };
+
+        assert_eq!(compiled(&project, false, false), Ok(dollars("0.03")));
+        let errors = errors(compiled(&project, true, false).map(|_| unreachable!("too dear")));
+        let over = RejectionReason::OverJobCap {
+            estimate: dollars("0.04"),
+            cap: dollars("0.03").usd,
+        };
+        assert_eq!(
+            errors,
+            [CompileError::ChosenRuledOut {
+                node: lips,
+                endpoint: EndpointId("brief".to_owned()),
+                reason: over,
+            }]
+        );
+        let said = errors[0].to_string();
+        assert!(said.contains("Pin it to that one"), "{said}");
+
+        assert_eq!(compiled(&project, true, true), Ok(dollars("0.04")), "paid");
+        let graph = project.graph_mut(SHOT).unwrap();
+        let node = graph.nodes.iter_mut().find(|node| node.id == lips).unwrap();
+        node.pin = Some(NodePin::Endpoint(EndpointId("brief".to_owned())));
+        assert_eq!(compiled(&project, true, false), Ok(dollars("0.04")));
     }
 
     /// The Asset `asset` through two depth Nodes to the input `port` of a

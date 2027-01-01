@@ -18,9 +18,7 @@ use crate::asset::{Asset, AssetId};
 use crate::blobs::{BlobHash, BlobStore};
 use crate::error::Error;
 use crate::events::EventBus;
-use crate::media::{
-    AudioSpec, MediaError, MediaReader, MediaSpec, SoundFormat, SoundLayout, VideoSound,
-};
+use crate::media::{AudioSpec, MediaError, MediaReader, MediaSpec, SoundFormat, VideoSound};
 use crate::model::ProjectId;
 use crate::time::{Rational, TimeRange};
 
@@ -384,10 +382,7 @@ impl Shared {
         };
         let format = SoundFormat {
             sample_rate: file::RATE,
-            layout: match spec.channels {
-                1 => SoundLayout::Mono,
-                _ => SoundLayout::Stereo,
-            },
+            ..SoundFormat::of(&spec)
         };
         let mut sound = self.reader.open_sound(&wanted.file, format)?;
         let channels = format.layout.channels();

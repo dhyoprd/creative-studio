@@ -209,6 +209,10 @@ fn is_of_the_shape_asked(made: &MediaSpec, request: &JobRequest) {
             let most = given.duration.checked_add(Rational::new(1, 5).unwrap());
             let least = made.duration.checked_add(Rational::new(1, 5).unwrap());
             assert!(made.duration <= most.unwrap() && least.unwrap() >= given.duration);
+            assert_eq!(
+                (made.width, made.height, made.frame_rate),
+                (given.width, given.height, given.frame_rate)
+            );
             return;
         }
         JobRequest::FaceDetection { .. }

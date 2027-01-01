@@ -95,6 +95,10 @@ _Avoid_: audio Shot, soundtrack
 The effects and ambience that go with a video, made from its picture as a sound that is as long. It is a sound alone, apart from any the video has.
 _Avoid_: sound effect (one made from a text), soundtrack, SFX
 
+**Lip-sync**:
+Moving the lips in a video that exists to a sound. What comes out is that video, as large, as long and at the same rate, with the sound in it.
+_Avoid_: dubbing (speech in another language), talking video (one made from an image)
+
 **Cue Brief**:
 A narration Cue's structured intent: its Narration text, its Voice, the Shots it is anchored to, and the Script excerpt it came from. The Cue's Node Graph is generated from it once and is authoritative afterwards.
 _Avoid_: cue description, prompt

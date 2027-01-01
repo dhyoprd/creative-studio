@@ -155,12 +155,17 @@ impl Durations {
         }
     }
 
+    /// Whether `given` is no longer than the longest of them, give or take what
+    /// containers round their times by, and else what that is.
+    fn reach(&self, given: Rational) -> Result<(), Rational> {
+        let longest = self.longest().filter(|&longest| is_short(longest, given));
+        longest.map_or(Ok(()), Err)
+    }
+
     /// Whether `given` lies between the shortest and the longest of them, give or
-    /// take a Frame.
+    /// take what containers round their times by.
     fn hold(&self, given: Rational) -> Result<(), Past> {
-        if let Some(longest) = self.longest().filter(|&longest| is_short(longest, given)) {
-            return Err(Past::Longest(longest));
-        }
+        self.reach(given).map_err(Past::Longest)?;
         match self.shortest() {
             Some(shortest) if is_short(given, shortest) => Err(Past::Shortest(shortest)),
             _ => Ok(()),
@@ -344,6 +349,17 @@ impl fmt::Display for ResolutionChoice {
     }
 }
 
+/// How many seconds of sound are sent along with a picture, filled up with
+/// silence to the end of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoundWish {
+    /// As many as the picture is long.
+    Lasts(Rational),
+    /// The sound has this many before it is filled up. It isn't known how long
+    /// the picture is, but it can't be shorter.
+    AtLeast(Rational),
+}
+
 /// What a Node asks of whichever Endpoint takes its Job.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Wishes {
@@ -364,9 +380,9 @@ pub struct Wishes {
     /// How large and long that media is, for what `frame_size` and
     /// `duration` leave to it.
     pub source: Extent,
-    /// How long the sound is that is sent along with a picture, where that is
-    /// known. It isn't part of `source`.
-    pub sound: Option<Rational>,
+    /// How long the sound is that is sent along with a picture, as far as that
+    /// is known. It isn't part of `source`.
+    pub sound: Option<SoundWish>,
     /// How the camera is to move, if a Set is wired in.
     pub camera: Option<CameraWish>,
     /// Who is to be recognisable in what is made, in order.
@@ -645,8 +661,18 @@ impl Limits {
                 None
             }
         };
-        if let Some(given) = wishes.sound {
-            self.take_sound(given)?;
+        match wishes.sound {
+            Some(SoundWish::Lasts(given)) => self.take_sound(given)?,
+            Some(SoundWish::AtLeast(given)) => {
+                let too_long = |longest| LimitUnmet::Duration {
+                    asked: given,
+                    longest,
+                };
+                self.durations.reach(given).map_err(too_long)?;
+                let too_long = |longest| LimitUnmet::SoundTooLong { given, longest };
+                self.sound.reach(given).map_err(too_long)?;
+            }
+            None => {}
         }
         let frames = duration.zip(counted).and_then(|(duration, (_, rate))| {
             let rate = Rational::new(i64::from(rate.num()), rate.den()).ok()?;
@@ -694,7 +720,7 @@ impl Limits {
     }
 
     /// Whether it takes `given` seconds of sound along with a picture, give or
-    /// take a Frame.
+    /// take what containers round their times by.
     pub fn take_sound(&self, given: Rational) -> Result<(), LimitUnmet> {
         self.sound.hold(given).map_err(|past| match past {
             Past::Longest(longest) => LimitUnmet::SoundTooLong { given, longest },

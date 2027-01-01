@@ -76,6 +76,27 @@ impl Capability {
         }
     }
 
+    /// Whether what is made for it is as long as the video it is given, and the
+    /// sound it is given along with that is filled up with silence to its end.
+    pub(crate) fn fills_up_its_sound(self) -> bool {
+        match self {
+            Capability::LipSync => true,
+            Capability::TextToVideo
+            | Capability::TextToImage
+            | Capability::ImageToVideo
+            | Capability::TextToSoundEffect
+            | Capability::TextToMusic
+            | Capability::VideoToAudio
+            | Capability::TextToSpeech
+            | Capability::VoiceClone
+            | Capability::Alignment
+            | Capability::DepthEstimation
+            | Capability::FaceDetection
+            | Capability::FaceEmbedding
+            | Capability::PoseEstimation => false,
+        }
+    }
+
     /// Whether what is made for it goes by a seed, if the Endpoint takes one.
     /// What is found in media, and a voice made from sounds, has none.
     pub(crate) fn goes_by_seed(self) -> bool {

@@ -46,7 +46,7 @@ use crate::references::References;
 use crate::reuse::Reuse;
 use crate::routing::weights_for;
 use crate::routing::{Circumstances, Reach, Router, RoutingError, RoutingPolicy};
-use crate::run::{RunId, Runner, node_cache, reuse};
+use crate::run::{RunId, Runner, Surroundings, node_cache, reuse};
 use crate::services::Services;
 use crate::sounds::{Measuring, unmeasured};
 use crate::storyboard::{Slot, Storyboard};
@@ -579,10 +579,7 @@ impl Engine {
                 let op = ProjectOp::ListNodeEndpoints {
                     owner,
                     node,
-                    node_types: self.inner.services.node_types.clone(),
-                    providers: self.inner.services.providers.clone(),
-                    circumstances: self.inner.circumstances(),
-                    cache: node_cache(&self.inner.services, &writer),
+                    surroundings: self.surroundings(&writer),
                 };
                 writer.request(expect, op)
             }
@@ -906,6 +903,17 @@ impl Engine {
         }
     }
 
+    /// What a graph of `writer`'s project is compiled in now.
+    fn surroundings(&self, writer: &WriterClient) -> Surroundings {
+        let services = &self.inner.services;
+        Surroundings {
+            node_types: services.node_types.clone(),
+            providers: services.providers.clone(),
+            circumstances: self.inner.circumstances(),
+            cache: node_cache(services, writer),
+        }
+    }
+
     /// Compiles the Node Graph of `shot` on its project's `writer`.
     fn compile(
         &self,
@@ -913,16 +921,9 @@ impl Engine {
         expect: Option<Revision>,
         owner: Owner,
     ) -> Result<Compiled, Error> {
-        let services = &self.inner.services;
-        let circumstances = self.inner.circumstances();
-        let compiled = writer.compile(
-            expect,
-            owner,
-            services.node_types.clone(),
-            services.providers.clone(),
-            circumstances.clone(),
-            node_cache(services, writer),
-        )?;
+        let surroundings = self.surroundings(writer);
+        let circumstances = surroundings.circumstances.clone();
+        let compiled = writer.compile(expect, owner, surroundings)?;
         if compiled.policy.reach == Reach::Any {
             self.inner.price_watch.look(&circumstances);
         }

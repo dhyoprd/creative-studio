@@ -18,7 +18,7 @@ use crate::fitting::ResolutionChoice;
 use crate::model::{EditRate, Format};
 use crate::node_types::{NodeTypeDescriptor, NodeTypeId, PortType};
 use crate::place::Place;
-use crate::providers::{EndpointId, ModelId};
+use crate::providers::{EndpointDescriptor, EndpointId, ModelId};
 use crate::speech::VoiceChoice;
 use crate::time::Rational;
 
@@ -113,6 +113,16 @@ pub enum NodePin {
     Endpoint(EndpointId),
     /// The best of this Model's Endpoints.
     Model { model: ModelId },
+}
+
+impl NodePin {
+    /// Whether `endpoint` is one that it allows.
+    pub(crate) fn covers(&self, endpoint: &EndpointDescriptor) -> bool {
+        match self {
+            NodePin::Endpoint(id) => *id == endpoint.id,
+            NodePin::Model { model } => *model == endpoint.model,
+        }
+    }
 }
 
 fn is_zero(seed: &u64) -> bool {

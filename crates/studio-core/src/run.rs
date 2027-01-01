@@ -25,7 +25,7 @@ use crate::cache::{NodeCache, Tier};
 use crate::character::Crop;
 use crate::character_lock::{self, TakeCharacter};
 use crate::cloning::{Clonings, Plan};
-use crate::compile::{CacheKey, DagNode, ExecutionDag, RunPlan};
+use crate::compile::{CacheKey, DagNode, Earlier, ExecutionDag, RunPlan};
 use crate::consents::Consent;
 use crate::control_map;
 use crate::crop;
@@ -46,7 +46,7 @@ use crate::jobs::{JobId, VoiceSource};
 use crate::ledger::{JobRecord, Unfinished};
 use crate::live_jobs::LiveJob;
 use crate::map_frames::{FrameIo, map_frames};
-use crate::media::{Frame, FrameRequest, MediaReader, MediaSpec, MediaWriter};
+use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
 use crate::model::{Format, ProjectId, Revision};
 use crate::models::WeightNews;
 use crate::node_types::{CostClass, NodeRegistry, NodeTypeDescriptor, PortDecl, PortType};
@@ -54,9 +54,9 @@ use crate::owner::Owner;
 use crate::pool::WorkerPool;
 use crate::preview::PreviewSink;
 use crate::pricing::Estimate;
-use crate::providers::{EndpointId, ProviderId};
+use crate::providers::{EndpointId, ProviderId, ProviderRegistry};
 use crate::reuse::{Reuse, Standing};
-use crate::routing::RejectionReason;
+use crate::routing::{Circumstances, RejectionReason};
 use crate::services::Services;
 use crate::sound_fill;
 use crate::sound_io::SoundIo;
@@ -412,17 +412,24 @@ fn cached(
     (is_whole && asks.take(&outputs.fallbacks)).then_some(outputs)
 }
 
-/// What the media is like that `cache` has for `node`, if it has any a Run
-/// would take.
-pub(crate) fn made_before(
-    node_types: &NodeRegistry,
-    cache: &NodeCache,
-    node: &DagNode,
-    asks: &Asks,
-) -> Option<MediaSpec> {
-    let outputs = cached(node_types, cache, node, asks)?;
-    let media = outputs.values.values().find_map(Value::as_media)?;
-    Some(media.spec.clone())
+/// What a graph is compiled in: the registries, what Routing goes by, and what
+/// was made before.
+pub(crate) struct Surroundings {
+    pub(crate) node_types: Arc<NodeRegistry>,
+    pub(crate) providers: Arc<ProviderRegistry>,
+    pub(crate) circumstances: Circumstances,
+    pub(crate) cache: NodeCache,
+}
+
+impl Surroundings {
+    /// What the cache has for `node`, if it has anything that a Run would take.
+    pub(crate) fn made_before(&self, node: &DagNode, asks: &Asks) -> Option<Earlier> {
+        let outputs = cached(&self.node_types, &self.cache, node, asks)?;
+        let media = outputs.values.values().find_map(Value::as_media);
+        Some(Earlier {
+            media: media.map(|media| media.spec.clone()),
+        })
+    }
 }
 
 /// Which results of `dag`, of a Shot or a Cue of `writer`'s project, a Run started now

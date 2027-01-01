@@ -15,7 +15,7 @@ use crate::character_lock::DagReference;
 use crate::compile::{DURATION_PARAM, DagNode, FRAME_SIZE_PARAM};
 use crate::control::{ControlKind, ControlMap, is_short};
 use crate::faces::{FaceEmbedding, Faces};
-use crate::fallback::{Attempt, Fallback};
+use crate::fallback::{Attempt, Fallback, WhyMissed};
 use crate::fitting::{LimitUnmet, Limits, seconds};
 use crate::graph::ParamValue;
 use crate::job_layer::JobOrder;
@@ -28,8 +28,9 @@ use crate::poses::PoseTrack;
 use crate::preview::FrameStreamId;
 use crate::pricing::Estimate;
 use crate::providers::EndpointId;
+use crate::routing::RejectionReason;
 use crate::run::{NodeEnv, RunId};
-use crate::sound_fill::{goes_on, sound_goes_on};
+use crate::sound_fill::{outlasts, outlasts_message};
 use crate::time::Rational;
 use crate::words::WordTimings;
 
@@ -348,8 +349,8 @@ impl ExecCtx<'_> {
     ) -> Result<MediaRef, ExecError> {
         let spec = sound.spec.sound();
         let given = spec.ok_or_else(|| ExecError::silent(&sound.spec))?.duration;
-        if goes_on(given, length) {
-            return Err(ExecError::failed(sound_goes_on(given, length)));
+        if outlasts(given, length) {
+            return Err(ExecError::failed(outlasts_message(given, length)));
         }
         self.hold_to_limits(|limits| limits.take_sound(length))?;
         self.env.filled_up(sound, length, self.supervisor)
@@ -357,7 +358,7 @@ impl ExecCtx<'_> {
 
     /// What `take` says of the limits of the Node's Endpoint, for an input that
     /// may not have been known at compile. Nothing is submitted if that is past
-    /// one.
+    /// one. If the Endpoint stands in for another, the next one is tried.
     pub fn hold_to_limits(
         &self,
         take: impl FnOnce(&Limits) -> Result<(), LimitUnmet>,
@@ -365,8 +366,12 @@ impl ExecCtx<'_> {
         let Some(endpoint) = &self.node.endpoint else {
             return Ok(());
         };
-        take(&endpoint.limits)
-            .map_err(|unmet| ExecError::failed(format!("{}: {unmet}", endpoint.id)))
+        take(&endpoint.limits).map_err(|unmet| {
+            let error = ExecError::failed(format!("{}: {unmet}", endpoint.id));
+            let reason = RejectionReason::LimitUnmet { unmet };
+            self.attempt.bar(WhyMissed::RuledOut { reason });
+            error
+        })
     }
 
     /// Whether the executor should stop because nobody wants its result any

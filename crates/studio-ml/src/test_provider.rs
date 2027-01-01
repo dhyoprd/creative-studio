@@ -43,7 +43,7 @@ mod tones;
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -54,10 +54,10 @@ use studio_core::{
     ControlKind, ControlLimits, Date, Durations, EndpointDescriptor, Extent, FailureKind,
     FrameRequest, JobFailure, JobHandle, JobId, JobInput, JobOutput, JobPhase, JobRequest,
     JobStatus, JobWorkspace, KeyReader, Limits, MediaError, MediaKind, MediaReader, MediaRef,
-    Millionths, ModelId, MoveDirection, OutputRights, PixelFormat, Price, PriceUnit, Provider,
-    ProviderError, ProviderFuture, ProviderId, Rational, RequestPart, Resolution, ResolutionPrice,
-    SamePerson, Similarity, SoundFormat, SpeechLimits, StrengthRange, UsageTerms, Usd, Value,
-    VideoCodec, VideoEncoding, VoiceCloner, VoiceSet, VoiceSource,
+    MediaSink, Millionths, ModelId, MoveDirection, OutputRights, PixelFormat, Price, PriceUnit,
+    Provider, ProviderError, ProviderFuture, ProviderId, Rational, RequestPart, Resolution,
+    ResolutionPrice, SamePerson, Similarity, SoundFormat, SpeechLimits, StrengthRange, UsageTerms,
+    Usd, Value, VideoCodec, VideoEncoding, VoiceCloner, VoiceSet, VoiceSource,
 };
 
 pub use clones::{ACCOUNT_PERMISSION, BLIND_KEY, UNREACHABLE_KEY, UNVERIFIED_KEY, account_of_key};
@@ -147,11 +147,11 @@ pub const LONGEST_FOLEY: i64 = 5;
 /// many frames as the video has, at its size and rate, each with the
 /// [`InputStamp::synced`] of both it was given, and puts the sound it was given
 /// into the video. It takes up to [`LONGEST_LIP_SYNC`] seconds of video and from
-/// [`SHORTEST_DRIVING_SOUND`] to [`LONGEST_DRIVING_SOUND`] of sound.
+/// [`SHORTEST_LIP_SYNC_SOUND`] to [`LONGEST_LIP_SYNC_SOUND`] of sound.
 pub const LIP_SYNC_ENDPOINT: &str = "test/lip-sync";
 pub const LONGEST_LIP_SYNC: i64 = 10;
-pub const SHORTEST_DRIVING_SOUND: i64 = 1;
-pub const LONGEST_DRIVING_SOUND: i64 = 8;
+pub const SHORTEST_LIP_SYNC_SOUND: i64 = 1;
+pub const LONGEST_LIP_SYNC_SOUND: i64 = 8;
 /// An Endpoint that speaks by up to [`SPEECH_REFERENCES`] sounds of a Voice,
 /// for `Capability::TextToSpeech`.
 pub const SPEECH_ENDPOINT: &str = "test/text-to-speech";
@@ -860,7 +860,8 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
         workspace.previews.push(stream, &generated.frame(0));
     }
     workspace.phases.enter(JobPhase::Saving);
-    let file = file.with_extension(match driving_sound(request, workspace) {
+    let sound = sound_within(request, workspace);
+    let file = file.with_extension(match sound {
         _ if generated.is_still() => "png",
         // What FFV1 is written in takes no sound.
         Some(_) => "webm",
@@ -877,23 +878,7 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
                 .write_still(&file, &still)
                 .map(|()| true);
         }
-        let (mut sink, sound) = match driving_sound(request, workspace) {
-            Some(input) => {
-                let format = SoundFormat::PROJECT;
-                let sound = workspace.media_reader.open_sound(&input.file, format)?;
-                let encoding = VideoEncoding {
-                    codec: VideoCodec::Vp9,
-                    ..generated.encoding()
-                };
-                let writer = &workspace.media_writer;
-                let sink = writer.create_with_sound(&file, &encoding, format)?;
-                (sink, Some(sound))
-            }
-            None => {
-                let writer = &workspace.media_writer;
-                (writer.create(&file, &generated.encoding())?, None)
-            }
-        };
+        let mut sink = open_sink(workspace, &file, &generated, sound.is_some())?;
         for frame in generated.iter() {
             if job.is_cancelled(workspace) {
                 // Dropped unfinished, the sink leaves no file.
@@ -901,14 +886,8 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
             }
             sink.write_frame(&frame)?;
         }
-        if let Some(mut sound) = sound {
-            let samples = &mut [0.0; 2 * 1024];
-            loop {
-                match sound.read(samples)? {
-                    0 => break,
-                    read => sink.write_sound(&samples[..2 * read])?,
-                }
-            }
+        if let Some(sound) = sound {
+            copy_sound(workspace, sound, &mut *sink)?;
         }
         sink.finish()?;
         Ok(true)
@@ -927,9 +906,45 @@ fn write(job: &Job, workspace: &JobWorkspace, file: PathBuf) -> JobStatus {
     }
 }
 
+/// What the frames `generated` are written to in `file`, and the project's sound
+/// format with them if it `has_sound`.
+fn open_sink(
+    workspace: &JobWorkspace,
+    file: &Path,
+    generated: &Frames,
+    has_sound: bool,
+) -> Result<Box<dyn MediaSink>, MediaError> {
+    let writer = &workspace.media_writer;
+    if !has_sound {
+        return writer.create(file, &generated.encoding());
+    }
+    let encoding = VideoEncoding {
+        codec: VideoCodec::Vp9,
+        ..generated.encoding()
+    };
+    writer.create_with_sound(file, &encoding, SoundFormat::PROJECT)
+}
+
+/// Writes all of `sound` into `sink`.
+fn copy_sound(
+    workspace: &JobWorkspace,
+    sound: &JobInput,
+    sink: &mut dyn MediaSink,
+) -> Result<(), MediaError> {
+    let reader = &workspace.media_reader;
+    let mut sound = reader.open_sound(&sound.file, SoundFormat::PROJECT)?;
+    let samples = &mut [0.0; 2 * 1024];
+    loop {
+        match sound.read(samples)? {
+            0 => return Ok(()),
+            read => sink.write_sound(&samples[..2 * read])?,
+        }
+    }
+}
+
 /// The sound that is heard in what `request` makes, if it is sent one for that. A
 /// Job that was picked up again has it no more.
-fn driving_sound<'a>(request: &JobRequest, workspace: &'a JobWorkspace) -> Option<&'a JobInput> {
+fn sound_within<'a>(request: &JobRequest, workspace: &'a JobWorkspace) -> Option<&'a JobInput> {
     let JobRequest::LipSync { audio, .. } = request else {
         return None;
     };
@@ -1148,7 +1163,7 @@ fn syncing_lips() -> EndpointDescriptor {
     EndpointDescriptor {
         limits: Limits {
             durations: between(0, LONGEST_LIP_SYNC),
-            sound: between(SHORTEST_DRIVING_SOUND, LONGEST_DRIVING_SOUND),
+            sound: between(SHORTEST_LIP_SYNC_SOUND, LONGEST_LIP_SYNC_SOUND),
             ..Limits::default()
         },
         price: Some(Price::new(
