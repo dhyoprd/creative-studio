@@ -74,6 +74,30 @@ pub(crate) fn row<Payload: Any + Send + Sync>(
     Row { response, rect }
 }
 
+/// What `pick` finds in the `Payload` let go over `area` this frame, if one was,
+/// for another panel than the one it is from. While something it finds is being dragged
+/// over it, `area` is outlined.
+pub(crate) fn dropped<Payload: Any + Copy + Send + Sync, Wanted>(
+    ui: &Ui,
+    area: Rect,
+    pick: impl FnOnce(Payload) -> Option<Wanted>,
+) -> Option<Wanted> {
+    let ctx = ui.ctx();
+    let wanted = pick(*DragAndDrop::payload::<Payload>(ctx)?)?;
+    let (released, at) = ctx.input(|i| (i.pointer.any_released(), i.pointer.latest_pos()));
+    if !at.is_some_and(|at| area.contains(at)) {
+        return None;
+    }
+    if released {
+        DragAndDrop::clear_payload(ctx);
+        return Some(wanted);
+    }
+    let stroke = ui.visuals().selection.stroke;
+    let inside = egui::StrokeKind::Inside;
+    ui.painter().rect_stroke(area, 2.0, stroke, inside);
+    None
+}
+
 /// Follows what is dragged over a list from one frame to the next.
 #[derive(Debug, Default)]
 pub(crate) struct Dragging {

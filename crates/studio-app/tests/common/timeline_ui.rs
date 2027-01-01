@@ -8,8 +8,8 @@ use egui::{Pos2, Rect, Shape, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use studio_core::api::{Command, Reply};
 use studio_core::{
-    AssetId, Clip, ClipId, ClipSource, ParamValue, ProjectId, Rational, ShotId, SoundLayout,
-    Timeline, TrackId, TrackKind, TrackSound,
+    AssetId, Clip, ClipId, ClipSource, NodeId, Owner, ParamValue, ProjectId, Rational, ShotId,
+    SoundLayout, Timeline, TrackId, TrackKind, TrackSound,
 };
 
 use super::TestRoot;
@@ -78,15 +78,45 @@ pub fn narrated(root: &TestRoot, project: ProjectId) -> ShotId {
     let tone = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../studio-media/tests/fixtures")
         .join("tone.wav");
-    let asset = ParamValue::Asset(root.import(project, tone));
+    let asset = root.import(project, tone);
     let scene = root.storyboard(project).scenes[0].id;
     let shot = root.create_shot(project, Some(scene), "Narrated").unwrap();
-    let source = root.add_node(project, shot, "asset_source", [("asset", asset)]);
-    root.set_output(project, shot, source);
-    let events = root.engine.subscribe();
-    let run = root.run(project, shot, None).unwrap();
-    yielded(&until_finished(&events, run));
+    take_of(root, project, shot.into(), asset, None);
     shot
+}
+
+/// Gives `owner` a Take of `asset` by way of `source`, its Asset source, or a new
+/// one.
+pub fn take_of(
+    root: &TestRoot,
+    project: ProjectId,
+    owner: Owner,
+    asset: AssetId,
+    source: Option<NodeId>,
+) -> NodeId {
+    let asset = ParamValue::Asset(asset);
+    let source = match source {
+        Some(node) => {
+            root.apply(Command::SetParam {
+                project,
+                owner,
+                node,
+                name: "asset".to_owned(),
+                value: Some(asset),
+            })
+            .unwrap();
+            node
+        }
+        None => {
+            let source = root.add_node(project, owner, "asset_source", [("asset", asset)]);
+            root.set_output(project, owner, source);
+            source
+        }
+    };
+    let events = root.engine.subscribe();
+    let run = root.run(project, owner, None).unwrap();
+    yielded(&until_finished(&events, run));
+    source
 }
 
 pub fn add_track(root: &TestRoot, project: ProjectId) -> TrackId {

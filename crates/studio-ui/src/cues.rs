@@ -8,12 +8,13 @@ use egui::{
     WidgetInfo, vec2,
 };
 use studio_core::api::Command;
-use studio_core::{Cue, CueId, Project, ProjectId, Scene, Shot, ShotId};
+use studio_core::{Cue, CueId, FitOfCue, Project, ProjectId, Scene, Shot, ShotId};
 
 use crate::Panel;
+use crate::fit::{self, Said};
 use crate::naming::Renaming;
 use crate::reach;
-use crate::rows::{Dragging, action, draw_landing, landing, row};
+use crate::rows::{self, Dragging, action, draw_landing, landing};
 use crate::selection::Selection;
 use crate::words::how_many_takes;
 
@@ -63,6 +64,15 @@ pub(crate) struct Outcome {
 #[derive(Debug, Clone, Copy)]
 struct Dragged(CueId);
 
+/// What one row is drawn from.
+struct CueRow<'a> {
+    cue: &'a Cue,
+    /// Which it is of how many.
+    place: (usize, usize),
+    /// How it fits its Shots.
+    said: Said,
+}
+
 /// The panel's own state: what it is in the middle of, never project data.
 #[derive(Debug, Default)]
 pub(crate) struct CuesPanel {
@@ -71,8 +81,15 @@ pub(crate) struct CuesPanel {
 }
 
 impl CuesPanel {
-    /// Draws the panel for `project`, in which `selection` is selected.
-    pub(crate) fn show(&mut self, ui: &mut Ui, project: &Project, selection: Selection) -> Outcome {
+    /// Draws the panel for `project`, whose Cues have these `fits` and in which
+    /// `selection` is selected.
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        fits: &[FitOfCue],
+        selection: Selection,
+    ) -> Outcome {
         let mut out = Outcome::default();
         ui.style_mut().interaction.selectable_labels = false;
         if project.cues.is_empty() {
@@ -96,10 +113,9 @@ impl CuesPanel {
                 let rows: Vec<_> = (project.cues.iter().enumerate())
                     .map(|(index, cue)| {
                         let place = (index, project.cues.len());
-                        (
-                            cue.id,
-                            self.cue(ui, project, cue, place, selection, &mut out),
-                        )
+                        let said = fit::of_cue(fits, cue.id, project.edit_rate);
+                        let row = CueRow { cue, place, said };
+                        (cue.id, self.cue(ui, project, row, selection, &mut out))
                     })
                     .collect();
                 self.drag_and_drop(ui, &rows, &mut out);
@@ -108,22 +124,23 @@ impl CuesPanel {
         out
     }
 
-    /// The row of `cue`, which is at `index` of `count`. Returns where it is.
+    /// Draws one row. Returns where it is.
     fn cue(
         &mut self,
         ui: &mut Ui,
         project: &Project,
-        cue: &Cue,
-        (index, count): (usize, usize),
+        row: CueRow<'_>,
         selection: Selection,
         out: &mut Outcome,
     ) -> Rect {
+        let CueRow { cue, place, said } = row;
+        let (index, count) = place;
         let selected = selection.owner() == Some(cue.id.into());
         let id = ui.scope_id().with(("cue", cue.id));
         let title = format!("“{}”", cue.name);
         let takes = how_many_takes(&cue.takes, cue.selected_take);
         let anchors = anchors(project, cue);
-        let drawn = row(ui, id, 4, selected, Some(Dragged(cue.id)), |ui| {
+        let drawn = rows::row(ui, id, 4, selected, Some(Dragged(cue.id)), |ui| {
             // A click on Rename is over before its text box takes focus.
             let renaming = self.renaming.is_of(&cue.id);
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
@@ -156,10 +173,22 @@ impl CuesPanel {
                         small(ui, &takes);
                     });
                 });
-                small(ui, &anchors);
+                ui.horizontal(|ui| {
+                    if let Some(misfit) = &said.misfit {
+                        let colour = fit::colour(ui.visuals(), selected);
+                        ui.label(RichText::new(misfit).small().color(colour));
+                    }
+                    if let Some(cut_off) = &said.cut_off {
+                        ui.label(RichText::new(cut_off).small());
+                    }
+                    small(ui, &anchors);
+                });
             });
         });
-        let label = format!("Cue {title}: {takes}, {anchors}");
+        let mut label = format!("Cue {title}: {takes}, {anchors}");
+        for said in said.misfit.iter().chain(&said.cut_off) {
+            label.push_str(&format!(", {said}"));
+        }
         (drawn.response)
             .widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, &label));
         if drawn.response.clicked() {
@@ -193,6 +222,11 @@ impl CuesPanel {
             draw_landing(ui, line);
         }
     }
+}
+
+/// The Cue let go over `area` this frame, if one was, for another panel to take.
+pub(crate) fn drop_target(ui: &Ui, area: Rect) -> Option<CueId> {
+    rows::dropped(ui, area, |Dragged(cue)| Some(cue))
 }
 
 fn add_cue(ui: &mut Ui, project: &Project, out: &mut Outcome) {
@@ -330,7 +364,7 @@ mod tests {
     use super::*;
     use crate::jobs::tests::project;
     use crate::legible::tests::assert_legible_everywhere;
-    use studio_core::NodeGraph;
+    use studio_core::{ClipId, CueFit, NodeGraph, Rational};
 
     #[test]
     fn every_text_is_legible() {
@@ -347,13 +381,24 @@ mod tests {
             })
             .into();
 
+        let fit = |cue, late_by, unheard| FitOfCue {
+            cue: CueId(cue),
+            fit: CueFit::Known {
+                clip: ClipId(1),
+                shot_clip: ClipId(2),
+                late_by: Rational::whole(late_by),
+                unheard: Rational::whole(unheard),
+            },
+        };
+        let fits = [fit(1, 2, 0), fit(2, 0, 2)];
+
         for (project, selection) in [
             (&empty, Selection::Nothing),
             (&full, Selection::Nothing),
             (&full, Selection::Cue(CueId(1))),
         ] {
             assert_legible_everywhere(|ui| {
-                CuesPanel::default().show(ui, project, selection);
+                CuesPanel::default().show(ui, project, &fits, selection);
             });
         }
     }

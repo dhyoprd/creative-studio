@@ -4,6 +4,7 @@
 //! gesture ends; it sends nothing itself. A refused edit therefore needs no
 //! undoing here: the Clip is drawn where the project has it.
 
+mod anchored;
 mod dials;
 mod draw;
 mod gesture;
@@ -11,27 +12,30 @@ mod header;
 mod menu;
 mod meter;
 mod mix;
+mod seeded;
 mod waveforms;
 
 pub(crate) use draw::source_name;
+pub(crate) use seeded::Seeded;
 
 use egui::containers::scroll_area::{DragScroll, ScrollSource};
 use egui::{CursorIcon, Id, Rect, Response, Sense, Ui, WidgetInfo, pos2, vec2};
 use studio_core::api::Command;
 use studio_core::{
-    Clip, ClipId, ClipSoundChange, ClipSource, Gain, Pan, Project, ProjectId, Rational,
+    Clip, ClipId, ClipSoundChange, ClipSource, FitOfCue, Gain, Pan, Project, ProjectId, Rational,
     SoundLayout, TakeId, Track, TrackId, TrackKind, TrackSound,
 };
 
+use self::anchored::Anchored;
 use self::dials::Dials;
-use self::draw::{HANDLE, Highlight, REACH, lane_height};
+use self::draw::{Beside, HANDLE, Highlight, REACH, lane_height};
 use self::gesture::{Drag, Grip, Pointer};
 use self::meter::Meter;
 use self::mix::{FadedClip, Landing, MixHandles};
 use self::waveforms::{Placed, Waveforms};
 use crate::ruler::{self, RULER, Scale};
 use crate::selection::Selection;
-use crate::{Panel, assets, snap, storyboard, timecode};
+use crate::{Panel, assets, cues, fit, snap, storyboard, timecode};
 
 /// A change the user made to the Timeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,7 +237,10 @@ impl Default for TimelinePanel {
 #[derive(Clone, Copy)]
 struct Drawn<'a> {
     project: &'a Project,
+    fits: &'a [FitOfCue],
     selection: Selection,
+    /// The Shots of the Cue whose Clip is selected, if one is.
+    anchored: Option<Anchored<'a>>,
     scale: Scale,
 }
 
@@ -256,8 +263,15 @@ impl TimelinePanel {
         self.playhead = time.max(Rational::ZERO);
     }
 
-    /// Draws the panel for `project`, in which `selection` is selected.
-    pub(crate) fn show(&mut self, ui: &mut Ui, project: &Project, selection: Selection) -> Outcome {
+    /// Draws the panel for `project`, whose Cues have these `fits` and in which
+    /// `selection` is selected.
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        project: &Project,
+        fits: &[FitOfCue],
+        selection: Selection,
+    ) -> Outcome {
         let mut out = Outcome::default();
         let panel = ui.max_rect();
         self.waveforms.begin();
@@ -283,7 +297,7 @@ impl TimelinePanel {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     header::show(ui, project, selection, &mut self.dials, &mut out);
-                    self.lanes(ui, project, selection, panel, &mut out);
+                    self.lanes(ui, (project, fits), selection, panel, &mut out);
                 });
             });
         out
@@ -366,7 +380,7 @@ impl TimelinePanel {
     fn lanes(
         &mut self,
         ui: &mut Ui,
-        project: &Project,
+        (project, fits): (&Project, &[FitOfCue]),
         selection: Selection,
         panel: Rect,
         out: &mut Outcome,
@@ -399,7 +413,9 @@ impl TimelinePanel {
             };
             let drawn = Drawn {
                 project,
+                fits,
                 selection,
+                anchored: Anchored::of(project, selection),
                 scale,
             };
             self.ruler(ui, drawn, area, out);
@@ -415,6 +431,9 @@ impl TimelinePanel {
                 if track.kind.is_audio() {
                     self.mixes(ui, drawn, track, lane, out);
                 }
+            }
+            if let Some(anchored) = drawn.anchored {
+                anchored.show_end(ui, project, scale, area);
             }
             let lanes: Vec<_> = lanes.into_iter().map(|(_, lane)| lane).collect();
             self.dragging(ui, drawn, &lanes, panel, out);
@@ -459,8 +478,8 @@ impl TimelinePanel {
         }
     }
 
-    /// An empty lane: a click moves the playhead, and a Shot or an Asset let
-    /// go over it is placed there.
+    /// An empty lane: a click moves the playhead, and a Shot, a Cue or an Asset
+    /// let go over it is placed there.
     fn lane(&mut self, ui: &mut Ui, drawn: Drawn<'_>, lane: Lane, out: &mut Outcome) {
         let Drawn { project, scale, .. } = drawn;
         let response = ui.interact(lane.area, lane_id(ui, lane.track), Sense::click());
@@ -476,6 +495,7 @@ impl TimelinePanel {
         let seen = lane.area.intersect(ui.clip_rect());
         let dropped = storyboard::drop_target(ui, seen)
             .map(ClipSource::following)
+            .or_else(|| cues::drop_target(ui, seen).map(ClipSource::following))
             .or_else(|| assets::drop_target(ui, seen).map(|asset| ClipSource::Asset { asset }));
         if let Some(source) = dropped
             && let Some(at) = ui.input(|i| i.pointer.latest_pos())
@@ -499,6 +519,7 @@ impl TimelinePanel {
             project,
             selection,
             scale,
+            ..
         } = drawn;
         let on = Landing {
             scale,
@@ -550,8 +571,10 @@ impl TimelinePanel {
     ) {
         let Drawn {
             project,
+            fits,
             selection,
             scale,
+            ..
         } = drawn;
         let rect = draw::clip_box(scale, clip, lane.area);
         // Narrow Clips keep a middle to be moved by.
@@ -567,7 +590,13 @@ impl TimelinePanel {
         };
         let id = lane_id(ui, lane.track).with(clip.id);
         let response = ui.interact(rect, id, Sense::click_and_drag());
-        let caption = draw::caption(project, track, clip);
+        let beside = Beside {
+            said: fit::of_clip(fits, clip, project.edit_rate),
+            anchored_to: (selection.clip_in(project))
+                .filter(|_| drawn.anchored.is_some_and(|shots| shots.has(clip)))
+                .map(|selected| selected.id),
+        };
+        let caption = draw::caption(project, track, clip, beside);
         let label = draw::label(clip, &caption, project.edit_rate);
         let highlight = match selection {
             Selection::Clip(selected) if selected == clip.id => Highlight::Selected,
@@ -595,6 +624,11 @@ impl TimelinePanel {
             });
         }
         let body = draw::clip(ui, rect, scale, &caption, highlight);
+        let response = match caption.misfit() {
+            // On a narrow Clip there is no room for its words.
+            Some(misfit) => response.on_hover_text(misfit),
+            None => response,
+        };
         if let Some(why) = self.waveform(ui, drawn, track, clip, body) {
             response.on_hover_text(why);
         }

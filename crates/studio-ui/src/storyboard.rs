@@ -8,7 +8,7 @@ use studio_core::{Project, ProjectId, Scene, SceneId, Shot, ShotId};
 
 use crate::naming::Renaming;
 use crate::reach;
-use crate::rows::{Dragging, Row, action, draw_landing, landing, row};
+use crate::rows::{self, Dragging, Row, action, draw_landing, landing, row};
 use crate::selection::Selection;
 use crate::words::how_many_takes;
 
@@ -404,28 +404,12 @@ impl StoryboardPanel {
     }
 }
 
-/// The Shot let go over `area` this frame, if one was, for another panel to
-/// take. While one is being dragged over it, `area` is outlined.
+/// The Shot let go over `area` this frame, if one was, for another panel to take.
 pub(crate) fn drop_target(ui: &Ui, area: Rect) -> Option<ShotId> {
-    let ctx = ui.ctx();
-    let Dragged::Shot(shot) = *egui::DragAndDrop::payload::<Dragged>(ctx)? else {
-        return None;
-    };
-    let (released, at) = ctx.input(|i| (i.pointer.any_released(), i.pointer.latest_pos()));
-    if !at.is_some_and(|at| area.contains(at)) {
-        return None;
-    }
-    if released {
-        egui::DragAndDrop::clear_payload(ctx);
-        return Some(shot);
-    }
-    ui.painter().rect_stroke(
-        area,
-        2.0,
-        ui.visuals().selection.stroke,
-        egui::StrokeKind::Inside,
-    );
-    None
+    rows::dropped(ui, area, |dragged| match dragged {
+        Dragged::Shot(shot) => Some(shot),
+        Dragged::Scene(_) => None,
+    })
 }
 
 /// Where dropping `dragged` at `at` would put it.
