@@ -171,7 +171,7 @@ pub fn footage() -> PathBuf {
     media_fixture("counter-vp9.webm")
 }
 
-fn media_fixture(name: &str) -> PathBuf {
+pub fn media_fixture(name: &str) -> PathBuf {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../studio-media/tests/fixtures");
     fixtures.join(name)
 }
@@ -195,9 +195,9 @@ pub struct OfVideos {
     pub dir: tempfile::TempDir,
 }
 
-/// What is recorded about depth maps, as the answers of `endpoint` to what
-/// `request` asks of each video, with the files of that, which is sent as `input` has it with the link
-/// to that. `others` are on the server beside the videos.
+/// The recordings about depth maps, as `endpoint`'s. For a video, `request` gives
+/// the Job and the files it is made from, and `input` what is then sent for the
+/// link to the video. `others` are on the server beside the videos.
 pub fn of_videos(
     endpoint: &str,
     request: impl Fn(&Path) -> (JobRequest, Vec<PathBuf>),
@@ -207,7 +207,7 @@ pub fn of_videos(
     let dir = tempfile::tempdir().unwrap();
     let mut recordings = recordings(["fal/video_mapped", "fal/maps_more"]);
     for recording in &mut recordings {
-        answered_by(recording, endpoint);
+        answered_by(recording, DEPTH_ENDPOINT, endpoint);
         for Exchange { request, .. } in &mut recording.exchanges {
             if let Some(Body::Json(asked)) = &mut request.body
                 && request.url.ends_with(endpoint)
@@ -263,17 +263,18 @@ pub fn of_videos(
     }
 }
 
-/// Has every submission in `recording` and what comes of it be to `endpoint`.
-fn answered_by(recording: &mut Recording, endpoint: &str) {
-    let app = |endpoint: &str| {
-        let mut parts = endpoint.split('/');
-        [parts.next().unwrap(), parts.next().unwrap()].join("/")
+/// Has every submission in `recording` to the Endpoint `from`, and what comes of
+/// it, be to `to`.
+fn answered_by(recording: &mut Recording, from: &str, to: &str) {
+    const QUEUE: &str = "https://queue.fal.run";
+    let requests = |endpoint: &str| {
+        let app: Vec<_> = endpoint.split('/').take(2).collect();
+        format!("{QUEUE}/{}/requests", app.join("/"))
     };
-    let requests = |endpoint| format!("https://queue.fal.run/{}/requests", app(endpoint));
+    let submission = |endpoint| format!("{QUEUE}/{endpoint}\"");
     let json = serde_json::to_string(recording).unwrap();
-    let json = json.replace(&requests(DEPTH_ENDPOINT), &requests(endpoint));
-    let at = |endpoint| format!("https://queue.fal.run/{endpoint}\"");
-    *recording = serde_json::from_str(&json.replace(&at(DEPTH_ENDPOINT), &at(endpoint))).unwrap();
+    let json = json.replace(&requests(from), &requests(to));
+    *recording = serde_json::from_str(&json.replace(&submission(from), &submission(to))).unwrap();
 }
 
 /// Has the adapter upload `files`, those of `request`, and remember the links,
@@ -434,25 +435,24 @@ pub fn uploads(pictures: &[Vec<u8>]) -> (Recording, Vec<String>) {
 /// A server that takes a video, or the copy of one, whatever its bytes: no
 /// two builds of an encoder write the same. With where it has it.
 pub fn upload_of_a_video() -> (Recording, String) {
-    let mut upload = Recording::load("fal/video_mapped");
-    let link = uploaded_to(&upload);
-    upload.exchanges.truncate(2);
-    let own = link.replace("scrubbed", "map");
-    let recorded = serde_json::to_string(&upload).unwrap();
-    let mut upload: Recording = serde_json::from_str(&recorded.replace(&link, &own)).unwrap();
-    upload.exchanges.push(file_at(&own, b"a video"));
-    (upload, own)
+    upload_as_in("fal/video_mapped", "map", b"a video")
 }
 
 /// A server that takes a sound, whatever its bytes. With where it has it.
 pub fn upload_of_a_sound() -> (Recording, String) {
-    let mut upload = Recording::load("fal/speech_made");
+    upload_as_in("fal/speech_made", "line", b"a sound")
+}
+
+/// The upload that `recorded` begins with, to a link with `own` in it, where
+/// `bytes` are from then on.
+fn upload_as_in(recorded: &str, own: &str, bytes: &[u8]) -> (Recording, String) {
+    let mut upload = Recording::load(recorded);
     let link = uploaded_to(&upload);
     upload.exchanges.truncate(2);
-    let own = link.replace("scrubbed", "line");
-    let recorded = serde_json::to_string(&upload).unwrap();
-    let mut upload: Recording = serde_json::from_str(&recorded.replace(&link, &own)).unwrap();
-    upload.exchanges.push(file_at(&own, b"a sound"));
+    let own = link.replace("scrubbed", own);
+    let json = serde_json::to_string(&upload).unwrap();
+    let mut upload: Recording = serde_json::from_str(&json.replace(&link, &own)).unwrap();
+    upload.exchanges.push(file_at(&own, bytes));
     (upload, own)
 }
 
@@ -547,10 +547,6 @@ pub fn submit_to(
     input: impl Fn(&str, u64) -> serde_json::Value,
 ) {
     const QUEUE: &str = "https://queue.fal.run/";
-    let app = |endpoint: &str| {
-        let mut parts = endpoint.split('/');
-        [parts.next().unwrap(), parts.next().unwrap()].join("/")
-    };
     let mut inputs = Vec::new();
     for recording in recordings {
         let is_submission = |exchange: &&Exchange| {
@@ -558,15 +554,11 @@ pub fn submit_to(
         };
         let submission = recording.exchanges.iter().find(is_submission);
         let recorded = submission.unwrap().request.url.replace(QUEUE, "");
-        let requests = |endpoint| format!("{QUEUE}{}/requests", app(endpoint));
-        let json = serde_json::to_string(recording).unwrap();
-        *recording =
-            serde_json::from_str(&json.replace(&requests(&recorded), &requests(endpoint))).unwrap();
+        answered_by(recording, &recorded, endpoint);
         recording.exchanges.retain_mut(|Exchange { request, .. }| {
             if let Some(Body::Json(asked)) = &mut request.body
                 && request.url.starts_with(QUEUE)
             {
-                request.url = format!("{QUEUE}{endpoint}");
                 let seed = asked["seed"].as_u64().unwrap_or_default();
                 *asked = input(asked["prompt"].as_str().unwrap(), seed);
                 let is_new = !inputs.contains(asked);

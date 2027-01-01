@@ -362,10 +362,16 @@ impl ExecCtx<'_> {
         self.env.filled_up(sound, length, self.supervisor)
     }
 
-    /// [`ExecCtx::sound_to_go_with`] a picture that is to last for just as long
-    /// as the `sound`.
+    /// `sound` as it is sent along with a picture that is to last for just as
+    /// long. An audio file goes as it is, for the Provider to copy only if it has
+    /// to, and a video's sound as by [`ExecCtx::sound_to_go_with`].
     pub fn sound_to_send(&self, sound: &MediaRef) -> Result<MediaRef, ExecError> {
-        self.sound_to_go_with(sound, length_of(sound)?)
+        let length = length_of(sound)?;
+        if let MediaSpec::Audio(_) = sound.spec {
+            self.hold_to_limits(|limits| limits.take_sound(length))?;
+            return Ok(sound.clone());
+        }
+        self.sound_to_go_with(sound, length)
     }
 
     /// What `take` says of the limits of the Node's Endpoint, for an input that

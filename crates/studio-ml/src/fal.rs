@@ -161,7 +161,7 @@ impl Fal {
                 && let MediaSpec::Image(_) = media.spec
             {
                 // So that none is sent if another can't be.
-                Upload::picture(given, largest.unwrap_or(u64::MAX)).await?;
+                Upload::picture(given, largest.picture.unwrap_or(u64::MAX)).await?;
             }
         }
         for media in request.inputs() {
@@ -178,11 +178,7 @@ impl Fal {
                     let link = self.storage.link(&client, media, "", picture, workspace);
                     (field, unless_cancelled(workspace, link).await?)
                 }
-                Takes::Several {
-                    largest,
-                    largest_sound,
-                    ..
-                } => {
+                Takes::Several { largest, .. } => {
                     let link = match &media.spec {
                         MediaSpec::Video(video) => {
                             let steady = Steady::of(request, video)?;
@@ -192,16 +188,18 @@ impl Fal {
                             unless_cancelled(workspace, link).await?
                         }
                         MediaSpec::Audio(_) => {
-                            let how = largest_sound
+                            let how = largest
+                                .sound
                                 .map(|largest| format!(" in {largest} bytes"))
                                 .unwrap_or_default();
-                            let largest = largest_sound.unwrap_or(u64::MAX);
+                            let largest = largest.sound.unwrap_or(u64::MAX);
                             let sound = Upload::sound(given, largest, workspace);
                             let link = self.storage.link(&client, media, &how, sound, workspace);
                             unless_cancelled(workspace, link).await?
                         }
                         MediaSpec::Image(_) => {
-                            let picture = Upload::picture(given, largest.unwrap_or(u64::MAX));
+                            let largest = largest.picture.unwrap_or(u64::MAX);
+                            let picture = Upload::picture(given, largest);
                             let link = self.storage.link(&client, media, "", picture, workspace);
                             unless_cancelled(workspace, link).await?
                         }
@@ -424,9 +422,12 @@ struct Output {
 /// fal's Models answer in one of these forms.
 ///
 /// A PNG of 8.3 megapixels, the most any of its Models here makes, has at most
-/// 67 million bytes of pixels, at 16 bits a channel. The longest video is 30
-/// seconds, and fits at 140 megabits a second, several times what a vendor
-/// spends on 1080p. The longest sound that is asked for is ten minutes, which as
+/// 67 million bytes of pixels, at 16 bits a channel. Somebody
+/// talks for five minutes at most, and that fits at 200 megabits a second, many
+/// times what any Model spends on 1080p. A video whose lips are moved is as long
+/// and as large as it was: in 4K at 100 megabits a second, eleven minutes fit. It
+/// is paid for by then, so what is refused is only what can't be meant. The
+/// longest sound that is asked for is ten minutes, which as
 /// stereo at 48 kHz in 32 bits is 230 megabytes.
 const OUTPUTS: [Output; 5] = [
     Output {
@@ -436,7 +437,7 @@ const OUTPUTS: [Output; 5] = [
     },
     Output {
         at: "/video/url",
-        largest: 512 << 20,
+        largest: 8 << 30,
         is_picture: false,
     },
     Output {

@@ -7992,6 +7992,29 @@
           "type": "object"
         },
         {
+          "description": "The shorter side of the picture it would work from is too long.",
+          "properties": {
+            "given": {
+              "$ref": "#/$defs/Format"
+            },
+            "limit": {
+              "const": "picture_shorter_side",
+              "type": "string"
+            },
+            "most": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "limit",
+            "given",
+            "most"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The video it would work from has too many Frames.",
           "properties": {
             "given": {
@@ -9689,6 +9712,15 @@
           ],
           "description": "The shapes it takes, from narrowest to widest. Without them, any."
         },
+        "shorter_side": {
+          "description": "The most pixels that the shorter side may have. Without it, as many as\nthe longer one.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "sides": {
           "anyOf": [
             {
@@ -10078,7 +10110,7 @@
           "type": "string"
         },
         {
-          "const": "minute_in_seconds",
+          "const": "minute_by_started_second",
           "description": "Each minute of video or audio made, and of a part of one a sixtieth for\neach second, a started one as a whole one.",
           "type": "string"
         },

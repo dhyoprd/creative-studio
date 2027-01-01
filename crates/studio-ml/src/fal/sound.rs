@@ -1,7 +1,9 @@
 //! Getting a sound to fal. Its Models say on their pages that they take "mp3,
 //! ogg, wav, m4a, aac". An Asset says what codec it has and not what kind of
-//! file it is, so only a file that begins like an MP3 goes as it is. Any other
-//! goes as an uncompressed copy, which every one of the Models reads.
+//! file it is, so only a file that begins like an MP3 goes as it is, if the
+//! Model takes one of its size. Any other goes as an uncompressed copy, which
+//! every one of the Models reads. If that is too large, it has one channel, and
+//! then fewer samples.
 //!
 //! <https://fal.ai/models/fal-ai/chatterbox/text-to-speech>, read 2027-01-01.
 

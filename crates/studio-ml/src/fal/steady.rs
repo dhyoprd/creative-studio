@@ -1,7 +1,7 @@
 //! The copy of a video that fal is given to go by, at one rate and with each
 //! Frame at its own time, without its sound.
 //!
-//! - A Control Map has as many Frames as the clip that it steers, at the clip's
+//! - A Control Map has as many Frames as the video that it steers, at that one's
 //!   rate. No page of fal's says what is made of a map at another rate, so none
 //!   is left for it to make anything of.
 //! - A video that foley is made for has to be seen when it is heard. No page
@@ -21,7 +21,7 @@ use studio_core::{
 };
 
 use super::depth::{
-    Services, VIDEO, apart, encoding, largest, not_copied, simple, unreadable, written_in,
+    Services, VIDEO, apart, encoding, largest, not_copied, unreadable, writable_rate, written_in,
 };
 use super::storage::Upload;
 
@@ -55,14 +55,14 @@ impl Steady {
     /// Those of the copy of `video` that `request` is made from.
     pub fn of(request: &JobRequest, video: &VideoSpec) -> Result<Steady, ProviderError> {
         match request {
-            JobRequest::VideoToAudio { .. } => Steady::to_be_heard(video),
-            JobRequest::LipSync { .. } => Steady::like(video),
-            _ => Steady::of_clip(request),
+            JobRequest::VideoToAudio { .. } => Steady::for_foley(video),
+            JobRequest::LipSync { .. } => Steady::for_lip_sync(video),
+            _ => Steady::of_video_asked_for(request),
         }
     }
 
-    /// Those of the clip that `request` asks for, if it is of whole Frames.
-    pub fn of_clip(request: &JobRequest) -> Result<Steady, ProviderError> {
+    /// Those of the video that `request` asks for, if it is of whole Frames.
+    pub fn of_video_asked_for(request: &JobRequest) -> Result<Steady, ProviderError> {
         let (JobRequest::TextToVideo { duration, rate, .. }
         | JobRequest::ImageToVideo { duration, rate, .. }) = request
         else {
@@ -87,7 +87,7 @@ impl Steady {
     }
 
     /// Those that show all of `video` at the times it is heard.
-    fn to_be_heard(video: &VideoSpec) -> Result<Steady, ProviderError> {
+    fn for_foley(video: &VideoSpec) -> Result<Steady, ProviderError> {
         let whole = |value: Rational| {
             let den = i64::from(value.den());
             value.num().div_euclid(den) + i64::from(value.num() % den != 0)
@@ -106,14 +106,21 @@ impl Steady {
         }
     }
 
-    /// As many as `video` has, at its rate, or at the average of one that
-    /// varies.
-    fn like(video: &VideoSpec) -> Result<Steady, ProviderError> {
+    /// Those that are on for as long as `video`, at its rate, or at the average
+    /// of one that varies. What a file says of the rate may leave out that
+    /// Frames are missing, so they are not counted.
+    fn for_lip_sync(video: &VideoSpec) -> Result<Steady, ProviderError> {
         let rate = Some(video.frame_rate).filter(|rate| *rate > Rational::ZERO);
-        let frames = u32::try_from(video.frames)
-            .ok()
-            .filter(|frames| *frames > 0);
-        let (rate, frames) = rate.and_then(simple).zip(frames).ok_or_else(no_length)?;
+        let rate = rate.and_then(writable_rate).ok_or_else(no_length)?;
+        // A container rounds a length up by a part of a Frame. One Frame more
+        // may be one second more to pay for.
+        let nearest = |frames: Rational| {
+            let (num, den) = (i128::from(frames.num()), i128::from(frames.den()));
+            (2 * num + den).div_euclid(2 * den)
+        };
+        let frames = video.duration.checked_mul(rate).map(nearest);
+        let frames = frames.and_then(|frames| u32::try_from(frames).ok());
+        let frames = frames.filter(|frames| *frames > 0).ok_or_else(no_length)?;
         Ok(Steady {
             frames,
             rate,

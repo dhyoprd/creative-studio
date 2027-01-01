@@ -14,7 +14,7 @@ use common::sounds::{
     RATE, compiled, in_process_from_the_cloud, over_json_rpc_from_the_cloud, read, refusals,
     source, write,
 };
-use common::spoken::{agreeing_to, in_16_bits, made, needs, take, video_spec};
+use common::spoken::{agreeing_to, made, needs, take, video_spec};
 use common::studio::Studio;
 use studio_core::api::{Command, RunOutcome};
 use studio_core::{
@@ -58,11 +58,10 @@ fn talking(film: &mut Film<'_>, image: (NodeId, &str), audio: (NodeId, &str)) ->
     talks
 }
 
-/// Whether every frame of the video `made` says that it was sent `image` and
-/// the samples `sound`, as 16-bit WAV.
-fn was_sent(bundles: &Path, made: &BlobHash, image: &BlobHash, sound: &[f32]) -> bool {
-    let sent = BlobHash::of(&in_16_bits(sound));
-    let stamp = Some(InputStamp::synced(image, &sent));
+/// Whether every frame of the video `made` says that it was sent the files
+/// `image` and `sound`, as they are.
+fn was_sent(bundles: &Path, made: &BlobHash, image: &BlobHash, sound: &BlobHash) -> bool {
+    let stamp = Some(InputStamp::synced(image, sound));
     let file = blob(&bundles.join("Lighthouse.studio"), &made.to_hex());
     let (_, frames) = decode(&file, PixelFormat::Nv12);
     frames.iter().all(|frame| read_input_stamp(frame) == stamp)
@@ -105,8 +104,7 @@ fn a_generated_still_says_a_spoken_line(studio: &mut dyn Studio, bundles: &Path)
     let longest = length.checked_add(frame).unwrap();
     assert!(result.duration >= length && result.duration < longest);
 
-    let line = read(&blob(&bundle, &line_blob.to_hex()), SoundLayout::Mono);
-    assert!(was_sent(bundles, &result_blob, &image, &line));
+    assert!(was_sent(bundles, &result_blob, &image, &line_blob));
     assert!(matches!(result.sound, Some(VideoSound::Heard(_))));
     let heard = read(&blob(&bundle, &result_blob.to_hex()), SoundLayout::Mono);
     let loudest = heard.iter().fold(0.0_f32, |most, s| most.max(s.abs()));
@@ -161,8 +159,8 @@ fn the_reference_of_a_character_talks_once_the_user_agrees(
     let result = video_spec(&result);
     assert_eq!((result.width, result.height), (96, 160));
     assert_eq!(result.duration, Rational::whole(1));
-    let image = BlobHash::of(&std::fs::read(&photo).unwrap());
-    assert!(was_sent(bundles, &result_blob, &image, &samples));
+    let [image, sound] = [&photo, &recording].map(|f| BlobHash::of(&std::fs::read(f).unwrap()));
+    assert!(was_sent(bundles, &result_blob, &image, &sound));
 }
 
 #[test]

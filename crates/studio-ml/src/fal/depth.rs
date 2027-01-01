@@ -137,7 +137,7 @@ impl Source {
     fn even_rate(&self) -> Option<Rational> {
         let (_, end) = self.starts()?;
         let frames = i64::try_from(self.frames()).ok()?;
-        simple(Rational::whole(frames).checked_mul(end.recip()?)?)
+        writable_rate(Rational::whole(frames).checked_mul(end.recip()?)?)
     }
 
     /// The copy of this video for fal, which `input` is.
@@ -317,7 +317,7 @@ fn starts(
 /// `rate`, or one that a file can have where that is no simple number. A copy
 /// is then up to a thousandth shorter, and never longer: fal bills by the
 /// second.
-pub(super) fn simple(rate: Rational) -> Option<Rational> {
+pub(super) fn writable_rate(rate: Rational) -> Option<Rational> {
     const SIMPLE: i64 = 1_000_000;
     if rate.num() <= SIMPLE && i64::from(rate.den()) <= SIMPLE {
         return Some(rate);

@@ -6,47 +6,33 @@
 
 mod common;
 
+use common::loopback::{in_process, over_json_rpc, sent};
 use std::path::{Path, PathBuf};
 
-use common::TestRoot;
 use common::fal::{
     ANIMATION_ENDPOINT, CHEAPER_LIP_SYNC_ENDPOINT, DRIVEN_ENDPOINT, ENDPOINT, LIP_SYNC_ENDPOINT,
     PROMPT, SHORT_TALKING_ENDPOINT, SIDE, SPEECH_ENDPOINT, TALKING_ENDPOINT, copies, fal, file_at,
-    picture, still_and_animation, upload_of_a_sound, upload_of_a_video, uploaded_to, uploads,
+    grey, picture, still_and_animation, upload_of_a_sound, upload_of_a_video, uploaded_to, uploads,
+    write_greys,
 };
 use common::film::Film;
-use common::headless::Headless;
 use common::jobs::{Workspace, decode, media};
 use common::secrecy::{KEY, set};
 use common::sounds::{RATE, compiled, read, refusals, source, why_not, write};
 use common::spoken::{agreeing_to, cast, needs, refer, video_spec};
-use common::studio::{InProcess, Studio};
+use common::studio::Studio;
 use serde_json::{Value, json};
 use studio_core::api::{Request, RunOutcome};
 use studio_core::{
     ColorMeta, ColorRange, CompileError, Format, Frame, JobRequest, LimitUnmet, MediaSpec,
-    MediaWriter, NodeId, ParamValue, PixelFormat, Place, ProviderError, Rational, RejectionReason,
-    Resolution, ResolutionChoice, SoundLayout, VideoCodec, VideoEncoding, YuvMatrix,
+    MediaWriter, NodeId, ParamValue, PixelFormat, Place, Rational, RejectionReason, Resolution,
+    ResolutionChoice, SoundLayout, VideoCodec, VideoEncoding, YuvMatrix,
 };
 use studio_media::Writer;
 use studio_ml::FAL;
-use studio_ml::loopback::{Body, Fault, Loopback, Received, Recording};
+use studio_ml::loopback::{Body, Fault, Loopback, Recording};
 
 const LINES: [&str; 2] = ["Who lit the lamp?", "Nobody has for years."];
-
-type Check = fn(&mut dyn Studio, &Path, &Loopback);
-
-fn in_process(server: Loopback, check: Check) {
-    let root = TestRoot::with_config(|config| config.providers.loopback_port = Some(server.port()));
-    check(&mut InProcess::new(&root.engine), root.bundles(), &server);
-}
-
-fn over_json_rpc(server: Loopback, check: Check) {
-    let port = server.port().to_string();
-    let flags = ["--test-loopback-port", &port];
-    let engine = Headless::start_with(tempfile::tempdir().unwrap(), &flags);
-    check(&mut engine.client(), &engine.bundles(), &server);
-}
 
 /// A film of a user who has a fal key and nothing else.
 fn film<'a>(studio: &'a mut dyn Studio, bundles: &Path) -> Film<'a> {
@@ -119,12 +105,6 @@ fn submit(recording: &mut Recording, input: Value) {
     *inputs.next().expect("a submission") = input;
 }
 
-fn sent(server: &Loopback, method: &str, part: &str) -> Vec<Received> {
-    let asked =
-        |request: &Received| request.method == method && request.url.as_str().contains(part);
-    server.requests().into_iter().filter(asked).collect()
-}
-
 /// Adds a Prompt Node that says `text`, and feeds it to this input.
 fn told(film: &mut Film<'_>, text: &str, to: (NodeId, &str)) {
     let prompt = film.add("prompt", [("text", ParamValue::Text(text.to_owned()))]);
@@ -174,9 +154,18 @@ fn a_dialogue_is_made_with_a_fal_key_alone(
         film.set_param(mix, &format!("{heard_on}_place"), place);
         lines.push(speech);
     }
+    // Only Mara is seen, when the second line is due.
+    let seen = film.add("mix", []);
+    for (at, line) in lines.iter().enumerate() {
+        let heard_on = format!("audio_{}", at + 1);
+        film.connect((*line, "audio"), (seen, &heard_on));
+        let place = Some(ParamValue::Place(places[at]));
+        film.set_param(seen, &format!("{heard_on}_place"), place);
+    }
+    film.set_param(seen, "audio_1_silenced", Some(ParamValue::Bool(true)));
     let lips = film.add("lip_sync", []);
     film.connect((video, "video"), (lips, "video"));
-    film.connect((lines[1], "audio"), (lips, "audio"));
+    film.connect((seen, "audio"), (lips, "audio"));
     film.set_only_output(lips);
     film.set_output(mix);
 
@@ -213,14 +202,19 @@ fn a_dialogue_is_made_with_a_fal_key_alone(
     assert_eq!(frames.len(), 96);
     assert_eq!((frames[0].width, frames[0].height), (160, 90));
 
-    // The line is as fal made it, and then silence to the end of the video.
+    // The line is where it is in the Dialogue, with silence to the end of the
+    // video.
     let line = sent(server, "PUT", ".wav").pop().unwrap();
     let sound = made.path().join("line.wav");
     std::fs::write(&sound, &line.body).unwrap();
     let heard = read(&sound, SoundLayout::Mono);
     assert_eq!(heard.len(), 4 * RATE as usize);
-    let end = heard.iter().rposition(|sample| *sample != 0.0).unwrap();
-    assert!((RATE as usize / 8..RATE as usize).contains(&end), "{end}");
+    let is_heard = |sample: &f32| *sample != 0.0;
+    let start = heard.iter().position(is_heard).unwrap();
+    let end = heard.iter().rposition(is_heard).unwrap();
+    let due = 2 * RATE as usize;
+    assert!((due..due + 100).contains(&start), "{start}");
+    assert!((due + 1000..due + RATE as usize).contains(&end), "{end}");
 
     let [request] = &sent(server, "POST", LIP_SYNC_ENDPOINT)[..] else {
         panic!("expected one submission");
@@ -249,7 +243,7 @@ fn a_dialogue_is_made_with_a_fal_key_alone_over_json_rpc() {
 }
 
 /// A picture or a video of one grey Frame of this size, in `dir`.
-fn grey(dir: &Path, (width, height): (u32, u32), is_video: bool) -> PathBuf {
+fn of_one_frame(dir: &Path, (width, height): (u32, u32), is_video: bool) -> PathBuf {
     let color = ColorMeta {
         matrix: YuvMatrix::Bt709,
         range: ColorRange::Full,
@@ -297,7 +291,7 @@ fn sound(dir: &Path, layout: SoundLayout, seconds: u32) -> PathBuf {
 async fn a_video_is_as_large_when_its_lips_are_moved() {
     let dir = tempfile::tempdir().unwrap();
     let size = (2560, 1440);
-    let video = grey(dir.path(), size, true);
+    let video = of_one_frame(dir.path(), size, true);
     let line = sound(dir.path(), SoundLayout::Mono, 1);
     let server = Loopback::replay([upload_of_a_video().0, upload_of_a_sound().0]);
     let request = JobRequest::LipSync {
@@ -314,6 +308,45 @@ async fn a_video_is_as_large_when_its_lips_are_moved() {
     assert_eq!(frames.len(), 1);
     assert_eq!((frames[0].width, frames[0].height), size);
     assert_eq!(video_spec(&spec).frame_rate, Rational::whole(1));
+}
+
+/// A file may say that it has thirty Frames a second where most are missing. It
+/// is not over sooner for that, nor are the others early.
+#[tokio::test]
+async fn a_video_whose_rate_varies_lasts_as_long_when_its_lips_are_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("phone.mkv");
+    write_greys(&video, &[0, 500, 600, 700], 2000);
+    let line = sound(dir.path(), SoundLayout::Mono, 1);
+    let server = Loopback::replay([upload_of_a_video().0, upload_of_a_sound().0]);
+    let mut given = media(&video);
+    if let MediaSpec::Video(spec) = &mut given.spec {
+        spec.frame_rate = Rational::whole(10);
+    }
+    let request = JobRequest::LipSync {
+        video: given,
+        audio: media(&line),
+        seed: 0,
+    };
+
+    refused(&server, LIP_SYNC_ENDPOINT, &request, &[&video, &line]).await;
+
+    let copy = dir.path().join("copy.webm");
+    std::fs::write(&copy, copies(&server).remove(0)).unwrap();
+    let (spec, frames) = decode(&copy, PixelFormat::Rgb8);
+    assert_eq!(video_spec(&spec).duration, Rational::whole(2));
+    assert_eq!(frames.len(), 20);
+    for (index, frame) in frames.iter().enumerate() {
+        let shown = match index {
+            0..5 => 0,
+            5 => 1,
+            6 => 2,
+            _ => 3,
+        };
+        let middle = frame.data[(24 * 64 + 32) * 3];
+        let off = middle.abs_diff(grey(shown));
+        assert!(off <= 4, "Frame {index} is {middle}, not {}", grey(shown));
+    }
 }
 
 /// Submits `request`, whose answer is that it is no request. What was uploaded
@@ -400,7 +433,7 @@ fn what_is_past_a_limit_is_told_before(studio: &mut dyn Studio, bundles: &Path, 
     assert_eq!(chosen.cost.unwrap().to_string(), "$0.16");
     let too_short = LimitUnmet::SoundTooShort {
         given: Rational::whole(1),
-        shortest: Rational::whole(4),
+        shortest: Rational::new(81, 20).unwrap(),
     };
     assert_eq!(unmet(film, talking, TALKING_ENDPOINT), too_short);
     let talking = a_node(film, "talking_video", [("image", &image), ("audio", &long)]);
@@ -409,13 +442,13 @@ fn what_is_past_a_limit_is_told_before(studio: &mut dyn Studio, bundles: &Path, 
     assert_eq!(chosen.cost.unwrap().to_string(), "$3.255");
     let why = unmet(film, talking, SHORT_TALKING_ENDPOINT);
     assert!(matches!(why, LimitUnmet::SoundTooLong { .. }), "{why}");
-    let small = grey(bundles, (200, 200), false);
+    let small = of_one_frame(bundles, (200, 200), false);
     let talking = a_node(film, "talking_video", [("image", &small), ("audio", &line)]);
     let why = unmet(film, talking, TALKING_ENDPOINT);
     assert!(matches!(why, LimitUnmet::PictureSides { .. }), "{why}");
 
-    let large = grey(bundles, (4100, 64), true);
-    let lips = a_node(film, "lip_sync", [("video", &large), ("audio", &short)]);
+    let large = of_one_frame(bundles, (4100, 64), true);
+    a_node(film, "lip_sync", [("video", &large), ("audio", &short)]);
     for endpoint in [LIP_SYNC_ENDPOINT, CHEAPER_LIP_SYNC_ENDPOINT] {
         let unmet = LimitUnmet::PictureSides {
             given: Format::new(4100, 64).unwrap(),
@@ -427,7 +460,13 @@ fn what_is_past_a_limit_is_told_before(studio: &mut dyn Studio, bundles: &Path, 
             RejectionReason::LimitUnmet { unmet }
         );
     }
-    film.pin(lips, LIP_SYNC_ENDPOINT);
+    let square = of_one_frame(bundles, (2400, 2400), true);
+    let lips = a_node(film, "lip_sync", [("video", &square), ("audio", &short)]);
+    let why = unmet(film, lips, LIP_SYNC_ENDPOINT);
+    assert!(
+        matches!(why, LimitUnmet::PictureShorterSide { most: 2160, .. }),
+        "{why}"
+    );
 
     film.owner = film.create_shot("Driven").into();
     let driven = film.add(
@@ -451,33 +490,4 @@ fn what_is_past_a_limit_is_told_before_in_process() {
 #[test]
 fn what_is_past_a_limit_is_told_before_over_json_rpc() {
     over_json_rpc(Loopback::replay([]), what_is_past_a_limit_is_told_before);
-}
-
-/// sync. labs take no video with more than 2160 pixels on its shorter side,
-/// which no limit of an Endpoint can say.
-#[tokio::test]
-async fn a_video_larger_than_4k_is_never_sent() {
-    let dir = tempfile::tempdir().unwrap();
-    let video = grey(dir.path(), (2400, 2400), true);
-    let line = sound(dir.path(), SoundLayout::Mono, 1);
-    let server = Loopback::replay([]);
-    let provider = fal(server.port());
-    let request = JobRequest::LipSync {
-        video: media(&video),
-        audio: media(&line),
-        seed: 0,
-    };
-    let workspace = Workspace::with_inputs(&[&video, &line]);
-    let endpoint = common::local::endpoint(&*provider, LIP_SYNC_ENDPOINT);
-
-    let refused = provider.submit(&endpoint, &request, &workspace.workspace);
-
-    let Err(ProviderError::Unsupported { reason }) = refused.await else {
-        panic!("expected to be told");
-    };
-    assert!(
-        reason.contains("4096x2160") && reason.contains("2400x2400"),
-        "{reason}"
-    );
-    assert!(server.requests().is_empty());
 }

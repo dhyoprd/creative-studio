@@ -1234,6 +1234,7 @@ fn moving_lips() -> [EndpointDescriptor; 3] {
                         fewest: TALKING_SIDES[0],
                         most: TALKING_SIDES[1],
                     }),
+                    shorter_side: None,
                 },
                 ..Limits::default()
             },
