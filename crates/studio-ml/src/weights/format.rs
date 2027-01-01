@@ -8,7 +8,7 @@ use std::io::{self, BufReader, Read};
 use std::path::Path;
 
 use serde::Deserialize;
-use studio_core::WeightFormat;
+use studio_core::{WeightFile, WeightFormat};
 
 use super::onnx;
 
@@ -45,15 +45,18 @@ impl From<io::Error> for Flaw {
     }
 }
 
-/// Checks that the file at `path` is in `format` and needs nothing but itself.
-pub(super) fn check(path: &Path, format: WeightFormat) -> Result<(), Flaw> {
+/// Checks that what is at `path` is the format of `weights`, and needs nothing
+/// but itself and what its manifest pins with it.
+pub(super) fn check(path: &Path, weights: &WeightFile) -> Result<(), Flaw> {
     let file = File::open(path)?;
     let size = file.metadata()?.len();
     let reader = BufReader::new(file);
-    let checked = match format {
+    let checked = match weights.format {
         WeightFormat::Safetensors => safetensors(reader, size),
         WeightFormat::Gguf => gguf(reader, size),
-        WeightFormat::Onnx => onnx::check(reader, size),
+        WeightFormat::Onnx => onnx::check(reader, size, None),
+        WeightFormat::OnnxGraph => onnx::check(reader, size, Some(&onnx::data_of(&weights.name))),
+        WeightFormat::OnnxData => numbers(path, size),
         WeightFormat::Tokenizer => tokenizer(reader, size),
     };
     match checked {
@@ -62,6 +65,15 @@ pub(super) fn check(path: &Path, format: WeightFormat) -> Result<(), Flaw> {
             Flaw::refused(known(path)?.map_or(reason, |known| format!("it is {known}")))
         }
         checked => checked,
+    }
+}
+
+/// They can be any, as long as they aren't what is known to hold code.
+fn numbers(path: &Path, size: u64) -> Result<(), Flaw> {
+    match known(path)? {
+        Some(known) => Flaw::refused(known),
+        None if size == 0 => Flaw::refused("it is empty"),
+        None => Ok(()),
     }
 }
 

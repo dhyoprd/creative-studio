@@ -25,7 +25,7 @@ mod download;
 mod format;
 mod licences;
 mod locks;
-mod onnx;
+pub(crate) mod onnx;
 mod partial;
 mod pulse;
 
@@ -351,7 +351,7 @@ impl Store {
             partial::discard(&path).map_err(store)?;
             return Err(mismatch(file, actual));
         }
-        match format::check(&path, file.format) {
+        match format::check(&path, file) {
             Ok(()) => {}
             Err(Flaw::Unreadable(error)) => return Err(store(error)),
             Err(Flaw::Refused(reason)) => {

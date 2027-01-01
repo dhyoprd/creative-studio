@@ -40,7 +40,8 @@ pub(crate) fn download_size(manifests: &[WeightManifest]) -> String {
     size(sizes.values().sum())
 }
 
-/// The licences of the files, one a line, with what each allows.
+/// The licences of the files, one a line, with what each allows, and then what
+/// else is to be known of the build.
 pub(crate) fn terms(ui: &mut Ui, manifest: &WeightManifest) {
     for (licence, rights) in licences(manifest) {
         ui.horizontal_wrapped(|ui| {
@@ -48,6 +49,9 @@ pub(crate) fn terms(ui: &mut Ui, manifest: &WeightManifest) {
             link(ui, &licence.name, &licence.url);
             ui.label(allowed(rights));
         });
+    }
+    if let Some(note) = &manifest.note {
+        ui.label(note);
     }
 }
 
@@ -151,6 +155,7 @@ pub(crate) mod tests {
             endpoint: EndpointId("local/a".to_owned()),
             model: ModelId("a-model".to_owned()),
             files: vec![file.clone()],
+            note: Some("It marks nothing it makes.".to_owned()),
         };
         assert_legible_everywhere(|ui| {
             terms(ui, &manifest);

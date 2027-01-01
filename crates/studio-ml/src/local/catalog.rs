@@ -3,15 +3,16 @@
 
 use studio_core::{
     Aspect, Capability, ConvertedFrom, DeviceNeed, DeviceTier, EndpointDescriptor, EndpointId,
-    Licence, Limits, MediaKind, ModelId, OriginalFile, OutputRights, PoseTrack, Resolution,
-    SamePerson, Similarity, UsageTerms, WeightFile, WeightFormat, WeightHash, WeightManifest,
+    Licence, Limits, MediaKind, ModelId, OriginalFile, OutputRights, PoseTrack, Rational,
+    ReferenceLengths, Resolution, SamePerson, Similarity, SpeechLimits, UsageTerms, WeightFile,
+    WeightFormat, WeightHash, WeightManifest,
 };
 
 use super::depth_anything::Shape;
 use super::picture::{Working, ZImage};
 use super::{
-    DEPTH_ANYTHING_V2_SMALL, DWPOSE, PROVIDER, SFACE, YUNET, Z_IMAGE_TURBO_BF16,
-    Z_IMAGE_TURBO_Q4_K, Z_IMAGE_TURBO_Q8_0, z_image,
+    CHATTERBOX_TURBO_FP16, CHATTERBOX_TURBO_Q4, DEPTH_ANYTHING_V2_SMALL, DWPOSE, PROVIDER, SFACE,
+    YUNET, Z_IMAGE_TURBO_BF16, Z_IMAGE_TURBO_Q4_K, Z_IMAGE_TURBO_Q8_0, z_image,
 };
 #[cfg(feature = "test-provider")]
 use crate::weights::fixtures;
@@ -31,6 +32,8 @@ pub(super) enum Network {
     YuNet,
     SFace,
     DwPose,
+    /// With what speaking takes of a device's memory, beside the weights.
+    Chatterbox(u64),
 }
 
 /// Every build this Provider can serve. Those of the fixture weights are among
@@ -44,6 +47,8 @@ pub(super) fn builds() -> Vec<Build> {
         face_detection(yunet()),
         face_embedding(sface()),
         pose_estimation(dwpose_l()),
+        chatterbox_on_nvidia(chatterbox_turbo_fp16()),
+        chatterbox_on_cpu(chatterbox_turbo_q4()),
     ];
     #[cfg(feature = "test-provider")]
     let builds = {
@@ -52,6 +57,7 @@ pub(super) fn builds() -> Vec<Build> {
         all.extend(fixtures::z_image_manifests().map(z_image_noise));
         all.push(face_embedding(fixtures::face_manifest()));
         all.push(pose_estimation(fixtures::pose_manifest()));
+        all.push(chatterbox_on_cpu(fixtures::speech_manifest()));
         all
     };
     builds
@@ -67,6 +73,8 @@ pub(crate) fn manifests() -> Vec<WeightManifest> {
         yunet(),
         sface(),
         dwpose_l(),
+        chatterbox_turbo_fp16(),
+        chatterbox_turbo_q4(),
     ]
 }
 
@@ -92,6 +100,7 @@ fn depth_anything_v2_small() -> WeightManifest {
             output_rights: OutputRights::Commercial,
             converted_from: None,
         }],
+        note: None,
     }
 }
 
@@ -128,6 +137,7 @@ fn yunet() -> WeightManifest {
             output_rights: OutputRights::Commercial,
             converted_from: None,
         }],
+        note: None,
     }
 }
 
@@ -154,6 +164,7 @@ fn sface() -> WeightManifest {
             output_rights: OutputRights::Commercial,
             converted_from: None,
         }],
+        note: None,
     }
 }
 
@@ -205,7 +216,149 @@ fn dwpose_l() -> WeightManifest {
                 "724f4ff2439ed61afb86fb8a1951ec39c6220682803b4a8bd4f598cd913b1843",
             ),
         ],
+        note: None,
     }
+}
+
+/// What the publisher's page of the Model leads one to expect, and its files
+/// don't do: its own code adds a watermark to what they make.
+const UNMARKED: &str = "What it says gets no watermark, so nothing in the sound tells that it was \
+                        generated. The publisher's own program adds one.";
+
+/// The publisher's own ONNX files, as they are at the commit the URLs name.
+/// Sizes and SHA-256 are those Hugging Face lists for them, and the tokenizer's
+/// SHA-256 was taken of the file itself, as Hugging Face lists none. Read on
+/// 2027-01-01 from
+/// <https://huggingface.co/api/models/ResembleAI/chatterbox-turbo-ONNX?blobs=true>.
+/// The licence is the one its model card gives.
+///
+/// What each build gives was compared with the publisher's code (#274). The
+/// encoder in 4 bits keeps a voice better than the one in 16-bit floats, so both
+/// builds have it.
+fn chatterbox_turbo(endpoint: &str, files: &[(&str, u64, &str)]) -> WeightManifest {
+    let encoder = [
+        (
+            "speech_encoder_q4.onnx",
+            1_200_346,
+            "37956c20b67bed85a0da4bc83509d67b5969a1b257d1c546516a5236a17ad71e",
+        ),
+        (
+            "speech_encoder_q4.onnx_data",
+            229_560_112,
+            "58956db217c6443e49c91bdd54d7cf76b4a243f225c748b7bf746459fc27bc7d",
+        ),
+    ];
+    let tokenizer = (
+        "tokenizer.json",
+        3_562_272,
+        "3f04e34bea22f9144d1a19151154095bc9ce0430bf421304f5797e716288a906",
+    );
+    let file = |&(name, size, sha256): &(&str, u64, &str)| {
+        let (folder, format) = match name.rsplit_once('.') {
+            Some((_, "onnx")) => ("onnx/", WeightFormat::OnnxGraph),
+            Some((_, "onnx_data")) => ("onnx/", WeightFormat::OnnxData),
+            _ => ("", WeightFormat::Tokenizer),
+        };
+        WeightFile {
+            name: name.to_owned(),
+            source: format!(
+                "https://huggingface.co/ResembleAI/chatterbox-turbo-ONNX/resolve/\
+                 d21799bd0354adb85e348b8a0442a8405110a2cf/{folder}{name}"
+            ),
+            size,
+            sha256: WeightHash::from_hex(sha256).expect("a hash"),
+            format,
+            licence: Licence {
+                id: "MIT".to_owned(),
+                name: "MIT License".to_owned(),
+                url: "https://github.com/resemble-ai/chatterbox/blob/\
+                      cc812d31d4a9b05452a1b906b086f5417a4cbd4a/LICENSE"
+                    .to_owned(),
+                permissive: true,
+            },
+            output_rights: OutputRights::Commercial,
+            converted_from: None,
+        }
+    };
+    let all = [&[tokenizer][..], &encoder, files].concat();
+    WeightManifest {
+        endpoint: EndpointId(endpoint.to_owned()),
+        model: ModelId("chatterbox-turbo".to_owned()),
+        files: all.iter().map(file).collect(),
+        note: Some(UNMARKED.to_owned()),
+    }
+}
+
+fn chatterbox_turbo_q4() -> WeightManifest {
+    let files = [
+        (
+            "embed_tokens_q4.onnx",
+            2_844,
+            "fd6ba1d22902e8f539d3dd6d7c1c44b98ebb4c84ebbb5e47fcb826ddcf667561",
+        ),
+        (
+            "embed_tokens_q4.onnx_data",
+            37_286_384,
+            "f54a51e234b509b64c3a03bb79e1149fba7e2eba6c2d9c222f18883379e1f5d8",
+        ),
+        (
+            "language_model_q4.onnx",
+            274_572,
+            "b39d03d3f8b943b9e60c6fce3fb41191dbc1df4589f913291db1e214eef669b1",
+        ),
+        (
+            "language_model_q4.onnx_data",
+            204_456_572,
+            "2c029dc0acf48752473d8c74c72b5ceaaad76b9886fe106eaf2022142d5b5d5e",
+        ),
+        (
+            "conditional_decoder_q4.onnx",
+            2_179_022,
+            "dccb7a6cea3472dc7f7d070eeb70ade18e6327fb4ec61a3d62cf211bfed90ea2",
+        ),
+        (
+            "conditional_decoder_q4.onnx_data",
+            246_397_384,
+            "b5c5317e0b79a1a19dd3d5e2b2091ea06b15716716ab801a54eaeb906c6971ec",
+        ),
+    ];
+    chatterbox_turbo(CHATTERBOX_TURBO_Q4, &files)
+}
+
+fn chatterbox_turbo_fp16() -> WeightManifest {
+    let files = [
+        (
+            "embed_tokens_fp16.onnx",
+            1_754,
+            "f7a7a83e91337e10add2fad054544421f9080e27b72af1aef27f339a1a66776c",
+        ),
+        (
+            "embed_tokens_fp16.onnx_data",
+            116_406_272,
+            "cdda886a9e58ad39059fe8f6cf5a3a628994a1a2dfc1a8b58502c252fec70327",
+        ),
+        (
+            "language_model_fp16.onnx",
+            209_456,
+            "396b35570dd1dbc5f537ffc932c3e69130ab8a09bf1390469d92338c8eae7da4",
+        ),
+        (
+            "language_model_fp16.onnx_data",
+            634_862_406,
+            "d730d6437126d3e232747b26e2a7adece68844f22133277ca5012298ffe36f93",
+        ),
+        (
+            "conditional_decoder_fp16.onnx",
+            2_104_016,
+            "cbdc0281548eb90a02fa2430647237df63fa0cb695e42b91c10b860b9b6d2230",
+        ),
+        (
+            "conditional_decoder_fp16.onnx_data",
+            384_019_328,
+            "c6c3e79e6ff86bc41f77381a3d67b8edaa16b13e43a2700ca8159d0894bd594a",
+        ),
+    ];
+    chatterbox_turbo(CHATTERBOX_TURBO_FP16, &files)
 }
 
 fn apache() -> Licence {
@@ -294,6 +447,7 @@ fn z_image_turbo_manifest(endpoint: &str, parts: Vec<WeightFile>) -> WeightManif
         endpoint: EndpointId(endpoint.to_owned()),
         model: ModelId("z-image-turbo".to_owned()),
         files: [vec![z_image_tokenizer()], parts, vec![z_image_vae()]].concat(),
+        note: None,
     }
 }
 
@@ -662,6 +816,55 @@ fn pose_estimation(manifest: WeightManifest) -> Build {
     let capability = Capability::PoseEstimation;
     let mut build = on_any_cpu(manifest, Network::DwPose, capability, media, typical);
     build.endpoint.limits.source_frames = Some(PoseTrack::MOST_FRAMES as u64);
+    build
+}
+
+/// The Endpoint of a Chatterbox Turbo build on a CPU.
+fn chatterbox_on_cpu(manifest: WeightManifest) -> Build {
+    // Measured on a Core i7-14700F: a line of a hundred characters, some six
+    // seconds of speech, loading included (#275).
+    let typical = 10.0;
+    // Nothing stays on a CPU, so nobody asks.
+    speech(manifest, 0, typical)
+}
+
+/// The Endpoint of a Chatterbox Turbo build on an NVIDIA GPU.
+fn chatterbox_on_nvidia(manifest: WeightManifest) -> Build {
+    // Measured on an RTX 5060 with 8 GB, once it is loaded. Loading it takes
+    // some ten seconds more (#275).
+    let typical = 5.0;
+    // It took 2.3 GB there, weights included, for the longest piece of a text.
+    // Somebody who speaks slowly needs more, and the driver, the desktop and the
+    // app's own Preview share what is left.
+    let all = 4_500_000_000;
+    let weights = 1_140_000_000;
+    let mut build = speech(manifest, all - weights, typical);
+    build.endpoint.devices = vec![DeviceNeed {
+        tier: DeviceTier::Cuda,
+        vram_bytes: Some(all),
+    }];
+    build
+}
+
+/// The Endpoint of a Chatterbox Turbo build: free, for English in a voice that
+/// there is a recording of. What it says of the Model is what fal's Endpoint of
+/// the same one says, so that either can go on for the other.
+fn speech(manifest: WeightManifest, working: u64, typical: f32) -> Build {
+    let (network, capability) = (Network::Chatterbox(working), Capability::TextToSpeech);
+    let mut build = on_any_cpu(manifest, network, capability, Vec::new(), typical);
+    build.endpoint.takes_seed = true;
+    build.endpoint.limits.speech = SpeechLimits {
+        references: 1,
+        reference_lengths: ReferenceLengths {
+            // It takes more than five seconds, and a sound can lose some
+            // samples on its way. Of a long one it hears the first ten.
+            shortest: Rational::new(51, 10).ok(),
+            ..ReferenceLengths::default()
+        },
+        languages: vec!["en".to_owned()],
+        longest_text: Some(5000),
+        ..SpeechLimits::default()
+    };
     build
 }
 

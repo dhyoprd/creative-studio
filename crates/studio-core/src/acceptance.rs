@@ -697,6 +697,7 @@ mod tests {
                 output_rights: OutputRights::NonCommercial,
                 converted_from: None,
             }],
+            note: None,
         }
     }
 

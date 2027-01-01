@@ -10,12 +10,14 @@
 
 mod boxes;
 mod catalog;
+mod chatterbox;
 mod decoder;
 mod depth;
 mod depth_anything;
 mod devices;
 mod dwpose;
 mod gguf;
+mod graph;
 mod kept_depths;
 mod onnx;
 mod picture;
@@ -24,6 +26,7 @@ mod quantized;
 mod queue;
 mod residents;
 mod sface;
+mod speech;
 mod tensors;
 mod yunet;
 mod z_image;
@@ -40,8 +43,8 @@ use std::time::Duration;
 
 use studio_core::{
     CancelOutcome, CancelSignal, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobId,
-    JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, Provider, ProviderError,
-    ProviderFuture, ProviderId, WeightError, WeightProgress, WeightStore,
+    JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, MediaError, MediaRef,
+    Provider, ProviderError, ProviderFuture, ProviderId, WeightError, WeightProgress, WeightStore,
 };
 use tokio::sync::watch;
 
@@ -81,6 +84,12 @@ pub const Z_IMAGE_TURBO_Q8_0: &str = "local/z-image-turbo-q8_0";
 pub const Z_IMAGE_TURBO_Q4_K: &str = "local/z-image-turbo-q4_k";
 /// The builds of that Model, the largest first.
 pub const Z_IMAGE_TURBO: [&str; 3] = [Z_IMAGE_TURBO_BF16, Z_IMAGE_TURBO_Q8_0, Z_IMAGE_TURBO_Q4_K];
+
+/// Chatterbox Turbo with its numbers quantized to about 4 bits:
+/// `Capability::TextToSpeech` on a CPU.
+pub const CHATTERBOX_TURBO_Q4: &str = "local/chatterbox-turbo-q4";
+/// The same Model in 16-bit floats, on an NVIDIA GPU.
+pub const CHATTERBOX_TURBO_FP16: &str = "local/chatterbox-turbo-fp16";
 
 /// How long a poll waits for a Job to finish before it says how far it is.
 const POLL: Duration = Duration::from_millis(50);
@@ -342,6 +351,15 @@ impl From<Stopped> for NoResult {
     }
 }
 
+/// A failure of the request itself.
+fn invalid(reason: impl Into<String>) -> JobFailure {
+    JobFailure::new(FailureKind::InvalidRequest, reason)
+}
+
+fn unreadable(media: &MediaRef, error: &MediaError) -> JobFailure {
+    invalid(format!("the input {}: {error}", media.blob))
+}
+
 /// One Job, as its thread runs it.
 struct Task {
     build: Arc<Build>,
@@ -393,6 +411,12 @@ impl Task {
             (Network::DwPose, JobRequest::PoseEstimation { media }) => {
                 dwpose::estimate(self, &weights, media)
             }
+            (
+                Network::Chatterbox(working),
+                JobRequest::TextToSpeech {
+                    text, voice, seed, ..
+                },
+            ) => speech::speak(self, *working, &weights, (text, voice, *seed)),
             (_, other) => {
                 Err(JobFailure::other(format!("nothing here runs {}", other.capability())).into())
             }
@@ -483,6 +507,14 @@ impl Task {
             true => Err(NoResult::Cancelled),
             false => Ok(()),
         }
+    }
+
+    /// The file of `media`, one of its inputs.
+    fn input(&self, media: &MediaRef) -> Result<&JobInput, JobFailure> {
+        let mut inputs = self.workspace.inputs.iter();
+        inputs
+            .find(|input| input.media == *media)
+            .ok_or_else(|| invalid(format!("the workspace lacks the input {}", media.blob)))
     }
 
     /// Says that the Model is `progress` of the way through its work.

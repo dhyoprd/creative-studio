@@ -529,6 +529,7 @@ mod tests {
                 endpoint: studio_core::EndpointId("local/a".to_owned()),
                 model: studio_core::ModelId("a".to_owned()),
                 files: vec![file(1, 100)],
+                note: None,
             };
             let mut scores = Scores {
                 missing: vec![missing],

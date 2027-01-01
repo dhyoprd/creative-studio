@@ -12,8 +12,8 @@ use studio_core::{
     FaceEmbedding, FaceLandmarks, Frame, JobFailure, JobOutput, MediaRef, MediaSpec, Value,
 };
 
-use super::pictures::{Pictures, blend, invalid};
-use super::{NoResult, Task, onnx};
+use super::pictures::{Pictures, blend};
+use super::{NoResult, Task, invalid, onnx};
 use crate::weights::Lease;
 
 /// The side of the picture the Model takes, in pixels.

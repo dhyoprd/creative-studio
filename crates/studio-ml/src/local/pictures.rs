@@ -2,10 +2,10 @@
 //! them.
 
 use studio_core::{
-    FailureKind, Frame, FrameRequest, FrameStream, JobFailure, MediaError, MediaRef, PixelFormat,
+    Frame, FrameRequest, FrameStream, JobFailure, MediaError, MediaRef, PixelFormat,
 };
 
-use super::{NoResult, Task};
+use super::{NoResult, Task, unreadable};
 
 /// The Frames of one of a Job's inputs, as RGB. Alpha is left out: what is
 /// transparent counts with its colours.
@@ -23,10 +23,7 @@ impl<'a> Pictures<'a> {
         media: &'a MediaRef,
         most: (u32, u32),
     ) -> Result<Pictures<'a>, NoResult> {
-        let mut inputs = task.workspace.inputs.iter();
-        let input = inputs
-            .find(|input| input.media == *media)
-            .ok_or_else(|| invalid(format!("the workspace lacks the input {}", media.blob)))?;
+        let input = task.input(media)?;
         let request = FrameRequest {
             format: PixelFormat::Rgb8,
             max_size: Some(most),
@@ -56,15 +53,6 @@ impl<'a> Pictures<'a> {
         let reason = "it has no picture".to_owned();
         unreadable(self.media, &MediaError::Decode { reason })
     }
-}
-
-fn unreadable(media: &MediaRef, error: &MediaError) -> JobFailure {
-    invalid(format!("the input {}: {error}", media.blob))
-}
-
-/// A failure of the request itself.
-pub(super) fn invalid(reason: impl Into<String>) -> JobFailure {
-    JobFailure::new(FailureKind::InvalidRequest, reason)
 }
 
 /// The colour of `picture` at (`x`, `y`), whole numbers of which are the middles

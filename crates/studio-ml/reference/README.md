@@ -274,3 +274,23 @@ was changed. All of the publisher's numbers in it fit in bf16.
 The text encoder's GGUF files are Qwen's own, of Qwen3-4B. Two of
 Z-Image-Turbo's three files are that Model's, by their SHA-256. The third holds
 the last layer and the norm after it, which Z-Image-Turbo doesn't use.
+
+## Chatterbox Turbo
+
+Its networks are the publisher's own ONNX files, and the code around them was
+compared with the publisher's in <https://github.com/dhyoprd/creative-studio/issues/274>.
+To hear the real weights, after a change of that code or of ONNX Runtime's
+version: put the files of a build that `crates/studio-ml/src/local/catalog.rs`
+names in one folder, and then
+
+```sh
+CHATTERBOX_BUILD=local/chatterbox-turbo-q4 CHATTERBOX_WEIGHTS=<that folder> \
+    CHATTERBOX_VOICE=<somebody speaking for six seconds or more.wav> \
+    CHATTERBOX_TEXT="Nobody had lit the lamp for eleven years." \
+    CHATTERBOX_MADE=<where the sound goes.wav> \
+    cargo test -p studio-app --test local_speech -- --ignored --nocapture
+```
+
+It says the text twice, prints how long each took, and fails if the second isn't
+the same sound. What the first one says has to be heard. Delete the recording
+afterwards, unless it is of yourself.

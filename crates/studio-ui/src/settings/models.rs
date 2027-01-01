@@ -870,6 +870,7 @@ mod tests {
             endpoint: EndpointId(endpoint.to_owned()),
             model: ModelId("a-model".to_owned()),
             files: files.to_vec(),
+            note: None,
         };
         ModelStatus {
             disk_use: match state {

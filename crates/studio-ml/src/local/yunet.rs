@@ -12,8 +12,8 @@ use studio_core::{
 };
 
 use super::boxes::{Found, distinct};
-use super::pictures::{Pictures, invalid};
-use super::{NoResult, Task, onnx};
+use super::pictures::Pictures;
+use super::{NoResult, Task, invalid, onnx};
 use crate::weights::Lease;
 
 /// The strides of the Model's three grids of anchors, in pixels.
