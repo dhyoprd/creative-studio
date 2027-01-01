@@ -15,6 +15,7 @@ use crate::routing::RoutingPolicy;
 use crate::storyboard::{SceneId, ShotId, Storyboard};
 use crate::take::TakeId;
 use crate::timeline::{ClipId, Timeline, TrackId};
+use crate::voice::{Voice, VoiceId};
 
 /// A project's revision: bumped by every applied mutation (ADR-0008).
 #[derive(
@@ -228,6 +229,9 @@ pub struct Project {
     /// The project's cast, in the order it was made.
     #[serde(default)]
     pub characters: Vec<Character>,
+    /// The project's Voices, in the order they were made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voices: Vec<Voice>,
     /// The imported media, by id.
     pub assets: Vec<Asset>,
     pub timeline: Timeline,
@@ -276,6 +280,7 @@ pub(crate) struct NextIds {
     pub(crate) track: TrackId,
     pub(crate) clip: ClipId,
     pub(crate) character: CharacterId,
+    pub(crate) voice: VoiceId,
 }
 
 impl NextIds {
@@ -289,6 +294,7 @@ impl NextIds {
         track: TrackId(1),
         clip: ClipId(1),
         character: CharacterId(1),
+        voice: VoiceId(1),
     };
 
     /// Hands out the next Scene id.
@@ -347,6 +353,13 @@ impl NextIds {
         id
     }
 
+    /// Hands out the next Voice id.
+    pub(crate) fn voice(&mut self) -> VoiceId {
+        let id = self.voice;
+        self.voice = VoiceId(id.0 + 1);
+        id
+    }
+
     /// These ids, raised where needed past every id `project` uses.
     pub(crate) fn past(self, project: &Project) -> NextIds {
         let past = |next: u64, used: u64| next.max(used + 1);
@@ -377,6 +390,7 @@ impl NextIds {
             .iter()
             .map(|c| c.id.0)
             .fold(self.character.0, past);
+        let voices = project.voices.iter().map(|voice| voice.id.0);
         NextIds {
             scene: SceneId(scene),
             shot: ShotId(shot),
@@ -386,6 +400,7 @@ impl NextIds {
             track: TrackId(track),
             clip: ClipId(clip),
             character: CharacterId(character),
+            voice: VoiceId(voices.fold(self.voice.0, past)),
         }
     }
 }
@@ -441,7 +456,15 @@ mod tests {
             characters: Vec::new(),
         }];
         let project = Project {
+            voices: vec![Voice {
+                id: VoiceId(2),
+                name: "Mara".into(),
+                description: None,
+                references: Vec::new(),
+                bindings: Vec::new(),
+            }],
             characters: vec![Character {
+                voice: None,
                 id: CharacterId(3),
                 name: "Ana".into(),
                 references: Vec::new(),
@@ -484,6 +507,7 @@ mod tests {
             routing_policy: RoutingPolicy::default(),
         };
         let ahead = NextIds {
+            voice: VoiceId(6),
             scene: SceneId(7),
             shot: ShotId(9),
             cue: CueId(6),
@@ -497,6 +521,7 @@ mod tests {
         assert_eq!(
             NextIds::FIRST.past(&project),
             NextIds {
+                voice: VoiceId(3),
                 scene: SceneId(2),
                 shot: ShotId(4),
                 cue: CueId(5),

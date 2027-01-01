@@ -55,6 +55,8 @@ pub(crate) enum ProjectOp {
     ReadCameraMoves(ShotId),
     /// Says how a Cue fits its Shots.
     CueFit(CueId),
+    /// Lists the Voices, and who speaks in each.
+    ListVoices,
     /// Lists a Shot's or a Cue's Takes.
     ListTakes(Owner),
     /// Lists the Export history.
@@ -701,6 +703,9 @@ impl Writer {
             ProjectOp::CueFit(cue) => Ok(Reply::CueFit {
                 fit: self.state.project.cue_fit(cue)?,
             }),
+            ProjectOp::ListVoices => Ok(Reply::Voices {
+                voices: self.state.project.spoken_voices(),
+            }),
             ProjectOp::ListTakes(owner) => {
                 let owned = self.state.project.owned(owner)?;
                 Ok(Reply::Takes {
@@ -729,6 +734,7 @@ impl Writer {
                 revision,
                 character,
             },
+            Some(Report::Voice(voice)) => Reply::VoiceCreated { revision, voice },
             Some(Report::Node(node)) => Reply::NodeAdded { revision, node },
             Some(Report::Asset(asset)) => Reply::AssetImported { revision, asset },
             Some(Report::Track(track)) => Reply::TrackAdded { revision, track },
@@ -910,6 +916,7 @@ mod tests {
     /// The writer of a new project with `budget`.
     fn writer_with(budget: Usd, dir: &std::path::Path) -> WriterHandle {
         let project = Project {
+            voices: Vec::new(),
             cues: Vec::new(),
             characters: Vec::new(),
             name: "Pilot".to_owned(),

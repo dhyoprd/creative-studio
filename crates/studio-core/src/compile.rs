@@ -2037,6 +2037,7 @@ mod tests {
         };
         storyboard.insert_shot(shot, unplaced).unwrap();
         Project {
+            voices: Vec::new(),
             cues: Vec::new(),
             characters: Vec::new(),
             name: "Pilot".to_owned(),
@@ -3349,6 +3350,7 @@ mod tests {
             })
             .collect();
         let character = |id, name: &str, assets: &[u64]| Character {
+            voice: None,
             id,
             name: name.to_owned(),
             references: assets

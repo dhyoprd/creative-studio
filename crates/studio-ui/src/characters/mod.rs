@@ -515,6 +515,7 @@ mod tests {
         full.characters = (1..)
             .zip(cast)
             .map(|(id, (name, references))| Character {
+                voice: None,
                 id: CharacterId(id),
                 name: name.to_owned(),
                 references,

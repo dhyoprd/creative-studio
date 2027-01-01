@@ -45,6 +45,7 @@ use crate::storyboard::{SceneId, ShotId};
 use crate::take::{Take, TakeId};
 use crate::time::{Rational, TimeRange};
 use crate::timeline::{ClipId, ClipSource, TrackId, TrackKind};
+use crate::voice::{ProviderVoice, SpokenVoice, VoiceId, VoiceReference};
 use crate::waveforms::Waveform;
 use crate::weights::EndpointWeights;
 use crate::weights::ModelStatus;
@@ -253,6 +254,65 @@ pub enum Command {
         project: ProjectId,
         character: CharacterId,
         references: Vec<CharacterReference>,
+    },
+    /// Has a Character speak in a Voice, or without one in none. Others may
+    /// speak in it too.
+    SetCharacterVoice {
+        project: ProjectId,
+        character: CharacterId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        voice: Option<VoiceId>,
+    },
+    /// Creates a Voice with only a name, after the others. No other Voice may
+    /// have its name, and spaces around it are dropped.
+    CreateVoice {
+        project: ProjectId,
+        name: String,
+    },
+    /// Renames a Voice. A name must not be blank, nor another Voice's.
+    RenameVoice {
+        project: ProjectId,
+        voice: VoiceId,
+        name: String,
+    },
+    /// Deletes a Voice, even one that Characters speak in, who then have none.
+    /// Undo gives it back to them.
+    DeleteVoice {
+        project: ProjectId,
+        voice: VoiceId,
+    },
+    /// Says in words what a Voice is like, or without them nothing. That alone
+    /// can't speak.
+    SetVoiceDescription {
+        project: ProjectId,
+        voice: VoiceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+    },
+    /// Replaces a Voice's references as a whole, in the order given. Each must be
+    /// an audio Asset, and a range must be some of it.
+    SetVoiceReferences {
+        project: ProjectId,
+        voice: VoiceId,
+        references: Vec<VoiceReference>,
+    },
+    /// Has a Voice speak with one of a Provider's ready-made voices. It holds for
+    /// every Endpoint of the Provider that has the same set of voices, and takes
+    /// the place of another ready-made voice from that set. Neither the Provider
+    /// nor its voice is checked, since a project may come from somebody who has
+    /// Providers that aren't here.
+    AddVoiceBinding {
+        project: ProjectId,
+        voice: VoiceId,
+        #[serde(flatten)]
+        of: ProviderVoice,
+    },
+    /// Has a Voice no longer speak with one of a Provider's voices.
+    RemoveVoiceBinding {
+        project: ProjectId,
+        voice: VoiceId,
+        #[serde(flatten)]
+        of: ProviderVoice,
     },
     /// Adds a Node of `node_type` to a Shot's or a Cue's Node Graph, with `params` set.
     /// Whether the type exists, and the params fit it, is for `compile` to say.
@@ -547,6 +607,11 @@ pub enum Command {
     CueFit {
         project: ProjectId,
         cue: CueId,
+    },
+    /// The project's Voices, in the order they were made, each with the Characters
+    /// that speak in it.
+    ListVoices {
+        project: ProjectId,
     },
     /// A Shot's or a Cue's Takes, oldest first, and which one is selected.
     ListTakes {
@@ -920,6 +985,11 @@ pub enum Reply {
         revision: Revision,
         character: CharacterId,
     },
+    /// `create_voice` was applied; the project is now at `revision`.
+    VoiceCreated {
+        revision: Revision,
+        voice: VoiceId,
+    },
     /// `add_track` was applied; the project is now at `revision`.
     TrackAdded {
         revision: Revision,
@@ -1025,6 +1095,10 @@ pub enum Reply {
     CueFit {
         #[serde(flatten)]
         fit: CueFit,
+    },
+    /// The project's Voices.
+    Voices {
+        voices: Vec<SpokenVoice>,
     },
     /// A Shot's or a Cue's Takes, oldest first.
     Takes {
@@ -1488,6 +1562,14 @@ pub enum Mutation {
     RenameCharacter,
     DeleteCharacter,
     SetCharacterReferences,
+    SetCharacterVoice,
+    CreateVoice,
+    RenameVoice,
+    DeleteVoice,
+    SetVoiceDescription,
+    SetVoiceReferences,
+    AddVoiceBinding,
+    RemoveVoiceBinding,
     // Node Graph mutations, each on one Shot's or Cue's.
     AddNode,
     RemoveNode,

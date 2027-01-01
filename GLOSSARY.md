@@ -232,6 +232,10 @@ _Avoid_: Soul, Identity, avatar
 A named speaking identity, defined by a description or reference audio, that speech is generated in; a Character may own one.
 _Avoid_: voice_id, speaker, voice clone
 
+**Voice Binding**:
+One Provider's own voice that a Voice is spoken with there, ready-made or cloned; it holds for every Endpoint of that Provider with the same set of voices.
+_Avoid_: voice mapping, voice preset
+
 **Face Embedding**:
 The numbers by which one face can be told from others, such as a Character's identity embedding; biometric data, made and kept on this machine only.
 _Avoid_: face ID, faceprint, identity vector

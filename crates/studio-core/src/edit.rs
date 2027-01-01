@@ -27,6 +27,7 @@ use crate::storyboard::{Scene, SceneId, Shot, ShotId, Slot};
 use crate::take::{Take, TakeId, TakeOutput};
 use crate::time::Rational;
 use crate::timeline::{Clip, ClipId, ClipSource, PlacedTake, Timeline, Track, TrackId, TrackKind};
+use crate::voice::{self, ProviderVoice, Voice, VoiceBinding, VoiceId, VoiceReference};
 
 /// A project mutation as a client asks for it.
 pub(crate) enum Change {
@@ -102,6 +103,36 @@ pub(crate) enum Change {
     SetCharacterReferences {
         character: CharacterId,
         references: Vec<CharacterReference>,
+    },
+    SetCharacterVoice {
+        character: CharacterId,
+        voice: Option<VoiceId>,
+    },
+    CreateVoice {
+        name: String,
+    },
+    RenameVoice {
+        voice: VoiceId,
+        name: String,
+    },
+    DeleteVoice {
+        voice: VoiceId,
+    },
+    SetVoiceDescription {
+        voice: VoiceId,
+        description: Option<String>,
+    },
+    SetVoiceReferences {
+        voice: VoiceId,
+        references: Vec<VoiceReference>,
+    },
+    AddVoiceBinding {
+        voice: VoiceId,
+        of: ProviderVoice,
+    },
+    RemoveVoiceBinding {
+        voice: VoiceId,
+        of: ProviderVoice,
     },
     AddNode {
         owner: Owner,
@@ -235,6 +266,7 @@ pub(crate) enum Report {
     Shot(ShotId),
     Cue(CueId),
     Character(CharacterId),
+    Voice(VoiceId),
     Node(NodeId),
     Asset(AssetId),
     Take(TakeId),
@@ -286,6 +318,14 @@ impl Change {
             Change::RenameCharacter { .. } => Mutation::RenameCharacter,
             Change::DeleteCharacter { .. } => Mutation::DeleteCharacter,
             Change::SetCharacterReferences { .. } => Mutation::SetCharacterReferences,
+            Change::SetCharacterVoice { .. } => Mutation::SetCharacterVoice,
+            Change::CreateVoice { .. } => Mutation::CreateVoice,
+            Change::RenameVoice { .. } => Mutation::RenameVoice,
+            Change::DeleteVoice { .. } => Mutation::DeleteVoice,
+            Change::SetVoiceDescription { .. } => Mutation::SetVoiceDescription,
+            Change::SetVoiceReferences { .. } => Mutation::SetVoiceReferences,
+            Change::AddVoiceBinding { .. } => Mutation::AddVoiceBinding,
+            Change::RemoveVoiceBinding { .. } => Mutation::RemoveVoiceBinding,
             Change::AddNode { .. } => Mutation::AddNode,
             Change::RemoveNode { .. } => Mutation::RemoveNode,
             Change::Connect { .. } => Mutation::Connect,
@@ -370,6 +410,7 @@ impl Change {
                     id,
                     name,
                     references: Vec::new(),
+                    voice: None,
                 };
                 let edit = Edit::InsertCharacter {
                     character,
@@ -390,6 +431,41 @@ impl Change {
                     references,
                 };
                 (edit, None)
+            }
+            Change::SetCharacterVoice { character, voice } => {
+                (Edit::SetCharacterVoice { character, voice }, None)
+            }
+            Change::CreateVoice { name } => {
+                let id = state.next_ids.voice();
+                let voice = Voice {
+                    id,
+                    name,
+                    description: None,
+                    references: Vec::new(),
+                    bindings: Vec::new(),
+                };
+                let edit = Edit::InsertVoice {
+                    voice,
+                    index: None,
+                    characters: Vec::new(),
+                };
+                (edit, Some(Report::Voice(id)))
+            }
+            Change::RenameVoice { voice, name } => (Edit::RenameVoice { voice, name }, None),
+            Change::DeleteVoice { voice } => (Edit::RemoveVoice { voice }, None),
+            Change::SetVoiceDescription { voice, description } => {
+                (Edit::SetVoiceDescription { voice, description }, None)
+            }
+            Change::SetVoiceReferences { voice, references } => {
+                (Edit::SetVoiceReferences { voice, references }, None)
+            }
+            Change::AddVoiceBinding { voice, of } => {
+                let bindings = state.project.bindings_with(voice, of)?;
+                (Edit::SetVoiceBindings { voice, bindings }, None)
+            }
+            Change::RemoveVoiceBinding { voice, of } => {
+                let bindings = state.project.bindings_without(voice, of)?;
+                (Edit::SetVoiceBindings { voice, bindings }, None)
             }
             Change::AddNode {
                 owner,
@@ -1075,6 +1151,35 @@ pub(crate) enum Edit {
         character: CharacterId,
         references: Vec<CharacterReference>,
     },
+    SetCharacterVoice {
+        character: CharacterId,
+        voice: Option<VoiceId>,
+    },
+    InsertVoice {
+        voice: Voice,
+        index: Option<usize>,
+        /// Who gets it.
+        characters: Vec<CharacterId>,
+    },
+    RemoveVoice {
+        voice: VoiceId,
+    },
+    RenameVoice {
+        voice: VoiceId,
+        name: String,
+    },
+    SetVoiceDescription {
+        voice: VoiceId,
+        description: Option<String>,
+    },
+    SetVoiceReferences {
+        voice: VoiceId,
+        references: Vec<VoiceReference>,
+    },
+    SetVoiceBindings {
+        voice: VoiceId,
+        bindings: Vec<VoiceBinding>,
+    },
     InsertNode {
         owner: Owner,
         node: Node,
@@ -1303,6 +1408,50 @@ impl Edit {
                     references,
                     &project.assets,
                 )?,
+            },
+            Edit::SetCharacterVoice { character, voice } => {
+                voice.map(|voice| project.voice(voice)).transpose()?;
+                Edit::SetCharacterVoice {
+                    character,
+                    voice: character::set_voice(&mut project.characters, character, voice)?,
+                }
+            }
+            Edit::InsertVoice {
+                voice,
+                index,
+                characters,
+            } => {
+                let id = voice.id;
+                project.insert_voice(voice, index, &characters)?;
+                Edit::RemoveVoice { voice: id }
+            }
+            Edit::RemoveVoice { voice } => {
+                let (voice, index, characters) = project.remove_voice(voice)?;
+                Edit::InsertVoice {
+                    voice,
+                    index: Some(index),
+                    characters,
+                }
+            }
+            Edit::RenameVoice { voice, name } => Edit::RenameVoice {
+                voice,
+                name: voice::rename(&mut project.voices, voice, &name)?,
+            },
+            Edit::SetVoiceDescription { voice, description } => Edit::SetVoiceDescription {
+                voice,
+                description: voice::describe(&mut project.voices, voice, description)?,
+            },
+            Edit::SetVoiceReferences { voice, references } => {
+                let voices = &mut project.voices;
+                let before = voice::set_references(voices, voice, references, &project.assets)?;
+                Edit::SetVoiceReferences {
+                    voice,
+                    references: before,
+                }
+            }
+            Edit::SetVoiceBindings { voice, bindings } => Edit::SetVoiceBindings {
+                voice,
+                bindings: voice::set_bindings(&mut project.voices, voice, bindings)?,
             },
             Edit::InsertNode {
                 owner,

@@ -183,6 +183,7 @@ fn a_snapshot_returns_the_project_at_the_current_revision() {
             revision: Revision(1),
             cue_fits: Vec::new(),
             project: Project {
+                voices: Vec::new(),
                 cues: Vec::new(),
                 characters: Vec::new(),
                 name: "Pilot".into(),

@@ -27,6 +27,7 @@ use crate::run::RunId;
 use crate::storyboard::{SceneId, ShotId};
 use crate::take::TakeId;
 use crate::timeline::{ClipId, TrackId};
+use crate::voice::{VoiceId, VoiceProblem};
 use crate::weights::{Licence, WeightFailure};
 
 /// Every way a request can fail. The variant name (the `error` tag on the
@@ -123,6 +124,14 @@ pub enum Error {
     /// No Character can be as asked.
     #[error("the Character can't be that: {problem}")]
     CharacterRefused { problem: CharacterProblem },
+
+    /// The project has no Voice with this id.
+    #[error("Voice {voice} does not exist")]
+    VoiceNotFound { voice: VoiceId },
+
+    /// No Voice can be as asked.
+    #[error("the Voice can't be that: {problem}")]
+    VoiceRefused { problem: VoiceProblem },
 
     /// The Node Graph has no Node with this id.
     #[error("Node {node} does not exist")]
@@ -475,6 +484,8 @@ impl Error {
             Error::CharacterNotFound { .. } => 1403,
             Error::CharacterRefused { .. } => 1404,
             Error::CueNotFound { .. } => 1405,
+            Error::VoiceNotFound { .. } => 1406,
+            Error::VoiceRefused { .. } => 1407,
             Error::NodeNotFound { .. } => 1500,
             Error::ConnectionNotFound { .. } => 1501,
             Error::InputAlreadyConnected { .. } => 1502,
@@ -548,6 +559,12 @@ impl From<CameraProblem> for Error {
 impl From<CharacterProblem> for Error {
     fn from(problem: CharacterProblem) -> Error {
         Error::CharacterRefused { problem }
+    }
+}
+
+impl From<VoiceProblem> for Error {
+    fn from(problem: VoiceProblem) -> Error {
+        Error::VoiceRefused { problem }
     }
 }
 
@@ -654,6 +671,18 @@ mod tests {
                 "shot_not_found",
             ),
             (Error::CueNotFound { cue: CueId(1) }, 1405, "cue_not_found"),
+            (
+                Error::VoiceNotFound { voice: VoiceId(1) },
+                1406,
+                "voice_not_found",
+            ),
+            (
+                Error::VoiceRefused {
+                    problem: VoiceProblem::BlankName,
+                },
+                1407,
+                "voice_refused",
+            ),
             (
                 Error::CameraRefused {
                     problem: CameraProblem::NoKeys,

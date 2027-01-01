@@ -119,6 +119,7 @@ mod tests {
             show(ui, &project, &[], None);
         });
         project.characters = vec![Character {
+            voice: None,
             id: CharacterId(1),
             name: "Ana".to_owned(),
             references: Vec::new(),

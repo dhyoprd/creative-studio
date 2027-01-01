@@ -462,6 +462,7 @@ mod tests {
     impl Window {
         fn mara(&self) -> Character {
             Character {
+                voice: None,
                 id: MARA,
                 name: "Mara".to_owned(),
                 references: self.images.clone(),
