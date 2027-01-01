@@ -8,8 +8,16 @@ use studio_core::{DagNode, DagVoiceReference, NodeId, Project, ToldVoice, VoiceC
 
 use crate::legible::{self, aside};
 
-/// Draws the menu of who `node` speaks as, and returns the one picked. `routed`
-/// is what compile made of the Node, if it compiles.
+/// What the user wants of who speaks.
+#[derive(Debug, Default)]
+pub(super) struct Outcome {
+    pub(super) picked: Option<VoiceChoice>,
+    /// To see to the project's Voices.
+    pub(super) panel: bool,
+}
+
+/// Draws the menu of who `node` speaks as, and why they can't if that is so.
+/// `routed` is what compile made of the Node, if it compiles.
 pub(super) fn show(
     ui: &mut Ui,
     project: &Project,
@@ -17,13 +25,13 @@ pub(super) fn show(
     label: &str,
     current: Option<VoiceChoice>,
     routed: Option<&DagNode>,
-) -> Option<VoiceChoice> {
+) -> Outcome {
     let shown = current.map(|choice| name(project, choice));
     let is_gone = matches!(shown, Some(None));
     let shown = shown.map_or("Nobody yet".to_owned(), |name| {
         name.unwrap_or_else(|| "Deleted".to_owned())
     });
-    let mut picked = None;
+    let mut out = Outcome::default();
     let menu = egui::ComboBox::from_id_salt(("voice", node))
         .selected_text(shown)
         .show_ui(ui, |ui| {
@@ -40,7 +48,7 @@ pub(super) fn show(
                 let label = format!("Speak as {name}");
                 item.widget_info(|| WidgetInfo::labeled(Role::Button, true, label.clone()));
                 if item.clicked() && Some(choice) != current {
-                    picked = Some(choice);
+                    out.picked = Some(choice);
                 }
             }
         });
@@ -50,10 +58,57 @@ pub(super) fn show(
         let gone = "Whoever spoke here was deleted. Choose another, or undo that.";
         ui.colored_label(legible::error(ui.visuals()), gone);
     }
+    let missing = match current {
+        None if project.voices.is_empty() => Some(Missing {
+            why: "Nobody can speak yet: the project has no Voices.".to_owned(),
+            help: "Create a Voice…",
+        }),
+        None => None,
+        Some(choice) => Missing::of(project, choice),
+    };
+    if let Some(Missing { why, help }) = missing {
+        ui.colored_label(legible::error(ui.visuals()), why);
+        out.panel = ui.button(help).clicked();
+    }
     if let Some(voice) = routed.and_then(|node| node.voice.as_ref()) {
         told(ui, project, &voice.told);
     }
-    picked
+    out
+}
+
+/// What somebody lacks to speak anywhere, and the button that leads to it.
+#[derive(Debug, PartialEq)]
+struct Missing {
+    why: String,
+    help: &'static str,
+}
+
+impl Missing {
+    fn of(project: &Project, choice: VoiceChoice) -> Option<Missing> {
+        let voice = match choice {
+            VoiceChoice::Voice(id) => id,
+            VoiceChoice::Character(id) => {
+                let character = project.characters.iter().find(|c| c.id == id)?;
+                let Some(voice) = character.voice else {
+                    return Some(Missing {
+                        why: format!("{} has no Voice to speak in.", character.name),
+                        help: "Give them one…",
+                    });
+                };
+                voice
+            }
+        };
+        let voice = project.voices.iter().find(|v| v.id == voice)?;
+        let is_heard = !voice.references.is_empty() || !voice.bindings.is_empty();
+        (!is_heard).then(|| Missing {
+            why: format!(
+                "Nothing says yet what the Voice {} sounds like. A recording does, or a \
+                 ready-made voice.",
+                voice.name
+            ),
+            help: "Add a recording…",
+        })
+    }
 }
 
 /// What the menu calls `choice`. `None` if there is no such one any more.

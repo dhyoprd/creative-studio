@@ -2,9 +2,11 @@
 //! gestures make.
 
 use studio_core::api::Command;
-use studio_core::{Character, CharacterId, CharacterReference, Crop, ProjectId};
+use studio_core::{Character, CharacterId, CharacterReference, Crop, ProjectId, VoiceId};
 
-/// A change the user made to a Character: one command, so one undo step.
+use super::voices::VoiceEdit;
+
+/// A change the user made to a Character or a Voice: one command, so one undo step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Edit {
     Create {
@@ -19,6 +21,12 @@ pub(crate) enum Edit {
         character: CharacterId,
         references: Vec<CharacterReference>,
     },
+    /// Has it speak in this Voice, or in none.
+    SetVoice {
+        character: CharacterId,
+        voice: Option<VoiceId>,
+    },
+    Voice(VoiceEdit),
 }
 
 impl Edit {
@@ -40,6 +48,12 @@ impl Edit {
                 character,
                 references,
             },
+            Edit::SetVoice { character, voice } => Command::SetCharacterVoice {
+                project,
+                character,
+                voice,
+            },
+            Edit::Voice(edit) => edit.command(project),
         }
     }
 

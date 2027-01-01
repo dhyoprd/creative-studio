@@ -314,6 +314,14 @@ impl Project {
     }
 }
 
+impl Project {
+    /// `name` as it is kept if the Voice `id` takes it, or a new one does if that
+    /// is `None`; or why it can't.
+    pub fn voice_name(&self, id: Option<VoiceId>, name: &str) -> Result<String, VoiceProblem> {
+        usable_name(&self.voices, id, name)
+    }
+}
+
 /// `range` for a message.
 fn in_words(range: &TimeRange) -> String {
     let (start, end) = (seconds(range.start), seconds(range.end));

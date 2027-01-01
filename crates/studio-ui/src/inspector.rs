@@ -401,8 +401,9 @@ impl InspectorPanel {
             }
             ParamValue::Voice(choice) => {
                 let routed = shown.compiled.and_then(|c| c.node(node.id));
-                let picked = voice::show(ui, project, node.id, &label, *choice, routed);
-                let picked = picked.map(|choice| ParamValue::Voice(Some(choice)));
+                let asked = voice::show(ui, project, node.id, &label, *choice, routed);
+                out.characters |= asked.panel;
+                let picked = asked.picked.map(|choice| ParamValue::Voice(Some(choice)));
                 change = picked.map(Some).or(change);
             }
             ParamValue::Text(text) => {
