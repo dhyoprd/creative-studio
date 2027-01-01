@@ -2143,10 +2143,7 @@ impl<'a> Compiler<'a> {
     /// The media of one of the project's Assets.
     fn media(&self, asset: AssetId) -> Option<MediaRef> {
         let found = self.project.assets.iter().find(|a| a.id == asset)?;
-        Some(MediaRef {
-            blob: found.blob,
-            spec: found.spec.clone(),
-        })
+        Some(found.media())
     }
 
     /// The media of each Asset param.

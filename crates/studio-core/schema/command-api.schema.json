@@ -1578,6 +1578,15 @@
         }
       ]
     },
+    "Color": {
+      "description": "Red, green and blue from 0 to 1, in linear light and not as a picture encodes\nthem.",
+      "items": {
+        "$ref": "#/$defs/Millionths"
+      },
+      "maxItems": 3,
+      "minItems": 3,
+      "type": "array"
+    },
     "CompileError": {
       "description": "One reason a Node Graph doesn't compile. Compile reports all of them at once.",
       "oneOf": [
@@ -4106,6 +4115,66 @@
         }
       ]
     },
+    "Environment": {
+      "description": "What surrounds a Location, and lights it from all sides.",
+      "properties": {
+        "brightness": {
+          "$ref": "#/$defs/Millionths",
+          "default": 1000000,
+          "description": "What it is multiplied by. 1 leaves it as it is."
+        },
+        "kind": {
+          "$ref": "#/$defs/EnvironmentKind"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "EnvironmentKind": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The same colour all around.",
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/Color"
+            }
+          },
+          "required": [
+            "color"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A picture of all directions, twice as wide as high.",
+          "properties": {
+            "picture": {
+              "properties": {
+                "asset": {
+                  "$ref": "#/$defs/AssetId"
+                },
+                "turn": {
+                  "$ref": "#/$defs/Millionths",
+                  "default": 0,
+                  "description": "By how many degrees it is turned about the vertical, to the left as\nseen from inside. Not turned, its middle is ahead of a camera that\nisn't turned either. It is kept from 0 to less than 360."
+                }
+              },
+              "required": [
+                "asset"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "picture"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Error": {
       "description": "Every way a request can fail. The variant name (the `error` tag on the\nwire) and [`Error::code`] are stable within a protocol major version:\nclients match on them, never on the message.",
       "oneOf": [
@@ -4468,6 +4537,44 @@
             "error",
             "shot",
             "item"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "What was to be changed is of another kind than the command is for.",
+          "properties": {
+            "error": {
+              "const": "set_item_is_of_another_kind",
+              "type": "string"
+            },
+            "item": {
+              "$ref": "#/$defs/SetItemId"
+            },
+            "kind": {
+              "$ref": "#/$defs/SetItemKind"
+            }
+          },
+          "required": [
+            "error",
+            "item",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No light and no environment can be as asked.",
+          "properties": {
+            "error": {
+              "const": "lighting_refused",
+              "type": "string"
+            },
+            "problem": {
+              "$ref": "#/$defs/LightingProblem"
+            }
+          },
+          "required": [
+            "error",
+            "problem"
           ],
           "type": "object"
         },
@@ -5451,6 +5558,23 @@
             },
             "error": {
               "const": "asset_is_not_three_d",
+              "type": "string"
+            }
+          },
+          "required": [
+            "error",
+            "asset"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The Asset is no picture of all directions, which an environment needs.",
+          "properties": {
+            "asset": {
+              "$ref": "#/$defs/AssetId"
+            },
+            "error": {
+              "const": "asset_is_not_an_environment",
               "type": "string"
             }
           },
@@ -8077,6 +8201,197 @@
       ],
       "type": "object"
     },
+    "Light": {
+      "description": "A light that stands in a Location or in one Shot's Set.",
+      "properties": {
+        "brightness": {
+          "$ref": "#/$defs/Millionths",
+          "description": "In candela, or in lux for a directional light."
+        },
+        "color": {
+          "$ref": "#/$defs/Color",
+          "default": [
+            1000000,
+            1000000,
+            1000000
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/SetItemId"
+        },
+        "kind": {
+          "$ref": "#/$defs/LightKind"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "brightness"
+      ],
+      "type": "object"
+    },
+    "LightKind": {
+      "description": "The kind of a light, with where it is and where it shines.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Shines to all sides from one place, such as a bulb.",
+          "properties": {
+            "point": {
+              "properties": {
+                "position": {
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "position"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "point"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Shines from one place within a cone.",
+          "properties": {
+            "spot": {
+              "properties": {
+                "direction": {
+                  "description": "It is kept at length 1.",
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "inner": {
+                  "$ref": "#/$defs/Millionths",
+                  "default": 0,
+                  "description": "By how many degrees from its direction it is at its full brightness,\nfrom 0 to less than `outer`. From there it fades."
+                },
+                "outer": {
+                  "$ref": "#/$defs/Millionths",
+                  "description": "By how many degrees from its direction there is nothing left of it,\nup to 90."
+                },
+                "position": {
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "position",
+                "direction",
+                "outer"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "spot"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Shines the same way everywhere, such as the sun, and is nowhere.",
+          "properties": {
+            "directional": {
+              "properties": {
+                "direction": {
+                  "description": "It is kept at length 1.",
+                  "items": {
+                    "$ref": "#/$defs/Millionths"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "direction"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "directional"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LightingProblem": {
+      "description": "Why nothing can shine as asked.",
+      "oneOf": [
+        {
+          "properties": {
+            "problem": {
+              "const": "negative_brightness",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "problem": {
+              "const": "color_out_of_range",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "All three of its direction's numbers are 0.",
+          "properties": {
+            "problem": {
+              "const": "no_direction",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "problem": {
+              "const": "not_a_cone",
+              "type": "string"
+            }
+          },
+          "required": [
+            "problem"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Likeness": {
       "description": "How alike a Character's face is to that in its references, over the Frames\nthat show it.",
       "properties": {
@@ -8943,6 +9258,22 @@
     "Location": {
       "description": "The 3D content that every Shot of one Scene shares.",
       "properties": {
+        "environment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Environment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lights": {
+          "items": {
+            "$ref": "#/$defs/Light"
+          },
+          "type": "array"
+        },
         "set_pieces": {
           "items": {
             "$ref": "#/$defs/SetPiece"
@@ -9410,6 +9741,12 @@
             "place_set_piece",
             "update_set_piece",
             "update_set_piece_in_shot",
+            "place_light",
+            "update_light",
+            "update_light_in_shot",
+            "set_environment",
+            "hide_environment",
+            "show_environment",
             "remove_set_item",
             "hide_set_item",
             "show_set_item",
@@ -13560,6 +13897,314 @@
           "type": "object"
         },
         {
+          "description": "Puts a light into a Scene's Location, and so into all its Shots, or into\none Shot's own Set. Without a name it is called by its kind. The reply is\nthe id that it has for good.",
+          "properties": {
+            "method": {
+              "const": "place_light",
+              "type": "string"
+            },
+            "params": {
+              "description": "Who holds a Set Item: a Scene in its Location, for all its Shots, or one\nShot in its Set. On the wire it is a `scene` or a `shot` beside whatever is\nsaid about it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "scene": {
+                      "$ref": "#/$defs/SceneId"
+                    }
+                  },
+                  "required": [
+                    "scene"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "shot": {
+                      "$ref": "#/$defs/ShotId"
+                    }
+                  },
+                  "required": [
+                    "shot"
+                  ],
+                  "type": "object"
+                }
+              ],
+              "properties": {
+                "brightness": {
+                  "$ref": "#/$defs/Millionths",
+                  "description": "In candela, or in lux for a directional light."
+                },
+                "color": {
+                  "$ref": "#/$defs/Color",
+                  "default": [
+                    1000000,
+                    1000000,
+                    1000000
+                  ]
+                },
+                "kind": {
+                  "$ref": "#/$defs/LightKind"
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "kind",
+                "brightness"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Changes what is given of a light, wherever it is, as\n[`Command::UpdateSetPiece`] does.",
+          "properties": {
+            "method": {
+              "const": "update_light",
+              "type": "string"
+            },
+            "params": {
+              "description": "What is to be different about a light. The rest stays.",
+              "properties": {
+                "brightness": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Millionths"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "color": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Color"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "item": {
+                  "$ref": "#/$defs/SetItemId"
+                },
+                "kind": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/LightKind"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "All of it: where a light is and where it shines belong to its kind."
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                }
+              },
+              "required": [
+                "project",
+                "item"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Changes a light of the Location in one Shot alone, as\n[`Command::UpdateSetPieceInShot`] does.",
+          "properties": {
+            "method": {
+              "const": "update_light_in_shot",
+              "type": "string"
+            },
+            "params": {
+              "description": "What is to be different about a light. The rest stays.",
+              "properties": {
+                "brightness": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Millionths"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "color": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Color"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "item": {
+                  "$ref": "#/$defs/SetItemId"
+                },
+                "kind": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/LightKind"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "All of it: where a light is and where it shines belong to its kind."
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot",
+                "item"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Gives a Scene's Location another environment, or none.",
+          "properties": {
+            "method": {
+              "const": "set_environment",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "environment": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Environment"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "scene": {
+                  "$ref": "#/$defs/SceneId"
+                }
+              },
+              "required": [
+                "project",
+                "scene"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Hides the environment of a Shot's Location in that Shot alone, and that\nof any Location it comes to be in. There may be none yet.",
+          "properties": {
+            "method": {
+              "const": "hide_environment",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Shows the environment of its Location again in a Shot that hides it.",
+          "properties": {
+            "method": {
+              "const": "show_environment",
+              "type": "string"
+            },
+            "params": {
+              "properties": {
+                "project": {
+                  "$ref": "#/$defs/ProjectId"
+                },
+                "shot": {
+                  "$ref": "#/$defs/ShotId"
+                }
+              },
+              "required": [
+                "project",
+                "shot"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Takes something out of the Location or the Set that holds it.",
           "properties": {
             "method": {
@@ -17071,6 +17716,34 @@
       ],
       "type": "object"
     },
+    "ResolvedEnvironment": {
+      "description": "An environment with its picture.",
+      "properties": {
+        "brightness": {
+          "$ref": "#/$defs/Millionths",
+          "default": 1000000,
+          "description": "What it is multiplied by. 1 leaves it as it is."
+        },
+        "kind": {
+          "$ref": "#/$defs/EnvironmentKind"
+        },
+        "media": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its picture's media, if it is one."
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
     "ResolvedSet": {
       "description": "All that there is in one Shot: its Scene's Location without what the Shot\nhides, then the Shot's own, and its virtual camera. An unplaced Shot has\nonly its own.",
       "properties": {
@@ -17105,6 +17778,22 @@
               }
             ]
           }
+        },
+        "environment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResolvedEnvironment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lights": {
+          "items": {
+            "$ref": "#/$defs/Light"
+          },
+          "type": "array"
         },
         "set_pieces": {
           "items": {
@@ -17761,6 +18450,16 @@
           "type": "array",
           "uniqueItems": true
         },
+        "hides_environment": {
+          "description": "Whether the Location's environment isn't there in this Shot, whichever\nthat is.",
+          "type": "boolean"
+        },
+        "lights": {
+          "items": {
+            "$ref": "#/$defs/Light"
+          },
+          "type": "array"
+        },
         "set_pieces": {
           "items": {
             "$ref": "#/$defs/SetPiece"
@@ -17775,6 +18474,14 @@
       "format": "uint64",
       "minimum": 0,
       "type": "integer"
+    },
+    "SetItemKind": {
+      "description": "What a Set Item is.",
+      "enum": [
+        "set_piece",
+        "light"
+      ],
+      "type": "string"
     },
     "SetPiece": {
       "description": "A mesh or splat Asset that stands in a Location or in one Shot's Set.",

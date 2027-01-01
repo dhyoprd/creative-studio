@@ -53,6 +53,10 @@ _Avoid_: environment (when meaning the shared content), stage, backdrop, Scene (
 One mesh or splat Asset positioned, rotated and scaled in a Set or Location.
 _Avoid_: prop, instance, object, placement
 
+**Environment**:
+What surrounds a Location and lights it from all sides: one flat colour, or an image Asset of all directions. It is no Set Item, and a Shot can hide it.
+_Avoid_: HDRI, panorama, skybox, backdrop
+
 **Set Item**:
 Anything that a Location or a Set holds and that a Shot can hide if it inherits it: a Set Piece or a light.
 _Avoid_: element, object, entity

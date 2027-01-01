@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::camera::CameraPath;
 use crate::error::Error;
 use crate::graph::NodeGraph;
+use crate::lights::Environment;
 use crate::ordered::{check_name, insertion, reorder};
 use crate::sets::{Location, Set, SetHolder, SetItems};
 use crate::take::{Take, TakeId};
@@ -184,6 +185,18 @@ impl Storyboard {
             &mut self.shot_mut(shot)?.set.camera,
             camera,
         ))
+    }
+
+    /// Gives a Scene's Location another environment or none, returning its old
+    /// one.
+    pub(crate) fn set_environment(
+        &mut self,
+        scene: SceneId,
+        environment: Option<Environment>,
+    ) -> Result<Option<Environment>, Error> {
+        let index = self.scene_index(scene)?;
+        let location = &mut self.scenes[index].location;
+        Ok(std::mem::replace(&mut location.environment, environment))
     }
 
     /// What a Location or a Shot's own Set holds, to edit.

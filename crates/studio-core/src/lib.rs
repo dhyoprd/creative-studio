@@ -46,6 +46,7 @@ mod job_watch;
 mod jobs;
 mod keep;
 mod ledger;
+mod lights;
 mod links;
 mod live_jobs;
 mod machine;
@@ -160,6 +161,10 @@ pub use jobs::{
     JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, PhaseSink, VoiceSource,
 };
 pub use ledger::{JobRecord, JobRecordId, JobState, Spend, Timestamp};
+pub use lights::{
+    Color, Environment, EnvironmentKind, Light, LightChange, LightKind, LightSettings,
+    LightingProblem,
+};
 pub use machine::{ComputeDevice, DeviceNeed, DeviceTier, Machine, UnavailableTier};
 pub use made_with::MadeWith;
 pub use media::{
@@ -203,8 +208,8 @@ pub use secrets::{
 };
 pub use services::Services;
 pub use sets::{
-    Location, ResolvedSet, ResolvedSetPiece, Set, SetHolder, SetItemId, SetItems, SetPiece,
-    SetPieceChange, Transform, TransformProblem,
+    Location, ResolvedEnvironment, ResolvedSet, ResolvedSetPiece, Set, SetHolder, SetItemId,
+    SetItemKind, SetItems, SetPiece, SetPieceChange, Transform, TransformProblem,
 };
 pub use simple_shape::SimpleShape;
 pub use speech::{

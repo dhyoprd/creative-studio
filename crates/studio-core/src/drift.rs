@@ -183,10 +183,7 @@ fn picture(project: &Project, source: DriftSource) -> Result<Option<MediaRef>, E
         }
     };
     match project.picture(&clip) {
-        Ok(Some(asset)) => Ok(Some(MediaRef {
-            blob: asset.blob,
-            spec: asset.spec.clone(),
-        })),
+        Ok(Some(asset)) => Ok(Some(asset.media())),
         Ok(None) => Err(missing),
         Err(
             Error::AssetIsAudio { .. }

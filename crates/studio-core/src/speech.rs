@@ -545,10 +545,7 @@ impl Project {
             Ok(DagVoiceReference {
                 asset,
                 range,
-                media: MediaRef {
-                    blob: found.blob,
-                    spec: found.spec.clone(),
-                },
+                media: found.media(),
             })
         });
         let (mut bindings, mut absent) = (Vec::new(), Vec::new());
