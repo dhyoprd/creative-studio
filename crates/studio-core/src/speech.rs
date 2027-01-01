@@ -16,12 +16,12 @@ use crate::cloning::CloneGap;
 use crate::compile::{CompileWarning, LANGUAGE_PARAM, WORDS_PARAM};
 use crate::error::Error;
 use crate::exec::MediaRef;
-use crate::fitting::LimitUnmet;
+use crate::fitting::{LimitUnmet, seconds};
 use crate::graph::ParamValue;
 use crate::model::Project;
 use crate::owner::Owner;
 use crate::providers::ProviderId;
-use crate::time::TimeRange;
+use crate::time::{Rational, TimeRange};
 use crate::voice::{ProviderVoice, Voice, VoiceId, VoiceMade};
 
 /// Who speaks: a Voice, or whichever one a Character has.
@@ -46,6 +46,9 @@ pub struct SpeechLimits {
     /// takes none.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub references: u32,
+    /// How long those sounds have to be.
+    #[serde(default, skip_serializing_if = "ReferenceLengths::is_any")]
+    pub reference_lengths: ReferenceLengths,
     /// The languages it speaks, each a tag such as `en` or `pt-BR`. Empty if
     /// it doesn't say.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -60,6 +63,43 @@ pub struct SpeechLimits {
 
 fn is_zero(count: &u32) -> bool {
     *count == 0
+}
+
+/// How long the sounds of a Voice have to be that an Endpoint goes by, in
+/// seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ReferenceLengths {
+    /// The least that each of them lasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortest: Option<Rational>,
+    /// The least that all of them last together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortest_together: Option<Rational>,
+}
+
+impl ReferenceLengths {
+    fn is_any(&self) -> bool {
+        *self == ReferenceLengths::default()
+    }
+
+    /// Whether sounds of the `given` lengths will do.
+    fn hold(&self, given: &[Rational]) -> Result<(), VoiceGap> {
+        if let Some(shortest) = self.shortest
+            && let Some(&given) = given.iter().find(|&&given| given < shortest)
+        {
+            return Err(VoiceGap::ReferenceTooShort { given, shortest });
+        }
+        if let Some(shortest) = self.shortest_together {
+            // More than can be counted is long enough.
+            let all = given
+                .iter()
+                .try_fold(Rational::ZERO, |all, &given| all.checked_add(given));
+            if let Some(given) = all.filter(|&all| all < shortest) {
+                return Err(VoiceGap::ReferencesTooShort { given, shortest });
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The voices that some of a Provider's Endpoints share.
@@ -91,8 +131,8 @@ pub struct VoiceWish {
     pub bindings: Vec<ProviderVoice>,
     /// Those that can't be used, and why.
     pub absent: Vec<AbsentClone>,
-    /// How many sounds there are of it.
-    pub references: u32,
+    /// How long each of the sounds of it is, in seconds.
+    pub references: Vec<Rational>,
     /// Whether `bindings` and `references` are what an Endpoint was already
     /// chosen by, and not all there is: another may only speak in the same.
     pub settled: bool,
@@ -129,6 +169,20 @@ pub enum VoiceGap {
     /// It could do either.
     #[error("the Voice isn't bound to one of its Provider's voices, and has no recording")]
     Neither,
+    /// One of the sounds it would be sent is too short, in seconds.
+    #[error(
+        "one of the Voice's recordings lasts {}, and each has to last at least {}",
+        seconds(*given),
+        seconds(*shortest)
+    )]
+    ReferenceTooShort { given: Rational, shortest: Rational },
+    /// The sounds it would be sent are too short together, in seconds.
+    #[error(
+        "the Voice's recordings last {} together, and it needs at least {}",
+        seconds(*given),
+        seconds(*shortest)
+    )]
+    ReferencesTooShort { given: Rational, shortest: Rational },
     /// The Voice is bound to a clone that its Provider made, which can't be
     /// used now, and the Endpoint takes no recording or there is none.
     #[error("the Voice's clone there can't be used: {gap}{}", remedy(.gap))]
@@ -146,16 +200,32 @@ fn remedy(gap: &CloneGap) -> &'static str {
     }
 }
 
+/// As a count of what is in memory.
+fn to_usize(count: u32) -> usize {
+    usize::try_from(count).unwrap_or(usize::MAX)
+}
+
+/// How many `things` there are.
+pub(crate) fn count<T>(things: &[T]) -> u32 {
+    u32::try_from(things.len()).unwrap_or(u32::MAX)
+}
+
 impl VoiceWish {
     /// Leaves of this only what the Endpoint chosen speaks by. That is what
     /// the cache key covers, so another Endpoint may use nothing else.
     pub(crate) fn settle(&mut self, chosen: &FittedVoice) {
         self.settled = true;
         self.absent = Vec::new();
-        (self.bindings, self.references) = match chosen {
-            FittedVoice::Bound(voice) => (vec![voice.clone()], 0),
-            FittedVoice::References(sent) => (Vec::new(), *sent),
-        };
+        match chosen {
+            FittedVoice::Bound(voice) => {
+                self.bindings = vec![voice.clone()];
+                self.references = Vec::new();
+            }
+            FittedVoice::References(sent) => {
+                self.bindings = Vec::new();
+                self.references.truncate(to_usize(*sent));
+            }
+        }
     }
 }
 
@@ -206,25 +276,28 @@ impl SpeechLimits {
         if let Some(bound) = wish.bindings.iter().find(|bound| is_own(bound)) {
             return Ok(FittedVoice::Bound(bound.clone()));
         }
-        let sent = wish.references.min(self.references);
-        if sent > 0 {
-            return Ok(FittedVoice::References(sent));
+        let cannot = |why| LimitUnmet::Voice {
+            voice: wish.voice,
+            name: wish.name.clone(),
+            why,
+        };
+        let most = wish.references.len().min(to_usize(self.references));
+        let sent = &wish.references[..most];
+        if !sent.is_empty() {
+            self.reference_lengths.hold(sent).map_err(cannot)?;
+            return Ok(FittedVoice::References(count(sent)));
         }
         // One that the user only has to wait for, or to allow, before one that
         // they would have to pay for again.
         let absent = wish.absent.iter().filter(|absent| is_own(&absent.voice));
         let absent = absent.min_by_key(|absent| absent.gap.needs_another_clone());
-        Err(LimitUnmet::Voice {
-            voice: wish.voice,
-            name: wish.name.clone(),
-            why: match (&self.own_voices, self.references, absent) {
-                _ if wish.settled => VoiceGap::OtherVoice,
-                (_, _, Some(AbsentClone { gap, .. })) => VoiceGap::CloneAbsent { gap: gap.clone() },
-                (Some(_), 0, None) => VoiceGap::NotBound,
-                (Some(_), _, None) => VoiceGap::Neither,
-                (None, _, None) => VoiceGap::NoReferences,
-            },
-        })
+        Err(cannot(match (&self.own_voices, self.references, absent) {
+            _ if wish.settled => VoiceGap::OtherVoice,
+            (_, _, Some(AbsentClone { gap, .. })) => VoiceGap::CloneAbsent { gap: gap.clone() },
+            (Some(_), 0, None) => VoiceGap::NotBound,
+            (Some(_), _, None) => VoiceGap::Neither,
+            (None, _, None) => VoiceGap::NoReferences,
+        }))
     }
 
     /// Whether it says it speaks `asked`, or one of which that is a kind or
@@ -311,6 +384,15 @@ pub struct VoiceRecording {
     pub range: Option<TimeRange>,
 }
 
+impl DagVoiceReference {
+    /// How long what is sent of it is, in seconds.
+    fn length(&self) -> Rational {
+        let all = || self.media.spec.sound().map(|sound| sound.duration);
+        let part = |range: TimeRange| range.end.checked_sub(range.start);
+        self.range.map_or_else(all, part).unwrap_or_default()
+    }
+}
+
 impl DagVoice {
     /// The sounds of it that its Endpoint is sent, in order.
     pub fn sent(&self) -> &[DagVoiceReference] {
@@ -364,7 +446,6 @@ impl DagVoice {
             voice,
             name: name.clone(),
         });
-        let count = |of: &[DagVoiceReference]| u32::try_from(of.len()).unwrap_or(u32::MAX);
         let short = (!left_out.is_empty()).then(|| CompileWarning::VoiceReferencesLeftOut {
             voice,
             name: name.clone(),
@@ -381,8 +462,7 @@ impl DagVoice {
         if let (ToldVoice::References { sent, left_out }, FittedVoice::References(most)) =
             (&mut self.told, fitted)
         {
-            let most = usize::try_from(*most).unwrap_or(usize::MAX);
-            let mut rest = sent.split_off(most.min(sent.len()));
+            let mut rest = sent.split_off(to_usize(*most).min(sent.len()));
             rest.append(left_out);
             *left_out = rest;
         }
@@ -472,7 +552,7 @@ impl VoiceOnOffer {
             name: self.name.clone(),
             bindings: self.bindings.clone(),
             absent: self.absent.clone(),
-            references: u32::try_from(self.references.len()).unwrap_or(u32::MAX),
+            references: self.references.iter().map(|sound| sound.length()).collect(),
             settled: false,
         }
     }
@@ -516,13 +596,14 @@ mod tests {
         }
     }
 
-    fn wish(bindings: &[ProviderVoice], references: u32) -> VoiceWish {
+    /// With as many `references` of ten seconds each.
+    fn wish(bindings: &[ProviderVoice], references: usize) -> VoiceWish {
         VoiceWish {
             voice: VoiceId(1),
             name: "Mara".to_owned(),
             bindings: bindings.to_vec(),
             absent: Vec::new(),
-            references,
+            references: vec![Rational::whole(10); references],
             settled: false,
         }
     }
@@ -583,6 +664,42 @@ mod tests {
             VoiceGap::NotBound,
             "it takes no recording"
         );
+    }
+
+    #[test]
+    fn sounds_that_are_too_short_say_how_long_they_have_to_be() {
+        let limits = SpeechLimits {
+            reference_lengths: ReferenceLengths {
+                shortest: Some(Rational::whole(5)),
+                shortest_together: Some(Rational::whole(12)),
+            },
+            ..limits(Some(None), 2)
+        };
+        let of = |lengths: &[i64]| VoiceWish {
+            references: lengths.iter().map(|&s| Rational::whole(s)).collect(),
+            ..wish(&[], 0)
+        };
+        let why = |lengths: &[i64]| spoken(&limits, of(lengths)).unwrap_err().to_string();
+
+        assert_eq!(
+            why(&[20, 4]),
+            "one of the Voice's recordings lasts 4 s, and each has to last at least 5 s"
+        );
+        assert_eq!(
+            why(&[6, 5, 30]),
+            "the Voice's recordings last 11 s together, and it needs at least 12 s",
+            "the third isn't sent"
+        );
+        let two = Ok(FittedVoice::References(2));
+        assert_eq!(spoken(&limits, of(&[7, 5])), two);
+        assert_eq!(spoken(&limits, of(&[7, 5, 1])), two);
+        // A voice of its own needs none.
+        let own = bound("test", None);
+        let bound_too = VoiceWish {
+            bindings: vec![own.clone()],
+            ..of(&[1])
+        };
+        assert_eq!(spoken(&limits, bound_too), Ok(FittedVoice::Bound(own)));
     }
 
     #[test]

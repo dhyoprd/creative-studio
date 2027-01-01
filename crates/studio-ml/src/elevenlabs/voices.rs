@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 use reqwest::Url;
 use serde::Deserialize;
 use studio_core::{
-    BlobHash, FailureKind, JobFailure, ProviderError, ProviderFuture, ProviderId, ProviderVoice,
-    ReadyMadeVoice, VoiceDirectory,
+    BlobHash, FailureKind, JobFailure, ProviderFuture, ProviderId, ProviderVoice, ReadyMadeVoice,
+    VoiceDirectory,
 };
 
-use super::{ElevenLabs, KEY, check_voice_id, lock, not_made};
+use super::{ElevenLabs, KEY, check_voice_id, failure, lock};
 use crate::ELEVENLABS;
 use crate::http::{Call, HttpError};
 
@@ -86,9 +86,10 @@ impl Listed {
 impl ElevenLabs {
     /// Answers the question at `url` about voices, which costs nothing.
     async fn ask<T: for<'de> Deserialize<'de>>(&self, url: &str) -> Result<T, JobFailure> {
-        let call = Call::get(url).map_err(failure)?;
+        let call = Call::get(url).map_err(|error| failure(error, ACTION))?;
         let call = call.key(KEY, self.key().await?);
-        let answer = self.http.send(&call).await.map_err(failure)?;
+        let answer = self.http.send(&call).await;
+        let answer = answer.map_err(|error| failure(error, ACTION))?;
         serde_json::from_slice(&answer.body).map_err(|error| {
             JobFailure::other(format!("ElevenLabs' list of voices can't be read: {error}"))
         })
@@ -186,13 +187,5 @@ impl VoiceDirectory for ElevenLabs {
         dir: &'a Path,
     ) -> ProviderFuture<'a, Result<PathBuf, JobFailure>> {
         Box::pin(self.sample(&voice.voice_id, dir))
-    }
-}
-
-/// Why a question about voices wasn't answered.
-fn failure(error: HttpError) -> JobFailure {
-    match not_made(error, ACTION) {
-        ProviderError::Failed(failure) => failure,
-        other => JobFailure::other(other.to_string()),
     }
 }

@@ -1,28 +1,33 @@
 //! ElevenLabs, a cloud Provider (ADR-0004).
 //!
-//! ElevenLabs has no queue for sound effects or speech: the answer to the
-//! request is the audio itself. So a submission makes the whole call, and the
+//! ElevenLabs has no queue for any of this: the answer to the request is what
+//! was asked for. So a submission makes the whole call, and the
 //! Job runs inside this process. That way everything that can go wrong is an
 //! answer to the submission, where [`ProviderError::Unanswered`] can say that
-//! nobody knows whether the sound was made. What an earlier process asked for
+//! nobody knows whether it was made. What an earlier process asked for
 //! is lost with it.
 
+mod accounts;
 mod alignment;
+mod cloning;
+mod forced_alignment;
 mod sound_effects;
 mod speech;
 mod voices;
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use studio_core::{
-    CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobId, JobOutput,
-    JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, Provider, ProviderError,
-    ProviderFuture, ProviderId, ProviderKey, VoiceDirectory, Word,
+    AccountHash, CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobId,
+    JobInput, JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader,
+    MadeClone, Provider, ProviderError, ProviderFuture, ProviderId, ProviderKey, VoiceCloner,
+    VoiceDirectory, Word,
 };
 
 use crate::ELEVENLABS;
@@ -59,6 +64,14 @@ pub(crate) const KEY_QUESTION: KeyQuestion = KeyQuestion {
 /// 2026-12-24 and 2027-01-01.
 const JOBS_AT_ONCE: u32 = 3;
 
+/// What becomes of what the user sends: "By default, ElevenLabs retains data, in
+/// accordance with the Privacy Policy, to enhance services, troubleshoot
+/// issues, and ensure the security of ElevenLabs' systems."
+/// <https://elevenlabs.io/docs/eleven-api/resources/zero-retention-mode>, read
+/// 2027-01-01.
+const MEDIA_TERMS: &str = "By default, ElevenLabs keeps what it is sent, by its Privacy Policy, \
+                           to improve its services and to keep them working and secure";
+
 /// The most of ElevenLabs' words that are passed on.
 const LONGEST_MESSAGE: usize = 500;
 
@@ -79,11 +92,57 @@ pub(crate) struct ElevenLabs {
 #[serde(deny_unknown_fields)]
 struct State {
     instance: u64,
-    /// The sound, in the Job's workspace.
-    file_name: String,
-    /// When each word is spoken, if it is speech that has any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    words: Option<Vec<Word>>,
+    made: Made,
+}
+
+/// What a Job made.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "made", rename_all = "snake_case", deny_unknown_fields)]
+enum Made {
+    Sound {
+        /// In the Job's workspace.
+        file_name: String,
+        /// When each word is spoken, if it is speech that has any.
+        words: Vec<Word>,
+    },
+    Words {
+        words: Vec<Word>,
+    },
+    Clone {
+        voice_id: String,
+        account: AccountHash,
+        verified: bool,
+    },
+}
+
+/// A sound of the user's to send.
+struct Recording {
+    file: PathBuf,
+    length: u64,
+    /// That of its format, with its dot, if its codec says which that is. What
+    /// the user calls the file is nobody's business.
+    extension: &'static str,
+}
+
+impl Recording {
+    async fn of(input: &JobInput) -> Result<Recording, ProviderError> {
+        let length = tokio::fs::metadata(&input.file).await;
+        let length = length.map_err(|error| {
+            let reason = format!("the sound can't be read: {error}");
+            ProviderError::Failed(JobFailure::new(FailureKind::InvalidRequest, reason))
+        })?;
+        let codec = input.media.spec.sound().map(|sound| sound.codec.as_str());
+        Ok(Recording {
+            file: input.file.clone(),
+            length: length.len(),
+            extension: match codec {
+                Some("mp3") => ".mp3",
+                Some("flac") => ".flac",
+                Some(codec) if codec.starts_with("pcm_") => ".wav",
+                _ => "",
+            },
+        })
+    }
 }
 
 impl ElevenLabs {
@@ -124,30 +183,29 @@ impl ElevenLabs {
         made
     }
 
-    /// Saves `sound` as a file of the type `extension`, and gives the Job that
-    /// made it, and the `words` in it.
+    /// Saves `sound` as a file of the type `extension`, and gives its name.
     async fn save(
         &self,
         sound: &[u8],
         extension: &str,
-        words: Vec<Word>,
         workspace: &JobWorkspace,
-    ) -> Result<JobHandle, ProviderError> {
+    ) -> Result<String, ProviderError> {
         workspace.phases.enter(JobPhase::Saving);
-        let number = self.next_job.fetch_add(1, Ordering::Relaxed);
-        let id = JobId(format!("{:016x}-{number}", self.instance));
-        let file_name = format!("{id}.{extension}");
+        let file_name = format!("sound.{extension}");
         let saved = tokio::fs::write(workspace.dir.join(&file_name), sound).await;
         // Any other error would say that nothing was billed.
         saved.map_err(|error| ProviderError::Unanswered {
             reason: format!("ElevenLabs made the sound, but it can't be saved: {error}"),
         })?;
-        let state = State {
-            instance: self.instance,
-            file_name,
-            words: (!words.is_empty()).then_some(words),
-        };
-        Ok(JobHandle::new(id, state))
+        Ok(file_name)
+    }
+
+    /// The Job that has `made` this.
+    fn done(&self, made: Made) -> JobHandle {
+        let number = self.next_job.fetch_add(1, Ordering::Relaxed);
+        let id = JobId(format!("{:016x}-{number}", self.instance));
+        let instance = self.instance;
+        JobHandle::new(id, State { instance, made })
     }
 
     async fn submit_job(
@@ -156,15 +214,17 @@ impl ElevenLabs {
         request: &JobRequest,
         workspace: &JobWorkspace,
     ) -> Result<JobHandle, ProviderError> {
-        if endpoint.id.0 == sound_effects::ENDPOINT {
-            return sound_effects::submit(self, request, workspace).await;
+        match endpoint.id.0.as_str() {
+            sound_effects::ENDPOINT => sound_effects::submit(self, request, workspace).await,
+            cloning::ENDPOINT => cloning::submit(self, request, workspace).await,
+            forced_alignment::ENDPOINT => forced_alignment::submit(self, request, workspace).await,
+            id => match speech::model(id) {
+                Some(model) => speech::submit(self, model, request, workspace).await,
+                None => Err(ProviderError::UnknownEndpoint {
+                    endpoint: endpoint.id.clone(),
+                }),
+            },
         }
-        if let Some(model) = speech::model(&endpoint.id.0) {
-            return speech::submit(self, model, request, workspace).await;
-        }
-        Err(ProviderError::UnknownEndpoint {
-            endpoint: endpoint.id.clone(),
-        })
     }
 
     /// Reads the [`State`] if `job` is one this instance ran.
@@ -184,7 +244,11 @@ impl Provider for ElevenLabs {
     }
 
     fn endpoints(&self) -> Vec<EndpointDescriptor> {
-        let mut list = vec![sound_effects::endpoint()];
+        let mut list = vec![
+            sound_effects::endpoint(),
+            cloning::endpoint(),
+            forced_alignment::endpoint(),
+        ];
         list.extend(speech::endpoints());
         list
     }
@@ -195,6 +259,10 @@ impl Provider for ElevenLabs {
 
     fn jobs_at_once(&self) -> Option<u32> {
         Some(JOBS_AT_ONCE)
+    }
+
+    fn cloner(&self) -> Option<&dyn VoiceCloner> {
+        Some(self)
     }
 
     fn voice_directory(&self) -> Option<&dyn VoiceDirectory> {
@@ -218,9 +286,23 @@ impl Provider for ElevenLabs {
     ) -> ProviderFuture<'a, Result<JobStatus, ProviderError>> {
         Box::pin(async move {
             let state = self.check(job)?;
-            let file = workspace.dir.join(&state.file_name);
-            let mut outputs = vec![JobOutput::File(file)];
-            outputs.extend(state.words.map(JobOutput::Words));
+            let outputs = match state.made {
+                Made::Sound { file_name, words } => {
+                    let words = (!words.is_empty()).then_some(JobOutput::Words(words));
+                    let sound = JobOutput::File(workspace.dir.join(file_name));
+                    [sound].into_iter().chain(words).collect()
+                }
+                Made::Words { words } => vec![JobOutput::Words(words)],
+                Made::Clone {
+                    voice_id,
+                    account,
+                    verified,
+                } => vec![JobOutput::Clone(MadeClone {
+                    voice_id,
+                    account,
+                    verified,
+                })],
+            };
             Ok(JobStatus::Succeeded { outputs })
         })
     }
@@ -301,6 +383,21 @@ impl Detail {
         }
     }
 
+    fn lacks_a_permission(&self) -> bool {
+        let code = self.code();
+        matches!(
+            code,
+            Some("missing_permissions" | "insufficient_permissions")
+        )
+    }
+
+    fn names_no_voice(&self) -> bool {
+        matches!(
+            self.code(),
+            Some("voice_not_found" | "voice_does_not_exist")
+        )
+    }
+
     /// Whether this refusal is about the key itself rather than permissions,
     /// credit or the request.
     fn is_about_the_key(&self) -> bool {
@@ -360,6 +457,14 @@ fn not_made(error: HttpError, action: &str) -> ProviderError {
     }
 }
 
+/// Why something that isn't a Job wasn't done.
+fn failure(error: HttpError, action: &str) -> JobFailure {
+    match not_made(error, action) {
+        ProviderError::Failed(failure) => failure,
+        other => JobFailure::other(other.to_string()),
+    }
+}
+
 /// What a refusal means, by its status and the codes of
 /// <https://elevenlabs.io/docs/eleven-api/resources/errors> and
 /// <https://elevenlabs.io/docs/help-center/technical/api-error-code-400-or-401>.
@@ -386,6 +491,13 @@ fn refused(refusal: &Refusal, action: &str) -> ProviderError {
             Some(NoCredit),
             "the ElevenLabs account's plan doesn't include this",
         ),
+        // No page lists these two, which others have been answered with:
+        // <https://github.com/receptron/mulmocast-app> and
+        // <https://github.com/mbhatt1/GhostLine>, read 2027-01-01.
+        (400..=403, Some("can_not_use_instant_voice_cloning" | "paid_plan_required")) => (
+            Some(NoCredit),
+            "the ElevenLabs account's plan doesn't include this",
+        ),
         (401 | 403, Some("missing_permissions" | "insufficient_permissions")) => {
             (Some(BadKey), &missing_perm)
         }
@@ -404,6 +516,10 @@ fn refused(refusal: &Refusal, action: &str) -> ProviderError {
         (400 | 404, Some("voice_not_found" | "voice_does_not_exist")) => {
             (Some(InvalidRequest), "ElevenLabs doesn't have that voice")
         }
+        (409, Some("voice_already_exists")) => (
+            Some(InvalidRequest),
+            "the ElevenLabs account has a voice with this name already",
+        ),
         (400 | 413 | 422, _) => (Some(InvalidRequest), "ElevenLabs can't take this request"),
         (404, _) => (Some(Unavailable), "ElevenLabs doesn't have this Model"),
         // It goes by the day, so asking again soon is no use.
@@ -630,6 +746,8 @@ mod tests {
             (403, "forbidden", Some(BadKey)),
             (403, "subscription_required", Some(NoCredit)),
             (403, "output_format_not_allowed", Some(NoCredit)),
+            (400, "can_not_use_instant_voice_cloning", Some(NoCredit)),
+            (409, "voice_already_exists", Some(InvalidRequest)),
             (400, "text_too_long", Some(InvalidRequest)),
             (404, "voice_not_found", Some(InvalidRequest)),
             (400, "voice_not_found", Some(InvalidRequest)),

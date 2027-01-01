@@ -25,15 +25,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 use studio_core::{
-    BlobHash, CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobInput,
-    JobOutput, JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, MediaRef,
-    MediaSpec, PhaseSink, Price, Provider, ProviderError, ProviderFuture, ProviderId, ProviderKey,
+    BlobHash, CancelOutcome, EndpointDescriptor, FailureKind, JobFailure, JobHandle, JobOutput,
+    JobPhase, JobRequest, JobStatus, JobWorkspace, KeyCheck, KeyReader, MediaSpec, PhaseSink,
+    Price, Provider, ProviderError, ProviderFuture, ProviderId, ProviderKey,
 };
 use tokio::time::timeout;
 
 use crate::FAL;
 use crate::fetch::{FetchError, fetch};
 use crate::http::{Http, KeyHeader, Refusal};
+use crate::job_input::given;
 use crate::key_check::{KeyQuestion, read_key};
 use client::Client;
 use depth::{NoMap, Source};
@@ -372,14 +373,6 @@ impl Provider for Fal {
             Queue(self.client(None).await?).cancel(&queued).await
         })
     }
-}
-
-/// The file of `media`, one of the inputs of a Job in `workspace`.
-fn given<'a>(workspace: &'a JobWorkspace, media: &MediaRef) -> Result<&'a JobInput, ProviderError> {
-    let given = workspace.inputs.iter().find(|given| given.media == *media);
-    given.ok_or_else(|| ProviderError::Unsupported {
-        reason: "it wasn't given the media to work from".to_owned(),
-    })
 }
 
 /// The request in fal's queue that `handle` names.

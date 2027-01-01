@@ -1,0 +1,829 @@
+{
+  "source": {
+    "kind": "documentation",
+    "pages": [
+      "https://elevenlabs.io/docs/api-reference/forced-alignment/create",
+      "https://elevenlabs.io/docs/overview/capabilities/forced-alignment",
+      "https://elevenlabs.io/docs/eleven-api/resources/errors"
+    ],
+    "read_on": "2027-01-01"
+  },
+  "exchanges": [
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/forced-alignment",
+        "key_header": "xi-api-key",
+        "body": {
+          "form": [
+            {
+              "name": "text",
+              "body": {
+                "text": "A lighthouse at dusk"
+              }
+            },
+            {
+              "name": "file",
+              "file_name": "sound.wav",
+              "body": {
+                "encoded": "a sound"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "characters": [
+              {
+                "text": "A",
+                "start": 0.0,
+                "end": 0.005
+              },
+              {
+                "text": " ",
+                "start": 0.005,
+                "end": 0.01
+              },
+              {
+                "text": "l",
+                "start": 0.01,
+                "end": 0.015
+              },
+              {
+                "text": "i",
+                "start": 0.015,
+                "end": 0.02
+              },
+              {
+                "text": "g",
+                "start": 0.02,
+                "end": 0.025
+              },
+              {
+                "text": "h",
+                "start": 0.025,
+                "end": 0.03
+              },
+              {
+                "text": "t",
+                "start": 0.03,
+                "end": 0.035
+              },
+              {
+                "text": "h",
+                "start": 0.035,
+                "end": 0.04
+              },
+              {
+                "text": "o",
+                "start": 0.04,
+                "end": 0.045
+              },
+              {
+                "text": "u",
+                "start": 0.045,
+                "end": 0.05
+              },
+              {
+                "text": "s",
+                "start": 0.05,
+                "end": 0.055
+              },
+              {
+                "text": "e",
+                "start": 0.055,
+                "end": 0.06
+              },
+              {
+                "text": " ",
+                "start": 0.06,
+                "end": 0.065
+              },
+              {
+                "text": "a",
+                "start": 0.065,
+                "end": 0.07
+              },
+              {
+                "text": "t",
+                "start": 0.07,
+                "end": 0.075
+              },
+              {
+                "text": " ",
+                "start": 0.075,
+                "end": 0.08
+              },
+              {
+                "text": "d",
+                "start": 0.08,
+                "end": 0.085
+              },
+              {
+                "text": "u",
+                "start": 0.085,
+                "end": 0.09
+              },
+              {
+                "text": "s",
+                "start": 0.09,
+                "end": 0.095
+              },
+              {
+                "text": "k",
+                "start": 0.095,
+                "end": 0.1
+              }
+            ],
+            "words": [
+              {
+                "text": "A",
+                "start": 0.0,
+                "end": 0.005,
+                "loss": 0.1
+              },
+              {
+                "text": "lighthouse",
+                "start": 0.01,
+                "end": 0.06,
+                "loss": 0.1
+              },
+              {
+                "text": "at",
+                "start": 0.065,
+                "end": 0.075,
+                "loss": 0.1
+              },
+              {
+                "text": "dusk",
+                "start": 0.08,
+                "end": 0.1,
+                "loss": 0.1
+              }
+            ],
+            "loss": 0.1
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/forced-alignment",
+        "key_header": "xi-api-key",
+        "body": {
+          "form": [
+            {
+              "name": "text",
+              "body": {
+                "text": "A lighthouse at dawn"
+              }
+            },
+            {
+              "name": "file",
+              "file_name": "sound.wav",
+              "body": {
+                "encoded": "a sound"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "characters": [
+              {
+                "text": "A",
+                "start": 0.0,
+                "end": 0.005
+              },
+              {
+                "text": " ",
+                "start": 0.005,
+                "end": 0.01
+              },
+              {
+                "text": "l",
+                "start": 0.01,
+                "end": 0.015
+              },
+              {
+                "text": "i",
+                "start": 0.015,
+                "end": 0.02
+              },
+              {
+                "text": "g",
+                "start": 0.02,
+                "end": 0.025
+              },
+              {
+                "text": "h",
+                "start": 0.025,
+                "end": 0.03
+              },
+              {
+                "text": "t",
+                "start": 0.03,
+                "end": 0.035
+              },
+              {
+                "text": "h",
+                "start": 0.035,
+                "end": 0.04
+              },
+              {
+                "text": "o",
+                "start": 0.04,
+                "end": 0.045
+              },
+              {
+                "text": "u",
+                "start": 0.045,
+                "end": 0.05
+              },
+              {
+                "text": "s",
+                "start": 0.05,
+                "end": 0.055
+              },
+              {
+                "text": "e",
+                "start": 0.055,
+                "end": 0.06
+              },
+              {
+                "text": " ",
+                "start": 0.06,
+                "end": 0.065
+              },
+              {
+                "text": "a",
+                "start": 0.065,
+                "end": 0.07
+              },
+              {
+                "text": "t",
+                "start": 0.07,
+                "end": 0.075
+              },
+              {
+                "text": " ",
+                "start": 0.075,
+                "end": 0.08
+              },
+              {
+                "text": "d",
+                "start": 0.08,
+                "end": 0.085
+              },
+              {
+                "text": "a",
+                "start": 0.085,
+                "end": 0.09
+              },
+              {
+                "text": "w",
+                "start": 0.09,
+                "end": 0.095
+              },
+              {
+                "text": "n",
+                "start": 0.095,
+                "end": 0.1
+              }
+            ],
+            "words": [
+              {
+                "text": "A",
+                "start": 0.0,
+                "end": 0.005,
+                "loss": 0.1
+              },
+              {
+                "text": "lighthouse",
+                "start": 0.01,
+                "end": 0.06,
+                "loss": 0.1
+              },
+              {
+                "text": "at",
+                "start": 0.065,
+                "end": 0.075,
+                "loss": 0.1
+              },
+              {
+                "text": "dawn",
+                "start": 0.08,
+                "end": 0.1,
+                "loss": 0.1
+              }
+            ],
+            "loss": 0.1
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/forced-alignment",
+        "key_header": "xi-api-key",
+        "body": {
+          "form": [
+            {
+              "name": "text",
+              "body": {
+                "text": "A lighthouse at dusk"
+              }
+            },
+            {
+              "name": "file",
+              "file_name": "sound.flac",
+              "body": {
+                "encoded": "a sound"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "characters": [
+              {
+                "text": "A",
+                "start": 0.0,
+                "end": 0.004
+              },
+              {
+                "text": " ",
+                "start": 0.004,
+                "end": 0.008
+              },
+              {
+                "text": "l",
+                "start": 0.008,
+                "end": 0.012
+              },
+              {
+                "text": "i",
+                "start": 0.012,
+                "end": 0.016
+              },
+              {
+                "text": "g",
+                "start": 0.016,
+                "end": 0.02
+              },
+              {
+                "text": "h",
+                "start": 0.02,
+                "end": 0.024
+              },
+              {
+                "text": "t",
+                "start": 0.024,
+                "end": 0.028
+              },
+              {
+                "text": "h",
+                "start": 0.028,
+                "end": 0.032
+              },
+              {
+                "text": "o",
+                "start": 0.032,
+                "end": 0.036
+              },
+              {
+                "text": "u",
+                "start": 0.036,
+                "end": 0.04
+              },
+              {
+                "text": "s",
+                "start": 0.04,
+                "end": 0.044
+              },
+              {
+                "text": "e",
+                "start": 0.044,
+                "end": 0.048
+              },
+              {
+                "text": " ",
+                "start": 0.048,
+                "end": 0.052
+              },
+              {
+                "text": "a",
+                "start": 0.052,
+                "end": 0.056
+              },
+              {
+                "text": "t",
+                "start": 0.056,
+                "end": 0.06
+              },
+              {
+                "text": " ",
+                "start": 0.06,
+                "end": 0.064
+              },
+              {
+                "text": "d",
+                "start": 0.064,
+                "end": 0.068
+              },
+              {
+                "text": "u",
+                "start": 0.068,
+                "end": 0.072
+              },
+              {
+                "text": "s",
+                "start": 0.072,
+                "end": 0.076
+              },
+              {
+                "text": "k",
+                "start": 0.076,
+                "end": 0.08
+              }
+            ],
+            "words": [
+              {
+                "text": "A",
+                "start": 0.0,
+                "end": 0.004,
+                "loss": 0.1
+              },
+              {
+                "text": "lighthouse",
+                "start": 0.008,
+                "end": 0.048,
+                "loss": 0.1
+              },
+              {
+                "text": "at",
+                "start": 0.052,
+                "end": 0.06,
+                "loss": 0.1
+              },
+              {
+                "text": "dusk",
+                "start": 0.064,
+                "end": 0.08,
+                "loss": 0.1
+              }
+            ],
+            "loss": 0.1
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/forced-alignment",
+        "key_header": "xi-api-key",
+        "body": {
+          "form": [
+            {
+              "name": "text",
+              "body": {
+                "text": "A lighthouse that nobody waits for"
+              }
+            },
+            {
+              "name": "file",
+              "file_name": "sound.wav",
+              "body": {
+                "encoded": "a sound"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "characters": [
+              {
+                "text": "A",
+                "start": 0.0,
+                "end": 0.002
+              },
+              {
+                "text": " ",
+                "start": 0.002,
+                "end": 0.004
+              },
+              {
+                "text": "l",
+                "start": 0.004,
+                "end": 0.006
+              },
+              {
+                "text": "i",
+                "start": 0.006,
+                "end": 0.008
+              },
+              {
+                "text": "g",
+                "start": 0.008,
+                "end": 0.01
+              },
+              {
+                "text": "h",
+                "start": 0.01,
+                "end": 0.012
+              },
+              {
+                "text": "t",
+                "start": 0.012,
+                "end": 0.014
+              },
+              {
+                "text": "h",
+                "start": 0.014,
+                "end": 0.016
+              },
+              {
+                "text": "o",
+                "start": 0.016,
+                "end": 0.018
+              },
+              {
+                "text": "u",
+                "start": 0.018,
+                "end": 0.02
+              },
+              {
+                "text": "s",
+                "start": 0.02,
+                "end": 0.022
+              },
+              {
+                "text": "e",
+                "start": 0.022,
+                "end": 0.024
+              },
+              {
+                "text": " ",
+                "start": 0.024,
+                "end": 0.026
+              },
+              {
+                "text": "t",
+                "start": 0.026,
+                "end": 0.028
+              },
+              {
+                "text": "h",
+                "start": 0.028,
+                "end": 0.03
+              },
+              {
+                "text": "a",
+                "start": 0.03,
+                "end": 0.032
+              },
+              {
+                "text": "t",
+                "start": 0.032,
+                "end": 0.034
+              },
+              {
+                "text": " ",
+                "start": 0.034,
+                "end": 0.036
+              },
+              {
+                "text": "n",
+                "start": 0.036,
+                "end": 0.038
+              },
+              {
+                "text": "o",
+                "start": 0.038,
+                "end": 0.04
+              },
+              {
+                "text": "b",
+                "start": 0.04,
+                "end": 0.042
+              },
+              {
+                "text": "o",
+                "start": 0.042,
+                "end": 0.044
+              },
+              {
+                "text": "d",
+                "start": 0.044,
+                "end": 0.046
+              },
+              {
+                "text": "y",
+                "start": 0.046,
+                "end": 0.048
+              },
+              {
+                "text": " ",
+                "start": 0.048,
+                "end": 0.05
+              },
+              {
+                "text": "w",
+                "start": 0.05,
+                "end": 0.052
+              },
+              {
+                "text": "a",
+                "start": 0.052,
+                "end": 0.054
+              },
+              {
+                "text": "i",
+                "start": 0.054,
+                "end": 0.056
+              },
+              {
+                "text": "t",
+                "start": 0.056,
+                "end": 0.058
+              },
+              {
+                "text": "s",
+                "start": 0.058,
+                "end": 0.06
+              },
+              {
+                "text": " ",
+                "start": 0.06,
+                "end": 0.062
+              },
+              {
+                "text": "f",
+                "start": 0.062,
+                "end": 0.064
+              },
+              {
+                "text": "o",
+                "start": 0.064,
+                "end": 0.066
+              },
+              {
+                "text": "r",
+                "start": 0.066,
+                "end": 0.068
+              }
+            ],
+            "words": [
+              {
+                "text": "A",
+                "start": 0.0,
+                "end": 0.002,
+                "loss": 0.1
+              },
+              {
+                "text": "lighthouse",
+                "start": 0.004,
+                "end": 0.024,
+                "loss": 0.1
+              },
+              {
+                "text": "that",
+                "start": 0.026,
+                "end": 0.034,
+                "loss": 0.1
+              },
+              {
+                "text": "nobody",
+                "start": 0.036,
+                "end": 0.048,
+                "loss": 0.1
+              },
+              {
+                "text": "waits",
+                "start": 0.05,
+                "end": 0.06,
+                "loss": 0.1
+              },
+              {
+                "text": "for",
+                "start": 0.062,
+                "end": 0.068,
+                "loss": 0.1
+              }
+            ],
+            "loss": 0.1
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/forced-alignment",
+        "key_header": "xi-api-key",
+        "body": {
+          "form": [
+            {
+              "name": "text",
+              "body": {
+                "text": "No words fit this"
+              }
+            },
+            {
+              "name": "file",
+              "file_name": "sound.wav",
+              "body": {
+                "encoded": "a sound"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "detail": {
+              "type": "validation_error",
+              "code": "invalid_audio",
+              "message": "The audio file is invalid.",
+              "status": "invalid_audio",
+              "request_id": "scrubbed0001"
+            }
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "method": "POST",
+        "url": "https://api.elevenlabs.io/v1/forced-alignment",
+        "key_header": "xi-api-key",
+        "body": {
+          "form": [
+            {
+              "name": "text",
+              "body": {
+                "text": "No credit is left"
+              }
+            },
+            {
+              "name": "file",
+              "file_name": "sound.wav",
+              "body": {
+                "encoded": "a sound"
+              }
+            }
+          ]
+        }
+      },
+      "response": {
+        "status": 402,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": {
+          "json": {
+            "detail": {
+              "type": "payment_required",
+              "code": "insufficient_credits",
+              "message": "You have insufficient credits.",
+              "status": "insufficient_credits",
+              "request_id": "scrubbed0001"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

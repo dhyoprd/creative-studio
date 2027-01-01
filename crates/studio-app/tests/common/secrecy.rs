@@ -21,6 +21,9 @@ use super::studio::Studio;
 /// Obviously no real key, and long enough not to turn up by chance.
 pub const KEY: &str = "not-a-real-key-fal-4f1c9b";
 pub const NEW_KEY: &str = "not-a-real-key-either-77d2e0";
+/// What a Provider calls the account of either key, which is the user's own
+/// too.
+pub const ACCOUNT: &str = "not-a-real-account-5b21e8";
 
 pub fn id(provider: &str) -> ProviderId {
     ProviderId(provider.to_owned())
@@ -48,7 +51,22 @@ pub fn check(provider: &str) -> Command {
 /// Stands in for both cloud Providers, and accepts any key unless told
 /// otherwise.
 pub fn vendors() -> Loopback {
-    Loopback::replay(["fal/key_works", "elevenlabs/key_works"].map(Recording::load))
+    let recordings = ["fal/key_works", "elevenlabs/key_works"].map(Recording::load);
+    Loopback::replay(recordings.map(with_account))
+}
+
+/// `recording`, with [`ACCOUNT`] where an answer names the user's account.
+pub fn with_account(mut recording: Recording) -> Recording {
+    for exchange in &mut recording.exchanges {
+        if let Some(Body::Json(answer)) = &mut exchange.response.body {
+            for id in ["user_id", "workspace_id"] {
+                if let Some(id) = answer.get_mut(id) {
+                    *id = ACCOUNT.into();
+                }
+            }
+        }
+    }
+    recording
 }
 
 /// Everything logged at any level in this process, but for the frames that a
@@ -88,12 +106,12 @@ impl Write for Log {
     }
 }
 
-/// The test key found in `bytes`, if there is one.
+/// The test key or account found in `bytes`, if there is one.
 pub fn leaks(bytes: &[u8]) -> Option<&'static str> {
-    [KEY, NEW_KEY].into_iter().find(|key| {
+    [KEY, NEW_KEY, ACCOUNT].into_iter().find(|secret| {
         bytes
-            .windows(key.len())
-            .any(|window| window == key.as_bytes())
+            .windows(secret.len())
+            .any(|window| window == secret.as_bytes())
     })
 }
 

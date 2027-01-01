@@ -104,6 +104,9 @@ enum Work {
     /// Forgets this clone, which its Provider has removed, and every binding to
     /// it. Not recorded for undo.
     ForgetClone(ProviderVoice),
+    /// Forgets this clone, which somebody deleted at its Provider. What is bound
+    /// to it stays so, and says that it is gone. Not recorded for undo.
+    LoseClone(ProviderVoice),
     /// Compiles a Shot's or a Cue's Node Graph as of the current revision, in the
     /// surroundings that were current when the request was made.
     Compile {
@@ -434,6 +437,15 @@ impl WriterClient {
         }
     }
 
+    /// Notes that `clone` is no longer at its Provider, where nobody here had it
+    /// removed.
+    pub(crate) fn clone_is_gone(&self, clone: ProviderVoice) -> Result<(), Error> {
+        match self.send(None, Work::LoseClone(clone))? {
+            Done::Recorded => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
+
     /// Forgets `clone`, which its Provider has removed.
     pub(crate) fn forget_clone(&self, clone: ProviderVoice) -> Result<Reply, Error> {
         match self.send(None, Work::ForgetClone(clone))? {
@@ -540,6 +552,10 @@ impl Writer {
             }
             Work::VerifyClone(clone) => {
                 self.verify_clone(&clone)?;
+                Ok(Done::Recorded)
+            }
+            Work::LoseClone(clone) => {
+                self.lose_clone(&clone)?;
                 Ok(Done::Recorded)
             }
             Work::ForgetClone(clone) => self.forget_clone(clone).map(Box::new).map(Done::Reply),
@@ -733,6 +749,17 @@ impl Writer {
         if let Some(clone) = found {
             clone.verified = true;
             self.commit(next, Edit::All(Vec::new()), Mutation::VerifyClone)?;
+        }
+        Ok(())
+    }
+
+    fn lose_clone(&mut self, voice: &ProviderVoice) -> Result<(), Error> {
+        let mut next = self.state.clone();
+        let clones = &mut next.project.clones;
+        let before = clones.len();
+        clones.retain(|known| known.voice != *voice);
+        if clones.len() != before {
+            self.commit(next, Edit::All(Vec::new()), Mutation::LoseClone)?;
         }
         Ok(())
     }

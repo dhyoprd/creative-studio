@@ -13,7 +13,7 @@ use studio_core::{
     Limits, OutputRights, Price, PriceUnit, ProviderError, Rational, UsageTerms, Usd,
 };
 
-use super::{ElevenLabs, KEY, not_made};
+use super::{ElevenLabs, KEY, Made, not_made};
 use crate::ELEVENLABS;
 use crate::http::Call;
 
@@ -87,9 +87,11 @@ pub(super) async fn submit(
     workspace.phases.enter(JobPhase::Running);
     let sound = adapter.make(&call, workspace).await;
     let sound = sound.map_err(|error| not_made(error, "sound effects"))?;
-    adapter
-        .save(&sound.body, "mp3", Vec::new(), workspace)
-        .await
+    let file_name = adapter.save(&sound.body, "mp3", workspace).await?;
+    Ok(adapter.done(Made::Sound {
+        file_name,
+        words: Vec::new(),
+    }))
 }
 
 /// SFX v3 by ElevenLabs.

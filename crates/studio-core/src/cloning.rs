@@ -86,7 +86,7 @@ pub enum CloneGap {
     /// The Provider wants it verified before it is used.
     #[error("the Provider wants it verified first")]
     Unverified,
-    /// It was removed from the account.
+    /// It was removed from the account, by the user here or at the Provider.
     #[error("it was removed from the account")]
     Removed,
 }
@@ -144,7 +144,7 @@ pub struct MadeClone {
     /// with, as the user may have set another since.
     pub account: AccountHash,
     /// Whether it may be used right away. If not,
-    /// [`VoiceCloner::is_verified`](crate::VoiceCloner::is_verified) says when.
+    /// [`VoiceCloner::state`](crate::VoiceCloner::state) says when.
     pub verified: bool,
 }
 

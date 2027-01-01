@@ -47,8 +47,12 @@ pub fn elevenlabs_with(port: u16, key: Option<&'static str>) -> Arc<dyn Provider
 }
 
 pub fn endpoint(provider: &dyn Provider) -> EndpointDescriptor {
+    endpoint_called(provider, ENDPOINT)
+}
+
+pub fn endpoint_called(provider: &dyn Provider, id: &str) -> EndpointDescriptor {
     let mut endpoints = provider.endpoints().into_iter();
-    endpoints.find(|e| e.id.0 == ENDPOINT).unwrap()
+    endpoints.find(|e| e.id.0 == id).unwrap()
 }
 
 /// A request for half a second of sound, as the recordings have them.

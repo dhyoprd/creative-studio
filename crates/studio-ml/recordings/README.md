@@ -66,7 +66,10 @@ it is, and the still has been paid for.
 `fal/still_others`, `fal/still_failed`, `fal/videos_more`,
 `fal/animations_more`, `fal/maps_more` and `elevenlabs/sounds_more` are always
 put together from the documentation: they are more Jobs of the same kinds, and
-refusals nobody should have to provoke. The videos in recordings of that kind
+refusals nobody should have to provoke. So are ElevenLabs' recordings of
+speech, of ready-made voices, of cloning and of forced alignment. A form that
+was sent is held as its fields, and of a file in it only that there was one
+(`encoded`), as what is uploaded there is the user's. The videos in recordings of that kind
 are stand-ins of one colour and 160 by 90 pixels, whatever size the request asks
 for. The depth maps there are of a made-up slope, with as many Frames as their
 videos.

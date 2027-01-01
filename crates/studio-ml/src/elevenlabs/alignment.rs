@@ -28,6 +28,69 @@ struct TimedChar {
     end: f64,
 }
 
+impl CharAlignment {
+    /// These times for the characters of `text`, which they were found for. What
+    /// of it has none, such as a space or a dash that the Model passed over,
+    /// gets a moment next to the character it stands by.
+    pub fn along(self, text: &str) -> CharAlignment {
+        let mut found = timed(&self).into_iter().peekable();
+        let mut chars: Vec<(char, Option<(f64, f64)>)> = Vec::new();
+        for ch in text.chars() {
+            if !ch.is_whitespace() {
+                while found.next_if(|next| next.ch.is_whitespace()).is_some() {}
+            }
+            let time = found.next_if(|next| next.ch.to_lowercase().eq(ch.to_lowercase()));
+            chars.push((ch, time.map(|timed| (timed.start, timed.end))));
+        }
+        if found.any(|left| !left.ch.is_whitespace()) {
+            // It isn't the same text, so its own is as good as it gets.
+            return self;
+        }
+        // To the start of what follows in the same word, or else to the end of
+        // what went before.
+        let mut next = None;
+        for (ch, time) in chars.iter_mut().rev() {
+            if ch.is_whitespace() {
+                next = None;
+            } else {
+                *time = time.or(next.map(|start| (start, start)));
+                next = time.map(|(start, _)| start);
+            }
+        }
+        let mut last = 0.0;
+        let mut along = CharAlignment::default();
+        for (ch, time) in chars {
+            let (start, end) = time.unwrap_or((last, last));
+            along.characters.push(ch.to_string());
+            along.character_start_times_seconds.push(start);
+            along.character_end_times_seconds.push(end);
+            last = end;
+        }
+        along
+    }
+}
+
+/// `text` without what the Model reads as an instruction.
+pub(super) fn without_tags(text: &str) -> String {
+    let chars = text.chars().map(|ch| TimedChar {
+        ch,
+        start: 0.0,
+        end: 0.0,
+    });
+    let chars = Vec::from_iter(chars);
+    let (mut left, mut at) = (String::new(), 0);
+    while let Some(next) = chars.get(at) {
+        match tag_length(&chars[at..]) {
+            Some(length) => at += length,
+            None => {
+                left.push(next.ch);
+                at += 1;
+            }
+        }
+    }
+    left
+}
+
 /// The words of `alignment`, without what the Model reads as an instruction,
 /// such as `[whispers]`. None if nothing is left to say.
 pub(super) fn to_words(alignment: &CharAlignment) -> Vec<Word> {
@@ -237,6 +300,37 @@ mod tests {
         }
         let words = to_words(&even("[whispers] Hi"));
         assert_eq!((words[0].start, words[0].end), (tenths(11), tenths(13)));
+    }
+
+    #[test]
+    fn a_text_without_its_tags_is_what_is_said() {
+        assert_eq!(without_tags("[sighs] No, [softly]no."), " No, no.");
+        assert_eq!(without_tags("a [ b"), "a [ b");
+    }
+
+    /// The Model that found the times may pass over what isn't heard.
+    #[test]
+    fn times_go_along_with_the_text_they_were_found_for() {
+        let words = |found: &str, text: &str| {
+            let words = to_words(&even(found).along(text)).into_iter();
+            let words = words.map(|word| (word.text, word.start, word.end));
+            words.collect::<Vec<_>>()
+        };
+        let word = |text: &str, start, end| (text.to_owned(), tenths(start), tenths(end));
+
+        for (found, text, expected) in [
+            ("No way", "No way", [word("No", 0, 2), word("way", 3, 6)]),
+            ("Noway", "No way", [word("No", 0, 2), word("way", 2, 5)]),
+            (
+                "no way",
+                "“No way!”",
+                [word("“No", 0, 2), word("way!”", 3, 6)],
+            ),
+            // It is another text, so it goes by its own characters.
+            ("No day", "No way", [word("No", 0, 2), word("day", 3, 6)]),
+        ] {
+            assert_eq!(words(found, text), expected, "{found} for {text}");
+        }
     }
 
     #[test]

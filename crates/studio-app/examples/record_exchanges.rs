@@ -1074,7 +1074,12 @@ mod tests {
 
     /// Those of M5, which are run once each when its live checks are, by hand
     /// (<https://github.com/dhyoprd/creative-studio/issues/284>).
-    const CHECKED_LIVE_LATER: &[&str] = &["elevenlabs/eleven-v4", "elevenlabs/eleven-v4-turbo"];
+    const CHECKED_LIVE_LATER: &[&str] = &[
+        "elevenlabs/eleven-v4",
+        "elevenlabs/eleven-v4-turbo",
+        "elevenlabs/forced-alignment",
+        "elevenlabs/instant-voice-clone",
+    ];
 
     #[test]
     fn every_cloud_endpoint_is_run_by_one_of_the_two_flags_or_in_m5s_live_checks() {

@@ -17,6 +17,7 @@ mod elevenlabs;
 mod fal;
 mod fetch;
 pub mod http;
+mod job_input;
 mod key_check;
 pub mod local;
 #[cfg(feature = "test-provider")]

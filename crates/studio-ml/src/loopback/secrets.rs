@@ -18,6 +18,7 @@ use reqwest::Url;
 use serde_json::Value;
 use studio_core::ProviderKey;
 
+use super::form::Field;
 use super::recording::{Asked, Body, Exchange, Recording, Reply};
 use super::server::KEY_HEADERS;
 
@@ -243,6 +244,13 @@ impl Scrubber {
             Body::Json(json) => Body::Json(self.json(json)),
             Body::Text(text) => Body::Text(self.text(&text)),
             Body::Encoded(what) => Body::Encoded(self.text(&what)),
+            Body::Form(fields) => {
+                let scrubbed = fields.into_iter().map(|field| Field {
+                    body: self.body(field.body),
+                    ..field
+                });
+                Body::Form(scrubbed.collect())
+            }
             // Media, most likely, which can't be changed without breaking it.
             // `find_secrets` still looks into it before it is written.
             Body::Bytes(encoded) => Body::Bytes(encoded),
@@ -330,15 +338,8 @@ pub fn find_secrets(recording: &Recording) -> Vec<String> {
                 }
                 found.text(&format!("{place}'s header {name}"), value);
             }
-            match body {
-                None => {}
-                Some(Body::Text(text) | Body::Encoded(text)) => found.text(&place, text),
-                Some(Body::Json(json)) => found.json(&place, json),
-                Some(Body::Bytes(encoded)) => match BASE64.decode(encoded) {
-                    // Ids can't be told from the noise of compressed media.
-                    Ok(bytes) => found.shapes(&place, &String::from_utf8_lossy(&bytes)),
-                    Err(_) => found.add(&place, "bytes no one can read"),
-                },
+            if let Some(body) = body {
+                found.body(&place, body);
             }
         }
     }
@@ -352,6 +353,23 @@ struct Findings(Vec<String>);
 impl Findings {
     fn add(&mut self, place: &str, what: &str) {
         self.0.push(format!("{place}: {what}"));
+    }
+
+    fn body(&mut self, place: &str, body: &Body) {
+        match body {
+            Body::Text(text) | Body::Encoded(text) => self.text(place, text),
+            Body::Json(json) => self.json(place, json),
+            Body::Bytes(encoded) => match BASE64.decode(encoded) {
+                // Ids can't be told from the noise of compressed media.
+                Ok(bytes) => self.shapes(place, &String::from_utf8_lossy(&bytes)),
+                Err(_) => self.add(place, "bytes no one can read"),
+            },
+            Body::Form(fields) => {
+                for field in fields {
+                    self.body(&format!("{place}'s field {}", field.name), &field.body);
+                }
+            }
+        }
     }
 
     /// Looks for the shapes that are secrets anywhere.

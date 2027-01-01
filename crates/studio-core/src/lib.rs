@@ -94,7 +94,7 @@ mod writer;
 
 pub use acceptance::{RunAcceptance, RunNeed};
 pub use accounts::{
-    AccountError, AccountHash, KeyAccount, KnownAccounts, VoiceCloner, VoiceDirectory,
+    AccountError, AccountHash, CloneState, KeyAccount, KnownAccounts, VoiceCloner, VoiceDirectory,
 };
 pub use analysis::{
     AnalysisId, AnalysisOutcome, AnalysisSubject, Findings, JobAnalysis, ReferenceFindings,
@@ -198,8 +198,9 @@ pub use secrets::{
 };
 pub use services::Services;
 pub use speech::{
-    DagVoice, DagVoiceReference, FittedVoice, SpeechLimits, SpeechWish, ToldVoice, VoiceChoice,
-    VoiceGap, VoiceRecording, VoiceSet, VoiceWish, spoken_language, text_length,
+    DagVoice, DagVoiceReference, FittedVoice, ReferenceLengths, SpeechLimits, SpeechWish,
+    ToldVoice, VoiceChoice, VoiceGap, VoiceRecording, VoiceSet, VoiceWish, spoken_language,
+    text_length,
 };
 pub use storyboard::{Scene, SceneId, Shot, ShotId, Storyboard};
 pub use take::{Take, TakeId, TakeOutput};

@@ -5,8 +5,12 @@
 mod common;
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use common::cloning::{
+    Overhearing, cannot_clone, clone_voice, cloned, clones, cloning, gaps, gaps_but,
+    needs_to_clone, remove, removing, set_policy, start_cloning,
+};
 use common::film::Film;
 use common::headless::Headless;
 use common::secrecy::{Log, clear, set};
@@ -15,14 +19,14 @@ use common::spoken::{agreeing_to, cast, line, recording, refer, speech};
 use common::studio::{InProcess, Studio};
 use common::{TestRoot, files_under};
 use studio_app::AppConfig;
-use studio_core::api::{Command, EngineEvent, Event, Mutation, Reply, Request, RunOutcome};
+use studio_core::api::{Command, Mutation, Reply, Request, RunOutcome};
 use studio_core::{
-    CloneGap, CloneRefusal, CloneStanding, CloningOutcome, CompileError, CompileWarning,
-    EncodedFrame, EndpointId, Error, FailureKind, FrameOptions, FrameStreamId, JobState,
-    LimitUnmet, NodeId, ProjectId, ProviderId, ProviderVoice, Reach, RejectionReason,
-    RoutingPolicy, RunAcceptance, RunNeed, SoundLayout, ToldVoice, Usd, VoiceBinding, VoiceChoice,
-    VoiceClone, VoiceGap, VoiceId, VoiceMade,
+    CloneGap, CloneRefusal, CloningOutcome, CompileError, CompileWarning, EndpointId, Error,
+    FailureKind, JobState, LimitUnmet, NodeId, ProviderId, ProviderVoice, Reach, RejectionReason,
+    RunNeed, SoundLayout, ToldVoice, Usd, VoiceBinding, VoiceChoice, VoiceClone, VoiceGap, VoiceId,
+    VoiceMade,
 };
+use studio_ml::ELEVENLABS;
 use studio_ml::test_provider::{
     ACCOUNT_PERMISSION, BLIND_KEY, LOSE_ANSWER_MARKER, PROVIDER, SPEECH_ENDPOINT, SpokenStamp,
     UNREACHABLE_KEY, UNVERIFIED_KEY, VOICE_CLONE_ENDPOINT, VOICES_ENDPOINT, account_of_key,
@@ -39,154 +43,6 @@ fn cloud(config: &mut AppConfig) {
     (test.sounds, test.cloud, test.accounts) = (true, true, true);
 }
 
-/// A client that notes all it is told.
-struct Overhearing<'a> {
-    client: &'a mut dyn Studio,
-    heard: String,
-}
-
-impl Overhearing<'_> {
-    fn note(&mut self, heard: &impl std::fmt::Debug, as_sent: Option<String>) {
-        self.heard.push_str(&format!("{heard:?}\n"));
-        self.heard.push_str(&as_sent.unwrap_or_default());
-    }
-}
-
-impl Studio for Overhearing<'_> {
-    fn request(&mut self, request: Request) -> Result<Reply, Error> {
-        let reply = self.client.request(request);
-        let as_sent = match &reply {
-            Ok(reply) => serde_json::to_string(reply).unwrap(),
-            Err(error) => format!("{error}\n"),
-        };
-        self.note(&reply, Some(as_sent));
-        reply
-    }
-
-    fn watch(&mut self, project: ProjectId) {
-        self.client.watch(project);
-    }
-
-    fn next_event(&mut self) -> Event {
-        let event = self.client.next_event();
-        self.note(&event, serde_json::to_string(&event).ok());
-        event
-    }
-
-    fn watch_engine(&mut self) {
-        self.client.watch_engine();
-    }
-
-    fn next_engine_event(&mut self) -> EngineEvent {
-        let event = self.client.next_engine_event();
-        self.note(&event, serde_json::to_string(&event).ok());
-        event
-    }
-
-    fn subscribe_frames(&mut self, stream: FrameStreamId, options: FrameOptions) {
-        self.client.subscribe_frames(stream, options);
-    }
-
-    fn next_frame(&mut self, stream: FrameStreamId) -> EncodedFrame {
-        self.client.next_frame(stream)
-    }
-
-    fn unsubscribe_frames(&mut self, stream: FrameStreamId) {
-        self.client.unsubscribe_frames(stream);
-    }
-}
-
-fn clone_voice(film: &Film<'_>, voice: VoiceId, acceptance: Option<RunAcceptance>) -> Command {
-    Command::CloneVoice {
-        project: film.project,
-        voice,
-        provider: None,
-        acceptance,
-    }
-}
-
-/// What cloning `voice` needs agreed to.
-fn needs_to_clone(film: &mut Film<'_>, voice: VoiceId) -> Vec<RunNeed> {
-    match film.refusal(clone_voice(film, voice, None)) {
-        Error::AcceptanceRequired { needs, .. } => needs,
-        other => panic!("expected AcceptanceRequired, got {other:?}"),
-    }
-}
-
-/// Why `voice` can't be cloned.
-fn cannot_clone(film: &mut Film<'_>, voice: VoiceId) -> CloneRefusal {
-    match film.refusal(clone_voice(film, voice, None)) {
-        Error::CloneRefused { why } => why,
-        other => panic!("expected CloneRefused, got {other:?}"),
-    }
-}
-
-/// Agrees to whatever cloning `voice` needs, and starts it.
-fn start_cloning(film: &mut Film<'_>, voice: VoiceId) {
-    let command = clone_voice(film, voice, None);
-    let acceptance = match film.studio.request(Request::new(command)) {
-        Ok(_) => return,
-        Err(Error::AcceptanceRequired { needs, .. }) => RunAcceptance {
-            max_cost_usd: Some(Usd::from_cents(5)),
-            items: needs,
-        },
-        Err(other) => panic!("expected AcceptanceRequired, got {other:?}"),
-    };
-    let started = film.send(clone_voice(film, voice, Some(acceptance)));
-    assert!(
-        matches!(&started, Reply::VoiceCloningStarted { voice: of, endpoint, .. }
-            if *of == voice && endpoint.0 == VOICE_CLONE_ENDPOINT),
-        "{started:?}"
-    );
-}
-
-/// Waits until a Voice has been cloned, or not.
-fn cloned(film: &mut Film<'_>) -> CloningOutcome {
-    loop {
-        if let Event::VoiceCloningFinished { outcome, .. } = film.studio.next_event() {
-            return outcome;
-        }
-    }
-}
-
-/// Clones `voice`, agreeing to whatever that needs, and returns the newest
-/// clone of the project.
-fn cloning(film: &mut Film<'_>, voice: VoiceId) -> VoiceClone {
-    start_cloning(film, voice);
-    assert_eq!(cloned(film), CloningOutcome::Succeeded);
-    film.snapshot().project.clones.pop().expect("a clone")
-}
-
-/// The Voices' clones, and whether each can be used.
-fn clones(film: &mut Film<'_>) -> Vec<CloneStanding> {
-    let project = film.project;
-    match film.send(Command::ListVoices { project }) {
-        Reply::Voices { clones, .. } => clones,
-        other => panic!("expected Voices, got {other:?}"),
-    }
-}
-
-/// Waits until nobody has to ask any more which account the key is for, and
-/// returns why each clone can't be used.
-fn gaps(film: &mut Film<'_>) -> Vec<Option<CloneGap>> {
-    gaps_but(film, &CloneGap::AccountUnknown)
-}
-
-/// Waits until `passing` is no longer why a clone can't be used, and returns
-/// what is.
-fn gaps_but(film: &mut Film<'_>, passing: &CloneGap) -> Vec<Option<CloneGap>> {
-    let since = Instant::now();
-    loop {
-        let gaps = Vec::from_iter(clones(film).into_iter().map(|clone| clone.gap));
-        if !gaps.contains(&Some(passing.clone())) {
-            return gaps;
-        }
-        let waited = since.elapsed();
-        assert!(waited < Duration::from_secs(60), "{gaps:?}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 fn bindings(film: &mut Film<'_>, voice: VoiceId) -> Vec<VoiceBinding> {
     let project = film.snapshot().project;
     project.voice(voice).unwrap().bindings.clone()
@@ -201,34 +57,9 @@ fn binding(clone: &VoiceClone) -> VoiceBinding {
     }
 }
 
-fn remove(film: &Film<'_>, clone: &VoiceClone, agreed: bool) -> Command {
-    Command::RemoveClone {
-        project: film.project,
-        clone: clone.voice.clone(),
-        acceptance: agreed.then(|| agreeing_to(vec![removing(clone)])).flatten(),
-    }
-}
-
-/// What the user has to agree to before `clone` is removed.
-fn removing(clone: &VoiceClone) -> RunNeed {
-    RunNeed::RemoveClone {
-        clone: clone.voice.clone(),
-        name: clone.name.clone(),
-    }
-}
-
 /// Has the project ask above a cent.
 fn ask_above_a_cent(film: &mut Film<'_>) {
     set_policy(film, |policy| policy.confirm_threshold = Usd::from_cents(1));
-}
-
-fn set_policy(film: &mut Film<'_>, change: impl FnOnce(&mut RoutingPolicy)) {
-    let mut policy = film.snapshot().project.routing_policy;
-    change(&mut policy);
-    film.send(Command::SetRoutingPolicy {
-        project: film.project,
-        policy,
-    });
 }
 
 /// Who said the line of `node`, by what compile makes of it.
@@ -529,9 +360,9 @@ fn what_cannot_be_cloned_is_refused_with_the_reason() {
         let reasons = Vec::from_iter(rejected.into_iter().map(|rejected| rejected.reason));
         assert_eq!(
             reasons,
-            [RejectionReason::KeyMissing {
-                provider: ProviderId(PROVIDER.to_owned()),
-            }]
+            [ELEVENLABS, PROVIDER].map(|provider| RejectionReason::KeyMissing {
+                provider: ProviderId(provider.to_owned()),
+            })
         );
         film.send(set(PROVIDER, ADA));
 
