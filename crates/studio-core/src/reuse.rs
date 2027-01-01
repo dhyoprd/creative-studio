@@ -94,6 +94,7 @@ mod tests {
             cost,
             takes_user_media: false,
             makes_user_media: false,
+            made_from: Vec::new(),
             warnings: Vec::new(),
             rejected: Vec::new(),
             inputs: Vec::new(),

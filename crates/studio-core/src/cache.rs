@@ -16,6 +16,7 @@ use crate::blobs::{BlobHash, BlobStore};
 use crate::compile::CacheKey;
 use crate::exec::{Value, Values};
 use crate::fallback::{Fallbacks, NodeOutputs};
+use crate::made_with::MadeWith;
 use crate::node_types::CostClass;
 
 /// Where a cache hit came from.
@@ -168,22 +169,36 @@ fn media(outputs: &Values) -> impl Iterator<Item = &BlobHash> {
         .map(|media| &media.blob)
 }
 
-/// What an entry of the disk cache holds. One without fallbacks is its values
-/// alone, as every entry was before there were any.
+/// What an entry of the disk cache holds. One that no Job had a part in is its
+/// values alone, as every entry was before there were fallbacks. An engine from
+/// before `made_with` reads past it, and leaves it out.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
-enum Entry<V, F> {
+enum Entry<V, F, M> {
     Plain(V),
-    FellBack { outputs: V, fallbacks: F },
+    ByAJob {
+        outputs: V,
+        fallbacks: F,
+        #[serde(default = "Option::default", skip_serializing_if = "Option::is_none")]
+        made_with: Option<M>,
+    },
 }
 
-impl From<Entry<Values, Fallbacks>> for NodeOutputs {
-    fn from(entry: Entry<Values, Fallbacks>) -> NodeOutputs {
-        let (values, fallbacks) = match entry {
-            Entry::Plain(values) => (values, Fallbacks::new()),
-            Entry::FellBack { outputs, fallbacks } => (outputs, fallbacks),
+impl From<Entry<Values, Fallbacks, MadeWith>> for NodeOutputs {
+    fn from(entry: Entry<Values, Fallbacks, MadeWith>) -> NodeOutputs {
+        let (values, fallbacks, made_with) = match entry {
+            Entry::Plain(values) => (values, Fallbacks::new(), None),
+            Entry::ByAJob {
+                outputs,
+                fallbacks,
+                made_with,
+            } => (outputs, fallbacks, made_with),
         };
-        NodeOutputs { values, fallbacks }
+        NodeOutputs {
+            values,
+            fallbacks,
+            made_with,
+        }
     }
 }
 
@@ -213,7 +228,7 @@ impl DiskCache {
     fn outputs(&self, key: &CacheKey) -> io::Result<Option<NodeOutputs>> {
         let entry = found(std::fs::read(self.entry(key)))?;
         let entry = entry.and_then(|entry| serde_json::from_slice(&entry).ok());
-        Ok(entry.map(|entry: Entry<Values, Fallbacks>| entry.into()))
+        Ok(entry.map(|entry: Entry<Values, Fallbacks, MadeWith>| entry.into()))
     }
 
     /// The outputs stored under `key`, with their media in `into`. Anything
@@ -243,13 +258,20 @@ impl DiskCache {
     }
 
     fn store(&self, key: &CacheKey, outputs: &NodeOutputs, from: &BlobStore) -> io::Result<()> {
-        let NodeOutputs { values, fallbacks } = outputs;
+        let NodeOutputs {
+            values,
+            fallbacks,
+            made_with,
+        } = outputs;
         copy_media(values, from, &self.blobs())?;
-        let written = if fallbacks.is_empty() {
-            Entry::Plain(values)
-        } else {
-            let outputs = values;
-            Entry::FellBack { outputs, fallbacks }
+        let made_with = made_with.as_ref();
+        let written = match fallbacks.is_empty() && made_with.is_none() {
+            true => Entry::Plain(values),
+            false => Entry::ByAJob {
+                outputs: values,
+                fallbacks,
+                made_with,
+            },
         };
         let entry = self.entry(key);
         let dir = entry.parent().expect("an entry has a prefix folder");
@@ -297,6 +319,7 @@ mod tests {
             let outputs = NodeOutputs {
                 values: Values::from([("found".to_owned(), value)]),
                 fallbacks: Fallbacks::new(),
+                made_with: None,
             };
             let on_disk = cache.put(key, CostClass::Expensive, &outputs);
             let found = cache.get(&key, CostClass::Expensive).unwrap();
@@ -322,25 +345,31 @@ mod tests {
     /// Entries are shared with engines from before there were fallbacks, and
     /// theirs with this one.
     #[test]
-    fn an_entry_without_fallbacks_is_its_values_alone_and_one_with_them_keeps_both() {
+    fn an_entry_that_no_job_made_is_its_values_alone_and_another_keeps_what_is_known() {
         let dir = tempfile::tempdir().unwrap();
         let disk = DiskCache {
             root: dir.path().to_owned(),
         };
         let blobs = BlobStore::new(dir.path().join("bundle"));
         let values = Values::from([("text".to_owned(), Value::Text("a line".to_owned()))]);
-        let stored = |of: &str, fallbacks| {
+        let stored = |of: &str, fallbacks, made_with| {
             let key = CacheKey(BlobHash::of(of.as_bytes()));
             let values = values.clone();
-            let outputs = NodeOutputs { values, fallbacks };
+            let outputs = NodeOutputs {
+                values,
+                fallbacks,
+                made_with,
+            };
             disk.store(&key, &outputs, &blobs).unwrap();
             assert_eq!(disk.outputs(&key).unwrap(), Some(outputs));
             std::fs::read_to_string(disk.entry(&key)).unwrap()
         };
 
-        let plain = stored("plain", Fallbacks::new());
+        let plain = stored("plain", Fallbacks::new(), None);
         assert_eq!(plain, r#"{"text":{"text":"a line"}}"#);
         let key = CacheKey(BlobHash::of(b"fell back"));
-        stored("fell back", [(key, to("b", None))].into());
+        stored("fell back", [(key, to("b", None))].into(), None);
+        let made_with = MadeWith::Unrecorded;
+        stored("by a Job", Fallbacks::new(), Some(made_with));
     }
 }

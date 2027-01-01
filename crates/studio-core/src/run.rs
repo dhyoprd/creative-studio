@@ -45,6 +45,7 @@ use crate::job_watch::{JobHome, JobProject};
 use crate::jobs::{JobId, VoiceSource};
 use crate::ledger::{JobRecord, Unfinished};
 use crate::live_jobs::LiveJob;
+use crate::made_with::{self, MadeWith};
 use crate::map_frames::{FrameIo, map_frames};
 use crate::media::{Frame, FrameRequest, MediaReader, MediaWriter};
 use crate::model::{Format, ProjectId, Revision};
@@ -62,7 +63,6 @@ use crate::sound_fill;
 use crate::sound_io::SoundIo;
 use crate::sounds::measure_values;
 use crate::speech::{DagVoice, DagVoiceReference, ToldVoice, insists_on_words};
-use crate::take::{self, TakeEndpoint, TakeId};
 use crate::time::{Rational, TimeRange};
 use crate::voice::VoiceId;
 use crate::words::WordTimings;
@@ -112,6 +112,8 @@ pub(crate) struct TakeMedia {
     pub(crate) words: Option<WordTimings>,
     /// Whether it derives from the user's media.
     pub(crate) user_media: bool,
+    /// The Endpoints behind it.
+    pub(crate) made_with: Vec<MadeWith>,
 }
 
 /// What a Run of a Shot or a Cue made, for the Take that keeps it.
@@ -124,8 +126,6 @@ pub(crate) struct NewTake {
     pub(crate) fallbacks: Vec<TakeFallback>,
     /// The Characters behind the media.
     pub(crate) characters: Vec<TakeCharacter>,
-    /// The Endpoints behind the media.
-    pub(crate) endpoints: Vec<TakeEndpoint>,
 }
 
 /// The engine's Run machinery: its worker pools and Job layer.
@@ -749,6 +749,7 @@ impl NodeEnv {
             let outputs = NodeOutputs {
                 values: Values::from([(MADE.to_owned(), Value::Media(made.clone()))]),
                 fallbacks: Fallbacks::new(),
+                made_with: None,
             };
             cache.put(key, CostClass::Cheap, &outputs);
         }
@@ -1343,9 +1344,29 @@ impl Coordinator {
         waits.unwrap_or(&self.runner.cpu).spawn(work);
     }
 
+    /// What the outputs of `node` were made with, over every Node behind it
+    /// and the Assets those were given, now that all of `states` are done.
+    fn made_with(&self, node: NodeId, states: &[NodeState]) -> Vec<MadeWith> {
+        let mut all = Vec::new();
+        for behind in self.dag.behind(|wanted| wanted.id == node) {
+            all.extend(behind.made_from.iter().cloned());
+            if behind.endpoint.is_none() {
+                continue;
+            }
+            all.push(match &states[self.index[&behind.id]] {
+                // The cache may have it from before this was kept.
+                NodeState::Done(outputs) => {
+                    (outputs.made_with.clone()).unwrap_or(MadeWith::Unrecorded)
+                }
+                _ => unreachable!("every Node of a Run without failures finished"),
+            });
+        }
+        made_with::each_once(&all)
+    }
+
     /// The Take of a Run whose every Node finished, kept through the writer,
     /// if it completed the graph's Output Nodes and there are any.
-    fn yield_take(&self, states: &[NodeState]) -> (RunOutcome, Option<TakeId>) {
+    fn yield_take(&self, states: &[NodeState]) -> (RunOutcome, Option<crate::take::TakeId>) {
         if !self.yields_take {
             return (RunOutcome::Succeeded, None);
         }
@@ -1360,6 +1381,7 @@ impl Coordinator {
             };
             fallbacks.extend(outputs.fallbacks.clone());
             let words = outputs.values.values().find_map(Value::as_words);
+            let made_with = self.made_with(node.id, states);
             // Compile checked that an Output Node outputs media.
             media.extend(
                 outputs
@@ -1372,6 +1394,7 @@ impl Coordinator {
                         media: m.clone(),
                         words: words.filter(|_| m.spec.sound().is_some()).cloned(),
                         user_media: node.makes_user_media,
+                        made_with: made_with.clone(),
                     }),
             );
         }
@@ -1387,11 +1410,6 @@ impl Coordinator {
             compiled_at: self.dag.revision,
             media,
             characters: character_lock::behind(&self.dag, &fallbacks),
-            endpoints: take::endpoints_behind(
-                &self.dag,
-                &fallbacks,
-                &self.runner.services.providers.endpoints(),
-            ),
             fallbacks: behind.collect(),
         };
         match self.writer.keep_take(self.dag.owner, made) {

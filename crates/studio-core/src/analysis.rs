@@ -365,6 +365,7 @@ impl Analysis {
         let outputs = NodeOutputs {
             values: Values::from([(FOUND.to_owned(), Value::Text(answer))]),
             fallbacks: Fallbacks::new(),
+            made_with: None,
         };
         cache.put(key, CostClass::Expensive, &outputs);
         Ok(findings)

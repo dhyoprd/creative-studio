@@ -756,6 +756,7 @@ pub(crate) mod tests {
             blob: BlobHash::of(&id.0.to_le_bytes()),
             spec,
             user_media: true,
+            made_with: Vec::new(),
         });
         id
     }
@@ -814,7 +815,6 @@ pub(crate) mod tests {
             outputs: outputs.collect(),
             fallbacks: Vec::new(),
             characters: Vec::new(),
-            endpoints: Vec::new(),
         });
         shot.selected_take = Some(id);
         id

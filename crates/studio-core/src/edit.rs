@@ -903,6 +903,7 @@ impl Change {
                     blob,
                     spec,
                     user_media: true,
+                    made_with: Vec::new(),
                 };
                 (Edit::InsertAsset { asset }, Some(Report::Asset(id)))
             }
@@ -919,7 +920,6 @@ impl Change {
                     media,
                     fallbacks,
                     characters,
-                    endpoints,
                 } = made;
                 let id = state.next_ids.take();
                 let mut assets = Vec::new();
@@ -931,6 +931,7 @@ impl Change {
                         media,
                         words,
                         user_media,
+                        made_with,
                     } = made;
                     let asset = state.next_ids.asset();
                     assets.push(Asset {
@@ -939,6 +940,7 @@ impl Change {
                         blob: media.blob,
                         spec: media.spec,
                         user_media,
+                        made_with,
                     });
                     outputs.push(TakeOutput {
                         node,
@@ -953,7 +955,6 @@ impl Change {
                     outputs,
                     fallbacks,
                     characters,
-                    endpoints,
                 };
                 let edit = Edit::InsertTake {
                     owner,

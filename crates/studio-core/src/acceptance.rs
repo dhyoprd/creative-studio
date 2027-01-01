@@ -541,6 +541,7 @@ mod tests {
             cost: Some(cost),
             takes_user_media: false,
             makes_user_media: false,
+            made_from: Vec::new(),
             warnings: Vec::new(),
             rejected: Vec::new(),
             sound_length: None,

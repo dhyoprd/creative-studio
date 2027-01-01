@@ -23,6 +23,7 @@ use crate::graph::{NodeId, NodePin, ParamValue};
 use crate::jobs::{FailureKind, JobFailure};
 use crate::ledger::Spend;
 use crate::live_jobs::LiveJob;
+use crate::made_with::MadeWith;
 use crate::model::Format;
 use crate::money::Usd;
 use crate::pricing::{Estimate, Extent};
@@ -197,6 +198,8 @@ pub(crate) type Fallbacks = BTreeMap<CacheKey, Fallback>;
 pub(crate) struct NodeOutputs {
     pub(crate) values: Values,
     pub(crate) fallbacks: Fallbacks,
+    /// What the Node's own Job was made with, if it had one.
+    pub(crate) made_with: Option<MadeWith>,
 }
 
 /// Why a Node has no outputs, and where else its Job was tried or could have
@@ -386,6 +389,9 @@ pub(crate) struct Standby {
     pub(crate) host: Arc<dyn Host>,
 }
 
+/// What is known of a Job's outputs besides their values.
+type Made = (Fallbacks, Option<MadeWith>);
+
 /// One go at running a Node, on one Endpoint, and what its Job came to: the
 /// executor in between only knows of values and errors.
 pub(crate) struct Attempt {
@@ -397,7 +403,7 @@ pub(crate) struct Attempt {
     /// The Job that was already making the Node's outputs when its execution
     /// began, such as one resumed after a restart.
     pub(crate) live: Option<Arc<LiveJob>>,
-    came_to: Mutex<Option<Result<Fallbacks, Cause>>>,
+    came_to: Mutex<Option<Result<Made, Cause>>>,
 }
 
 impl Attempt {
@@ -413,7 +419,10 @@ impl Attempt {
     /// Notes how the Job ended, and passes on what the executor is to know.
     pub(crate) fn note(&self, result: Result<NodeOutputs, JobError>) -> Result<Values, ExecError> {
         let (came_to, result) = match result {
-            Ok(outputs) => (Ok(outputs.fallbacks), Ok(outputs.values)),
+            Ok(outputs) => (
+                Ok((outputs.fallbacks, outputs.made_with)),
+                Ok(outputs.values),
+            ),
             Err(failed) => (Err(failed.cause), Err(failed.error)),
         };
         *self.came_to() = Some(came_to);
@@ -429,12 +438,16 @@ impl Attempt {
     /// The Node's outputs, now that its executor put out `values`.
     pub(crate) fn made(self, values: Values) -> NodeOutputs {
         let came_to = self.came_to().take();
-        let fallbacks = match came_to {
+        let (fallbacks, made_with) = match came_to {
             // Those of the Job, which may be one that was joined.
-            Some(Ok(fallbacks)) => fallbacks,
-            _ => self.fallbacks,
+            Some(Ok(made)) => made,
+            _ => (self.fallbacks, None),
         };
-        NodeOutputs { values, fallbacks }
+        NodeOutputs {
+            values,
+            fallbacks,
+            made_with,
+        }
     }
 
     /// Why the Node failed, now that its executor did.
@@ -445,7 +458,7 @@ impl Attempt {
         }
     }
 
-    fn came_to(&self) -> MutexGuard<'_, Option<Result<Fallbacks, Cause>>> {
+    fn came_to(&self) -> MutexGuard<'_, Option<Result<Made, Cause>>> {
         // Every update is a single store.
         self.came_to.lock().unwrap_or_else(|e| e.into_inner())
     }

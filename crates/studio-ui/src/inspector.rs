@@ -177,7 +177,7 @@ fn takes(ui: &mut Ui, project: &Project, owned: Owned<'_>, scores: &mut Scores, 
             let shown = scores.show(ui, project, source, &name);
             out.scores = std::mem::take(&mut out.scores).or(shown);
         }
-        terms::of_take(ui, take);
+        terms::of_take(ui, project, take);
     }
 }
 

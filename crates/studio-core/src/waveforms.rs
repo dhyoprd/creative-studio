@@ -471,6 +471,7 @@ mod tests {
             id: AssetId(id),
             name: "song.opus".to_owned(),
             user_media: false,
+            made_with: Vec::new(),
             blob: BlobHash::of(&id.to_le_bytes()),
             spec: MediaSpec::Audio(AudioSpec {
                 codec: "opus".to_owned(),

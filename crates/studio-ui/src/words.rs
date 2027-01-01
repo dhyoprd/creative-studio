@@ -51,9 +51,13 @@ pub(crate) fn how_many_takes(takes: &[Take], selected: Option<TakeId>) -> String
     format!("{} {noun}, {state}", takes.len())
 }
 
-/// `text` with a full stop, if it has none.
+/// `text` with a full stop, if nothing ends it yet.
 pub(crate) fn ended(text: &str) -> String {
-    let stop = if text.ends_with('.') { "" } else { "." };
+    let stop = if text.ends_with(['.', '…']) {
+        ""
+    } else {
+        "."
+    };
     format!("{text}{stop}")
 }
 

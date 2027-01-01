@@ -231,7 +231,7 @@ pub struct TakeCharacter {
 /// the `fallbacks` behind that media: it may have been sent fewer images than
 /// `dag` says.
 pub(crate) fn behind(dag: &ExecutionDag, fallbacks: &Fallbacks) -> Vec<TakeCharacter> {
-    let shown = dag.behind_outputs().flat_map(|node| {
+    let shown = dag.behind(|node| node.output).flat_map(|node| {
         let fallback = fallbacks.get(&node.key);
         let fewer = fallback.and_then(|fallback| fallback.references.as_ref());
         node.characters.iter().enumerate().map(move |(i, shown)| {

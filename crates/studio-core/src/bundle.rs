@@ -331,9 +331,11 @@ const MIGRATIONS: &[&str] = &[
     // clones, if it does, both in their serde form.
     "ALTER TABLE project ADD COLUMN clones TEXT NOT NULL DEFAULT '[]';
      ALTER TABLE job ADD COLUMN cloning TEXT;",
-    // 28: the Endpoints behind each Take and what they allowed of it, in their
-    // serde form.
-    "ALTER TABLE take ADD COLUMN endpoints TEXT NOT NULL DEFAULT '[]';",
+    // 28: what each Asset was made with, in its serde form. Nobody knows that
+    // of the Takes there are.
+    "ALTER TABLE asset ADD COLUMN made_with TEXT NOT NULL DEFAULT '[]';
+     UPDATE asset SET made_with = '[\"unrecorded\"]'
+        WHERE id IN (SELECT asset FROM take_output);",
 ];
 
 /// The columns [`Bundle::job_record`] reads, in its order.
@@ -784,7 +786,7 @@ impl Bundle {
     fn load_assets(&self) -> Result<Vec<Asset>, Error> {
         let mut statement = self
             .conn
-            .prepare("SELECT id, name, blob, spec, user_media FROM asset ORDER BY id")
+            .prepare("SELECT id, name, blob, spec, user_media, made_with FROM asset ORDER BY id")
             .map_err(Error::storage)?;
         let rows = statement
             .query_map([], |row| {
@@ -794,18 +796,22 @@ impl Bundle {
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
                     row.get::<_, bool>(4)?,
+                    row.get::<_, String>(5)?,
                 ))
             })
             .map_err(Error::storage)?;
         let mut assets = Vec::new();
         for row in rows {
-            let (id, name, blob, spec, user_media) =
+            let (id, name, blob, spec, user_media, made_with) =
                 row.map_err(|error| self.reading("damaged Asset rows", error))?;
             let blob = BlobHash::from_hex(&blob).ok_or_else(|| {
                 self.damaged(format!("Asset {id} names an invalid blob {blob:?}"))
             })?;
             let spec: MediaSpec = serde_json::from_str(&spec).map_err(|error| {
                 self.damaged(format!("the media spec of Asset {id} is damaged: {error}"))
+            })?;
+            let made_with = serde_json::from_str(&made_with).map_err(|error| {
+                self.damaged(format!("what Asset {id} was made with is damaged: {error}"))
             })?;
             if !self.blobs.path(&blob).is_file() {
                 return Err(self.damaged(format!("the blob {blob} of Asset {id} is missing")));
@@ -816,6 +822,7 @@ impl Bundle {
                 blob,
                 spec,
                 user_media,
+                made_with,
             });
         }
         Ok(assets)
@@ -869,7 +876,7 @@ impl Bundle {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT id, shot, compiled_at, fallbacks, characters, cue, endpoints
+                "SELECT id, shot, compiled_at, fallbacks, characters, cue
                  FROM take ORDER BY position",
             )
             .map_err(Error::storage)?;
@@ -882,12 +889,11 @@ impl Bundle {
                     row.get::<_, String>(3)?,
                     row.get::<_, String>(4)?,
                     optional_unsigned(row, 5)?,
-                    row.get::<_, String>(6)?,
                 ))
             })
             .map_err(Error::storage)?;
         for row in rows {
-            let (id, shot, compiled_at, fallbacks, characters, cue, endpoints) =
+            let (id, shot, compiled_at, fallbacks, characters, cue) =
                 row.map_err(|error| self.reading("damaged Take rows", error))?;
             let owner = stored_owner(shot, cue)
                 .map_err(|why| self.damaged(format!("Take {id} {why}")))?
@@ -898,9 +904,6 @@ impl Bundle {
             let characters = serde_json::from_str(&characters).map_err(|error| {
                 self.damaged(format!("the Characters of Take {id} are damaged: {error}"))
             })?;
-            let endpoints = serde_json::from_str(&endpoints).map_err(|error| {
-                self.damaged(format!("the Endpoints of Take {id} are damaged: {error}"))
-            })?;
             let owned = project
                 .owned_mut(owner)
                 .map_err(|_| self.damaged(format!("Take {id} is of {owner}, which is missing")))?;
@@ -910,7 +913,6 @@ impl Bundle {
                 outputs: outputs.remove(&id).unwrap_or_default(),
                 fallbacks,
                 characters,
-                endpoints,
             });
         }
         for owner in project.owners() {
@@ -1539,8 +1541,8 @@ impl Bundle {
         {
             let mut asset_row = tx
                 .prepare(
-                    "INSERT INTO asset (id, name, blob, spec, user_media)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    "INSERT INTO asset (id, name, blob, spec, user_media, made_with)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 )
                 .map_err(Error::storage)?;
             for asset in &project.assets {
@@ -1554,6 +1556,7 @@ impl Bundle {
                         asset.blob.to_hex(),
                         spec,
                         asset.user_media,
+                        json(&asset.made_with)?,
                     ])
                     .map_err(Error::storage)?;
             }
@@ -1562,8 +1565,8 @@ impl Bundle {
             let mut take_row = tx
                 .prepare(
                     "INSERT INTO take (id, shot, position, compiled_at, fallbacks, characters,
-                                       cue, endpoints)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                                       cue)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 )
                 .map_err(Error::storage)?;
             let mut output_row = tx
@@ -1584,7 +1587,6 @@ impl Bundle {
                             json(&take.fallbacks)?,
                             json(&take.characters)?,
                             cue,
-                            json(&take.endpoints)?,
                         ])
                         .map_err(Error::storage)?;
                     for (position, output) in take.outputs.iter().enumerate() {
@@ -2438,42 +2440,48 @@ mod tests {
     }
 
     #[test]
-    fn a_take_from_before_its_endpoints_were_kept_has_none_and_a_new_one_keeps_them() {
+    fn what_takes_from_before_were_made_with_is_unknown_and_of_imported_media_nothing() {
+        use crate::made_with::MadeWith;
         use crate::providers::{OutputRights, UsageTerms};
-        use crate::take::TakeEndpoint;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Pilot.studio");
         version_6_bundle(&path);
+        let blob = BlobHash::of(b"png");
+        let file = BlobStore::new(path.join(BLOBS)).path(&blob);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"png").unwrap();
         let mut conn = Connection::open(path.join(DATABASE)).unwrap();
-        let adds_them = |step: &&str| step.contains("take ADD COLUMN endpoints");
-        let before = MIGRATIONS.iter().position(adds_them).unwrap();
+        let adds_it = |step: &&str| step.contains("asset ADD COLUMN made_with");
+        let before = MIGRATIONS.iter().position(adds_it).unwrap();
         migrate(&mut conn, &MIGRATIONS[..before], &path).unwrap();
-        let old_take = "INSERT INTO take (id, shot, position, compiled_at, fallbacks, characters)
-                        VALUES (1, 1, 0, 2, '[]', '[]')";
-        conn.execute(old_take, []).unwrap();
+        let (blob, key) = (blob.to_hex(), "0".repeat(64));
+        let spec = r#"{"kind":"image","width":1,"height":1,"codec":"png"}"#;
+        conn.execute_batch(&format!(
+            r#"INSERT INTO asset (id, name, blob, spec)
+               VALUES (1, 'photo.png', '{blob}', '{spec}'), (2, 'Take 1', '{blob}', '{spec}');
+               INSERT INTO take (id, shot, position, compiled_at, fallbacks, characters)
+               VALUES (1, 1, 0, 2, '[]', '[]');
+               INSERT INTO take_output (take, position, node, cache_key, asset)
+               VALUES (1, 0, 1, '{key}', 2);"#
+        ))
+        .unwrap();
         drop(conn);
 
         let (mut bundle, mut state, revision) = Bundle::open(&path).unwrap();
-        let take = &mut state.project.storyboard.unplaced[0].takes[0];
-        let given = take.endpoints.clone();
+        let assets = &mut state.project.assets;
+        let given = [0, 1].map(|index| assets[index].made_with.clone());
         let note = "Not for film".to_owned();
-        let made_with = |node, output_rights, usage_terms| TakeEndpoint {
-            node: NodeId(node),
+        assets[1].made_with.push(MadeWith::Endpoint {
             endpoint: EndpointId("fake/video".to_owned()),
-            output_rights,
-            usage_terms,
-        };
-        let restricted = Some(UsageTerms::Restricted { note });
-        take.endpoints = vec![
-            made_with(3, Some(OutputRights::Commercial), restricted),
-            made_with(4, None, None),
-        ];
+            output_rights: Some(OutputRights::Commercial),
+            usage_terms: Some(UsageTerms::Restricted { note }),
+        });
         bundle.save(&state, revision.next()).unwrap();
         drop(bundle);
         let (_, reopened, _) = Bundle::open(&path).unwrap();
 
-        assert_eq!(given, []);
+        assert_eq!(given, [vec![], vec![MadeWith::Unrecorded]]);
         assert_eq!(reopened.project, state.project);
     }
 

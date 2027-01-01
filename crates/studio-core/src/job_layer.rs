@@ -22,6 +22,7 @@ use crate::job_watch::{Desk, JobHome, JobProject, LedgerEntry, Watch, Workspace,
 use crate::jobs::{FailureKind, JobFailure, JobHandle, JobInput, JobPhase, JobRequest};
 use crate::ledger::{AfterRestart, JobChange, JobEnd, JobRecord, NewJob, Unfinished};
 use crate::live_jobs::{ListenerId, LiveJob, LiveJobs, Placed, Update};
+use crate::made_with::MadeWith;
 use crate::model::ProjectId;
 use crate::models::WeightNews;
 use crate::money::Usd;
@@ -197,6 +198,7 @@ impl JobLayer {
                 endpoint: order.endpoint.id.clone(),
                 est_cost,
                 fallbacks: order.fallbacks.clone(),
+                made_with: MadeWith::now(order.endpoint),
             },
             home.blobs.clone(),
             provider.can_resume() || order.endpoint.local,
@@ -389,8 +391,7 @@ impl JobLayer {
                 Ok(Update::Progress(progress, phase)) => supervisor.progress(progress, phase),
                 Ok(Update::Previewed(stream, pts)) => supervisor.previewed(stream, pts),
                 Ok(Update::Over(result)) => {
-                    let fallbacks = live.order.fallbacks.clone();
-                    return result.map(|values| NodeOutputs { values, fallbacks });
+                    return result.map(|values| live.order.made(values));
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
@@ -447,10 +448,15 @@ impl JobLayer {
                 unreachable!("only a Provider that is here resumes a Job");
             };
             let (id, key) = (Some(project.id), job.record.key);
+            let endpoints = self.providers.endpoints();
+            let known = endpoints.iter().find(|known| known.id == job.record.ran_on);
             let placed = Placed {
                 endpoint: job.record.ran_on.clone(),
                 est_cost: job.record.est_cost,
                 fallbacks: job.fallbacks,
+                // What it allowed at submission, unless another release has
+                // other terms since.
+                made_with: known.map_or(MadeWith::Unrecorded, MadeWith::now),
             };
             let live = Arc::new(LiveJob::new(
                 id,
@@ -924,6 +930,7 @@ mod tests {
             cost: None,
             takes_user_media: false,
             makes_user_media: false,
+            made_from: Vec::new(),
             warnings: Vec::new(),
             rejected: Vec::new(),
             inputs: Vec::new(),
