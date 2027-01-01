@@ -4,20 +4,25 @@
 //! changes: it is no session, and nobody else is sent it.
 
 mod drawing;
-mod view;
+mod place;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use studio_core::{CameraPath, ColorMeta, ColorRange, Format, Frame, PixelFormat, Rational};
-
-pub use view::{Matrix, Orbit, View};
-pub(crate) use view::{after, apply, cross, dot};
+use studio_core::{
+    BlobHash, ColorMeta, ColorRange, Format, Frame, MediaSpec, PixelFormat, Rational, ResolvedSet,
+    ResolvedSetPiece,
+};
 
 use crate::compositor::{CANVAS, check_size, extent};
 use crate::display::{Display, canvas_texture, display_texture};
+use crate::meshes::{MeshRenderer, Placed};
 use crate::preview::read_pixels;
 use crate::renderer::{Gpu, RenderError};
+use crate::uploads::{State, Wake};
+use crate::view::{Orbit, View, after};
 use drawing::Drawing;
+use place::{bounds, placed};
 
 /// Behind everything, in linear light.
 const BACKGROUND: wgpu::Color = wgpu::Color {
@@ -45,7 +50,8 @@ pub enum Eye {
 /// One picture of a Set.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetView {
-    pub camera: CameraPath,
+    /// What there is in the Shot, with its camera.
+    pub set: ResolvedSet,
     /// In seconds from the start of the Shot.
     pub time: Rational,
     /// What the camera films for.
@@ -57,7 +63,7 @@ impl SetView {
     /// The eye in the world, for a picture `aspect` times as wide as high.
     pub fn view(&self, aspect: f64) -> View {
         match &self.eye {
-            Eye::Lens => View::through(&self.camera.at(self.time), self.format),
+            Eye::Lens => View::through(&self.set.camera.at(self.time), self.format),
             Eye::Outside(orbit) => View::outside(orbit, aspect),
         }
     }
@@ -65,12 +71,22 @@ impl SetView {
     fn drawing(&self, view: &View) -> Drawing {
         let mut drawing = Drawing::new(view);
         if let Eye::Outside(_) = self.eye {
-            drawing.path(&self.camera);
-            drawing.keys(&self.camera, self.time, view);
-            drawing.camera(&self.camera.at(self.time), self.format);
+            drawing.path(&self.set.camera);
+            drawing.keys(&self.set.camera, self.time, view);
+            drawing.camera(&self.set.camera.at(self.time), self.format);
         }
         drawing
     }
+}
+
+/// What is to be seen of a Set Piece in a picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PieceState {
+    /// Its box, until its Asset is read.
+    Waiting,
+    Drawn,
+    /// Its box, as its Asset can't be drawn, for this reason.
+    Refused(String),
 }
 
 /// Draws a [`SetView`] into a texture of its own.
@@ -82,10 +98,24 @@ pub struct SetRenderer {
     gpu: Arc<Gpu>,
     display: Display,
     lines: wgpu::RenderPipeline,
+    /// The same for lines that fade, which cover nothing that is drawn later.
+    faint_lines: wgpu::RenderPipeline,
     solids: wgpu::RenderPipeline,
     eye: wgpu::BindGroupLayout,
+    meshes: MeshRenderer,
+    /// Told when an Asset was read that a picture had to do without.
+    wake: Wake,
     targets: Option<Targets>,
-    drawn: Option<SetView>,
+    drawn: Option<Drawn>,
+}
+
+/// The last picture.
+struct Drawn {
+    view: SetView,
+    /// Of each Set Piece in the view, in the same order.
+    pieces: Vec<PieceState>,
+    /// Kept for as long as they are shown.
+    _meshes: Vec<Placed>,
 }
 
 /// What a picture of one size is drawn into.
@@ -97,83 +127,82 @@ struct Targets {
 }
 
 impl SetRenderer {
-    pub fn new() -> Result<SetRenderer, RenderError> {
+    /// `wake` is called, on a thread of its own, whenever a picture that had to do
+    /// without an Asset can be drawn again with it.
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> Result<SetRenderer, RenderError> {
         let gpu = Gpu::shared(None)?;
         let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::include_wgsl!("set.wgsl"));
-        let eye = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("eye"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
+        let eye = gpu.uniform_layout("eye");
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("a Set"),
             bind_group_layouts: &[Some(&eye)],
             immediate_size: 0,
         });
-        let pipeline =
-            |[vertex, fragment]: [&str; 2], step_mode, attributes: &[wgpu::VertexAttribute]| {
-                let floats: u64 = attributes.iter().map(|a| a.format.size()).sum();
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(vertex),
-                    layout: Some(&layout),
-                    vertex: wgpu::VertexState {
-                        module: &shader,
-                        entry_point: Some(vertex),
-                        compilation_options: Default::default(),
-                        buffers: &[Some(wgpu::VertexBufferLayout {
-                            array_stride: floats,
-                            step_mode,
-                            attributes,
-                        })],
-                    },
-                    primitive: Default::default(),
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: DEPTH,
-                        depth_write_enabled: Some(true),
-                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
-                    multisample: wgpu::MultisampleState {
-                        count: SAMPLES,
-                        ..Default::default()
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader,
-                        entry_point: Some(fragment),
-                        compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: CANVAS,
-                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
-        let lines = pipeline(
-            ["line", "paint_line"],
-            wgpu::VertexStepMode::Instance,
-            &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2],
-        );
+        let pipeline = |[vertex, fragment]: [&str; 2],
+                        covers,
+                        step_mode,
+                        attributes: &[wgpu::VertexAttribute]| {
+            let floats: u64 = attributes.iter().map(|a| a.format.size()).sum();
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(vertex),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vertex),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: floats,
+                        step_mode,
+                        attributes,
+                    })],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(covers),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: CANVAS,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let lines = |covers| {
+            pipeline(
+                ["line", "paint_line"],
+                covers,
+                wgpu::VertexStepMode::Instance,
+                &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2],
+            )
+        };
         let solids = pipeline(
             ["solid", "paint_solid"],
+            true,
             wgpu::VertexStepMode::Vertex,
             &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3],
         );
         Ok(SetRenderer {
             display: Display::new(device),
-            lines,
+            meshes: MeshRenderer::new(&gpu, SAMPLES, DEPTH),
+            wake: Arc::new(wake),
+            lines: lines(true),
+            faint_lines: lines(false),
             solids,
             eye,
             gpu,
@@ -184,11 +213,13 @@ impl SetRenderer {
 
     /// The texture that has `shown` in it, `size` pixels large. It is the one
     /// given last time unless the size has changed, and is drawn again only if
-    /// something else has.
+    /// something else has. `file` says where the bytes of an Asset are, once that
+    /// is known, or why nobody will know.
     pub fn draw(
         &mut self,
         shown: &SetView,
         size: (u32, u32),
+        file: impl Fn(&BlobHash) -> Option<Result<PathBuf, String>>,
     ) -> Result<&wgpu::Texture, RenderError> {
         let (width, height) = size;
         let fits = |targets: &Targets| (targets.texture.width(), targets.texture.height()) == size;
@@ -198,11 +229,61 @@ impl SetRenderer {
             self.drawn = None;
         }
         let targets = self.targets.as_ref().expect("they were just made");
-        if self.drawn.as_ref() != Some(shown) {
-            self.paint(shown, targets);
-            self.drawn = Some(shown.clone());
+        let (pieces, meshes) = self.pieces(shown, file);
+        let is_drawn = |drawn: &Drawn| drawn.view == *shown && drawn.pieces == pieces;
+        if !self.drawn.as_ref().is_some_and(is_drawn) {
+            self.paint(shown, &pieces, &meshes, targets);
+            self.drawn = Some(Drawn {
+                view: shown.clone(),
+                pieces,
+                _meshes: meshes,
+            });
+            self.gpu.meshes.make_room();
         }
         Ok(&targets.texture)
+    }
+
+    /// The Set Pieces in the last picture, and what is to be seen of each.
+    pub fn drawn(&self) -> impl Iterator<Item = (&ResolvedSetPiece, &PieceState)> {
+        let drawn = self.drawn.iter();
+        drawn.flat_map(|drawn| drawn.view.set.set_pieces.iter().zip(&drawn.pieces))
+    }
+
+    /// Forgets the last picture, as nobody looks at it, and holds nothing for it.
+    pub fn clear(&mut self) {
+        if self.drawn.take().is_some() {
+            self.gpu.meshes.make_room();
+        }
+    }
+
+    /// What can be drawn now of each Set Piece of `shown`, and the meshes of those
+    /// that are there.
+    fn pieces(
+        &self,
+        shown: &SetView,
+        file: impl Fn(&BlobHash) -> Option<Result<PathBuf, String>>,
+    ) -> (Vec<PieceState>, Vec<Placed>) {
+        let mut meshes = Vec::new();
+        let pieces = shown.set.set_pieces.iter().map(|piece| {
+            let blob = piece.media.blob;
+            match (&piece.media.spec, file(&blob)) {
+                (MediaSpec::Splat(_), _) => {
+                    PieceState::Refused("splats can't be shown yet".to_owned())
+                }
+                (_, None) => PieceState::Waiting,
+                (_, Some(Err(why))) => PieceState::Refused(why),
+                (_, Some(Ok(file))) => match self.gpu.meshes.look(blob, &file, &self.wake) {
+                    State::Waiting => PieceState::Waiting,
+                    State::Refused(why) => PieceState::Refused(why.to_string()),
+                    State::Ready(mesh) => {
+                        let place = placed(piece);
+                        meshes.push(Placed { mesh, place });
+                        PieceState::Drawn
+                    }
+                },
+            }
+        });
+        (pieces.collect(), meshes)
     }
 
     /// The last picture, as the texture holds it: `Rgba8`, encoded for an SDR
@@ -210,7 +291,7 @@ impl SetRenderer {
     pub fn read_back(&self) -> Option<Frame> {
         let texture = &self.targets.as_ref()?.texture;
         Some(Frame {
-            pts: self.drawn.as_ref()?.time,
+            pts: self.drawn.as_ref()?.view.time,
             width: texture.width(),
             height: texture.height(),
             format: PixelFormat::Rgba8,
@@ -222,45 +303,43 @@ impl SetRenderer {
         })
     }
 
-    fn paint(&self, shown: &SetView, targets: &Targets) {
+    fn paint(&self, shown: &SetView, pieces: &[PieceState], meshes: &[Placed], targets: &Targets) {
         let Gpu { device, queue, .. } = &*self.gpu;
         let (width, height) = (targets.texture.width(), targets.texture.height());
         let view = shown.view(f64::from(width) / f64::from(height));
-        let drawing = shown.drawing(&view);
+        let mut drawing = shown.drawing(&view);
+        for (piece, state) in shown.set.set_pieces.iter().zip(pieces) {
+            if *state != PieceState::Drawn {
+                let is_refused = *state != PieceState::Waiting;
+                drawing.stand_in(bounds(piece), &placed(piece), is_refused);
+            }
+        }
+        let meshes = self.meshes.prepare(&self.gpu, &view, meshes);
 
-        let to_clip = view::after(&view.to_clip(), &view.to_eye());
+        let to_clip = after(&view.to_clip(), &view.to_eye());
         let middle = drawing.middle.map(|x| x as f32);
-        let eye: Vec<f32> = to_clip
+        let eye = to_clip
             .iter()
             .flatten()
             .map(|&x| x as f32)
             .chain(middle)
-            .chain([GRID_SEEN, width as f32, height as f32, 0.0, 0.0])
-            .collect();
-        let eye = self.buffer(&eye, wgpu::BufferUsages::UNIFORM);
-        let eye = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("eye"),
-            layout: &self.eye,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: eye.as_entire_binding(),
-            }],
+            .chain([GRID_SEEN, width as f32, height as f32, 0.0, 0.0]);
+        let eye = self.gpu.uniform("eye", &self.eye, eye);
+        drawing.lines.sort_by_key(|line| !line.fades);
+        let faint = drawing.lines.partition_point(|line| line.fades) as u32;
+        let lines = drawing.lines.iter().flat_map(|line| {
+            let ends = line.from.into_iter().chain(line.to).map(|x| x as f32);
+            let look = [line.width, f32::from(u8::from(line.fades))];
+            ends.chain(line.colour).chain(look)
         });
-        let lines: Vec<f32> = (drawing.lines.iter())
-            .flat_map(|line| {
-                let ends = line.from.into_iter().chain(line.to).map(|x| x as f32);
-                let look = [line.width, f32::from(u8::from(line.fades))];
-                ends.chain(line.colour).chain(look)
-            })
-            .collect();
-        let lines = self.buffer(&lines, wgpu::BufferUsages::VERTEX);
-        let corners: Vec<f32> = (drawing.corners.iter())
-            .flat_map(|corner| {
-                let placed = corner.at.into_iter().chain(corner.normal);
-                placed.map(|x| x as f32).chain(corner.colour)
-            })
-            .collect();
-        let corners = self.buffer(&corners, wgpu::BufferUsages::VERTEX);
+        let lines = self.gpu.buffer("lines", lines, wgpu::BufferUsages::VERTEX);
+        let corners = drawing.corners.iter().flat_map(|corner| {
+            let placed = corner.at.into_iter().chain(corner.normal);
+            placed.map(|x| x as f32).chain(corner.colour)
+        });
+        let corners = self
+            .gpu
+            .buffer("solids", corners, wgpu::BufferUsages::VERTEX);
 
         let mut encoder = device.create_command_encoder(&Default::default());
         {
@@ -285,31 +364,24 @@ impl SetRenderer {
                 }),
                 ..Default::default()
             });
+            // What nothing is seen through first, as what fades is mixed with what
+            // is behind it.
+            meshes.draw_solid(&mut pass);
             pass.set_bind_group(0, &eye, &[]);
-            // First, as what fades is mixed with what is behind it.
             pass.set_pipeline(&self.solids);
             pass.set_vertex_buffer(0, corners.slice(..));
             pass.draw(0..drawing.corners.len() as u32, 0..1);
-            pass.set_pipeline(&self.lines);
             pass.set_vertex_buffer(0, lines.slice(..));
-            pass.draw(0..6, 0..drawing.lines.len() as u32);
+            pass.set_pipeline(&self.faint_lines);
+            pass.draw(0..6, 0..faint);
+            pass.set_pipeline(&self.lines);
+            pass.draw(0..6, faint..drawing.lines.len() as u32);
+            meshes.draw_see_through(&mut pass);
         }
         let target = targets.texture.create_view(&Default::default());
         self.display
             .tonemap(&self.gpu, &mut encoder, &targets.canvas, &target);
         queue.submit([encoder.finish()]);
-    }
-
-    fn buffer(&self, floats: &[f32], usage: wgpu::BufferUsages) -> wgpu::Buffer {
-        let bytes: Vec<u8> = floats.iter().flat_map(|x| x.to_le_bytes()).collect();
-        let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("a Set"),
-            size: bytes.len() as u64,
-            usage: usage | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.gpu.queue.write_buffer(&buffer, 0, &bytes);
-        buffer
     }
 }
 

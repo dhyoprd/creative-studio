@@ -2,30 +2,13 @@
 //! core's evaluator. No GPU is needed: `studio-render` falls back to a
 //! software one.
 
-use serde::Deserialize;
+mod common;
+
+use common::framings;
 use studio_core::{
-    Camera, CameraKey, CameraPath, Format, Frame, Framing, Millionths, Rational, Sensor,
+    Camera, CameraKey, CameraPath, Format, Frame, Millionths, Rational, ResolvedSet,
 };
 use studio_render::{Eye, Orbit, SetRenderer, SetView, View};
-
-#[derive(Deserialize)]
-struct Golden {
-    framings: Vec<Framed>,
-}
-
-#[derive(Deserialize)]
-struct Framed {
-    sensor: Sensor,
-    focal_length: Millionths,
-    format: Format,
-    framing: Framing,
-}
-
-/// What core's evaluator is tested against, worked out by another program.
-fn framings() -> Vec<Framed> {
-    let table = include_str!("../../studio-core/tests/fixtures/camera.json");
-    serde_json::from_str::<Golden>(table).unwrap().framings
-}
 
 /// A point `distance` before `camera`, as far to its right and above it as
 /// the angles, in degrees, say.
@@ -73,7 +56,10 @@ fn format(width: u32, height: u32) -> Format {
 
 fn lens(camera: CameraPath, format: Format) -> SetView {
     SetView {
-        camera,
+        set: ResolvedSet {
+            camera,
+            ..ResolvedSet::default()
+        },
         time: Rational::ZERO,
         format,
         eye: Eye::Lens,
@@ -89,7 +75,7 @@ fn pixel(frame: &Frame, seen: [f64; 2]) -> [u8; 3] {
 }
 
 fn drawn(renderer: &mut SetRenderer, view: &SetView, size: (u32, u32)) -> Frame {
-    renderer.draw(view, size).unwrap();
+    renderer.draw(view, size, |_| None).unwrap();
     renderer.read_back().unwrap()
 }
 
@@ -103,7 +89,7 @@ const KNEE: [f64; 3] = [0.10, 0.5, 0.07];
 
 #[test]
 fn the_lens_view_shows_the_person_where_the_camera_has_them() {
-    let mut renderer = SetRenderer::new().unwrap();
+    let mut renderer = SetRenderer::new(|| ()).unwrap();
     for (width, height) in [(320, 180), (180, 320), (200, 200)] {
         let view = lens(CameraPath::default(), format(width, height));
         let frame = drawn(&mut renderer, &view, (width, height));
@@ -131,7 +117,7 @@ fn the_lens_view_follows_the_camera_through_time() {
         },
     };
     let camera = CameraPath::new(vec![key(0, 0.0), key(2, 20.0)]).unwrap();
-    let mut renderer = SetRenderer::new().unwrap();
+    let mut renderer = SetRenderer::new(|| ()).unwrap();
     let mut view = lens(camera.clone(), format(320, 180));
     let mut person_at = |time| {
         view.time = time;
@@ -171,10 +157,13 @@ fn the_view_from_outside_has_the_camera_its_path_and_its_keys() {
         key(2, [2.0, 1.5, 3.0]),
     ]);
     let camera = camera.unwrap();
-    let mut renderer = SetRenderer::new().unwrap();
+    let mut renderer = SetRenderer::new(|| ()).unwrap();
     let (width, height) = (480, 360);
     let mut view = SetView {
-        camera: camera.clone(),
+        set: ResolvedSet {
+            camera: camera.clone(),
+            ..ResolvedSet::default()
+        },
         time: Rational::ZERO,
         format: format(1920, 1080),
         eye: Eye::Outside(Orbit::default()),
@@ -203,15 +192,15 @@ fn the_view_from_outside_has_the_camera_its_path_and_its_keys() {
 
 #[test]
 fn what_is_drawn_again_unchanged_stays_the_same_texture() {
-    let mut renderer = SetRenderer::new().unwrap();
+    let mut renderer = SetRenderer::new(|| ()).unwrap();
     let view = lens(CameraPath::default(), format(64, 64));
-    let first = renderer.draw(&view, (64, 64)).unwrap().clone();
-    assert!(*renderer.draw(&view, (64, 64)).unwrap() == first);
+    let first = renderer.draw(&view, (64, 64), |_| None).unwrap().clone();
+    assert!(*renderer.draw(&view, (64, 64), |_| None).unwrap() == first);
     let from_outside = SetView {
         eye: Eye::Outside(Orbit::default()),
         ..view.clone()
     };
-    assert!(*renderer.draw(&from_outside, (64, 64)).unwrap() == first);
-    assert!(*renderer.draw(&from_outside, (80, 64)).unwrap() != first);
-    assert!(renderer.draw(&view, (0, 64)).is_err());
+    assert!(*renderer.draw(&from_outside, (64, 64), |_| None).unwrap() == first);
+    assert!(*renderer.draw(&from_outside, (80, 64), |_| None).unwrap() != first);
+    assert!(renderer.draw(&view, (0, 64), |_| None).is_err());
 }

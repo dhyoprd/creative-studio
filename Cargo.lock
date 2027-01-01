@@ -5578,6 +5578,7 @@ dependencies = [
  "flate2",
  "gltf",
  "half",
+ "image",
  "meshopt",
  "percent-encoding",
  "pollster",

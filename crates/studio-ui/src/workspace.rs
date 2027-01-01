@@ -595,6 +595,7 @@ impl Workspace {
                 || picture.answered(ticket, &result)
                 || suggestions.answered(ticket, &result)
                 || open.scores.answered(ticket, &result)
+                || open.set_viewport.files.answered(ticket, &result)
         });
         if !is_theirs {
             self.settings.answered(ticket, result);
@@ -608,6 +609,14 @@ impl Workspace {
         let ask = &mut |command| client.send_aside(Request::new(command));
         open.waveform.sync(project, ask);
         open.timeline.waveforms.sync(project, ask);
+    }
+
+    /// Asks where the Assets are that the Set Viewport shows.
+    fn sync_set_viewport(&mut self) {
+        let Some(open) = &mut self.open else { return };
+        let (client, project) = (&self.client, open.projection.project_id());
+        let ask = &mut |command| client.send_aside(Request::new(command));
+        open.set_viewport.files.sync(project, ask);
     }
 
     /// Plays the picture that the Characters panel shows, and no other, and
@@ -1711,6 +1720,8 @@ impl eframe::App for Workspace {
         self.sync_characters();
         self.sync_errands();
         self.sync_waveforms();
+        self.sync_set_viewport();
+        self.screen.end_frame();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

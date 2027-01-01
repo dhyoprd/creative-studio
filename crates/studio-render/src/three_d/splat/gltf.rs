@@ -14,10 +14,10 @@ use super::{
     Gaussian, MAX_DEGREE, MOST_HARMONICS, Splat, checked_count, color, harmonic_count, quaternion,
     turned,
 };
-use crate::set_view::{Matrix, apply, cross, dot};
 use crate::three_d::document::{Document, shortened};
 use crate::three_d::mesh::{MAX_SURFACES, within};
 use crate::three_d::{damaged, unsupported};
+use crate::view::{Matrix, apply, cross, dot};
 
 /// What begins the name of each attribute that only a splat has. The crate that
 /// reads glTF takes none of those.

@@ -12,8 +12,8 @@ use studio_core::{Correction, MediaError, Millionths};
 use super::{
     Gaussian, MAX_DEGREE, MOST_HARMONICS, Splat, checked_count, color, harmonic_count, quaternion,
 };
-use crate::set_view::{cross, dot};
 use crate::three_d::{MAX_FILE, damaged, too_large, unreadable, unsupported};
+use crate::view::{cross, dot};
 
 /// What one begins with, once it is unpacked if need be.
 pub(in crate::three_d) const MAGIC: &[u8] = b"NGSP";

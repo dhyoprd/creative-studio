@@ -2,9 +2,12 @@
 //! that egui is on too, and egui is told of its texture whenever it is a new
 //! one.
 
+use std::path::PathBuf;
+
 use eframe::egui_wgpu::{RenderState, wgpu};
 use egui::TextureId;
-use studio_render::{RenderError, SetRenderer, SetView};
+use studio_core::{BlobHash, ResolvedSetPiece};
+use studio_render::{PieceState, RenderError, SetRenderer, SetView};
 
 /// The hold on the renderer, and on egui for the texture it draws into.
 pub(crate) struct Screen {
@@ -13,6 +16,8 @@ pub(crate) struct Screen {
     /// Made when a Set is first shown.
     renderer: Option<SetRenderer>,
     registered: Option<(TextureId, wgpu::Texture)>,
+    /// Whether it was asked for a picture since [`Screen::end_frame`].
+    is_shown: bool,
 }
 
 impl Screen {
@@ -21,24 +26,33 @@ impl Screen {
             render_state,
             renderer: None,
             registered: None,
+            is_shown: false,
         }
     }
 
-    /// A texture `size` pixels large with `view` in it.
+    /// A texture `size` pixels large with `view` in it. `file` says where the bytes
+    /// of an Asset are, once that is known, and `ctx` is woken when there is
+    /// more to be seen.
     pub(super) fn show(
         &mut self,
         view: &SetView,
         size: (u32, u32),
+        file: impl Fn(&BlobHash) -> Option<Result<PathBuf, String>>,
+        ctx: &egui::Context,
     ) -> Result<TextureId, RenderError> {
+        self.is_shown = true;
         let Some(state) = &self.render_state else {
             let reason = "the window isn't drawn by it".to_owned();
             return Err(RenderError::NoDevice { reason });
         };
         let renderer = match &mut self.renderer {
             Some(renderer) => renderer,
-            none => none.insert(SetRenderer::new()?),
+            none => {
+                let ctx = ctx.clone();
+                none.insert(SetRenderer::new(move || ctx.request_repaint())?)
+            }
         };
-        let texture = renderer.draw(view, size)?;
+        let texture = renderer.draw(view, size, file)?;
         if let Some((id, known)) = &self.registered
             && known == texture
         {
@@ -56,5 +70,19 @@ impl Screen {
         };
         self.registered = Some((id, texture.clone()));
         Ok(id)
+    }
+
+    /// The Set Pieces in the last picture, and what is to be seen of each.
+    pub(super) fn drawn(&self) -> impl Iterator<Item = (&ResolvedSetPiece, &PieceState)> {
+        self.renderer.iter().flat_map(SetRenderer::drawn)
+    }
+
+    /// Keeps nothing of the picture on the GPU if it wasn't in this frame.
+    pub(crate) fn end_frame(&mut self) {
+        if !std::mem::take(&mut self.is_shown)
+            && let Some(renderer) = &mut self.renderer
+        {
+            renderer.clear();
+        }
     }
 }

@@ -1,4 +1,4 @@
-//! Tickets #192 to #194: the Set Viewport shows the selected Shot's virtual camera
+//! Tickets #192 to #194 and #334: the Set Viewport shows the selected Shot's virtual camera
 //! from outside or through the lens, over a strip of Shot-local time. Looking
 //! is no change: nothing of it reaches the engine. In the view from outside the
 //! pointer moves and turns the camera itself, and on the strip its keys.
@@ -9,10 +9,10 @@ use common::ui::UiHarness;
 use egui::accesskit::Toggled;
 use egui::{Key, Modifiers, Pos2, Rect, vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
-use studio_core::api::Command;
+use studio_core::api::{Command, Reply};
 use studio_core::{
-    Camera, CameraKey, CameraMove, CameraPath, Millionths, MoveDirection, ProjectId, Rational,
-    ShotId,
+    AssetId, Camera, CameraKey, CameraMove, CameraPath, Millionths, MoveDirection, ProjectId,
+    Rational, SetHolder, ShotId, SimpleShape, Transform,
 };
 use studio_render::{Orbit, View};
 
@@ -583,4 +583,84 @@ fn the_camera_is_reset_or_copied_from_another_shot() {
     assert_eq!(camera(&ui, project, shot).keys(), keys);
     ui.command(Key::Z);
     assert_eq!(camera(&ui, project, harbour).keys(), keys);
+}
+
+/// Adds `shape` to the project.
+fn add_shape(ui: &UiHarness, project: ProjectId, shape: SimpleShape) -> AssetId {
+    match ui.root.send(Command::AddSimpleShape { project, shape }) {
+        Ok(Reply::AssetKept { asset, .. }) => asset,
+        other => panic!("expected AssetKept, got {other:?}"),
+    }
+}
+
+/// Places `asset` in `shot`, `x` metres beside the person.
+fn place(ui: &mut UiHarness, project: ProjectId, shot: ShotId, asset: AssetId, x: f64) {
+    let number = |value| Millionths::new(value).unwrap();
+    let place = Command::PlaceSetPiece {
+        project,
+        holder: SetHolder::Shot(shot),
+        asset,
+        name: None,
+        transform: Transform {
+            position: [x, 0.0, 0.0].map(number),
+            ..Transform::default()
+        },
+    };
+    ui.root.send(place).unwrap();
+    ui.settle();
+}
+
+/// How light the picture is at `point`, if it is grey there, as shapes are.
+fn grey_at(ui: &mut UiHarness, point: Pos2) -> Option<u8> {
+    let frame = ui.harness.render().expect("a rendered frame");
+    let at = (point.to_vec2() * ui.harness.ctx.pixels_per_point()).round();
+    let [r, g, b, _] = frame.get_pixel(at.x as u32, at.y as u32).0;
+    (r.abs_diff(g) < 6 && g.abs_diff(b) < 6).then_some(r)
+}
+
+#[test]
+fn what_is_placed_in_the_shot_is_seen_there() {
+    let (mut ui, project, shot) = open();
+    let cube = add_shape(&ui, project, SimpleShape::Box);
+    let middle = [3.0, 0.5, 0.0].map(|number| Millionths::new(number).unwrap());
+    let at = shown(&ui, middle);
+    let is_shape = |ui: &mut UiHarness| grey_at(ui, at).is_some_and(|light| light > 120);
+    assert!(!is_shape(&mut ui));
+
+    place(&mut ui, project, shot, cube, 3.0);
+    ui.wait_until("the box to be seen", is_shape);
+    assert!(!ui.mentions("can't be shown"));
+
+    // It is gone with the step that placed it.
+    ui.root.undo(project).unwrap();
+    ui.settle();
+    assert!(!is_shape(&mut ui));
+
+    // And the other Shot never had it.
+    ui.root.redo(project).unwrap();
+    ui.settle();
+    ui.wait_until("the box to be seen again", is_shape);
+    ui.click("Harbour");
+    assert!(!is_shape(&mut ui));
+}
+
+#[test]
+fn what_cannot_be_drawn_is_named_with_the_reason() {
+    let (mut ui, project, shot) = open();
+    let ball = add_shape(&ui, project, SimpleShape::Ball);
+    let file = match ui.root.send(Command::LocateAsset {
+        project,
+        asset: ball,
+    }) {
+        Ok(Reply::AssetLocated { file, .. }) => file,
+        other => panic!("expected AssetLocated, got {other:?}"),
+    };
+    // Somebody else's program got at it.
+    std::fs::remove_file(&file).unwrap();
+    place(&mut ui, project, shot, ball, 3.0);
+    ui.wait_until("the reason", |ui| ui.mentions("Ball can't be shown: "));
+    // The view is worked as before.
+    let area = ui.rect(OUTSIDE);
+    let before = of_the_person(&mut ui, area);
+    assert!(before > 0);
 }
