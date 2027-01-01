@@ -5,6 +5,8 @@ use image::imageops::FilterType;
 use image::{ExtendedColorType, ImageEncoder, RgbImage};
 use studio_core::{Frame, MediaError, PixelFormat};
 
+use crate::size::fit;
+
 /// A JPEG-encoded picture, in tightly packed encoded bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JpegImage {
@@ -99,25 +101,4 @@ pub fn encode_jpeg(
         height: image.height(),
         data,
     })
-}
-
-/// The largest size within `max` that keeps `width`:`height`, never larger
-/// than the source. Matches `libav/scale.rs`'s rounding.
-fn fit(width: u32, height: u32, max: Option<(u32, u32)>) -> (u32, u32) {
-    let Some((max_w, max_h)) = max else {
-        return (width, height);
-    };
-    let (w, h) = (i64::from(width), i64::from(height));
-    let (mw, mh) = (i64::from(max_w).max(1), i64::from(max_h).max(1));
-    if w <= mw && h <= mh {
-        return (width, height);
-    }
-    // Width-limited when w/h >= mw/mh; round the other side to nearest.
-    let (out_w, out_h) = if w * mh >= h * mw {
-        (mw, ((h * mw * 2 + w) / (w * 2)).max(1))
-    } else {
-        (((w * mh * 2 + h) / (h * 2)).max(1), mh)
-    };
-    // Both are at most the source's size, which fits a u32.
-    (out_w as u32, out_h as u32)
 }

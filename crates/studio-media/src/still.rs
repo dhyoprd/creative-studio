@@ -12,9 +12,9 @@ use studio_core::{
     PixelFormat, Rational, YuvMatrix,
 };
 
-use crate::bright;
+use crate::bright::BrightCodec;
 use crate::libav::{Converter, Picture};
-use crate::linear::Linear;
+use crate::linear::LinearPicture;
 
 /// A decoded still.
 pub(crate) struct Still {
@@ -26,7 +26,7 @@ enum Pixels {
     /// As bright as a screen gets.
     Screen(DynamicImage),
     /// As bright as it is.
-    Bright(Linear),
+    Bright(LinearPicture),
 }
 
 impl Still {
@@ -43,12 +43,18 @@ impl Still {
             .read_to_end(&mut head)
             .map_err(unreadable)?;
         file.rewind().map_err(unreadable)?;
-        if let Some(codec) = bright::codec(&head) {
+        if let Some(codec) = BrightCodec::of(&head) {
+            let most = BrightCodec::most_bytes();
             let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).map_err(unreadable)?;
-            let picture = bright::decode(codec, &bytes)?;
+            (file.take(most + 1).read_to_end(&mut bytes)).map_err(unreadable)?;
+            if bytes.len() as u64 > most {
+                return Err(MediaError::Unsupported {
+                    reason: format!("it has more than {} GB, which no picture takes", most >> 30),
+                });
+            }
+            let picture = codec.decode(&bytes)?;
             return Ok(Some(Still {
-                spec: spec(picture.width, picture.height, bright::name(codec)),
+                spec: spec(picture.width, picture.height, codec.name()),
                 pixels: Pixels::Bright(picture),
             }));
         }
@@ -68,7 +74,7 @@ impl Still {
         })?;
         Ok(Some(Still {
             spec: spec(image.width(), image.height(), codec),
-            pixels: Pixels::Screen(image),
+            pixels: Pixels::of(image),
         }))
     }
 
@@ -127,28 +133,37 @@ pub(crate) fn write(file: &Path, frame: &Frame) -> Result<(), MediaError> {
 }
 
 impl Pixels {
+    fn of(image: DynamicImage) -> Pixels {
+        match image {
+            // Numbers are only written of light: nothing else goes beyond white.
+            DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => {
+                let (width, height) = (image.width(), image.height());
+                let samples = image.into_rgba32f().into_raw();
+                let pixels = samples.as_chunks::<4>().0.to_vec();
+                Pixels::Bright(LinearPicture::new(width, height, pixels))
+            }
+            image => Pixels::Screen(image),
+        }
+    }
+
     /// The picture in the layout and the size of `request`.
     fn into_asked(self, request: FrameRequest) -> Result<Picture, MediaError> {
-        let is_linear = request.format == PixelFormat::RgbaF32;
-        let linear = match self {
-            Pixels::Screen(image) if is_linear => {
-                let (width, height) = (image.width(), image.height());
-                Linear::of_srgb(width, height, &image.into_rgba32f())
-            }
+        match request.format {
+            PixelFormat::RgbaF32 => Ok(self.into_light(request.max_size)),
+            _ => self.for_a_screen(request),
+        }
+    }
+
+    fn into_light(self, max_size: Option<(u32, u32)>) -> Picture {
+        let picture = match self {
             Pixels::Screen(image) => {
                 let (width, height) = (image.width(), image.height());
-                let rgba = image.into_rgba8();
-                return Converter::new(request).rgba(width, height, &rgba);
+                LinearPicture::of_srgb(width, height, &image.into_rgba32f())
             }
             Pixels::Bright(picture) => picture,
         };
-        // While it is light: a lamp of one pixel shines on its neighbours.
-        let picture = linear.within(request.max_size);
-        if !is_linear {
-            let rgba = picture.rgba();
-            return Converter::new(request).rgba(picture.width, picture.height, &rgba);
-        }
-        Ok(Picture {
+        let picture = picture.within(max_size);
+        Picture {
             width: picture.width,
             height: picture.height,
             color: ColorMeta {
@@ -156,7 +171,20 @@ impl Pixels {
                 range: ColorRange::Full,
             },
             data: picture.samples(),
-        })
+        }
+    }
+
+    fn for_a_screen(self, request: FrameRequest) -> Result<Picture, MediaError> {
+        let (width, height, rgba) = match self {
+            Pixels::Screen(image) => (image.width(), image.height(), image.into_rgba8().into_raw()),
+            Pixels::Bright(picture) => {
+                // While it is light: a lamp of one pixel shines on its
+                // neighbours.
+                let picture = picture.within(request.max_size);
+                (picture.width, picture.height, picture.rgba())
+            }
+        };
+        Converter::new(request).rgba(width, height, &rgba)
     }
 }
 

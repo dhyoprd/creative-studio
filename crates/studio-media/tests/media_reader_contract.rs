@@ -573,6 +573,8 @@ pub fn a_picture_with_other_channels_is_read(reader: &dyn MediaReader) {
 
     assert_eq!(light(reader, &fixture("luminance.exr"), None).1, gray);
     assert_eq!(light(reader, &fixture("layers.exr"), None).1, sheer);
+    // The whole, not the shadows or the depth that it was made of.
+    assert_eq!(light(reader, &fixture("passes.exr"), None).1, LIGHTS);
 }
 
 /// An ordinary picture has no more light than a screen.
@@ -594,11 +596,77 @@ pub fn any_picture_can_be_read_in_linear_light(reader: &dyn MediaReader) {
     assert!(matches!(video, Err(MediaError::Unsupported { .. })));
 }
 
-/// Nothing is made up for a part that is missing.
-pub fn a_damaged_bright_picture_is_refused(reader: &dyn MediaReader) {
+/// What a picture's numbers stand for is in the file, and differs.
+pub fn the_light_of_a_picture_is_in_the_colours_it_says(reader: &dyn MediaReader) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("picture");
-    for name in ["bright.exr", "bright.hdr", "luminance.exr", "layers.exr"] {
+    let almost = |name: &str, expected: [[f32; 4]; 4]| {
+        let (_, found) = light(reader, &file, None);
+        let (found, expected) = (found.as_flattened(), expected.as_flattened());
+        let is_close = |(found, expected): (&f32, &f32)| {
+            (found - expected).abs() < 1e-3 * expected.abs().max(1.0)
+        };
+        let all = found.iter().zip(expected);
+        assert!(all.clone().all(is_close), "{name}: {found:?}");
+    };
+    std::fs::copy(fixture("acescg.exr"), &file).unwrap();
+    almost("acescg.exr", LIGHTS);
+
+    let radiance = std::fs::read(fixture("bright.hdr")).unwrap();
+    let with = |from: &str, to: &str, expected: [[f32; 4]; 4]| {
+        let at = (radiance.windows(from.len())).position(|part| part == from.as_bytes());
+        let (before, after) = radiance.split_at(at.unwrap());
+        let changed = [before, to.as_bytes(), &after[from.len()..]].concat();
+        std::fs::write(&file, changed).unwrap();
+        almost(to, expected);
+    };
+    let scaled = |by: [f32; 3]| LIGHTS.map(|[r, g, b, a]| [r * by[0], g * by[1], b * by[2], a]);
+    // Brighter numbers than there was light, by each of these.
+    let exposed = "EXPOSURE=2\nEXPOSURE= 4.0\n\n";
+    with("\n\n", &format!("\n{exposed}"), scaled([0.125; 3]));
+    let corrected = "\nCOLORCORR=2 1 0.5\n\n";
+    with("\n\n", corrected, scaled([0.5, 1.0, 2.0]));
+    // X, Y and Z alone are no colours that a screen has, but all three are white.
+    let xyz = [
+        [1.5734, -0.4978, 0.0318, 1.0],
+        [-1.6665, 1.9558, -0.2146, 1.0],
+        [-0.1200, 0.0099, 0.2877, 1.0],
+        LIGHTS[3],
+    ];
+    with("32-bit_rle_rgbe", "32-bit_rle_xyze", xyz);
+}
+
+/// A TIFF of numbers is one of light, as all programs write them.
+pub fn a_tiff_of_numbers_keeps_its_brightness(reader: &dyn MediaReader) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("picture.tiff");
+    let picture = image::Rgb32FImage::from_fn(64, 48, |x, y| {
+        let [r, g, b, _] = LIGHTS[(y / 24 * 2 + x / 32) as usize];
+        image::Rgb([r, g, b])
+    });
+    picture.save(&file).unwrap();
+
+    assert_eq!(light(reader, &file, None), ((64, 48), LIGHTS));
+}
+
+/// The bytes of an OpenEXR, whose `window` has its first or its last corner
+/// at `corner` instead.
+fn with_corner(name: &str, window: &str, is_last: bool, corner: [i32; 2]) -> Vec<u8> {
+    let mut file = std::fs::read(fixture(name)).unwrap();
+    let at = (file.windows(window.len())).position(|part| part == window.as_bytes());
+    let corners = at.unwrap() + window.len() + 1 + "box2i".len() + 1 + 4;
+    let at = corners + if is_last { 8 } else { 0 };
+    let [x, y] = corner.map(i32::to_le_bytes);
+    file[at..at + 8].copy_from_slice(&[x, y].concat());
+    file
+}
+
+/// Nothing is made up for a part that is missing.
+pub fn a_bright_picture_that_is_cut_short_is_refused(reader: &dyn MediaReader) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("picture");
+    let all = ["bright.exr", "bright.hdr", "luminance.exr", "layers.exr"];
+    for name in all {
         let whole = std::fs::read(fixture(name)).unwrap();
         for length in (16..whole.len()).step_by(41) {
             std::fs::write(&file, &whole[..length]).unwrap();
@@ -611,33 +679,49 @@ pub fn a_damaged_bright_picture_is_refused(reader: &dyn MediaReader) {
             assert!(!reason.is_empty());
         }
     }
-    let radiance = |size: &str| format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n{size}\n\0\0\0\0");
-    for (size, expected) in [
-        ("-Y 100000 +X 100000", "more than 134 million pixels"),
-        ("+Y 1 +X 1", "from top to bottom"),
-        ("-Y 0 +X 1", "damaged"),
-        ("-Y 1 +X 2", "cut short"),
-    ] {
-        std::fs::write(&file, radiance(size)).unwrap();
+}
+
+/// Refused before there is memory for it.
+pub fn a_bright_picture_that_is_too_large_is_refused(reader: &dyn MediaReader) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("picture");
+    let far = [99_999; 2];
+    let openexr = with_corner("bright.exr", "displayWindow", true, far);
+    let wide = with_corner("bright.exr", "dataWindow", true, far);
+    let radiance = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 100000 +X 100000\n\0\0\0\0";
+    for vast in [&openexr[..], radiance] {
+        std::fs::write(&file, vast).unwrap();
         let refused = reader.probe(&file).unwrap_err().to_string();
-        assert!(refused.contains(expected), "{size}: {refused}");
+        let expected = "more than 67 million pixels";
+        assert!(refused.contains(expected), "{refused}");
     }
-    // The size of an OpenEXR, whose last corner is made far away.
-    let mut vast = std::fs::read(fixture("bright.exr")).unwrap();
-    for window in ["dataWindow", "displayWindow"] {
-        let at = vast
-            .windows(window.len())
-            .position(|part| part == window.as_bytes());
-        let corner = at.unwrap() + window.len() + 1 + "box2i".len() + 1 + 4 + 8;
-        vast[corner..corner + 4].copy_from_slice(&99_999_i32.to_le_bytes());
-        vast[corner + 4..corner + 8].copy_from_slice(&99_999_i32.to_le_bytes());
+    // Also if it is only said of what is stored.
+    std::fs::write(&file, &wide).unwrap();
+    assert!(matches!(
+        reader.probe(&file),
+        Err(MediaError::Unsupported { .. })
+    ));
+}
+
+/// What can't be read as it was meant says so.
+pub fn a_bright_picture_of_another_kind_says_why_it_is_refused(reader: &dyn MediaReader) {
+    let radiance = |size: &str| {
+        let head = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n";
+        format!("{head}{size}\n\0\0\0\0").into_bytes()
+    };
+    let moved = with_corner("bright.exr", "displayWindow", false, [8, 0]);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("picture");
+    for (picture, expected) in [
+        (radiance("+Y 1 +X 1"), "from top to bottom"),
+        (radiance("-Y 0 +X 1"), "damaged"),
+        (radiance("-Y 1 +X 2"), "cut short"),
+        (moved, "its display window starts at 8, 0"),
+    ] {
+        std::fs::write(&file, picture).unwrap();
+        let refused = reader.probe(&file).unwrap_err().to_string();
+        assert!(refused.contains(expected), "{refused}");
     }
-    std::fs::write(&file, vast).unwrap();
-    let refused = reader.probe(&file).unwrap_err().to_string();
-    assert!(
-        refused.contains("more than 134 million pixels"),
-        "{refused}"
-    );
 }
 
 pub fn a_jpeg_decodes_close_to_its_source(reader: &dyn MediaReader) {
@@ -1094,8 +1178,24 @@ macro_rules! contract_suite {
                 super::any_picture_can_be_read_in_linear_light(&reader());
             }
             #[test]
-            fn a_damaged_bright_picture_is_refused() {
-                super::a_damaged_bright_picture_is_refused(&reader());
+            fn the_light_of_a_picture_is_in_the_colours_it_says() {
+                super::the_light_of_a_picture_is_in_the_colours_it_says(&reader());
+            }
+            #[test]
+            fn a_tiff_of_numbers_keeps_its_brightness() {
+                super::a_tiff_of_numbers_keeps_its_brightness(&reader());
+            }
+            #[test]
+            fn a_bright_picture_that_is_cut_short_is_refused() {
+                super::a_bright_picture_that_is_cut_short_is_refused(&reader());
+            }
+            #[test]
+            fn a_bright_picture_that_is_too_large_is_refused() {
+                super::a_bright_picture_that_is_too_large_is_refused(&reader());
+            }
+            #[test]
+            fn a_bright_picture_of_another_kind_says_why_it_is_refused() {
+                super::a_bright_picture_of_another_kind_says_why_it_is_refused(&reader());
             }
             #[test]
             fn probes_audio_with_its_exact_length() {

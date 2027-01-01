@@ -15,6 +15,7 @@ mod mixer;
 mod playback;
 mod proxy;
 mod reader;
+mod size;
 mod still;
 mod video;
 mod writer;

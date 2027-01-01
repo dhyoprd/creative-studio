@@ -15,6 +15,13 @@ import OpenEXR
 HERE = Path(__file__).parent
 WIDTH, HEIGHT = 64, 48
 
+ACESCG = (0.713, 0.293, 0.165, 0.830, 0.128, 0.044, 0.32168, 0.33767)
+FROM_BT709 = [
+    [0.613097, 0.339523, 0.047379],
+    [0.070194, 0.916354, 0.013452],
+    [0.020616, 0.109570, 0.869815],
+]
+
 
 def quadrants(kind):
     picture = np.zeros((HEIGHT, WIDTH, 3), kind)
@@ -25,8 +32,8 @@ def quadrants(kind):
     return picture
 
 
-def exr(name, compression, channels):
-    header = {"compression": compression, "type": OpenEXR.scanlineimage}
+def exr(name, compression, channels, **more):
+    header = {"compression": compression, "type": OpenEXR.scanlineimage, **more}
     with OpenEXR.File(header, channels) as file:
         file.write(str(HERE / name))
 
@@ -69,6 +76,23 @@ def main():
     channels["A"] = np.full((HEIGHT, WIDTH), 0.5, np.float16)
     channels["Z"] = np.full((HEIGHT, WIDTH), 1234.5, np.float32)
     exr("layers.exr", OpenEXR.ZIPS_COMPRESSION, channels)
+    # The same light as the colours of ACEScg have it, whose numbers are those
+    # that the Academy publishes.
+    acescg = quadrants(np.float32) @ np.array(FROM_BT709, np.float32).T
+    exr("acescg.exr", OpenEXR.ZIP_COMPRESSION, {"RGB": acescg}, chromaticities=ACESCG)
+    # As Blender writes what a picture was made of, in the same file.
+    depth = {"Z": np.full((HEIGHT, WIDTH), 9, np.float32)}
+    passes = {}
+    for layer, picture in (("AO", np.full_like(half, 0.75)), ("Combined", half)):
+        for i, channel in enumerate("RGB"):
+            passes[f"View.{layer}.{channel}"] = picture[:, :, i].copy()
+    header = {"compression": OpenEXR.ZIP_COMPRESSION, "type": OpenEXR.scanlineimage}
+    parts = [
+        OpenEXR.Part(dict(header), passes, "passes"),
+        OpenEXR.Part(dict(header), depth, "depth"),
+    ]
+    with OpenEXR.File(parts) as file:
+        file.write(str(HERE / "passes.exr"))
 
 
 if __name__ == "__main__":

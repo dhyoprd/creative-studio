@@ -213,8 +213,12 @@ fn rgb_and_rgba_frames_show_as_they_are() {
         [90, 60, 30, 255],
         1
     ));
+}
 
-    // One in linear light as what a screen makes of it.
+/// One in linear light as what a screen makes of it.
+#[test]
+fn a_frame_in_linear_light_shows_what_a_screen_can_of_it() {
+    let registry = TextureRegistry::new();
     let light = [40.0_f32, 0.215_860_5, 0.0, 1.0].map(f32::to_le_bytes);
     let linear = frame(2, 2, PixelFormat::RgbaF32, light.concat().repeat(4));
     assert!(near(

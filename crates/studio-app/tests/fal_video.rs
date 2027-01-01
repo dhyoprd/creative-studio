@@ -12,20 +12,21 @@ use std::time::{Duration, Instant};
 
 use common::fal::{
     ANIMATION_ENDPOINT, ENDPOINT, PROMPT, SIDE, VIDEO_ENDPOINT, animation, animations, fal,
-    fal_from, file_at, picture, start_from, still_and_animation, uploaded_to, video,
+    fal_from, file_at, picture, start_from, still_and_animation, uploaded_to, uploads, video,
 };
 use common::film::Film;
 use common::headless::Headless;
-use common::jobs::{Workspace, media};
+use common::jobs::Workspace;
 use common::secrecy::{KEY, NEW_KEY, set};
 use common::studio::{InProcess, Studio};
 use common::{TestRoot, files_under};
 use studio_core::api::{Command, Event, Reply, Request, RunOutcome};
 use studio_core::{
-    BlobHash, EndpointDescriptor, EndpointId, Error, FailureKind, JobHandle, JobPhase, JobState,
-    MediaSpec, NodeId, ParamValue, Provider, ProviderError, Rational, Resolution, ResolutionChoice,
-    RunAcceptance, RunNeed, Usd,
+    BlobHash, EndpointDescriptor, EndpointId, Error, FailureKind, FrameRequest, JobHandle,
+    JobPhase, JobState, MediaReader, MediaSpec, MediaWriter, NodeId, ParamValue, PixelFormat,
+    Provider, ProviderError, Rational, Resolution, ResolutionChoice, RunAcceptance, RunNeed, Usd,
 };
+use studio_media::{Decoding, Reader, Writer};
 use studio_ml::ProvidersConfig;
 use studio_ml::loopback::{Body, Fault, Loopback, Received, Recording, Reply as Answer};
 
@@ -551,35 +552,53 @@ async fn a_picture_the_model_does_not_take_is_not_uploaded() {
     let mut bytes = std::fs::read(picture()).unwrap();
     bytes.resize(8_000_001, 0);
     std::fs::write(&large, bytes).unwrap();
-    let drawing =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../studio-media/tests/fixtures/quadrants.png");
-    let mut odd = Workspace::with_inputs(&[&drawing]);
-    let mut as_tiff = media(&drawing);
-    if let MediaSpec::Image(image) = &mut as_tiff.spec {
-        image.codec = "tiff".to_owned();
-    }
-    odd.workspace.inputs[0].media = as_tiff.clone();
-    let mut of_tiff = animation(&drawing, PROMPT, 0);
-    if let studio_core::JobRequest::ImageToVideo { first_image, .. } = &mut of_tiff {
-        *first_image = as_tiff;
-    }
+    let workspace = Workspace::with_inputs(&[&large]);
+    let request = animation(&large, PROMPT, 0);
+    let endpoint = endpoint(&*provider);
 
-    for (request, workspace, why) in [
-        (
-            animation(&large, PROMPT, 0),
-            Workspace::with_inputs(&[&large]),
-            "8000000 at most",
-        ),
-        (of_tiff, odd, "tiff"),
-    ] {
-        let endpoint = endpoint(&*provider);
-        let refused = provider.submit(&endpoint, &request, &workspace.workspace);
-        let refused = refused.await.unwrap_err();
+    let refused = provider.submit(&endpoint, &request, &workspace.workspace);
+    let refused = refused.await.unwrap_err();
 
-        assert_eq!(refused.kind(), Some(FailureKind::InvalidRequest));
-        assert!(refused.to_string().contains(why), "{refused}");
-    }
+    assert_eq!(refused.kind(), Some(FailureKind::InvalidRequest));
+    assert!(refused.to_string().contains("8000000 at most"), "{refused}");
     assert!(vendor.requests().is_empty());
+}
+
+/// fal is sent a PNG of what a screen shows of it.
+#[tokio::test]
+async fn a_picture_of_a_kind_that_no_model_takes_is_uploaded_as_a_png() {
+    let bright =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../studio-media/tests/fixtures/bright.hdr");
+    let dir = tempfile::tempdir().unwrap();
+    let shown = dir.path().join("shown.png");
+    let request = FrameRequest::new(PixelFormat::Rgb8);
+    let mut picture = Reader::new(Decoding::Software)
+        .open(&bright, request)
+        .unwrap();
+    let frame = picture.next_frame().unwrap().unwrap();
+    Writer::new().write_still(&shown, &frame).unwrap();
+    let (taken, links) = uploads(&[std::fs::read(&shown).unwrap()]);
+    let [mut first, mut more] = animations().try_into().unwrap();
+    first.exchanges.drain(..2); // The upload of another picture.
+    for animated in [&mut first, &mut more] {
+        start_from(animated, &links[0]);
+    }
+    let vendor = Loopback::replay([taken, first, more]);
+    let provider = fal(vendor.port());
+    let workspace = Workspace::with_inputs(&[&bright]);
+    let request = animation(&bright, PROMPT, 0);
+    let endpoint = endpoint(&*provider);
+
+    for _ in 0..2 {
+        let submitted = provider.submit(&endpoint, &request, &workspace.workspace);
+        submitted.await.unwrap();
+    }
+
+    let [upload] = &sent(&vendor, "PUT", UPLOAD)[..] else {
+        panic!("expected one upload");
+    };
+    assert_eq!(upload.header("content-type"), Some("image/png"));
+    assert!(workspace.is_empty(), "the copy is gone");
 }
 
 /// Whatever fal says of a request, its words may hold the link it was given.

@@ -4,11 +4,11 @@
 //! seeks and converts video and sound, and encodes and muxes video for the
 //! `MediaWriter`.
 
-mod bright;
 mod decode;
 mod demux;
 mod encode;
 mod mjpeg;
+mod picture;
 mod resample;
 mod scale;
 mod sound;
@@ -20,13 +20,13 @@ use std::sync::Once;
 use ffmpeg_sys_next as sys;
 use studio_core::MediaError;
 
-pub(crate) use bright::{BrightCodec, MAX_BRIGHT_PIXELS, decode_bright};
 pub(crate) use decode::{Decoder, RawFrame, Received, Speaker};
 pub(crate) use demux::{Input, Packet};
 pub(crate) use encode::Encoder;
 pub(crate) use mjpeg::MjpegEncoder;
+pub(crate) use picture::{MAX_PICTURE_PIXELS, PictureCodec, decode_picture};
 pub(crate) use resample::{Resampler, ToFloat};
-pub(crate) use scale::{Converter, Picture, fit};
+pub(crate) use scale::{Converter, Picture};
 pub(crate) use sound::{SoundCodec, SoundFile};
 
 use crate::License;

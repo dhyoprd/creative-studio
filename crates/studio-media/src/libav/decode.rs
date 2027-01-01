@@ -5,9 +5,9 @@ use std::ptr;
 use ffmpeg_sys_next as sys;
 use studio_core::MediaError;
 
-use super::bright::marked_buffer;
 use super::demux::{Input, Packet};
 use super::error_text;
+use super::picture::{PictureCodec, marked_buffer};
 use crate::Decoding;
 
 /// A decoder for one video or audio stream.
@@ -64,12 +64,12 @@ impl Decoder {
     /// one packet. What it can't read of the picture it leaves marked, see
     /// [`marked_buffer`].
     pub(super) fn of_picture(
-        id: sys::AVCodecID,
+        picture: &PictureCodec,
         name: &str,
         most: u64,
     ) -> Result<Decoder, MediaError> {
-        // SAFETY: looks `id` up in a static table.
-        let codec = unsafe { sys::avcodec_find_decoder(id) };
+        // SAFETY: looks the id up in a static table.
+        let codec = unsafe { sys::avcodec_find_decoder(picture.id()) };
         if codec.is_null() {
             return Err(MediaError::Unsupported {
                 reason: format!("this engine has no {name} decoder"),
@@ -83,6 +83,18 @@ impl Decoder {
             (*decoder.ctx).thread_type = sys::FF_THREAD_SLICE;
             (*decoder.ctx).max_pixels = most as i64;
             (*decoder.ctx).get_buffer2 = Some(marked_buffer);
+        }
+        for (option, value) in picture.options() {
+            // SAFETY: the decoder's own options are where its context points to,
+            // and it copies both strings.
+            let set = unsafe {
+                sys::av_opt_set((*decoder.ctx).priv_data, option.as_ptr(), value.as_ptr(), 0)
+            };
+            if set < 0 {
+                return Err(MediaError::Unsupported {
+                    reason: error_text(set),
+                });
+            }
         }
         decoder.opened(codec)
     }
