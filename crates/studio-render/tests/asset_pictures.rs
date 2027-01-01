@@ -176,3 +176,23 @@ fn a_splat_is_pictured_too() {
         assert_eq!(strongest(bottom, above), 0, "{rotation:?}");
     }
 }
+
+/// Captures have some that training left far away.
+#[test]
+fn what_is_far_from_all_else_does_not_make_a_splat_small() {
+    let red = |at| Ball {
+        at,
+        scale: [0.1; 3],
+        colour: [1.0, 0.0, 0.0],
+        ..Ball::default()
+    };
+    let mut balls = vec![red([0.0; 3]); 200];
+    balls[7] = red([300.0, 40.0, -500.0]);
+    let mut studio = Studio::new();
+    let piece = studio.place_splat(&ply(&balls), [0.0; 3]).clone();
+    studio.set.set_pieces.clear();
+    let asset = an_asset(piece.media);
+    let seen = pixels(&studio, &AssetPicture::alone(&asset), &asset);
+    let share = count(&seen, RED) as f64 / seen.len() as f64;
+    assert!((0.1..0.9).contains(&share), "{share}");
+}

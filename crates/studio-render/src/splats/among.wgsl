@@ -8,8 +8,10 @@ fn seen_among_splats(
     pixel: vec2<i32>,
     ahead: f32,
 ) -> f32 {
-    let covers = textureLoad(layer, pixel, 0).a;
+    // Of a picture without splats there is but one pixel of them.
+    let there = min(pixel, vec2<i32>(textureDimensions(layer)) - 1);
+    let covers = textureLoad(layer, there, 0).a;
     // On average, each by as much as is seen of it.
-    let splats_ahead = textureLoad(layer_ahead, pixel, 0).r;
+    let splats_ahead = textureLoad(layer_ahead, there, 0).r;
     return select(1.0, 1.0 - covers, splats_ahead < ahead * covers);
 }

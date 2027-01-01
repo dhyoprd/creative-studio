@@ -17,7 +17,7 @@ const READERS: usize = 2;
 
 /// How long after something was refused for a reason that may pass it is tried
 /// again, if anybody still asks.
-const RETRY: Duration = Duration::from_secs(5);
+pub(crate) const RETRY: Duration = Duration::from_secs(5);
 /// How many bytes are on their way to the GPU at once.
 const STRIP: usize = 8 << 20;
 /// The longest that is waited for those.
@@ -36,7 +36,7 @@ pub(crate) struct Placed<T> {
     pub place: Matrix,
 }
 
-/// Why there is nothing of an Asset on the GPU.
+/// Why there is nothing of an Asset on the GPU, or nothing is drawn of it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum UploadError {
     #[error(transparent)]

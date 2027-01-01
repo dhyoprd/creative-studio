@@ -489,7 +489,8 @@ fn capture(length: usize) -> Vec<Ball> {
     balls.collect()
 }
 
-/// `cargo test --release -p studio-render --test set_splats -- --ignored --nocapture`
+/// `cargo test --release -p studio-render --test set_splats -- --ignored --nocapture`.
+/// The last picture goes to the file that `SPLAT_PICTURE` names, if it names one.
 #[test]
 #[ignore = "says how fast the hardware is"]
 fn a_million_gaussians_are_measured() {

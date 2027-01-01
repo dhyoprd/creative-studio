@@ -7,7 +7,7 @@ use crate::compositor::CANVAS;
 use crate::light::{Lighting, Lit, SHADER};
 use crate::renderer::{Gpu, UNIFORM};
 use crate::solid::Solid;
-use crate::splats::{BESIDE, SplatRenderer};
+use crate::splats::{AMONG_SPLATS, SplatRenderer};
 use crate::three_d::{
     Covers, Looks, Material, Mesh, Picture, Sampling, SeeThrough, Surface, Vertex, Wrap,
 };
@@ -438,7 +438,7 @@ impl MeshRenderer {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("meshes"),
             source: wgpu::ShaderSource::Wgsl(
-                format!("{SHADER}{BESIDE}{}", include_str!("mesh.wgsl")).into(),
+                format!("{SHADER}{AMONG_SPLATS}{}", include_str!("mesh.wgsl")).into(),
             ),
         });
         let eye = gpu.uniform_layout("the eye on meshes");

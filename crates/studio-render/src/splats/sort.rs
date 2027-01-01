@@ -3,6 +3,8 @@
 
 use wgpu::BufferUsages;
 
+use super::bound;
+
 // The same as in `sort.wgsl` and `scan.wgsl`.
 const BLOCK: u32 = 1024;
 const DIGITS: u32 = 16;
@@ -26,6 +28,34 @@ pub(super) struct Sort {
 /// What sorts one buffer, one step after the other.
 pub(super) struct Sorting {
     steps: Vec<Step>,
+}
+
+/// What is needed to sort so many.
+pub(super) struct Buffers {
+    /// Of each digit and each block, and the sums of those.
+    counts: wgpu::Buffer,
+    /// Where the pairs are after every other turn.
+    other: wgpu::Buffer,
+}
+
+/// Where the counts and each level of sums over them begin, and how many there are.
+fn levels(length: u32) -> Vec<(u32, u32)> {
+    let mut levels = vec![(0, DIGITS * length.div_ceil(BLOCK))];
+    while let &[.., (start, length)] = &levels[..]
+        && length > GROUP
+    {
+        levels.push((start + length, length.div_ceil(GROUP)));
+    }
+    levels
+}
+
+fn buffer(device: &wgpu::Device, size: u64, usage: BufferUsages) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("what is sorted"),
+        size,
+        usage,
+        mapped_at_creation: false,
+    })
 }
 
 /// What a pipeline runs on, and in how many groups.
@@ -57,54 +87,38 @@ impl Sort {
         }
     }
 
-    /// What sorts the `length` pairs of a key and a number in `pairs`, of which there
-    /// is at least one, by the key.
+    /// What it takes to sort `length` pairs, of which there is at least one, beside the
+    /// pairs themselves. If the GPU has no memory for it, nothing may be bound of it.
+    pub(super) fn buffers(device: &wgpu::Device, length: u32) -> Buffers {
+        let (start, last) = levels(length).last().copied().unwrap_or_default();
+        Buffers {
+            counts: buffer(device, u64::from(start + last) * 4, BufferUsages::STORAGE),
+            other: buffer(device, u64::from(length) * PAIR, BufferUsages::STORAGE),
+        }
+    }
+
+    /// What sorts the `length` pairs of a key and a number in `pairs` by the key, with
+    /// `buffers` for as many.
     pub(super) fn of(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         pairs: &wgpu::Buffer,
         length: u32,
+        Buffers { counts, other }: &Buffers,
     ) -> Sorting {
-        let blocks = length.div_ceil(BLOCK);
-        let mut levels = vec![(0, DIGITS * blocks)];
-        while let &[.., (start, length)] = &levels[..]
-            && length > GROUP
-        {
-            levels.push((start + length, length.div_ceil(GROUP)));
-        }
-        let (start, last) = levels[levels.len() - 1];
-        let buffer = |size, usage| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("what is sorted"),
-                size,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
-        let counts = buffer(u64::from(start + last) * 4, BufferUsages::STORAGE);
-        let other = buffer(pairs.size(), BufferUsages::STORAGE);
+        let (blocks, levels) = (length.div_ceil(BLOCK), levels(length));
         let uniform = |numbers: [u32; 4]| {
-            let uniform = buffer(16, BufferUsages::UNIFORM | BufferUsages::COPY_DST);
+            let usage = BufferUsages::UNIFORM | BufferUsages::COPY_DST;
+            let uniform = buffer(device, 16, usage);
             queue.write_buffer(&uniform, 0, &numbers.map(u32::to_le_bytes).concat());
             uniform
         };
         let step = |pipeline: &wgpu::ComputePipeline, buffers: &[&wgpu::Buffer], groups| {
-            let entries: Vec<_> = (0..)
-                .zip(buffers)
-                .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                    binding,
-                    resource: buffer.as_entire_binding(),
-                })
-                .collect();
-            let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("what is sorted"),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &entries,
-            });
+            let buffers: Vec<_> = buffers.iter().map(|it| it.as_entire_binding()).collect();
             Step {
+                bindings: bound(device, &pipeline.get_bind_group_layout(0), &buffers),
                 pipeline: pipeline.clone(),
-                bindings,
                 groups,
             }
         };
@@ -114,17 +128,17 @@ impl Sort {
             let is_top = u32::from(above.is_none());
             let above = above.map_or(0, |(start, _)| *start);
             let level = uniform([start, length, above, is_top]);
-            step(pipeline, &[&level, &counts], length.div_ceil(GROUP))
+            step(pipeline, &[&level, counts], length.div_ceil(GROUP))
         };
         let mut steps = Vec::new();
         // An even number of turns, after which they are back in `pairs`.
-        let (mut from, mut to) = (pairs, &other);
+        let (mut from, mut to) = (pairs, other);
         for shift in (0..u32::BITS).step_by(BITS) {
             let turn = uniform([length, blocks, shift, 0]);
-            steps.push(step(&self.count, &[&turn, from, &counts], blocks));
+            steps.push(step(&self.count, &[&turn, from, counts], blocks));
             steps.extend((0..levels.len() - 1).map(|nth| level(nth, &self.sum_up)));
             steps.extend((0..levels.len()).rev().map(|nth| level(nth, &self.scan)));
-            steps.push(step(&self.place, &[&turn, from, &counts, to], blocks));
+            steps.push(step(&self.place, &[&turn, from, counts, to], blocks));
             (from, to) = (to, from);
         }
         Sorting { steps }
@@ -172,7 +186,9 @@ mod tests {
             contents: &pairs,
             usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
         });
-        let sorting = sort.of(device, queue, &pairs, keys.len() as u32);
+        let length = keys.len() as u32;
+        let buffers = Sort::buffers(device, length);
+        let sorting = sort.of(device, queue, &pairs, length, &buffers);
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: pairs.size(),

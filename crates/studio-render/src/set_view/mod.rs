@@ -23,8 +23,8 @@ use crate::meshes::{GpuMesh, MeshRenderer};
 use crate::preview::read_pixels;
 use crate::renderer::{Gpu, RenderError};
 use crate::sky::{Sky, SkyMaker};
-use crate::splats::{BESIDE, Crowd, Layer, SplatRenderer};
-use crate::uploads::{Placed, State, UploadError, Uploads, Wake};
+use crate::splats::{AMONG_SPLATS, Layer, PlacedSplats, SplatRenderer};
+use crate::uploads::{Placed, State, Uploads, Wake};
 use crate::view::{Orbit, View, after};
 pub use asset_picture::{AssetPicture, Pictured};
 use drawing::Drawing;
@@ -143,7 +143,7 @@ struct Drawn {
 struct Held {
     /// Of each Set Piece that is a mesh and is drawn, in the same order.
     meshes: Vec<Placed<GpuMesh>>,
-    splats: Crowd,
+    splats: PlacedSplats,
     sky: Option<Arc<Sky>>,
 }
 
@@ -170,7 +170,7 @@ impl SetRenderer {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("a Set"),
             source: wgpu::ShaderSource::Wgsl(
-                format!("{BESIDE}{}", include_str!("set.wgsl")).into(),
+                format!("{AMONG_SPLATS}{}", include_str!("set.wgsl")).into(),
             ),
         });
         let eye = gpu.uniform_layout("eye");
@@ -282,17 +282,13 @@ impl SetRenderer {
             self.drawn = None;
         }
         let targets = self.targets.as_ref().expect("they were just made");
-        let (pieces, meshes, splats) = self.pieces(shown, &file);
+        let (pieces, mut held) = self.pieces(&shown.set, &file);
         let (environment, sky) = self.environment_of(shown, &file);
+        held.sky = sky;
         let is_drawn = |drawn: &Drawn| {
             drawn.view == *shown && drawn.pieces == pieces && drawn.environment == environment
         };
         if !self.drawn.as_ref().is_some_and(is_drawn) {
-            let held = Held {
-                meshes,
-                splats,
-                sky,
-            };
             let view = shown.view(f64::from(width) / f64::from(height));
             let mut drawing = shown.drawing(&view);
             for (piece, state) in shown.set.set_pieces.iter().zip(&pieces) {
@@ -352,32 +348,26 @@ impl SetRenderer {
         (Some(state), sky)
     }
 
-    /// What can be drawn now of each Set Piece of `shown`, and the meshes and splats of
-    /// those that are there.
+    /// What can be drawn now of each Set Piece of `set`, and what is there of those.
     fn pieces(
         &self,
-        shown: &SetView,
+        set: &ResolvedSet,
         file: impl Fn(&BlobHash) -> Option<Result<PathBuf, String>>,
-    ) -> (Vec<DrawState>, Vec<Placed<GpuMesh>>, Crowd) {
-        let (mut meshes, mut crowd) = (Vec::new(), Crowd::default());
-        let mut states = Vec::new();
-        // Which of them are in the crowd.
-        let mut splats = Vec::new();
-        for (at, piece) in shown.set.set_pieces.iter().enumerate() {
+    ) -> (Vec<DrawState>, Held) {
+        let (mut states, mut meshes) = (Vec::new(), Vec::new());
+        // With which Set Piece each is of.
+        let (mut splats, mut of) = (Vec::new(), Vec::new());
+        for (at, piece) in set.set_pieces.iter().enumerate() {
             let blob = piece.media.blob;
             let (file, place) = (file(&blob), placed(piece));
             states.push(match piece.media.spec {
                 MediaSpec::Splat(_) => {
                     let (state, splat) = look(&self.gpu.splats, blob, file, &self.wake);
-                    let splat = splat.map(|upload| Placed { upload, place });
-                    match splat.map(|splat| self.splats.join(&mut crowd, splat)) {
-                        None => state,
-                        Some(Err(why)) => DrawState::Refused(why.to_string()),
-                        Some(Ok(())) => {
-                            splats.push(at);
-                            state
-                        }
+                    if let Some(upload) = splat {
+                        splats.push(Placed { upload, place });
+                        of.push(at);
                     }
+                    state
                 }
                 _ => {
                     let (state, mesh) = look(&self.gpu.meshes, blob, file, &self.wake);
@@ -386,11 +376,18 @@ impl SetRenderer {
                 }
             });
         }
-        let gone = self.splats.make_room(&self.gpu, &mut crowd);
-        for at in splats.into_iter().rev().take(gone) {
-            states[at] = DrawState::Refused(UploadError::NoRoom.to_string());
+        let (splats, refusals) = self.splats.together(&self.gpu, splats);
+        for (at, refusal) in of.into_iter().zip(refusals) {
+            if let Some(why) = refusal {
+                states[at] = DrawState::Refused(why.to_string());
+            }
         }
-        (states, meshes, crowd)
+        let held = Held {
+            meshes,
+            splats,
+            sky: None,
+        };
+        (states, held)
     }
 
     /// The last picture, as the texture holds it: `Rgba8`, encoded for an SDR
@@ -594,10 +591,12 @@ impl Targets {
     }
 }
 
-/// What takes a GPU with smaller limits than there may be one.
+/// What needs a GPU with smaller limits than there may be here.
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     use half::f16;
     use studio_core::{
@@ -629,8 +628,8 @@ mod tests {
         }
     }
 
-    fn renderer() -> SetRenderer {
-        SetRenderer::new(Arc::new(NoPictures), || {}).unwrap()
+    fn renderer(wake: impl Fn() + Send + Sync + 'static) -> SetRenderer {
+        SetRenderer::new(Arc::new(NoPictures), wake).unwrap()
     }
 
     /// Five in a row, each in its own colours.
@@ -690,16 +689,16 @@ mod tests {
     /// A GPU that binds less at once works it out in parts.
     #[test]
     fn a_splat_in_parts_looks_the_same() {
-        let renderer = renderer();
+        let renderer = renderer(|| {});
         let gpu = &renderer.gpu;
         let shown = view(1);
         let drawn = |largest: u64| {
             let (splat, _) = upload_in(&gpu.device, &gpu.queue, &five(), largest).unwrap();
             let place = placed(&shown.set.set_pieces[0]);
             let upload = Arc::new(splat);
-            let mut splats = Crowd::default();
-            (renderer.splats.join(&mut splats, Placed { upload, place })).unwrap();
-            assert_eq!(renderer.splats.make_room(gpu, &mut splats), 0);
+            let (splats, refusals) =
+                (renderer.splats).together(gpu, vec![Placed { upload, place }]);
+            assert_eq!(refusals, [None]);
             let held = Held {
                 meshes: Vec::new(),
                 splats,
@@ -725,8 +724,11 @@ mod tests {
 
     #[test]
     fn more_gaussians_than_the_gpu_takes_have_a_box_and_a_reason() {
-        let mut renderer = renderer();
-        renderer.splats.most = 12;
+        let (wake, woken) = mpsc::channel();
+        let mut renderer = renderer(move || {
+            let _ = wake.send(());
+        });
+        renderer.splats.limit(12);
         let shown = view(3);
         let states = loop {
             renderer
@@ -736,7 +738,7 @@ mod tests {
             if !states.contains(&DrawState::Waiting) {
                 break states;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            woken.recv_timeout(Duration::from_secs(60)).unwrap();
         };
         let why = "the GPU draws no more than 12 Gaussians at once".to_owned();
         let expected = [DrawState::Drawn, DrawState::Drawn, DrawState::Refused(why)];

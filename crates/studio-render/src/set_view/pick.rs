@@ -199,7 +199,7 @@ impl Drawn {
         let pieces = self.view.set.set_pieces.iter().zip(&self.pieces);
         pieces.map(move |(piece, state)| PieceInPicture {
             piece,
-            // There is one for each that is drawn, in the same order.
+            // There is one for each mesh that is drawn, in the same order.
             mesh: match (state, &piece.media.spec) {
                 (DrawState::Drawn, MediaSpec::Mesh(_)) => meshes.next(),
                 _ => None,

@@ -10,7 +10,7 @@ use studio_core::{
 };
 
 use super::drawing::Drawing;
-use super::{DrawState, Eye, Held, SetRenderer, SetView, Targets, spec_bounds};
+use super::{DrawState, Eye, SetRenderer, SetView, Targets, spec_bounds};
 use crate::compositor::check_size;
 use crate::renderer::RenderError;
 use crate::view::{Orbit, values};
@@ -78,9 +78,10 @@ impl AssetPicture {
         }
     }
 
-    /// The picture, `aspect` times as wide as high, with what is beside the Asset in it.
-    fn view(&self, aspect: f64) -> (SetView, Drawing) {
-        let BoundingBox { from, to } = spec_bounds(&self.media.spec).corrected(&self.correction);
+    /// The picture of `set`, `aspect` times as wide as high, with what is beside the
+    /// Asset in it. `bounds` are of the Asset, in its own space.
+    fn view(&self, set: ResolvedSet, bounds: BoundingBox, aspect: f64) -> (SetView, Drawing) {
+        let BoundingBox { from, to } = bounds.corrected(&self.correction);
         let (mut from, mut to) = (values(from), values(to));
         let mut drawing = Drawing::default();
         if self.beside_a_person {
@@ -100,7 +101,7 @@ impl AssetPicture {
         let mut orbit = Orbit::about([from, to], way, aspect);
         orbit.distance *= ROOM_AROUND;
         let view = SetView {
-            set: self.set(),
+            set,
             time: Rational::ZERO,
             format: Format::new(2, 2).expect("it is a Format"),
             eye: Eye::Outside(orbit),
@@ -158,19 +159,23 @@ impl SetRenderer {
     ) -> Result<Pictured<wgpu::Texture>, RenderError> {
         check_size(&self.gpu, size.0, size.1)?;
         let aspect = f64::from(size.0) / f64::from(size.1);
-        let (view, drawing) = of.view(aspect);
-        let (states, meshes, splats) = self.pieces(&view, |_| file.clone());
+        let set = of.set();
+        let (states, held) = self.pieces(&set, |_| file.clone());
         match states.into_iter().next() {
             Some(DrawState::Drawn) => {}
             Some(DrawState::Refused(why)) => return Ok(Pictured::Refused(why)),
             Some(DrawState::Waiting) | None => return Ok(Pictured::Waiting),
         }
         let targets = Targets::new(&self.gpu, size.0, size.1);
-        let held = Held {
-            meshes,
-            splats,
-            sky: None,
-        };
+        // A few that are far from all else would leave a splat hardly to be seen.
+        let extent = held.splats.iter().next().map(|splat| splat.upload.extent());
+        let extent = extent.map(|corners| {
+            let [from, to] = corners
+                .map(|corner| corner.map(|part| Millionths::new(part.into()).unwrap_or_default()));
+            BoundingBox { from, to }
+        });
+        let bounds = extent.unwrap_or_else(|| spec_bounds(&of.media.spec));
+        let (view, drawing) = of.view(set, bounds, aspect);
         self.paint(&view, &view.view(aspect), drawing, &held, &targets);
         drop(held);
         self.gpu.meshes.make_room_beside_what_is_awaited();

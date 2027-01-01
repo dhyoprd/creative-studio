@@ -21,7 +21,7 @@ struct Part {
     is_linear: u32,
 }
 
-struct Splat {
+struct Gaussian {
     at: vec3<f32>,
     colour: vec3<f32>,
     opacity: f32,
@@ -30,20 +30,6 @@ struct Splat {
     turn: vec4<f32>,
 }
 
-// The same as in `draw.wgsl`.
-struct Shown {
-    /// In clip space, from -1 to 1, and its depth.
-    at: vec3<f32>,
-    /// Halves, in pixels: to where it is cut off along its longer side, and
-    /// along the other.
-    longer: u32,
-    shorter: u32,
-    /// Halves: red and green, blue and opacity.
-    colour: vec2<u32>,
-}
-
-/// How many standard deviations of it are drawn, as `draw.wgsl` has it too.
-const REACH: f32 = 3.0;
 /// What is added to its variance, in square pixels, so that one which is thinner
 /// than a pixel isn't missed.
 const BLUR: f32 = 0.3;
@@ -53,21 +39,24 @@ const LONGEST: f32 = 8192.0;
 /// How far outside the picture one is still laid out as it would be there, as a
 /// share of the picture. Beside the camera there is no end to how long one gets.
 const BESIDE: f32 = 1.2;
+/// The brightest that one is, far beyond what is shown. What no half holds would
+/// spoil a pixel for all that is mixed over it.
+const BRIGHTEST: f32 = 64.0;
 /// Of a key, which sorts the nearest last.
 const NOT_SEEN: u32 = 0xffffffffu;
 
 @group(0) @binding(0) var<uniform> part: Part;
-@group(0) @binding(1) var<storage, read> splats: array<array<u32, 8>>;
+@group(0) @binding(1) var<storage, read> gaussians: array<array<u32, 8>>;
 @group(0) @binding(2) var<storage, read> harmonics: array<u32>;
 @group(0) @binding(3) var<storage, read_write> shown: array<Shown>;
 @group(0) @binding(4) var<storage, read_write> order: array<vec2<u32>>;
 
-/// As `words` in `mod.rs` packs it.
-fn splat(index: u32) -> Splat {
-    let words = splats[index];
+/// As `packed` in `mod.rs` packs it.
+fn gaussian(index: u32) -> Gaussian {
+    let words = gaussians[index];
     let blue_opacity = unpack2x16float(words[4]);
     let third = unpack2x16float(words[6]).x;
-    return Splat(
+    return Gaussian(
         bitcast<vec3<f32>>(vec3(words[0], words[1], words[2])),
         vec3(unpack2x16float(words[3]), blue_opacity.x),
         blue_opacity.y,
@@ -170,18 +159,18 @@ fn project(@builtin(global_invocation_id) id: vec3<u32>) {
     order[index] = vec2(NOT_SEEN, index);
     shown[index] = Shown(vec3(0.0), 0u, 0u, vec2(0u));
 
-    let splat = splat(id.x);
-    let at = (part.to_eye * vec4(splat.at, 1.0)).xyz;
+    let gaussian = gaussian(id.x);
+    let at = (part.to_eye * vec4(gaussian.at, 1.0)).xyz;
     let ahead = -at.z;
     let depth = part.depth.x - part.depth.y / ahead;
     if ahead <= 0.0 || depth < 0.0 || depth > 1.0 {
         return;
     }
     let to_eye = mat3x3(part.to_eye[0].xyz, part.to_eye[1].xyz, part.to_eye[2].xyz);
-    let sides = to_eye * turned(splat.turn) * mat3x3(
-        vec3(splat.scale.x, 0.0, 0.0),
-        vec3(0.0, splat.scale.y, 0.0),
-        vec3(0.0, 0.0, splat.scale.z),
+    let sides = to_eye * turned(gaussian.turn) * mat3x3(
+        vec3(gaussian.scale.x, 0.0, 0.0),
+        vec3(0.0, gaussian.scale.y, 0.0),
+        vec3(0.0, 0.0, gaussian.scale.z),
     );
     // How the picture changes with where it is.
     let share = part.focal / ahead;
@@ -204,8 +193,9 @@ fn project(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(abs(centre) - reach > part.half) {
         return;
     }
-    let direction = normalize(splat.at - part.eye);
-    var colour = max(splat.colour + towards(id.x, direction), vec3(0.0));
+    let direction = normalize(gaussian.at - part.eye);
+    let sum = gaussian.colour + towards(id.x, direction);
+    var colour = clamp(sum, vec3(0.0), vec3(BRIGHTEST));
     if part.is_linear != 0u {
         colour = encoded(colour);
     }
@@ -213,7 +203,7 @@ fn project(@builtin(global_invocation_id) id: vec3<u32>) {
         vec3(centre / part.half, depth),
         pack2x16float(along * reach),
         pack2x16float(vec2(-along.y, along.x) * REACH * short),
-        vec2(pack2x16float(colour.xy), pack2x16float(vec2(colour.z, splat.opacity))),
+        vec2(pack2x16float(colour.xy), pack2x16float(vec2(colour.z, gaussian.opacity))),
     );
     // The farthest first.
     order[index].x = ~bitcast<u32>(length(at));

@@ -10,6 +10,7 @@ mod sort;
 
 use std::num::NonZero;
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Instant;
 
 use half::f16;
 use wgpu::{BufferUsages, ShaderStages};
@@ -17,7 +18,7 @@ use wgpu::{BufferUsages, ShaderStages};
 use crate::compositor::{CANVAS, extent};
 use crate::renderer::{Gpu, UNIFORM};
 use crate::three_d::{Gaussian, Splat};
-use crate::uploads::{Placed, Strips, Taking, UploadError, made};
+use crate::uploads::{Placed, RETRY, Strips, Taking, UploadError, made};
 use crate::view::{View, after, apply, inverse};
 use sort::{PAIR, Sort, Sorting};
 
@@ -34,11 +35,12 @@ const SMALLEST: f32 = 1e-12;
 const AHEAD: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 
 /// What every shader that draws something among splats has too.
-pub(crate) const BESIDE: &str = include_str!("beside.wgsl");
+pub(crate) const AMONG_SPLATS: &str = include_str!("among.wgsl");
 
 /// A splat that is ready to be drawn.
 pub(crate) struct GpuSplat {
     parts: Vec<Part>,
+    extent: [[f32; 3]; 2],
     degree: u8,
     is_linear: bool,
 }
@@ -51,9 +53,40 @@ struct Part {
 }
 
 impl GpuSplat {
+    /// The corners of the box that nearly all of it is in, in its own space. Captures
+    /// have a few Gaussians far away from all else.
+    pub(crate) fn extent(&self) -> [[f32; 3]; 2] {
+        self.extent
+    }
+
     fn length(&self) -> u64 {
         self.parts.iter().map(|part| u64::from(part.length)).sum()
     }
+}
+
+/// How many of a hundred Gaussians may be beyond each side of what nearly all are in,
+/// and how many standard deviations of one are in there.
+const BEYOND: usize = 1;
+const WITHIN: f32 = 2.0;
+
+fn extent_of(splat: &Splat) -> [[f32; 3]; 2] {
+    let beyond = splat.gaussians.len() * BEYOND / 100;
+    let side = |axis: usize, way: f32| {
+        let sides = splat.gaussians.iter().map(|gaussian| {
+            let largest = gaussian.scale.into_iter().fold(0.0, f32::max);
+            way * gaussian.position[axis] + WITHIN * largest
+        });
+        let mut sides: Vec<f32> = sides.collect();
+        // From the farthest on.
+        let (_, side, _) = sides.select_nth_unstable_by(beyond, |a, b| b.total_cmp(a));
+        way * *side
+    };
+    [-1.0, 1.0].map(|way| [0, 1, 2].map(|axis| side(axis, way)))
+}
+
+/// The most Gaussians that are drawn in one picture, as `device` has limits.
+fn most(device: &wgpu::Device) -> u64 {
+    (largest_buffer(device) / SHOWN).min(sort::MOST)
 }
 
 /// How many bytes the largest buffer has that a shader reads.
@@ -68,6 +101,10 @@ pub(crate) fn upload(
     queue: &wgpu::Queue,
     splat: &Splat,
 ) -> Result<Taking<GpuSplat>, UploadError> {
+    let most = most(device);
+    if splat.gaussians.len() as u64 > most {
+        return Err(UploadError::TooMany { most });
+    }
     upload_in(device, queue, splat, largest_buffer(device))
 }
 
@@ -119,6 +156,7 @@ pub(crate) fn upload_in(
     strips.end();
     let splat = GpuSplat {
         parts,
+        extent: extent_of(splat),
         degree: splat.degree,
         is_linear: splat.is_linear,
     };
@@ -133,7 +171,9 @@ fn halves([low, high]: [f16; 2]) -> u32 {
 /// `gaussian` as `project.wgsl` reads it.
 fn packed(gaussian: &Gaussian) -> [u8; GAUSSIAN as usize] {
     let [x, y, z] = gaussian.position.map(f32::to_bits);
-    let [r, g, b] = gaussian.color.map(f16::from_f32);
+    // What no half holds would be no number any more.
+    let halved = |part: f32| f16::from_f32(part.clamp(f16::MIN.into(), f16::MAX.into()));
+    let [r, g, b] = gaussian.color.map(halved);
     let [sx, sy, sz] = (gaussian.scale).map(|side| f16::from_f32(side.max(SMALLEST).ln()));
     let (largest, others) = smallest_three(gaussian.rotation);
     let words = [
@@ -182,9 +222,16 @@ pub(crate) struct SplatRenderer {
     /// The layer of a picture without splats, as what is drawn among them sees it.
     nothing: wgpu::BindGroup,
     /// The most Gaussians that are sorted at once.
-    pub(crate) most: u64,
-    /// What is held of these for pictures. Another picture of as many needs no other.
-    rooms: Mutex<Vec<Weak<Room>>>,
+    most: u64,
+    /// What is in use for pictures. Another picture of as many Gaussians needs no other.
+    scratches: Mutex<Scratches>,
+}
+
+#[derive(Default)]
+struct Scratches {
+    used: Vec<Weak<Scratch>>,
+    /// The fewest Gaussians that there was no memory for, and when that was.
+    refused: Option<(u32, Instant)>,
 }
 
 /// How things are bound.
@@ -200,19 +247,32 @@ struct Layouts {
 
 /// What all Gaussians of a picture are worked out in, which has only to be as large
 /// as they are many.
-struct Room {
+struct Scratch {
     length: u32,
     shown: wgpu::Buffer,
     order: wgpu::Buffer,
     sorting: Sorting,
 }
 
-/// All splats of one picture.
+/// The splats of one picture that are drawn together.
 #[derive(Default)]
-pub(crate) struct Crowd {
+pub(crate) struct PlacedSplats {
     splats: Vec<Placed<GpuSplat>>,
-    length: u64,
-    room: Option<Arc<Room>>,
+    /// What is too much. It stays for as long as the picture, or it would be read for
+    /// nothing again and again.
+    left_out: Vec<Placed<GpuSplat>>,
+    /// Unless there are none.
+    scratch: Option<Arc<Scratch>>,
+}
+
+impl PlacedSplats {
+    fn length(&self) -> u64 {
+        self.splats.iter().map(|splat| splat.upload.length()).sum()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Placed<GpuSplat>> {
+        self.splats.iter()
+    }
 }
 
 /// What the splats of a picture come to be by themselves.
@@ -225,10 +285,10 @@ pub(crate) struct Layer {
     among: wgpu::BindGroup,
 }
 
-/// The splats of one picture.
-pub(crate) struct Splats<'a> {
+/// The same as they are seen in the picture.
+pub(crate) struct SeenSplats<'a> {
     renderer: &'a SplatRenderer,
-    room: &'a Room,
+    scratch: &'a Scratch,
     /// What is worked out of each part, and in how many groups.
     parts: Vec<(wgpu::BindGroup, u32)>,
     drawn: wgpu::BindGroup,
@@ -292,6 +352,56 @@ impl Layouts {
     }
 }
 
+/// What is special about a pipeline of `draw.wgsl`.
+struct Kind<'a> {
+    /// Of vertices and of fragments.
+    entries: [&'a str; 2],
+    groups: [&'a wgpu::BindGroupLayout; 2],
+    targets: &'a [Option<wgpu::ColorTargetState>],
+    depth: Option<wgpu::DepthStencilState>,
+    samples: u32,
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    kind: Kind<'_>,
+) -> wgpu::RenderPipeline {
+    let [vertex, fragment] = kind.entries;
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("splats"),
+        bind_group_layouts: &kind.groups.map(Some),
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("splats"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(vertex),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleStrip,
+            ..Default::default()
+        },
+        depth_stencil: kind.depth,
+        multisample: wgpu::MultisampleState {
+            count: kind.samples,
+            ..Default::default()
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fragment),
+            compilation_options: Default::default(),
+            targets: kind.targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// A picture as large as a [`Layer`] is.
 fn texture(
     device: &wgpu::Device,
@@ -320,54 +430,17 @@ impl SplatRenderer {
     /// their own.
     pub(crate) fn new(gpu: &Gpu, samples: u32, depth: wgpu::TextureFormat) -> SplatRenderer {
         let device = &gpu.device;
-        let project = device.create_shader_module(wgpu::include_wgsl!("project.wgsl"));
-        let shader = device.create_shader_module(wgpu::include_wgsl!("draw.wgsl"));
-        let layouts = Layouts::new(device);
-        let pipeline = |[vertex, fragment]: [&str; 2],
-                        groups: [&wgpu::BindGroupLayout; 2],
-                        targets: &[Option<wgpu::ColorTargetState>],
-                        depth: Option<(bool, wgpu::CompareFunction)>,
-                        format,
-                        samples| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        let shader = |own: &str| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("splats"),
-                bind_group_layouts: &groups.map(Some),
-                immediate_size: 0,
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("splats"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(vertex),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleStrip,
-                    ..Default::default()
-                },
-                depth_stencil: depth.map(|(is_written, compare)| wgpu::DepthStencilState {
-                    format,
-                    depth_write_enabled: Some(is_written),
-                    depth_compare: Some(compare),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: samples,
-                    ..Default::default()
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fragment),
-                    compilation_options: Default::default(),
-                    targets,
-                }),
-                multiview_mask: None,
-                cache: None,
+                source: wgpu::ShaderSource::Wgsl(
+                    format!("{}{own}", include_str!("shown.wgsl")).into(),
+                ),
             })
         };
+        let project = shader(include_str!("project.wgsl"));
+        let shader = shader(include_str!("draw.wgsl"));
+        let layouts = Layouts::new(device);
         let target = |format, write_mask| {
             Some(wgpu::ColorTargetState {
                 format,
@@ -375,6 +448,16 @@ impl SplatRenderer {
                 write_mask,
             })
         };
+        let tested = |is_written, compare| {
+            Some(wgpu::DepthStencilState {
+                format: depth,
+                depth_write_enabled: Some(is_written),
+                depth_compare: Some(compare),
+                stencil: Default::default(),
+                bias: Default::default(),
+            })
+        };
+        let pipeline = |kind| pipeline(device, &shader, kind);
         let of_layer = |write_mask| [CANVAS, AHEAD].map(|format| target(format, write_mask));
         let (all, none) = (wgpu::ColorWrites::ALL, wgpu::ColorWrites::empty());
         let nothing = [CANVAS, AHEAD].map(|format| texture(device, format, (1, 1)));
@@ -389,35 +472,32 @@ impl SplatRenderer {
                 cache: None,
             }),
             sort: Sort::new(device),
-            farthest: pipeline(
-                ["all_of_it", "farthest"],
-                [&layouts.drawn, &layouts.depths],
-                &of_layer(none),
-                Some((true, wgpu::CompareFunction::Always)),
-                depth,
-                1,
-            ),
-            draw: pipeline(
-                ["corner", "paint"],
-                [&layouts.drawn, &layouts.depths],
-                &of_layer(all),
-                Some((false, wgpu::CompareFunction::LessEqual)),
-                depth,
-                1,
-            ),
-            lay: pipeline(
-                ["all_of_it", "lay"],
-                [&layouts.drawn, &layouts.whole],
-                &[target(CANVAS, all)],
-                None,
-                depth,
+            farthest: pipeline(Kind {
+                entries: ["all_of_it", "farthest"],
+                groups: [&layouts.drawn, &layouts.depths],
+                targets: &of_layer(none),
+                depth: tested(true, wgpu::CompareFunction::Always),
+                samples: 1,
+            }),
+            draw: pipeline(Kind {
+                entries: ["corner", "paint"],
+                groups: [&layouts.drawn, &layouts.depths],
+                targets: &of_layer(all),
+                depth: tested(false, wgpu::CompareFunction::LessEqual),
+                samples: 1,
+            }),
+            lay: pipeline(Kind {
+                entries: ["all_of_it", "lay"],
+                groups: [&layouts.drawn, &layouts.whole],
+                targets: &[target(CANVAS, all)],
+                depth: None,
                 samples,
-            ),
+            }),
             nothing: bound(device, &layouts.among, &nothing),
             layouts,
             depth,
-            most: (largest_buffer(device) / SHOWN).min(sort::MOST),
-            rooms: Mutex::default(),
+            most: most(device),
+            scratches: Mutex::default(),
         }
     }
 
@@ -453,46 +533,52 @@ impl SplatRenderer {
         &self.nothing
     }
 
-    /// Takes `splat` into `crowd`, if that isn't too many for the GPU then.
-    pub(crate) fn join(
+    /// What of `splats` is drawn together in one picture, and of each in turn why not:
+    /// those that come first are, as far as the GPU takes them.
+    pub(crate) fn together(
         &self,
-        crowd: &mut Crowd,
-        splat: Placed<GpuSplat>,
-    ) -> Result<(), UploadError> {
-        let length = crowd.length + splat.upload.length();
-        if length > self.most {
-            return Err(UploadError::TooMany { most: self.most });
+        gpu: &Gpu,
+        splats: Vec<Placed<GpuSplat>>,
+    ) -> (PlacedSplats, Vec<Option<UploadError>>) {
+        let mut placed = PlacedSplats::default();
+        let mut refusals = Vec::new();
+        for splat in splats {
+            let is_too_many = placed.length() + splat.upload.length() > self.most;
+            let into = match is_too_many {
+                true => &mut placed.left_out,
+                false => &mut placed.splats,
+            };
+            into.push(splat);
+            refusals.push(is_too_many.then_some(UploadError::TooMany { most: self.most }));
         }
-        crowd.length = length;
-        crowd.splats.push(splat);
-        Ok(())
-    }
-
-    /// Gets what `crowd` needs to be drawn. If the GPU hasn't that much left, how many
-    /// of its splats have to go, which were the last to come.
-    pub(crate) fn make_room(&self, gpu: &Gpu, crowd: &mut Crowd) -> usize {
-        let mut gone = 0;
-        while let Some(length) = NonZero::new(crowd.length as u32) {
-            crowd.room = self.room(gpu, length).ok();
-            if crowd.room.is_some() {
-                break;
+        while let Some(length) = NonZero::new(placed.length() as u32) {
+            match self.scratch(gpu, length.get()) {
+                Ok(scratch) => {
+                    placed.scratch = Some(scratch);
+                    break;
+                }
+                Err(why) => {
+                    placed.left_out.extend(placed.splats.pop());
+                    let last = refusals.iter_mut().rfind(|refusal| refusal.is_none());
+                    last.into_iter().for_each(|last| *last = Some(why.clone()));
+                }
             }
-            let last = crowd.splats.pop();
-            crowd.length -= last.map_or(crowd.length, |splat| splat.upload.length());
-            gone += 1;
         }
-        gone
+        (placed, refusals)
     }
 
-    /// One for `length` Gaussians.
-    fn room(&self, gpu: &Gpu, length: NonZero<u32>) -> Result<Arc<Room>, UploadError> {
-        let length = length.get();
-        // Only ever changed whole.
-        let mut rooms = self.rooms.lock().unwrap_or_else(|e| e.into_inner());
-        rooms.retain(|room| room.strong_count() > 0);
-        let mut held = rooms.iter().filter_map(Weak::upgrade);
-        if let Some(room) = held.find(|room| room.length == length) {
-            return Ok(room);
+    /// One for `length` Gaussians, which are more than none.
+    fn scratch(&self, gpu: &Gpu, length: u32) -> Result<Arc<Scratch>, UploadError> {
+        // Nothing in between can panic and leave it half done.
+        let mut scratches = self.scratches.lock().unwrap_or_else(|e| e.into_inner());
+        scratches.used.retain(|scratch| scratch.strong_count() > 0);
+        let mut used = scratches.used.iter().filter_map(Weak::upgrade);
+        if let Some(scratch) = used.find(|scratch| scratch.length == length) {
+            return Ok(scratch);
+        }
+        let refused = scratches.refused;
+        if refused.is_some_and(|(least, when)| length >= least && when.elapsed() < RETRY) {
+            return Err(UploadError::NoRoom);
         }
         let device = &gpu.device;
         let buffer = |bytes: u64| {
@@ -503,34 +589,43 @@ impl SplatRenderer {
                 mapped_at_creation: false,
             })
         };
-        let room = made(device, || {
-            let order = buffer(PAIR);
-            Arc::new(Room {
-                length,
-                shown: buffer(SHOWN),
-                sorting: self.sort.of(device, &gpu.queue, &order, length),
-                order,
-            })
+        // All that may be too large at first, as nothing is bound of what isn't there.
+        let all = || (buffer(SHOWN), buffer(PAIR), Sort::buffers(device, length));
+        let (shown, order, buffers) = made(device, all).inspect_err(|_| {
+            scratches.refused = Some((length, Instant::now()));
         })?;
-        rooms.push(Arc::downgrade(&room));
-        Ok(room)
+        let sorting = (self.sort).of(device, &gpu.queue, &order, length, &buffers);
+        let scratch = Arc::new(Scratch {
+            length,
+            shown,
+            order,
+            sorting,
+        });
+        scratches.used.push(Arc::downgrade(&scratch));
+        Ok(scratch)
     }
 
-    /// Gets `crowd` ready to be drawn as `view` sees it in a picture of `size` pixels.
-    /// `None` if there is nobody.
+    /// Has it take no more than `most` Gaussians, as if the GPU had smaller limits.
+    #[cfg(test)]
+    pub(crate) fn limit(&mut self, most: u64) {
+        self.most = most;
+    }
+
+    /// Gets `placed` ready to be drawn as `view` sees them in a picture of `size`
+    /// pixels. `None` if there are none.
     pub(crate) fn prepare<'a>(
         &'a self,
         gpu: &Gpu,
         view: &View,
         size: (u32, u32),
-        crowd: &'a Crowd,
-    ) -> Option<Splats<'a>> {
-        let room = crowd.room.as_deref()?;
+        placed: &'a PlacedSplats,
+    ) -> Option<SeenSplats<'a>> {
+        let scratch = placed.scratch.as_deref()?;
         let half = [size.0, size.1].map(|side| f64::from(side) / 2.0);
         let mut first = 0;
         let mut parts = Vec::new();
         let layout = self.project.get_bind_group_layout(0);
-        for placed in &crowd.splats {
+        for placed in &placed.splats {
             for part in &placed.upload.parts {
                 let uniform = uniform(view, half, placed, part, first);
                 let uniform = gpu.buffer("a splat", uniform, BufferUsages::UNIFORM);
@@ -538,8 +633,8 @@ impl SplatRenderer {
                     &uniform,
                     &part.gaussians,
                     &part.harmonics,
-                    &room.shown,
-                    &room.order,
+                    &scratch.shown,
+                    &scratch.order,
                 ];
                 let bindings = bindings.map(wgpu::Buffer::as_entire_binding);
                 let bindings = bound(&gpu.device, &layout, &bindings);
@@ -549,10 +644,10 @@ impl SplatRenderer {
         }
         let eye = half.into_iter().chain(depth_of(view)).map(|x| x as f32);
         let eye = gpu.buffer("splats", eye, BufferUsages::UNIFORM);
-        let drawn = [&eye, &room.shown, &room.order].map(wgpu::Buffer::as_entire_binding);
-        Some(Splats {
+        let drawn = [&eye, &scratch.shown, &scratch.order].map(wgpu::Buffer::as_entire_binding);
+        Some(SeenSplats {
             renderer: self,
-            room,
+            scratch,
             parts,
             drawn: bound(&gpu.device, &self.layouts.drawn, &drawn),
         })
@@ -611,7 +706,7 @@ impl Layer {
     }
 }
 
-impl Splats<'_> {
+impl SeenSplats<'_> {
     /// Draws them into `layer`, and that over what there is of the picture in
     /// `samples`.
     pub(crate) fn draw(
@@ -631,7 +726,7 @@ impl Splats<'_> {
                 pass.set_bind_group(0, bindings, &[]);
                 pass.dispatch_workgroups(*groups, 1, 1);
             }
-            self.room.sorting.run(&mut pass);
+            self.scratch.sorting.run(&mut pass);
         }
         let attached = |view, load| {
             Some(wgpu::RenderPassColorAttachment {
@@ -667,7 +762,7 @@ impl Splats<'_> {
             pass.set_pipeline(&renderer.farthest);
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&renderer.draw);
-            pass.draw(0..4, 0..self.room.length);
+            pass.draw(0..4, 0..self.scratch.length);
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("lay splats over a picture"),

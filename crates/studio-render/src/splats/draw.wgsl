@@ -10,20 +10,10 @@ struct Eye {
     depth: vec2<f32>,
 }
 
-// The same as in `project.wgsl`.
-struct Shown {
-    at: vec3<f32>,
-    longer: u32,
-    shorter: u32,
-    colour: vec2<u32>,
-}
-
 @group(0) @binding(0) var<uniform> eye: Eye;
 @group(0) @binding(1) var<storage, read> shown: array<Shown>;
 @group(0) @binding(2) var<storage, read> order: array<vec2<u32>>;
 
-/// As in `project.wgsl`.
-const REACH: f32 = 3.0;
 /// The farthest that a half still holds, in metres.
 const FARTHEST: f32 = 60000.0;
 
@@ -42,14 +32,14 @@ struct Corner {
 
 @vertex
 fn corner(@builtin(vertex_index) vertex: u32, @builtin(instance_index) nth: u32) -> Corner {
-    let splat = shown[order[nth].y];
+    let gaussian = shown[order[nth].y];
     let side = vec2(f32(vertex & 1u), f32(vertex >> 1u)) * 2.0 - 1.0;
-    let across = unpack2x16float(splat.longer) * side.x + unpack2x16float(splat.shorter) * side.y;
+    let across = unpack2x16float(gaussian.longer) * side.x + unpack2x16float(gaussian.shorter) * side.y;
     var corner: Corner;
-    corner.at = vec4(splat.at.xy + across / eye.half, splat.at.z, 1.0);
+    corner.at = vec4(gaussian.at.xy + across / eye.half, gaussian.at.z, 1.0);
     corner.from_middle = side * REACH;
-    corner.colour = vec4(unpack2x16float(splat.colour.x), unpack2x16float(splat.colour.y));
-    corner.ahead = min(ahead(splat.at.z), FARTHEST);
+    corner.colour = vec4(unpack2x16float(gaussian.colour.x), unpack2x16float(gaussian.colour.y));
+    corner.ahead = min(ahead(gaussian.at.z), FARTHEST);
     return corner;
 }
 
