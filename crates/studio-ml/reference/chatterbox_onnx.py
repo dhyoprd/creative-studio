@@ -7,7 +7,9 @@ The first folder has the files that `src/local/catalog.rs` names, and the second
 `t3_23lang.safetensors`, `s3gen.safetensors` and `ve.safetensors`, which it says
 they were made from. Every tensor of an ONNX file is looked for among the
 publisher's: as it is there, or turned, which a matrix product needs. Those of
-the language network are held against the ones they have to be. See README.md.
+the language network are held against the ones they have to be. What an export
+has of its own, such as sizes, is only counted: whole numbers, and floats of
+fewer than 64. See README.md.
 """
 
 import json
@@ -18,7 +20,6 @@ import numpy as np
 import onnx
 from onnx import numpy_helper
 
-FLOAT, FLOAT16 = onnx.TensorProto.FLOAT, onnx.TensorProto.FLOAT16
 # The numbers of one block that the 4-bit files have a scale for.
 BLOCK = 32
 
@@ -38,21 +39,19 @@ def publishers(path):
             yield name, numbers.reshape(tensor["shape"])
 
 
-def graph(folder, name):
-    """The nodes of an ONNX file, and its tensors by name."""
+def tensors(folder, name):
+    """The tensors of an ONNX file, by name."""
     path = Path(folder) / f"{name}.onnx"
     model = onnx.load(path, load_external_data=False)
     onnx.load_external_data_for_model(model, folder)
-    tensors = {t.name: numpy_helper.to_array(t) for t in model.graph.initializer}
-    return model.graph.node, tensors
+    return {t.name: numpy_helper.to_array(t) for t in model.graph.initializer}
 
 
 def language(folder, name, theirs):
     """Holds each tensor of the language network against the publisher's."""
-    nodes, ours = graph(folder, name)
+    ours = tensors(folder, name)
     own = {"cos_cache", "sin_cache"}
     compared, apart, worst = 0, 0, 0.0
-    takes = {output: node for node in nodes for output in node.output}
     wanted = {}
     for layer in range(30):
         at, of = f"model.layers.{layer}", f"tfmr.layers.{layer}"
@@ -93,53 +92,74 @@ def language(folder, name, theirs):
     print(f"{worst:.3f} steps off at most in 4 bits; not looked for: {sorted(left)}")
 
 
-def directions(tensor):
-    """Each row of a tensor, made as long as the others."""
-    rows = np.asarray(tensor, "f4").reshape(tensor.shape[0], -1)
-    return rows / np.maximum(np.linalg.norm(rows, axis=1, keepdims=True), 1e-12)
+def normed(theirs):
+    """The weights that the publisher keeps as how long each row is and where it
+    points to, by the name of the layer, and the numbers that each of its batch
+    norms multiplies by. An export folds both into the weights."""
+    weights, factors = {}, []
+    for key, numbers in theirs.items():
+        layer, _, part = key.rpartition(".")
+        if part == "original0":
+            points = theirs[f"{layer}.original1"]
+            weights[layer] = numbers * points / lengths(points)
+        if part == "running_var":
+            # That of PyTorch has this much more in it, so as not to divide by 0.
+            spread = np.sqrt(numbers + 1e-5)
+            factors.append(theirs.get(f"{layer}.weight", np.ones_like(spread)) / spread)
+    return weights, factors
 
 
-def turned(tensor, candidates):
-    """Which of `candidates` is `tensor` but for how long each row is.
+def lengths(tensor):
+    """How long each row of a tensor is."""
+    long = np.linalg.norm(np.asarray(tensor, "f4").reshape(len(tensor), -1), axis=1)
+    return long.reshape(-1, *[1] * (tensor.ndim - 1))
 
-    An export folds the norm of a layer into the weights before it, which
-    multiplies each row by a number.
-    """
-    rows = directions(tensor)
-    for key, theirs in candidates.items():
-        if np.abs(np.abs(np.sum(rows * theirs, axis=1)) - 1).max() < 1e-4:
+
+def near(ours, theirs):
+    return ours.shape == theirs.shape and np.allclose(ours, theirs, rtol=1e-3, atol=1e-6)
+
+
+def folded(tensor, theirs, weights, factors):
+    """Which of the publisher's `tensor` is with a norm folded in."""
+    for key, numbers in weights.items():
+        if near(tensor, numbers):
             return key
+    for key, numbers in theirs.items():
+        if numbers.shape != tensor.shape:
+            continue
+        for factor in factors:
+            if len(factor) == len(tensor):
+                if near(tensor, numbers * factor.reshape(-1, *[1] * (tensor.ndim - 1))):
+                    return key
     return None
 
 
 def parts(folder, name, theirs):
     """Looks for each large tensor of another network among the publisher's."""
-    _, ours = graph(folder, name)
+    ours = tensors(folder, name)
     known = {}
     for key, numbers in theirs.items():
         numbers = np.asarray(numbers)
         known[numbers.tobytes()] = key
         if numbers.ndim == 2:
             known[numbers.T.tobytes()] = key
-    shaped = {}
-    for key, numbers in theirs.items():
-        if numbers.ndim > 1:
-            shaped.setdefault(numbers.shape, {})[key] = directions(numbers)
-    found, numbers, scaled, others = set(), 0, 0, []
+    weights, factors = normed(theirs)
+    found, numbers, norms, small, others = set(), 0, 0, 0, []
     for key, tensor in ours.items():
         if tensor.size < 64 or tensor.dtype.kind != "f":
-            continue
-        if of := known.get(tensor.tobytes()):
+            small += 1
+        elif of := known.get(tensor.tobytes()):
             found.add(of)
             numbers += tensor.size
-        elif of := turned(tensor, shaped.get(tensor.shape, {})):
+        elif tensor.ndim > 1 and (of := folded(tensor, theirs, weights, factors)):
             found.add(of)
-            scaled += tensor.size
+            norms += tensor.size
         else:
             others.append((key, tensor))
-    print(f"{name}: {numbers:,} numbers are the publisher's, and {scaled:,}", end=" ")
-    print(f"with a norm folded in, of {len(found)} tensors", end="; ")
-    print(f"{sum(t.size for _, t in others):,} in {len(others)} tensors aren't")
+    print(f"{name}: {numbers:,} numbers are the publisher's, and {norms:,}", end=" ")
+    print(f"with a norm folded in, of {len(found)} tensors;", end=" ")
+    print(f"{sum(t.size for _, t in others):,} in {len(others)} tensors aren't;", end=" ")
+    print(f"{small} small ones or of whole numbers weren't looked for")
     return others
 
 

@@ -2,19 +2,30 @@
 //! <https://github.com/resemble-ai/chatterbox/blob/cc812d31d4a9b05452a1b906b086f5417a4cbd4a/src/chatterbox/mtl_tts.py>.
 //!
 //! The ONNX files are somebody else's, made of the publisher's first
-//! multilingual network. They were reviewed in #276.
+//! multilingual network. Two things in them aren't as in the publisher's code
+//! (#276). What the language network is told of the whole voice is always the
+//! same, and what the decoder is told of it comes out otherwise, so what it says
+//! is a little less like the recording. And nobody marks the sound, as with
+//! Turbo. ADR-0023 says why we keep it so.
 
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use ort::session::Session;
 use ort::value::Tensor;
 
-use super::{BANDS, COLUMNS, Member, START, draw, embedded, lacks, numbers, whole};
+use studio_core::offered_language;
+
+use super::text::punctuated;
+use super::{BANDS, COLUMNS, Member, PLACES, START, draw, embedded, lacks, numbers, onnx, whole};
 use crate::local::{NoResult, invalid};
+use crate::onnx_runtime::DeviceTier;
+use crate::weights::Lease;
 
 /// What it speaks, of the languages that the publisher names. Three more need
 /// their text prepared by what isn't here: Chinese by the keys that type each
 /// character, Japanese by how its characters are read, and Hebrew by its
-/// vowels. Without that they can't be understood (#276).
+/// vowels. Without that they can't be understood (#276). Russian is without its
+/// stresses, as the publisher's code is too unless another package is there. It
+/// can be understood, but may stress a word that is spelt like another wrongly.
 pub(in crate::local) const LANGUAGES: [&str; 20] = [
     "ar", "da", "de", "el", "en", "es", "fi", "fr", "hi", "it", "ko", "ms", "nl", "no", "pl", "pt",
     "ru", "sv", "sw", "tr",
@@ -28,22 +39,28 @@ const FEELING: i64 = 6563;
 const FEELS: f32 = 0.5;
 /// What the graph of the embedding adds to a text to say where each token
 /// stands. It isn't among the outputs that the graph has.
-pub(super) const PLACES: &str = "/text_pos_emb/Gather_output_0";
+const PLACES_ADDED: &str = "/text_pos_emb/Gather_output_0";
 
 pub(super) struct Multilingual;
 
 impl Member for Multilingual {
+    fn embedding(
+        &self,
+        weights: &Lease,
+        name: &str,
+        tier: DeviceTier,
+    ) -> Result<Session, NoResult> {
+        onnx::open_graph_with(weights, name, tier, PLACES_ADDED)
+    }
+
     /// As the publisher's `punc_norm` and tokenizer write it, with the language
     /// before it.
     fn written(&self, piece: &str, language: Option<&str>) -> Result<String, NoResult> {
         let asked =
             language.ok_or_else(|| invalid("it has to be told the language of the text"))?;
-        // `pt-BR` is a kind of `pt`, which it speaks in one way.
-        let kind = asked.split('-').next().unwrap_or_default();
-        let language = LANGUAGES.iter().find(|tag| tag.eq_ignore_ascii_case(kind));
+        let language = offered_language(LANGUAGES, asked);
         let language = language.ok_or_else(|| invalid(format!("it doesn't speak {asked}")))?;
-        let mut piece = piece.to_owned();
-        for (mark, known) in [
+        let marks = [
             ("...", ", "),
             ("…", ", "),
             (":", ","),
@@ -56,13 +73,9 @@ impl Member for Multilingual {
             ("”", "\""),
             ("‘", "'"),
             ("’", "'"),
-        ] {
-            piece = piece.replace(mark, known);
-        }
-        let mut piece = piece.trim_end().to_owned();
-        if !piece.ends_with(['.', '!', '?', '-', ',', '、', '，', '。', '？', '！']) {
-            piece.push('.');
-        }
+        ];
+        let ends = ['.', '!', '?', '-', ',', '、', '，', '。', '？', '！'];
+        let piece = punctuated(piece, &marks, &ends);
         // Letters apart from their accents, and Korean ones from one another.
         let apart = DecomposingNormalizerBorrowed::new_nfkd();
         let piece = apart.normalize(&piece.to_lowercase()).into_owned();
@@ -87,7 +100,7 @@ impl Member for Multilingual {
         let mut told = embedding.run(given(tokens, places)?)?;
         let mut take = |name: &str| told.remove(name).ok_or_else(|| lacks(name));
         let with = numbers(&take("inputs_embeds")?)?.numbers;
-        let places = numbers(&take(PLACES)?)?.numbers;
+        let places = numbers(&take(PLACES_ADDED)?)?.numbers;
         if with.len() != places.len() {
             return Err(lacks("a place for each token"));
         }
@@ -135,7 +148,7 @@ fn given(tokens: Vec<i64>, places: Vec<i64>) -> Result<Given, NoResult> {
     let feels = Tensor::from_array(([1], vec![FEELS]))?;
     Ok(vec![
         ("input_ids", whole(tokens)?),
-        ("position_ids", whole(places)?),
+        (PLACES, whole(places)?),
         ("exaggeration", feels.into_dyn()),
     ])
 }

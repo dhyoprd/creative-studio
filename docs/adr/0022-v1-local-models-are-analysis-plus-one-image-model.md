@@ -49,7 +49,7 @@ The architecture spec gives `studio-ml` local DiTs (Wan, HunyuanVideo, Flux), Co
 ## Chatterbox Multilingual, 2027-01-01
 
 - **The same Model for other languages**, on the code that Turbo runs on (#276). Two builds again: 4 bits for any CPU, and 16-bit floats for an NVIDIA GPU that has 6 GB.
-- **It speaks 20 of the publisher's 23 languages.** The other three can't be understood unless their text is prepared first. Chinese needs the keys that type each character and the words kept apart, Japanese needs how its characters are read, and Hebrew its vowels. The publisher does that with other packages, of which the one for Japanese is GPL. #276 has the list.
+- **It speaks 20 of the publisher's 23 languages.** The other three can't be understood unless their text is prepared first. Chinese needs the keys that type each character and the words kept apart, Japanese needs how its characters are read, and Hebrew its vowels. The publisher does that with other packages, of which the one for Japanese is GPL. Russian is spoken without its stresses, as the publisher's code does too unless one more package is there. It can be understood, but may stress a word wrongly that is spelt like another. #276 has the list.
 - **The language has to be told**, as it reads each letter in the way of one language. A Node that doesn't say it rules this Model out with that reason.
-- **English goes to Turbo.** Multilingual speaks it too, for a Node that is pinned to it, but is rated lower.
+- **English goes to Turbo.** Multilingual speaks it too, for a Node that is pinned to it, but is rated lower, and no build of it says that it is faster than one of Turbo.
 - **What was measured with the app's own code**, as for Turbo. A line of some hundred characters took the CPU about 20 s, loading included, with 3.5 GB at most. It took the GPU 5 s, and 16 s the first time. The longest text it says in one go took 3.6 GB of the GPU's memory.

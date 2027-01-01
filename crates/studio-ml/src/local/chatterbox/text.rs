@@ -10,10 +10,28 @@ const LONGEST: usize = 300;
 /// something else as often as not, so a shorter one goes with its neighbour.
 const SHORTEST: usize = 20;
 
-/// What ends in a full stop and goes on.
-const SHORT_FOR: [&str; 12] = [
-    "Mr.", "Mrs.", "Ms.", "Dr.", "Prof.", "St.", "Sr.", "Jr.", "vs.", "e.g.", "i.e.", "No.",
+/// What ends in a full stop and goes on, often with a capital or a number, in
+/// the languages that the Models speak.
+const SHORT_FOR: [&str; 47] = [
+    "Mr.", "Mrs.", "Ms.", "Dr.", "Prof.", "St.", "Sr.", "Jr.", "vs.", "e.g.", "i.e.", "No.", "Hr.",
+    "Fr.", "hr.", "fr.", "dr.", "prof.", "Nr.", "nr.", "ca.", "bzw.", "Sra.", "Srta.", "Dra.",
+    "Sig.", "Dott.", "Dhr.", "Mevr.", "dhr.", "mevr.", "bijv.", "kl.", "f.eks.", "t.ex.", "esim.",
+    "np.", "ul.", "św.", "г.", "ул.", "им.", "κ.", "κα.", "Sn.", "Bw.", "Bi.",
 ];
+/// What a clause ends with.
+const PAUSES: [char; 7] = [',', ';', ':', '—', '–', '،', '؛'];
+
+/// `piece` with each of the `marks` written as the one beside it, in this order,
+/// and a full stop if it ends with none of `ends`.
+pub(super) fn punctuated(piece: &str, marks: &[(&str, &str)], ends: &[char]) -> String {
+    let as_known = |piece: String, (mark, known): &(&str, &str)| piece.replace(mark, known);
+    let piece = marks.iter().fold(piece.to_owned(), as_known);
+    let mut piece = piece.trim_end().to_owned();
+    if !piece.ends_with(ends) {
+        piece.push('.');
+    }
+    piece
+}
 
 /// What is said in one go each: the sentences of `text`, the shortest joined
 /// and the longest cut where that is heard the least. None for a text without
@@ -93,11 +111,16 @@ fn of_paragraph(text: &str) -> Vec<String> {
 }
 
 /// Whether the full stop of `word` says that it is cut short, as in a title or
-/// an initial.
+/// an initial, or that it is one of a row, as in "3. Oktober". A sentence that
+/// does end with such a number is said in one go with the next.
 fn is_short_for(word: &str) -> bool {
-    let mut letters = word.chars();
-    let initial = letters.next().is_some_and(char::is_uppercase) && letters.as_str() == ".";
-    initial || SHORT_FOR.contains(&word)
+    let Some(short) = word.strip_suffix('.') else {
+        return false;
+    };
+    let mut letters = short.chars();
+    let initial = letters.next().is_some_and(char::is_uppercase) && letters.as_str().is_empty();
+    let day = (1..=2).contains(&short.len()) && short.bytes().all(|byte| byte.is_ascii_digit());
+    initial || day || SHORT_FOR.contains(&word)
 }
 
 /// `sentence` in pieces that aren't too long, and not too short either.
@@ -130,7 +153,7 @@ fn cut_between(text: &str, least: usize, most: usize) -> (&str, &str) {
     };
     let (from, fits) = (to(least), &text[..to(most)]);
     let late = |at: &usize| *at >= from;
-    let clause = fits.rmatch_indices([',', ';', ':', '—', '–']);
+    let clause = fits.rmatch_indices(PAUSES);
     let clause = clause.map(|(at, mark)| at + mark.len()).find(late);
     let word = || fits.rfind(' ').filter(late);
     let (first, second) = text.split_at(clause.or_else(word).unwrap_or(fits.len()));
@@ -170,8 +193,26 @@ mod tests {
         for text in [
             "Yesterday morning I went to see Dr. Ada Marsh about the lighthouse.",
             "The book about it was written by J. K. Marsh, and it sold well.",
+            "Die Insel war bis zum 3. Oktober für alle Besucher gesperrt.",
+            "Ayer por la tarde fui a ver a la Sra. López para hablar del faro.",
+            "Вчера вечером мы говорили о маяке на ул. Морской весь вечер.",
         ] {
             assert_eq!(pieces(text), [text]);
+        }
+    }
+
+    #[test]
+    fn a_year_ends_a_sentence() {
+        let text = "Nobody has lit the lamp since 1984. The keeper left that winter.";
+        assert_eq!(pieces(text).len(), 2);
+    }
+
+    #[test]
+    fn an_arabic_comma_is_a_pause() {
+        let clause = "ووصلت القوارب واحدا بعد الآخر من الشمال";
+        for piece in pieces(&[clause; 12].join("، ")) {
+            assert!(length(&piece) <= LONGEST);
+            assert!(piece.trim_end_matches('،').ends_with(clause), "{piece}");
         }
     }
 

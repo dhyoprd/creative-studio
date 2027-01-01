@@ -92,6 +92,10 @@ impl Kind {
 
 /// What sets one of the Models apart from the others.
 trait Member: Sync {
+    /// Its embedding, out of the file called `name`.
+    fn embedding(&self, weights: &Lease, name: &str, tier: DeviceTier)
+    -> Result<Session, NoResult>;
+
     /// `piece` with the marks and the letters that the Model learnt to read.
     fn written(&self, piece: &str, language: Option<&str>) -> Result<String, NoResult>;
 
@@ -219,19 +223,14 @@ impl Talker {
             let language = onnx::open_graph(weights, &file(task, LANGUAGE), here)?;
             task.go_on()?;
             let tokenizer = Tokenizer::from_file(weights.path(&file(task, TOKENIZER)));
-            let embedding = file(task, EMBEDDING);
+            let (member, embedding) = (kind.member(), file(task, EMBEDDING));
             Ok(Mutex::new(Talker {
-                member: kind.member(),
+                member,
                 tokenizer: tokenizer.map_err(unreadable)?,
                 // A CPU would do for it. But there it would read from its file
                 // for as long as it is loaded, which Windows lets nobody delete
                 // meanwhile.
-                embedding: match kind {
-                    Kind::Turbo => onnx::open_graph(weights, &embedding, here)?,
-                    Kind::Multilingual => {
-                        onnx::open_graph_with(weights, &embedding, here, multilingual::PLACES)?
-                    }
-                },
+                embedding: member.embedding(weights, &embedding, here)?,
                 language,
                 decoder,
                 chances,
@@ -243,14 +242,15 @@ impl Talker {
     }
 
     /// The sound of `piece`, which is in `language`, in the voice that was
-    /// `heard`, at [`RATE`]. It is the same for the same `chance`. None if it didn't say it, or not to the
-    /// end: with another chance or a shorter piece it may. `step` is told how
-    /// many tokens there are so far, and may end it.
+    /// `heard`, at [`RATE`]. It is the same for the same `chance`. None if it
+    /// didn't say it, or not to the end: with another chance or a shorter piece
+    /// it may. `step` is told how many tokens there are so far, and may end it.
     pub fn say(
         &mut self,
         task: &Task,
         heard: &Heard,
-        (piece, language): (&str, Option<&str>),
+        piece: &str,
+        language: Option<&str>,
         chance: &mut ChaCha20Rng,
         step: impl FnMut(usize) -> Result<(), NoResult>,
     ) -> Result<Option<Vec<f32>>, NoResult> {
@@ -263,7 +263,7 @@ impl Talker {
     }
 
     /// The tokens of somebody saying the tokens of a `text`, if they come to an
-    /// end.
+    /// end and there is something to hear in them.
     fn tokens(
         &mut self,
         heard: &Heard,
@@ -316,7 +316,8 @@ impl Talker {
             let scores = last_rows(&scores, rows)?;
             let token = self.member.drawn(scores, &tokens, draw::uniform(chance));
             if token == STOP {
-                return Ok((!tokens.is_empty()).then_some(tokens));
+                tokens.retain(|&token| token < START);
+                return Ok((tokens.len() > self.member.spoilt()).then_some(tokens));
             }
             tokens.push(token);
             for name in names {
@@ -337,10 +338,9 @@ impl Talker {
         &mut self,
         task: &Task,
         heard: &Heard,
-        mut tokens: Vec<i64>,
+        tokens: Vec<i64>,
         chance: &mut ChaCha20Rng,
     ) -> Result<Vec<f32>, NoResult> {
-        tokens.retain(|&token| token < START);
         let tokens = self.member.sounded(tokens);
         let own = tokens.len();
         let all: Vec<i64> = heard.tokens.iter().copied().chain(tokens).collect();
@@ -375,8 +375,7 @@ impl Talker {
         onnx::run_while_wanted(task, &mut self.decoder, given, |mut told| {
             let sound = told.remove("waveform").ok_or_else(|| lacks("waveform"))?;
             let mut sound = numbers(&sound)?.numbers;
-            // Something is left, however short it is.
-            sound.truncate(own.saturating_sub(spoilt).max(1) * EACH);
+            sound.truncate((own - spoilt) * EACH);
             Ok(sound)
         })
     }

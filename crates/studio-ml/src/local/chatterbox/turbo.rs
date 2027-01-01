@@ -9,8 +9,11 @@
 
 use ort::session::Session;
 
-use super::{BANDS, COLUMNS, Member, draw, embedded, whole};
+use super::text::punctuated;
+use super::{BANDS, COLUMNS, Member, draw, embedded, onnx, whole};
 use crate::local::NoResult;
+use crate::onnx_runtime::DeviceTier;
+use crate::weights::Lease;
 
 /// The token that a text ends with.
 const TEXT_ENDS: i64 = 50_256;
@@ -20,11 +23,19 @@ const SILENCE: i64 = 4299;
 pub(super) struct Turbo;
 
 impl Member for Turbo {
+    fn embedding(
+        &self,
+        weights: &Lease,
+        name: &str,
+        tier: DeviceTier,
+    ) -> Result<Session, NoResult> {
+        onnx::open_graph(weights, name, tier)
+    }
+
     /// As the publisher's `punc_norm` writes it. Whatever language the text is
     /// in, it is read as English.
     fn written(&self, piece: &str, _language: Option<&str>) -> Result<String, NoResult> {
-        let mut piece = piece.to_owned();
-        for (mark, known) in [
+        let marks = [
             ("…", ", "),
             (":", ","),
             ("—", "-"),
@@ -34,13 +45,8 @@ impl Member for Turbo {
             ("”", "\""),
             ("‘", "'"),
             ("’", "'"),
-        ] {
-            piece = piece.replace(mark, known);
-        }
-        let mut piece = piece.trim_end().to_owned();
-        if !piece.ends_with(['.', '!', '?', '-', ',']) {
-            piece.push('.');
-        }
+        ];
+        let piece = punctuated(piece, &marks, &['.', '!', '?', '-', ',']);
         let mut letters = piece.chars();
         Ok(match letters.next() {
             Some(first) if first.is_lowercase() => first.to_uppercase().chain(letters).collect(),

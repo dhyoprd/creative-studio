@@ -41,5 +41,5 @@ A headless engine downloads for a Job only when started with `--allow-model-down
 ## Chatterbox Multilingual's ONNX files, 2027-01-01
 
 - **They are a reviewed community conversion.** The publisher has ONNX files of Turbo only. We pin those of [`onnx-community/chatterbox-multilingual-ONNX`](https://huggingface.co/onnx-community/chatterbox-multilingual-ONNX) with the publisher's files they were made from. They are of its first multilingual network, and there are later ones without a conversion.
-- **The numbers are the publisher's.** `crates/studio-ml/reference/chatterbox_onnx.py` holds every tensor against the publisher's. `crates/studio-ml/reference/README.md` has what it found, and #276 how the speech of both compares.
+- **The numbers are the publisher's.** `crates/studio-ml/reference/chatterbox_onnx.py` holds the tensors against the publisher's. `crates/studio-ml/reference/README.md` has what it found, and #276 how the speech of both compares.
 - **The conversion hears a voice less well than the publisher's code.** One token that stands for the whole voice is the same for everybody in it, and it makes another embedding of the voice. What it says is as easy to understand, and a little less like the recording. We keep it as it is: working both out by ourselves made the voice more alike, and some languages harder to understand.

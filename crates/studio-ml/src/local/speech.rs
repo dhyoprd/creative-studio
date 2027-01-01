@@ -50,7 +50,8 @@ pub(super) struct Line<'a> {
 /// device's memory beside the Model.
 pub(super) fn speak(
     task: &Task,
-    (kind, working): (Kind, u64),
+    kind: Kind,
+    working: u64,
     weights: &Lease,
     line: &Line,
 ) -> Result<Vec<JobOutput>, NoResult> {
@@ -78,8 +79,8 @@ pub(super) fn speak(
         let mut chance = chatterbox::chance(line.seed, nth);
         nth += 1;
         let step = |tokens| progress.step(&piece, tokens);
-        let said = (&*piece, line.language);
-        if let Some(mut sound) = talker.say(task, &heard, said, &mut chance, step)? {
+        let said = talker.say(task, &heard, &piece, line.language, &mut chance, step)?;
+        if let Some(mut sound) = said {
             fade_out(&mut sound);
             sink.write(&sound).map_err(|error| not_written(&error))?;
             progress.said(&piece);

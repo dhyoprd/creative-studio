@@ -341,16 +341,25 @@ impl SpeechLimits {
         }))
     }
 
-    /// Whether it says it speaks `asked`, or one of which that is a kind or
-    /// the other way around: `pt` and `pt-BR` go together, and `pt-BR` and
-    /// `pt-PT` don't.
+    /// Whether it says it speaks `asked`.
     fn speaks(&self, asked: &str) -> bool {
-        let is_it = |offered: &String| {
-            let mut parts = offered.split('-').zip(asked.split('-'));
-            parts.all(|(offered, asked)| offered.eq_ignore_ascii_case(asked))
-        };
-        self.languages.is_empty() || self.languages.iter().any(is_it)
+        let offered = self.languages.iter().map(String::as_str);
+        self.languages.is_empty() || offered_language(offered, asked).is_some()
     }
+}
+
+/// The first of the `offered` languages that is `asked`, or one of which that is
+/// a kind or the other way around: `pt` and `pt-BR` go together, and `pt-BR` and
+/// `pt-PT` don't.
+pub fn offered_language<'a>(
+    offered: impl IntoIterator<Item = &'a str>,
+    asked: &str,
+) -> Option<&'a str> {
+    let is_it = |offered: &&str| {
+        let mut parts = offered.split('-').zip(asked.split('-'));
+        parts.all(|(offered, asked)| offered.eq_ignore_ascii_case(asked))
+    };
+    offered.into_iter().find(is_it)
 }
 
 /// The language that a Node with these `params` asks for, as a tag. `None` if

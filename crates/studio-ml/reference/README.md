@@ -306,7 +306,7 @@ at 452d3f43 (ADR-0023). This says whether they hold the publisher's numbers:
 venv/bin/python -I crates/studio-ml/reference/chatterbox_onnx.py <their folder> <the publisher's folder>
 ```
 
-It looks for every tensor of the ONNX files among those of the publisher's that
+It looks for the tensors of the ONNX files among those of the publisher's that
 the catalog names with them. On 2027-01-01 it read all of both:
 
 | File | Numbers compared | What it found |
@@ -317,13 +317,14 @@ the catalog names with them. On 2027-01-01 it read all of both:
 | `conditional_decoder.onnx` | 133,507,152 | 107,676,656 are the publisher's, and 20,627,328 more with a norm folded in |
 | `speech_encoder.onnx` | 147,832,032 | 142,723,200 are the publisher's, and 4,738,336 more with a norm folded in |
 
-An export folds a norm into the weights of the layer before it, which multiplies
-each row of them by a number. The script tells such a tensor by the directions
-of its rows, and doesn't check what they were multiplied by.
+An export folds a norm into the weights of the layer beside it, which multiplies
+each row of them by a number. The script works that out from the publisher's
+norms, and takes a thousandth for the same.
 
 The rest are 5.2 million numbers of the decoder and 0.4 million of the encoder.
 By their names and shapes they are what an export works out beforehand: tables of
 sines and cosines, windows and bands of a spectrum, what the steps in time make
-of each block, the slopes of the `Snake` activations, and the offsets that go
-with the folded norms. The script lists them. That they do what the publisher's
-code does shows only in the sound, which #276 compares.
+of each block, what the `Snake` activations divide by, and the offsets that go
+with the folded norms. The script lists them, and counts what it didn't look for:
+whole numbers, and floats of fewer than 64. That all of this does what the
+publisher's code does shows only in the sound, which #276 compares.

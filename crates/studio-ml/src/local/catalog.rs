@@ -52,8 +52,8 @@ pub(super) fn builds() -> Vec<Build> {
         face_detection(yunet()),
         face_embedding(sface()),
         pose_estimation(dwpose_l()),
-        chatterbox_on_nvidia(chatterbox_turbo_fp16()),
-        chatterbox_on_cpu(chatterbox_turbo_q4()),
+        turbo_on_nvidia(chatterbox_turbo_fp16()),
+        turbo_on_cpu(chatterbox_turbo_q4()),
         multilingual_on_nvidia(chatterbox_multilingual_fp16()),
         multilingual_on_cpu(chatterbox_multilingual_q4()),
     ];
@@ -64,7 +64,7 @@ pub(super) fn builds() -> Vec<Build> {
         all.extend(fixtures::z_image_manifests().map(z_image_noise));
         all.push(face_embedding(fixtures::face_manifest()));
         all.push(pose_estimation(fixtures::pose_manifest()));
-        all.push(chatterbox_on_cpu(fixtures::speech_manifest()));
+        all.push(turbo_on_cpu(fixtures::speech_manifest()));
         all.push(multilingual_on_cpu(fixtures::multilingual_manifest()));
         all
     };
@@ -379,8 +379,9 @@ fn chatterbox_turbo_fp16() -> WeightManifest {
 /// ONNX files of somebody else's, as the publisher has none of this Model. They
 /// were reviewed on 2027-01-01 in
 /// <https://github.com/dhyoprd/creative-studio/issues/276>: they hold the
-/// numbers of the publisher's first multilingual network, and give what its code
-/// gives with it. The publisher has two later ones since.
+/// numbers of the publisher's first multilingual network, and what they say is as
+/// easy to understand as what its code says with it, but a little less like the
+/// voice. The publisher has two later ones since.
 ///
 /// The tokenizer is the publisher's own. The one that comes with the ONNX files
 /// is of a later network, and has tokens that this one doesn't know.
@@ -978,7 +979,7 @@ fn pose_estimation(manifest: WeightManifest) -> Build {
 }
 
 /// The Endpoint of a Chatterbox Turbo build on a CPU.
-fn chatterbox_on_cpu(manifest: WeightManifest) -> Build {
+fn turbo_on_cpu(manifest: WeightManifest) -> Build {
     // Measured on a Core i7-14700F: a line of a hundred characters, some six
     // seconds of speech, loading included (#275).
     let typical = 10.0;
@@ -987,7 +988,7 @@ fn chatterbox_on_cpu(manifest: WeightManifest) -> Build {
 }
 
 /// The Endpoint of a Chatterbox Turbo build on an NVIDIA GPU.
-fn chatterbox_on_nvidia(manifest: WeightManifest) -> Build {
+fn turbo_on_nvidia(manifest: WeightManifest) -> Build {
     // Measured on an RTX 5060 with 8 GB, once it is loaded. Loading it takes
     // some ten seconds more (#275).
     let typical = 5.0;
@@ -1014,9 +1015,11 @@ fn multilingual_on_cpu(manifest: WeightManifest) -> Build {
 
 /// The Endpoint of a Chatterbox Multilingual build on an NVIDIA GPU.
 fn multilingual_on_nvidia(manifest: WeightManifest) -> Build {
-    // Measured as Turbo was, in French (#276). Loading it takes some ten seconds
-    // more too. It took 3.6 GB, and needs as much to spare.
-    let typical = 5.0;
+    // Measured as Turbo was, in French: 5 s once it is loaded, and 16 s the first
+    // time (#276). Between the two is no less than Turbo takes on a CPU, so that
+    // an English line goes to Turbo even where only that build is there.
+    let typical = 10.0;
+    // It took 3.6 GB, and needs as much to spare as Turbo does.
     let all = 6_000_000_000;
     let working = all - chatterbox::talker_size(&manifest);
     on_nvidia(multilingual(manifest, working, typical), all)
@@ -1119,5 +1122,31 @@ fn on_any_cpu(
         endpoint,
         manifest,
         network,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turbo_goes_before_multilingual_whichever_builds_there_are() {
+        let of = |wanted: Kind| {
+            let speaks = move |build: &Build| matches!(build.network, Network::Chatterbox { kind, .. } if kind == wanted);
+            Vec::from_iter(
+                builds()
+                    .into_iter()
+                    .filter(speaks)
+                    .map(|build| build.endpoint),
+            )
+        };
+        let (turbo, multilingual) = (of(Kind::Turbo), of(Kind::Multilingual));
+        assert!(!turbo.is_empty() && !multilingual.is_empty());
+        for turbo in &turbo {
+            for other in &multilingual {
+                assert!(turbo.quality > other.quality);
+                assert!(turbo.typical_latency_secs <= other.typical_latency_secs);
+            }
+        }
     }
 }

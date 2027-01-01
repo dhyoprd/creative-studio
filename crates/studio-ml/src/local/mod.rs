@@ -433,7 +433,7 @@ impl Task {
                     voice,
                     seed: *seed,
                 };
-                speech::speak(self, (*kind, *working), &weights, &line)
+                speech::speak(self, *kind, *working, &weights, &line)
             }
             (_, other) => {
                 Err(JobFailure::other(format!("nothing here runs {}", other.capability())).into())

@@ -1,6 +1,7 @@
 //! Four networks that take and give what those of Chatterbox Turbo do, and three
-//! of the four in the way of Chatterbox Multilingual. They go by the same names, each with its tensors in a file beside it. They are far smaller
-//! and say nothing anybody understands, but what they say can be told:
+//! of the four in the way of Chatterbox Multilingual. They go by the same names,
+//! each with its tensors in a file beside it. They are far smaller and say
+//! nothing anybody understands, but what they say can be told:
 //!
 //! - There are [`EACH`] tokens of speech for each token of the text.
 //! - Each token sounds of its own pitch, which the voice changes a little.
