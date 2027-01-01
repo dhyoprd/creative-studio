@@ -32,8 +32,8 @@ impl Gpu {
         }
     }
 
-    /// Another on `backend`, which can tell the time, or why there is none. It may
-    /// be a CPU that stands in for one.
+    /// Another on `backend`, which tells the time if it can, or why there is none.
+    /// It may be a CPU that stands in for one.
     pub fn timed(backend: wgpu::Backends) -> Result<Gpu, String> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = backend;
@@ -45,7 +45,7 @@ impl Gpu {
         let adapter = adapter.map_err(|error| error.to_string())?;
         let largest = adapter.limits();
         let device = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: wgpu::Features::TIMESTAMP_QUERY,
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
             required_limits: wgpu::Limits {
                 max_buffer_size: largest.max_buffer_size,
                 max_storage_buffer_binding_size: largest.max_storage_buffer_binding_size,

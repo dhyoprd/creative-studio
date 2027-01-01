@@ -101,7 +101,8 @@ fn slab() -> Vec<[f32; 6]> {
 
 /// In milliseconds: projecting, sorting and blending as the GPU has it, and by
 /// the clock from the first command to when the GPU is done, which is with what
-/// this makes anew for every picture. Each is the middle of several.
+/// this makes anew for every picture. Each is the middle of several. The first
+/// three are 0 where the GPU has no time to tell.
 fn parts(
     gpu: &Gpu,
     painter: &Painter,
@@ -110,10 +111,13 @@ fn parts(
     bits: u32,
 ) -> [f64; 4] {
     let targets = painter.targets(gpu, SIZE);
-    let times = gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
-        label: None,
-        ty: wgpu::QueryType::Timestamp,
-        count: 6,
+    let tells = gpu.device.features();
+    let times = tells.contains(wgpu::Features::TIMESTAMP_QUERY).then(|| {
+        gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: None,
+            ty: wgpu::QueryType::Timestamp,
+            count: 6,
+        })
     });
     let buffer = |usage| {
         gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -139,8 +143,18 @@ fn parts(
         let readback = buffer(wgpu::BufferUsages::MAP_READ);
         let began = Instant::now();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        painter.encode(gpu, drawn, eye, &targets, bits, Some(&times), &mut encoder);
-        encoder.resolve_query_set(&times, 0..6, &resolved, 0);
+        painter.encode(
+            gpu,
+            drawn,
+            eye,
+            &targets,
+            bits,
+            times.as_ref(),
+            &mut encoder,
+        );
+        if let Some(times) = &times {
+            encoder.resolve_query_set(times, 0..6, &resolved, 0);
+        }
         encoder.copy_buffer_to_buffer(&resolved, 0, &readback, 0, 48);
         gpu.queue.submit([encoder.finish()]);
         let words = gpu.mapped(&readback);
