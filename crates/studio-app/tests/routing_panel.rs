@@ -678,7 +678,8 @@ fn music_is_kept_instrumental_and_foley_is_added_in_the_panels() {
     let title = ui.painted_at("Video to audio #2")[0].center();
     ui.click_at(title);
     assert!(ui.has("Video to audio (Node 2)"));
-    assert!(ui.mentions("Node 2's input \"video\" is not connected"));
+    // On the Node, in the Inspector and as a problem of the graph.
+    assert!(shows(&ui, "Node 2's input \"video\" is not connected"));
 }
 
 /// The Endpoints of a real catalogue, whose Jobs nobody runs here.
