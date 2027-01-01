@@ -131,7 +131,9 @@ def ball():
 
 
 def figure():
-    """As the Set Viewport draws one: 1.75 m high, and looking to the front."""
+    """1.75 m high and looking to the front, of the same limbs as the person in
+    `studio-render/src/set_view/drawing.rs`. Only the head is upright here, so that
+    its top is at exactly that height."""
     limbs = [
         # The head, the neck and the body.
         ([0.0, 1.61, 0.0], [0.0, 1.65, 0.0], 0.10),
@@ -155,7 +157,7 @@ def figure():
     return shape
 
 
-def glb(name, shape, colour):
+def glb(name, shape, colour, two_sided):
     # Rounded, so that every machine makes the same bytes.
     def floats(rows):
         return b"".join(struct.pack("<3f", *(round(x, 6) + 0.0 for x in row)) for row in rows)
@@ -184,7 +186,7 @@ def glb(name, shape, colour):
             "roughnessFactor": 0.9,
         },
     }
-    if name == "Floor":
+    if two_sided:
         material["doubleSided"] = True
     text = {
         "asset": {"version": "2.0", "generator": "make.py"},
@@ -218,14 +220,14 @@ def glb(name, shape, colour):
 
 
 def main():
-    for name, make, colour in [
-        ("Floor", floor, [0.35, 0.35, 0.35]),
-        ("Box", box, [0.6, 0.6, 0.6]),
-        ("Cylinder", cylinder, [0.6, 0.6, 0.6]),
-        ("Ball", ball, [0.6, 0.6, 0.6]),
-        ("Figure", figure, [0.42, 0.36, 0.30]),
+    for name, make, colour, two_sided in [
+        ("Floor", floor, [0.35, 0.35, 0.35], True),
+        ("Box", box, [0.6, 0.6, 0.6], False),
+        ("Cylinder", cylinder, [0.6, 0.6, 0.6], False),
+        ("Ball", ball, [0.6, 0.6, 0.6], False),
+        ("Figure", figure, [0.42, 0.36, 0.30], False),
     ]:
-        (HERE / f"{name.lower()}.glb").write_bytes(glb(name, make(), colour))
+        (HERE / f"{name.lower()}.glb").write_bytes(glb(name, make(), colour, two_sided))
 
 
 if __name__ == "__main__":

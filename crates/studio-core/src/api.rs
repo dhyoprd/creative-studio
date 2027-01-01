@@ -1131,8 +1131,9 @@ pub enum Reply {
         revision: Revision,
         asset: AssetId,
     },
-    /// `keep_as_asset` or `add_simple_shape` was applied, and `asset` is what was
-    /// to be there. If the project had it `already`, nothing changed and it is still at `revision`.
+    /// `keep_as_asset` or `add_simple_shape` was applied, and `asset` is the one
+    /// that was asked for. If the project had it `already`, nothing changed and
+    /// it is still at `revision`.
     AssetKept {
         revision: Revision,
         asset: AssetId,

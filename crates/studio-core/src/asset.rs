@@ -35,14 +35,15 @@ impl fmt::Display for AssetId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Asset {
     pub id: AssetId,
-    /// The imported file's name.
+    /// What it is called: the imported file's name, or what it was given.
     pub name: String,
     /// The bytes, by hash. Assets holding the same bytes share one blob.
     pub blob: BlobHash,
     /// What the probe found, including the media kind.
     pub spec: MediaSpec,
     /// Whether it is the user's media: imported, or made by a Run from media
-    /// that is. Only what Runs made from prompts alone isn't. Before a cloud
+    /// that is. Only what Runs made from prompts alone and the shapes that ship
+    /// with the app aren't. Before a cloud
     /// Endpoint is first sent the user's media, they are asked. An Asset
     /// nobody recorded this of counts as theirs.
     #[serde(default = "of_the_user")]
@@ -77,7 +78,8 @@ pub(crate) struct Ingested {
     pub(crate) spec: MediaSpec,
 }
 
-/// What reads the media that comes from outside, which may be of any kind.
+/// What reads the media that comes from outside, which may be of any kind, and
+/// what ships with the app.
 #[derive(Clone)]
 pub(crate) struct Readers {
     pub(crate) media: Arc<dyn MediaReader>,

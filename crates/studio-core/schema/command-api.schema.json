@@ -99,7 +99,7 @@
           "type": "array"
         },
         "name": {
-          "description": "The imported file's name.",
+          "description": "What it is called: the imported file's name, or what it was given.",
           "type": "string"
         },
         "spec": {
@@ -108,7 +108,7 @@
         },
         "user_media": {
           "default": true,
-          "description": "Whether it is the user's media: imported, or made by a Run from media\nthat is. Only what Runs made from prompts alone isn't. Before a cloud\nEndpoint is first sent the user's media, they are asked. An Asset\nnobody recorded this of counts as theirs.",
+          "description": "Whether it is the user's media: imported, or made by a Run from media\nthat is. Only what Runs made from prompts alone and the shapes that ship\nwith the app aren't. Before a cloud\nEndpoint is first sent the user's media, they are asked. An Asset\nnobody recorded this of counts as theirs.",
           "type": "boolean"
         }
       },
@@ -11544,7 +11544,7 @@
           "type": "object"
         },
         {
-          "description": "`keep_as_asset` or `add_simple_shape` was applied, and `asset` is what was\nto be there. If the project had it `already`, nothing changed and it is still at `revision`.",
+          "description": "`keep_as_asset` or `add_simple_shape` was applied, and `asset` is the one\nthat was asked for. If the project had it `already`, nothing changed and\nit is still at `revision`.",
           "properties": {
             "already": {
               "type": "boolean"

@@ -45,7 +45,7 @@ pub(crate) enum ProjectOp {
     /// The copy runs on the writer, so the project's other requests wait
     /// for it.
     ImportMedia(PathBuf),
-    /// Takes the shape out of the app, then applies [`Change::AddSimpleShape`].
+    /// Copies the shape into the bundle, then applies [`Change::AddSimpleShape`].
     AddSimpleShape(SimpleShape),
     Undo,
     Redo,

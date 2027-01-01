@@ -41,7 +41,6 @@ pub(crate) fn show(ui: &mut Ui, project: &Project, scores: &mut Scores) -> Outco
         if ui.button("Import…").clicked() {
             out.import = true;
         }
-        ui.weak("or drop files on the window");
         ui.menu_button("Add a shape", |ui| {
             for shape in SimpleShape::ALL {
                 if ui.button(shape.to_string()).clicked() {
@@ -51,6 +50,7 @@ pub(crate) fn show(ui: &mut Ui, project: &Project, scores: &mut Scores) -> Outco
         })
         .response
         .on_hover_text("To block out a place with, before there is anything to put there");
+        ui.weak("or drop files on the window");
     });
     ui.separator();
     if project.assets.is_empty() {

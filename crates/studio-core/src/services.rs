@@ -49,7 +49,8 @@ pub struct Services {
     pub media_reader: Arc<dyn MediaReader>,
     /// Says what 3D media is: `studio-3d`'s reader (ADR-0025).
     pub three_d_reader: Arc<dyn ThreeDReader>,
-    /// The `.glb` of each shape that ships with the app: `studio-3d`'s.
+    /// The `.glb` of each shape that ships with the app: `studio-3d`'s. They
+    /// are data, and no seam that another implementation could fill.
     pub simple_shapes: fn(SimpleShape) -> &'static [u8],
     /// Encodes media: `studio-media`'s writer (ADR-0015).
     pub media_writer: Arc<dyn MediaWriter>,
