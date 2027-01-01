@@ -3,10 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use studio_core::{
-    Capability, CostClass, ExecCtx, ExecError, Executor, JobRequest, MediaError, MediaKind,
-    MediaRef, NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PortDecl, PortType,
-    Rational, SoundFormat, SoundLayout, SoundLengths, Value, Values,
+    Capability, CostClass, ExecCtx, ExecError, Executor, JobRequest, MediaKind, MediaRef,
+    NodeTypeDescriptor, NodeTypeId, NodeVersion, ParamValue, PortDecl, PortType, Rational,
+    SoundFormat, SoundLengths, Value, Values,
 };
+
+use crate::dsp::{layout_of, unreadable};
+use crate::text_taken;
 
 /// A Job Node for `Capability::Alignment`: when each word of its `text` input is
 /// said in its `audio` input, on its `words` output. The sound itself goes on to
@@ -40,8 +43,7 @@ pub(crate) struct Alignment;
 impl Executor for Alignment {
     fn execute(&self, ctx: &ExecCtx<'_>, inputs: &Values) -> Result<Values, ExecError> {
         let missing = |what| ExecError::failed(format!("the {ALIGNMENT} Node has no {what}"));
-        let text = inputs.get(TEXT).and_then(Value::as_text);
-        let text = text.filter(|text| !text.trim().is_empty());
+        let text = text_taken(ctx, inputs)?;
         let text = text.ok_or_else(|| missing("text to find in the sound"))?;
         let media = inputs.get(AUDIO).and_then(Value::as_media);
         let request = JobRequest::Alignment {
@@ -70,13 +72,8 @@ fn sound_alone(ctx: &ExecCtx<'_>, media: &MediaRef) -> Result<MediaRef, ExecErro
     }
     let format = SoundFormat {
         sample_rate: sound.sample_rate,
-        layout: match sound.channels {
-            1 => SoundLayout::Mono,
-            _ => SoundLayout::Stereo,
-        },
+        layout: layout_of(sound),
     };
-    let unreadable =
-        |error: MediaError| ExecError::failed(format!("cannot read the sound: {error}"));
     let mut sound = ctx.open_sound(media, format)?;
     ctx.make_sound(format, |block| sound.read(block).map_err(unreadable))
 }

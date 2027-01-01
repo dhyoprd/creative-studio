@@ -460,7 +460,12 @@ impl Bundle {
             blobs: BlobStore::new(path.join(BLOBS)),
         };
         let (state, revision) = bundle.load()?;
-        let referenced: BTreeSet<BlobHash> = state.project.assets.iter().map(|a| a.blob).collect();
+        let mut referenced: BTreeSet<BlobHash> =
+            state.project.assets.iter().map(|a| a.blob).collect();
+        // What a Job that is still going passes on is part of its result, and
+        // may be in no Asset: a sound that was trimmed is not.
+        let passed_on = bundle.unfinished_jobs()?.into_iter();
+        referenced.extend(passed_on.filter_map(|job| Some(job.passed_on?.blob)));
         bundle.blobs.sweep(&referenced).map_err(Error::storage)?;
         Ok((bundle, state, revision))
     }
@@ -1193,11 +1198,16 @@ impl Bundle {
         self.job_rows("WHERE state IN (?1, ?2) ORDER BY id", going, |row| {
             let record = self.job_record(row)?;
             let request: String = self.job_column(row, 23)?;
-            // Nothing else of it is needed, so it may be one from a time that
-            // asked in another form.
-            let request = serde_json::from_str::<JobRequest>(&request).ok();
+            // Nothing else of it is needed, so one from a time that asked in
+            // another form does no harm.
+            let request = serde_json::from_str::<JobRequest>(&request);
+            let request = request.inspect_err(|error| {
+                tracing::warn!(job = record.id.0, %error, "cannot read what a Job was asked for");
+            });
             Ok(Unfinished {
-                passed_on: request.and_then(|request| request.passed_on().cloned()),
+                passed_on: request
+                    .ok()
+                    .and_then(|request| request.passed_on().cloned()),
                 fallbacks: self.job_json(row, 17)?,
                 provider: ProviderId(self.job_column(row, 20)?),
                 local: self.job_column(row, 21)?,

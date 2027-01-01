@@ -316,6 +316,9 @@ impl DagNode {
                     )
                 })
                 .filter(|(name, value)| !is_unused(name, value))
+                // What a result lacks is seen in the result. One that has them
+                // isn't paid for again once the Node insists on them.
+                .filter(|(name, _)| *name != WORDS_PARAM)
                 .map(|(name, value)| (name.as_str(), value))
                 .collect(),
             seed: self.seed,
@@ -986,9 +989,8 @@ pub(crate) fn choices(
         heard: &heard,
     };
     let mut wishes = compiler.wishes(capability, &params, media, &characters, voice.as_ref());
-    if let Some(speech) = &mut wishes.speech {
-        speech.words |= compiler.words_are_taken(node, node_type);
-    }
+    // Whatever gives none is no choice, as it wouldn't compile.
+    compiler.insist_if_taken(node, node_type, &mut wishes);
     Ok(compiler.router.choices(capability, &wishes))
 }
 
@@ -1141,11 +1143,8 @@ impl<'a> Compiler<'a> {
             };
             let mut wishes = self.wishes(capability, &params, media, &characters, offered.as_ref());
             self.check_lengths(node.id, &mut wishes);
-            if capability == Capability::Alignment {
-                self.check_text(node.id, &inputs, "to find in the sound");
-            }
+            self.check_text(node.id, capability, &inputs);
             if capability == Capability::TextToSpeech {
-                self.check_text(node.id, &inputs, "to speak");
                 // As it is sent, so that the key tells no two apart that
                 // aren't.
                 let language = spoken_language(&params).unwrap_or_default().to_owned();
@@ -1156,17 +1155,15 @@ impl<'a> Compiler<'a> {
         if let Some((capability, mut wishes)) = wished
             && let Some(routed) = self.route(node, capability, &wishes)
         {
-            if let Some(speech) = &mut wishes.speech
-                && self.words_are_taken(node.id, node_type)
-            {
+            // Only now, so that the user is told of it, and still before a
+            // fallback is sought, which has to give them too.
+            if self.insist_if_taken(node.id, node_type, &mut wishes) {
                 if !routed.endpoint.limits.speech.words {
                     self.errors.push(CompileError::NoWordTimings {
                         node: node.id,
                         endpoint: routed.endpoint.id.clone(),
                     });
                 }
-                // Whoever takes them needs them of a fallback too.
-                speech.words = true;
                 params.insert(WORDS_PARAM.to_owned(), ParamValue::Bool(true));
             }
             character_lock::send(&mut characters, &routed.quote.fitted.references);
@@ -1277,10 +1274,22 @@ impl<'a> Compiler<'a> {
         heard
     }
 
-    /// Whether something takes the Word Timings that `node` puts out.
-    fn words_are_taken(&self, node: NodeId, node_type: &NodeTypeDescriptor) -> bool {
-        let mut taken = self.graph.connections.iter().map(|c| &c.from);
-        taken.any(|from| from.node == node && node_type.output(&from.port) == Some(PortType::Words))
+    /// Has the `wishes` of `node`, if it speaks, insist on the Word Timings that
+    /// something takes from it. Returns whether something does.
+    fn insist_if_taken(
+        &self,
+        node: NodeId,
+        node_type: &NodeTypeDescriptor,
+        wishes: &mut Wishes,
+    ) -> bool {
+        let Some(speech) = &mut wishes.speech else {
+            return false;
+        };
+        let mut from = self.graph.connections.iter().map(|c| &c.from);
+        let taken = from
+            .any(|from| from.node == node && node_type.output(&from.port) == Some(PortType::Words));
+        speech.words |= taken;
+        taken
     }
 
     fn is_video(&self, output: &PortRef) -> bool {
@@ -1543,13 +1552,18 @@ impl<'a> Compiler<'a> {
         self.texts.get(&texts.next()?.from.node).map(String::as_str)
     }
 
-    /// Records that the text on the `inputs` of `node`, which needs one `to`
-    /// do something, has no words.
-    fn check_text(&mut self, node: NodeId, inputs: &[DagInput], to: &str) {
+    /// Records that the text on the `inputs` of `node`, which asks for
+    /// `capability`, has no words, if it is to be heard.
+    fn check_text(&mut self, node: NodeId, capability: Capability, inputs: &[DagInput]) {
+        let reason = match capability {
+            Capability::TextToSpeech => "has no text to speak",
+            Capability::Alignment => "has no text to find in the sound",
+            _ => return,
+        };
         if self.text(inputs).is_some_and(|text| text.trim().is_empty()) {
             self.errors.push(CompileError::NothingToHear {
                 node,
-                reason: format!("has no text {to}"),
+                reason: reason.to_owned(),
             });
         }
     }
@@ -3934,8 +3948,8 @@ mod tests {
         let executor = std::sync::Arc::new(crate::run::tests::NoOp);
         registry.register(speech, executor.clone()).unwrap();
         let taken = [("words", PortType::Words)];
-        let subtitles = node_type("subtitles", &taken, &[], &[], None);
-        registry.register(subtitles, executor).unwrap();
+        let taker = node_type("takes_words", &taken, &[], &[], None);
+        registry.register(taker, executor).unwrap();
         let (revision, today) = (Revision(1), circumstances());
         compile(project, SHOT, revision, &registry, &that_speak(), &today)
     }
@@ -4022,18 +4036,18 @@ mod tests {
     }
 
     /// Wires the Word Timings of [`SPOKEN`] to a Node that takes them.
-    fn subtitle(project: &mut Project) {
+    fn take_words(project: &mut Project) {
         let shot = project.storyboard.shot_mut(SHOT_ID).unwrap();
         let mut graph = Graph(std::mem::take(&mut shot.graph));
-        let subtitles = graph.add("subtitles");
-        graph.connect(SPOKEN, "words", subtitles, "words");
+        let taker = graph.add("takes_words");
+        graph.connect(SPOKEN, "words", taker, "words");
         shot.graph = graph.0;
     }
 
     #[test]
     fn whoever_takes_word_timings_hears_before_a_run_that_there_are_none() {
         let mut project = speaking(VoiceChoice::Voice(MARA));
-        subtitle(&mut project);
+        take_words(&mut project);
         let refused = errors(speak(&project));
         let none = CompileError::NoWordTimings {
             node: SPOKEN,
@@ -4061,13 +4075,13 @@ mod tests {
     fn a_node_whose_word_timings_are_taken_insists_on_them() {
         let mut project = speaking(VoiceChoice::Voice(BO));
         let without = spoken(&project);
-        subtitle(&mut project);
+        take_words(&mut project);
         let taken = spoken(&project);
 
         let insists = |node: &DagNode| node.params[WORDS_PARAM].clone();
         assert_eq!(insists(&without), ParamValue::Bool(false));
         assert_eq!(insists(&taken), ParamValue::Bool(true));
-        assert_ne!(taken.key, without.key, "an older result may lack them");
+        assert_eq!(taken.key, without.key, "a result that has them is as good");
     }
 
     #[test]

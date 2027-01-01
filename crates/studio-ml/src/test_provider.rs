@@ -9,7 +9,8 @@
 //! nothing without any. The others take a camera in words. With
 //! [`TestProviderConfig::faces`] it finds [`MadeUpFace`]s and embeds them, and
 //! with [`TestProviderConfig::sounds`] it makes [`Tone`]s for sound effects and
-//! speech, which says whose it is, as [`SpokenStamp::read`] reads it. With
+//! speech, which says whose it is, as [`SpokenStamp::read`] reads it, and finds
+//! the words of a text in any sound. With
 //! [`TestProviderConfig::cloud`] they all pass for cloud ones.
 //!
 //! A Job writes the [`Frames`] of its request, and of its inputs if it has
@@ -25,8 +26,9 @@
 //! Markers in the prompt script what else a Job does: it fails with
 //! [`FAIL_MARKER`] or a [`fail_marker`], is turned away with a
 //! [`refuse_marker`], loses its answer with [`LOSE_ANSWER_MARKER`], shows a
-//! Preview with [`PREVIEW_MARKER`], reports a value with [`ANALYSE_MARKER`]
-//! and reports what it cost with a [`charge_marker`]. Otherwise it says
+//! Preview with [`PREVIEW_MARKER`], reports a value with [`ANALYSE_MARKER`],
+//! gets the last of its Word Timings wrong with a [`mistime_marker`] and
+//! reports what it cost with a [`charge_marker`]. Otherwise it says
 //! nothing of its cost. Inside [`only_on`] they count on one Endpoint alone.
 
 mod faces;
@@ -132,14 +134,14 @@ pub const SPEECH_REFERENCES: u32 = 2;
 /// [`LONGEST_TEXT`], for $0.10 per 1,000 characters, and tells when each word is
 /// said. Whatever id a voice has, it knows it.
 pub const VOICES_ENDPOINT: &str = "test/voices";
-/// Its Endpoint for `Capability::Alignment`, which spreads the text evenly over
-/// the sound, for a cent a second.
-pub const ALIGNMENT_ENDPOINT: &str = "test/alignment";
 /// The most characters that [`VOICES_ENDPOINT`] says at once.
 pub const LONGEST_TEXT: u32 = 200;
 /// An Endpoint of [`OTHER_MODEL`] with the same set of voices as
 /// [`VOICES_ENDPOINT`].
 pub const OTHER_MODEL_VOICES_ENDPOINT: &str = "test/other-model-voices";
+/// Its Endpoint for `Capability::Alignment`, which spreads the text evenly over
+/// the sound, for a cent a second.
+pub const ALIGNMENT_ENDPOINT: &str = "test/alignment";
 /// How alike two of [`MadeUpFace`]s are if they are one person's.
 pub const SAME_PERSON: SamePerson = SamePerson {
     likely: Similarity::from_millionths(400_000).expect("in range"),

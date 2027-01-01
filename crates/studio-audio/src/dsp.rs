@@ -18,9 +18,9 @@ pub use loudness::LOUDNESS_NORMALIZE;
 pub use mix::MIX;
 pub use silence::SILENCE_TRIM;
 use studio_core::{
-    CostClass, ExecCtx, ExecError, Executor, MediaError, MediaRef, NodeTypeDescriptor, NodeTypeId,
-    NodeVersion, ParamRange, ParamValue, PortDecl, PortType, Rational, SoundFormat, SoundLayout,
-    SoundLengths, Value, Values,
+    AudioSpec, CostClass, ExecCtx, ExecError, Executor, MediaError, MediaRef, NodeTypeDescriptor,
+    NodeTypeId, NodeVersion, ParamRange, ParamValue, PortDecl, PortType, Rational, SoundFormat,
+    SoundLayout, SoundLengths, Value, Values,
 };
 pub use trim::TRIM_PAD_OFFSET;
 
@@ -102,10 +102,7 @@ impl<'a> Input<'a> {
             media,
             format: SoundFormat {
                 sample_rate: RATE,
-                layout: match sound.channels {
-                    1 => SoundLayout::Mono,
-                    _ => SoundLayout::Stereo,
-                },
+                layout: layout_of(sound),
             },
             samples: samples(sound.duration),
         })
@@ -161,7 +158,15 @@ fn change_level(
     Ok(Input::output(made))
 }
 
-fn unreadable(error: MediaError) -> ExecError {
+/// As many channels as `sound` has, or two if it has more.
+pub(crate) fn layout_of(sound: &AudioSpec) -> SoundLayout {
+    match sound.channels {
+        1 => SoundLayout::Mono,
+        _ => SoundLayout::Stereo,
+    }
+}
+
+pub(crate) fn unreadable(error: MediaError) -> ExecError {
     ExecError::failed(format!("cannot read the sound: {error}"))
 }
 

@@ -100,17 +100,21 @@ pub(super) fn words(text: &str, length: Rational) -> Vec<Word> {
         let share = Rational::new(i64::from(characters), text_length(text).max(1)).ok()?;
         length.checked_mul(share)
     };
-    let up_to = |byte: usize| text_length(&text[..byte]);
-    let word = |word: &str| {
-        // It is a part of the text.
-        let from = word.as_ptr() as usize - text.as_ptr() as usize;
+    let mut from = 0;
+    let parts = text.split(char::is_whitespace).map(|word| {
+        let (start, end) = (from, from + text_length(word));
+        from = end + 1;
+        (word, start, end)
+    });
+    let words = parts.filter(|(word, ..)| !word.is_empty());
+    let word = |(word, start, end): (&str, u32, u32)| {
         Some(Word {
             text: word.to_owned(),
-            start: share(up_to(from))?,
-            end: share(up_to(from + word.len()))?,
+            start: share(start)?,
+            end: share(end)?,
         })
     };
-    text.split_whitespace().filter_map(word).collect()
+    words.filter_map(word).collect()
 }
 
 /// The sound a Job makes: one tone after another.

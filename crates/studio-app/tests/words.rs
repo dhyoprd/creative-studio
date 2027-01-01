@@ -10,12 +10,12 @@ use std::time::Duration;
 use common::TestRoot;
 use common::film::Film;
 use common::headless::Headless;
-use common::sounds::{compiled, fed, fixture, known_length, millis, refusals, source, write};
+use common::sounds::{compiled, fed, fixture, known_length, millis, refusals, source};
 use common::studio::{InProcess, Studio};
 use studio_core::api::{Command, Event, NodeOutcome, RunOutcome};
 use studio_core::{
     FailureKind, JobState, LimitUnmet, MediaKind, NodeId, ParamValue, Rational, RejectionReason,
-    RunAcceptance, RunNeed, SoundLayout, Usd, VoiceChoice, WhyMissed, Word,
+    RunAcceptance, RunNeed, Usd, VoiceChoice, WhyMissed, Word,
 };
 use studio_ml::test_provider::{
     ALIGNMENT_ENDPOINT, OTHER_MODEL_VOICES_ENDPOINT, SPEECH_ENDPOINT, VOICES_ENDPOINT, fail_marker,
@@ -58,10 +58,10 @@ fn line(film: &mut Film<'_>, text: &str) -> NodeId {
     speech
 }
 
-/// Finds the words of `text` in the sound that `from` puts out.
-fn align(film: &mut Film<'_>, from: NodeId, text: &str) -> NodeId {
+/// Finds the words of `text` in the sound that is put out on `from`.
+fn align(film: &mut Film<'_>, from: (NodeId, &str), text: &str) -> NodeId {
     let text = prompt(film, text);
-    let aligned = fed(film, "alignment", (from, "audio"), []);
+    let aligned = fed(film, "alignment", from, []);
     film.connect((text, "text"), (aligned, "text"));
     aligned
 }
@@ -102,6 +102,10 @@ fn a_line_that_was_cut_is_aligned_again(studio: &mut dyn Studio, bundles: &Path)
     let film = &mut Film::new(studio, bundles, 24, (640, 360));
     let speech = line(film, LINE);
     assert_eq!(words_of(film, speech), Some(at_an_even_pace(LINE)));
+    // It came with its words, so nothing is paid again to insist on them.
+    film.set_param(speech, "word_timings", Some(ParamValue::Bool(true)));
+    assert_eq!(words_of(film, speech), Some(at_an_even_pace(LINE)));
+    assert_eq!(film.jobs().len(), 1);
 
     // Cut, it is as it was said, but nobody knows when any more.
     let trimmed = fed(
@@ -114,7 +118,7 @@ fn a_line_that_was_cut_is_aligned_again(studio: &mut dyn Studio, bundles: &Path)
     assert_eq!(film.jobs().len(), 1, "the line is in the cache");
 
     // It is priced by the second, and nobody can tell how long speech will be.
-    let aligned = align(film, trimmed, REST);
+    let aligned = align(film, (trimmed, "audio"), REST);
     film.set_only_output(aligned);
     let open = RunNeed::OpenCost { node: aligned };
     film.start(Some(RunAcceptance {
@@ -162,8 +166,8 @@ fn times_past_the_end_of_the_sound_are_put_right_or_fail_the_job() {
         let film = &mut Film::new(studio, bundles, 24, (640, 360));
         let late = |by| format!("{LINE} {}", mistime_marker(by));
         let speech = line(film, &late(10));
-        let length = compiled(film, speech);
-        assert_eq!(length.endpoint.unwrap().id.0, VOICES_ENDPOINT);
+        let node = compiled(film, speech);
+        assert_eq!(node.endpoint.unwrap().id.0, VOICES_ENDPOINT);
         let words = words_of(film, speech).unwrap();
         let end = words.last().unwrap().end;
         let spoken = Rational::new(late(10).chars().count() as i64, 20).unwrap();
@@ -172,7 +176,10 @@ fn times_past_the_end_of_the_sound_are_put_right_or_fail_the_job() {
         let speech = line(film, &late(11));
         film.set_output(speech);
         let why = film.run_in_vain();
-        assert!(why.contains("ends 0.11 s after the sound does"), "{why}");
+        assert!(
+            why.contains("goes on for 110 ms after the sound has ended"),
+            "{why}"
+        );
         let job = film.jobs().pop().unwrap();
         assert_eq!(job.state, JobState::Failed);
         assert!(film.snapshot().project.cues[1].takes.is_empty());
@@ -192,7 +199,6 @@ fn a_node_may_insist_on_its_words() {
     let down = only_on(VOICES_ENDPOINT, &fail_marker(FailureKind::Unavailable));
     let speech = line(film, &format!("{LINE} {down}"));
     film.set_output(speech);
-    film.set_param(speech, "word_timings", Some(ParamValue::Bool(true)));
     film.send(Command::SetNodeRouting {
         project: film.project,
         owner: film.owner,
@@ -200,9 +206,13 @@ fn a_node_may_insist_on_its_words() {
         model: None,
         allow_other_models: true,
     });
+    assert_eq!(film.run(), RunOutcome::Succeeded);
+    assert_eq!(words_taken(film), None, "the fallback gives none");
+
+    // What the fallback made is as good as none now.
+    film.set_param(speech, "word_timings", Some(ParamValue::Bool(true)));
     let node = compiled(film, speech);
     assert_eq!(node.endpoint.unwrap().id.0, VOICES_ENDPOINT);
-
     film.start(None).unwrap();
     let missed = loop {
         match film.studio.next_event() {
@@ -237,10 +247,7 @@ fn the_sound_of_a_video_is_aligned() {
     in_process(|studio, bundles| {
         let film = &mut Film::new(studio, bundles, 24, (128, 96));
         let video = source(film, &fixture("counter-sound.webm"));
-        let text = prompt(film, "one two");
-        let aligned = film.add("alignment", []);
-        film.connect((video, "media"), (aligned, "audio"));
-        film.connect((text, "text"), (aligned, "text"));
+        let aligned = align(film, (video, "media"), "one two");
         film.set_output(aligned);
 
         let node = compiled(film, aligned);
@@ -257,34 +264,42 @@ fn the_sound_of_a_video_is_aligned() {
 }
 
 /// A Job that outlives the engine leaves everything its Node puts out in the
-/// cache, the sound that was given included.
+/// cache, the sound that was given included, although that is in no Asset.
 #[test]
 fn an_alignment_survives_a_restart() {
+    for file in ["tone.wav", "counter-sound.webm"] {
+        is_picked_up_after_a_restart(file);
+    }
+}
+
+/// Aligns what is made of the fixture `file`: a sound is trimmed first, and of
+/// a video the sound is taken.
+fn is_picked_up_after_a_restart(file: &str) {
     let root = TestRoot::with_config(|config| {
         config.providers.test_provider.sounds = true;
         config.providers.test_provider.latency = Duration::from_secs(3600);
     });
-    let sound = root.bundles().join("line.wav");
-    write(&sound, SoundLayout::Mono, &[0.25; 48_000]);
     let mut studio = InProcess::new(&root.engine);
     let film = &mut Film::new(&mut studio, root.bundles(), 24, (128, 96));
-    film.owner = film.create_cue("Line", None).into();
-    let sound = source(film, &sound);
-    let text = prompt(film, "one two");
-    let aligned = film.add("alignment", []);
-    film.connect((sound, "media"), (aligned, "audio"));
-    film.connect((text, "text"), (aligned, "text"));
+    let source = source(film, &fixture(file));
+    let aligned = match file.ends_with("wav") {
+        true => {
+            let cut = [("in_point", millis(10))];
+            let trimmed = fed(film, "trim_pad_offset", (source, "media"), cut);
+            align(film, (trimmed, "audio"), "one two")
+        }
+        false => align(film, (source, "media"), "one two"),
+    };
     film.set_output(aligned);
     film.start(None).unwrap();
     film.job_once(|job| job.state == JobState::Submitted);
-    let (shot, owner) = (film.shot, film.owner);
+    let shot = film.shot;
 
     let root = root.restart_with(|config| config.providers.test_provider.sounds = true);
 
     let mut studio = InProcess::new(&root.engine);
     let path = root.bundles().join("Lighthouse.studio");
     let film = &mut Film::reopened(&mut studio, &path, shot);
-    film.owner = owner;
     film.job_once(|job| job.state == JobState::Succeeded);
     assert_eq!(film.run(), RunOutcome::Succeeded);
     assert_eq!(film.jobs().len(), 1, "it isn't submitted again");

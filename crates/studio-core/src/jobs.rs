@@ -260,7 +260,7 @@ impl JobRequest {
     }
 
     /// The input that its Node puts out as it is, before what the Job makes.
-    pub(crate) fn passed_on(&self) -> Option<&MediaRef> {
+    pub fn passed_on(&self) -> Option<&MediaRef> {
         match self {
             JobRequest::Alignment { audio, .. } => Some(audio),
             _ => None,

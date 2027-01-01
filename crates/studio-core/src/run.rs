@@ -59,6 +59,7 @@ use crate::routing::RejectionReason;
 use crate::services::Services;
 use crate::sound_io::SoundIo;
 use crate::sounds::measure_values;
+use crate::speech::insists_on_words;
 use crate::time::{Rational, TimeRange};
 use crate::words::WordTimings;
 use crate::writer::{OwnerLedger, WriterClient};
@@ -365,7 +366,8 @@ pub(crate) fn reuse(
         };
         let outputs = cache.peek(&node.key, descriptor.cost);
         outputs.is_some_and(|outputs| {
-            unfilled_port(descriptor, &outputs.values).is_none() && asks.take(&outputs.fallbacks)
+            unfilled_port(descriptor, node, &outputs.values).is_none()
+                && asks.take(&outputs.fallbacks)
         })
     };
     Reuse::of(dag, |node| {
@@ -703,7 +705,7 @@ fn execute(
         supervisor,
     };
     let outputs = executor.execute(&ctx, inputs)?;
-    if let Some(port) = unfilled_port(descriptor, &outputs) {
+    if let Some(port) = unfilled_port(descriptor, node, &outputs) {
         return Err(ExecError::failed(format!(
             "the executor put no {} value on the output {:?}",
             port.ty, port.name
@@ -712,14 +714,20 @@ fn execute(
     Ok(outputs)
 }
 
-/// The first of the type's output ports that `outputs` has no value of the
-/// right kind for, and that isn't optional or has one of another.
-fn unfilled_port<'a>(descriptor: &'a NodeTypeDescriptor, outputs: &Values) -> Option<&'a PortDecl> {
+/// The first of the type's output ports that holds a value of the wrong kind in
+/// `outputs`, or that is empty and that `node` needs filled: every one that isn't
+/// optional, and that for Word Timings if it insists on them.
+fn unfilled_port<'a>(
+    descriptor: &'a NodeTypeDescriptor,
+    node: &DagNode,
+    outputs: &Values,
+) -> Option<&'a PortDecl> {
+    let insists = |port: &PortDecl| port.ty == PortType::Words && insists_on_words(&node.params);
     descriptor
         .outputs
         .iter()
         .find(|port| !match outputs.get(&port.name) {
-            None if port.optional => true,
+            None if port.optional => !insists(port),
             Some(Value::Text(_)) => port.ty == PortType::Text,
             Some(Value::PoseTrack(_)) => port.ty == PortType::PoseTrack,
             Some(Value::Camera(_)) => port.ty == PortType::Camera,
@@ -824,7 +832,7 @@ fn cached_or_execute(
             ExecError::failed(format!("cannot read the cached result: {error}"))
         })?;
         if let Some((tier, mut outputs)) = cached
-            && unfilled_port(descriptor, &outputs.values).is_none()
+            && unfilled_port(descriptor, node, &outputs.values).is_none()
             && env.takes(&outputs.fallbacks)
         {
             let outcome = match tier {

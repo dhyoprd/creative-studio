@@ -417,10 +417,8 @@ impl ExecCtx<'_> {
                     self.node.node_type
                 ))
             })?;
-            // An Endpoint that says it gives them does so every time.
-            let promised = declared.ty == PortType::Words && endpoint.limits.speech.words;
             Ok(PortDecl {
-                optional: declared.optional && !promised,
+                optional: declared.optional && !endpoint.promises(declared.ty),
                 ..declared.clone()
             })
         };

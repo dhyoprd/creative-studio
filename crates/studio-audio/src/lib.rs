@@ -79,7 +79,7 @@ fn text_to_speech() -> NodeTypeDescriptor {
             PortDecl::optional("words", PortType::Words),
         ],
         params: params.map(|(name, value)| (name.to_owned(), value)).into(),
-        added_params: BTreeSet::from([WORDS_PARAM.to_owned()]),
+        added_params: BTreeSet::new(),
         reads_set: false,
         cost: CostClass::Expensive,
         capability: Some(Capability::TextToSpeech),
@@ -101,18 +101,23 @@ fn sound_effect_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest
     })
 }
 
-/// The Text to speech Node's Job: its text as it is, the Voice compile
-/// resolved, its language, if it has one, and its seed. Text that wasn't known
-/// at compile is only now held against what the Endpoint takes.
-fn text_to_speech_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
-    let missing = |what| ExecError::failed(format!("the {TEXT_TO_SPEECH} Node has no {what}"));
+/// The text on the `text` input, if it has any words. One that wasn't known at
+/// compile is only now held against what the Endpoint takes.
+fn text_taken<'a>(ctx: &ExecCtx<'_>, inputs: &'a Values) -> Result<Option<&'a str>, ExecError> {
     let text = inputs.get("text").and_then(Value::as_text);
     let text = text.filter(|text| !text.trim().is_empty());
-    let text = text.ok_or_else(|| missing("text to speak"))?;
-    if let Some(endpoint) = &ctx.node.endpoint {
+    if let Some((text, endpoint)) = text.zip(ctx.node.endpoint.as_ref()) {
         let taken = endpoint.limits.speech.take_text(text_length(text));
         taken.map_err(|unmet| ExecError::failed(format!("{}: {unmet}", endpoint.id)))?;
     }
+    Ok(text)
+}
+
+/// The Text to speech Node's Job: its text as it is, the Voice compile
+/// resolved, its language, if it has one, and its seed.
+fn text_to_speech_request(ctx: &ExecCtx<'_>, inputs: &Values) -> Result<JobRequest, ExecError> {
+    let missing = |what| ExecError::failed(format!("the {TEXT_TO_SPEECH} Node has no {what}"));
+    let text = text_taken(ctx, inputs)?.ok_or_else(|| missing("text to speak"))?;
     Ok(JobRequest::TextToSpeech {
         text: text.to_owned(),
         voice: ctx.voice()?,

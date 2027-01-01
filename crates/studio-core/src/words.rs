@@ -26,30 +26,37 @@ pub struct Word {
 #[serde(try_from = "Vec<Word>", into = "Vec<Word>")]
 pub struct WordTimings(#[schemars(with = "Vec<Word>")] Arc<[Word]>);
 
-/// Why something said of a sound can't be the times of its words.
+/// Why something said of a sound can't be the times of its words. By how much
+/// is in milliseconds.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MistimedWords {
-    #[error("the word {word:?} starts {} before the sound does", about(*early))]
-    BeforeTheSound { word: String, early: Rational },
-    #[error("the word {word:?} starts {} before the one before it has ended", about(*early))]
-    Backwards { word: String, early: Rational },
-    #[error("the word {word:?} ends {} before it starts", about(*early))]
-    EndsFirst { word: String, early: Rational },
-    #[error("the word {word:?} ends {} after the sound does", about(*late))]
-    PastTheSound { word: String, late: Rational },
-    #[error("the word {word:?} has times that can't be reckoned with")]
-    Unreckonable { word: String },
+    #[error("there are none")]
+    Missing,
+    #[error("the word {word:?} starts {early} ms before the sound does")]
+    BeforeTheSound { word: String, early: u64 },
+    #[error("the word {word:?} is {early} ms ahead of the end of the one before it")]
+    Backwards { word: String, early: u64 },
+    #[error("the word {word:?} ends {early} ms before it starts")]
+    EndsFirst { word: String, early: u64 },
+    #[error("the word {word:?} goes on for {late} ms after the sound has ended")]
+    PastTheSound { word: String, late: u64 },
 }
 
-/// `time` to the hundredth of a second.
-fn about(time: Rational) -> String {
-    format!("{:.2} s", time.num() as f64 / f64::from(time.den()))
+/// By how many milliseconds `time` is short of `least`, if that is more than
+/// `tolerance`. It is exact however finely either is given.
+fn behind(time: Rational, least: Rational, tolerance: Rational) -> Option<u64> {
+    let whole = |time: Rational| (i128::from(time.num()), i128::from(time.den()));
+    let [(time, per), (least, least_per), (most, most_per)] = [time, least, tolerance].map(whole);
+    let by = least * per - time * least_per;
+    let per = per * least_per;
+    let too_much = by * most_per > most * per;
+    too_much.then(|| u64::try_from((by * 1000 + per - 1) / per).unwrap_or(u64::MAX))
 }
 
 impl WordTimings {
     /// How far off a Provider may be, in seconds, before what it says is
     /// refused: a tenth of a second. A compressed sound can end that much
-    /// before or after what it was made from, and nobody sees a subtitle that
+    /// before or after what it was made from, and nobody notices a word that
     /// is off by less.
     pub fn tolerance() -> Rational {
         Rational::new(1, 10).expect("ten isn't zero")
@@ -58,8 +65,11 @@ impl WordTimings {
     /// `words`, as somebody says they are in a sound that lasts `length`. Each
     /// time that is off by no more than [`WordTimings::tolerance`] is put
     /// right: at the start of the sound, at the end of it, or at the end of the
-    /// word before.
+    /// word before. No words at all say nothing of a sound.
     pub fn within(words: Vec<Word>, length: Rational) -> Result<WordTimings, MistimedWords> {
+        if words.is_empty() {
+            return Err(MistimedWords::Missing);
+        }
         WordTimings::corrected(words, Some(length), Self::tolerance())
     }
 
@@ -74,37 +84,25 @@ impl WordTimings {
     ) -> Result<WordTimings, MistimedWords> {
         let mut last = None;
         for word in &mut words {
-            // By how much `time` is short of `least`, if that is too much.
-            let behind = |time: Rational, least: Rational| -> Result<Option<Rational>, _> {
-                if time >= least {
-                    return Ok(None);
-                }
-                let by = least.checked_sub(time);
-                let by = by.ok_or_else(|| MistimedWords::Unreckonable {
-                    word: word.text.clone(),
-                })?;
-                Ok(Some(by).filter(|by| *by > tolerance))
-            };
-            let name = || word.text.clone();
             let earliest = last.unwrap_or(Rational::ZERO);
-            if let Some(early) = behind(word.start, earliest)? {
+            let latest = length.unwrap_or(word.end.max(word.start).max(earliest));
+            let behind = |time, least| behind(time, least, tolerance);
+            let name = || word.text.clone();
+            let early = behind(word.start, earliest).or_else(|| behind(word.end, earliest));
+            if let Some(early) = early {
                 let word = name();
                 return Err(match last {
                     None => MistimedWords::BeforeTheSound { word, early },
                     Some(_) => MistimedWords::Backwards { word, early },
                 });
             }
-            if let Some(early) = behind(word.end, word.start)? {
-                return Err(MistimedWords::EndsFirst {
-                    word: name(),
-                    early,
-                });
+            if let Some(early) = behind(word.end, word.start) {
+                let word = name();
+                return Err(MistimedWords::EndsFirst { word, early });
             }
-            let latest = length.unwrap_or(word.end.max(word.start).max(earliest));
-            for time in [word.start, word.end] {
-                if let Some(late) = behind(latest, time)? {
-                    return Err(MistimedWords::PastTheSound { word: name(), late });
-                }
+            if let Some(late) = behind(latest, word.start.max(word.end)) {
+                let word = name();
+                return Err(MistimedWords::PastTheSound { word, late });
             }
             word.start = word.start.max(earliest).min(latest);
             word.end = word.end.max(word.start).min(latest);
@@ -162,9 +160,8 @@ mod tests {
 
     #[test]
     fn times_that_are_right_stay_as_they_are() {
-        for right in [&[][..], &[[0, 50], [50, 50], [60, 200]]] {
-            assert_eq!(within(right).unwrap(), words(right));
-        }
+        let right = [[0, 50], [50, 50], [60, 200]];
+        assert_eq!(within(&right).unwrap(), words(&right));
     }
 
     #[test]
@@ -178,22 +175,42 @@ mod tests {
     #[test]
     fn what_is_off_by_more_is_refused_and_says_what_is_wrong() {
         let why = |times| within(times).unwrap_err().to_string();
+        assert_eq!(why(&[]), "there are none");
         assert_eq!(
             why(&[[-11, 50]]),
-            "the word \"word0\" starts 0.11 s before the sound does"
+            "the word \"word0\" starts 110 ms before the sound does"
         );
-        assert_eq!(
-            why(&[[0, 50], [39, 60]]),
-            "the word \"word1\" starts 0.11 s before the one before it has ended"
-        );
+        let ahead = "the word \"word1\" is 110 ms ahead of the end of the one before it";
+        assert_eq!(why(&[[0, 50], [39, 60]]), ahead);
+        assert_eq!(why(&[[0, 50], [45, 39]]), ahead);
         assert_eq!(
             why(&[[50, 30]]),
-            "the word \"word0\" ends 0.20 s before it starts"
+            "the word \"word0\" ends 200 ms before it starts"
         );
         assert_eq!(
             why(&[[0, 50], [150, 211]]),
-            "the word \"word1\" ends 0.11 s after the sound does"
+            "the word \"word1\" goes on for 110 ms after the sound has ended"
         );
+    }
+
+    #[test]
+    fn times_are_held_against_each_other_however_finely_they_are_given() {
+        let length = Rational::new(44_101, 44_100).unwrap();
+        let word = |end| Word {
+            text: "one".to_owned(),
+            start: Rational::ZERO,
+            end,
+        };
+        let nanos = |nanos| word(Rational::new(nanos, 1_000_000_000).unwrap());
+
+        let just_past = WordTimings::within(vec![nanos(1_000_022_677)], length).unwrap();
+        assert_eq!(just_past.words(), [word(length)]);
+        let too_far = WordTimings::within(vec![nanos(1_100_022_677)], length);
+        let late = MistimedWords::PastTheSound {
+            word: "one".to_owned(),
+            late: 101,
+        };
+        assert_eq!(too_far, Err(late));
     }
 
     #[test]

@@ -555,7 +555,18 @@ fn collect(
     blobs: &BlobStore,
     reader: &dyn MediaReader,
 ) -> Result<Values, Kept> {
-    let (passed_to, ports) = ports.split_at(ports.len().min(passed_on.iter().len()));
+    let mut values = Values::new();
+    // How long the last sound is.
+    let mut heard = None;
+    let length = |media: &MediaRef| media.spec.sound().map(|sound| sound.duration);
+    let ports = match (passed_on, ports.split_first()) {
+        (Some(media), Some((port, rest))) => {
+            heard = length(&media);
+            values.insert(port.name.clone(), Value::Media(media));
+            rest
+        }
+        _ => ports,
+    };
     let needed = ports.iter().rposition(|port| !port.optional);
     let needed = needed.map_or(0, |last| last + 1);
     if outputs.len() < needed {
@@ -564,12 +575,6 @@ fn collect(
             outputs.len(),
         )));
     }
-    let length = |media: &MediaRef| media.spec.sound().map(|sound| sound.duration);
-    // How long the last sound is.
-    let mut heard = passed_on.as_ref().and_then(length);
-    let passed_on = passed_on.into_iter().map(Value::Media);
-    let passed_to = passed_to.iter().map(|port| port.name.clone());
-    let mut values = Values::from_iter(passed_to.zip(passed_on));
     for (port, output) in ports.iter().zip(outputs) {
         let value = match output {
             JobOutput::File(file) => {
