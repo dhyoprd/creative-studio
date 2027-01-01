@@ -1,5 +1,5 @@
-//! Where the bytes of the Assets in a Set are. The engine is asked once for each,
-//! as the picture is drawn by this window and not by the engine.
+//! Where the bytes are of the Assets that are drawn here. The engine is asked once for
+//! each, as it draws none of them itself.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

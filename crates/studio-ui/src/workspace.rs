@@ -36,8 +36,8 @@ use crate::legible;
 use crate::listening::Listening;
 use crate::new_project::{Filled, NewProject};
 use crate::node_graph::{self, NodeGraphPanel, RunAction, Shown};
+use crate::pictures::{self, Pictures};
 use crate::playback::{PlaybackKey, PlaybackUi};
-use crate::portraits::Portraits;
 use crate::preview_panel;
 use crate::project_settings::ProjectSettings;
 use crate::projection::Projection;
@@ -256,6 +256,8 @@ pub struct Workspace {
     viewport: Viewport,
     /// What the Set Viewport's picture is drawn on.
     screen: Screen,
+    /// The pictures of 3D Assets.
+    pictures: pictures::Drawn,
     /// The last thing that went wrong, until the user dismisses it.
     notice: Option<String>,
     new_project: Option<NewProject>,
@@ -307,6 +309,7 @@ impl Workspace {
             timeline_focused: false,
             viewport: Viewport::new(previews, cc.wgpu_render_state.clone(), &cc.egui_ctx),
             screen: Screen::new(cc.wgpu_render_state.clone(), media),
+            pictures: pictures::Drawn::default(),
             notice: None,
             new_project: None,
             settings: Settings::new(),
@@ -1689,6 +1692,7 @@ impl eframe::App for Workspace {
                 viewport: &mut self.viewport,
                 listening: self.listening,
                 screen: &mut self.screen,
+                pictures: &mut self.pictures,
                 settled,
                 intents: &mut intents,
             };
@@ -1738,6 +1742,7 @@ impl eframe::App for Workspace {
         self.sync_waveforms();
         self.sync_set_viewport();
         self.screen.end_frame();
+        self.pictures.end_frame(&self.screen);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1915,6 +1920,7 @@ struct Panels<'a> {
     viewport: &'a mut Viewport,
     listening: Listening,
     screen: &'a mut Screen,
+    pictures: &'a mut pictures::Drawn,
     /// Nothing is in flight, and what is shown is as new as what is known.
     settled: bool,
     intents: &'a mut Vec<Intent>,
@@ -1970,12 +1976,13 @@ impl Behavior<Panel> for Panels<'_> {
             }
             (Panel::Assets, Some(open)) => {
                 if let Some(project) = open.projection.project() {
-                    let portraits = &mut Portraits {
+                    let pictures = &mut Pictures {
                         files: &mut open.set_viewport.files,
                         screen: self.screen,
+                        drawn: self.pictures,
                     };
                     let scores = &mut open.scores;
-                    let outcome = assets::show(ui, project, self.selection, scores, portraits);
+                    let outcome = assets::show(ui, project, self.selection, scores, pictures);
                     self.intents.extend(outcome.select.map(Intent::Select));
                     self.intents.extend(looks(&outcome.scores));
                     let play = outcome.play.map(|asset| PlaybackSource::Asset { asset });
@@ -2002,19 +2009,14 @@ impl Behavior<Panel> for Panels<'_> {
                         project: open.projection.project_id(),
                         scope: shot.map(|shot| open.set_viewport.scope(project, shot)),
                     };
-                    let portraits = &mut Portraits {
+                    let pictures = &mut Pictures {
                         files: &mut open.set_viewport.files,
                         screen: self.screen,
+                        drawn: self.pictures,
                     };
                     let scores = &mut open.scores;
-                    let outcome = (open.inspector).show(
-                        ui,
-                        project,
-                        self.selection,
-                        shown,
-                        scores,
-                        portraits,
-                    );
+                    let outcome =
+                        (open.inspector).show(ui, project, self.selection, shown, scores, pictures);
                     self.intents.extend(looks(&outcome.scores));
                     let play = owner.zip(outcome.play);
                     let play = play.map(|(owner, take)| PlaybackSource::take_of(owner, Some(take)));

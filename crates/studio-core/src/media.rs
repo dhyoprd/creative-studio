@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::blobs::BlobHash;
-use crate::camera::{Millionths, normalised};
+use crate::camera::{Millionths, about, followed, normalised, rounded};
 use crate::sets::TransformProblem;
 use crate::time::Rational;
 
@@ -71,6 +71,7 @@ impl MediaSpec {
     /// know better.
     pub(crate) fn upright(&self) -> Correction {
         match self {
+            // No reader finds one that can't be, and none would refuse a file for it.
             MediaSpec::Splat(splat) => splat.upright.checked().unwrap_or_default(),
             // A glTF is upright, and nothing else has a way up.
             MediaSpec::Mesh(_)
@@ -301,6 +302,28 @@ impl Correction {
         ],
         scale: Millionths::ONE,
     };
+
+    /// With everything turned on by `quarters` of a turn about the axis `axis` of glTF,
+    /// of which 0 is x: by the right hand, and the other way below 0.
+    pub fn turned_on(self, axis: usize, quarters: i32) -> Correction {
+        let mut way = [0.0; 3];
+        way[axis] = 1.0;
+        let turn = about(way, f64::from(quarters) * std::f64::consts::FRAC_PI_2);
+        let to = followed(self.rotation.map(Millionths::value), turn);
+        // Of quarter turns alone there are only these numbers. Without what rounding
+        // adds, all the way around is no change.
+        let known = [0.0, 0.5, std::f64::consts::FRAC_1_SQRT_2, 1.0];
+        let exact = |part: f64| {
+            let mut near = known.into_iter();
+            let found = near.find(|known| (known - part.abs()).abs() < 1e-5)?;
+            Some(found * part.signum())
+        };
+        let rotation = match to.map(exact) {
+            [Some(x), Some(y), Some(z), Some(w)] => rounded([x, y, z, w]),
+            _ => rounded(to),
+        };
+        Correction { rotation, ..self }
+    }
 
     /// As it is kept, if it is one.
     pub(crate) fn checked(self) -> Result<Correction, TransformProblem> {
@@ -839,6 +862,28 @@ mod tests {
     use super::*;
 
     /// Turned by a quarter about x, and made twice as large.
+    #[test]
+    fn four_quarters_about_an_axis_are_no_change() {
+        for axis in 0..3 {
+            let mut turned = Correction::NONE;
+            for _ in 0..4 {
+                turned = turned.turned_on(axis, 1);
+            }
+            assert_eq!(turned, Correction::NONE);
+            assert_eq!(turned.turned_on(axis, -1).turned_on(axis, 1), turned);
+        }
+    }
+
+    #[test]
+    fn a_quarter_goes_about_the_axis_of_the_world() {
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let kept = |numbers: [f64; 4]| numbers.map(|it| Millionths::new(it).unwrap());
+        let tilted = Correction::NONE.turned_on(0, 1);
+        assert_eq!(tilted.rotation, kept([half, 0.0, 0.0, half]));
+        let turned = tilted.turned_on(1, 1);
+        assert_eq!(turned.rotation, kept([0.5, 0.5, -0.5, 0.5]));
+    }
+
     #[test]
     fn a_corrected_box_still_holds_everything() {
         let corner = |metres: [f64; 3]| metres.map(|side| Millionths::new(side).unwrap());

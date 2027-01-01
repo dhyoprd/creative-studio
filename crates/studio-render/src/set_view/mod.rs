@@ -3,10 +3,10 @@
 //! shown is what Providers get. It is drawn where it is shown and when it
 //! changes: it is no session, and nobody else is sent it.
 
+mod asset_picture;
 mod drawing;
 mod pick;
 mod place;
-mod portrait;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,10 +25,10 @@ use crate::renderer::{Gpu, RenderError};
 use crate::sky::{Sky, SkyMaker};
 use crate::uploads::{State, Uploads, Wake};
 use crate::view::{Orbit, View, after};
+pub use asset_picture::{AssetPicture, Pictured};
 use drawing::Drawing;
 pub use pick::{Target, light_position};
 use place::{bounds, placed, spec_bounds};
-pub use portrait::{Pictured, Portrait};
 
 /// Behind everything, in linear light.
 const BACKGROUND: wgpu::Color = wgpu::Color {
@@ -278,7 +278,7 @@ impl SetRenderer {
                     drawing.a_box(bounds(piece), &placed(piece), colour);
                 }
             }
-            self.paint(shown, drawing, &held, targets);
+            self.paint(shown, &view, drawing, &held, targets);
             self.drawn = Some(Drawn {
                 view: shown.clone(),
                 pieces,
@@ -375,14 +375,20 @@ impl SetRenderer {
         })
     }
 
-    /// Draws `shown` with `drawing` in it.
-    fn paint(&self, shown: &SetView, mut drawing: Drawing, held: &Held, targets: &Targets) {
+    /// Draws `shown`, which is seen as `view` says, with `drawing` in it.
+    fn paint(
+        &self,
+        shown: &SetView,
+        view: &View,
+        mut drawing: Drawing,
+        held: &Held,
+        targets: &Targets,
+    ) {
         let Gpu { device, queue, .. } = &*self.gpu;
         let (width, height) = (targets.texture.width(), targets.texture.height());
-        let view = shown.view(f64::from(width) / f64::from(height));
         let sky = held.sky.as_deref();
-        let lit = (self.lighting).prepare(&self.gpu, &shown.set, sky, &view, height);
-        let meshes = (self.meshes).prepare(&self.gpu, &view, &held.meshes, &lit);
+        let lit = (self.lighting).prepare(&self.gpu, &shown.set, sky, view, height);
+        let meshes = (self.meshes).prepare(&self.gpu, view, &held.meshes, &lit);
 
         let to_clip = after(&view.to_clip(), &view.to_eye());
         let middle = drawing.middle.map(|x| x as f32);

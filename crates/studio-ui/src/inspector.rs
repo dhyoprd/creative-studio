@@ -25,7 +25,7 @@ use crate::drafts::{Drafts, Entry};
 use crate::drift::{self, Scores};
 use crate::legible::aside;
 use crate::node_graph::type_title;
-use crate::portraits::Portraits;
+use crate::pictures::Pictures;
 use crate::rows::action;
 use crate::selection::Selection;
 use crate::terms;
@@ -221,11 +221,16 @@ impl InspectorPanel {
         selection: Selection,
         shown: Shown<'_>,
         scores: &mut Scores,
-        portraits: &mut Portraits<'_>,
+        pictures: &mut Pictures<'_>,
     ) -> Outcome {
         let mut out = Outcome::default();
         let clip = selection.clip_in(project);
         match selection.owned_in(project) {
+            _ if let Some(asset) = selection.asset_in(project) => {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.three_d_asset(ui, asset, shown, pictures, &mut out);
+                });
+            }
             Some(owned) => {
                 let node = selection.node().and_then(|node| owned.graph.node(node));
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -237,7 +242,7 @@ impl InspectorPanel {
                         self.in_set(ui, project, (shot, part), shown, &mut out);
                         ui.separator();
                         if let Some(asset) = set_parts::asset_of(project, shot, part) {
-                            self.three_d_asset(ui, asset, shown, portraits, &mut out);
+                            self.three_d_asset(ui, asset, shown, pictures, &mut out);
                             ui.separator();
                         }
                     }
@@ -252,11 +257,6 @@ impl InspectorPanel {
                 None if let Some(track) = selection.track_in(project) => {
                     egui::ScrollArea::vertical()
                         .show(ui, |ui| self.track(ui, project, track, &mut out));
-                }
-                None if let Some(asset) = selection.asset_in(project) => {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        self.three_d_asset(ui, asset, shown, portraits, &mut out);
-                    });
                 }
                 None => {
                     ui.centered_and_justified(|ui| ui.heading(Panel::Inspector.empty_heading()));

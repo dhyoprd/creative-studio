@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use common::studio::{BLUE, CYAN, GREEN, PINK, RED, Rgb, Studio, YELLOW, millionths, painted};
 use studio_core::{Asset, AssetId, Correction, MediaSpec, Millionths, SplatSpec};
-use studio_render::{DrawState, Eye, Orbit, Pictured, Portrait};
+use studio_render::{AssetPicture, DrawState, Eye, Orbit, Pictured};
 
 const SIZE: u32 = 96;
 
@@ -26,14 +26,14 @@ fn painted_box(studio: &mut Studio) -> Asset {
     }
 }
 
-fn pictured(studio: &Studio, of: &Portrait, asset: &Asset) -> Pictured {
+fn pictured(studio: &Studio, of: &AssetPicture, asset: &Asset) -> Pictured<wgpu::Texture> {
     let file = studio.files.get(&asset.blob).cloned().map(Ok);
-    let found = studio.renderer.portrait(of, (SIZE, SIZE), file);
+    let found = studio.renderer.picture_asset(of, (SIZE, SIZE), file);
     found.unwrap()
 }
 
 /// The colours of its pixels, row by row from the top.
-fn pixels(studio: &Studio, of: &Portrait, asset: &Asset) -> Vec<Rgb> {
+fn pixels(studio: &Studio, of: &AssetPicture, asset: &Asset) -> Vec<Rgb> {
     let texture = loop {
         match pictured(studio, of, asset) {
             Pictured::Drawn(texture) => break texture,
@@ -56,7 +56,7 @@ fn count(pixels: &[Rgb], color: Rgb) -> usize {
 fn an_asset_is_pictured_as_it_is_corrected() {
     let mut studio = Studio::new();
     let mut asset = painted_box(&mut studio);
-    let upright = pixels(&studio, &Portrait::alone(&asset), &asset);
+    let upright = pixels(&studio, &AssetPicture::alone(&asset), &asset);
     for side in [BLUE, RED, GREEN] {
         assert!(count(&upright, side) > 300, "{side:?}");
     }
@@ -71,16 +71,16 @@ fn an_asset_is_pictured_as_it_is_corrected() {
 
     // On its head, and facing the other way.
     asset.correction.rotation = millionths([1.0, 0.0, 0.0, 0.0]);
-    let turned = pixels(&studio, &Portrait::alone(&asset), &asset);
+    let turned = pixels(&studio, &AssetPicture::alone(&asset), &asset);
     for side in [YELLOW, RED, PINK] {
         assert!(count(&turned, side) > 300, "{side:?}");
     }
     assert_eq!(count(&turned, GREEN), 0);
 
-    let before = Portrait::alone(&asset);
+    let before = AssetPicture::alone(&asset);
     asset.correction.scale = Millionths::whole(3);
     assert_eq!(
-        Portrait::alone(&asset),
+        AssetPicture::alone(&asset),
         before,
         "it is as large in the picture"
     );
@@ -93,7 +93,7 @@ fn a_person_shows_how_large_an_asset_is() {
     let mut fronts = Vec::new();
     for scale in [0.5, 1.0, 4.0] {
         asset.correction.scale = Millionths::new(scale).unwrap();
-        let seen = pixels(&studio, &Portrait::beside_a_person(&asset), &asset);
+        let seen = pixels(&studio, &AssetPicture::beside_a_person(&asset), &asset);
         let (left, right): (Vec<_>, Vec<_>) = {
             let halves = seen.chunks_exact(SIZE as usize);
             halves.map(|row| row.split_at(SIZE as usize / 2)).unzip()
@@ -110,12 +110,12 @@ fn a_person_shows_how_large_an_asset_is() {
 
 /// A Set that is shown meanwhile isn't drawn again for it.
 #[test]
-fn a_portrait_leaves_the_last_picture_of_a_set_alone() {
+fn a_picture_of_an_asset_leaves_the_last_picture_of_a_set_alone() {
     let mut studio = Studio::new();
     let asset = painted_box(&mut studio);
     studio.place(&painted(), [0.0; 3]);
     let set = studio.shown(Eye::Outside(Orbit::default()));
-    pixels(&studio, &Portrait::alone(&asset), &asset);
+    pixels(&studio, &AssetPicture::alone(&asset), &asset);
     assert!(studio.renderer.read_back().unwrap().data == set.frame.data);
     assert_eq!(studio.state(), DrawState::Drawn);
 }
@@ -124,13 +124,13 @@ fn a_portrait_leaves_the_last_picture_of_a_set_alone() {
 fn what_cannot_be_pictured_says_why() {
     let mut studio = Studio::new();
     let mut asset = painted_box(&mut studio);
-    let portrait = Portrait::alone(&asset);
+    let picture = AssetPicture::alone(&asset);
     let refused = |why: &str| Ok(Pictured::Refused(why.to_owned()));
     let size = (SIZE, SIZE);
     let gone = Some(Err("it is gone".to_owned()));
-    let found = studio.renderer.portrait(&portrait, size, gone);
+    let found = studio.renderer.picture_asset(&picture, size, gone);
     assert_eq!(found.map_err(|e| e.to_string()), refused("it is gone"));
-    let found = studio.renderer.portrait(&portrait, size, None);
+    let found = studio.renderer.picture_asset(&picture, size, None);
     assert_eq!(found.map_err(|e| e.to_string()), Ok(Pictured::Waiting));
 
     let MediaSpec::Mesh(mesh) = &asset.spec else {
@@ -142,7 +142,7 @@ fn what_cannot_be_pictured_says_why() {
         bounds: mesh.bounds,
         upright: Correction::NONE,
     });
-    let found = pictured(&studio, &Portrait::alone(&asset), &asset);
+    let found = pictured(&studio, &AssetPicture::alone(&asset), &asset);
     assert_eq!(
         found,
         Pictured::Refused("splats can't be shown yet".to_owned())

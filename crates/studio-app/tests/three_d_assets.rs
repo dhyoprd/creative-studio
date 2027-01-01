@@ -102,26 +102,42 @@ fn an_asset_is_corrected_beside_a_set_piece_of_it() {
     assert!(pier.ui.has("Crate, Set Piece, in the Location"));
 }
 
+/// Also while a Shot is selected, whose Set goes on being shown.
+#[test]
+fn the_shot_stays_selected_with_an_asset() {
+    let mut pier = open();
+    assert!(pier.ui.has("Lens"));
+    pier.ui.click("Box, Mesh");
+    assert!(pier.ui.has("Asset scale"));
+    assert!(pier.ui.has("Lens"), "the Set is still there");
+    pier.ui.click("Storyboard");
+    pier.ui.click("Arrival");
+    assert!(!pier.ui.has("Asset scale"));
+}
+
 #[test]
 fn a_three_d_asset_let_go_on_the_timeline_says_why_it_cannot_go_there() {
+    let why = "“Box” can't go on the Timeline";
+    // Where there is no Track yet.
+    let mut pier = open();
+    let timeline = pier
+        .ui
+        .rect("Seed the Timeline from the Storyboard, or add a Track");
+    pier.ui.drag_to("Box, Mesh", timeline.center());
+    assert!(pier.ui.mentions(why));
+    assert!(!pier.ui.has("Asset scale"), "a drag is no click");
+
     let mut pier = open();
     let project = pier.project;
+    let kind = TrackKind::Video;
     (pier.ui.root)
-        .send(Command::AddTrack {
-            project,
-            kind: TrackKind::Video,
-        })
+        .send(Command::AddTrack { project, kind })
         .unwrap();
     pier.ui.settle();
     let lane = pier.ui.rect("Lane of Video 1");
-    pier.ui
-        .drag_to("Box, Mesh", pos2(lane.left() + 80.0, lane.center().y));
-    assert!(pier.ui.mentions("“Box” can't go on the Timeline"));
+    let at = pos2(lane.left() + 80.0, lane.center().y);
+    pier.ui.drag_to("Box, Mesh", at);
+    assert!(pier.ui.mentions(why));
     let timeline = pier.now().timeline;
     assert!(timeline.tracks.iter().all(|track| track.clips.is_empty()));
-
-    // Neither does the click of a drag select it.
-    assert!(!pier.ui.has("Asset scale"));
-    pier.ui.click("Box, Mesh");
-    assert!(pier.ui.has("Asset scale"));
 }

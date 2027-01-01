@@ -29,7 +29,7 @@ const PERSON: [f64; 2] = [0.64, 1.75];
 
 /// What a picture of an Asset shows. Two that are equal are the same picture.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Portrait {
+pub struct AssetPicture {
     media: MediaRef,
     correction: Correction,
     beside_a_person: bool,
@@ -37,31 +37,41 @@ pub struct Portrait {
 
 /// What there is of a picture of an Asset.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Pictured {
+pub enum Pictured<Texture> {
     /// Nothing until the Asset is read.
     Waiting,
-    Drawn(wgpu::Texture),
+    Drawn(Texture),
     /// Nothing, for this reason.
     Refused(String),
 }
 
-impl Portrait {
+impl<Texture> Pictured<Texture> {
+    /// The same with what `with` makes of the texture.
+    pub fn map<Other>(self, with: impl FnOnce(Texture) -> Other) -> Pictured<Other> {
+        match self {
+            Pictured::Waiting => Pictured::Waiting,
+            Pictured::Drawn(texture) => Pictured::Drawn(with(texture)),
+            Pictured::Refused(why) => Pictured::Refused(why),
+        }
+    }
+}
+
+impl AssetPicture {
     /// `asset` by itself. How large it is can't be told from that.
-    pub fn alone(asset: &Asset) -> Portrait {
-        let correction = Correction {
-            scale: Millionths::ONE,
-            ..asset.correction
-        };
-        Portrait {
-            correction,
+    pub fn alone(asset: &Asset) -> AssetPicture {
+        AssetPicture {
+            media: asset.media(),
+            correction: Correction {
+                scale: Millionths::ONE,
+                ..asset.correction
+            },
             beside_a_person: false,
-            ..Portrait::beside_a_person(asset)
         }
     }
 
     /// `asset` with a person to its right who stands as low as it does.
-    pub fn beside_a_person(asset: &Asset) -> Portrait {
-        Portrait {
+    pub fn beside_a_person(asset: &Asset) -> AssetPicture {
+        AssetPicture {
             media: asset.media(),
             correction: asset.correction,
             beside_a_person: true,
@@ -140,14 +150,15 @@ impl SetRenderer {
     /// A picture of an Asset, `size` pixels large, in a texture of its own. What was
     /// drawn of a Set stays as it is. `file` says where the Asset's bytes are, once
     /// that is known, or why nobody will know.
-    pub fn portrait(
+    pub fn picture_asset(
         &self,
-        of: &Portrait,
+        of: &AssetPicture,
         size: (u32, u32),
         file: Option<Result<PathBuf, String>>,
-    ) -> Result<Pictured, RenderError> {
+    ) -> Result<Pictured<wgpu::Texture>, RenderError> {
         check_size(&self.gpu, size.0, size.1)?;
-        let (view, drawing) = of.view(f64::from(size.0) / f64::from(size.1));
+        let aspect = f64::from(size.0) / f64::from(size.1);
+        let (view, drawing) = of.view(aspect);
         let (states, meshes) = self.pieces(&view, |_| file.clone());
         match states.into_iter().next() {
             Some(DrawState::Drawn) => {}
@@ -156,9 +167,9 @@ impl SetRenderer {
         }
         let targets = Targets::new(&self.gpu, size.0, size.1);
         let held = Held { meshes, sky: None };
-        self.paint(&view, drawing, &held, &targets);
+        self.paint(&view, &view.view(aspect), drawing, &held, &targets);
         drop(held);
-        self.make_room();
+        self.gpu.meshes.make_room_beside_what_is_awaited();
         Ok(Pictured::Drawn(targets.texture))
     }
 }

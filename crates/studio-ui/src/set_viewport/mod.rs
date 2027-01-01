@@ -157,9 +157,10 @@ impl SetViewport {
         selection: Selection,
     ) -> Option<Selection> {
         let (item, _) = self.placed.take_if(|(_, since)| at >= *since)?;
-        let (Selection::Shot(shot) | Selection::InSet { shot, .. }) = selection else {
+        if let Selection::Node { .. } = selection {
             return None;
-        };
+        }
+        let shot = selection.shot()?;
         let part = SetPart::Item(item);
         set_parts::find(project, shot, part)?;
         self.list.focus_on(Some(part));

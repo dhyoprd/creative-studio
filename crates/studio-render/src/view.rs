@@ -210,13 +210,13 @@ impl Orbit {
             above,
         };
         let half = View::outside(&orbit, aspect).half;
-        let sides = [0, 1, 2].map(|i| (to[i] - from[i]) / 2.0);
+        let half_sides = [0, 1, 2].map(|i| (to[i] - from[i]) / 2.0);
         // What sticks out farthest to either side is a corner.
         let [right, up, back] =
-            (orbit.axes()).map(|axis| -> [f64; 3] { [0, 1, 2].map(|i| axis[i] * sides[i]) });
+            (orbit.axes()).map(|axis| -> [f64; 3] { [0, 1, 2].map(|i| axis[i] * half_sides[i]) });
         let away = (0..4).flat_map(|corner| {
-            let sign = [1.0, sign(corner, 0), sign(corner, 1)];
-            let along = |axis: [f64; 3]| dot(axis, sign);
+            let sides = [1.0, side_of(corner, 0), side_of(corner, 1)];
+            let along = |axis: [f64; 3]| dot(axis, sides);
             let near = along(back);
             [
                 along(right).abs() / half[0] + near.abs(),
@@ -241,7 +241,7 @@ impl Orbit {
     }
 }
 
-fn sign(bits: usize, which: usize) -> f64 {
+fn side_of(bits: usize, which: usize) -> f64 {
     if bits >> which & 1 == 0 { 1.0 } else { -1.0 }
 }
 
