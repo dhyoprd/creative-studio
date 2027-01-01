@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::compositor::CANVAS;
 use crate::light::{Lighting, Lit, SHADER};
 use crate::renderer::{Gpu, UNIFORM};
+use crate::solid::Solid;
 use crate::three_d::{
     Covers, Looks, Material, Mesh, Picture, Sampling, SeeThrough, Surface, Vertex, Wrap,
 };
@@ -34,14 +35,20 @@ pub(crate) struct GpuMesh {
     parts: Vec<Part>,
 }
 
+impl GpuMesh {
+    /// Its triangles, for whoever has to find one.
+    pub(crate) fn solids(&self) -> impl Iterator<Item = &Solid> {
+        self.parts.iter().map(|part| &part.solid)
+    }
+}
+
 /// What is drawn at once of a [`GpuMesh`].
 struct Part {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     corners: u32,
     look: Arc<Look>,
-    /// In the Asset's own space.
-    middle: [f64; 3],
+    solid: Solid,
 }
 
 /// A [`Material`] on the GPU.
@@ -160,7 +167,7 @@ impl MeshUploader {
         let all = surfaces.iter().flat_map(|surface| &surface.vertices);
         let size = count(|surface| surface.vertices.len()) * VERTEX;
         let vertices = buffer(size, wgpu::BufferUsages::VERTEX)?;
-        strips.fill(&vertices, all.clone().map(vertex_bytes));
+        strips.fill(&vertices, all.map(vertex_bytes));
         let mut first = 0;
         let moved = surfaces.iter().flat_map(|surface| {
             let before = first;
@@ -172,14 +179,12 @@ impl MeshUploader {
         });
         let indices = buffer(corners * 4, wgpu::BufferUsages::INDEX)?;
         strips.fill(&indices, moved);
-        let bounds = crate::three_d::bounds(all.map(|vertex| vertex.position));
-        let [from, to] = bounds.unwrap_or_default();
         Ok(Part {
             vertices,
             indices,
             corners: corners as u32,
+            solid: Solid::new(surfaces, look.is_two_sided),
             look,
-            middle: [0, 1, 2].map(|i| (f64::from(from[i]) + f64::from(to[i])) / 2.0),
         })
     }
 
@@ -554,7 +559,8 @@ impl MeshRenderer {
                 let parts = placed.mesh.parts.iter().enumerate();
                 let parts = parts.filter(|(_, part)| part.look.is_see_through);
                 parts.map(move |(part, it)| {
-                    let [x, y, z] = it.middle;
+                    let [from, to] = it.solid.bounds();
+                    let [x, y, z] = [0, 1, 2].map(|i| (from[i] + to[i]) / 2.0);
                     let [x, y, z, _] = apply(&placed.place, [x, y, z, 1.0]);
                     (view.distance([x, y, z]), (at, part))
                 })

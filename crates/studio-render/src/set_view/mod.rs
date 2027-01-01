@@ -4,6 +4,7 @@
 //! changes: it is no session, and nobody else is sent it.
 
 mod drawing;
+mod pick;
 mod place;
 
 use std::path::PathBuf;
@@ -24,6 +25,7 @@ use crate::sky::{Sky, SkyMaker};
 use crate::uploads::{State, Uploads, Wake};
 use crate::view::{Orbit, View, after};
 use drawing::Drawing;
+pub use pick::{Target, light_place};
 use place::{bounds, placed};
 
 /// Behind everything, in linear light.
@@ -130,11 +132,12 @@ struct Drawn {
     pieces: Vec<DrawState>,
     environment: Option<DrawState>,
     /// Kept for as long as they are shown.
-    _held: Held,
+    held: Held,
 }
 
 /// What of a Set is on the GPU for a picture.
 struct Held {
+    /// Of each Set Piece that is drawn, in the same order.
     meshes: Vec<Placed>,
     sky: Option<Arc<Sky>>,
 }
@@ -270,7 +273,7 @@ impl SetRenderer {
                 view: shown.clone(),
                 pieces,
                 environment,
-                _held: held,
+                held,
             });
             self.make_room();
         }

@@ -4,6 +4,7 @@
 //! client's change is seen as everywhere else. Where it is looked at from is
 //! UI state and goes through no API.
 
+mod arrange;
 mod clip;
 mod controls;
 mod edit;
@@ -14,23 +15,24 @@ mod screen;
 mod strip;
 
 use egui::{
-    Align, Color32, EventFilter, Key, Layout, Modifiers, PointerButton, Rect, Response, RichText,
-    Sense, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Align, Color32, EventFilter, Key, Layout, Modifiers, PointerButton, Pos2, Rect, Response,
+    RichText, Sense, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use studio_core::api::{Command, Reply};
 use studio_core::{
-    CameraKey, CameraPath, Error, Owner, Project, ProjectId, Rational, ResolvedSet, Revision,
-    SceneId, SetHolder, SetItemId, Shot, ShotId,
+    Camera, CameraKey, CameraPath, Error, Format, Owner, Project, ProjectId, Rational, ResolvedSet,
+    Revision, SceneId, SetHolder, SetItemId, Shot, ShotId,
 };
 use studio_render::{DrawState, Eye, Orbit, SetView, View};
 
+use arrange::Arranged;
 pub(crate) use clip::longest_fed;
 use controls::MoveForm;
 use edit::Change;
 pub(crate) use edit::Edit;
 use files::Files;
-use gizmo::{Handled, Handles};
-use list::ItemList;
+use gizmo::{Grip, Handled, Handles, Movable};
+use list::{Asked, ItemList, Put, Shown};
 pub(crate) use screen::Screen;
 use strip::Strip;
 
@@ -48,8 +50,8 @@ const STEP: f64 = 1.2;
 const TURN: f64 = 0.01;
 
 /// How to work the view from outside.
-const OUTSIDE: &str = "Drag the camera's handles to move and turn it. Anywhere else, drag to look \
-     around, drag with the right button to move, and scroll to come nearer. With the keyboard: \
+const OUTSIDE: &str = "Click something to select it, and drag its handles. The camera has them when \
+     nothing is selected. Anywhere else, drag to look around, drag with the right button to move, and scroll to come nearer. With the keyboard: \
      the arrows, with Shift to move, and + and \u{2212}.";
 const UNLIT: &str = "Nothing lights this Set, so it is lit evenly";
 const LENS: &str = "What the camera films, in the project's primary Format";
@@ -63,6 +65,8 @@ pub(crate) struct SetViewport {
     /// Shot's start.
     playhead: Option<(ShotId, Rational)>,
     handles: Handles,
+    /// What the handles of a Set Piece do.
+    grip: Grip,
     /// Whether a drag of a handle was given up whose button is still down.
     abandoned: bool,
     strip: Strip,
@@ -71,6 +75,10 @@ pub(crate) struct SetViewport {
     notice: Option<String>,
     /// The Shot's camera as a drag has it, shown until the project does.
     draft: Option<(ShotId, CameraPath)>,
+    /// The same of something in its Set.
+    arranged: Option<Arranged>,
+    /// Where the pointer was when its menu was opened.
+    menu_at: Option<Pos2>,
     pub(crate) files: Files,
     /// Whether the user wants the picture alone.
     without_list: bool,
@@ -81,6 +89,8 @@ pub(crate) struct SetViewport {
     /// What was placed from here, and since when it is there. It is selected once it
     /// is shown.
     placed: Option<(SetItemId, Revision)>,
+    /// Where the selected Set Piece is to be put.
+    put: Option<Put>,
 }
 
 /// What one frame of the panel asks for.
@@ -177,7 +187,7 @@ impl SetViewport {
             ui.centered_and_justified(|ui| ui.heading(why));
             return out;
         };
-        let set = match project.resolved_set(shot.id) {
+        let mut set = match project.resolved_set(shot.id) {
             Ok(set) => set,
             Err(error) => {
                 ui.centered_and_justified(|ui| undrawn(ui, &error));
@@ -196,12 +206,18 @@ impl SetViewport {
             playhead = playhead.min(strip::length(draft.as_ref().unwrap_or(project_path), clip));
         }
         let path = draft.clone().unwrap_or_else(|| project_path.clone());
+        let part = selection.part_of(shot.id);
+        let item = part.and_then(|part| match part {
+            SetPart::Item(item) => Some(item),
+            SetPart::Environment => None,
+        });
+        // As the project has it.
+        let kept = item.and_then(|item| Arranged::of(&set, item));
         self.toolbar(ui, project, &path, playhead);
         let gap = ui.spacing().item_spacing.y;
         let under = strip::HEIGHT + ui.spacing().interact_size.y + 2.0 * gap;
         let height = (ui.available_height() - under).max(0.0);
         let (_, whole) = ui.allocate_space(vec2(ui.available_width(), height));
-        let part = selection.part_of(shot.id);
         let area = match self.without_list {
             true => {
                 self.list.focus_on(None);
@@ -209,48 +225,86 @@ impl SetViewport {
             }
             false => {
                 let (beside, area) = whole.split_left_right_at_x(whole.left() + list::width(whole));
-                let of = (id, project, shot);
-                self.listed(
-                    ui,
-                    beside.with_max_x(beside.right() - gap),
-                    of,
-                    part,
-                    &mut out,
-                );
+                let beside = beside.with_max_x(beside.right() - gap);
+                let asked = self.listed(ui, beside, self.shown(id, project, shot, part));
+                self.take(asked, shot.id, &mut out);
                 area
             }
         };
         let picture_id = ui.make_persistent_id("the picture of the Set");
         let response = ui.interact(area, picture_id, Sense::click_and_drag());
-        let mut change = match self.through_the_lens {
-            true => None,
-            false => self.directed(ui, &response, &path, playhead),
+        let shown = self.shown(id, project, shot, part);
+        let camera = path.at(playhead);
+        let format = project.primary_format;
+        let (eye, view, seen) = self.looks(area, &camera, format);
+        // A drag says in each frame anew how far it is here too.
+        self.arranged = self
+            .arranged
+            .take()
+            .filter(|arranged| Some(arranged.item) == item && !settled && !self.handles.are_held());
+        if let Some(arranged) = self.arranged {
+            arranged.show_in(&mut set);
+        }
+        let held = part.and_then(|part| set_parts::find(project, shot.id, part));
+        let is_open = held.is_some_and(|held| held.is_open(shown.scope));
+        let now = item.and_then(|item| Arranged::of(&set, item));
+        let movable = match part {
+            Some(_) => now.filter(|_| is_open).map(|now| now.to),
+            None => (!self.through_the_lens).then_some(Movable::Camera(camera)),
         };
-        let view = SetView {
+        let handled = self.directed(ui, (&response, seen), &view, (item, movable));
+        let mut change = None;
+        if let Handled::Dragged(to) | Handled::Dropped(to) = handled {
+            let is_dropped = matches!(handled, Handled::Dropped(_));
+            if let Movable::Camera(camera) = to {
+                change = filmed(&path, playhead, camera, is_dropped);
+            } else if let Some(kept) = kept {
+                let now = Arranged { to, ..kept };
+                now.show_in(&mut set);
+                self.arranged = Some(now);
+                if is_dropped {
+                    out.arrange = now.command(id, &kept.to);
+                    self.notice = None;
+                }
+            }
+        }
+        // The last picture is what the user sees as they do all this.
+        if handled == Handled::No && !self.abandoned && response.clicked() {
+            self.pick(&response, seen, shown, screen, &mut out);
+        }
+        self.take_dropped(ui, seen, shown, screen, &mut out);
+        let piece = kept.filter(|kept| is_open && matches!(kept.to, Movable::SetPiece(_)));
+        let asked = self.menu(&response, seen, shown, piece.is_some(), screen);
+        self.take(asked, shot.id, &mut out);
+        if let Some(put) = self.put.take() {
+            out.arrange = self.put_at_once(id, piece, put, &camera, screen);
+        }
+        let view_of = SetView {
             set: ResolvedSet {
                 camera: change.as_ref().map_or(path, |change| change.path.clone()),
                 ..set
             },
             time: playhead,
-            format: project.primary_format,
-            eye: match self.through_the_lens {
-                true => Eye::Lens,
-                false => Eye::Outside(self.orbit),
-            },
-            selected: part.and_then(|part| match part {
-                SetPart::Item(item) => Some(item),
-                SetPart::Environment => None,
-            }),
+            format,
+            eye,
+            selected: item,
         };
-        picture(ui, area, &view, screen, &self.files);
-        if !self.through_the_lens {
-            self.handles.draw(ui, area);
+        picture(ui, (area, seen), &view_of, screen, &self.files);
+        if let (Some(held), Some(now), false) = (held, now, is_open) {
+            let asked = arrange::offers(ui, seen, &view, shown, held, now.to.place());
+            self.take(asked, shot.id, &mut out);
         }
-        described(ui, &response, shot, &view.eye);
+        if movable.is_some() {
+            self.handles.draw(ui, seen);
+        }
+        if piece.is_some() {
+            self.grip = arrange::grips(ui, seen, self.grip);
+        }
+        described(ui, &response, shot, &eye);
 
         let path = match self.strip.is_dragged() {
             true => project_path,
-            false => &view.set.camera,
+            false => &view_of.set.camera,
         };
         let was_dragged = self.strip.is_dragged();
         let strip = (self.strip).show(ui, path, clip, playhead, project.edit_rate);
@@ -275,28 +329,50 @@ impl SetViewport {
         out
     }
 
+    /// From where the Set is looked at, and the part of `area` that shows it.
+    fn looks(&self, area: Rect, camera: &Camera, format: Format) -> (Eye, View, Rect) {
+        if self.through_the_lens {
+            let view = View::through(camera, format);
+            return (Eye::Lens, view, letterboxed(area, format));
+        }
+        let size = area.size().max(Vec2::splat(1.0));
+        let view = View::outside(&self.orbit, f64::from(size.x / size.y));
+        (Eye::Outside(self.orbit), view, area)
+    }
+
+    /// What the list and the menus are drawn from.
+    fn shown<'a>(
+        &self,
+        id: ProjectId,
+        project: &'a Project,
+        shot: &'a Shot,
+        selected: Option<SetPart>,
+    ) -> Shown<'a> {
+        Shown {
+            id,
+            project,
+            shot,
+            scope: self.scope(project, shot.id),
+            selected,
+        }
+    }
+
     /// Draws the list of what is in the Set in `area`.
-    fn listed(
-        &mut self,
-        ui: &mut Ui,
-        area: Rect,
-        of: (ProjectId, &Project, &Shot),
-        part: Option<SetPart>,
-        out: &mut Outcome,
-    ) {
-        let (_, project, shot) = of;
-        let scope = self.scope(project, shot.id);
+    fn listed(&mut self, ui: &mut Ui, area: Rect, shown: Shown<'_>) -> Asked {
         let mut inside = ui.new_child(egui::UiBuilder::new().id_salt("list").max_rect(area));
         inside.shrink_clip_rect(area);
-        let asked = self.list.show(&mut inside, of, scope, part);
+        self.list.show(&mut inside, shown)
+    }
+
+    /// Does what was `asked` for about the Set of `shot`.
+    fn take(&mut self, asked: Asked, shot: ShotId, out: &mut Outcome) {
         if let Some(scope) = asked.scope {
             self.set_scope(scope);
         }
-        out.arrange = asked.command;
-        out.select = asked.select.map(|part| Selection::InSet {
-            shot: shot.id,
-            part,
-        });
+        self.put = asked.put.or(self.put);
+        out.arrange = asked.command.or(out.arrange.take());
+        let select = asked.select.map(|part| Selection::InSet { shot, part });
+        out.select = select.or(out.select);
     }
 
     fn toolbar(&mut self, ui: &mut Ui, project: &Project, path: &CameraPath, playhead: Rational) {
@@ -325,41 +401,33 @@ impl SetViewport {
         });
     }
 
-    /// Lets the pointer take the camera by its handles in the view from
-    /// outside, and the view with it otherwise.
+    /// Lets the pointer take what `movable` is by its handles in `seen`, the part of
+    /// `picture` that shows `view`, and otherwise the view from outside itself.
     fn directed(
         &mut self,
         ui: &Ui,
-        picture: &Response,
-        path: &CameraPath,
-        playhead: Rational,
-    ) -> Option<Change> {
+        (picture, seen): (&Response, Rect),
+        view: &View,
+        (item, movable): (Option<SetItemId>, Option<Movable>),
+    ) -> Handled {
         let escaped = self.handles.are_held()
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
-        if escaped {
+        if escaped || movable.is_none() {
             self.handles = Handles::default();
         }
         self.abandoned = (self.abandoned || escaped) && ui.input(|input| input.pointer.any_down());
-        let size = picture.rect.size().max(Vec2::splat(1.0));
-        let view = View::outside(&self.orbit, f64::from(size.x / size.y));
-        let handled = self.handles.show(ui, picture, &view, &path.at(playhead));
-        // What is left of a drag given up does nothing else.
-        self.fly(ui, picture, handled == Handled::No && !self.abandoned);
-        let (camera, dropped) = match handled {
-            Handled::No | Handled::Over => return None,
-            Handled::Dragged(camera) => (camera, false),
-            Handled::Dropped(camera) => (camera, true),
+        // Without anything to hold that is in sight there are none.
+        let movable =
+            movable.filter(|it| self.handles.are_held() || view.seen(it.place()).is_some());
+        let handled = match movable {
+            Some(held) => (self.handles).show(ui, (picture, seen), view, (item, &held), self.grip),
+            None => Handled::No,
         };
-        let key = CameraKey {
-            time: playhead,
-            camera,
-        };
-        // Only a path with as many keys as there may be takes no other.
-        let path = path.with(key).ok()?;
-        Some(match dropped {
-            true => Change::set(path),
-            false => Change::meanwhile(path),
-        })
+        if !self.through_the_lens {
+            // What is left of a drag given up does nothing else.
+            self.fly(ui, picture, handled == Handled::No && !self.abandoned);
+        }
+        handled
     }
 
     /// Takes the view from outside where the pointer or the keyboard says.
@@ -418,12 +486,29 @@ impl SetViewport {
     }
 }
 
-/// Draws `view` in `area`, or says why it can't be, or something in it.
-fn picture(ui: &mut Ui, area: Rect, view: &SetView, screen: &mut Screen, files: &Files) {
-    let at = match view.eye {
-        Eye::Lens => letterboxed(area, view.format),
-        Eye::Outside(_) => area,
+/// `path` with `camera` in it at `playhead`, for good or for as long as a drag goes on.
+fn filmed(path: &CameraPath, playhead: Rational, camera: Camera, for_good: bool) -> Option<Change> {
+    let key = CameraKey {
+        time: playhead,
+        camera,
     };
+    // Only a path with as many keys as there may be takes no other.
+    let path = path.with(key).ok()?;
+    Some(match for_good {
+        true => Change::set(path),
+        false => Change::meanwhile(path),
+    })
+}
+
+/// Draws `view` in the part `at` of `area`, or says why it can't be, or something in
+/// it.
+fn picture(
+    ui: &mut Ui,
+    (area, at): (Rect, Rect),
+    view: &SetView,
+    screen: &mut Screen,
+    files: &Files,
+) {
     let pixels = (at.size() * ui.ctx().pixels_per_point()).round();
     if pixels.x < 1.0 || pixels.y < 1.0 {
         return;
