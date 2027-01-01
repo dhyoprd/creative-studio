@@ -135,6 +135,55 @@ fn what_hangs_on_joints_is_as_large_as_it_stands(reader: &dyn ThreeDReader) {
     assert_eq!(found.bounds.to, corner([1.0, 2.0, 1.0]));
 }
 
+/// The size at rest counts what the shapes of it that are switched on move, and
+/// one node may have them as another doesn't.
+fn a_shape_that_is_on_moves_it(reader: &dyn ThreeDReader) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("asset");
+    let twice = changed("chair.glb", |json| {
+        let mesh = &mut json["meshes"][0];
+        for part in mesh["primitives"].as_array_mut().unwrap() {
+            part["targets"] = json!([{"POSITION": part["attributes"]["POSITION"]}]);
+        }
+        mesh["weights"] = json!([1.0]);
+        json["nodes"][1]["weights"] = json!([0.0]);
+    });
+    std::fs::write(&file, twice).unwrap();
+
+    let found = mesh(reader, &file);
+
+    assert_eq!(found.triangles, 48);
+    assert_eq!(found.bounds.from, corner([-0.5, 0.0, -0.5]));
+    assert_eq!(found.bounds.to, corner([1.125, 2.0, 0.5]));
+}
+
+/// An extension may animate what no reader without it can name.
+fn an_animation_of_something_unknown_is_only_said(reader: &dyn ThreeDReader) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("asset");
+    let lit = changed("character.glb", |json| {
+        let pointer = json!({"pointer": "/materials/0/emissiveFactor"});
+        json["extensionsUsed"] = json!(["KHR_animation_pointer"]);
+        json["animations"][0]["channels"][0]["target"] = json!({
+            "path": "pointer",
+            "extensions": {"KHR_animation_pointer": pointer},
+        });
+    });
+    std::fs::write(&file, lit).unwrap();
+
+    assert!(mesh(reader, &file).animated);
+}
+
+/// What lost its picture shows none, and the rest is as it was.
+fn a_texture_without_a_picture_is_no_reason(reader: &dyn ThreeDReader) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("asset");
+    let lost = changed("chair.glb", |json| json["textures"] = json!([{}]));
+    std::fs::write(&file, lost).unwrap();
+
+    assert_eq!(mesh(reader, &file), chair());
+}
+
 /// Only what is 3D is this reader's. Whatever else there is, others read.
 fn what_is_not_three_d_is_left_to_others(reader: &dyn ThreeDReader) {
     let dir = tempfile::tempdir().unwrap();
@@ -232,6 +281,19 @@ fn what_is_cut_short_is_damaged(reader: &dyn ThreeDReader) {
     }
 }
 
+/// Nor is a `.gltf`, which is text, taken for something else.
+fn a_text_that_is_cut_short_is_damaged(reader: &dyn ThreeDReader) {
+    let gltf = std::fs::read(fixture("chair-embedded.gltf")).unwrap();
+
+    for length in (20..gltf.len()).step_by(97) {
+        let refusal = refused(reader, &gltf[..length]);
+        assert!(
+            matches!(refusal, MediaError::Decode { .. }),
+            "at {length}: {refusal:?}"
+        );
+    }
+}
+
 /// Whatever one byte of a packed part is, it is refused or read, and no more
 /// than that happens.
 fn a_changed_byte_does_no_harm(reader: &dyn ThreeDReader) {
@@ -326,6 +388,44 @@ fn what_is_over_a_limit_is_refused_with_it(reader: &dyn ThreeDReader) {
     });
     let refusal = reason(&refused(reader, &everywhere));
     assert!(refusal.contains("more than 10 million"), "{refusal}");
+
+    // A strip of nothing but zeros, which takes no bytes.
+    let strip = changed("shapes.glb", |json| {
+        let accessor = json["accessors"][0].as_object_mut().unwrap();
+        accessor.remove("bufferView");
+        accessor.insert("count".to_owned(), json!(170_000_000));
+    });
+    let refusal = reason(&refused(reader, &strip));
+    assert!(refusal.contains("10 million triangles"), "{refusal}");
+
+    // Lines are never drawn, so nothing of them counts but how many they are.
+    let lines = changed("shapes.glb", |json| {
+        let line = json["meshes"][0]["primitives"][2].clone();
+        json["meshes"][0]["primitives"] = json!(vec![line; 1001]);
+        json["nodes"] = json!(vec![json!({"mesh": 0}); 1000]);
+        json["scenes"] = json!([{"nodes": (0..1000).collect::<Vec<u32>>()}]);
+    });
+    let refusal = reason(&refused(reader, &lines));
+    assert!(refusal.contains("1 million parts"), "{refusal}");
+}
+
+/// Whoever reads it, and whatever it is that it says.
+fn a_description_that_is_too_long_is_refused(reader: &dyn ThreeDReader) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("chair.gltf");
+    let lists = "{\"a\":1},".repeat(4_000_001);
+    let long = format!(
+        "{{\"asset\":{{\"version\":\"2.0\"}},\"buffers\":[{{\"uri\":\"a.bin\"}}],\"images\":[{lists}{{}}]}}"
+    );
+    std::fs::write(&file, long).unwrap();
+
+    for refusal in [
+        reader.inspect(&file).unwrap_err(),
+        reader.packed(&file).unwrap_err(),
+    ] {
+        let refusal = reason(&refusal);
+        assert!(refusal.contains("more than 4 million values"), "{refusal}");
+    }
 }
 
 /// One file holds all of it, and nothing in it has changed but where it is.
@@ -374,6 +474,50 @@ fn a_gltf_in_parts_is_packed_without_loss(reader: &dyn ThreeDReader) {
     let picture = picture["bufferView"].as_u64().unwrap() as usize;
     let original = std::fs::read(fixture("chair/wood grain.png")).unwrap();
     assert_eq!(view(picture), original);
+}
+
+/// What one buffer can't say of each of its parts is kept beside it, and so is
+/// a picture for programs that know more.
+fn nothing_said_of_a_part_is_lost(reader: &dyn ThreeDReader) {
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read(fixture("chair/chair.gltf")).unwrap();
+    let mut json: Value = serde_json::from_slice(&source).unwrap();
+    for part in ["seat", "back"] {
+        let from = fixture("chair/parts").join(format!("{part}.bin"));
+        std::fs::copy(from, dir.path().join(format!("{part}.bin"))).unwrap();
+    }
+    let picture = fixture("chair/wood grain.png");
+    std::fs::copy(picture, dir.path().join("wood grain.png")).unwrap();
+    std::fs::write(dir.path().join("wood.webp"), b"RIFF\x04\0\0\0WEBP").unwrap();
+    json["buffers"][0]["uri"] = json!("seat.bin");
+    json["buffers"][1]["uri"] = json!("back.bin");
+    json["buffers"][1]["name"] = json!("back");
+    let images = json["images"].as_array_mut().unwrap();
+    images.push(json!({"uri": "wood.webp"}));
+    json["textures"][0]["extensions"] = json!({"EXT_texture_webp": {"source": 1}});
+    let file = dir.path().join("chair.gltf");
+    std::fs::write(&file, json.to_string()).unwrap();
+
+    let packed = reader.packed(&file).unwrap().expect("it has parts");
+
+    let word = |at: usize| u32::from_le_bytes(packed[at..at + 4].try_into().unwrap()) as usize;
+    let json: Value = serde_json::from_slice(&packed[20..20 + word(12)]).unwrap();
+    let said = &json["buffers"][0]["extras"]["buffers"];
+    assert_eq!(said, &json!([{}, {"name": "back"}]));
+    assert_eq!(json["images"][1]["mimeType"], "image/webp");
+    let file = dir.path().join("packed");
+    std::fs::write(&file, &packed).unwrap();
+    assert_eq!(mesh(reader, &file), chair());
+}
+
+/// A bare name is one in the folder that the program runs in. Every other file
+/// of this suite is named from the root.
+fn a_bare_name_has_a_folder_too(reader: &dyn ThreeDReader) {
+    std::env::set_current_dir(fixture("chair")).unwrap();
+
+    let packed = reader.packed(Path::new("chair.gltf"));
+
+    assert!(matches!(packed, Ok(Some(_))), "{packed:?}");
 }
 
 fn a_part_outside_or_missing_is_refused_by_name(reader: &dyn ThreeDReader) {
@@ -431,14 +575,21 @@ contract_suite!(
         every_accepted_form_is_described,
         every_way_to_write_a_triangle_counts,
         what_hangs_on_joints_is_as_large_as_it_stands,
+        a_shape_that_is_on_moves_it,
+        an_animation_of_something_unknown_is_only_said,
+        a_texture_without_a_picture_is_no_reason,
         what_is_not_three_d_is_left_to_others,
         other_formats_are_refused_with_what_works,
         what_it_cannot_do_without_is_named,
         what_is_cut_short_is_damaged,
+        a_text_that_is_cut_short_is_damaged,
         a_changed_byte_does_no_harm,
         counts_and_places_that_lie_are_refused,
         what_is_over_a_limit_is_refused_with_it,
+        a_description_that_is_too_long_is_refused,
         a_gltf_in_parts_is_packed_without_loss,
+        nothing_said_of_a_part_is_lost,
+        a_bare_name_has_a_folder_too,
         a_part_outside_or_missing_is_refused_by_name,
     ]
 );

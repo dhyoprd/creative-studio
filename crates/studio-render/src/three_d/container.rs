@@ -3,7 +3,7 @@
 
 use studio_core::MediaError;
 
-use super::{damaged, unsupported};
+use super::{damaged, of_version, unsupported};
 
 pub(super) const MAGIC: &[u8; 4] = b"glTF";
 /// The chunk types of a `.glb`: `JSON` and `BIN`.
@@ -21,17 +21,20 @@ pub(super) struct Container<'a> {
     pub(super) bin: Option<&'a [u8]>,
 }
 
+/// `bytes` without the mark that some programs begin a text with.
+pub(super) fn text(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
 /// Takes `bytes` apart.
 pub(super) fn open(bytes: &[u8]) -> Result<Container<'_>, MediaError> {
     if !bytes.starts_with(MAGIC) {
-        let json = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+        let json = text(bytes);
         return Ok(Container { json, bin: None });
     }
     let version = word(bytes, 4)?;
     if version != 2 {
-        return Err(unsupported(format!(
-            "it is glTF {version}, and only glTF 2 is read"
-        )));
+        return Err(of_version(version));
     }
     let length = word(bytes, 8)? as usize;
     let bytes = bytes.get(..length).ok_or_else(cut_short)?;
@@ -55,7 +58,7 @@ pub(super) fn open(bytes: &[u8]) -> Result<Container<'_>, MediaError> {
 }
 
 /// A `.glb` of `json` and `bin`. Both are padded as it asks for.
-pub(super) fn close(mut json: Vec<u8>, mut bin: Vec<u8>) -> Result<Vec<u8>, MediaError> {
+pub(super) fn write(mut json: Vec<u8>, mut bin: Vec<u8>) -> Result<Vec<u8>, MediaError> {
     json.resize(json.len().next_multiple_of(4), b' ');
     bin.resize(bin.len().next_multiple_of(4), 0);
     let length = HEADER + CHUNK_HEADER + json.len() + CHUNK_HEADER + bin.len();
@@ -88,8 +91,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_is_closed_opens_the_same() {
-        let glb = close(b"{\"a\":1}".to_vec(), vec![1, 2, 3, 4, 5]).unwrap();
+    fn what_is_written_opens_the_same() {
+        let glb = write(b"{\"a\":1}".to_vec(), vec![1, 2, 3, 4, 5]).unwrap();
 
         assert_eq!(glb.len() % 4, 0);
         let opened = open(&glb).unwrap();
@@ -99,7 +102,7 @@ mod tests {
 
     #[test]
     fn a_glb_that_ends_anywhere_early_is_cut_short() {
-        let glb = close(b"{}".to_vec(), vec![1, 2, 3, 4]).unwrap();
+        let glb = write(b"{}".to_vec(), vec![1, 2, 3, 4]).unwrap();
 
         for length in 4..glb.len() {
             assert!(open(&glb[..length]).is_err(), "{length} bytes");

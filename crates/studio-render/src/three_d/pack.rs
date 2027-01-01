@@ -1,7 +1,8 @@
 //! Packs a `.gltf` and the files that it needs into one `.glb`.
 //!
 //! Only where the bytes are changes in its description: everything else is
-//! copied as it is written there, letter for letter.
+//! copied as it is written there, letter for letter. So is what an extension
+//! says of files of its own, which nothing here knows of.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read};
@@ -11,7 +12,7 @@ use percent_encoding::percent_decode_str;
 use serde_json::value::{RawValue, to_raw_value};
 use studio_core::MediaError;
 
-use super::document::{Outline, shortened};
+use super::document::{Outline, shortened, unparsed};
 use super::{MAX_FILE, container, damaged, read, unsupported};
 
 /// A part of a description, of which nothing is read but the names in it.
@@ -24,105 +25,41 @@ pub(crate) fn packed(file: &Path) -> Result<Option<Vec<u8>>, MediaError> {
         return Ok(None);
     };
     let container = container::open(&bytes)?;
-    if Outline::of(container.json).is_none() {
+    let Some(outline) = Outline::of(container.json)? else {
         return Ok(None);
-    }
-    let whole = |error: serde_json::Error| damaged(format!("its description: {error}"));
-    let mut fields: Fields = serde_json::from_slice(container.json).map_err(whole)?;
-    let list = |fields: &Fields, name: &str| -> Result<Vec<Fields>, MediaError> {
-        let list = fields
-            .get(name)
-            .map(|list| serde_json::from_str(list.get()));
-        Ok(list.transpose().map_err(whole)?.unwrap_or_default())
     };
+    let mut fields: Fields = serde_json::from_slice(container.json).map_err(unparsed)?;
     let (buffers, mut images) = (list(&fields, "buffers")?, list(&fields, "images")?);
-    let is_elsewhere = |part: &Fields| uri(part).is_some_and(|uri| !uri.starts_with("data:"));
-    if !buffers.iter().chain(&images).any(is_elsewhere) {
+    if !buffers
+        .iter()
+        .chain(&images)
+        .any(|part| elsewhere(part).is_some())
+    {
         return Ok(None);
     }
+    outline.check()?;
     let mut views = list(&fields, "bufferViews")?;
-    let folder = file.parent().unwrap_or(Path::new(""));
-    let mut packing = Packing {
-        folder: folder
-            .canonicalize()
-            .map_err(|error| unreadable(file, &error))?,
-        bin: Vec::new(),
-    };
-
-    // What is brought in becomes the first buffer, after what that had.
-    let mut first = Fields::new();
-    let mut kept = Vec::new();
-    let mut moved = Vec::new();
-    for (index, mut buffer) in buffers.into_iter().enumerate() {
-        let length = number(&buffer, "byteLength").unwrap_or(0);
-        let uri = uri(&buffer);
-        let own = match (&uri, container.bin) {
-            (None, Some(bin)) if index == 0 => Some(bin.to_vec()),
-            (Some(uri), _) if !uri.starts_with("data:") => Some(packing.load(uri)?),
-            _ => None,
-        };
-        let Some(mut own) = own else {
-            moved.push((kept.len() + 1, 0));
-            kept.push(buffer);
-            continue;
-        };
-        if (own.len() as u64) < length {
-            let what = uri.unwrap_or_else(|| "its first buffer".to_owned());
-            return Err(damaged(format!("{} is cut short", shortened(&what))));
-        }
-        own.truncate(length as usize);
-        moved.push((0, packing.add(&own)?));
-        if first.is_empty() {
-            buffer.remove("uri");
-            first = buffer;
-        }
-    }
+    let mut packing = Packing::beside(file)?;
+    let (mut buffers, moved) = packing.bring_buffers(buffers, container.bin)?;
     for view in &mut views {
-        rebase(view, &moved)?;
-        let Some(extensions) = view.get("extensions") else {
-            continue;
-        };
-        let mut extensions: Fields = serde_json::from_str(extensions.get()).map_err(whole)?;
-        for (name, extension) in &mut extensions {
-            // Meshopt's has the packed bytes elsewhere than the view.
-            if name.ends_with("_meshopt_compression") {
-                let mut fields: Fields = serde_json::from_str(extension.get()).map_err(whole)?;
-                rebase(&mut fields, &moved)?;
-                *extension = raw(&fields);
-            }
-        }
-        view.insert("extensions".to_owned(), raw(&extensions));
+        rebase_view(view, &moved)?;
     }
-    for image in &mut images {
-        let Some(uri) = uri(image).filter(|uri| !uri.starts_with("data:")) else {
-            continue;
-        };
-        let bytes = packing.load(&uri)?;
-        let kind = picture_type(&bytes)
-            .ok_or_else(|| unsupported(format!("{} is neither PNG nor JPEG", shortened(&uri))))?;
-        let offset = packing.add(&bytes)?;
-        let view = [("byteOffset", offset), ("byteLength", bytes.len() as u64)];
-        let view = view.map(|(name, value)| (name.to_owned(), raw(&value)));
-        let mut view = Fields::from(view);
-        view.insert("buffer".to_owned(), raw(&0));
-        image.remove("uri");
-        image.insert("bufferView".to_owned(), raw(&views.len()));
-        image.insert("mimeType".to_owned(), raw(&kind));
-        views.push(view);
-    }
-    first.insert("byteLength".to_owned(), raw(&packing.bin.len()));
-    let buffers: Vec<Fields> = std::iter::once(first).chain(kept).collect();
-    fields.insert("buffers".to_owned(), raw(&buffers));
-    for (name, list) in [("bufferViews", views), ("images", images)] {
+    packing.bring_images(&mut images, &mut views)?;
+    buffers[0].insert("byteLength".to_owned(), raw(&packing.bin.len()));
+    for (name, list) in [
+        ("buffers", buffers),
+        ("bufferViews", views),
+        ("images", images),
+    ] {
         if !list.is_empty() {
             fields.insert(name.to_owned(), raw(&list));
         }
     }
     let json = raw(&fields).get().as_bytes().to_vec();
-    container::close(json, packing.bin).map(Some)
+    container::write(json, packing.bin).map(Some)
 }
 
-/// What kind of picture `bytes` are, of the two that a glTF may have.
+/// What kind of picture `bytes` are, of the two that are read.
 pub(super) fn picture_type(bytes: &[u8]) -> Option<&'static str> {
     match bytes {
         [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
@@ -131,13 +68,137 @@ pub(super) fn picture_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// What kind of picture `bytes` are, of those that an extension adds.
+fn other_picture_type(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => Some("image/webp"),
+        [0xAB, b'K', b'T', b'X', b' ', b'2', b'0', 0xBB, ..] => Some("image/ktx2"),
+        _ => None,
+    }
+}
+
+/// Where a buffer went: which one it is now, and how far into it.
+type Moved = (usize, u64);
+
 struct Packing {
-    /// With no link left in it.
+    /// Where the files are, with no link left in it.
     folder: PathBuf,
+    /// The bytes of the `.glb`, which are its first buffer.
     bin: Vec<u8>,
 }
 
 impl Packing {
+    fn beside(file: &Path) -> Result<Packing, MediaError> {
+        let folder = match file.parent() {
+            Some(folder) if folder != Path::new("") => folder,
+            _ => Path::new("."),
+        };
+        let folder = folder.canonicalize();
+        Ok(Packing {
+            folder: folder.map_err(|error| unreadable(file, &error))?,
+            bin: Vec::new(),
+        })
+    }
+
+    /// Brings every one of `buffers` in that isn't embedded, `own` being what
+    /// the first may have without a name. The buffers that there are then, and
+    /// where each went.
+    fn bring_buffers(
+        &mut self,
+        buffers: Vec<Fields>,
+        own: Option<&[u8]>,
+    ) -> Result<(Vec<Fields>, Vec<Moved>), MediaError> {
+        let mut brought = Vec::new();
+        let mut kept = Vec::new();
+        let mut moved = Vec::new();
+        for (index, mut buffer) in buffers.into_iter().enumerate() {
+            let length = number(&buffer, "byteLength").unwrap_or(0);
+            let bytes = match (elsewhere(&buffer), own) {
+                (Some(uri), _) => Some(self.load(&uri)?),
+                (None, Some(own)) if index == 0 && !buffer.contains_key("uri") => {
+                    Some(own.to_vec())
+                }
+                _ => None,
+            };
+            let Some(mut bytes) = bytes else {
+                kept.push(buffer);
+                moved.push((kept.len(), 0));
+                continue;
+            };
+            if (bytes.len() as u64) < length {
+                let what = uri(&buffer).unwrap_or_else(|| "its first buffer".to_owned());
+                return Err(damaged(format!("{} is cut short", shortened(&what))));
+            }
+            bytes.truncate(length as usize);
+            moved.push((0, self.add(&bytes)?));
+            buffer.remove("uri");
+            buffer.remove("byteLength");
+            brought.push(buffer);
+        }
+        let first = match brought.iter().skip(1).all(Fields::is_empty) {
+            true => brought.into_iter().next().unwrap_or_default(),
+            // What was said of each has no place of its own in one buffer.
+            false => {
+                let each = Fields::from([("buffers".to_owned(), raw(&brought))]);
+                Fields::from([("extras".to_owned(), raw(&each))])
+            }
+        };
+        kept.insert(0, first);
+        Ok((kept, moved))
+    }
+
+    /// Brings every one of `images` in that is a file, each as another of
+    /// `views`.
+    fn bring_images(
+        &mut self,
+        images: &mut [Fields],
+        views: &mut Vec<Fields>,
+    ) -> Result<(), MediaError> {
+        for image in images {
+            let Some(uri) = elsewhere(image) else {
+                continue;
+            };
+            let bytes = self.load(&uri)?;
+            match picture_type(&bytes).or_else(|| other_picture_type(&bytes)) {
+                Some(kind) => {
+                    image.insert("mimeType".to_owned(), raw(&kind));
+                }
+                None if image.contains_key("mimeType") => {}
+                None => {
+                    let name = shortened(&uri);
+                    return Err(unsupported(format!("{name} is neither PNG nor JPEG")));
+                }
+            }
+            let (offset, length) = (self.add(&bytes)?, bytes.len() as u64);
+            let view = [
+                ("buffer", 0),
+                ("byteOffset", offset),
+                ("byteLength", length),
+            ];
+            image.remove("uri");
+            image.insert("bufferView".to_owned(), raw(&views.len()));
+            views.push(
+                view.map(|(name, value)| (name.to_owned(), raw(&value)))
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     /// The bytes of the file that `uri` names, which has to be below the folder.
     fn load(&self, uri: &str) -> Result<Vec<u8>, MediaError> {
         let name = shortened(uri);
@@ -209,8 +270,26 @@ impl Packing {
     }
 }
 
-/// Has `view` point at where its buffer was `moved` to.
-fn rebase(view: &mut Fields, moved: &[(usize, u64)]) -> Result<(), MediaError> {
+/// Has `view`, and what meshopt packed of it, point at where its buffer was
+/// `moved` to.
+fn rebase_view(view: &mut Fields, moved: &[Moved]) -> Result<(), MediaError> {
+    rebase(view, moved)?;
+    let Some(extensions) = view.get("extensions") else {
+        return Ok(());
+    };
+    let mut extensions: Fields = serde_json::from_str(extensions.get()).map_err(unparsed)?;
+    for (name, extension) in &mut extensions {
+        if name.ends_with("_meshopt_compression") {
+            let mut fields: Fields = serde_json::from_str(extension.get()).map_err(unparsed)?;
+            rebase(&mut fields, moved)?;
+            *extension = raw(&fields);
+        }
+    }
+    view.insert("extensions".to_owned(), raw(&extensions));
+    Ok(())
+}
+
+fn rebase(view: &mut Fields, moved: &[Moved]) -> Result<(), MediaError> {
     let buffer = number(view, "buffer").and_then(|buffer| moved.get(buffer as usize));
     let (buffer, by) = buffer.ok_or_else(|| damaged("a buffer view points at no buffer"))?;
     let offset = number(view, "byteOffset").unwrap_or(0);
@@ -219,6 +298,19 @@ fn rebase(view: &mut Fields, moved: &[(usize, u64)]) -> Result<(), MediaError> {
     view.insert("buffer".to_owned(), raw(buffer));
     view.insert("byteOffset".to_owned(), raw(&offset));
     Ok(())
+}
+
+/// The parts that `fields` list under `name`.
+fn list(fields: &Fields, name: &str) -> Result<Vec<Fields>, MediaError> {
+    let list = fields
+        .get(name)
+        .map(|list| serde_json::from_str(list.get()));
+    Ok(list.transpose().map_err(unparsed)?.unwrap_or_default())
+}
+
+/// The file that `part` is in, unless its bytes are embedded.
+fn elsewhere(part: &Fields) -> Option<String> {
+    uri(part).filter(|uri| !uri.starts_with("data:"))
 }
 
 fn uri(part: &Fields) -> Option<String> {

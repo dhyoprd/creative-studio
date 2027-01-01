@@ -20,4 +20,4 @@ crates/studio-core/tests/fixtures/m4_project/** binary
 
 # 3D fixtures are packed and compared byte for byte.
 crates/studio-3d/tests/fixtures/** binary
-crates/studio-3d/tests/fixtures/make.py text eol=lf
+crates/studio-3d/tests/fixtures/make.py text eol=lf diff merge

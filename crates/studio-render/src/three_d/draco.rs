@@ -1,13 +1,13 @@
 //! Triangles packed by Draco (`KHR_draco_mesh_compression`).
 
-use draco_core::{DataType as Packed, DecodeLimits, Mesh, MeshDecoder};
+use draco_core::{DataType as Packed, DecodeLimits, ErrorKind, Mesh, MeshDecoder};
 use gltf::accessor::DataType;
 use gltf::{Accessor, Primitive};
 use serde_json::Value;
 use studio_core::MediaError;
 
-use super::document::{Document, component, number};
-use super::{MAX_TRIANGLES, MAX_VERTICES, damaged};
+use super::document::{Document, number, numbers};
+use super::{MAX_TRIANGLES, MAX_VERTICES, damaged, unsupported};
 
 const NAME: &str = "KHR_draco_mesh_compression";
 
@@ -40,10 +40,18 @@ pub(super) fn unpack(
     let limits = DecodeLimits::default()
         .with_max_points(MAX_VERTICES)
         .with_max_faces(MAX_TRIANGLES)
-        .with_max_decoded_bytes(1 << 30);
+        .with_max_decoded_bytes(document.left());
     let mesh = MeshDecoder::new()
         .decode_bytes(bytes, limits)
-        .map_err(|error| wrong(&error.to_string()))?;
+        .map_err(|error| match error.kind() {
+            ErrorKind::LimitExceeded => unsupported(format!(
+                "what Draco packed unpacks to more than {} million triangles or vertices, or to \
+                 more memory than is left to it",
+                MAX_TRIANGLES / 1_000_000
+            )),
+            _ => wrong(&error.to_string()),
+        })?;
+    document.spend(mesh.num_faces() as u64 * size_of::<[u32; 3]>() as u64)?;
     Ok(Unpacked {
         mesh,
         attributes: attributes.clone(),
@@ -97,13 +105,7 @@ impl Unpacked {
         if bytes.len() != count * size {
             return Err(wrong());
         }
-        let read = |element: &[u8]| {
-            let mut numbers = [fill; N];
-            for (number, bytes) in numbers.iter_mut().zip(element.chunks_exact(kind.size())) {
-                *number = component(bytes, kind, accessor.normalized());
-            }
-            numbers
-        };
+        let read = |element: &[u8]| numbers(element, kind, accessor.normalized(), fill);
         Ok(Some(bytes.chunks_exact(size).map(read).collect()))
     }
 }

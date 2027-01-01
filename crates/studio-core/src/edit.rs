@@ -948,6 +948,7 @@ impl Change {
                         spec: media.spec,
                         user_media,
                         made_with,
+                        // What a Job makes is a mesh, which is upright.
                         correction: Correction::NONE,
                     });
                     outputs.push(TakeOutput {

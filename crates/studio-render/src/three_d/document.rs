@@ -5,8 +5,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
-use std::collections::BTreeSet;
-use std::fmt;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine;
 use base64::engine::DecodePaddingMode;
@@ -16,15 +15,19 @@ use gltf::json::validation::{Error as Flaw, Validate};
 use gltf::json::{Path, Root};
 use gltf::{Accessor, Document as Gltf, buffer::View};
 use serde::Deserialize;
-use serde::de::{IgnoredAny, SeqAccess, Visitor};
+use serde::de::IgnoredAny;
 use serde_json::Value;
+use serde_json::value::RawValue;
 use studio_core::MediaError;
 
 use super::pack::picture_type;
-use super::{container, damaged, meshopt, unsupported};
+use super::{container, damaged, meshopt, of_version, unsupported};
 
 /// The most of one thing, such as nodes or materials, that is read.
 const MAX_LISTED: u64 = 200_000;
+/// The most values that its description has. Each takes far more memory once it
+/// is read than it has letters.
+const MAX_VALUES: usize = 4_000_000;
 /// The most memory that what is unpacked may take, in bytes.
 const MAX_UNPACKED: u64 = 2 << 30;
 
@@ -42,7 +45,10 @@ const BASIS: &str = "KHR_texture_basisu";
 
 /// A glTF Asset that is complete in itself.
 pub(super) struct Document<'a> {
+    /// Without its animations.
     pub(super) gltf: Gltf,
+    /// Whether it has any.
+    pub(super) animated: bool,
     /// `None` for one without bytes of its own, as meshopt's have that only say
     /// how much is unpacked from elsewhere.
     buffers: Vec<Option<Cow<'a, [u8]>>>,
@@ -53,7 +59,7 @@ pub(super) struct Document<'a> {
 }
 
 /// As much of the JSON as shows how large and what it is, without the memory
-/// that the whole of it takes.
+/// that the whole of it takes: a list of what is ignored takes none.
 #[derive(Deserialize)]
 pub(super) struct Outline {
     #[serde(default)]
@@ -65,23 +71,23 @@ pub(super) struct Outline {
     #[serde(default)]
     meshes: Vec<OutlineMesh>,
     #[serde(default)]
-    nodes: Count,
+    nodes: Vec<IgnoredAny>,
     #[serde(default)]
-    accessors: Count,
+    accessors: Vec<IgnoredAny>,
     #[serde(default, rename = "bufferViews")]
-    views: Count,
+    views: Vec<IgnoredAny>,
     #[serde(default)]
-    buffers: Count,
+    buffers: Vec<IgnoredAny>,
     #[serde(default)]
-    materials: Count,
+    materials: Vec<IgnoredAny>,
     #[serde(default)]
-    images: Count,
+    images: Vec<IgnoredAny>,
     #[serde(default)]
-    animations: Count,
+    animations: Vec<IgnoredAny>,
     #[serde(default)]
-    skins: Count,
+    skins: Vec<IgnoredAny>,
     #[serde(default)]
-    scenes: Count,
+    scenes: Vec<IgnoredAny>,
 }
 
 #[derive(Default, Deserialize)]
@@ -92,61 +98,48 @@ struct OutlineAsset {
 #[derive(Deserialize)]
 struct OutlineTexture {
     source: Option<IgnoredAny>,
+    /// The pictures of other kinds that it has.
+    #[serde(default)]
+    extensions: BTreeMap<String, IgnoredAny>,
 }
 
 #[derive(Deserialize)]
 struct OutlineMesh {
     #[serde(default)]
-    primitives: Count,
-}
-
-/// How long a list is.
-#[derive(Default)]
-struct Count(u64);
-
-impl<'de> Deserialize<'de> for Count {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Count, D::Error> {
-        struct Counting;
-        impl<'de> Visitor<'de> for Counting {
-            type Value = Count;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a list")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Count, A::Error> {
-                let mut count = 0;
-                while list.next_element::<IgnoredAny>()?.is_some() {
-                    count += 1;
-                }
-                Ok(Count(count))
-            }
-        }
-        deserializer.deserialize_seq(Counting)
-    }
+    primitives: Vec<IgnoredAny>,
 }
 
 impl Outline {
     /// `None` if `json` describes no glTF.
-    pub(super) fn of(json: &[u8]) -> Option<Outline> {
-        let outline: Outline = serde_json::from_slice(json).ok()?;
-        outline.asset.version.is_some().then_some(outline)
+    pub(super) fn of(json: &[u8]) -> Result<Option<Outline>, MediaError> {
+        // Every glTF says so under this name.
+        if !json.windows(7).any(|part| part == b"\"asset\"") {
+            return Ok(None);
+        }
+        if values(json) > MAX_VALUES {
+            return Err(unsupported(format!(
+                "its description has more than {} million values, which is the most that is read",
+                MAX_VALUES / 1_000_000
+            )));
+        }
+        let outline: Outline = serde_json::from_slice(json).map_err(unparsed)?;
+        Ok(outline.asset.version.is_some().then_some(outline))
     }
 
     /// Refuses what isn't read, and what is too much.
-    fn check(&self) -> Result<(), MediaError> {
+    pub(super) fn check(&self) -> Result<(), MediaError> {
         let version = self.asset.version.as_deref().unwrap_or_default();
         if !version.starts_with("2.") {
-            return Err(unsupported(format!(
-                "it is glTF {version}, and only glTF 2 is read"
-            )));
+            return Err(of_version(version));
         }
         let is_read = |name: &&String| {
             READ.contains(&name.as_str()) || PASSED_OVER.iter().any(|known| name.starts_with(known))
         };
         // Either needs a transcoder, and has no other picture to fall back on.
+        let is_foreign =
+            |texture: &OutlineTexture| texture.source.is_none() && !texture.extensions.is_empty();
         let basis = self.required.iter().any(|name| name == BASIS);
-        if basis || self.textures.iter().any(|texture| texture.source.is_none()) {
+        if basis || self.textures.iter().any(is_foreign) {
             return Err(unsupported(
                 "its textures have to be PNG or JPEG, not Basis or WebP",
             ));
@@ -156,20 +149,24 @@ impl Outline {
                 "it can't be read without {name}, which isn't supported"
             )));
         }
-        let parts = self.meshes.iter().map(|mesh| mesh.primitives.0).sum();
+        let parts = self
+            .meshes
+            .iter()
+            .map(|mesh| mesh.primitives.len() as u64)
+            .sum();
         let lists = [
             (self.meshes.len() as u64, "meshes"),
             (parts, "parts of meshes"),
             (self.textures.len() as u64, "textures"),
-            (self.nodes.0, "nodes"),
-            (self.accessors.0, "accessors"),
-            (self.views.0, "buffer views"),
-            (self.buffers.0, "buffers"),
-            (self.materials.0, "materials"),
-            (self.images.0, "images"),
-            (self.animations.0, "animations"),
-            (self.skins.0, "skins"),
-            (self.scenes.0, "scenes"),
+            (self.nodes.len() as u64, "nodes"),
+            (self.accessors.len() as u64, "accessors"),
+            (self.views.len() as u64, "buffer views"),
+            (self.buffers.len() as u64, "buffers"),
+            (self.materials.len() as u64, "materials"),
+            (self.images.len() as u64, "images"),
+            (self.animations.len() as u64, "animations"),
+            (self.skins.len() as u64, "skins"),
+            (self.scenes.len() as u64, "scenes"),
         ];
         match lists.into_iter().find(|(count, _)| *count > MAX_LISTED) {
             Some((count, what)) => Err(unsupported(format!(
@@ -180,16 +177,46 @@ impl Outline {
     }
 }
 
+/// How many values `json` has, or a few more.
+fn values(json: &[u8]) -> usize {
+    let (mut count, mut quoted, mut escaped) = (0, false, false);
+    for byte in json {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = quoted,
+            b'"' => quoted = !quoted,
+            b',' | b'{' | b'[' if !quoted => count += 1,
+            _ => {}
+        }
+    }
+    count
+}
+
+pub(super) fn unparsed(why: serde_json::Error) -> MediaError {
+    damaged(format!("its description can't be read: {why}"))
+}
+
+/// `json` without its animations, which aren't read: an extension may animate
+/// what nothing here knows of.
+fn without_animations(json: &[u8]) -> serde_json::Result<Vec<u8>> {
+    let mut fields: BTreeMap<String, &RawValue> = serde_json::from_slice(json)?;
+    fields.remove("animations");
+    serde_json::to_vec(&fields)
+}
+
 impl<'a> Document<'a> {
     /// Opens `bytes`, a `.glb` or a `.gltf`.
     pub(super) fn open(bytes: &'a [u8]) -> Result<Document<'a>, MediaError> {
         let container = container::open(bytes)?;
-        let unreadable = |why: String| damaged(format!("its description can't be read: {why}"));
-        let outline = Outline::of(container.json)
-            .ok_or_else(|| unreadable("it is no glTF, or it is cut short".to_owned()))?;
+        let outline = Outline::of(container.json)?
+            .ok_or_else(|| damaged("its description is of no glTF, or is cut short"))?;
         outline.check()?;
-        let mut root: Root = serde_json::from_slice(container.json)
-            .map_err(|error| unreadable(error.to_string()))?;
+        let animated = !outline.animations.is_empty();
+        let json = match animated {
+            true => Cow::Owned(without_animations(container.json).map_err(unparsed)?),
+            false => Cow::Borrowed(container.json),
+        };
+        let mut root: Root = serde_json::from_slice(&json).map_err(unparsed)?;
         // Checked above, against what is read here and not by the crate.
         root.extensions_required.clear();
         if let Some((at, flaw)) = first_flaw(&root) {
@@ -216,6 +243,7 @@ impl<'a> Document<'a> {
         let left = Cell::new(MAX_UNPACKED);
         Ok(Document {
             gltf,
+            animated,
             buffers,
             unpacked,
             left,
@@ -225,9 +253,11 @@ impl<'a> Document<'a> {
     /// Checks that every picture that its textures show is of a kind that is
     /// read. It may have others beside them, for programs that read those.
     pub(super) fn check_pictures(&self) -> Result<(), MediaError> {
-        let textures = self.gltf.as_json().textures.iter();
-        let shown: BTreeSet<usize> = textures.map(|texture| texture.source.value()).collect();
-        for index in shown {
+        let root = self.gltf.as_json();
+        let textures = root.textures.iter().map(|texture| texture.source.value());
+        let shown: BTreeSet<usize> = textures.collect();
+        // A texture that lost its picture points past all of them.
+        for index in shown.range(..root.images.len()).copied() {
             if picture_type(&self.picture(index)?).is_none() {
                 return Err(unsupported(format!(
                     "picture {index} is neither PNG nor JPEG"
@@ -259,6 +289,11 @@ impl<'a> Document<'a> {
         })?;
         self.left.set(left);
         Ok(())
+    }
+
+    /// How much may still be unpacked, in bytes.
+    pub(super) fn left(&self) -> u64 {
+        self.left.get()
     }
 
     /// `length` bytes of a buffer from `offset` on.
@@ -322,13 +357,7 @@ impl<'a> Document<'a> {
         let (kind, normalized) = (accessor.data_type(), accessor.normalized());
         let (count, size) = (accessor.count(), accessor.size());
         self.spend((count as u64).saturating_mul(size_of::<[f32; N]>() as u64))?;
-        let read = |element: &[u8]| {
-            let mut numbers = [fill; N];
-            for (number, bytes) in numbers.iter_mut().zip(element.chunks_exact(kind.size())) {
-                *number = component(bytes, kind, normalized);
-            }
-            numbers
-        };
+        let read = |element: &[u8]| numbers(element, kind, normalized, fill);
         let mut vectors = match accessor.view() {
             Some(view) => {
                 let (bytes, stride) = self.view(&view)?;
@@ -431,9 +460,23 @@ fn whole(bytes: &[u8]) -> u32 {
     }
 }
 
-/// The number in `bytes`, which are as many as one of `kind` has. `normalized`
-/// makes a whole one the share of the largest there is.
-pub(super) fn component(bytes: &[u8], kind: DataType, normalized: bool) -> f32 {
+/// The numbers of `kind` in `element`, and `fill` for those it doesn't have.
+/// `normalized` makes a whole one the share of the largest there is.
+pub(super) fn numbers<const N: usize>(
+    element: &[u8],
+    kind: DataType,
+    normalized: bool,
+    fill: f32,
+) -> [f32; N] {
+    let mut numbers = [fill; N];
+    for (number, bytes) in numbers.iter_mut().zip(element.chunks_exact(kind.size())) {
+        *number = component(bytes, kind, normalized);
+    }
+    numbers
+}
+
+/// The number in `bytes`, which are as many as one of `kind` has.
+fn component(bytes: &[u8], kind: DataType, normalized: bool) -> f32 {
     let (value, most) = match kind {
         DataType::F32 => return f32::from_bits(whole(bytes)),
         DataType::U32 => (whole(bytes) as f32, u32::MAX as f32),

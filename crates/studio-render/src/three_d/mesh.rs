@@ -3,16 +3,19 @@
 //! Every node's place is worked into the vertices, so whoever draws them needs
 //! nothing of how the Asset was put together.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
-use gltf::mesh::Mode;
-use gltf::{Node, Primitive, Semantic, Skin};
+use gltf::mesh::{Mode, MorphTarget};
+use gltf::{Accessor, Node, Primitive, Semantic, Skin};
 use studio_core::MediaError;
 
 use super::document::Document;
 use super::{MAX_TRIANGLES, MAX_VERTICES, damaged, draco, unsupported};
 use crate::set_view::{Matrix, after};
+
+/// The most surfaces that one is made of, wherever they are.
+const MAX_SURFACES: u64 = 1_000_000;
 
 /// Everything that is drawn of a mesh.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -84,6 +87,7 @@ impl Mesh {
             triangles: 0,
         };
         let mut surfaces = Vec::new();
+        let mut parts = 0;
         for node in drawn(document) {
             let Some(mesh) = node.mesh() else {
                 continue;
@@ -91,14 +95,18 @@ impl Mesh {
             // Joints alone say where what hangs on them is.
             let joints = node.skin().map(|skin| reading.joints(&skin)).transpose()?;
             for primitive in mesh.primitives() {
+                parts += 1;
+                within(parts, MAX_SURFACES, "parts")?;
                 surfaces.extend(reading.surface(&primitive, &node, joints.as_deref())?);
             }
         }
         if surfaces.is_empty() {
             return Err(unsupported("there is no triangle in it"));
         }
-        let animated = document.gltf.animations().next().is_some();
-        Ok(Mesh { surfaces, animated })
+        Ok(Mesh {
+            surfaces,
+            animated: document.animated,
+        })
     }
 }
 
@@ -181,12 +189,19 @@ enum Origin {
     Accessors(Vec<(String, usize)>),
 }
 
+/// What moves the vertices of a primitive at rest, and how much, for each of its
+/// morph targets that does.
+type Morphs<'a> = Vec<(f32, MorphTarget<'a>)>;
+
+/// Which accessors [`Morphs`] are in, and the bits of how much each counts.
+type Shape = Vec<(u32, [Option<usize>; 3])>;
+
 struct Reading<'a> {
     document: &'a Document<'a>,
     places: &'a [Matrix],
     /// What was read so far: many primitives may share their vertices, and one
     /// mesh may be in many places.
-    points: BTreeMap<Origin, Rc<Points>>,
+    points: BTreeMap<(Origin, Shape), Rc<Points>>,
     /// How many there are so far in all surfaces.
     vertices: u64,
     triangles: u64,
@@ -227,7 +242,21 @@ impl Reading<'_> {
         ) {
             return Ok(None);
         }
-        let Some(points) = self.points(primitive)? else {
+        // Draco's decoder keeps to the same limits as it goes.
+        let is_packed = draco::packed(primitive).is_some();
+        if !is_packed {
+            let corners = match (primitive.indices(), primitive.get(&Semantic::Positions)) {
+                (Some(indices), _) => indices.count() as u64,
+                (None, positions) => positions.map_or(0, |positions| positions.count() as u64),
+            };
+            self.triangles += match mode {
+                Mode::Triangles => corners / 3,
+                _ => corners.saturating_sub(2),
+            };
+            within(self.triangles, MAX_TRIANGLES, "triangles")?;
+        }
+        let weights = node.weights().or_else(|| node.mesh()?.weights());
+        let Some(points) = self.points(primitive, weights.unwrap_or_default())? else {
             return Ok(None);
         };
         let corners = match (&points.indices, primitive.indices()) {
@@ -245,8 +274,10 @@ impl Reading<'_> {
                 "a triangle has vertex {corner}, and there are {count}"
             )));
         }
-        self.triangles += corners.len() as u64 / 3;
-        within(self.triangles, MAX_TRIANGLES, "triangles")?;
+        if is_packed {
+            self.triangles += corners.len() as u64 / 3;
+            within(self.triangles, MAX_TRIANGLES, "triangles")?;
+        }
         // Without normals every triangle is flat, and shares no corner.
         let is_flat = points.normals.is_none();
         let (picked, mut indices) = match is_flat {
@@ -257,7 +288,11 @@ impl Reading<'_> {
             false => used(&corners, count),
         };
         self.vertices += picked.len() as u64;
-        within(self.vertices, MAX_VERTICES, "vertices")?;
+        let what = match is_flat {
+            true => "vertices, three to every triangle without normals",
+            false => "vertices",
+        };
+        within(self.vertices, MAX_VERTICES, what)?;
         let stands = Turn::of(self.places[node.index()]);
         let mut vertices = Vec::with_capacity(picked.len());
         let mut mirrored = 0;
@@ -288,8 +323,21 @@ impl Reading<'_> {
         }))
     }
 
-    /// What `primitive` takes its vertices from, or `None` if that is nowhere.
-    fn points(&mut self, primitive: &Primitive<'_>) -> Result<Option<Rc<Points>>, MediaError> {
+    /// What `primitive` takes its vertices from, with each of its morph targets
+    /// counting as much as `weights` say, or `None` if that is nowhere.
+    fn points(
+        &mut self,
+        primitive: &Primitive<'_>,
+        weights: &[f32],
+    ) -> Result<Option<Rc<Points>>, MediaError> {
+        let morphs = weights.iter().copied().zip(primitive.morph_targets());
+        let morphs: Morphs<'_> = morphs.filter(|(weight, _)| *weight != 0.0).collect();
+        let shape = morphs.iter().map(|(weight, target)| {
+            let moved = [target.positions(), target.normals(), target.tangents()];
+            let accessors = moved.map(|accessor| accessor.map(|accessor| accessor.index()));
+            (weight.to_bits(), accessors)
+        });
+        let shape: Shape = shape.collect();
         let origin = match draco::packed(primitive) {
             Some(view) => Origin::Draco(view),
             None => {
@@ -298,10 +346,11 @@ impl Reading<'_> {
                 Origin::Accessors(named.collect())
             }
         };
+        let origin = (origin, shape);
         if let Some(points) = self.points.get(&origin) {
             return Ok(Some(points.clone()));
         }
-        let Some(points) = Points::read(self.document, primitive)? else {
+        let Some(points) = Points::read(self.document, primitive, &morphs)? else {
             return Ok(None);
         };
         let points = Rc::new(points);
@@ -314,7 +363,11 @@ impl Points {
     fn read(
         document: &Document<'_>,
         primitive: &Primitive<'_>,
+        morphs: &Morphs<'_>,
     ) -> Result<Option<Points>, MediaError> {
+        if let Some(positions) = primitive.get(&Semantic::Positions) {
+            within(positions.count() as u64, MAX_VERTICES, "vertices")?;
+        }
         let packed = match draco::packed(primitive) {
             Some(_) => Some(draco::unpack(document, primitive)?),
             None => None,
@@ -334,7 +387,7 @@ impl Points {
             };
             hung.push(Hung { joints, weights });
         }
-        let points = Points {
+        let mut points = Points {
             normals: attribute(document, primitive, packed, &Semantic::Normals, 3, 0.0)?,
             tangents: attribute(document, primitive, packed, &Semantic::Tangents, 4, 0.0)?,
             uvs: [
@@ -362,6 +415,16 @@ impl Points {
             return Err(damaged(format!(
                 "a part of it has {count} vertices, and something else for {other}"
             )));
+        }
+        for (weight, target) in morphs {
+            let (at, normals, tangents) = (
+                Some(&mut points.positions),
+                points.normals.as_mut(),
+                points.tangents.as_mut(),
+            );
+            move_by(document, *weight, target.positions(), at)?;
+            move_by(document, *weight, target.normals(), normals)?;
+            move_by(document, *weight, target.tangents(), tangents)?;
         }
         Ok(Some(points))
     }
@@ -447,6 +510,32 @@ fn attribute<const N: usize>(
     document.vectors(&accessor, least, fill).map(Some)
 }
 
+/// Moves each of `vectors` `weight` times as far as `by` says for it.
+fn move_by<const N: usize>(
+    document: &Document<'_>,
+    weight: f32,
+    by: Option<Accessor<'_>>,
+    vectors: Option<&mut Vec<[f32; N]>>,
+) -> Result<(), MediaError> {
+    let (Some(by), Some(vectors)) = (by, vectors) else {
+        return Ok(());
+    };
+    let moves = document.vectors::<3>(&by, 3, 0.0)?;
+    if moves.len() != vectors.len() {
+        return Err(damaged(format!(
+            "a part of it has {} vertices, and a shape of it {}",
+            vectors.len(),
+            moves.len()
+        )));
+    }
+    for (vector, by) in vectors.iter_mut().zip(moves) {
+        for (number, by) in vector.iter_mut().zip(by) {
+            *number += weight * by;
+        }
+    }
+    Ok(())
+}
+
 /// The corners of the triangles that `corners` make in `mode`, three to each.
 fn triangles(mode: Mode, mut corners: Vec<u32>) -> Vec<u32> {
     match mode {
@@ -477,8 +566,20 @@ fn triangles(mode: Mode, mut corners: Vec<u32>) -> Vec<u32> {
 /// Which of `count` vertices are `corners`, and the corners among only those.
 fn used(corners: &[u32], count: usize) -> (Vec<u32>, Vec<u32>) {
     const UNUSED: u32 = u32::MAX;
-    let mut places = vec![UNUSED; count];
     let mut used = Vec::new();
+    // Many small parts may share their vertices with one another.
+    if corners.len() < count / 8 {
+        let mut places = HashMap::new();
+        let corners = corners.iter().map(|corner| {
+            *places.entry(*corner).or_insert_with(|| {
+                used.push(*corner);
+                used.len() as u32 - 1
+            })
+        });
+        let corners = corners.collect();
+        return (used, corners);
+    }
+    let mut places = vec![UNUSED; count];
     let corners = corners.iter().map(|corner| {
         let place = &mut places[*corner as usize];
         if *place == UNUSED {

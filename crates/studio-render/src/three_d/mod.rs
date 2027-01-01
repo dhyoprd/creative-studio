@@ -10,6 +10,7 @@ mod mesh;
 mod meshopt;
 mod pack;
 
+use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
 use std::panic::catch_unwind;
@@ -21,10 +22,10 @@ use studio_core::MediaError;
 use document::{Document, Outline};
 
 /// The largest 3D Asset, in bytes.
-pub const MAX_FILE: u64 = 1 << 30;
+const MAX_FILE: u64 = 1 << 30;
 /// The most triangles, and the most vertices, that one is drawn with.
-pub const MAX_TRIANGLES: u64 = 10_000_000;
-pub const MAX_VERTICES: u64 = 10_000_000;
+const MAX_TRIANGLES: u64 = 10_000_000;
+const MAX_VERTICES: u64 = 10_000_000;
 /// The furthest that anything in one is from its origin, in metres.
 const REACH: f32 = 1e6;
 
@@ -39,7 +40,7 @@ impl Gltf {
         };
         // A `.glb` says so itself. Other JSON may be anything.
         let is_gltf = bytes.starts_with(container::MAGIC)
-            || Outline::of(container::open(&bytes)?.json).is_some();
+            || Outline::of(container::open(&bytes)?.json)?.is_some();
         Ok(is_gltf.then_some(Gltf(bytes)))
     }
 
@@ -64,9 +65,6 @@ impl Gltf {
 
 /// The bytes of `file`, or `None` if it begins like no glTF.
 fn read(file: &Path) -> Result<Option<Vec<u8>>, MediaError> {
-    let unreadable = |error: io::Error| MediaError::Unreadable {
-        reason: error.to_string(),
-    };
     let mut file = File::open(file).map_err(unreadable)?;
     let mut head = [0; 64];
     let mut bytes = Vec::new();
@@ -81,8 +79,7 @@ fn read(file: &Path) -> Result<Option<Vec<u8>>, MediaError> {
             Err(error) => return Err(unreadable(error)),
         }
     }
-    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-    let is_json = text.trim_ascii_start().starts_with(b"{");
+    let is_json = (container::text(&bytes).trim_ascii_start()).starts_with(b"{");
     if !is_json && !bytes.starts_with(container::MAGIC) {
         return Ok(None);
     }
@@ -96,7 +93,20 @@ fn read(file: &Path) -> Result<Option<Vec<u8>>, MediaError> {
 }
 
 fn too_large() -> MediaError {
-    unsupported("it is larger than 1 GB, which is the most that is read")
+    unsupported(format!(
+        "it is larger than {} GB, which is the most that is read",
+        MAX_FILE >> 30
+    ))
+}
+
+fn unreadable(error: io::Error) -> MediaError {
+    MediaError::Unreadable {
+        reason: error.to_string(),
+    }
+}
+
+fn of_version(version: impl fmt::Display) -> MediaError {
+    unsupported(format!("it is glTF {version}, and only glTF 2 is read"))
 }
 
 fn damaged(reason: impl Into<String>) -> MediaError {
